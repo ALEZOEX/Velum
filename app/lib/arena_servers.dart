@@ -525,9 +525,9 @@ class _ArenaServersState extends State<ArenaServers> {
         type: MaterialType.transparency,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: client.busy || client.state == 'running'
+          onTap: client.busy || chosen
               ? null
-              : () => act(() => client.select(entry.$1)),
+              : () => act(() => client.activateProfile(entry.$1)),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
