@@ -213,6 +213,9 @@ func buildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 			"strict_route":   strictRoute,
 		}
 		if goos == "linux" {
+			// Keep TCP inside the userspace stack. The system and mixed stacks
+			// reinject synthetic TCP into the host INPUT chain.
+			tunInbound["stack"] = "gvisor"
 			tunInbound["file_descriptor"] = 3
 			tunInbound["iproute2_table_index"] = linuxTUNTable
 			tunInbound["iproute2_rule_index"] = linuxTUNRuleStart

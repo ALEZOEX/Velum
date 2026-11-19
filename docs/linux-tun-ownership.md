@@ -32,7 +32,9 @@ insufficient: native sing-tun still installs/removes an IPv6 output-interface
 rule by priority. FD mode bypasses native link setup, routing, cleanup and
 resolved commands altogether. An unpatched core rejects the config before
 TUN creation; there is no unsafe fallback. `make core` builds the pinned
-adapter on Linux. Windows continues to use stock sing-box and its existing
+adapter and the gVisor stack on Linux. With gVisor, the TCP forwarder runs in
+userspace. Host INPUT filters such as UFW can block the synthetic TCP connections
+used by the system and mixed stacks. Windows continues to use stock sing-box and its existing
 TUN configuration/lifecycle.
 
 ## Ownership model
@@ -203,8 +205,7 @@ python3 scripts/test-linux-network.py
 ```
 
 Requires Python3, patch, Go, iproute2, unshare/mount, `/dev/net/tun` and enabled
-unprivileged user namespaces; the network suite also needs OpenSSL and pinned
-Xray. If isolation is denied, the wrapper fails; never retry with host TUN or
+unprivileged user namespaces; the network suite also needs OpenSSL, nftables and pinned Xray. If isolation is denied, the wrapper fails; never retry with host TUN or
 privilege escalation. Optional `VELUM_TEST_CORE`/`VELUM_TEST_DAEMON` paths select
 fresh binaries without replacing existing ignored development artifacts.
 Use `velumd --recover-tun` **only in the isolated namespace during tests**.

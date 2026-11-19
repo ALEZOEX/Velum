@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -861,6 +862,13 @@ func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 	vcancel()
 	if verr != nil || !strings.Contains(string(version), "sing-box version 1.12.12\n") {
 		return nil, errors.New("requires sing-box 1.12.12; rebuild using make core")
+	}
+	if cfg.tunAllowed && runtime.GOOS == "linux" {
+		_, metadata, _ := strings.Cut(string(version), "\nTags: ")
+		tags, _, _ := strings.Cut(metadata, "\n")
+		if !slices.Contains(strings.Split(strings.ReplaceAll(tags, " ", ""), ","), "with_gvisor") {
+			return nil, errors.New("Linux TUN requires sing-box built with gVisor; rebuild and reinstall using make core")
+		}
 	}
 	ti, err := os.Stat(cfg.tokenFile)
 	if err != nil || !ti.Mode().IsRegular() || ti.Size() > 256 || (runtime.GOOS != "windows" && ti.Mode().Perm()&0077 != 0) {
