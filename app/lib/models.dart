@@ -51,6 +51,64 @@ class Profile {
     return (scheme == 'hy2' ? 'hysteria2' : scheme).toUpperCase();
   }
 
+  // Show only an explicit TLS name. The endpoint and HTTP Host need not
+  // match it. Preserve the original URI for the core's protocol checks.
+  String get sni {
+    try {
+      final parsed = Uri.parse(uri);
+      if (!const {
+        'vless',
+        'vmess',
+        'trojan',
+        'hy2',
+        'hysteria2',
+        'https',
+      }.contains(parsed.scheme)) {
+        return '';
+      }
+      final vmess = isVmessJson(parsed);
+      final Map<String, dynamic> fields = vmess
+          ? jsonDecode(
+              utf8.decode(base64.decode(base64.normalize(uri.substring(8)))),
+            ) as Map<String, dynamic>
+          : parsed.queryParametersAll;
+      final explicit = <String, String>{};
+      final peers = <String, String>{};
+      for (final entry in fields.entries) {
+        final key = entry.key.toLowerCase();
+        if (!const {'sni', 'servername', 'server_name', 'peer'}.contains(key)) {
+          continue;
+        }
+        final value = vmess
+            ? entry.value
+            : (entry.value as List<String>).single;
+        if (value is! String) return '';
+        if (value.isEmpty) continue;
+        (key == 'peer' ? peers : explicit)[value.toLowerCase()] = value;
+      }
+      final values = explicit.isEmpty ? peers : explicit;
+      if (values.length != 1) return '';
+      final name = values.values.single;
+      if (name.length > 254 || name.contains('%')) return '';
+      if (name.contains(':')) {
+        Uri.parseIPv6Address(name);
+      } else {
+        final label = RegExp(
+          r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
+        );
+        final host = name.endsWith('.')
+            ? name.substring(0, name.length - 1)
+            : name;
+        if (host.length > 253 || !host.split('.').every(label.hasMatch)) {
+          return '';
+        }
+      }
+      return name;
+    } catch (_) {
+      return '';
+    }
+  }
+
   String get server {
     final parsed = Uri.parse(uri);
     if (isVmessJson(parsed)) {
@@ -127,6 +185,7 @@ class Subscription {
     this.total,
     this.expires,
     this.error = '',
+    this.importSummary = '',
     this.supportUrl,
     this.webpageUrl,
     this.announceText,
@@ -143,6 +202,7 @@ class Subscription {
   final int? total;
   final DateTime? expires;
   final String error;
+  final String importSummary;
   final String? supportUrl;
   final String? webpageUrl;
   final String? announceText;
@@ -157,6 +217,7 @@ class Subscription {
     int? total,
     DateTime? expires,
     String? error,
+    String? importSummary,
     String? supportUrl,
     String? webpageUrl,
     String? announceText,
@@ -173,6 +234,7 @@ class Subscription {
     total: total ?? this.total,
     expires: expires ?? this.expires,
     error: error ?? this.error,
+    importSummary: importSummary ?? this.importSummary,
     supportUrl: supportUrl ?? this.supportUrl,
     webpageUrl: webpageUrl ?? this.webpageUrl,
     announceText: announceText ?? this.announceText,
@@ -190,6 +252,7 @@ class Subscription {
     'total': total,
     'expires': expires?.toIso8601String(),
     'error': error,
+    if (importSummary.isNotEmpty) 'importSummary': importSummary,
     'supportUrl': supportUrl,
     'webpageUrl': webpageUrl,
     'announceText': announceText,

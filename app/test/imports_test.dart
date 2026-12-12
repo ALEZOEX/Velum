@@ -5,6 +5,58 @@ import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 
 void main() {
+  test('Keeps 188 subscription entries with two shared endpoint URIs', () {
+    final lines = List.generate(
+      188,
+      (i) => 'trojan://fake@192.0.2.${1 + i % 2}:443?sni=front.test#Server-$i',
+    );
+    final payload = [...lines, lines.first].join('\r\n');
+    for (final body in [payload, base64.encode(utf8.encode(payload))]) {
+      final parsed = parseSubscriptionBody(body, subscriptionId: 'fixture');
+      expect(parsed, hasLength(188));
+      expect(parsed.map((p) => p.uri), lines);
+      expect(parsed.map((p) => p.id).toSet(), hasLength(188));
+    }
+  });
+
+  test('Keeps distinct TLS names, separate from Host and address', () {
+    const root = 'trojan://synthetic@192.0.2.1:443?host=http.test&';
+    final lines = List.generate(188, (i) => '${root}sni=front$i.test#Same');
+    final profiles = parseSubscriptionBody(
+      lines.join('\n'),
+      subscriptionId: 'fixture',
+    );
+    expect(profiles, hasLength(188));
+    expect(profiles.last.sni, 'front187.test');
+    expect(profiles.last.uri, lines.last);
+    for (final (query, expected) in [
+      ('path=%2F', ''),
+      ('sni=Front%2Etest&peer=fallback.test', 'Front.test'),
+      ('SNI=&server_name=tls.test', 'tls.test'),
+      ('serverName=&PEER=peer.test.', 'peer.test.'),
+      ('peer=2001%3Adb8%3A%3A1', '2001:db8::1'),
+      ('sni=one.test&serverName=two.test', ''),
+      ('sni=one.test&sni=one.test', ''),
+      ('sni=private%40hidden.test', ''),
+      ('sni=private%0D%0Adata', ''),
+      ('sni=bad.test%2Fsecret', ''),
+    ]) {
+      expect(parseProfile('$root$query').sni, expected, reason: query);
+    }
+    final vmess = base64.encode(
+      utf8.encode(
+        jsonEncode({
+          'add': '192.0.2.1',
+          'port': 443,
+          'id': '00000000-0000-4000-8000-000000000001',
+          'host': 'http.test',
+          'serverName': 'vmess.test',
+        }),
+      ),
+    );
+    expect(parseProfile('vmess://$vmess').sni, 'vmess.test');
+  });
+
   test(
     'Normalizes deep links and unpadded Base64 without changing secrets',
     () {

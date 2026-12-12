@@ -207,6 +207,7 @@ class VelumClient extends ChangeNotifier {
   String get systemProxyEnvironment => proxyManager?.environmentName ?? '';
   final List<Profile> profiles = [];
   final List<Subscription> subscriptions = [];
+  String lastImportSummary = '';
   final Set<String> updatingSubscriptions = {};
   final List<Map<String, dynamic>> logs = [];
   Map<String, dynamic> settings = Map<String, dynamic>.from(defaultSettings);
@@ -429,6 +430,7 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> importText(String text, {String? title}) async {
+    lastImportSummary = '';
     if (utf8.encode(text).length > maxImportBytes) {
       throw const FormatException('Данные больше 1 МБ.');
     }
@@ -460,20 +462,25 @@ class VelumClient extends ChangeNotifier {
         }
         _replaceSubscriptionProfiles(id, fetched.profiles);
       });
+      lastImportSummary = fetched.subscription.importSummary;
     } else {
-      final parsed = parseSubscriptionBody(payload);
+      final parsed = parseSubscription(payload);
+      var imported = 0;
       await _mutate(() {
         final identities = profiles
             .where((p) => p.subscriptionId == null)
-            .map((p) => profileIdentity(p.uri))
+            .map(parsed.identity)
             .toSet();
+        final before = profiles.length;
         profiles.addAll(
-          parsed.where((p) => identities.add(profileIdentity(p.uri))),
+          parsed.profiles.where((p) => identities.add(parsed.identity(p))),
         );
+        imported = profiles.length - before;
         if (profiles.length > maxProfiles) {
           throw const FormatException('Лимит — 500 профилей.');
         }
       });
+      lastImportSummary = parsed.summary(imported: imported);
     }
     message = '';
     notifyListeners();
@@ -514,7 +521,7 @@ class VelumClient extends ChangeNotifier {
           throw const FormatException('Подписка больше 1 МБ.');
         }
       }
-      final parsed = parseSubscriptionBody(
+      final parsed = parseSubscription(
         utf8.decode(bytes),
         subscriptionId: subscription.id,
       );
@@ -556,6 +563,7 @@ class VelumClient extends ChangeNotifier {
           total: info['total'],
           expires: expires,
           error: '',
+          importSummary: parsed.summary(),
           supportUrl: _safeWebUrl(header('support-url')),
           webpageUrl: _safeWebUrl(header('profile-web-page-url')),
           announceText: (header('announce') ?? '').substring(
@@ -563,7 +571,7 @@ class VelumClient extends ChangeNotifier {
             (header('announce') ?? '').length.clamp(0, 4096),
           ),
         ),
-        profiles: parsed,
+        profiles: parsed.profiles,
       );
     } finally {
       _httpClients.remove(client);
@@ -586,13 +594,43 @@ class VelumClient extends ChangeNotifier {
 
   void _replaceSubscriptionProfiles(String id, List<Profile> replacements) {
     final chosen = profiles.isEmpty ? null : profiles[selected].id;
-    final previous = {
-      for (final p in profiles.where((p) => p.subscriptionId == id))
-        profileIdentity(p.uri): p,
+    final previous = <String, Profile>{
+      for (final p in profiles.where((p) => p.subscriptionId == id)) p.uri: p,
     };
+    // Reserve exact matches before looking for a remote label change.
+    // Only one unmatched old and new label for that URI can be paired.
+    Map<String, List<Profile>> byEndpoint(Iterable<Profile> entries) {
+      final groups = <String, List<Profile>>{};
+      for (final p in entries) {
+        (groups[p.uri.split('#').first] ??= []).add(p);
+      }
+      return groups;
+    }
+
+    final incoming = replacements.map((p) => p.uri).toSet();
+    final missing = byEndpoint(
+      previous.values.where((p) => !incoming.contains(p.uri)),
+    );
+    final added = byEndpoint(
+      replacements.where((p) => !previous.containsKey(p.uri)),
+    );
+    for (final entry in added.entries) {
+      final old = missing[entry.key];
+      if (old != null && old.length == 1 && entry.value.length == 1) {
+        previous[entry.value.single.uri] = old.single;
+      }
+    }
+    final usedIds = profiles.map((p) => p.id).toSet();
     final next = replacements.map((p) {
-      final old = previous[profileIdentity(p.uri)];
-      if (old == null) return p;
+      final old = previous[p.uri];
+      if (old == null) {
+        // A renamed row can retain the ID of a label that later reappears.
+        var id = p.id;
+        for (var n = 2; !usedIds.add(id); n++) {
+          id = '${p.id}-$n';
+        }
+        return p.copyWith(id: id);
+      }
       // The service hashes the full URI, including the display label.
       // Keep that URI for the live session only when the prefix is identical.
       final keepUri =
@@ -1128,6 +1166,13 @@ class VelumClient extends ChangeNotifier {
           download: number('download'),
           total: number('total'),
           expires: date('expires'),
+          importSummary:
+              row['importSummary'] is String &&
+                  RegExp(
+                    r'^Импортировано \d{1,3} из \d{1,3}\. Пропущено дублей \d{1,3}\.$',
+                  ).hasMatch(row['importSummary'] as String)
+              ? row['importSummary'] as String
+              : '',
           announceText: row['announceText'] is String
               ? (row['announceText'] as String).substring(
                   0,

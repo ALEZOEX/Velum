@@ -1,9 +1,16 @@
 import 'dart:convert';
 
 import 'models.dart';
+import 'xray_subscription.dart';
 
 const maxImportBytes = 1024 * 1024;
 const maxProfiles = 500;
+
+bool _isJson(String value) => value.startsWith('[') || value.startsWith('{');
+
+String _profileId(String raw, String? subscriptionId) => stableId(
+  subscriptionId == null ? '|${profileIdentity(raw)}' : '$subscriptionId|$raw',
+);
 
 String unwrapImport(String input) {
   var value = input.trim();
@@ -11,6 +18,7 @@ String unwrapImport(String input) {
     if (value.length > maxImportBytes) {
       throw const FormatException('Данные больше 1 МБ.');
     }
+    if (_isJson(value)) return value;
     final match = RegExp(
       r'^(?:velum|incy|happ)://(?:add|import)/(.*)$',
       dotAll: true,
@@ -69,7 +77,7 @@ Profile parseProfile(String input, {String? subscriptionId}) {
       return Profile(
         raw,
         name,
-        id: stableId('${subscriptionId ?? ''}|${profileIdentity(raw)}'),
+        id: _profileId(raw, subscriptionId),
         subscriptionId: subscriptionId,
       );
     } catch (_) {
@@ -133,41 +141,84 @@ Profile parseProfile(String input, {String? subscriptionId}) {
   return Profile(
     raw,
     name,
-    id: stableId('${subscriptionId ?? ''}|${profileIdentity(raw)}'),
+    id: _profileId(raw, subscriptionId),
     subscriptionId: subscriptionId,
   );
 }
 
-List<Profile> parseSubscriptionBody(String input, {String? subscriptionId}) {
+class SubscriptionImport {
+  const SubscriptionImport(this.profiles, this.received, this.keepLabels);
+  final List<Profile> profiles;
+  final int received;
+  final bool keepLabels;
+
+  String identity(Profile p) => keepLabels ? p.uri : profileIdentity(p.uri);
+
+  String summary({int? imported}) {
+    final count = imported ?? profiles.length;
+    return 'Импортировано $count из $received. Пропущено дублей ${received - count}.';
+  }
+}
+
+List<Profile> parseSubscriptionBody(String input, {String? subscriptionId}) =>
+    parseSubscription(input, subscriptionId: subscriptionId).profiles;
+
+SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
   if (utf8.encode(input).length > maxImportBytes) {
     throw const FormatException('Подписка больше 1 МБ.');
   }
   var payload = unwrapImport(input);
-  if (!payload.contains('://')) {
+  if (!_isJson(payload) && !payload.contains('://')) {
     try {
-      payload = utf8.decode(
-        base64.decode(base64.normalize(payload.replaceAll(RegExp(r'\s+'), ''))),
-      );
+      payload = utf8
+          .decode(
+            base64.decode(
+              base64.normalize(payload.replaceAll(RegExp(r'\s+'), '')),
+            ),
+          )
+          .trim();
     } catch (_) {
       throw const FormatException(
         'Ожидается список ссылок или Base64-подписка.',
       );
     }
   }
-  final lines = const LineSplitter()
-      .convert(payload)
-      .map((s) => s.trim())
-      .where((s) => s.isNotEmpty && !s.startsWith('#'))
-      .toList();
+  final json = _isJson(payload);
+  final lines = json
+      ? xrayLinks(payload)
+      : const LineSplitter()
+            .convert(payload)
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty && !s.startsWith('#'))
+            .toList();
   if (lines.isEmpty || lines.length > maxProfiles) {
     throw const FormatException('Допустимо от 1 до 500 профилей.');
   }
-  final result = <Profile>[];
+  final result = SubscriptionImport(
+    <Profile>[],
+    lines.length,
+    json || subscriptionId != null,
+  );
   final identities = <String>{};
-  for (final line in lines) {
-    final profile = parseProfile(line, subscriptionId: subscriptionId);
-    if (identities.add(profileIdentity(profile.uri))) {
-      result.add(profile);
+  for (final (index, line) in lines.indexed) {
+    final Profile profile;
+    try {
+      profile = parseProfile(line, subscriptionId: subscriptionId);
+    } on FormatException {
+      if (lines.length == 1) rethrow;
+      throw FormatException(
+        'Импорт отменён. Некорректная запись ${index + 1} из ${lines.length}. '
+        'Проверьте протокол и формат ссылки.',
+      );
+    }
+    // Providers can publish several named entries for one endpoint.
+    // Manual imports retain their existing label-independent identity.
+    if (identities.add(result.identity(profile))) {
+      result.profiles.add(
+        json && subscriptionId == null
+            ? profile.copyWith(id: stableId('|json|${profile.uri}'))
+            : profile,
+      );
     }
   }
   return result;
