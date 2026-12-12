@@ -178,6 +178,11 @@ func superviseTUN(core, path string) (result error) {
 	if e != nil {
 		return e
 	}
+	flowRules, e := tunDirectFlowRules(cfg, sources, journal.Mark)
+	if e != nil {
+		return e
+	}
+	directRules = append(directRules, flowRules...)
 	// Transport and direct-return rules precede ordinary application policy.
 	transportRules := tunEndpointTransportRules(endpoint, journal.Mark)
 	journal.Objects = append(append(transportRules, directRules...), journal.Objects...)
