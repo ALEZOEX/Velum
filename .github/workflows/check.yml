@@ -26,6 +26,14 @@ jobs:
         run: cd daemon && GOOS=windows GOARCH=amd64 go vet ./...
       - name: Compile Windows tests (cross)
         run: cd daemon && GOOS=windows GOARCH=amd64 go test -c -o "$RUNNER_TEMP/velum.test.exe"
+      - name: Cross-check opt-in Windows WFP lab without installing filters
+        working-directory: daemon
+        env:
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          go vet -tags wfp_lab ./internal/wfp
+          go test -tags wfp_lab -c -o "$RUNNER_TEMP/velum-wfp-probe.exe" ./internal/wfp
       - name: Smoke-build daemon (linux, static)
         run: cd daemon && CGO_ENABLED=0 go build -o ../bin/velumd .
       - name: Smoke-build daemon (windows cross)
