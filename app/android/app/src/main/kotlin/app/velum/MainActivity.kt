@@ -12,14 +12,18 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var pending: Pair<String, MethodChannel.Result>? = null
+    private var geoRequests: GeoRequests? = null
     private var channel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val geo = GeoRequests(noBackupFilesDir.absolutePath)
+        geoRequests = geo
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.velum/vpn").apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
                     "directory" -> result.success(noBackupFilesDir.absolutePath)
+                    "geodata" -> geo.request(call.arguments, result)
                     "status" -> result.success(VelumVpnService.status())
                     "logs" -> result.success(VelumVpnService.logs())
                     "disconnect" -> {
@@ -79,6 +83,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         cancelPermission()
+        geoRequests?.close()
+        geoRequests = null
         channel?.setMethodCallHandler(null)
         channel = null
         super.cleanUpFlutterEngine(flutterEngine)

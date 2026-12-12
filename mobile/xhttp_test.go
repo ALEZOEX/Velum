@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -70,19 +71,20 @@ func xhttpBody(extra string) []byte {
 }
 
 func TestXHTTPPrepareAndClose(t *testing.T) {
+	directory := t.TempDir()
 	body := xhttpBody("")
 	if endpoint(body) != "example.org" {
 		t.Fatal("Android must resolve the remote endpoint")
 	}
 	for _, invalid := range []string{"", "::1", "127.0.0.1", "172.28.0.1", "fdfe:7665:6c75::1", "host.example"} {
-		if _, b, err := prepareSession(body, invalid); err == nil || b != nil {
+		if _, b, err := prepareSession(body, invalid, directory); err == nil || b != nil {
 			t.Fatal("invalid address accepted")
 		}
 	}
 	if endpoint(xhttpBody("&flow=xtls-rprx-vision")) != "" {
 		t.Fatal("invalid flow accepted")
 	}
-	cfg, b, err := prepareSession(body, "2001:db8::1")
+	cfg, b, err := prepareSession(body, "2001:db8::1", directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +138,7 @@ func TestXHTTPPrepareAndClose(t *testing.T) {
 		t.Fatal("password method was not selected", err)
 	}
 	b.activate(func(int32) bool { return false })
-	_, candidate, err := prepareSession(body, "192.0.2.1")
+	_, candidate, err := prepareSession(body, "192.0.2.1", directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,5 +157,35 @@ func TestXHTTPPrepareAndClose(t *testing.T) {
 	if c, err := net.DialTimeout("tcp4", addr, time.Second); err == nil {
 		c.Close()
 		t.Fatal("bridge listener leaked")
+	}
+}
+
+func TestGeoRequiredBeforeTransportPreparation(t *testing.T) {
+	for name, uri := range map[string]string{
+		"native": "socks5://example.org:1080",
+		"xhttp":  "vless://00000000-0000-4000-8000-000000000001@example.org:443?security=tls&type=xhttp&path=%2Fa",
+	} {
+		t.Run(name, func(t *testing.T) {
+			body, err := json.Marshal(request{URI: uri, Settings: profile.ConnectionSettings{
+				Mode: "tun", RouteMode: "rules", Rules: []profile.RouteRule{{Type: "geosite", Value: "telegram", Action: "direct"}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = parseRequest(body); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			cfg, b, err := prepareSession(body, "192.0.2.1", dir)
+			if b != nil {
+				b.close()
+			}
+			if err == nil || cfg != "" || b != nil {
+				t.Fatal("prepared a session without the required dataset")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "geo")); err != nil {
+				t.Fatal("wrong Android cache location", err)
+			}
+		})
 	}
 }

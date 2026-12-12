@@ -4,7 +4,7 @@ import android.net.Network
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 
-/** Called on the service executor except for protectSocket (libbox dial workers). */
+/** VPN operations run on the service executor, geodata on a separate worker and protectSocket on dial workers. */
 internal object VpnEngine {
     val loaded = try {
         System.loadLibrary("velum")
@@ -17,6 +17,7 @@ internal object VpnEngine {
     @Volatile var route: Route? = null
 
     external fun setup(directory: String): Boolean
+    external fun geodata(directory: String, request: ByteArray): String?
     external fun endpoint(request: ByteArray): String
     external fun prepare(request: ByteArray, ip: String, link: String, index: Int, mtu: Int): Boolean
     external fun start(fd: Int): Boolean

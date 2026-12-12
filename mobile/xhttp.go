@@ -79,9 +79,14 @@ func (b *xhttpBridge) close() {
 	b.instance = nil
 }
 
-func prepareSession(body []byte, address string) (string, *xhttpBridge, error) {
+func prepareSession(body []byte, address, directory string) (string, *xhttpBridge, error) {
 	r, err := parseRequest(body)
 	if err != nil {
+		return "", nil, err
+	}
+	// Both the native transport and the local Xray bridge use the same
+	// verified, offline snapshot before configuring any candidate.
+	if err = r.Settings.LoadGeo(context.Background(), geoDir(directory)); err != nil {
 		return "", nil, err
 	}
 	if !profile.IsXHTTP(r.URI) {

@@ -7,6 +7,7 @@ int protect_socket(int fd);
 import "C"
 
 import (
+	"context"
 	"sync"
 	"unsafe"
 
@@ -19,7 +20,7 @@ type session struct {
 	bridge   *xhttpBridge
 }
 
-// JNI calls arrive on the serial service executor. The socket callback must
+// VPN calls arrive on the serial service executor. The socket callback must
 // never acquire this lock, since libbox may wait for a dial while closing.
 var engine struct {
 	sync.Mutex
@@ -52,6 +53,22 @@ func velumSetup(directory *C.char) C.int {
 	return 1
 }
 
+// Metadata management runs on a separate worker. Never hold the VPN
+// executor lock over an HTTPS request or depend on a running VPN session.
+//
+//export velumGeodata
+func velumGeodata(directory, data *C.char, n C.int) *C.char {
+	if directory == nil || data == nil || n < 2 || n > 256 {
+		return nil
+	}
+	result, err := manageGeodata(context.Background(), C.GoString(directory), C.GoBytes(unsafe.Pointer(data), n))
+	if err != nil {
+		return nil
+	}
+	// The inventory has only ASCII IDs, digests, numbers and booleans.
+	return C.CString(string(result))
+}
+
 //export velumEndpoint
 func velumEndpoint(data *C.char, n C.int) *C.char {
 	return C.CString(endpoint(C.GoBytes(unsafe.Pointer(data), n)))
@@ -62,7 +79,7 @@ func velumPrepare(data *C.char, n C.int, ip, name *C.char, index, mtu C.int) C.i
 	engine.Lock()
 	defer engine.Unlock()
 	closeSession(&engine.candidate)
-	cfg, bridge, err := prepareSession(C.GoBytes(unsafe.Pointer(data), n), C.GoString(ip))
+	cfg, bridge, err := prepareSession(C.GoBytes(unsafe.Pointer(data), n), C.GoString(ip), engine.directory)
 	if err != nil {
 		return 0
 	}
