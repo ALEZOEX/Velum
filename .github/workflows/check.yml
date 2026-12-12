@@ -72,6 +72,12 @@ jobs:
           CGO_ENABLED: '1'
           VELUM_F2_RACE: '1'
         run: scripts/test-linux-tun-ownership.sh > ownership.log 2>&1
+      - name: Exercise WireGuard peers, AllowedIPs, TUN recovery and DNS in isolation
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          VELUM_WG_CORE="$PWD/bin/sing-box" GOFLAGS=-race bash scripts/test-linux-wireguard.sh
+          python3 -I scripts/test-linux-wireguard-tun.py
       - name: Validate switch measurements and isolation guards
         run: python3 -I scripts/tests/linux_switch_metrics_test.py
       - name: Stage pinned GeoIP and GeoSite fixtures before isolation
