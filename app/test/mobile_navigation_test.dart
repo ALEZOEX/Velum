@@ -64,6 +64,11 @@ void main() {
     )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
   });
 
+  // Windows and Linux rasterize the same bundled fonts differently. Keep
+  // strict pixel equality on each renderer as well as the interaction checks.
+  String golden(String screen) =>
+      'goldens/mobile-$screen${Platform.isWindows ? '-windows' : ''}.png';
+
   setUp(() => client = _Client());
   tearDown(() => client.dispose());
 
@@ -146,10 +151,7 @@ void main() {
       );
       expect(find.text('Север · 2'), findsOneWidget);
       expect(find.text('Добавлены вручную · 1'), findsOneWidget);
-      await expectLater(
-        find.byKey(view),
-        matchesGoldenFile('goldens/mobile-servers.png'),
-      );
+      await expectLater(find.byKey(view), matchesGoldenFile(golden('servers')));
       await tap(t, find.byTooltip('Только избранные'));
       await t.enterText(find.byType(TextField), 'нет');
       await t.pumpAndSettle();
@@ -174,7 +176,7 @@ void main() {
     );
     await expectLater(
       find.byKey(view),
-      matchesGoldenFile('goldens/mobile-subscriptions.png'),
+      matchesGoldenFile(golden('subscriptions')),
     );
     client.subscriptions[0] = const Subscription(
       id: 'n',
