@@ -1,0 +1,228 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_routing.dart';
+import 'package:velum/arena_style.dart';
+import 'package:velum/client.dart';
+import 'package:velum/mobile_settings.dart';
+import 'package:velum/route_rules.dart';
+
+class _Client extends VelumClient {
+  _Client() : super(directory: Directory('unused'));
+  _Client.android()
+    : super.android(
+        directory: Directory('unused'),
+        request: (_, _) async => throw StateError('Unexpected command'),
+      );
+
+  @override
+  Future<void> saveSettings(Map<String, dynamic> value) async {
+    settings = {...settings, ...value};
+    notifyListeners();
+  }
+}
+
+void main() {
+  late _Client client;
+  Future<void> mount(
+    WidgetTester tester, {
+    bool android = false,
+    Size size = const Size(900, 900),
+    double scale = 1,
+    RouteCatalog catalog = const {},
+  }) async {
+    client = android ? _Client.android() : _Client();
+    client.updateRouteCatalog(catalog);
+    client.state = 'disconnected';
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = scale;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: arenaTheme(Brightness.dark),
+        home: Scaffold(
+          body: android
+              ? MobileSettings(client: client)
+              : ArenaRouting(client: client, onBack: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder target) async {
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> button(WidgetTester tester, String text) =>
+      tap(tester, find.text(text).last);
+  Future<void> input(WidgetTester tester, String label, String value) async {
+    final field = find.byKey(ValueKey(label));
+    await tester.ensureVisible(field);
+    await tester.enterText(field, value);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> action(WidgetTester tester, String text) async {
+    await tap(tester, find.byTooltip('Действия с профилем'));
+    await button(tester, text);
+  }
+
+  testWidgets('desktop first match follows add, edit, move and delete', (
+    tester,
+  ) async {
+    await mount(tester);
+    await button(tester, 'По правилам');
+    expect(client.settings['routeMode'], 'rules');
+    for (final value in ['example.org', 'api.example.org']) {
+      await button(tester, 'Добавить правило');
+      await input(tester, 'Домен и поддомены', value);
+      await button(tester, 'Сохранить');
+    }
+    expect(find.textContaining('Не сработает'), findsOneWidget);
+    await tap(tester, find.byTooltip('Изменить правило №2'));
+    await tap(tester, find.byType(DropdownButtonFormField<String>).last);
+    await button(tester, 'Блокировать');
+    await button(tester, 'Сохранить');
+    await tap(tester, find.byTooltip('Поднять правило №2'));
+    expect(client.settings['rules'][0]['action'], 'block');
+    expect(find.textContaining('Не сработает'), findsNothing);
+    await button(tester, 'Симуляция');
+    expect(find.textContaining('Локальный расчёт'), findsOneWidget);
+    await input(tester, 'Домен', 'test.api.example.org');
+    await button(tester, 'Проверить');
+    expect(find.text('Правило №1 · Блокировать'), findsOneWidget);
+    await button(tester, 'Отмена');
+    await tap(tester, find.byTooltip('Удалить правило №1'));
+    await button(tester, 'Отмена');
+    expect(client.settings['rules'], hasLength(2));
+    await tap(tester, find.byTooltip('Удалить правило №1'));
+    await button(tester, 'Удалить');
+    expect(client.settings['rules'], hasLength(1));
+    expect(client.settings['rules'][0]['value'], 'example.org');
+  });
+
+  testWidgets(
+    'explicit import adds an inactive profile and export excludes settings',
+    (tester) async {
+      await mount(tester);
+      await action(tester, 'Импорт JSON');
+      const label = 'JSON маршрутизации Velum';
+      const sample = {
+        'format': 'velum-routing',
+        'name': 'Работа',
+        'routeMode': 'rules',
+        'rules': [
+          {'type': 'port', 'action': 'proxy', 'value': '443'},
+        ],
+      };
+      await input(tester, label, jsonEncode({...sample, 'systemProxy': true}));
+      await button(tester, 'Продолжить');
+      expect(client.settings['routeProfiles'], isEmpty);
+      await input(tester, label, jsonEncode(sample));
+      await button(tester, 'Продолжить');
+      await button(tester, 'Сохранить');
+      expect(client.settings['routeProfile'], 'Основной');
+      await button(tester, 'Основной');
+      await button(tester, 'Работа');
+      expect(client.settings['routeMode'], 'rules');
+      expect(client.settings['rules'], sample['rules']);
+      String? copied;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = call.arguments['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await action(tester, 'Экспорт JSON');
+      expect(copied, isNull);
+      await button(tester, 'Скопировать JSON');
+      expect(jsonDecode(copied!), sample);
+      await action(tester, 'Переименовать');
+      await input(tester, 'Имя профиля', 'Дом');
+      await button(tester, 'Сохранить');
+      await button(tester, 'Дом');
+      await button(tester, 'Основной');
+      expect(client.settings['routeMode'], 'global');
+      await button(tester, 'Основной');
+      await tap(tester, find.byTooltip('Удалить профиль Дом'));
+      await button(tester, 'Удалить');
+      expect(client.settings['routeProfiles'], isEmpty);
+    },
+  );
+
+  for (final size in [const Size(320, 568), const Size(700, 320)]) {
+    testWidgets(
+      'Android narrow editor at $size hides processes and unavailable geos',
+      (tester) async {
+        await mount(tester, android: true, size: size, scale: 1.75);
+        await button(tester, 'Профили маршрутизации');
+        expect(find.textContaining('DNS перехватывается'), findsOneWidget);
+        await button(tester, 'Добавить правило');
+        await tap(tester, find.byType(DropdownButtonFormField<String>).first);
+        expect(find.text('Процесс'), findsNothing);
+        expect(find.text('GeoIP'), findsNothing);
+        await button(tester, 'Порт или диапазон');
+        await input(tester, 'Порт или диапазон', '0');
+        await button(tester, 'Сохранить');
+        expect(find.textContaining('Введите порт'), findsOneWidget);
+        await input(tester, 'Порт или диапазон', '1000-1100');
+        await button(tester, 'Сохранить');
+        expect(client.settings['rules'][0]['value'], '1000-1100');
+        await button(tester, 'Симуляция');
+        expect(find.text('Процесс'), findsNothing);
+        await input(tester, 'Порт', '1001');
+        await button(tester, 'Проверить');
+        expect(find.textContaining('Совпадений нет'), findsOneWidget);
+        await button(tester, 'Отмена');
+        await tap(tester, find.byTooltip('Назад'));
+        expect(find.byType(ArenaRouting), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('catalog only offers verified IDs and notices a removal', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      catalog: {
+        'geosite': {'example_test'},
+      },
+    );
+    await button(tester, 'Добавить правило');
+    await tap(tester, find.byType(DropdownButtonFormField<String>).first);
+    expect(find.text('Процесс'), findsOneWidget);
+    expect(find.text('GeoIP'), findsNothing);
+    await button(tester, 'GeoSite');
+    await tap(tester, find.byType(DropdownButtonFormField<String>).at(1));
+    await button(tester, 'example_test');
+    client.updateRouteCatalog({});
+    await button(tester, 'Сохранить');
+    expect(find.textContaining('Установите проверенный набор'), findsOneWidget);
+    expect(client.settings['rules'], isEmpty);
+    client.updateRouteCatalog({
+      'geosite': {'example_test'},
+    });
+    await button(tester, 'Сохранить');
+    expect(client.settings['rules'][0]['type'], 'geosite');
+    client.updateRouteCatalog({});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Набор не установлен'), findsOneWidget);
+  });
+}

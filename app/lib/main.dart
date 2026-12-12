@@ -106,12 +106,10 @@ class _HomeState extends State<Home> {
   final input = TextEditingController();
   final importTitle = TextEditingController();
   final search = TextEditingController();
-  final exclusions = TextEditingController();
   int page = 0;
   bool importVisible = false;
   bool importing = false;
   bool favoritesOnly = false;
-  bool exclusionsDirty = false;
   String sort = 'name';
   String? subscriptionFilter;
   String? importError;
@@ -139,7 +137,6 @@ class _HomeState extends State<Home> {
     input.dispose();
     importTitle.dispose();
     search.dispose();
-    exclusions.dispose();
     super.dispose();
   }
 
@@ -250,9 +247,6 @@ class _HomeState extends State<Home> {
 
   @override
   Widget build(BuildContext context) {
-    if (!exclusionsDirty && exclusions.text != client.exclusions) {
-      exclusions.text = client.exclusions;
-    }
     final scheme = Theme.of(context).colorScheme;
     final wideDock = MediaQuery.sizeOf(context).width >= 640;
     final dockFont = wideDock ? 12.0 : 11.0;
@@ -276,7 +270,6 @@ class _HomeState extends State<Home> {
       3 => ArenaRouting(
         client: client,
         onBack: () => navigate(0),
-        advancedRules: Column(children: routingPage()),
       ),
       5 => ArenaSettings(
         client: client,
@@ -1547,268 +1540,6 @@ class _HomeState extends State<Home> {
     name.dispose();
     userAgent.dispose();
     interval.dispose();
-  }
-
-  List<Widget> routingPage() {
-    final rules = (client.settings['rules'] as List<dynamic>? ?? [])
-        .whereType<Map<String, dynamic>>()
-        .toList();
-    return [
-      setting(
-        'Режим маршрутизации',
-        'Глобальный режим использует прокси, сохраняя прямые исключения.',
-        dropdown(client.settings['routeMode'] as String? ?? 'global', const {
-          'global': 'Глобальный',
-          'rules': 'По правилам',
-        }, (v) => saveSetting('routeMode', v)),
-      ),
-      const SizedBox(height: 24),
-      section(
-        'Прямые исключения',
-        'Домены и CIDR через запятую. Они сохраняются независимо от подписок.',
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TextField(
-              controller: exclusions,
-              onChanged: (_) => exclusionsDirty = true,
-              minLines: 2,
-              maxLines: 5,
-              decoration: const InputDecoration(
-                labelText: 'Домены и сети',
-                hintText: 'example.org, 192.168.0.0/16',
-              ),
-            ),
-            const SizedBox(height: 12),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: OutlinedButton(
-                onPressed: locked
-                    ? null
-                    : () => action(
-                        () => client.saveExclusions(exclusions.text),
-                        success: 'Исключения сохранены',
-                      ),
-                child: const Text('Сохранить исключения'),
-              ),
-            ),
-          ],
-        ),
-      ),
-      Row(
-        children: [
-          Expanded(
-            child: Text(
-              'Правила',
-              style: Theme.of(context).textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w600),
-            ),
-          ),
-          TextButton.icon(
-            onPressed: locked ? null : () => editRule(),
-            icon: const Icon(Icons.add),
-            label: const Text('Добавить'),
-          ),
-        ],
-      ),
-      const SizedBox(height: 6),
-      Text(
-        client.settings['routeMode'] == 'rules'
-            ? 'Проверяются по порядку. Изменения применяются при переподключении.'
-            : 'Правила сохранены, но не применяются в глобальном режиме. Выберите «По правилам».',
-        style: TextStyle(
-          fontSize: 12,
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-        ),
-      ),
-      const SizedBox(height: 14),
-      if (rules.isEmpty)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 18),
-          child: Text(
-            'Правил пока нет. Можно направить домен, сеть или процесс напрямую, через прокси либо заблокировать.',
-          ),
-        ),
-      for (final entry in rules.indexed)
-        Column(
-          children: [
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(switch (entry.$2['action']) {
-                'block' => Icons.block,
-                'direct' => Icons.call_made,
-                _ => Icons.alt_route,
-              }),
-              title: Text(
-                entry.$2['value'] as String? ?? '',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                '${ruleType(entry.$2['type'] as String? ?? '')} · ${ruleAction(entry.$2['action'] as String? ?? '')}',
-                style: const TextStyle(fontSize: 12),
-              ),
-              onTap: locked ? null : () => editRule(index: entry.$1),
-              trailing: PopupMenuButton<String>(
-                tooltip: 'Действия с правилом',
-                onSelected: (v) => action(() async {
-                  final copy = rules
-                      .map((r) => Map<String, dynamic>.of(r))
-                      .toList();
-                  final i = entry.$1;
-                  if (v == 'delete') copy.removeAt(i);
-                  if (v == 'up' && i > 0) {
-                    final item = copy.removeAt(i);
-                    copy.insert(i - 1, item);
-                  }
-                  if (v == 'down' && i < copy.length - 1) {
-                    final item = copy.removeAt(i);
-                    copy.insert(i + 1, item);
-                  }
-                  await client.saveSettings({'rules': copy});
-                }),
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: 'up',
-                    enabled: !locked && entry.$1 > 0,
-                    child: const Text('Выше'),
-                  ),
-                  PopupMenuItem(
-                    value: 'down',
-                    enabled: !locked && entry.$1 < rules.length - 1,
-                    child: const Text('Ниже'),
-                  ),
-                  PopupMenuItem(
-                    value: 'delete',
-                    enabled: !locked,
-                    child: const Text('Удалить'),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(),
-          ],
-        ),
-      const SizedBox(height: 24),
-      if (running)
-        Align(
-          alignment: Alignment.centerLeft,
-          child: FilledButton.icon(
-            onPressed: locked ? null : () => action(client.reconnect),
-            icon: const Icon(Icons.refresh),
-            label: const Text('Применить и переподключить'),
-          ),
-        ),
-    ];
-  }
-
-  String ruleType(String value) => switch (value) {
-    'cidr' => 'IP / CIDR',
-    'process' => 'Процесс',
-    _ => 'Домен',
-  };
-  String ruleAction(String value) => switch (value) {
-    'direct' => 'Напрямую',
-    'block' => 'Блокировать',
-    _ => 'Через прокси',
-  };
-  Future<void> editRule({int? index}) async {
-    final rules = (client.settings['rules'] as List<dynamic>? ?? [])
-        .map((r) => Map<String, dynamic>.from(r as Map))
-        .toList();
-    final existing = index == null ? null : rules[index];
-    var type = existing?['type'] as String? ?? 'domain';
-    var target = existing?['action'] as String? ?? 'direct';
-    final value = TextEditingController(
-      text: existing?['value'] as String? ?? '',
-    );
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialog) => AlertDialog(
-          title: Text(index == null ? 'Добавить правило' : 'Изменить правило'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: type,
-                  decoration: const InputDecoration(labelText: 'Условие'),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'domain',
-                      child: Text('Домен и поддомены'),
-                    ),
-                    DropdownMenuItem(value: 'cidr', child: Text('IP / CIDR')),
-                    DropdownMenuItem(
-                      value: 'process',
-                      child: Text('Имя процесса'),
-                    ),
-                  ],
-                  onChanged: (v) => setDialog(() => type = v ?? 'domain'),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: value,
-                  decoration: InputDecoration(
-                    labelText: 'Значение',
-                    hintText: switch (type) {
-                      'cidr' => '192.168.0.0/16',
-                      'process' => 'firefox',
-                      _ => 'example.org',
-                    },
-                  ),
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  initialValue: target,
-                  decoration: const InputDecoration(labelText: 'Действие'),
-                  items: const [
-                    DropdownMenuItem(value: 'direct', child: Text('Напрямую')),
-                    DropdownMenuItem(
-                      value: 'proxy',
-                      child: Text('Через прокси'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'block',
-                      child: Text('Блокировать'),
-                    ),
-                  ],
-                  onChanged: (v) => setDialog(() => target = v ?? 'direct'),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Сохранить'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (result == true) {
-      await action(() async {
-        final rule = {
-          'action': target,
-          'type': type,
-          'value': value.text.trim(),
-        };
-        if (index == null) {
-          rules.add(rule);
-        } else {
-          rules[index] = rule;
-        }
-        await client.saveSettings({'rules': rules});
-      });
-    }
-    value.dispose();
   }
 
   List<Widget> logsPage() => [

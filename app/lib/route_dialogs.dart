@@ -1,0 +1,350 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'client.dart';
+import 'route_profiles.dart';
+import 'route_rules.dart';
+
+Widget _field(
+  String label, {
+  required ValueChanged<String> change,
+  String initial = '',
+  String? hint,
+  int lines = 1,
+}) => TextFormField(
+  key: ValueKey(label),
+  initialValue: initial,
+  decoration: InputDecoration(
+    labelText: label,
+    hintText: hint,
+    floatingLabelBehavior: FloatingLabelBehavior.always,
+  ),
+  autocorrect: false,
+  enableSuggestions: false,
+  minLines: lines,
+  maxLines: lines == 1 ? 1 : 7,
+  onChanged: change,
+);
+
+Widget _select(
+  String label,
+  Map<String, String> options,
+  String? value,
+  ValueChanged<String> change,
+) => DropdownButtonFormField<String>(
+  key: ValueKey((label, value)),
+  isExpanded: true,
+  itemHeight: null,
+  initialValue: value,
+  decoration: InputDecoration(labelText: label),
+  items: [
+    for (final e in options.entries)
+      DropdownMenuItem(
+        value: e.key,
+        child: Text(e.value, overflow: TextOverflow.ellipsis, maxLines: 2),
+      ),
+  ],
+  onChanged: (v) {
+    if (v != null) change(v);
+  },
+);
+
+// Keep the actions scrollable together with the fields on landscape phones
+// with an open keyboard. Only validated values are returned to the editor.
+class _FormDialog extends StatelessWidget {
+  const _FormDialog(this.title, this.fields, this.action, this.submit);
+  final String title, action;
+  final List<Widget> fields;
+  final VoidCallback submit;
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    insetPadding: const EdgeInsets.all(12),
+    constraints: const BoxConstraints(maxWidth: 520),
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 16,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleLarge),
+          ...fields,
+          Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(onPressed: submit, child: Text(action)),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+Widget _error(BuildContext context, String message) =>
+    Text(message, style: TextStyle(color: Theme.of(context).colorScheme.error));
+
+Future<RouteRule?> editRouteRule(
+  BuildContext context,
+  VelumClient client, {
+  RouteRule? existing,
+}) {
+  final types = {...routeTypes};
+  if (client.androidVpn) types.remove('process');
+  for (final key in ['geoip', 'geosite']) {
+    if (client.routeCatalog[key]?.isNotEmpty != true) types.remove(key);
+  }
+  var type = existing?['type'] ?? 'domain';
+  var value = existing?['value'] ?? '';
+  var action = existing?['action'] ?? 'direct';
+  String? error;
+  if (!types.containsKey(type)) {
+    error = 'Набор не установлен. Выберите другой тип правила или установите геобазу.';
+    type = 'domain';
+    value = '';
+  }
+  return showDialog<RouteRule>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, refresh) {
+        final options = type == 'protocol'
+            ? routeProtocols
+            : client.routeCatalog[type]?.toList();
+        const hints = {
+          'domain': 'example.org',
+          'ip': '192.0.2.1',
+          'cidr': '192.0.2.0/24',
+          'port': '443 или 1000-1100',
+          'process': 'Имя или путь Linux',
+        };
+        return _FormDialog(
+          existing == null ? 'Новое правило' : 'Изменить правило',
+          [
+            _select(
+              'Условие',
+              types,
+              type,
+              (v) => refresh(() {
+                type = v;
+                value = '';
+                error = null;
+              }),
+            ),
+            if (options != null)
+              _select(
+                'Значение',
+                {for (final option in options) option: option},
+                options.contains(value) ? value : null,
+                (v) => refresh(() => value = v),
+              )
+            else
+              _field(
+                routeTypes[type]!,
+                initial: value,
+                hint: hints[type],
+                change: (v) => value = v,
+              ),
+            _select(
+              'Действие',
+              routeActions,
+              action,
+              (v) => refresh(() => action = v),
+            ),
+            if (type == 'protocol')
+              const Text(
+                'TCP и UDP сопоставляются по транспорту. Остальные протоколы ядро определяет по трафику. DNS перехватывается раньше правил.',
+              ),
+            if (type == 'process')
+              const Text(
+                'Укажите точное имя исполняемого файла или абсолютный путь в Linux.',
+              ),
+            if (error != null) _error(context, error!),
+          ],
+          'Сохранить',
+          () {
+            try {
+              final result = validateRouteRule(
+                {'type': type, 'action': action, 'value': value},
+                android: client.androidVpn,
+                catalog: client.routeCatalog,
+              );
+              Navigator.pop(context, result);
+            } on FormatException catch (e) {
+              refresh(() => error = e.message);
+            }
+          },
+        );
+      },
+    ),
+  );
+}
+
+Future<void> showRoutePreview(
+  BuildContext context,
+  VelumClient client,
+  RouteProfile profile,
+) {
+  final values = <String, String>{};
+  String? result, error;
+  final enabled = profile.mode == 'rules';
+  return showDialog<void>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, refresh) {
+        void change(String key, String value) {
+          values[key] = value;
+          if (result != null || error != null) {
+            refresh(() {
+              result = null;
+              error = null;
+            });
+          }
+        }
+
+        Widget protocol(String title, String key, Iterable<String> options) =>
+            _select(
+              title,
+              {'': 'Не указан', for (final s in options) s: s},
+              values[key] ?? '',
+              (v) => change(key, v),
+            );
+        return _FormDialog(
+          'Симуляция маршрута',
+          [
+            Text(
+              'Локальный расчёт по заполненным полям. Без сетевого запроса и определения протокола. DNS перехватывается до правил.${enabled ? '' : ' В глобальном режиме действуют только прямые исключения.'}',
+            ),
+            for (final (key, label, hint) in [
+              ('domain', 'Домен', 'www.example.org'),
+              ('ip', 'IP-адрес', '192.0.2.1'),
+              ('port', 'Порт', '443'),
+            ])
+              _field(label, hint: hint, change: (v) => change(key, v)),
+            protocol('Транспорт', 'transport', routeProtocols.take(2)),
+            protocol('Протокол', 'protocol', routeProtocols.skip(2)),
+            if (!client.androidVpn)
+              _field('Процесс', change: (v) => change('process', v)),
+            if (result != null)
+              Text(result!, style: Theme.of(context).textTheme.titleMedium),
+            if (error != null) _error(context, error!),
+          ],
+          'Проверить',
+          () {
+            try {
+              final message = previewRoute(
+                enabled ? profile.rules : [],
+                domain: values['domain'] ?? '',
+                ip: values['ip'] ?? '',
+                port: values['port'] ?? '',
+                protocol: values['protocol'] ?? '',
+                transport: values['transport'] ?? '',
+                process: values['process'] ?? '',
+                exclusions: client.exclusions,
+              );
+              refresh(() => result = message);
+            } on FormatException catch (e) {
+              refresh(() => error = e.message);
+            }
+          },
+        );
+      },
+    ),
+  );
+}
+
+Future<String?> routeText(
+  BuildContext context,
+  String title,
+  String label, {
+  String initial = '',
+  String? info,
+  int lines = 1,
+  String action = 'Сохранить',
+  String Function(String)? validate,
+}) {
+  var text = initial;
+  String? error;
+  return showDialog<String>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, refresh) => _FormDialog(
+        title,
+        [
+          if (info != null) Text(info),
+          _field(
+            label,
+            initial: initial,
+            lines: lines,
+            change: (v) => text = v,
+          ),
+          if (error != null) _error(context, error!),
+        ],
+        action,
+        () {
+          try {
+            final result = validate?.call(text) ?? text;
+            Navigator.pop(context, result);
+          } on FormatException catch (e) {
+            refresh(() => error = e.message);
+          }
+        },
+      ),
+    ),
+  );
+}
+
+Future<void> exportRouteProfile(BuildContext context, RouteProfile profile) {
+  final json = profile.export();
+  return showDialog<void>(
+    context: context,
+    builder: (context) => _FormDialog(
+      'Экспорт профиля',
+      [
+        const Text(
+          'В JSON входят имя, режим и правила. Проверьте адреса и имена процессов перед передачей.',
+        ),
+        SelectableText(
+          json,
+          style: const TextStyle(fontFamily: 'ArenaMono', fontSize: 13),
+        ),
+      ],
+      'Скопировать JSON',
+      () async {
+        try {
+          await Clipboard.setData(ClipboardData(text: json));
+          if (context.mounted) Navigator.pop(context);
+        } catch (_) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Не удалось скопировать JSON.')),
+            );
+          }
+        }
+      },
+    ),
+  );
+}
+
+Future<bool> confirmRouteAction(
+  BuildContext context,
+  String title,
+  String message,
+  String action,
+) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => _FormDialog(
+        title,
+        [Text(message)],
+        action,
+        () => Navigator.pop(context, true),
+      ),
+    ) ??
+    false;
