@@ -1,0 +1,196 @@
+import 'dart:convert';
+
+/// Extract a single, self-contained VLESS transport per record. Remote JSON
+/// must never become the configuration of a local or privileged VPN process.
+List<String> xrayLinks(String input) {
+  Object? decoded;
+  try {
+    decoded = jsonDecode(input);
+  } catch (_) {
+    throw const FormatException('Подписка содержит повреждённый JSON.');
+  }
+  final rows = decoded is List ? decoded : [decoded];
+  if (rows.isEmpty || rows.length > 500) {
+    throw const FormatException('Допустимо от 1 до 500 профилей.');
+  }
+  final links = <String>[];
+  for (final row in rows) {
+    try {
+      links.add(_link(row));
+    } catch (_) {
+      // Type errors and URI parser messages can include passwords or keys.
+      throw FormatException(
+        'Импорт отменён. JSON-профиль ${links.length + 1} из ${rows.length} содержит неизвестные или несовместимые настройки. Нужен один VLESS TCP или XHTTP с TLS либо Reality.',
+      );
+    }
+  }
+  return links;
+}
+
+typedef _Object = Map<String, dynamic>;
+
+void _require(bool valid) {
+  if (!valid) throw const FormatException();
+}
+
+_Object _fields(Object? object, String keys) {
+  final row = object as _Object;
+  final supported = keys.split(' ').toSet();
+  _require(row.keys.every(supported.contains));
+  return row;
+}
+
+String _text(Object? value) {
+  final text = (value ?? '') as String;
+  _require(!text.contains(RegExp(r'[\x00-\x1f\x7f]')));
+  return text;
+}
+
+String _link(Object? row) {
+  final record = row as _Object;
+  final _Object out;
+  if (record.containsKey('outbounds')) {
+    _fields(record, 'remarks name outbounds log');
+    final items = record['outbounds'] as List;
+    // Conventional unused default outbounds have no effect without routing.
+    _require(items.isNotEmpty && items.length <= 3);
+    for (final extra in items.skip(1)) {
+      final item = _fields(extra, 'tag protocol settings');
+      _require(
+        ['freedom', 'blackhole'].contains(item['protocol']) &&
+            (item['settings'] == null || (item['settings'] as Map).isEmpty),
+      );
+    }
+    out = items.first as _Object;
+  } else {
+    out = record;
+  }
+  _fields(out, 'tag remarks name protocol settings streamSettings mux');
+  _require(out['protocol'] == 'vless');
+  if (out['mux'] != null) _require((out['mux'] as _Object)['enabled'] == false);
+  final settings = _fields(out['settings'], 'vnext');
+  final peer = _fields(
+    (settings['vnext'] as List).single,
+    'address port users',
+  );
+  final user = _fields(
+    (peer['users'] as List).single,
+    'id encryption flow email level',
+  );
+  final id = _text(user['id']);
+  _require(
+    RegExp(
+      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+    ).hasMatch(id),
+  );
+  _require((user['encryption'] ?? 'none') == 'none');
+  final server = _text(peer['address']);
+  final port = int.tryParse('${peer["port"]}') ?? 0;
+  _require(
+    port > 0 &&
+        port <= 65535 &&
+        server.isNotEmpty &&
+        !server.contains(RegExp(r'[\s#@/?%\\]')),
+  );
+  final stream = _fields(
+    out['streamSettings'],
+    'network security tlsSettings realitySettings tcpSettings rawSettings xhttpSettings splithttpSettings',
+  );
+  final transport = stream['network'] ?? 'tcp';
+  final tcp = ['tcp', 'raw'].contains(transport);
+  _require(tcp || ['xhttp', 'splithttp'].contains(transport));
+  final security = _text(stream['security']);
+  final reality = security == 'reality';
+  _require(reality || security == 'tls');
+  final query = <String, String>{
+    'type': tcp ? 'tcp' : 'xhttp',
+    'security': security,
+    'encryption': 'none',
+  };
+  void add(String key, Object? value) {
+    final text = _text(value);
+    if (text.isNotEmpty) query[key] = text;
+  }
+
+  final flow = _text(user['flow']);
+  _require(flow.isEmpty || tcp && flow == 'xtls-rprx-vision');
+  add('flow', flow);
+  final config = _fields(
+    stream['${security}Settings'] ?? <String, dynamic>{},
+    reality
+        ? 'serverName fingerprint publicKey password shortId show spiderX'
+        : 'serverName fingerprint alpn allowInsecure',
+  );
+  _require(stream[reality ? 'tlsSettings' : 'realitySettings'] == null);
+  add('sni', config['serverName']);
+  add('fp', config['fingerprint']);
+  if (reality) {
+    final key = _text(config['publicKey'] ?? config['password']);
+    _require(config['password'] == null || config['password'] == key);
+    _require(
+      query.containsKey('sni') &&
+          RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(key) &&
+          base64Url.decode(base64Url.normalize(key)).length == 32,
+    );
+    _require(_text(config['spiderX']).isEmpty);
+    _require(
+      RegExp(r'^(?:[\da-fA-F]{2}){0,8}$').hasMatch(_text(config['shortId'])),
+    );
+    add('pbk', key);
+    add('sid', config['shortId']);
+  } else {
+    _require((config['allowInsecure'] ?? false) == false);
+    if (config['alpn'] != null) {
+      final protocols = (config['alpn'] as List).cast<String>();
+      _require(protocols.every((p) => p.isNotEmpty && !p.contains(',')));
+      add('alpn', protocols.join(','));
+    }
+  }
+  final specific = stream.entries
+      .where(
+        (e) =>
+            e.key.endsWith('Settings') &&
+            e.key != '${security}Settings' &&
+            e.value != null,
+      )
+      .toList();
+  if (specific.isNotEmpty) {
+    final value = specific.single;
+    if (tcp) {
+      _require(['tcpSettings', 'rawSettings'].contains(value.key));
+      final tcpOptions = _fields(value.value, 'header');
+      if (tcpOptions['header'] != null) {
+        _require(_fields(tcpOptions['header'], 'type')['type'] == 'none');
+      }
+    } else {
+      _require(['xhttpSettings', 'splithttpSettings'].contains(value.key));
+      final options = _fields(value.value, 'mode path host');
+      final mode = _text(options['mode']);
+      _require(
+        ['', 'auto', 'packet-up', 'stream-up', 'stream-one'].contains(mode),
+      );
+      add('mode', mode);
+      add('path', options['path']);
+      add('host', options['host']);
+    }
+  }
+  final name =
+      [
+            record['remarks'],
+            record['name'],
+            out['remarks'],
+            out['name'],
+            out['tag'],
+          ]
+          .map(_text)
+          .firstWhere((value) => value.trim().isNotEmpty, orElse: () => server);
+  _require(name.length <= 200);
+  return Uri(
+    scheme: 'vless',
+    userInfo: id,
+    host: server,
+    port: port,
+    queryParameters: query,
+    fragment: name.isEmpty ? server : name,
+  ).toString();
+}
