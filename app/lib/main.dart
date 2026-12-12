@@ -20,6 +20,7 @@ import 'arena_inspector.dart';
 import 'arena_icons.dart';
 import 'tray_service.dart';
 import 'exit_dialogs.dart';
+import 'wireguard.dart';
 
 void main() =>
     runApp(Platform.isAndroid ? const MobileApp() : const VelumApp());
@@ -1142,19 +1143,25 @@ class _HomeState extends State<Home> {
                   p.favorite ? 'Убрать из избранного' : 'В избранное',
                 ),
               ),
-              const PopupMenuItem(value: 'ping', child: Text('Проверить TCP')),
-              const PopupMenuItem(
-                value: 'copy',
-                child: Text('Скопировать ссылку'),
-              ),
+              if (p.tcpProbeSupported)
+                const PopupMenuItem(
+                  value: 'ping',
+                  child: Text('Проверить TCP'),
+                ),
+              if (!p.wireGuard)
+                const PopupMenuItem(
+                  value: 'copy',
+                  child: Text('Скопировать ссылку'),
+                ),
               const PopupMenuItem(
                 value: 'rename',
                 child: Text('Переименовать'),
               ),
-              const PopupMenuItem(
-                value: 'edit',
-                child: Text('Изменить профиль'),
-              ),
+              if (!p.wireGuard)
+                const PopupMenuItem(
+                  value: 'edit',
+                  child: Text('Изменить профиль'),
+                ),
               const PopupMenuDivider(),
               PopupMenuItem(
                 value: 'delete',
@@ -1187,6 +1194,7 @@ class _HomeState extends State<Home> {
         final name = await textDialog('Название сервера', 'Название', p.name);
         if (name != null) await action(() => client.rename(index, name));
       case 'edit':
+        if (p.wireGuard) return;
         if (running && index == client.selected) {
           setState(
             () => noticeError =
@@ -1239,6 +1247,11 @@ class _HomeState extends State<Home> {
             const SizedBox(height: 12),
             TextField(
               controller: input,
+              inputFormatters: [
+                TextInputFormatter.withFunction(
+                  (old, next) => isWireGuardText(next.text) ? old : next,
+                ),
+              ],
               minLines: 3,
               maxLines: 6,
               enabled: !importing,
@@ -1284,6 +1297,11 @@ class _HomeState extends State<Home> {
                             Clipboard.kTextPlain,
                           );
                           if (mounted && value != null) {
+                            if (isWireGuardText(value.text ?? '')) {
+                              throw const FormatException(
+                                'Для WireGuard используйте «Добавить» → «Файл».',
+                              );
+                            }
                             setState(() => input.text = value.text ?? '');
                           }
                         }),
@@ -1863,6 +1881,13 @@ class _HomeState extends State<Home> {
     success: 'Настройка сохранена',
   );
   Future<void> backupExport() async {
+    if (client.profiles.any((p) => p.wireGuard) &&
+        !await confirm(
+          'Сохранить ключи WireGuard?',
+          'Полная копия содержит закрытые ключи без шифрования. Сохраните её в защищённом месте.',
+        )) {
+      return;
+    }
     final location = await getSaveLocation(
       suggestedName: 'velum-backup.json',
       acceptedTypeGroups: const [
@@ -1925,7 +1950,13 @@ class _HomeState extends State<Home> {
       if (await file.length() > 1024 * 1024) {
         throw const FormatException('Файл больше 1 МБ.');
       }
-      input.text = await file.readAsString();
+      final value = await file.readAsString();
+      if (isWireGuardText(value)) {
+        throw const FormatException(
+          'Для WireGuard используйте «Добавить» → «Файл».',
+        );
+      }
+      input.text = value;
     });
   }
 

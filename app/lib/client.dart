@@ -15,6 +15,7 @@ import 'route_profiles.dart';
 import 'route_rules.dart';
 import 'system_proxy.dart';
 import 'windows_service_install.dart';
+import 'wireguard.dart';
 export 'models.dart';
 export 'system_proxy.dart';
 
@@ -498,10 +499,57 @@ class VelumClient extends ChangeNotifier {
     return result;
   }
 
+  // The daemon owns wg-quick parsing and X25519 validation. It returns
+  // only the numeric endpoint. Never send these credentials to a provider.
+  Future<Profile> _checkedWireGuard(String source) async {
+    if (androidVpn ||
+        !isWireGuardText(source) ||
+        InternetAddress.tryParse(apiBase.host)?.isLoopback != true) {
+      throw const FormatException(
+        'Для WireGuard нужен локальный .conf на компьютере.',
+      );
+    }
+    if (utf8.encode(source).length > wireGuardLimit) {
+      throw const FormatException('Файл WireGuard больше 64 КБ.');
+    }
+    final result = await _request('wireguard', {'config': source});
+    final endpoint = result['endpoint'];
+    if (endpoint is! String ||
+        !RegExp(r'^[0-9a-fA-F.:\[\]]+$').hasMatch(endpoint)) {
+      throw const FormatException('Служба не подтвердила профиль WireGuard.');
+    }
+    final payload = base64Url.encode(utf8.encode(source)).replaceAll('=', '');
+    return storedWireGuard('wireguard://$endpoint/$payload');
+  }
+
+  Future<void> importWireGuard(String source, {String? title}) async {
+    lastImportSummary = '';
+    final profile = await _checkedWireGuard(source);
+    if (_closing) return;
+    await _mutate(() {
+      if (profiles.any((p) => p.id == profile.id || p.uri == profile.uri)) {
+        throw const FormatException('Этот профиль WireGuard уже добавлен.');
+      }
+      if (profiles.length >= maxProfiles) {
+        throw const FormatException('Лимит — 500 профилей.');
+      }
+      profiles.add(
+        title == null
+            ? profile
+            : profile.copyWith(name: _cleanTitle(title), customName: true),
+      );
+    });
+  }
+
   Future<void> importText(String text, {String? title}) async {
     lastImportSummary = '';
     if (utf8.encode(text).length > maxImportBytes) {
       throw const FormatException('Данные больше 1 МБ.');
+    }
+    if (isWireGuardText(text)) {
+      throw const FormatException(
+        'Для WireGuard откройте «Добавить» и выберите .conf на компьютере.',
+      );
     }
     final payload = unwrapImport(text);
     final source = Uri.tryParse(payload);
@@ -911,6 +959,7 @@ class VelumClient extends ChangeNotifier {
   Future<void> edit(int index, String uri, String name) async {
     RangeError.checkValidIndex(index, profiles);
     final old = profiles[index];
+    if (old.wireGuard) throw const FormatException(wireGuardSecret);
     final parsed = parseProfile(uri, subscriptionId: old.subscriptionId);
     final clean = _cleanTitle(name);
     await _mutate(() {
@@ -927,6 +976,7 @@ class VelumClient extends ChangeNotifier {
   String exportProfile(int index) {
     RangeError.checkValidIndex(index, profiles);
     final profile = profiles[index];
+    if (profile.wireGuard) throw const FormatException(wireGuardSecret);
     if (isVmessJson(Uri.parse(profile.uri))) {
       final data = jsonDecode(
         utf8.decode(base64.decode(base64.normalize(profile.uri.substring(8)))),
@@ -965,7 +1015,7 @@ class VelumClient extends ChangeNotifier {
           continue;
         }
         int? ms;
-        if (['hy2', 'hysteria2'].contains(Uri.parse(profile.uri).scheme)) {
+        if (!profile.tcpProbeSupported) {
           final index = profiles.indexWhere((p) => p.id == id);
           if (index >= 0) {
             profiles[index] = profiles[index].copyWith(clearLatency: true);
@@ -1079,6 +1129,16 @@ class VelumClient extends ChangeNotifier {
       throw const FormatException('Это не резервная копия Velum.');
     }
     final document = _validatedDocument(decoded, retainLegacy: false);
+    for (final profile in document['profiles'] as List<Profile>) {
+      if (profile.wireGuard) {
+        final checked = await _checkedWireGuard(wireGuardConfig(profile.uri));
+        if (checked.uri != profile.uri) {
+          throw const FormatException(
+            'Адрес WireGuard в резервной копии не совпадает с профилем.',
+          );
+        }
+      }
+    }
     await _mutate(() {
       _applyDocument(document);
     }, allowRecovery: true);
@@ -1320,10 +1380,11 @@ class VelumClient extends ChangeNotifier {
           'Сервер ссылается на неизвестную подписку.',
         );
       }
-      var profile = parseProfile(
-        row['uri'] as String,
-        subscriptionId: subId as String?,
-      );
+      final raw = row['uri'] as String;
+      var profile =
+          !androidVpn && subId == null && raw.startsWith('wireguard://')
+          ? storedWireGuard(raw)
+          : parseProfile(raw, subscriptionId: subId as String?);
       var id = row['id'] is String && (row['id'] as String).isNotEmpty
           ? row['id'] as String
           : profile.id;
@@ -1504,12 +1565,15 @@ class VelumClient extends ChangeNotifier {
     if (_closing && path != 'disconnect' && path != 'status') {
       throw StateError('Velum client is closing');
     }
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 2)
+      ..findProxy = (_) => 'DIRECT';
     _httpClients.add(client);
     try {
       final request = await client
           .openUrl(body == null ? 'GET' : 'POST', apiBase.resolve(path))
           .timeout(const Duration(seconds: 3));
+      request.followRedirects = false;
       request.headers.set('Authorization', 'Bearer $_token');
       if (body != null) {
         request.headers.contentType = ContentType.json;

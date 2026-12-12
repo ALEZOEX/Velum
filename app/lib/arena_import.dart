@@ -8,6 +8,7 @@ import 'arena_icons.dart';
 import 'client.dart';
 import 'imports.dart' show maxImportBytes;
 import 'mobile_qr_import.dart';
+import 'wireguard.dart';
 
 Future<void> showArenaImport(
   BuildContext context,
@@ -31,6 +32,34 @@ class _ArenaImportState extends State<ArenaImport> {
   final input = TextEditingController();
   final name = TextEditingController();
   String? error;
+  String? wireGuard;
+
+  // Do not put an imported key into the text controller, undo history, or
+  // semantics tree. A private profile requires a separate explicit submit.
+  void capture(String value) {
+    final secret = isWireGuardText(value);
+    setState(() {
+      error = secret && mobile
+          ? 'WireGuard доступен только на компьютере.'
+          : null;
+      wireGuard = secret && !mobile ? value : null;
+      input.text = secret ? '' : value;
+    });
+  }
+
+  TextEditingValue filter(TextEditingValue old, TextEditingValue next) {
+    if (!isWireGuardText(next.text)) return next;
+    setState(() {
+      if (mobile) {
+        error = 'WireGuard доступен только на компьютере.';
+      } else {
+        wireGuard = next.text;
+        error = null;
+      }
+    });
+    return TextEditingValue.empty;
+  }
+
   bool busy = false;
   bool get mobile => widget.client.androidVpn;
   @override
@@ -112,12 +141,7 @@ class _ArenaImportState extends State<ArenaImport> {
       } else {
         value = await file.readAsString();
       }
-      if (mounted) {
-        setState(() {
-          input.text = value;
-          error = null;
-        });
-      }
+      if (mounted) capture(value);
     } catch (e) {
       if (mounted) {
         setState(
@@ -135,10 +159,13 @@ class _ArenaImportState extends State<ArenaImport> {
       error = null;
     });
     try {
-      await widget.client.importText(
-        input.text,
-        title: name.text.trim().isEmpty ? null : name.text.trim(),
-      );
+      final title = name.text.trim().isEmpty ? null : name.text.trim();
+      final config = wireGuard;
+      if (config != null) {
+        await widget.client.importWireGuard(config, title: title);
+      } else {
+        await widget.client.importText(input.text, title: title);
+      }
       if (!mounted) return;
       final summary = widget.client.lastImportSummary;
       if (mobile && summary.isNotEmpty) {
@@ -165,10 +192,13 @@ class _ArenaImportState extends State<ArenaImport> {
     final text = input.text.trim();
     final isSub = text.startsWith('https://');
     final detected =
+        wireGuard != null ||
         isSub ||
         RegExp(r'^(vless|vmess|trojan|ss|hy2|hysteria2|socks5?|https?)://')
             .hasMatch(text);
-    final badge = isSub
+    final badge = wireGuard != null
+        ? 'WG'
+        : isSub
         ? 'SUB'
         : detected
         ? text.split(':').first.toUpperCase()
@@ -319,7 +349,7 @@ class _ArenaImportState extends State<ArenaImport> {
                     ),
                   ),
                   TextButton(
-                    onPressed: busy ? null : () => setState(input.clear),
+                    onPressed: busy ? null : () => capture(''),
                     child: const Text(
                       'Очистить',
                       style: TextStyle(fontSize: 12),
@@ -327,24 +357,32 @@ class _ArenaImportState extends State<ArenaImport> {
                   ),
                 ],
               ),
-              TextField(
-                key: const ValueKey('arena-import-input'),
-                controller: input,
-                minLines: 3,
-                maxLines: 5,
-                enableSuggestions: false,
-                autocorrect: false,
-                enableIMEPersonalizedLearning: false,
-                onChanged: (_) => setState(() {}),
-                style: TextStyle(
-                  fontFamily: 'ArenaMono',
-                  color: acid,
-                  fontSize: 12,
+              if (wireGuard != null)
+                const Text(
+                  '$wireGuardHint\nКлючи хранятся в локальном профиле и полной резервной копии. Не передавайте эти файлы.',
+                )
+              else
+                TextField(
+                  inputFormatters: [TextInputFormatter.withFunction(filter)],
+                  key: const ValueKey('arena-import-input'),
+                  controller: input,
+                  minLines: 3,
+                  maxLines: 5,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  enableIMEPersonalizedLearning: false,
+                  onChanged: (_) => setState(() {}),
+                  style: TextStyle(
+                    fontFamily: 'ArenaMono',
+                    color: acid,
+                    fontSize: 12,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: mobile
+                        ? 'https://sub..../ваш-ключ или vless://...'
+                        : 'Ссылка или WireGuard .conf',
+                  ),
                 ),
-                decoration: const InputDecoration(
-                  hintText: 'https://sub..../ваш-ключ или vless://...',
-                ),
-              ),
               const SizedBox(height: 12),
               Row(
                 children: [
@@ -364,11 +402,7 @@ class _ArenaImportState extends State<ArenaImport> {
                                     final data = await Clipboard.getData(
                                       'text/plain',
                                     );
-                                    if (mounted) {
-                                      setState(
-                                        () => input.text = data?.text ?? '',
-                                      );
-                                    }
+                                    if (mounted) capture(data?.text ?? '');
                                   } else if (mobile && item.$1 == 'ScanLine') {
                                     await pickMobileQr();
                                   } else {
@@ -440,7 +474,9 @@ class _ArenaImportState extends State<ArenaImport> {
                 ),
               const SizedBox(height: 18),
               FilledButton(
-                onPressed: busy || text.isEmpty ? null : submit,
+                onPressed: busy || (text.isEmpty && wireGuard == null)
+                    ? null
+                    : submit,
                 style: FilledButton.styleFrom(
                   shape: const StadiumBorder(),
                   padding: const EdgeInsets.symmetric(vertical: 14),
@@ -448,6 +484,8 @@ class _ArenaImportState extends State<ArenaImport> {
                 child: Text(
                   busy
                       ? 'Добавление...'
+                      : wireGuard != null
+                      ? 'Добавить WireGuard'
                       : isSub
                       ? 'Добавить провайдера'
                       : 'Добавить сервер',

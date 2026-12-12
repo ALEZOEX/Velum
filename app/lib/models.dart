@@ -44,8 +44,9 @@ class Profile {
   // Matches the first eight SHA-256 bytes returned by the VPN service.
   String get fingerprint =>
       sha256.convert(utf8.encode(uri)).toString().substring(0, 16);
+  bool get wireGuard => uri.startsWith('wireguard://');
   bool get tcpProbeSupported =>
-      !['hy2', 'hysteria2'].contains(Uri.parse(uri).scheme);
+      !wireGuard && !['hy2', 'hysteria2'].contains(Uri.parse(uri).scheme);
   String get protocol {
     final scheme = Uri.parse(uri).scheme;
     return (scheme == 'hy2' ? 'hysteria2' : scheme).toUpperCase();

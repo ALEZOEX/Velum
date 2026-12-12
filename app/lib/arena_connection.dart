@@ -646,7 +646,9 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     final isSelected =
         selected?.id == profile.id && !client.activeProfileMismatch;
     final uri = Uri.tryParse(profile.uri);
-    final transport = uri?.queryParameters['type'] ?? 'TCP';
+    final transport = profile.wireGuard
+        ? 'UDP'
+        : uri?.queryParameters['type'] ?? 'TCP';
     final secure = uri?.queryParameters['security'] ?? '';
     final flow = (uri?.queryParameters['flow'] ?? '').contains('vision')
         ? 'VISION'
