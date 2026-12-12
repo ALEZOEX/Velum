@@ -53,3 +53,13 @@ func TestDomainDNSOrder(t *testing.T) {
 	s.RouteMode = "global"
 	check([]any{})
 }
+
+func TestRejectInvalidResolverBeforeSwitch(t *testing.T) {
+	for _, raw := range []string{"0.0.0.0", "224.0.0.1", "udp://[::]:53", "tcp://[ff02::1]:53", "https://[::ffff:0.0.0.0]/dns-query"} {
+		for _, action := range []string{"proxy", "direct"} {
+			if _, err := profile.DNSServer(raw, "test", action); err == nil {
+				t.Errorf("accepted %q for %s", raw, action)
+			}
+		}
+	}
+}

@@ -336,6 +336,9 @@ def rejected_switches(folder, api, current, candidate):
         bad_rule = {'action': 'direct', 'type': 'cidr', 'value': '198.19.0.2/99'}
         for reason, body in [
             ('DNS', {'uri': candidate, 'settings': {'dns': 'local'}}),
+            ('DNS', {'uri': candidate, 'settings': {
+                'directDns': 'udp://224.0.0.1:53', 'routeMode': 'rules',
+                'rules': [{'action': 'direct', 'type': 'domain', 'value': 'order.test'}]}}),
             ('CIDR', {'uri': candidate, 'settings': {'routeMode': 'rules', 'rules': [bad_rule]}}),
             ('UUID', {'uri': 'vless://invalid@198.18.0.2:8445'}),
         ]:

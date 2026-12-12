@@ -130,8 +130,12 @@ func DNSServer(value, tag, detour string) (map[string]any, error) {
 	if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("Некорректный DNS-сервер")
 	}
-	if net.ParseIP(u.Hostname()) == nil {
+	ip := net.ParseIP(u.Hostname())
+	if ip == nil {
 		return nil, errors.New("Для bootstrap DNS задайте IP сервера, а имя TLS — настройкой сервера")
+	}
+	if ip.IsUnspecified() || ip.IsMulticast() {
+		return nil, errors.New("Укажите конкретный IP-адрес DNS-сервера без групповой рассылки")
 	}
 	if u.Scheme != "https" && u.Scheme != "tls" && u.Scheme != "udp" && u.Scheme != "tcp" {
 		return nil, errors.New("DNS: доступны HTTPS, TLS, UDP и TCP")
