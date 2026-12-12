@@ -133,6 +133,9 @@ class Origin(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
     def do_GET(self):
+        if getattr(self.server, 'receipts', None):
+            with self.server.receipts.open('a') as log:
+                print(self.path, file=log)
         data = json.dumps({'peer': self.client_address[0], 'path': self.path}).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(data)))
@@ -472,6 +475,27 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     assert not set(blocked).intersection(received), 'Rejected UDP reached the server'
 
 
+def sni_handshake_server(folder):
+    """Observe the mirrored ClientHello at the local Reality handshake target."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / 'cert.pem', folder / 'key.pem')
+
+    def observe(_sock, name, _ctx):
+        with (folder / 'sni.log').open('a') as log:
+            print(name, file=log)
+
+    context.sni_callback = observe
+
+    class Handshake(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.settimeout(5)
+            # Authenticated Reality takes over the handshake before it completes.
+            with contextlib.suppress(OSError), context.wrap_socket(self.request, server_side=True):
+                pass
+
+    return socketserver.ThreadingTCPServer(('127.0.0.1', 9443), Handshake)
+
+
 def peer(folder):
     require_isolation(is_peer=True)
     wait_for(lambda: (folder / 'network-ready').exists())
@@ -481,11 +505,14 @@ def peer(folder):
     try:
         class IPv6Server(http.server.ThreadingHTTPServer):
             address_family = socket.AF_INET6
+        observe_sni = (folder / 'sni-only').exists()
         targets = ['198.19.0.2', '198.20.0.2']
         if (folder / 'geo-peer').exists():
             targets.append('2.16.20.1')
         for cls, address in [(http.server.ThreadingHTTPServer, (ip, 8080)) for ip in targets] + [(IPv6Server, (ip, 8080)) for ip in ['fd00:19::2', 'fd00:20::2']]:
             server = cls(address, Origin)
+            if observe_sni:
+                server.receipts = folder / 'origin.log'
             servers.append(server)
             threading.Thread(target=server.serve_forever, daemon=True).start()
         echo = socketserver.UDPServer(('198.19.0.2', 8080), RouteEcho)
@@ -501,8 +528,13 @@ def peer(folder):
         threading.Thread(target=dns.serve_forever, daemon=True).start()
         cfg = {'log': {'level': 'info'}, 'inbounds': [
             {'type': 'hysteria2', 'listen': os.environ.get('VELUM_TEST_ENDPOINT_LISTEN', '198.18.0.2'), 'listen_port': 8443, 'users': [{'password': 'velum-local-test'}], 'tls': {'enabled': True, 'certificate_path': str(folder / 'cert.pem'), 'key_path': str(folder / 'key.pem')}},
-            {'type': 'http', 'listen': '127.0.0.1', 'listen_port': 9443, 'tls': {'enabled': True, 'certificate_path': str(folder / 'cert.pem'), 'key_path': str(folder / 'key.pem')}}
         ], 'outbounds': [{'type': 'direct'}]}
+        if observe_sni:
+            handshake = sni_handshake_server(folder)
+            servers.append(handshake)
+            threading.Thread(target=handshake.serve_forever, daemon=True).start()
+        else:
+            cfg['inbounds'].append({'type': 'http', 'listen': '127.0.0.1', 'listen_port': 9443, 'tls': {'enabled': True, 'certificate_path': str(folder / 'cert.pem'), 'key_path': str(folder / 'key.pem')}})
         cfg['inbounds'].append({'type': 'vless', 'listen': os.environ.get('VELUM_TEST_ENDPOINT_LISTEN', '198.18.0.2'), 'listen_port': 8444, 'users': [{'uuid': '00000000-0000-4000-8000-000000000001', 'flow': 'xtls-rprx-vision'}], 'tls': {'enabled': True, 'server_name': 'localhost', 'reality': {'enabled': True, 'private_key': (folder / 'reality-private').read_text(), 'short_id': ['abcd'], 'handshake': {'server': '127.0.0.1', 'server_port': 9443}}}})
         path = folder / 'server.json'
         path.write_text(json.dumps(cfg))
@@ -714,7 +746,52 @@ def active_profile_switches(folder, api, vision, xhttp, baseline, daemon, switch
         return measure_switches(daemon, api, switch, vision, xhttp, switch_cycles)
 
 
-def isolated(switch_cycles=0, geo_dir=None):
+def check_reality_sni(folder, api, vision, xhttp, baseline):
+    sni_log = folder / 'sni.log'
+    origin_log = folder / 'origin.log'
+    sni_log.touch()
+    origin_log.touch()
+
+    for label, good, engine in [('vision', vision, 'sing-box'), ('xhttp', xhttp, 'sing-box+xray')]:
+        # Keep the dialled IP, port, public key and short ID fixed. A wrong name
+        # can still produce a running local TUN, so require a real HTTP receipt.
+        for step, key, name in [
+            ('valid', 'sni', 'localhost'),
+            ('wrong', 'sni', f'wrong-{label}.invalid'),
+            ('alias', 'sni=&serverName', 'localhost'),
+            ('wrong-alias', 'sni=&serverName', f'wrong-alias-{label}.invalid'),
+            ('recovered', 'sni', 'localhost'),
+        ]:
+            uri = good.replace('sni=localhost', f'{key}={name}')
+            start = len(sni_log.read_text().splitlines())
+            path = f'sni-{label}-{step}'
+            status = api('connect', {'uri': uri})
+            assert status['state'] == 'running' and status['mode'] == 'tun' and status['engine'] == engine, status
+            assert status['activeProfile'] == hashlib.sha256(uri.encode()).hexdigest()[:16], status
+            assert status['endpoint']['ip'] == '198.18.0.2', status
+            if name != 'localhost':
+                try:
+                    http_proof('198.19.0.2', path, timeout=4)
+                except urllib.error.HTTPError:
+                    raise
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError('HTTP succeeded with an incorrect Reality SNI')
+            else:
+                proof = http_proof('198.19.0.2', path, timeout=SWITCH_HTTP_TIMEOUT)
+                assert proof == {'peer': '198.19.0.2', 'path': '/' + path}, proof
+            assert api('disconnect', {})['state'] == 'disconnected'
+            wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
+            assert routing_snapshot() == baseline, 'SNI fixture left stale routes or rules'
+            observed = sni_log.read_text().splitlines()[start:]
+            assert set(observed) == {name}, (path, observed)
+            reached = '/' + path in origin_log.read_text().splitlines()
+            assert reached == (name == 'localhost'), (path, reached)
+            print(f'PASS {path}: {engine} ClientHello SNI={name}, origin reached={reached}', flush=True)
+
+
+def isolated(switch_cycles=0, geo_dir=None, sni_only=False):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -722,6 +799,8 @@ def isolated(switch_cycles=0, geo_dir=None):
     run('mount', '-t', 'tmpfs', '-o', 'mode=0755', 'tmpfs', '/run')
     with tempfile.TemporaryDirectory(prefix='velum-network-') as tmp:
         folder = Path(tmp)
+        if sni_only:
+            (folder / 'sni-only').touch()
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', str(folder / 'key.pem'), '-out', str(folder / 'cert.pem'), '-days', '1', '-subj', '/CN=Velum network test', '-addext', 'subjectAltName=DNS:localhost,IP:198.18.0.2,IP:1.1.1.1'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         keys = run(str(CORE), 'generate', 'reality-keypair').splitlines()
         private = next(line.split(':', 1)[1].strip() for line in keys if line.startswith('PrivateKey:'))
@@ -776,6 +855,10 @@ def isolated(switch_cycles=0, geo_dir=None):
                 assert code == expected, (path, code, payload)
                 return payload
             wait_for(lambda: api('status'), daemon)
+            vless = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8444?security=reality&type=tcp&sni=localhost&pbk={public}&sid=abcd&flow=xtls-rprx-vision'
+            xhttp = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8445?security=reality&type=xhttp&sni=localhost&pbk={public}&sid=abcd&path=%2Fxhttp-test&mode=auto&fp=chrome'
+            if sni_only:
+                return check_reality_sni(folder, api, vless, xhttp + '&host=http-only.invalid', baseline)
             result = api('connect', {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost'})
             assert result['state'] == 'running', result
             for address in ('198.19.0.2', 'fd00:19::2'):
@@ -895,8 +978,6 @@ def isolated(switch_cycles=0, geo_dir=None):
             print('PASS block rules retain precedence over CIDR exclusions', flush=True)
             assert api('disconnect', {})['state'] == 'disconnected'
             assert routing_snapshot() == baseline, 'extra=' + str(set(routing_snapshot())-set(baseline)) + '; missing=' + str(set(baseline)-set(routing_snapshot()))
-            vless = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8444?security=reality&type=tcp&sni=localhost&pbk={public}&sid=abcd&flow=xtls-rprx-vision'
-            xhttp = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8445?security=reality&type=xhttp&sni=localhost&pbk={public}&sid=abcd&path=%2Fxhttp-test&mode=auto&fp=chrome'
             run('nft', 'add', 'table', 'ip', 'velum_fixture')
             metrics = active_profile_switches(folder, api, vless, xhttp, baseline, daemon, switch_cycles)
             # Model a host INPUT firewall that rejects synthetic new TCP
@@ -946,14 +1027,17 @@ def main(argv):
         return peer(Path(argv[1]))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--sni-only', action='store_true', help='verify Reality ClientHello SNI and HTTP delivery for Vision and XHTTP')
     parser.add_argument('--geo-dir', type=Path, help='verified offline catalog cache for real GeoIP/GeoSite packet tests')
     parser.add_argument('--switch-cycles', type=int, metavar='N',
                         help='measure N additional Vision/XHTTP cycles in the isolated lab')
     args = parser.parse_args(argv)
     if args.switch_cycles is not None and args.switch_cycles < 1:
         parser.error('--switch-cycles must be a positive integer')
+    if args.sni_only and (args.geo_dir or args.switch_cycles):
+        parser.error('--sni-only cannot be combined with --geo-dir or --switch-cycles')
     if args.isolated:
-        return isolated(args.switch_cycles or 0, args.geo_dir)
+        return isolated(args.switch_cycles or 0, args.geo_dir, args.sni_only)
     if not XRAY.is_file():
         raise SystemExit('Build the pinned Xray companion first: make xray')
     if sys.platform != 'linux':
@@ -964,6 +1048,8 @@ def main(argv):
     command = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork',
                '--mount-proc', '--kill-child=KILL', sys.executable, str(Path(__file__).resolve()), '--isolated']
     timeout = 90
+    if args.sni_only:
+        command.append('--sni-only')
     if args.geo_dir:
         command.extend(["--geo-dir", str(args.geo_dir.resolve())])
         timeout += 30
