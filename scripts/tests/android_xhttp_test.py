@@ -61,19 +61,47 @@ class XHTTPRunnerTest(unittest.TestCase):
                  b'2: 0100007F:C013 0100007F:C011 01 0:0 00:0 0 10123 0 44\n'
                  b'sl local_address remote_address st tx_queue rx_queue tr tm->when retrnsmt uid\n')
         with patch.object(vpn, 'shell', side_effect=[table, b'UNAVAILABLE']):
-            self.assertEqual(vpn.app_listeners(b'10123'), {BRIDGE})
-            self.assertIsNone(vpn.app_listeners(b'10123'))
+            self.assertEqual(vpn.app_tcp(b'10123'), ({BRIDGE}, 0))
+            self.assertIsNone(vpn.app_tcp(b'10123'))
+
+    def test_established_filters_uid_remote_address_port_and_state(self):
+        table = (b'sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid\n'
+                 b'0: 0:C011 0202000A:4BF7 01 0:0 00:0 0 10123 0 42\n'
+                 b'1: 0:C012 0202000A:4BF7 06 0:0 00:0 0 10123 0 43\n'
+                 b'2: 0:C013 0202000A:4BF7 01 0:0 00:0 0 10124 0 44\n'
+                 b'3: 0:C014 0202000A:4BF8 01 0:0 00:0 0 10123 0 45\n'
+                 b'4: 0:C015 0302000A:4BF7 01 0:0 00:0 0 10123 0 46\n'
+                 b'sl local_address remote_address st tx_queue rx_queue tr tm->when retrnsmt uid\n'
+                 b'5: 0:C016 0000000000000000FFFF00000202000A:4BF7 01 0:0 00:0 0 10123 0 47\n')
+        with patch.object(vpn, 'shell', return_value=table):
+            self.assertEqual(vpn.app_tcp(b'10123'), (set(), 2))
+
+    def test_established_leak_fails_before_and_after_switch(self):
+        for baseline in (None, FLUTTER):
+            with patch.object(vpn, 'app_tcp', return_value=(FLUTTER, 2)), \
+                    patch.object(vpn.time, 'monotonic', side_effect=[0, 5]), \
+                    self.assertRaisesRegex(vpn.Failure, '2 ESTABLISHED'):
+                vpn.expect_xhttp_idle(b'10123', baseline)
+
+    def test_idle_waits_for_shutdown_and_explicitly_skips_unreadable_tables(self):
+        with patch.object(vpn, 'app_tcp', side_effect=[(FLUTTER, 2), (FLUTTER, 0), None]), \
+                patch.object(vpn.time, 'sleep') as sleep, patch('builtins.print') as output:
+            self.assertEqual(vpn.expect_xhttp_idle(b'10123', FLUTTER), FLUTTER)
+            sleep.assert_called_once_with(.25)
+            self.assertIsNone(vpn.expect_xhttp_idle(b'10123'))
+            self.assertIn('SKIP XHTTP LISTEN and ESTABLISHED', output.call_args.args[0])
 
     def test_xhttp_round_trip_closes_each_bridge_even_with_port_reuse(self):
         for last in (BRIDGE, b'0100007F:C022'):
             with self.subTest(port=last), patch.object(vpn, 'shell', return_value=b'10123'), \
                     patch.object(vpn, 'tunnels', return_value=[b'tun0']), \
-                    patch.object(vpn, 'app_listeners', side_effect=[
-                        FLUTTER, FLUTTER | {BRIDGE}, FLUTTER, FLUTTER | {last}, FLUTTER,
+                    patch.object(vpn, 'app_tcp', side_effect=[
+                        (FLUTTER, 0), (FLUTTER | {BRIDGE}, 1), (FLUTTER, 0),
+                        (FLUTTER | {last}, 2), (FLUTTER, 0),
                     ]), patch.object(vpn, 'switch') as switch, patch.object(vpn, 'active'), \
                     patch.object(vpn, 'http') as http, patch('builtins.print'):
                 uid, baseline = vpn.exercise_xhttp(NONCE)
-                vpn.expect_bridge_closed(uid, baseline)
+                vpn.expect_xhttp_idle(uid, baseline)
                 self.assertEqual(switch.call_args_list,
                                  [call('VelumXHTTP'), call('VelumBackup'), call('VelumXHTTP')])
                 self.assertEqual(http.call_args_list, [
@@ -85,16 +113,16 @@ class XHTTPRunnerTest(unittest.TestCase):
         for tunnel, reason in [(b'tun1', 'TUN changed'), (b'tun0', '127.0.0.1')]:
             with patch.object(vpn, 'shell', return_value=b'10123'), \
                     patch.object(vpn, 'tunnels', side_effect=[[b'tun0'], [tunnel]]), \
-                    patch.object(vpn, 'app_listeners', side_effect=[FLUTTER, FLUTTER | {b'00000000:CC02'}]), \
-                    patch.object(vpn, 'switch'), patch.object(vpn, 'active'), patch.object(vpn, 'http'), \
+                    patch.object(vpn, 'app_tcp', side_effect=[(FLUTTER, 0), (FLUTTER | {b'00000000:CC02'}, 0)]), \
+                    patch.object(vpn, 'switch'), patch.object(vpn, 'active'), patch.object(vpn, 'http'), patch('builtins.print'), \
                     self.assertRaisesRegex(vpn.Failure, reason):
                 vpn.exercise_xhttp(NONCE)
 
     def test_bridge_leak_or_loss_of_visibility_fails(self):
-        for table in (FLUTTER | {BRIDGE}, None):
-            with patch.object(vpn, 'app_listeners', return_value=table), \
+        for table in ((FLUTTER | {BRIDGE}, 0), None):
+            with patch.object(vpn, 'app_tcp', return_value=table), \
                     patch.object(vpn.time, 'monotonic', side_effect=[0, 10]), self.assertRaises(vpn.Failure):
-                vpn.expect_bridge_closed(b'10123', FLUTTER)
+                vpn.expect_xhttp_idle(b'10123', FLUTTER)
 
 
 if __name__ == '__main__':

@@ -328,31 +328,46 @@ def exercise_hy2(lab, vision_nonce):
     print('PASS Hysteria2 trusted CA, unrelated CA and recovery', flush=True)
 
 
-def app_listeners(uid):
+def app_tcp(uid):
     # Read as the ordinary ADB shell. Do not retain or print other apps' rows.
     tables = shell('cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || echo UNAVAILABLE')
     if b'UNAVAILABLE' in tables or tables.count(b'local_address') != 2:
         return None
     listeners = set()
+    established = 0
+    # 10.0.2.2:19447 in Linux /proc/net/tcp and IPv4-mapped tcp6 on x86_64.
+    endpoints = (b'0202000A:4BF7', b'0000000000000000FFFF00000202000A:4BF7')
     for row in tables.splitlines():
         fields = row.split()
         if not fields or fields[0] == b'sl':
             continue
         require(len(fields) >= 8 and fields[7].isdigit(), 'Unexpected Android TCP table format')
-        if fields[3] == b'0A' and fields[7] == uid:
+        if fields[7] != uid:
+            continue
+        if fields[3] == b'0A':
             listeners.add(fields[1])
-    return listeners
+        elif fields[3] == b'01' and fields[2].upper() in endpoints:
+            established += 1  # TIME_WAIT (06) is already closed.
+    return listeners, established
 
 
-def expect_bridge_closed(uid, baseline):
-    deadline = time.monotonic() + 8
+def expect_xhttp_idle(uid, baseline=None):
+    deadline = time.monotonic() + 5
     while True:
-        current = app_listeners(uid)
-        require(current is not None, 'Lost access to Android TCP tables')
-        if not current - baseline:
-            print('PASS XHTTP listener closed', flush=True)
-            return
-        require(time.monotonic() < deadline, 'XHTTP left a local TCP listener open')
+        snapshot = app_tcp(uid)
+        if snapshot is None and baseline is None:
+            print('SKIP XHTTP LISTEN and ESTABLISHED checks: Android TCP tables unavailable to shell', flush=True)
+            return None
+        require(snapshot is not None, 'Lost access to Android TCP tables')
+        current, established = snapshot
+        if not established and (baseline is None or not current - baseline):
+            if baseline is not None:
+                print('PASS XHTTP listener closed', flush=True)
+            print('PASS no XHTTP ESTABLISHED connections to 10.0.2.2:19447', flush=True)
+            return current
+        if time.monotonic() >= deadline:
+            require(not established, f'Velum still has {established} ESTABLISHED XHTTP connection(s)')
+            raise Failure('XHTTP left a local TCP listener open')
         time.sleep(.25)
 
 
@@ -361,9 +376,7 @@ def exercise_xhttp(nonce):
     require(len(original) == 1, 'Expected one active SOCKS tunnel')
     uid = shell('run-as app.velum id -u').strip()
     require(uid.isdigit(), 'Cannot identify Velum UID')
-    baseline = app_listeners(uid)
-    if baseline is None:
-        print('SKIP XHTTP listener check: Android TCP tables unavailable to shell', flush=True)
+    baseline = expect_xhttp_idle(uid)
 
     for name in ('VelumXHTTP', 'VelumBackup', 'VelumXHTTP'):
         switch(name)
@@ -375,14 +388,14 @@ def exercise_xhttp(nonce):
         if baseline is None:
             continue
         if xhttp:
-            current = app_listeners(uid)
-            require(current is not None, 'Lost access to Android TCP tables')
-            added = current - baseline
+            snapshot = app_tcp(uid)
+            require(snapshot is not None, 'Lost access to Android TCP tables')
+            added = snapshot[0] - baseline
             require(len(added) == 1 and re.fullmatch(rb'0100007F:[0-9A-Fa-f]{4}', next(iter(added))),
                     'Expected one new Velum TCP listener on 127.0.0.1')
             print('PASS XHTTP loopback listener', flush=True)
         else:
-            expect_bridge_closed(uid, baseline)
+            expect_xhttp_idle(uid, baseline)
     print('PASS XHTTP Reality, SOCKS and XHTTP again on one TUN', flush=True)
     return uid, baseline
 
@@ -430,7 +443,7 @@ def exercise(vision, nonce, wifi, cellular, lab, xhttp=False):
     wait_ui('VPN выключен', 'Подключить VPN')
     expect_tunnels(0)
     if xhttp and baseline is not None:
-        expect_bridge_closed(uid, baseline)
+        expect_xhttp_idle(uid, baseline)
     http(IPV4, None)
 
 
