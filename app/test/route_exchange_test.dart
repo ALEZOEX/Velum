@@ -35,6 +35,205 @@ Map<String, dynamic> _payload(String link) {
 RouteProfile _read(String text) => importRouting(text, android: true);
 
 void main() {
+  test('One inert routing header round-trips both export formats', () {
+    final ips = RouteProfile('Тест', 'rules', [
+      _rule('block', 'cidr', '192.0.2.0/24'),
+      _rule('direct', 'ip', '198.51.100.10'),
+    ]);
+    final happ = RouteProfile('Тест доменов', 'rules', [
+      _rule('block', 'domain', 'private.example.org'),
+      _rule('direct', 'domain', 'example.org'),
+    ]);
+    for (final (source, link, header) in [
+      (happ, exportHapp(happ), exportHapp(happ, header: true)),
+      (ips, exportIncy(ips), exportIncy(ips, header: true)),
+    ]) {
+      expect(header, 'routing: $link');
+      expect(header, isNot(contains('onadd')));
+      final encoded = link.split('/add/').last;
+      for (final input in [
+        header,
+        'ROUTING:\t$encoded',
+        'Routing:${link.replaceFirst('/add/', '/onadd/')}',
+      ]) {
+        expect(_read(input).toJson(), source.toJson());
+      }
+    }
+  });
+
+  test('Only explicit INCY links have the documented AsIs default', () {
+    final data = _empty()
+      ..remove('DomainStrategy')
+      ..['BlockIp'] = ['192.0.2.8'];
+    final json = jsonEncode(data);
+    final encoded = base64.encode(utf8.encode(json));
+    for (final scheme in ['incy', '']) {
+      for (final method in ['add', 'onadd']) {
+        final link = _link(scheme, json, method: method);
+        for (final input in [link, 'routing: $link']) {
+          final profile = _read(input);
+          expect(profile.rules, [_rule('block', 'ip', '192.0.2.8')]);
+          expect(
+            previewRoute(profile.rules, ip: '192.168.1.1'),
+            contains('Через прокси'),
+          );
+          expect(_payload(exportIncy(profile))['DomainStrategy'], 'AsIs');
+        }
+      }
+    }
+    for (final input in [
+      json,
+      encoded,
+      'routing: $encoded',
+      _link('happ', json),
+      _link('', jsonEncode({...data, 'RouteOrder': 'block-direct-proxy'})),
+      _link('incy', jsonEncode({...data, 'DomainStrategy': null})),
+      _link('incy', jsonEncode({...data, 'GlobalProxy': 'false'})),
+      _link('incy', jsonEncode({...data}..remove('DirectIp'))),
+    ]) {
+      expect(() => _read(input), throwsFormatException);
+    }
+  });
+
+  test('Empty DNS placeholders and geofile metadata stay inert', () {
+    for (final scheme in ['happ', 'incy']) {
+      final data = {
+        ..._empty(),
+        'RemoteDNSType': '',
+        'RemoteDNSDomain': '',
+        'RemoteDNSIP': '',
+        'DomesticDNSType': '',
+        'DomesticDNSDomain': '',
+        'DomesticDNSIP': '',
+        'LastUpdated': '1693826255',
+        'UseChunkFiles': true,
+        'ProxyIp': ['192.0.2.1'],
+      };
+      final profile = _read(_link(scheme, jsonEncode(data)));
+      expect(profile.rules, [_rule('proxy', 'ip', '192.0.2.1')]);
+      final result = _payload(
+        scheme == 'happ' ? exportHapp(profile) : exportIncy(profile),
+      );
+      for (final key in [
+        'UseChunkFiles',
+        'LastUpdated',
+        'DomesticDNSIP',
+        'RemoteDNSType',
+      ]) {
+        expect(result.containsKey(key), isFalse);
+      }
+      for (final change in [
+        {'UseChunkFiles': 'yes'},
+        {'UseChunkFiles': 1},
+        {'LastUpdated': '1693826255000'},
+        {'LastUpdated': '1e9'},
+        {'LastUpdated': 1693826255},
+        {'LastUpdated': null},
+        {'RemoteDNSDomain': 'https://private.invalid/key'},
+        {'RemoteDNSType': 'DoH'},
+        {'DomesticDNSType': 'DoU'},
+        {'DomesticDNSIP': '192.0.2.2'},
+        {'Geositeurl': 'https://private.invalid/key'},
+      ]) {
+        final link = _link(scheme, jsonEncode({...data, ...change}));
+        expect(() => _read('routing: $link'), throwsFormatException);
+      }
+    }
+  });
+
+  test('Rejects multiple headers, URLs and activation commands as data', () {
+    final json = jsonEncode(_empty());
+    final link = _link('incy', json);
+    final duplicate = json.replaceFirst('{', '{"GlobalProxy":"false",');
+    final large = jsonEncode({
+      ..._empty(),
+      'BlockIp': List.filled(501, '192.0.2.1'),
+    });
+    for (final input in [
+      'routing:',
+      'routing: off',
+      'routing: ://routing/off',
+      'routing: $json',
+      'routing: $link\r\nAuthorization: private',
+      'routing: $link\nrouting: $link',
+      'routing: routing: $link',
+      'routing: https://private.invalid/key',
+      'routing: ${_link('unknown', json)}',
+      'routing: ${_link('happ', duplicate)}',
+      'routing: ${_link('incy', large)}',
+    ]) {
+      expect(() => _read(input), throwsFormatException);
+    }
+  });
+
+  test('Refusals identify the incompatible setting without its value', () {
+    const secret = 'private.invalid';
+    for (final (changed, error) in [
+      ({'GlobalProxy': secret}, 'GlobalProxy'),
+      ({'DomainStrategy': secret}, 'DomainStrategy'),
+      ({'LastUpdated': secret}, 'LastUpdated'),
+      ({'RemoteDNSIP': secret}, 'DNS'),
+      ({'Geoipurl': 'https://$secret/key'}, 'геобаз'),
+      (
+        {
+          'BlockSites': ['geosite:$secret'],
+        },
+        'геокатегорий',
+      ),
+    ]) {
+      final raw = jsonEncode({..._empty(), ...changed});
+      expect(
+        () => _read('routing: ${_link('happ', raw)}'),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains(error), isNot(contains(secret))),
+          ),
+        ),
+      );
+    }
+  });
+
+  test('Unordered suffix conflicts are rejected in both directions', () {
+    final compatible = _read(
+      _link(
+        'happ',
+        jsonEncode({
+          ..._empty(),
+          'DirectSites': ['domain:cdn.example.org', 'domain:example.org'],
+          'BlockSites': ['domain:notexample.org'],
+        }),
+      ),
+    );
+    expect(compatible.rules.length, 3);
+    for (final (direct, blocked) in [
+      ('cdn.example.org', 'example.org'),
+      ('example.org', 'cdn.example.org'),
+    ]) {
+      final data = {
+        ..._empty(),
+        'DirectSites': ['domain:$direct'],
+        'BlockSites': ['domain:$blocked'],
+      };
+      expect(
+        () => _read(_link('happ', jsonEncode(data))),
+        throwsFormatException,
+      );
+      final ordered = _read(
+        _link(
+          'happ',
+          jsonEncode({...data, 'RouteOrder': 'block-direct-proxy'}),
+        ),
+      );
+      expect(
+        previewRoute(ordered.rules, domain: 'cdn.example.org'),
+        contains('№1'),
+      );
+      expect(ordered.rules.first['action'], 'block');
+    }
+  });
+
   test('Velum native and legacy imports respect platform and catalog', () {
     final native = RouteProfile('Мой профиль', 'rules', [
       _rule('block', 'geoip', 'ru'),
