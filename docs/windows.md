@@ -140,10 +140,18 @@ engine, reports an error and uses the existing reconnect policy.
 
 ## Process lifetime
 
-`sing-box.exe` and `xray.exe` are assigned to a Windows Job Object with
-`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. If `velumd.exe` crashes, the job handle is
-closed by the kernel and the child tree is terminated. A named mutex prevents
-two service instances from running at once.
+F13 previously attached each engine after its first instructions could run.
+Service and console startup now assign the daemon to an unnamed, non-inheritable
+[Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+before any engine command. Windows associates newly created children with that
+job at creation. No breakaway flags are enabled. If the enclosing job prevents
+assignment, startup fails. The kernel closes the daemon's sole job handle at
+process exit. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` terminates descendants.
+The SCM mutex still prevents duplicate services.
+
+`TestServiceJobInheritance` exercises this with a disposable child process
+and abrupt daemon termination. A result for the helper does not establish
+cleanup of Wintun, routes or DNS on Windows 11.
 
 ## GUI states
 

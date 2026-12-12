@@ -284,13 +284,8 @@ func startCompanionContext(ctx context.Context, executable, path, address string
 	if e := cmd.Start(); e != nil {
 		return nil, nil, errors.New("Не удалось запустить Xray")
 	}
-	attachErr := afterStart(cmd)
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	if attachErr != nil {
-		logs.add("error", attachErr.Error())
-		return cmd, done, errors.New("Не удалось привязать Xray к задаче службы")
-	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		select {

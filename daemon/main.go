@@ -424,12 +424,7 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		s.cmd, s.done = cmd, done
 		s.tunActive = tun
 		s.mu.Unlock()
-		attachErr := afterStart(cmd)
 		go func() { _ = cmd.Wait(); close(done) }()
-		if attachErr != nil {
-			s.logs.add("error", attachErr.Error())
-			return errors.New("Не удалось привязать sing-box к задаче службы")
-		}
 	}
 	if managedTUN && companionConfig != nil {
 		// A ready guardian has verified the physical route and installed F2 rules.
@@ -973,6 +968,9 @@ func resolvePaths(cfg *daemonConfig) error {
 }
 
 func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
+	if err := initChildJob(); err != nil {
+		return nil, err
+	}
 	if err := resolvePaths(&cfg); err != nil {
 		return nil, err
 	}

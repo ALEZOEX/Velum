@@ -267,10 +267,6 @@ func (h *velumWindowsService) Execute(_ []string, requests <-chan svc.ChangeRequ
 		return false, 1
 	}
 	defer windows.CloseHandle(mutex)
-	if err = initChildJob(); err != nil {
-		logError(fmt.Sprintf("failed to create the child process job: %v", err))
-		return false, 1
-	}
 	h.cfg.managedBy = "windows-service"
 	runtime, err := prepareDaemon(h.cfg)
 	if err != nil {
