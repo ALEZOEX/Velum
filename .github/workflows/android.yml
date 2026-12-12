@@ -1,0 +1,85 @@
+name: Android debug
+
+on:
+  push:
+    branches: [integration/desktop-alpha]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    name: Debug APK / arm64-v8a and x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      CORE_TAGS: with_utls,with_gvisor,with_quic,with_clash_api
+      NDK_VERSION: '28.2.13676358'
+      BUILD_TOOLS: '36.0.0'
+    steps:
+      # mobile/go.mod imports the shared profile package through ../daemon.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: |
+            mobile/go.sum
+            daemon/go.sum
+      - name: Test the mobile engine on Linux with the Android build tags
+        working-directory: mobile
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          go test -mod=readonly -tags "$CORE_TAGS" ./...
+          go vet -mod=readonly -tags "$CORE_TAGS" ./...
+          go test -mod=readonly -race -tags "$CORE_TAGS" ./...
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            app/android/**/*.gradle.kts
+            app/android/gradle.properties
+            app/android/gradle/wrapper/gradle-wrapper.properties
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 36 and the pinned NDK
+        run: sdkmanager --install 'platforms;android-36' "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - name: Prepare Flutter dependencies with Java 21
+        working-directory: app
+        run: |
+          flutter config --jdk-dir "$JAVA_HOME"
+          flutter pub get
+      - name: Build both JNI libraries and check their native entry points
+        run: bash scripts/build-android-core.sh
+      - name: Build one debug APK
+        working-directory: app
+        run: flutter build apk --debug --no-pub --target-platform android-arm64,android-x64
+      - name: Verify the debug package, native ABIs and checksum
+        run: |
+          mkdir -p dist
+          cp app/build/app/outputs/flutter-apk/app-debug.apk dist/velum-android-debug.apk
+          python3 scripts/check-android-apk.py dist/velum-android-debug.apk
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging dist/velum-android-debug.apk > "$RUNNER_TEMP/velum-badging.txt"
+          grep -q "^package: name='app.velum' " "$RUNNER_TEMP/velum-badging.txt"
+          grep -Eq '^application-debuggable([[:space:]]|$)' "$RUNNER_TEMP/velum-badging.txt"
+          cd dist
+          sha256sum velum-android-debug.apk | tee velum-android-debug.apk.sha256
+          sha256sum -c velum-android-debug.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: velum-android-debug
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            dist/velum-android-debug.apk
+            dist/velum-android-debug.apk.sha256
