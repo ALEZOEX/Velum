@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -13,10 +14,16 @@ class _TrustedTestClient extends HttpOverrides {
 }
 
 void main() {
-  test('HTTPS refresh replaces group atomically and preserves favorite/custom name', () async {
-    final directory = await Directory.systemTemp.createTemp(
-      'velum-subscription-',
-    );
+  late Directory directory;
+  late HttpServer server;
+  late StreamSubscription<HttpRequest> requests;
+  late SecurityContext trustedContext;
+  late String body;
+  late String userAgent;
+  late int status;
+
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('velum-subscription-');
     final cert = '${directory.path}/cert.pem';
     final key = '${directory.path}/key.pem';
     final generated = await Process.run('openssl', [
@@ -42,18 +49,18 @@ void main() {
     final serverContext = SecurityContext()
       ..useCertificateChain(cert)
       ..usePrivateKey(key);
-    final trustedContext = SecurityContext(withTrustedRoots: true)
+    trustedContext = SecurityContext(withTrustedRoots: true)
       ..setTrustedCertificates(cert);
-    final server = await HttpServer.bindSecure(
+    server = await HttpServer.bindSecure(
       InternetAddress.loopbackIPv4,
       0,
       serverContext,
     );
-    var body =
+    body =
         'trojan://pass@192.0.2.1:443#First\ntrojan://pass@192.0.2.2:443#Second';
-    var status = 200;
-    var userAgent = '';
-    final requests = server.listen((request) async {
+    status = 200;
+    userAgent = '';
+    requests = server.listen((request) async {
       userAgent = request.headers.value(HttpHeaders.userAgentHeader) ?? '';
       request.response.statusCode = status;
       request.response.headers.set(
@@ -67,6 +74,13 @@ void main() {
       request.response.write(body);
       await request.response.close();
     });
+  });
+  tearDown(() async {
+    await server.close(force: true);
+    await requests.cancel();
+    await directory.delete(recursive: true);
+  });
+  test('HTTPS refresh replaces group atomically and preserves favorite/custom name', () async {
     final client = VelumClient(
       directory: Directory('${directory.path}/client'),
     );
@@ -101,9 +115,143 @@ void main() {
       }, _TrustedTestClient(trustedContext));
     } finally {
       client.dispose();
-      await server.close(force: true);
-      await requests.cancel();
-      await directory.delete(recursive: true);
     }
+  });
+
+  test(
+    'Android HTTPS reads plain and Base64 Xray JSON as one collection',
+    () async {
+      final client = VelumClient.android(
+        directory: Directory('${directory.path}/json'),
+        request: (_, _) async => {'state': 'disconnected'},
+      );
+      addTearDown(client.dispose);
+      final rows = List.generate(
+        188,
+        (i) => {
+          'remarks': 'Profile-$i',
+          'protocol': 'vless',
+          'settings': {
+            'vnext': [
+              {
+                'address': '192.0.2.1',
+                'port': 443,
+                'users': [
+                  {'id': '00000000-0000-4000-8000-000000000001'},
+                ],
+              },
+            ],
+          },
+          'streamSettings': {
+            'network': 'xhttp',
+            'security': 'tls',
+            'tlsSettings': {'serverName': 'front.test'},
+            'xhttpSettings': {'host': 'http.test', 'path': '/test'},
+          },
+        },
+      );
+      final source = 'https://127.0.0.1:${server.port}/json';
+      await HttpOverrides.runWithHttpOverrides(() async {
+        body = const JsonEncoder.withIndent('  ').convert(rows);
+        await client.importText(source);
+        final id = client.subscriptions.single.id;
+        final identities = client.profiles.map((p) => p.id).toList();
+        expect(identities.toSet(), hasLength(188));
+        expect(client.profiles.last.name, 'Profile-187');
+        expect(client.profiles.last.sni, 'front.test');
+        expect(
+          Uri.parse(client.profiles.last.uri).queryParameters['host'],
+          'http.test',
+        );
+        body = base64.encode(utf8.encode('  \n$body'));
+        await client.updateSubscription(id);
+        expect(client.profiles.map((p) => p.id), identities);
+        body = base64.encode(
+          utf8.encode(jsonEncode(List.filled(501, rows.first))),
+        );
+        await expectLater(client.updateSubscription(id), throwsFormatException);
+        expect(client.profiles.map((p) => p.id), identities);
+      }, _TrustedTestClient(trustedContext));
+    },
+  );
+
+  test('Android HTTPS keeps distinct labels, selection and SNI after refresh and reload', () async {
+    VelumClient android() => VelumClient.android(
+      directory: Directory('${directory.path}/android'),
+      request: (_, _) async => {'state': 'disconnected'},
+    );
+    final client = android();
+    addTearDown(client.dispose);
+    final urls = List.generate(
+      188,
+      (i) =>
+          'trojan://synthetic@192.0.2.${1 + i % 2}:443?serverName=front.test#Server-$i',
+    );
+    final source = 'https://127.0.0.1:${server.port}/profiles';
+    await HttpOverrides.runWithHttpOverrides(() async {
+      body = base64.encode(utf8.encode([...urls, urls.first].join('\r\n')));
+      await client.importText(source);
+      final sub = client.subscriptions.single;
+      expect(client.filteredProfiles(subscriptionId: sub.id), hasLength(188));
+      expect(
+        client.lastImportSummary,
+        'Импортировано 188 из 189. Пропущено дублей 1.',
+      );
+      expect(sub.importSummary, client.lastImportSummary);
+      expect(client.profiles.map((p) => p.sni), everyElement('front.test'));
+
+      await client.select(12);
+      final chosen = client.profiles[12].id;
+      await client.rename(12, 'Personal');
+      await client.toggleFavorite(12);
+      body = urls.first;
+      await client.importText('$source/second');
+      final otherId = client.profiles.last.id;
+
+      final renamed = urls[12].replaceFirst('#Server-12', '#Renamed');
+      body = [...urls.reversed]
+          .join('\n')
+          .replaceFirst('${urls[12]}\n', '$renamed\n');
+      await client.updateSubscription(sub.id);
+      expect(client.profiles[client.selected].uri, renamed);
+      expect(client.profiles[client.selected].id, chosen);
+      expect(client.profiles[client.selected].name, 'Personal');
+
+      // Reusing an old label must not steal the renamed row's ID.
+      body = [...urls, renamed].join('\n');
+      await client.updateSubscription(sub.id);
+      expect(client.profiles.last.id, otherId);
+      expect(client.profiles[client.selected].id, chosen);
+      expect(client.profiles[client.selected].uri, renamed);
+      expect(client.profiles.map((p) => p.id).toSet(), hasLength(190));
+      expect(client.profiles.where((p) => p.favorite).single.id, chosen);
+
+      body = '${urls.first}\ninvalid://sensitive-token@hidden.invalid:443';
+      await expectLater(
+        client.updateSubscription(sub.id),
+        throwsFormatException,
+      );
+      expect(client.subscriptions.first.error, contains('2 из 2'));
+      expect(
+        client.subscriptions.first.error,
+        isNot(contains('sensitive-token')),
+      );
+      expect(client.exportBackup(), isNot(contains('sensitive-token')));
+      expect(client.profiles, hasLength(190));
+
+      final restarted = android();
+      addTearDown(restarted.dispose);
+      await restarted.initialize();
+      expect(
+        restarted.profiles.map((p) => p.id),
+        client.profiles.map((p) => p.id),
+      );
+      expect(restarted.profiles[restarted.selected].id, chosen);
+      expect(restarted.profiles[restarted.selected].sni, 'front.test');
+      expect(
+        restarted.subscriptions.first.importSummary,
+        contains('189 из 189'),
+      );
+    }, _TrustedTestClient(trustedContext));
   });
 }
