@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,49 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
+
+class _SubscriptionHttp extends Fake implements HttpClient {
+  _SubscriptionHttp(this.body);
+  final String body;
+  @override
+  Duration? connectionTimeout;
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async => _Request(body);
+  @override
+  void close({bool force = false}) {}
+}
+
+class _Headers extends Fake implements HttpHeaders {
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+  @override
+  String? value(String name) => null;
+}
+
+class _Request extends Fake implements HttpClientRequest {
+  _Request(this.body);
+  final String body;
+  @override
+  bool followRedirects = true;
+  @override
+  final headers = _Headers();
+  @override
+  Future<HttpClientResponse> close() async => _Response(body);
+}
+
+class _Response extends Fake implements HttpClientResponse {
+  _Response(this.body);
+  final String body;
+  @override
+  int get statusCode => 200;
+  @override
+  final headers = _Headers();
+  @override
+  Stream<List<int>> timeout(
+    Duration timeLimit, {
+    void Function(EventSink<List<int>> sink)? onTimeout,
+  }) => Stream.value(utf8.encode(body));
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -302,6 +346,60 @@ void main() {
       expect(find.text('Хельсинки'), findsOneWidget);
     },
   );
+
+  testWidgets('active subscription follows label changes but not a new query', (
+    tester,
+  ) async {
+    await tester.runAsync(() async => prepare());
+    client.subscriptions.add(
+      const Subscription(
+        id: 'a',
+        title: 'Север',
+        url: 'https://example.invalid/a',
+      ),
+    );
+    const server = 'trojan://fake@192.0.2.3:443?sni=';
+    final active = parseProfile(
+      '${server}one.invalid#Амстердам',
+      subscriptionId: 'a',
+    );
+    client.profiles[0] = active;
+    client
+      ..state = 'running'
+      ..status = {'state': 'running', 'activeProfile': active.fingerprint};
+    await mount(tester, const Size(360, 800));
+    expect(find.text('Амстердам'), findsOneWidget);
+
+    Future<void> update(String uri) async {
+      await tester.runAsync(
+        () => HttpOverrides.runZoned(
+          () => client.updateSubscription('a'),
+          createHttpClient: (_) => _SubscriptionHttp(uri),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await update('${server}one.invalid#Осло');
+    expect(find.text('Выбрать другой сервер'), findsNothing);
+    expect(find.text('Осло'), findsOneWidget);
+    expect(client.profiles.single.id, active.id);
+    expect(
+      Uri.decodeComponent(Uri.parse(client.exportProfile(0)).fragment),
+      'Осло',
+    );
+
+    await update('${server}two.invalid#Осло');
+    expect(client.profiles.single.uri, '${server}two.invalid#Осло');
+    expect(find.text('Выбрать другой сервер'), findsOneWidget);
+
+    // The replacement is selected locally, but it does not own the tunnel.
+    await update('${server}two.invalid#Берлин');
+    expect(client.profiles.single.uri, '${server}two.invalid#Берлин');
+    expect(find.text('Выбрать другой сервер'), findsOneWidget);
+    expect(client.activeProfile, active.fingerprint);
+    expect(calls, isEmpty);
+  });
 
   testWidgets('a failed switch from search shows the preserved session', (
     tester,

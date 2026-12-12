@@ -505,16 +505,24 @@ class VelumClient extends ChangeNotifier {
     };
     final next = replacements.map((p) {
       final old = previous[profileIdentity(p.uri)];
-      return old == null
-          ? p
-          : p.copyWith(
-              id: old.id,
-              name: old.customName ? old.name : p.name,
-              customName: old.customName,
-              favorite: old.favorite,
-              latencyMs: old.latencyMs,
-              lastChecked: old.lastChecked,
-            );
+      if (old == null) return p;
+      // The service hashes the full URI, including the display label.
+      // Keep that URI for the live session only when the prefix is identical.
+      final keepUri =
+          (running || connecting) &&
+          activeProfile.isNotEmpty &&
+          old.uri != p.uri &&
+          old.fingerprint == activeProfile &&
+          old.uri.split('#').first == p.uri.split('#').first;
+      return p.copyWith(
+        uri: keepUri ? old.uri : p.uri,
+        id: old.id,
+        name: old.customName ? old.name : p.name,
+        customName: old.customName,
+        favorite: old.favorite,
+        latencyMs: old.latencyMs,
+        lastChecked: old.lastChecked,
+      );
     }).toList();
     final insertion = profiles.indexWhere((p) => p.subscriptionId == id);
     profiles.removeWhere((p) => p.subscriptionId == id);
