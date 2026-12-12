@@ -257,11 +257,22 @@ def check_mixed_destinations(api, folder, baseline, geo=False):
     proxy = {'198.19.0.2', 'fd00:19::2'}
     server = 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost'
 
-    def connect(host, allowed, dns_path=None):
+    def connect(host, allowed, dns_path=None, socks=False):
         log = folder / 'doh.log'
         offset = log.stat().st_size
         client = http.client.HTTPConnection('127.0.0.1', 2080, timeout=5)
-        client.set_tunnel(host, 8080)
+        if socks:
+            client.connect()
+            sock = client.sock
+            sock.sendall(b'\x05\x01\x00')
+            assert read_exact(sock, 2) == b'\x05\x00'
+            name = host.encode('ascii')
+            sock.sendall(b'\x05\x01\x00\x03' + bytes([len(name)]) + name + struct.pack('!H', 8080))
+            header = read_exact(sock, 4)
+            assert header[:3] == b'\x05\x00\x00', header
+            read_exact(sock, {1: 4, 4: 16}[header[3]] + 2)
+        else:
+            client.set_tunnel(host, 8080)
         try:
             client.request('GET', '/mixed', headers={'Host': host})
             reply = json.load(client.getresponse())
@@ -294,11 +305,13 @@ def check_mixed_destinations(api, folder, baseline, geo=False):
             connect('early.mixed.test', direct, '/direct')
             connect('denied.mixed.test', set())
             connect('blocked.mixed.test', set(), '/dns-query')
+            connect('blocked-socks.mixed.test', set(), '/dns-query', socks=True)
             connect('198.19.0.2', set())
             connect('empty.mixed.test', set(), '/dns-query')
             connect('failed.mixed.test', set(), '/dns-query')
         with policy(mode, ('cidr', 'fd00:19::/64', 'proxy'), ('domain', 'mixed.test', 'direct')):
             connect('forced.mixed.test', proxy, '/dns-query')
+            connect('forced-socks.mixed.test', proxy, '/dns-query', socks=True)
         # A nonmatching restriction must not let one address open a direct
         # path to the rest of the answer. Preserve explicit numeric direct.
         with policy(mode, ('ip', '192.0.2.77', 'block'), ('ip', '198.19.0.2', 'direct')):
@@ -306,7 +319,7 @@ def check_mixed_destinations(api, folder, baseline, geo=False):
             connect('198.19.0.2', direct)
         with policy(mode, ('ip', 'fd00:19::2', 'block')):
             connect('default.mixed.test', set(), '/dns-query')
-        print(f'PASS mixed {mode} CONNECT by name, address precedence, remote A/AAAA, empty reply and SERVFAIL', flush=True)
+        print(f'PASS mixed {mode} CONNECT and SOCKS5 by name, address precedence, remote A/AAAA, empty reply and SERVFAIL', flush=True)
     if geo:
         with policy('tun', ('geoip', 'ru', 'block'), ('geosite', 'epicgames', 'direct')):
             connect('geoblock.epicgames.com', set(), '/dns-query')
