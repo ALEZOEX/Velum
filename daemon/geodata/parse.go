@@ -47,7 +47,7 @@ func (s source) parse(data []byte) (Set, error) {
 	if _, err := p.dec.Token(); err != io.EOF {
 		return Set{}, ErrInvalid
 	}
-	if p.id == "geosite:epicgames" && !slices.Equal(p.set.DomainRegex, epicRegex[:]) {
+	if !slices.Equal(p.set.DomainRegex, approvedRegex[p.id]) {
 		return Set{}, ErrInvalid
 	}
 	if !slices.Contains(p.set.IPCIDR, s.probe) && !slices.Contains(p.set.DomainSuffix, s.probe) {
@@ -107,6 +107,25 @@ var epicRegex = [...]string{
 	`^epicgames-download\d-\d+\.file\.myqcloud\.com$`,
 }
 
+// Exact, ordered per-dataset allowlist. Reject new expressions, missing
+// expressions and expressions transplanted from another dataset.
+var googleRegex = []string{
+	`^r+[0-9]+(---|\.)sn-(2x3|ni5|j5o)\w{5}\.xn--ngstr-lra8j\.com$`,
+	`^r+[0-9]+(---|\.)sn-(2x3|ni5|j5o)\w{5}\.googlevideo\.com$`,
+}
+var approvedRegex = map[string][]string{
+	"geosite:epicgames":   epicRegex[:],
+	"geosite:google":      googleRegex,
+	"geosite:google-play": googleRegex,
+	"geosite:openai":      {`^chatgpt-async-webps-prod-\S+-\d+\.webpubsub\.azure\.com$`},
+	"geosite:netflix": {
+		`(^|\.)apiproxy-device-prod-nlb-.+\.amazonaws\.com$`,
+		`(^|\.)apiproxy-website-nlb-prod-.+\.amazonaws\.com$`,
+		`(^|\.)dualstack\.apiproxy-.+\.amazonaws\.com$`,
+		`(^|\.)dualstack\.ichnaea-web-.+\.amazonaws\.com$`,
+	},
+}
+
 func (p *parser) rule(name string) bool {
 	if strings.HasPrefix(p.id, "geoip:") {
 		return name == "ip_cidr" && p.values(&p.set.IPCIDR, cidr)
@@ -117,12 +136,13 @@ func (p *parser) rule(name string) bool {
 	case "domain_suffix":
 		return p.values(&p.set.DomainSuffix, domain)
 	case "domain_regex":
-		if p.id != "geosite:epicgames" {
+		allowed, ok := approvedRegex[p.id]
+		if !ok {
 			return false
 		}
 		return p.values(&p.set.DomainRegex, func(v string) string {
 			i := len(p.set.DomainRegex)
-			if i >= len(epicRegex) || v != epicRegex[i] {
+			if i >= len(allowed) || v != allowed[i] {
 				return ""
 			}
 			if _, err := regexp.Compile(v); err != nil {

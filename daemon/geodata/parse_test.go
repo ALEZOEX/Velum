@@ -142,3 +142,31 @@ func TestRejectedNamesAndCIDRs(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovedExpressionsStayBoundToDataset(t *testing.T) {
+	for id, expressions := range approvedRegex {
+		t.Run(id, func(t *testing.T) {
+			if _, ok := Lookup(id); !ok || len(expressions) == 0 {
+				t.Fatal("regular expression policy without source")
+			}
+			check := func(target string, regex []string, want error) {
+				t.Helper()
+				rule := Set{DomainSuffix: []string{"fixture.test"}, DomainRegex: regex}
+				data, err := json.Marshal(map[string]any{"version": 3, "rules": []Set{rule}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = fixture(target, data, 1+len(regex), "fixture.test").parse(data)
+				if !errors.Is(err, want) {
+					t.Fatalf("%s: got %v, want %v", target, err, want)
+				}
+			}
+			check(id, expressions, nil)
+			check(id, nil, ErrInvalid)
+			check("geosite:telegram", expressions, ErrInvalid)
+			changed := slices.Clone(expressions)
+			changed[0] = ".*"
+			check(id, changed, ErrInvalid)
+		})
+	}
+}
