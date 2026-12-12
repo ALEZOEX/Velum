@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -12,10 +13,11 @@ import (
 // XHTTPProfile keeps the original server name independent of the address
 // selected by the platform and the optional HTTP Host override.
 type XHTTPProfile struct {
-	Server string
-	Port   int
-	uuid   string
-	query  url.Values
+	Server     string
+	Port       int
+	uuid       string
+	serverName string
+	query      url.Values
 }
 
 func xhttpTransport(kind string) bool {
@@ -55,9 +57,12 @@ func ParseXHTTP(raw string) (*XHTTPProfile, error) {
 	if q.Get("flow") != "" {
 		return nil, errors.New("XHTTP не использует XTLS Vision flow; проверьте ссылку провайдера")
 	}
+	// Use the very same TLS identity that the native parser validated.
+	tls, _ := out["tls"].(map[string]any)
+	name, _ := tls["server_name"].(string)
 	return &XHTTPProfile{
 		Server: out["server"].(string), Port: out["server_port"].(int),
-		uuid: out["uuid"].(string), query: q,
+		uuid: out["uuid"].(string), query: q, serverName: name,
 	}, nil
 }
 
@@ -82,13 +87,7 @@ func (p *XHTTPProfile) streamSettings(interfaceName string) map[string]any {
 	if interfaceName != "" {
 		stream["sockopt"] = map[string]any{"interface": interfaceName}
 	}
-	sni := q.Get("sni")
-	if sni == "" {
-		sni = q.Get("peer")
-	}
-	if sni == "" {
-		sni = p.Server
-	}
+	sni := cmp.Or(p.serverName, p.Server)
 	if security == "reality" {
 		fp := q.Get("fp")
 		if fp == "" {
