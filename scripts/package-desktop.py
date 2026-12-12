@@ -120,6 +120,7 @@ def files_for(target, bundle, binaries):
                  'docs/windows-runtime.md', 'docs/android.md', 'docs/android-peer.md',
                  'docs/adr/0002-android-tun-detach.md', 'docs/integration.md',
                  'docs/adr/0003-android-xray.md', 'docs/android-licenses.md',
+                 'docs/adr/0004-dns-policy.md',
                  'docs/android-transports.md', 'docs/android-vpn-test.md', 'docs/android-xhttp.md',
                  'docs/verification.md', 'docs/alpha-status.md', 'docs/arena-flutter.md',
                  'docs/linux-direct-cidr.md', 'docs/linux-gui-vm.md', 'docs/dynamic-endpoint.md',

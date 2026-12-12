@@ -34,6 +34,7 @@
 | Подъём после перезагрузки с восстановлением профиля | ? | P | P | T, Always-on |
 | Android Always-on и Lockdown | ? | — | — | T, API 34 |
 | Независимый kill switch Velum | ? | N | N | N |
+| [Порядок доменных правил DNS](adr/0004-dns-policy.md) для proxy, block и direct | ? | T | I | I |
 | DNS hijack и прямые CIDR, IPv4/IPv6 | ? | T | I | P |
 | Правила домен/CIDR, direct/proxy/block | H,I | T | I | P |
 | Выбор приложений с проверкой реального трафика по процессам | ? | P | P | N |
