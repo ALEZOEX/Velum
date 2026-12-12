@@ -131,6 +131,7 @@ class VelumClient extends ChangeNotifier {
   String state = 'offline';
   String mode = '';
   String message = '';
+  String _androidActionError = '';
   bool busy = false;
   bool pinging = false;
   Timer? _timer;
@@ -1303,6 +1304,15 @@ class VelumClient extends ChangeNotifier {
   void _apply(Map<String, dynamic> data) {
     if (_closing) return;
     _daemonRevision++;
+    // A poll can land immediately after a rejected permission dialog or
+    // profile switch. Keep that feedback only while the same session lasts.
+    if (androidVpn &&
+        (state != data['state'] ||
+            activeProfile != (data['activeProfile'] ?? '') ||
+            (data['error'] as String? ?? '').isNotEmpty ||
+            message != _androidActionError)) {
+      _androidActionError = '';
+    }
     status = data;
     state = data['state'] as String? ?? 'offline';
     mode = data['mode'] as String? ?? '';
@@ -1310,6 +1320,8 @@ class VelumClient extends ChangeNotifier {
         ? _storageError
         : _proxyError.isNotEmpty
         ? _proxyError
+        : _androidActionError.isNotEmpty
+        ? _androidActionError
         : data['error'] as String? ?? '';
     _queueProxy();
   }
@@ -1762,6 +1774,7 @@ class VelumClient extends ChangeNotifier {
       return;
     }
     busy = true;
+    _androidActionError = '';
     message = '';
     notifyListeners();
     try {
@@ -1770,7 +1783,10 @@ class VelumClient extends ChangeNotifier {
       // Only a post-command snapshot can confirm whether Android kept the
       // previous tunnel. A poll started before the command is already stale.
       if (androidVpn && !_closing) await _readStatus();
-      if (!_closing) message = error.message;
+      if (!_closing) {
+        if (androidVpn) _androidActionError = error.message;
+        message = error.message;
+      }
     } catch (_) {
       if (!_closing) {
         _markOffline();

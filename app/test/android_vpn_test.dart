@@ -100,6 +100,24 @@ void main() {
     expect(calls, ['directory', 'status', 'connect', 'logs', 'disconnect']);
   });
 
+  test('system restore takes precedence over startup auto-connect', () async {
+    await client.importText(profiles);
+    await client.saveSettings({'autoConnect': true});
+    status = {'state': 'connecting'};
+    await client.initialize();
+    expect(client.settings['autoConnect'], isTrue);
+    expect(client.connecting, isTrue);
+    expect(calls, isNot(contains('connect')));
+    status = {'state': 'error', 'error': 'Проверьте параметры профиля.'};
+    await client.refresh();
+    expect(client.profileSelectionLocked, isFalse);
+    await client.activateProfile(1);
+    expect(client.selected, 1);
+    await client.toggle();
+    expect(client.running, isTrue);
+    expect(calls.where((method) => method == 'connect'), hasLength(1));
+  });
+
   test('denial and external revocation allow immediate retry', () async {
     await client.initialize();
     await client.importText(profiles);
@@ -108,9 +126,16 @@ void main() {
     await client.toggle();
     expect(client.running, isFalse);
     expect(client.message, contains('Android не разрешил'));
+    await client.refresh();
+    expect(
+      client.message,
+      contains('Android не разрешил'),
+      reason: 'a background poll must not hide a permission error',
+    );
     connect = (_) => jsonEncode(running);
     await client.toggle();
     expect(client.running, isTrue);
+    expect(client.message, isEmpty);
     await client.refresh();
     expect(client.running, isFalse);
     await client.toggle();
@@ -134,6 +159,14 @@ void main() {
       await client.activateProfile(0);
       expect(client.selected, 1);
       expect(client.message, 'Смена не выполнена');
+      await client.refresh();
+      expect(client.message, 'Смена не выполнена');
+      status = {...running, 'state': 'reconnecting', 'error': 'Нет сети'};
+      await client.refresh();
+      expect(client.message, 'Нет сети');
+      status = running;
+      await client.refresh();
+      expect(client.message, isEmpty);
       connect = (_) => jsonEncode(running);
       await client.activateProfile(0);
       expect(client.selected, 1, reason: 'service still reports Beta');

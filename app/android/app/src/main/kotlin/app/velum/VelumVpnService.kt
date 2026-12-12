@@ -187,8 +187,23 @@ class VelumVpnService : VpnService() {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
+        // An Always-on start can coincide with an explicit request or an
+        // existing session. Only the first restore should read the saved file.
+        if (command == null && (pending != null || snapshot.state !in setOf("disconnected", "error"))) {
+            notifyState(if (snapshot.state == "running") "Туннель активен" else "Подготовка VPN")
+            return START_STICKY
+        }
         val id = command?.generation ?: generation.incrementAndGet()
+        if (snapshot.state == "disconnected" || snapshot.state == "error") {
+            // Publish before disk or DNS work. Flutter auto-connect must see
+            // that a system restore already owns the pending connection.
+            snapshot = Snapshot("connecting")
+        }
         worker.execute {
+            if (!current(id)) {
+                main.post { command?.reply?.error("vpn_error", "Подключение отменено.", null) }
+                return@execute
+            }
             val body = command?.request ?: runCatching { saved.read() }.getOrNull()
             if (body == null) {
                 if (current(id)) {
@@ -227,6 +242,9 @@ class VelumVpnService : VpnService() {
     private fun applyRequest(body: String, id: Long, reply: MethodChannel.Result?) {
         val previous = active
         var replaced = false
+        // A corrupt saved request cannot recover by waiting for a network.
+        // Leave the profile picker usable, including under Always-on.
+        var retryable = false
         var response: String? = null
         var message = "Проверьте параметры профиля. XHTTP на Android пока недоступен."
         try {
@@ -241,6 +259,7 @@ class VelumVpnService : VpnService() {
             val request = JSONObject(body)
             val settings = request.getJSONObject("settings")
             message = "Нет доступной сети. Проверьте Wi-Fi или мобильные данные."
+            retryable = true
             val network = physicalNetwork() ?: error("offline")
             val link = connectivity.getLinkProperties(network) ?: error("link unavailable")
             val name = link.interfaceName ?: error("missing interface")
@@ -264,7 +283,9 @@ class VelumVpnService : VpnService() {
                 return
             }
             message = "Настройки сервера отклонены ядром."
+            retryable = false
             check(VpnEngine.prepare(bytes, ip, name, index, link.mtu))
+            retryable = true
             if (!current(id)) return
             if (previous == null) snapshot = Snapshot("connecting")
             message = "Android не создал VPN-интерфейс. Проверьте разрешение и постоянный VPN."
@@ -312,15 +333,19 @@ class VelumVpnService : VpnService() {
                 release()
             }
             record(message, true)
-            if (reply == null && desired != null) {
+            if (reply == null && desired != null && (retryable || active != null)) {
                 snapshot = Snapshot("reconnecting", message, previous?.snapshot?.fingerprint ?: "")
                 notifyState("Повторное подключение")
                 schedule(minOf(300L, 5L shl minOf(failures++, 6)))
             } else if (active != null) {
-                snapshot = active!!.snapshot.copy(error = message)
+                // The failed candidate is reported by reply.error below.
+                snapshot = active!!.snapshot
                 notifyState("Предыдущий туннель активен")
                 schedule(60)
             } else {
+                desired = null
+                observed?.cancel(false)
+                observed = null
                 snapshot = Snapshot("error", message)
                 main.post { if (current(id)) stopSelf() }
             }
