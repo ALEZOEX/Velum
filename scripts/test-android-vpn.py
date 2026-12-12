@@ -11,7 +11,7 @@ import ssl
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -76,13 +76,40 @@ def lab_ca(value):
     return ssl.DER_cert_to_PEM_cert(roots[0]).encode('ascii')
 
 
-def profiles(transports, hy2=False):
+def xhttp_fixture(path):
+    fixture = json.loads(path.read_bytes())
+    require(set(fixture) == {'xhttp', 'nonce'}, 'Expected XHTTP fixture and nonce')
+    uri = fixture['xhttp']
+    require(re.fullmatch(r'vless://[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+                         r'@10\.0\.2\.2:19447\?[!-~]+', uri), 'Expected a local XHTTP fixture')
+    endpoint = urlsplit(uri)
+    query = parse_qs(endpoint.query, keep_blank_values=True, strict_parsing=True, max_num_fields=10)
+    key = query.pop('pbk', [])
+    short_id = query.pop('sid', [])
+    require(len(key) == 1 and re.fullmatch(r'[A-Za-z0-9_-]{43}', key[0])
+            and len(short_id) == 1 and re.fullmatch(r'(?:[a-fA-F0-9]{2}){1,8}', short_id[0]),
+            'Invalid Reality fixture parameters')
+    require(query.pop('encryption', ['none']) == ['none'] and query == {
+        'type': ['xhttp'], 'security': ['reality'], 'sni': ['localhost'],
+        'mode': ['auto'], 'fp': ['chrome'], 'path': ['/xhttp-test'],
+    }, 'Expected XHTTP Reality on the lab path')
+    nonce = fixture['nonce'].encode('ascii')
+    require(nonce != NONCE and re.fullmatch(rb'[A-Za-z0-9._-]{1,128}', nonce),
+            'XHTTP must have its own HTTP response')
+    return uri, nonce
+
+
+def profiles(transports, hy2=False, xhttp=None):
     items = [{'name': name, 'uri': f'socks5://10.0.2.2:19080#{name}'}
              for name in ('VelumLab', 'VelumBackup')]
     items.append({'name': 'Rejected', 'uri': 'socks5://172.28.0.1:19080#Rejected'})
     nonce = NONCE
     lab = None
     require(not hy2 or transports, '--hy2 requires --transports')
+    if xhttp:
+        require(not transports, 'Run XHTTP separately from Vision and Hysteria2')
+        uri, nonce = xhttp_fixture(xhttp)
+        items.append({'name': 'VelumXHTTP', 'uri': uri})
     if transports:
         fixture = json.loads(transports.read_bytes())
         uri = fixture['vision']
@@ -301,7 +328,66 @@ def exercise_hy2(lab, vision_nonce):
     print('PASS Hysteria2 trusted CA, unrelated CA and recovery', flush=True)
 
 
-def exercise(vision, nonce, wifi, cellular, lab):
+def app_listeners(uid):
+    # Read as the ordinary ADB shell. Do not retain or print other apps' rows.
+    tables = shell('cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || echo UNAVAILABLE')
+    if b'UNAVAILABLE' in tables or tables.count(b'local_address') != 2:
+        return None
+    listeners = set()
+    for row in tables.splitlines():
+        fields = row.split()
+        if not fields or fields[0] == b'sl':
+            continue
+        require(len(fields) >= 8 and fields[7].isdigit(), 'Unexpected Android TCP table format')
+        if fields[3] == b'0A' and fields[7] == uid:
+            listeners.add(fields[1])
+    return listeners
+
+
+def expect_bridge_closed(uid, baseline):
+    deadline = time.monotonic() + 8
+    while True:
+        current = app_listeners(uid)
+        require(current is not None, 'Lost access to Android TCP tables')
+        if not current - baseline:
+            print('PASS XHTTP listener closed', flush=True)
+            return
+        require(time.monotonic() < deadline, 'XHTTP left a local TCP listener open')
+        time.sleep(.25)
+
+
+def exercise_xhttp(nonce):
+    original = tunnels()
+    require(len(original) == 1, 'Expected one active SOCKS tunnel')
+    uid = shell('run-as app.velum id -u').strip()
+    require(uid.isdigit(), 'Cannot identify Velum UID')
+    baseline = app_listeners(uid)
+    if baseline is None:
+        print('SKIP XHTTP listener check: Android TCP tables unavailable to shell', flush=True)
+
+    for name in ('VelumXHTTP', 'VelumBackup', 'VelumXHTTP'):
+        switch(name)
+        active(name)
+        require(tunnels() == original, 'TUN changed during XHTTP switch')
+        xhttp = name == 'VelumXHTTP'
+        for address in (IPV4, IPV6):
+            http(address, nonce if xhttp else NONCE)
+        if baseline is None:
+            continue
+        if xhttp:
+            current = app_listeners(uid)
+            require(current is not None, 'Lost access to Android TCP tables')
+            added = current - baseline
+            require(len(added) == 1 and re.fullmatch(rb'0100007F:[0-9A-Fa-f]{4}', next(iter(added))),
+                    'Expected one new Velum TCP listener on 127.0.0.1')
+            print('PASS XHTTP loopback listener', flush=True)
+        else:
+            expect_bridge_closed(uid, baseline)
+    print('PASS XHTTP Reality, SOCKS and XHTTP again on one TUN', flush=True)
+    return uid, baseline
+
+
+def exercise(vision, nonce, wifi, cellular, lab, xhttp=False):
     tap(wait_ui('Подключить VPN', 'VelumLab'))
     tap(wait_ui('Connection request', resource='android:id/button2', system=True))
     wait_ui('Android не разрешил подключение VPN.', 'Подключить VPN')
@@ -335,18 +421,22 @@ def exercise(vision, nonce, wifi, cellular, lab):
         for address in (IPV4, IPV6):
             http(address, nonce)
     if cellular:
-        cellular_cycle(nonce)
+        cellular_cycle(NONCE if xhttp else nonce)
     if lab:
         exercise_hy2(lab, nonce)
+    if xhttp:
+        uid, baseline = exercise_xhttp(nonce)
     tap(wait_ui('Отключить VPN'))
     wait_ui('VPN выключен', 'Подключить VPN')
     expect_tunnels(0)
+    if xhttp and baseline is not None:
+        expect_bridge_closed(uid, baseline)
     http(IPV4, None)
 
 
 def run(args):
     isolation()
-    payload, nonce, lab = profiles(args.transports, args.hy2)
+    payload, nonce, lab = profiles(args.transports, args.hy2, args.xhttp)
     with zipfile.ZipFile(args.apk) as apk:
         require('assets/flutter_assets/kernel_blob.bin' in apk.namelist(),
                 'Expected a Flutter debug APK')
@@ -369,7 +459,8 @@ def run(args):
         shell("run-as app.velum sh -c 'mkdir -p no_backup && cat >no_backup/profiles.json'",
               data=payload)
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
-        exercise(args.transports is not None, nonce, args.wifi_cycle, args.cellular_cycle, lab)
+        exercise(args.transports is not None, nonce, args.wifi_cycle, args.cellular_cycle, lab,
+                 xhttp=args.xhttp is not None)
     finally:
         emulator()
         try:
@@ -390,7 +481,9 @@ if __name__ == '__main__':
     parser.add_argument('--disposable', action='store_true', required=True,
                         help='confirm that VelumLab on emulator-5560 is disposable')
     parser.add_argument('--apk', type=Path, required=True)
-    parser.add_argument('--transports', type=Path, help='private local transport fixture JSON')
+    fixtures = parser.add_mutually_exclusive_group()
+    fixtures.add_argument('--transports', type=Path, help='private local Vision and Hysteria2 fixture JSON')
+    fixtures.add_argument('--xhttp', type=Path, help='separate local XHTTP Reality fixture JSON')
     parser.add_argument('--hy2', action='store_true', help='test Hysteria2 with the isolated lab APK and --transports')
     change = parser.add_mutually_exclusive_group()
     change.add_argument('--wifi-cycle', action='store_true',
