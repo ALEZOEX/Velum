@@ -220,7 +220,7 @@ class VelumVpnService : VpnService() {
     private var active: Active? = null // worker only
     private var observed: ScheduledFuture<*>? = null
     private var desired: String? = null
-    private var failures = 0
+    private val retry = RetrySchedule()
     private var registered = false
     private val observer = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = changed()
@@ -314,9 +314,11 @@ class VelumVpnService : VpnService() {
     private fun current(id: Long) = owner === this && id == generation.get()
 
     private fun schedule(seconds: Long) {
-        observed?.cancel(false)
         val id = generation.get()
+        if (!retry.reserve(id, SystemClock.uptimeMillis(), seconds * 1000)) return
+        observed?.cancel(false)
         observed = worker.schedule({
+            retry.clearDeadline()
             if (current(id)) desired?.let { applyRequest(it, id, null) }
         }, seconds, TimeUnit.SECONDS)
     }
@@ -377,7 +379,7 @@ class VelumVpnService : VpnService() {
             if (!current(id)) return
             if (reply == null && previous != null && previous.body == body &&
                 previous.network == network && previous.linkIndex == index && previous.ip == ip && snapshot.state == "running") {
-                failures = 0
+                retry.resetBackoff()
                 schedule(60)
                 return
             }
@@ -423,18 +425,21 @@ class VelumVpnService : VpnService() {
                 fd
             }
             replaced = true
-            message = "Не удалось запустить VPN. Туннель закрыт."
+            message = "Не удалось запустить VPN."
             VpnEngine.route = VpnEngine.Route(this, network)
             check(current(id) && VpnEngine.start(linkFd.fd))
             if (!current(id)) return
-            if (desired != body) saved.save(body)
+            if (desired != body) {
+                message = "Не удалось сохранить параметры восстановления."
+                saved.save(body)
+            }
             val fingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(request.getString("uri").toByteArray()).take(8).joinToString("") { "%02x".format(it) }
             val state = Snapshot("running", "", fingerprint, SystemClock.elapsedRealtime(), startTraffic())
             if (!current(id)) return
             active = Active(body, network, ip, index, state)
             desired = body
-            failures = 0
+            retry.resetBackoff()
             snapshot = state
             record("VPN-интерфейс запущен")
             notifyState("Туннель активен")
@@ -442,44 +447,45 @@ class VelumVpnService : VpnService() {
             response = status()
         } catch (_: Exception) {
             if (!current(id)) return
-            if (replaced) {
-                release()
-            }
+            if (replaced) stopEngine()
             if (checkingApps) {
-                retryable = false
                 message = "Список приложений изменился. Отключите VPN и заново выберите приложения."
             }
             record(message, true)
-            if (checkingApps && active != null) {
-                // Keep Android's current FD as a sink until an explicit disconnect.
-                // Do not retry a stale UID selection or silently switch to all apps.
-                desired = null
-                observed?.cancel(false)
-                observed = null
-                VpnEngine.close(true)
-                VpnEngine.route = null
-                active = null
-                snapshot = Snapshot("reconnecting", message, scopeInvalid = true)
-                notifyState("Туннель приостановлен. Проверьте список приложений.")
-            } else if (reply == null && desired != null && (retryable || active != null)) {
-                snapshot = Snapshot("reconnecting", message, previous?.snapshot?.fingerprint ?: "")
-                notifyState("Повторное подключение")
-                schedule(minOf(300L, 5L shl minOf(failures++, 6)))
-            } else if (active != null) {
-                // The failed candidate is reported by reply.error below.
-                snapshot = active!!.snapshot
-                notifyState("Предыдущий туннель активен")
-                schedule(60)
-            } else {
-                desired = null
-                observed?.cancel(false)
-                observed = null
-                snapshot = Snapshot("error", message)
-                main.post { if (current(id)) stopSelf() }
+            when (Recovery.decide(checkingApps, tunnel != null, active != null,
+                    desired != null, reply == null, retryable)) {
+                Recovery.HOLD_SCOPE -> {
+                    // Android still owns the same package selection. No fallback to all apps.
+                    desired = null
+                    stopEngine()
+                    snapshot = Snapshot("reconnecting", message, scopeInvalid = true)
+                    notifyState("Туннель приостановлен. Проверьте список приложений.")
+                }
+                Recovery.RETRY_ACCEPTED -> {
+                    // Keep the original FD as a sink while the last accepted request
+                    // is retried. Never let a failed candidate become the next retry.
+                    val fingerprint = active?.snapshot?.fingerprint.orEmpty()
+                    snapshot = Snapshot("reconnecting", message, fingerprint)
+                    notifyState("Повторное подключение")
+                    schedule(retry.nextSeconds())
+                }
+                Recovery.KEEP_ACTIVE -> {
+                    snapshot = checkNotNull(active).snapshot
+                    notifyState("Предыдущий туннель активен")
+                    schedule(60)
+                }
+                Recovery.STOP -> {
+                    desired = null
+                    release()
+                    snapshot = Snapshot("error", message, scopeInvalid = checkingApps)
+                    main.post { if (current(id)) stopSelf() }
+                }
             }
         } finally {
             if (VpnEngine.loaded) VpnEngine.close(false)
-            if (!current(id) && replaced) release()
+            // The newer command owns teardown. Keep the TUN until that command
+            // runs, even if cancellation raced the native handoff.
+            if (!current(id) && replaced) stopEngine()
             if (reply != null) {
                 val result = response
                 val error = if (current(id)) message else "Подключение отменено."
@@ -499,11 +505,17 @@ class VelumVpnService : VpnService() {
         }
     }
 
-    private fun release() {
+    private fun stopEngine() {
+        retry.clearDeadline()
         observed?.cancel(false)
         observed = null
         if (VpnEngine.loaded) VpnEngine.close(true)
         VpnEngine.route = null
+        active = null
+    }
+
+    private fun release() {
+        stopEngine()
         val old = tunnel
         tunnel = null
         try {
@@ -511,16 +523,18 @@ class VelumVpnService : VpnService() {
         } catch (_: java.io.IOException) {
             record("Android сообщил об ошибке закрытия VPN-интерфейса.", true)
         }
-        active = null
     }
 
     private fun finishSession(reply: MethodChannel.Result?, revoked: Boolean) {
         val id = generation.incrementAndGet()
         worker.execute {
+            // Revocation must also invalidate the sticky request if Android
+            // destroys this instance before the worker gets to run.
+            if (revoked) saved.clear()
             if (current(id)) {
                 desired = null
                 release()
-                saved.clear()
+                if (!revoked) saved.clear()
                 snapshot = if (revoked) Snapshot("error", "Разрешение VPN отозвано.") else Snapshot()
                 record(if (revoked) "Разрешение VPN отозвано" else "VPN отключён")
             }
@@ -534,7 +548,14 @@ class VelumVpnService : VpnService() {
         }
     }
 
-    override fun onRevoke() { main.post { if (owner === this) finishSession(null, true) } }
+    override fun onRevoke() {
+        main.post {
+            if (owner !== this) return@post
+            pending?.reply?.error("permission_denied", "Разрешение VPN отозвано.", null)
+            pending = null
+            finishSession(null, true)
+        }
+    }
 
     override fun onDestroy() {
         if (registered) connectivity.unregisterNetworkCallback(observer)

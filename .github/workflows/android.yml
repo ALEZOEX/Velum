@@ -85,6 +85,8 @@ jobs:
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/velum-release-badging.txt"
           grep -q "^package: name='app.velum' " "$RUNNER_TEMP/velum-release-badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/velum-release-badging.txt"; then exit 1; fi
+      - name: Verify Android recovery and session accounting on the JVM
+        run: bash scripts/test-android-recovery.sh
       - name: Verify release ABI splits and version offsets without publishing
         run: |
           version=$(awk '/^version: /{print $2}' app/pubspec.yaml)
