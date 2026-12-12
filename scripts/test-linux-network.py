@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise the real daemon and Hysteria2 in disposable Linux network namespaces."""
+"""Exercise real Hysteria2, Vision and XHTTP tunnels in disposable Linux network namespaces."""
 import base64
 import contextlib
+import hashlib
+import http.client
 import http.server
 import ipaddress
 import json
@@ -17,8 +19,10 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parent.parent
 CORE = Path(os.environ.get('VELUM_TEST_CORE', ROOT / 'bin/sing-box'))
@@ -120,6 +124,8 @@ def capture_packets(folder, peer_pid):
 
 
 class Origin(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
     def do_GET(self):
         data = json.dumps({'peer': self.client_address[0], 'path': self.path}).encode()
         self.send_response(200)
@@ -132,6 +138,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
 
 
 class DoH(Origin):
+    protocol_version = 'HTTP/1.0'
+
     def do_POST(self):
         query = self.rfile.read(int(self.headers['Content-Length']))
         self.reply(query)
@@ -216,7 +224,103 @@ def peer(folder):
             server.server_close()
 
 
+def rejected_switches(folder, api, current, candidate):
+    """Keep one established stream alive across real endpoint and validation failures."""
+    tun = socket.if_nametoindex('velum0')
+    before = routing_snapshot()
+    with contextlib.closing(http.client.HTTPConnection('198.19.0.2', 8080, timeout=5)) as stream:
+        stream.connect()
+        original = stream.sock
+
+        def still_connected(label):
+            stream.request('GET', '/' + label)
+            with stream.getresponse() as response:
+                assert response.status == 200 and json.load(response) == {'peer': '198.19.0.2', 'path': '/' + label}
+            assert stream.sock is original, 'The established TCP stream was replaced'
+            assert socket.if_nametoindex('velum0') == tun
+            assert routing_snapshot() == before, 'Rejected candidate changed kernel rules or routes'
+            status = api('status')
+            for key in ('state', 'mode', 'activeProfile', 'connectedAt', 'engine', 'endpoint'):
+                assert status[key] == current[key], (key, status)
+
+        def rejected(reply, reason):
+            assert reason in reply['error'] and reply['state'] == 'running', reply
+            assert reply['activeProfile'] == current['activeProfile'], reply
+            still_connected('after-' + reason)
+            assert http_proof('198.19.0.2', 'new-request-' + reason)['peer'] == '198.19.0.2'
+            print(f'PASS {current["engine"]} rejected {reason}: TUN, existing and new HTTP requests work', flush=True)
+
+        still_connected('before-failures')
+        # A private resolver view also covers hosts whose resolv.conf points into /run.
+        # Hold the reply while sending another request over the existing tunnel.
+        resolver = folder / 'resolver'
+        resolver.mkdir(exist_ok=True)
+        (resolver / 'resolv.conf').write_text('nameserver 127.0.0.53\n')
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns, ThreadPoolExecutor(max_workers=1) as pool:
+            dns.bind(('127.0.0.53', 53))
+            dns.settimeout(4)
+            run('mount', '--bind', str(resolver), '/etc')
+            try:
+                pending = pool.submit(api, 'connect', {'uri': candidate.replace('198.18.0.2', 'missing.velum.test')}, 400)
+                query, sender = dns.recvfrom(1024)
+                assert query[12:].startswith(b'\x07missing\x05velum\x04test\0'), query
+                still_connected('pending-dns')
+                assert not pending.done(), 'Candidate did not wait for endpoint DNS'
+                dns.sendto(query[:2] + struct.pack('!HHHHH', 0x8183, 1, 0, 0, 0) + query[12:], sender)
+                rejected(pending.result(timeout=4), 'NXDOMAIN')
+            finally:
+                run('umount', '/etc')
+
+        bad_rule = {'action': 'direct', 'type': 'cidr', 'value': '198.19.0.2/99'}
+        for reason, body in [
+            ('DNS', {'uri': candidate, 'settings': {'dns': 'local'}}),
+            ('CIDR', {'uri': candidate, 'settings': {'routeMode': 'rules', 'rules': [bad_rule]}}),
+            ('UUID', {'uri': 'vless://invalid@198.18.0.2:8445'}),
+        ]:
+            rejected(api('connect', body, 400), reason)
+
+
+def active_profile_switches(folder, api, vision, xhttp, baseline):
+    # Both servers proxy to the same origin. Measure packets on the physical
+    # lab interface so a stale tunnel cannot pass using just the status label.
+    chain = ('ip', 'velum_fixture', 'transport')
+    run('nft', 'add', 'chain', *chain, '{ type filter hook output priority 0; policy accept; }')
+
+    def switch(uri, label, *, reconnect=False):
+        result = api('reconnect', {}) if reconnect else api('connect', {'uri': uri})
+        engine = 'sing-box+xray' if uri == xhttp else 'sing-box'
+        for status in (result, api('status')):
+            assert status['state'] == 'running' and status['mode'] == 'tun', status
+            assert status['activeProfile'] == hashlib.sha256(uri.encode()).hexdigest()[:16], status
+            assert status['engine'] == engine and status['endpoint']['ip'] == '198.18.0.2', status
+        port = urllib.parse.urlsplit(uri).port
+        run('nft', 'flush', 'chain', *chain)
+        run('nft', 'add', 'rule', *chain, 'oifname', 'lab0', 'ip', 'daddr', '198.18.0.2',
+            'tcp', 'dport', str(port), 'counter')
+        proof = http_proof('198.19.0.2', label, timeout=12)
+        assert proof == {'peer': '198.19.0.2', 'path': '/' + label}, proof
+        records = json.loads(run('nft', '-j', 'list', 'chain', *chain))['nftables']
+        assert any(expr.get('counter', {}).get('packets', 0) > 0
+                   for record in records for expr in record.get('rule', {}).get('expr', [])), records
+        print(f'PASS {label}: TUN HTTP through {engine} on TCP port {port}', flush=True)
+        return result
+
+    current = switch(vision, 'vision')
+    rejected_switches(folder, api, current, xhttp)
+    switch(vision, 'vision-reconnect-after-rejection', reconnect=True)
+    current = switch(xhttp, 'vision-to-xhttp')
+    rejected_switches(folder, api, current, vision)
+    switch(xhttp, 'xhttp-reconnect-after-rejection', reconnect=True)
+    switch(vision, 'xhttp-to-vision')
+    assert api('disconnect', {})['state'] == 'disconnected'
+    wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
+    assert routing_snapshot() == baseline, 'Profile switches left stale routes or rules'
+    switch(xhttp, 'xhttp-after-disconnect')
+
+
 def isolated():
+    if not __debug__:
+        raise RuntimeError('Assertions must be enabled for network isolation and test checks')
     assert os.geteuid() == 0, 'Run through user namespace wrapper'
     assert os.readlink('/proc/self/ns/net') != os.environ['VELUM_NETWORK_HOST_NETNS']
     assert os.readlink('/proc/self/ns/mnt') != os.environ['VELUM_NETWORK_HOST_MNTNS']
@@ -265,10 +369,16 @@ def isolated():
             env = dict(os.environ, SSL_CERT_FILE=str(folder / 'cert.pem'), DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent-velum-lab-bus')
             with (folder / 'daemon.log').open('w') as log:
                 daemon = subprocess.Popen([str(DAEMON), '--tun', '--interface', 'lab0', '--core', str(CORE), '--xray', str(XRAY), '--token-file', str(token_path)], env=env, stdout=log, stderr=log)
-            def api(path, body=None):
+            def api(path, body=None, expected=200):
                 req = urllib.request.Request('http://127.0.0.1:27841/v1/' + path, data=None if body is None else json.dumps(body).encode(), headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-                with HTTP.open(req, timeout=20) as response:
-                    return json.load(response)
+                try:
+                    with HTTP.open(req, timeout=20) as response:
+                        code, payload = response.status, json.load(response)
+                except urllib.error.HTTPError as error:
+                    with error:
+                        code, payload = error.code, json.load(error)
+                assert code == expected, (path, code, payload)
+                return payload
             wait_for(lambda: api('status'), daemon)
             result = api('connect', {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost'})
             assert result['state'] == 'running', result
@@ -362,23 +472,11 @@ def isolated():
             assert api('disconnect', {})['state'] == 'disconnected'
             assert routing_snapshot() == baseline, 'extra=' + str(set(routing_snapshot())-set(baseline)) + '; missing=' + str(set(baseline)-set(routing_snapshot()))
             vless = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8444?security=reality&type=tcp&sni=localhost&pbk={public}&sid=abcd&flow=xtls-rprx-vision'
-            assert api('connect', {'uri': vless})['state'] == 'running'
-            with HTTP.open('http://198.19.0.2:8080/vless', timeout=8) as response:
-                proof = json.load(response)
-                assert proof['peer'] == '198.19.0.2', proof
-            print('PASS VLESS Reality + Vision: actual TUN HTTP egress verified', flush=True)
-
-            assert api('disconnect', {})['state'] == 'disconnected'
-            wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
             xhttp = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8445?security=reality&type=xhttp&sni=localhost&pbk={public}&sid=abcd&path=%2Fxhttp-test&mode=auto&fp=chrome'
-            assert api('connect', {'uri': xhttp})['state'] == 'running'
-            with HTTP.open('http://198.19.0.2:8080/xhttp', timeout=12) as response:
-                proof = json.load(response)
-                assert proof['peer'] == '198.19.0.2', proof
-            print('PASS VLESS XHTTP + Reality: real Xray bridge and TUN HTTP egress verified', flush=True)
+            run('nft', 'add', 'table', 'ip', 'velum_fixture')
+            active_profile_switches(folder, api, vless, xhttp, baseline)
             # Model a host INPUT firewall that rejects synthetic new TCP
             # connections from the old system stack's local forwarder.
-            run('nft', 'add', 'table', 'ip', 'velum_fixture')
             run('nft', 'add', 'chain', 'ip', 'velum_fixture', 'input',
                 '{ type filter hook input priority 0; policy accept; }')
             run('nft', 'add', 'rule', 'ip', 'velum_fixture', 'input',
