@@ -14,6 +14,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
@@ -121,6 +122,8 @@ class VelumVpnService : VpnService() {
 
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val saved by lazy { LastSession(this) }
+    private data class Tunnel(val descriptor: ParcelFileDescriptor, val mtu: Int, val ipv6: Boolean)
+    private var tunnel: Tunnel? = null // worker owns the original FD until disconnect
     private var active: Active? = null // worker only
     private var observed: ScheduledFuture<*>? = null
     private var desired: String? = null
@@ -265,21 +268,31 @@ class VelumVpnService : VpnService() {
             if (!current(id)) return
             if (previous == null) snapshot = Snapshot("connecting")
             message = "Android не создал VPN-интерфейс. Проверьте разрешение и постоянный VPN."
-            val builder = Builder().setSession("Velum").setMtu(settings.optInt("mtu", 1400))
-                .addAddress("172.28.0.1", 30).addRoute("0.0.0.0", 0)
-                .addDnsServer("172.28.0.2").setUnderlyingNetworks(arrayOf(network))
-            if (settings.optBoolean("ipv6", true)) {
-                builder.addAddress("fdfe:7665:6c75::1", 126).addRoute("::", 0)
+            val mtu = settings.optInt("mtu", 1400)
+            val ipv6 = settings.optBoolean("ipv6", true)
+            val existing = tunnel
+            // libbox duplicates this FD. Replacing the OS tunnel on every
+            // handoff leaves previous Android interfaces down but allocated.
+            val linkFd = if (existing != null) {
+                if (existing.mtu != mtu || existing.ipv6 != ipv6) {
+                    message = "Для изменения MTU или IPv6 сначала отключите VPN."
+                    error("tunnel layout changed")
+                }
+                if (previous?.network != network) check(setUnderlyingNetworks(arrayOf(network)))
+                existing.descriptor
+            } else {
+                val builder = Builder().setSession("Velum").setMtu(mtu)
+                    .addAddress("172.28.0.1", 30).addRoute("0.0.0.0", 0)
+                    .addDnsServer("172.28.0.2").setUnderlyingNetworks(arrayOf(network))
+                if (ipv6) builder.addAddress("fdfe:7665:6c75::1", 126).addRoute("::", 0)
+                val fd = builder.establish() ?: error("no interface")
+                tunnel = Tunnel(fd, mtu, ipv6)
+                fd
             }
-            // No allowBypass or UID exclusions. Only protected engine sockets
-            // are bound to the selected physical Network.
-            val descriptor = builder.establish() ?: error("no interface")
-            descriptor.use {
-                replaced = true
-                message = "Не удалось запустить VPN. Туннель закрыт."
-                VpnEngine.route = VpnEngine.Route(this, network)
-                check(current(id) && VpnEngine.start(it.fd))
-            }
+            replaced = true
+            message = "Не удалось запустить VPN. Туннель закрыт."
+            VpnEngine.route = VpnEngine.Route(this, network)
+            check(current(id) && VpnEngine.start(linkFd.fd))
             if (!current(id)) return
             if (desired != body) saved.save(body)
             val fingerprint = MessageDigest.getInstance("SHA-256")
@@ -338,6 +351,13 @@ class VelumVpnService : VpnService() {
         observed = null
         if (VpnEngine.loaded) VpnEngine.close(true)
         VpnEngine.route = null
+        val old = tunnel
+        tunnel = null
+        try {
+            old?.descriptor?.close()
+        } catch (_: java.io.IOException) {
+            record("Android сообщил об ошибке закрытия VPN-интерфейса.", true)
+        }
         active = null
     }
 
