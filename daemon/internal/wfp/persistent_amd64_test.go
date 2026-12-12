@@ -1,0 +1,232 @@
+package wfp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"testing"
+	"unsafe"
+)
+
+func TestHostedRunRefusesMissingOrAlteredContext(t *testing.T) {
+	env := map[string]string{
+		"GITHUB_ACTIONS": "true", "GITHUB_WORKFLOW": "Windows runtime", "GITHUB_JOB": "wfp",
+		"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+		"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Windows", "RUNNER_ARCH": "X64",
+		"VELUM_WFP_TEST_VM": "disposable-hosted", "GITHUB_RUN_ID": "321", "GITHUB_RUN_ATTEMPT": "2",
+	}
+	get := func(s string) string { return env[s] }
+	if run, err := hostedRun(get); run != "321/2" || err != nil {
+		t.Fatalf("hosted generation %q: %v", run, err)
+	}
+	for key := range env {
+		t.Run(key, func(t *testing.T) {
+			for _, value := range []string{"", "self-hosted", "refs/heads/feature", "pull_request"} {
+				_, err := hostedRun(func(s string) string {
+					if s == key {
+						return value
+					}
+					return env[s]
+				})
+				if err == nil {
+					t.Errorf("accepted %q for %s", value, key)
+				}
+			}
+		})
+	}
+}
+
+func TestPersistentApplicationJournal(t *testing.T) {
+	const owner = "S-1-5-21-1"
+	p, err := newPolicy(&fixture, &label, owner, "17/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &byteBlob{size: 2, data: &[]byte{'y', 0}[0]}
+	labels := map[guid]bool{}
+	for _, k := range p.keys {
+		if k == (guid{}) || labels[k] {
+			t.Fatalf("invalid or duplicate key %v", k)
+		}
+		labels[k] = true
+	}
+	l := p.layer()
+	if l.flags != 1 || l.provider != nil || !p.matchesLayer(l) {
+		t.Fatal("unexpected persistent sublayer")
+	}
+	l.flags = 0
+	if p.matchesLayer(l) {
+		t.Fatal("non-persistent sublayer accepted")
+	}
+	for _, slot := range []int{block4, block6} {
+		f := p.filter(slot)
+		if f.layer != []guid{{}, connect4, connect6}[slot] || f.action.kind != actionBlock ||
+			f.flags != 1 || f.count != 1 || f.conditions.field != appID || !p.matchesFilter(slot, f) {
+			t.Fatalf("unsafe persistent filter in slot %d", slot)
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		app        *byteBlob
+		owner, run string
+	}{
+		{"other account", &fixture, "S-1-5-21-2", "17/1"},
+		{"different attempt", &fixture, owner, "17/2"},
+		{"other path", other, owner, "17/1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, e := newPolicy(tc.app, &label, tc.owner, tc.run)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if p.matchesLayer(q.layer()) || p.matchesFilter(block4, q.filter(block4)) || p.tag == q.tag {
+				t.Fatal("foreign journal accepted")
+			}
+			if (p.keys == q.keys) != (tc.app == &fixture) {
+				t.Fatal("key discovery must depend on app ID only")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*filter0)
+	}{
+		{"permit", func(f *filter0) { f.action.kind = actionPermit }},
+		{"missing condition", func(f *filter0) { f.count = 0 }},
+		{"extra condition", func(f *filter0) { f.count = 2 }},
+		{"foreign layer", func(f *filter0) { f.layer = connect6 }},
+		{"foreign sublayer", func(f *filter0) { f.subLayer = testKey }},
+		{"wrong key", func(f *filter0) { f.key = testKey }},
+		{"provider", func(f *filter0) { f.provider = &testKey }},
+		{"flags", func(f *filter0) { f.flags |= 4 }},
+		{"unmarked", func(f *filter0) { f.providerData = byteBlob{} }},
+		{"wrong application", func(f *filter0) { f.conditions.value.data = unsafe.Pointer(other) }},
+		{"wildcard", func(f *filter0) { f.conditions.match = 1 }},
+		{"invalid weight", func(f *filter0) { f.weight.data = nil }},
+		{"incorrect type", func(f *filter0) { f.conditions.value.kind = fwpUint64 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := p.filter(block4)
+			tc.change(f)
+			if p.matchesFilter(block4, f) {
+				t.Fatal("altered filter accepted")
+			}
+		})
+	}
+}
+
+type simulatedStore struct {
+	mask, pending int
+	calls         []string
+	fail          string
+	after         func(string)
+}
+
+func (s *simulatedStore) call(op string) error {
+	s.calls = append(s.calls, op)
+	if s.after != nil {
+		s.after(op)
+	}
+	if op == s.fail {
+		return errors.New("injected BFE failure")
+	}
+	return nil
+}
+func (s *simulatedStore) begin() error { s.pending = s.mask; return s.call("begin") }
+func (s *simulatedStore) lookup(slot int) (bool, error) {
+	return s.pending&(1<<slot) != 0, s.call(fmt.Sprintf("read%d", slot))
+}
+func (s *simulatedStore) add(slot int) error {
+	s.pending |= 1 << slot
+	return s.call(fmt.Sprintf("add%d", slot))
+}
+func (s *simulatedStore) remove(slot int) error {
+	s.pending &^= 1 << slot
+	return s.call(fmt.Sprintf("remove%d", slot))
+}
+func (s *simulatedStore) commit() error {
+	if err := s.call("commit"); err != nil {
+		return err
+	}
+	s.mask = s.pending
+	return nil
+}
+func (s *simulatedStore) abort() error { return s.call("abort") }
+
+func TestPersistentRecovery(t *testing.T) {
+	s := &simulatedStore{}
+	ctx := t.Context()
+	for _, op := range []operation{requireClean, publish, verify, recoverPolicy, recoverPolicy, requireClean} {
+		s.calls = nil
+		before := s.mask
+		if err := transact(ctx, s, op); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"begin", "read0", "read1", "read2"}
+		if op == publish {
+			want = append(want, "add0", "add1", "add2")
+		}
+		if op == recoverPolicy && before != 0 {
+			want = append(want, "remove2", "remove1", "remove0")
+		}
+		want = append(want, "commit")
+		if !reflect.DeepEqual(s.calls, want) {
+			t.Fatalf("calls=%v, want=%v", s.calls, want)
+		}
+	}
+}
+
+func TestPersistentRefusalBeforeMutation(t *testing.T) {
+	for _, op := range []operation{publish, recoverPolicy, verify, requireClean} {
+		for mask := 0; mask <= 7; mask++ {
+			if mask == 0 && op != verify || mask == 7 && (op == recoverPolicy || op == verify) {
+				continue
+			}
+			t.Run(fmt.Sprintf("op%d_mask%d", op, mask), func(t *testing.T) {
+				s := &simulatedStore{mask: mask}
+				if err := transact(t.Context(), s, op); err == nil || s.mask != mask ||
+					!reflect.DeepEqual(s.calls, []string{"begin", "read0", "read1", "read2", "abort"}) {
+					t.Fatalf("unexpected mutation: %v (%v)", s.calls, err)
+				}
+			})
+		}
+	}
+}
+
+func TestPersistentAtomicFaults(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		op     operation
+		mask   int
+		writes []string
+	}{
+		{"publish", publish, 0, []string{"add0", "add1", "add2"}},
+		{"recover", recoverPolicy, 7, []string{"remove2", "remove1", "remove0"}},
+	} {
+		stages := append([]string{"begin", "read0", "read1", "read2"}, tc.writes...)
+		for _, stage := range append(stages, "commit") {
+			t.Run(tc.name+"_"+stage, func(t *testing.T) {
+				s := &simulatedStore{mask: tc.mask, fail: stage}
+				if err := transact(t.Context(), s, tc.op); err == nil || s.mask != tc.mask {
+					t.Fatal("failed transaction was published")
+				}
+				if stage != "begin" && s.calls[len(s.calls)-1] != "abort" {
+					t.Fatal("missing abort")
+				}
+			})
+		}
+		t.Run(tc.name+"_cancel", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := &simulatedStore{mask: tc.mask, after: func(op string) {
+				if op == tc.writes[2] {
+					cancel()
+				}
+			}}
+			if err := transact(ctx, s, tc.op); !errors.Is(err, context.Canceled) || s.mask != tc.mask {
+				t.Fatalf("unexpected cancellation: %v", err)
+			}
+		})
+	}
+}

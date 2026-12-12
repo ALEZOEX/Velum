@@ -1,0 +1,218 @@
+//go:build wfp_lab
+
+package wfp
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+type objectAPI struct {
+	get, owner, add, remove *windows.LazyProc
+	missing                 windows.Handle
+}
+
+type nativePolicy struct {
+	*nativeEngine
+	plan                *policy
+	sid                 *windows.SID
+	sd                  *windows.SECURITY_DESCRIPTOR
+	free                *windows.LazyProc
+	layerAPI, filterAPI objectAPI
+}
+
+func (s *nativePolicy) api(slot int) objectAPI {
+	if slot == subLayer {
+		return s.layerAPI
+	}
+	return s.filterAPI
+}
+
+func (s *nativePolicy) checkOwner(api objectAPI, key *guid) error {
+	var sid *windows.SID
+	var sd *windows.SECURITY_DESCRIPTOR
+	rc, _, _ := api.owner.Call(s.handle, uintptr(unsafe.Pointer(key)), windows.OWNER_SECURITY_INFORMATION,
+		uintptr(unsafe.Pointer(&sid)), 0, 0, 0, uintptr(unsafe.Pointer(&sd)))
+	if err := status(api.owner, rc); err != nil {
+		return err
+	}
+	if sd == nil {
+		return errors.New("BFE returned no security descriptor")
+	}
+	defer func() { s.free.Call(uintptr(unsafe.Pointer(&sd))) }()
+	if sid == nil || !sid.IsValid() || !sid.Equals(s.sid) {
+		return errors.New("foreign WFP owner")
+	}
+	return nil
+}
+
+func (s *nativePolicy) lookup(slot int) (bool, error) {
+	api := s.api(slot)
+	key := &s.plan.keys[slot]
+	var object unsafe.Pointer
+	rc, _, _ := api.get.Call(s.handle, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(&object)))
+	if uint32(rc) == uint32(api.missing) {
+		return false, nil
+	}
+	if err := status(api.get, rc); err != nil {
+		return false, err
+	}
+	if object == nil {
+		return false, errors.New("BFE returned no object")
+	}
+	defer func() { s.free.Call(uintptr(unsafe.Pointer(&object))) }()
+	if err := s.checkOwner(api, key); err != nil {
+		return false, err
+	}
+	if slot == subLayer {
+		if !s.plan.matchesLayer((*subLayer0)(object)) {
+			return false, errors.New("foreign WFP sublayer")
+		}
+	} else if !s.plan.matchesFilter(slot, (*filter0)(object)) {
+		return false, errors.New("foreign WFP filter")
+	}
+	return true, nil
+}
+
+func (s *nativePolicy) add(slot int) error {
+	p := s.api(slot).add
+	var rc uintptr
+	if slot == subLayer {
+		l := s.plan.layer()
+		rc, _, _ = p.Call(s.handle, uintptr(unsafe.Pointer(l)), uintptr(unsafe.Pointer(s.sd)))
+		runtime.KeepAlive(l)
+	} else {
+		f := s.plan.filter(slot)
+		rc, _, _ = p.Call(s.handle, uintptr(unsafe.Pointer(f)), uintptr(unsafe.Pointer(s.sd)), 0)
+		runtime.KeepAlive(f)
+	}
+	runtime.KeepAlive(s)
+	return status(p, rc)
+}
+
+func (s *nativePolicy) remove(slot int) error {
+	p := s.api(slot).remove
+	rc, _, _ := p.Call(s.handle, uintptr(unsafe.Pointer(&s.plan.keys[slot])))
+	return status(p, rc)
+}
+
+// Unlike the dynamic tunnel experiment there are no interface permits.
+func (s *nativePolicy) commit() error {
+	rc, _, _ := s.commitTx.Call(s.handle)
+	return status(s.commitTx, rc)
+}
+
+func hostedExecutable(name string) (string, error) {
+	if _, err := hostedRun(os.Getenv); err != nil {
+		return "", err
+	}
+	exe, err := os.Executable()
+	dir := os.Getenv("RUNNER_TEMP")
+	if err != nil || !filepath.IsAbs(dir) || len(filepath.VolumeName(dir)) != 2 ||
+		!strings.EqualFold(exe, filepath.Join(dir, name)) ||
+		!windows.GetCurrentProcessToken().IsElevated() {
+		return "", errors.New("expected the elevated probe under RUNNER_TEMP")
+	}
+	canonical, err := filepath.EvalSymlinks(exe)
+	if err != nil || !strings.EqualFold(exe, canonical) {
+		return "", errors.New("unexpected WFP executable alias")
+	}
+	root, err := windows.UTF16PtrFromString(filepath.VolumeName(exe) + string(filepath.Separator))
+	if err != nil || windows.GetDriveType(root) != windows.DRIVE_FIXED {
+		return "", errors.New("local fixed volume required")
+	}
+	return exe, nil
+}
+
+// Every operation reopens BFE and reconstructs its expected objects from the
+// current process token, this image's WFP app ID and the hosted CI generation.
+// No key, PID, path, SID, journal file or filter expression is supplied by a caller.
+func runPersistent(ctx context.Context, op operation) error {
+	return policySession(ctx, op, nil)
+}
+
+func policySession(ctx context.Context, op operation, afterCommit func()) (err error) {
+	run, err := hostedRun(os.Getenv)
+	if err != nil {
+		return err
+	}
+	path, err := hostedExecutable(probeName)
+	if err != nil {
+		return err
+	}
+	exe, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	sid := u.User.Sid
+	if sid == nil || !sid.IsValid() {
+		return errors.New("invalid probe SID")
+	}
+	owner := sid.String()
+	sd, err := windows.SecurityDescriptorFromString("O:" + owner + "G:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + owner + ")")
+	if err != nil {
+		return err
+	}
+	label, err := windows.UTF16PtrFromString("Velum hosted application-only block probe v1")
+	if err != nil {
+		return err
+	}
+	dll := windows.NewLazySystemDLL("fwpuclnt.dll")
+	var required []*windows.LazyProc
+	proc := func(name string) *windows.LazyProc {
+		p := dll.NewProc("Fwpm" + name + "0")
+		required = append(required, p)
+		return p
+	}
+	api := func(name string, missing windows.Handle) objectAPI {
+		return objectAPI{proc(name + "GetByKey"), proc(name + "GetSecurityInfoByKey"), proc(name + "Add"), proc(name + "DeleteByKey"), missing}
+	}
+	open, getID := proc("EngineOpen"), proc("GetAppIdFromFileName")
+	s := &nativePolicy{
+		nativeEngine: &nativeEngine{beginTx: proc("TransactionBegin"), commitTx: proc("TransactionCommit"), abortTx: proc("TransactionAbort"), closeSession: proc("EngineClose")},
+		sid:          sid, sd: sd, free: proc("FreeMemory"),
+		layerAPI:  api("SubLayer", windows.FWP_E_SUBLAYER_NOT_FOUND),
+		filterAPI: api("Filter", windows.FWP_E_FILTER_NOT_FOUND),
+	}
+	for _, p := range required {
+		if err = p.Find(); err != nil {
+			return err
+		}
+	}
+	var app *byteBlob
+	rc, _, _ := getID.Call(uintptr(unsafe.Pointer(exe)), uintptr(unsafe.Pointer(&app)))
+	if err = status(getID, rc); err != nil {
+		return err
+	}
+	defer func() {
+		if app != nil {
+			s.free.Call(uintptr(unsafe.Pointer(&app)))
+		}
+	}()
+	s.plan, err = newPolicy(app, label, owner, run)
+	if err != nil {
+		return err
+	}
+	session := session0{display: displayData{name: label}, waitMS: 3000} // non-dynamic
+	const rpcAuthnWinNT = 10
+	rc, _, _ = open.Call(0, rpcAuthnWinNT, 0, uintptr(unsafe.Pointer(&session)), uintptr(unsafe.Pointer(&s.handle)))
+	if err = status(open, rc); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, s.close()); runtime.KeepAlive(s) }()
+	if err = transact(ctx, s, op); err == nil && afterCommit != nil {
+		afterCommit()
+	}
+	return err
+}
