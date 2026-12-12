@@ -12,7 +12,8 @@ import (
 
 // Non-dynamic lab policy. The only possible operation on traffic is to block
 // the probe's own app ID. No tunnel LUID, global block, or permit is accepted.
-const persistent = 1 // FWPM_FILTER_FLAG_PERSISTENT, FWPM_SUBLAYER_FLAG_PERSISTENT
+const filterIndexed = 0x40 // FWPM_FILTER_FLAG_INDEXED (classification lookup optimization)
+const persistent = 1       // FWPM_FILTER_FLAG_PERSISTENT, FWPM_SUBLAYER_FLAG_PERSISTENT
 const (
 	subLayer = iota
 	block4
@@ -80,9 +81,11 @@ func (p *policy) matchesLayer(l *subLayer0) bool {
 }
 
 func (p *policy) matchesFilter(slot int, f *filter0) bool {
+	// BFE returned PERSISTENT | INDEXED on the hosted VM. Only
+	// indexing may differ. Never accept DISABLED or another action.
 	want := p.filter(slot)
 	if f == nil || f.key != want.key || f.layer != want.layer || f.subLayer != want.subLayer ||
-		f.flags != persistent || f.provider != nil || !sameBlob(&f.providerData, &want.providerData) ||
+		(f.flags&^filterIndexed) != persistent || f.provider != nil || !sameBlob(&f.providerData, &want.providerData) ||
 		f.action.kind != actionBlock || f.count != 1 || f.conditions == nil ||
 		f.weight.kind != fwpUint64 || f.weight.data == nil || *(*uint64)(f.weight.data) != 1 {
 		return false

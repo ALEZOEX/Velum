@@ -81,6 +81,17 @@ func TestPersistentApplicationJournal(t *testing.T) {
 			f.flags != 1 || f.count != 1 || f.conditions.field != appID || !p.matchesFilter(slot, f) {
 			t.Fatalf("unsafe persistent filter in slot %d", slot)
 		}
+		// Native BFE readback on the hosted Windows VM.
+		f.flags = 0x41
+		if !p.matchesFilter(slot, f) {
+			t.Fatal("indexed persistent filter rejected")
+		}
+		for _, flags := range []uint32{0x40, 0x61, 0x43, 0x45, 0x49, 0x80000041} {
+			f.flags = flags
+			if p.matchesFilter(slot, f) {
+				t.Fatalf("accepted unsafe flags %#x", flags)
+			}
+		}
 	}
 	for _, tc := range []struct {
 		name       string
