@@ -4,6 +4,8 @@ import 'client.dart';
 import 'live_routes.dart';
 import 'route_catalog_page.dart';
 import 'route_dialogs.dart';
+import 'route_exchange.dart';
+import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_preset.dart';
 import 'route_rules.dart';
@@ -54,6 +56,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     RoutingProfiles updated, {
     RoutingProfiles? original,
     String? exclusions,
+    Map<String, String>? feeds,
     String? success,
   }) async {
     if (!mounted || locked) return;
@@ -68,7 +71,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       if (exclusions != null) {
         await client.saveExclusions(exclusions);
       } else {
-        await client.saveSettings(updated.patch());
+        await client.saveSettings({...updated.patch(), 'routeFeeds': ?feeds});
       }
       if (success != null) message(success);
     } on FormatException catch (e) {
@@ -224,7 +227,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
 
   Future<void> pickProfile() async {
     final before = profiles;
-    final result = await showDialog<(RouteProfile, bool)>(
+    final result = await showDialog<(RouteProfile, String)>(
       context: context,
       builder: (ctx) => SimpleDialog(
         insetPadding: const EdgeInsets.all(12),
@@ -233,6 +236,13 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           for (final p in [before.active, ...before.others])
             ListTile(
               selected: p == before.active,
+              leading: client.routeFeeds.containsKey(p.name)
+                  ? IconButton(
+                      tooltip: 'Обновить подписку ${p.name}',
+                      onPressed: () => Navigator.pop(ctx, (p, 'refresh')),
+                      icon: const Icon(Icons.cloud_sync_outlined),
+                    )
+                  : null,
               title: Text(p.name),
               subtitle: Text(
                 p.mode == 'rules'
@@ -245,16 +255,27 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                   ? const Icon(Icons.chevron_right)
                   : IconButton(
                       tooltip: 'Удалить профиль ${p.name}',
-                      onPressed: () => Navigator.pop(ctx, (p, true)),
+                      onPressed: () => Navigator.pop(ctx, (p, 'delete')),
                       icon: const Icon(Icons.delete_outline),
                     ),
-              onTap: () => Navigator.pop(ctx, (p, false)),
+              onTap: () => Navigator.pop(ctx, (p, 'select')),
             ),
         ],
       ),
     );
-    if (result == null || !mounted || result.$1 == before.active) return;
-    final (profile, remove) = result;
+    if (result == null || !mounted || before != profiles) return;
+    final (profile, action) = result;
+    if (action == 'refresh') {
+      if (locked || profile == before.active) {
+        message(
+          'Для обновления отключитесь и выберите другой профиль. Обновлять можно только неактивные правила.',
+        );
+        return;
+      }
+      return fetchPolicy(before, existing: profile);
+    }
+    if (profile == before.active) return;
+    final remove = action == 'delete';
     if (remove &&
         !await confirmRouteAction(
           context,
@@ -272,14 +293,16 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         'Переключить на «${profile.name}»?',
         '${routeImpact(profile, client.exclusions)} Служба переподключится к тому же серверу. Во время перезапуска возможен выход без VPN, если нет системной блокировки.',
         'Переподключиться',
-      ))
+      )) {
         return;
+      }
       if (!mounted ||
           before != profiles ||
           !canSwitch ||
           !client.running ||
-          client.activeProfile != server)
+          client.activeProfile != server) {
         return;
+      }
       setState(() => saving = true);
       try {
         final ok = await client.switchRoutingProfile(profile.name);
@@ -299,14 +322,115 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     }
     await save(
       remove ? before.remove(profile) : before.select(profile),
+      feeds: remove ? (client.routeFeeds..remove(profile.name)) : null,
       original: before,
+    );
+  }
+
+  Future<void> fetchPolicy(
+    RoutingProfiles before, {
+    RouteProfile? existing,
+  }) async {
+    final feeds = client.routeFeeds;
+    final input = existing == null
+        ? await routeText(
+            context,
+            'Подписка на правила',
+            'HTTPS-ссылка',
+            info: 'Загрузим один профиль. Обновление вручную в списке профилей. Ссылка хранится локально и попадает в полную резервную копию.',
+            action: 'Проверить',
+            validate: (v) => routeFeedUrl(v.trim()).toString(),
+          )
+        : feeds[existing.name];
+    if (!mounted || input == null || locked || before != profiles) return;
+    final url = routeFeedUrl(input);
+    setState(() => saving = true);
+    late final RouteProfile downloaded;
+    try {
+      downloaded = await client.downloadRouting(url);
+    } on FormatException catch (e) {
+      message(e.message);
+      return;
+    } catch (_) {
+      message('Не удалось проверить подписку.');
+      return;
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+    if (!mounted || locked || before != profiles) return;
+    final name =
+        existing?.name ??
+        await routeText(
+          context,
+          'Имя подписки',
+          'Имя профиля',
+          initial: downloaded.name,
+          validate: (v) {
+            final n = routeProfileName(v);
+            if ([
+              before.active,
+              ...before.others,
+            ].any((p) => p.name.toLowerCase() == n.toLowerCase())) {
+              throw const FormatException('Введите другое имя профиля.');
+            }
+            return n;
+          },
+        );
+    if (name == null || !mounted) return;
+    final candidate = downloaded.copyWith(name: name);
+    if (candidate.export() == existing?.export()) {
+      message('Профиль уже актуален.');
+      return;
+    }
+    if (!await reviewRouteUpdate(
+      context,
+      candidate,
+      url.host,
+      replacing: existing != null,
+    )) {
+      return;
+    }
+    final next = existing == null
+        ? before.add(candidate)
+        : RoutingProfiles(before.active, [
+            for (final p in before.others) p == existing ? candidate : p,
+          ]);
+    await save(
+      next,
+      original: before,
+      feeds: feeds..[name] = input,
+      success: 'Подписка «$name» сохранена. Активный профиль не изменён.',
     );
   }
 
   Future<void> profileAction(String action) async {
     final before = profiles;
     final active = before.active;
+    if (action == 'subscribe') return fetchPolicy(before);
     if (action == 'export') return exportRouteProfile(context, active);
+    if (action == 'share') {
+      final format = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('Экспорт ссылки'),
+          children: [
+            for (final item in ['Happ', 'INCY'])
+              ListTile(
+                title: Text(item),
+                onTap: () => Navigator.pop(ctx, item),
+              ),
+          ],
+        ),
+      );
+      if (!mounted || format == null) return;
+      try {
+        final link = format == 'Happ' ? exportHapp(active) : exportIncy(active);
+        return await exportRouteProfile(context, active, link: link);
+      } on FormatException catch (e) {
+        message(e.message);
+        return;
+      }
+    }
     if (action == 'exclusions') {
       final text = await routeText(
         context,
@@ -340,10 +464,10 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         'Импорт профиля',
         'JSON маршрутизации Velum',
         lines: 5,
-        info: 'Импортируется один профиль без изменения текущего. Ссылки и системные настройки не поддерживаются.',
+        info: 'Также принимаются настройки Happ и INCY в JSON или ссылке routing/add. Профиль сохранится без активации.',
         action: 'Продолжить',
         validate: (text) {
-          imported = RouteProfile.import(
+          imported = importRouting(
             text,
             android: client.androidVpn,
             catalog: client.routeCatalog,
@@ -397,9 +521,15 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       ),
       _ => before.select(RouteProfile(name, 'rules', [])),
     };
+    final feeds = client.routeFeeds;
+    if (rename && feeds.containsKey(active.name)) {
+      final url = feeds.remove(active.name)!;
+      feeds[name] = url;
+    }
     await save(
       next,
       original: before,
+      feeds: feeds,
       success: action == 'import'
           ? 'Профиль «$name» добавлен. Выберите его в списке.'
           : null,
@@ -442,12 +572,14 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                     'lan': 'Добавить Bypass LAN',
                     'import': 'Импорт JSON',
                     'export': 'Экспорт JSON',
+                    'subscribe': 'Подписка на правила',
+                    'share': 'Экспорт в Happ / INCY',
                     'exclusions': 'Прямые исключения',
                     'reset': 'Сбросить профиль',
                   }.entries)
                     PopupMenuItem(
                       value: entry.key,
-                      enabled: entry.key == 'export'
+                      enabled: ['export', 'share'].contains(entry.key)
                           ? invalid.isEmpty
                           : !locked,
                       child: Text(entry.value),
@@ -506,6 +638,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           ],
         ),
         profileCard(),
+        if (saving) const LinearProgressIndicator(),
         Text(
           'DNS перехватывается до правил. Общие прямые исключения действуют после правил.',
           style: TextStyle(color: colors.onSurfaceVariant),

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'route_profiles.dart';
+import 'route_preset.dart';
 import 'route_rules.dart';
 
 Widget _field(
@@ -306,22 +307,57 @@ Future<String?> routeText(
   );
 }
 
-Future<void> exportRouteProfile(BuildContext context, RouteProfile profile) {
-  final json = profile.export();
+Future<bool> reviewRouteUpdate(
+  BuildContext context,
+  RouteProfile candidate,
+  String host, {
+  required bool replacing,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => _FormDialog(
+        replacing ? 'Заменить «${candidate.name}»?' : 'Добавить подписку?',
+        [
+          Text(
+            'Источник — $host. ${routeImpact(candidate, "")} Профиль останется неактивным.',
+          ),
+          if (replacing)
+            const Text('Локальные правки в этом профиле будут заменены.'),
+          if (candidate.mode == 'global')
+            const Text('Глобальный режим. Правила выключены.'),
+          for (final r in candidate.rules)
+            Text(
+              '${routeActions[r["action"]]} · ${routeTypes[r["type"]]} · ${r["value"]}',
+            ),
+        ],
+        replacing ? 'Обновить' : 'Добавить',
+        () => Navigator.pop(context, true),
+      ),
+    ) ??
+    false;
+
+Future<void> exportRouteProfile(
+  BuildContext context,
+  RouteProfile profile, {
+  String? link,
+}) {
+  final json = link ?? profile.export();
   return showDialog<void>(
     context: context,
     builder: (context) => _FormDialog(
       'Экспорт профиля',
       [
-        const Text(
-          'В JSON входят имя, режим и правила. Проверьте адреса и имена процессов перед передачей.',
+        Text(
+          link != null
+              ? 'Ссылка содержит имя и правила. Перед передачей проверьте список адресов.'
+              : 'В JSON входят имя, режим и правила. Проверьте адреса и имена процессов перед передачей.',
         ),
         SelectableText(
           json,
           style: const TextStyle(fontFamily: 'ArenaMono', fontSize: 13),
         ),
       ],
-      'Скопировать JSON',
+      link == null ? 'Скопировать JSON' : 'Скопировать ссылку',
       () async {
         try {
           await Clipboard.setData(ClipboardData(text: json));
@@ -329,7 +365,7 @@ Future<void> exportRouteProfile(BuildContext context, RouteProfile profile) {
         } catch (_) {
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Не удалось скопировать JSON.')),
+              const SnackBar(content: Text('Не удалось скопировать профиль.')),
             );
           }
         }

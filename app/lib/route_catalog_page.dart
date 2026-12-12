@@ -134,14 +134,16 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
                                   await widget.client.saveSettings({
                                     'geoAutoUpdate': enabled,
                                   });
-                                  if (enabled)
+                                  if (enabled) {
                                     await widget.client.checkGeoUpdates();
+                                  }
                                 } catch (_) {
-                                  if (mounted)
+                                  if (mounted) {
                                     setState(
                                       () => error =
                                           'Не удалось сохранить настройку.',
                                     );
+                                  }
                                 }
                               },
                       ),

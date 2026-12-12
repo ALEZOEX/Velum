@@ -9,6 +9,8 @@ import 'imports.dart';
 import 'linux_service.dart';
 import 'models.dart';
 import 'route_dataset.dart';
+import 'route_exchange.dart';
+import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
 import 'system_proxy.dart';
@@ -28,6 +30,7 @@ const defaultSettings = <String, dynamic>{
   'dns': 'https://1.1.1.1/dns-query',
   'directDns': 'local',
   'geoAutoUpdate': false,
+  'routeFeeds': <String, String>{},
   'routeMode': 'global',
   'routeProfile': defaultRouteProfile,
   'routeProfiles': <Map<String, dynamic>>[],
@@ -177,8 +180,9 @@ class VelumClient extends ChangeNotifier {
                   e.id == entry.id &&
                   e.sha256 == entry.sha256 &&
                   e.updateAvailable,
-            ))
+            )) {
           return;
+        }
         try {
           await refreshRouteCatalog(install: entry.id);
         } on FormatException {
@@ -1009,6 +1013,27 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
+  Map<String, String> get routeFeeds =>
+      Map<String, String>.from(settings['routeFeeds'] as Map);
+
+  Future<RouteProfile> downloadRouting(Uri url) async {
+    if (_closing) throw const FormatException('Приложение закрывается.');
+    final http = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    _httpClients.add(http);
+    try {
+      final source = await fetchRoutingSource(
+        http,
+        url,
+      ).timeout(const Duration(seconds: 15));
+      return importRouting(source, android: androidVpn, catalog: routeCatalog);
+    } on TimeoutException {
+      throw const FormatException('Не удалось загрузить профиль за 15 секунд.');
+    } finally {
+      _httpClients.remove(http);
+      http.close(force: true);
+    }
+  }
+
   Future<void> saveSettings(Map<String, dynamic> value) async {
     final routing =
         value.containsKey('rules') ||
@@ -1427,13 +1452,13 @@ class VelumClient extends ChangeNotifier {
         throw const FormatException('Некорректные сетевые настройки.');
       }
     }
-    value.addAll(
-      RoutingProfiles.read(
-        value,
-        android: androidVpn,
-        retainLegacy: retainLegacy,
-      ).patch(),
+    final profiles = RoutingProfiles.read(
+      value,
+      android: androidVpn,
+      retainLegacy: retainLegacy,
     );
+    value.addAll(profiles.patch());
+    value['routeFeeds'] = validateRouteFeeds(value['routeFeeds'], profiles);
     if (androidVpn) value.addAll(_androidSettings);
     return jsonDecode(jsonEncode(value)) as Map<String, dynamic>;
   }
@@ -1771,8 +1796,9 @@ class VelumClient extends ChangeNotifier {
     }
     final current = RoutingProfiles.read(settings, android: androidVpn);
     final target = current.others.where((p) => p.name == name).firstOrNull;
-    if (target == null)
+    if (target == null) {
       throw const FormatException('Профиль больше недоступен.');
+    }
     final policy = current.select(target).patch();
     await _connectionCommand(true, policy: policy);
     return !_closing && running && settings['routeProfile'] == name;

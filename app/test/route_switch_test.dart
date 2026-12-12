@@ -68,10 +68,12 @@ void main() {
           expect(value['settings'].containsKey('routeProfiles'), isFalse);
           called.complete();
           await finish.future;
-          if (result == 'error')
+          if (result == 'error') {
             throw const FormatException('preflight failed');
-          if (result == 'different')
+          }
+          if (result == 'different') {
             return {...previous, 'activeProfile': 'other'};
+          }
           return previous;
         }
 
@@ -101,8 +103,9 @@ void main() {
           }
         }
         expect(await pending, result == 'ok');
-        if (result == 'error' || result == 'missingGeo')
+        if (result == 'error' || result == 'missingGeo') {
           expect(client.running, isTrue);
+        }
         expect(called.isCompleted, result != 'missingGeo');
         final saved = jsonDecode(client.exportBackup())['settings'];
         expect(
