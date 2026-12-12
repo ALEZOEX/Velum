@@ -20,7 +20,7 @@ type logBuffer struct {
 }
 
 var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-var linkSecret = regexp.MustCompile(`(?i)(vless|vmess|ss|trojan|hysteria2|hy2|socks5?)://[^\s]+`)
+var linkSecret = regexp.MustCompile(`(?i)(wireguard|vless|vmess|ss|trojan|hysteria2|hy2|socks5?)://[^\s]+`)
 
 func (l *logBuffer) setSecrets(values []string) {
 	l.mu.Lock()
@@ -35,7 +35,7 @@ func collectSecrets(cfg map[string]any, uri, apiSecret string) []string {
 		switch value := v.(type) {
 		case map[string]any:
 			for k, v := range value {
-				if k == "password" || k == "uuid" || k == "public_key" || k == "private_key" || k == "username" || k == "id" || k == "pass" || k == "publicKey" || k == "privateKey" || k == "shortId" {
+				if k == "password" || k == "uuid" || k == "public_key" || k == "private_key" || k == "pre_shared_key" || k == "username" || k == "id" || k == "pass" || k == "publicKey" || k == "privateKey" || k == "shortId" {
 					if text, ok := v.(string); ok && len(text) >= 4 {
 						result = append(result, text)
 					}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"velum/daemon/profile"
+	"velum/daemon/wireguardprofile"
 
 	"context"
 	"errors"
@@ -39,6 +40,13 @@ func managedEndpoint(tun bool, req ConnectRequest) bool {
 	return runtime.GOOS == "linux" && tun
 }
 func endpointOutbound(raw string) (map[string]any, error) {
+	if strings.HasPrefix(raw, wireguardprofile.Scheme) {
+		p, err := wireguardprofile.Decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"type": "wireguard", "server": p.Server(), "server_port": p.Port()}, nil
+	}
 	if !profile.IsXHTTP(raw) {
 		return profile.Outbound(raw)
 	}

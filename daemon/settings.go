@@ -16,6 +16,14 @@ const (
 
 // primaryServer returns the remote address of the first sing-box outbound.
 func primaryServer(cfg map[string]any) string {
+	if endpoints, ok := cfg["endpoints"].([]any); ok && len(endpoints) == 1 {
+		ep, _ := endpoints[0].(map[string]any)
+		if peers, ok := ep["peers"].([]any); ok && ep["type"] == "wireguard" && len(peers) == 1 {
+			peer, _ := peers[0].(map[string]any)
+			server, _ := peer["address"].(string)
+			return server
+		}
+	}
 	outbounds, ok := cfg["outbounds"].([]any)
 	if !ok || len(outbounds) == 0 {
 		return ""

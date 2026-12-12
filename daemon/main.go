@@ -2,6 +2,7 @@ package main
 
 import (
 	"velum/daemon/profile"
+	"velum/daemon/wireguardprofile"
 
 	"context"
 	"crypto/rand"
@@ -230,7 +231,10 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	if req.endpoint != nil && req.endpoint.Interface != "" {
 		activeInterface = req.endpoint.Interface
 	}
-	if profile.IsXHTTP(req.URI) {
+	wireguard := strings.HasPrefix(req.URI, wireguardprofile.Scheme)
+	if wireguard {
+		cfg, err = wireguardprofile.BuildDesktopConfig(req.URI, tun, activeInterface, req.Settings, req.Exclusions)
+	} else if profile.IsXHTTP(req.URI) {
 		if s.xray == "" {
 			return errors.New("Для XHTTP необходимо установить Xray и запустить службу с --xray /полный/путь/xray")
 		}
@@ -297,10 +301,12 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	if err != nil {
 		return err
 	}
-	if err = profile.ApplyExclusions(cfg, req.Exclusions); err != nil {
-		return err
+	if !wireguard {
+		if err = profile.ApplyExclusions(cfg, req.Exclusions); err != nil {
+			return err
+		}
+		profile.ProtectMixedNames(cfg)
 	}
-	profile.ProtectMixedNames(cfg)
 	if tun {
 		remote := companionServer(companionConfig)
 		if remote == "" {
@@ -844,6 +850,9 @@ func probeContext(parent context.Context, uri string) map[string]any {
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error(), "kind": "tcp", "latencyMs": nil}
 	}
+	if out["type"] == "wireguard" {
+		return map[string]any{"ok": false, "error": "Для WireGuard недоступна TCP-проверка", "kind": "tcp", "latencyMs": nil}
+	}
 	if out["type"] == "hysteria2" {
 		return map[string]any{"ok": false, "error": "TCP-проверка неприменима к UDP-протоколу Hysteria 2; используйте проверку соединения", "kind": "tcp", "latencyMs": nil}
 	}
@@ -877,6 +886,24 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/v1/logs" && r.Method == "GET" {
 		_ = json.NewEncoder(w).Encode(map[string]any{"entries": s.logs.entries()})
+		return
+	}
+	if r.URL.Path == "/v1/wireguard" && r.Method == http.MethodPost {
+		var req struct {
+			Config string `json:"config"`
+		}
+		if err := decodeBody(w, r, &req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		p, err := wireguardprofile.Import(req.Config)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"endpoint": p.Authority()})
 		return
 	}
 	if r.URL.Path == "/v1/probe" && r.Method == "POST" {
