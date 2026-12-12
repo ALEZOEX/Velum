@@ -47,7 +47,7 @@ func TestSupportedProtocolConfigs(t *testing.T) {
 	}
 }
 func TestRoutingDNSAndFragmentation(t *testing.T) {
-	cfg, e := profile.BuildConfig(validVLESS, true, "", ConnectionSettings{Fragment: true, MTU: 1500, DNS: "https://1.1.1.1/dns-query", DirectDNS: "udp://9.9.9.9", RouteMode: "rules", Rules: []RouteRule{{"block", "domain", "ads.example.com"}, {"direct", "cidr", "10.0.0.0/8"}, {"proxy", "process", "browser"}, {"direct", "domain", "example.org"}}})
+	cfg, e := profile.BuildConfig(validVLESS, true, "", ConnectionSettings{Fragment: true, MTU: 1500, DNS: "https://1.1.1.1/dns-query", DirectDNS: "udp://9.9.9.9", RouteMode: "rules", Rules: []RouteRule{{Action: "block", Type: "domain", Value: "ads.example.com"}, {Action: "direct", Type: "cidr", Value: "10.0.0.0/8"}, {Action: "proxy", Type: "process", Value: "browser"}, {Action: "direct", Type: "domain", Value: "example.org"}}})
 	if e != nil {
 		t.Fatal(e)
 	}
