@@ -219,7 +219,9 @@ Future<void> showRoutePreview(
           'Симуляция маршрута',
           [
             Text(
-              'Локальный расчёт по заполненным полям. Без сетевого запроса и определения протокола. DNS перехватывается до правил.${enabled ? '' : ' В глобальном режиме действуют только прямые исключения.'}',
+              'Локальный расчёт по заполненным полям. Адреса и протоколы '
+              'автоматически не определяются. DNS перехватывается до правил.'
+              '${enabled ? ' Решает первое совпадение.' : ' В глобальном режиме действуют только прямые исключения.'}',
             ),
             for (final (key, label, hint) in [
               ('domain', 'Домен', 'www.example.org'),
@@ -230,7 +232,11 @@ Future<void> showRoutePreview(
             protocol('Транспорт', 'transport', routeProtocols.take(2)),
             protocol('Протокол', 'protocol', routeProtocols.skip(2)),
             if (!client.androidVpn)
-              _field('Процесс', change: (v) => change('process', v)),
+              _field(
+                'Процесс',
+                hint: 'Имя или путь Linux',
+                change: (v) => change('process', v),
+              ),
             if (result != null)
               Text(result!, style: Theme.of(context).textTheme.titleMedium),
             if (error != null) _error(context, error!),
