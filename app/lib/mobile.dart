@@ -12,6 +12,8 @@ import 'client.dart';
 import 'mobile_actions.dart';
 import 'mobile_servers.dart';
 import 'mobile_settings.dart';
+import 'mobile_profile_info.dart';
+import 'mobile_routing.dart';
 
 /// The activity can be recreated while Android continues to own the VPN.
 class MobileApp extends StatefulWidget {
@@ -302,6 +304,8 @@ class _ConnectionState extends State<_Connection> {
       'running' when client.verified => 'Соединение проверено',
       'running' => 'Туннель запущен',
       'connecting' => 'Подключение…',
+      'reconnecting' when client.status['scopeInvalid'] == true =>
+        'Туннель приостановлен',
       'reconnecting' => 'Повторное подключение…',
       'error' => 'Ошибка подключения',
       _ => needsProfile ? 'Добавьте сервер' : 'VPN выключен',
@@ -411,7 +415,12 @@ class _ConnectionState extends State<_Connection> {
           ],
         ],
         const SizedBox(height: 28),
-        if (client.connecting && client.activeProfile.isEmpty)
+        if (client.status['scopeInvalid'] == true)
+          const Text(
+            'Проверьте выбор приложений в настройках после отключения VPN.',
+            textAlign: TextAlign.center,
+          )
+        else if (client.connecting && client.activeProfile.isEmpty)
           const Text('Ждём данные о сервере', textAlign: TextAlign.center)
         else if (client.connecting &&
             (profile == null || client.activeProfileMismatch))
@@ -435,15 +444,15 @@ class _ConnectionState extends State<_Connection> {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
-              subtitle: Text(
-                '${profile.protocol} · ${profile.server}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              subtitle: MobileProfileInfo(profile: profile),
               trailing: const ArenaGlyph('ChevronRight', size: 20),
               onTap: widget.onServers,
             ),
           ),
+        if (profile != null) ...[
+          const SizedBox(height: 10),
+          MobileCard(child: MobileRouting(client: client, compact: true)),
+        ],
       ],
     );
     return LayoutBuilder(

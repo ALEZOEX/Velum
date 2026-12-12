@@ -743,6 +743,40 @@ void main() {
     });
   }
 
+  testWidgets('Android separates the connection endpoint, transport and SNI', (
+    tester,
+  ) async {
+    prepare();
+    client.profiles[0] = parseProfile(
+      'vless://synthetic-key@192.0.2.1:443?security=tls&type=xhttp&serverName=front.example.org&host=unused.example.org#North',
+    );
+    await mount(tester, const Size(350, 740), scale: 1.15);
+    expect(find.text('SNI · front.example.org'), findsOneWidget);
+    expect(find.text('VLESS · XHTTP · TLS'), findsOneWidget);
+    expect(find.textContaining('synthetic-key'), findsNothing);
+    final routing = find.text('Маршрутизация');
+    await tester.ensureVisible(routing);
+    await tester.tap(routing);
+    await tester.pumpAndSettle();
+    expect(find.text('По правилам'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tab(tester, 1);
+    expect(find.text('SNI · front.example.org'), findsOneWidget);
+    await tester.tap(find.byTooltip('Действия с сервером'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Параметры сервера'));
+    await tester.pumpAndSettle();
+    expect(find.text('192.0.2.1:443'), findsOneWidget);
+    expect(find.text('front.example.org'), findsOneWidget);
+    expect(find.textContaining('synthetic-key'), findsNothing);
+    expect(find.textContaining('unused.example'), findsNothing);
+    expect(calls, isNot(contains('connect')));
+    await tester.tap(find.text('Готово'));
+    await tester.pumpAndSettle();
+    expect(find.text('Параметры сервера'), findsNothing);
+  });
+
   testWidgets('Velum Android active tunnel reference with bundled Noto fonts', (
     tester,
   ) async {

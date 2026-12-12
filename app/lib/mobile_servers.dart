@@ -6,6 +6,7 @@ import 'client.dart';
 import 'mobile_actions.dart';
 import 'mobile_probes.dart';
 import 'mobile_profile_qr.dart';
+import 'mobile_profile_info.dart';
 
 class MobileServers extends StatefulWidget {
   const MobileServers({
@@ -165,6 +166,10 @@ class _MobileServersState extends State<MobileServers> {
   }
 
   Future<void> edit(Profile profile, String action) async {
+    if (action == 'details') {
+      await showProfileInfo(context, profile);
+      return;
+    }
     if (action == 'remove') {
       final confirmed = await confirmRemoval(
         context,
@@ -336,11 +341,7 @@ class _MobileServersState extends State<MobileServers> {
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '${profile.protocol} · ${profile.server}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      MobileProfileInfo(profile: profile),
                       if (probes.label(profile) case final label?)
                         Text(label, style: TextStyle(color: colors.primary)),
                     ],
@@ -353,6 +354,10 @@ class _MobileServersState extends State<MobileServers> {
                     icon: const ArenaGlyph('MoreHorizontal', size: 23),
                     onSelected: (action) => edit(profile, action),
                     itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'details',
+                        child: Text('Параметры сервера'),
+                      ),
                       if (profile.tcpProbeSupported)
                         PopupMenuItem(
                           enabled: probes.allowed && !probes.running,

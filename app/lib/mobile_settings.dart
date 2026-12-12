@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'arena_icons.dart';
 import 'arena_settings.dart';
-import 'arena_routing.dart';
+import 'mobile_routing.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
 import 'mobile_app_scope.dart';
@@ -107,24 +107,7 @@ class MobileSettings extends StatelessWidget {
               value: client.settings['ipv6'] == true,
               onChanged: (value) => save(context, 'ipv6', value),
             ),
-            ListTile(
-              title: const Text('Профили маршрутизации'),
-              subtitle: Text(client.settings['routeProfile'] as String),
-              trailing: const ArenaGlyph('ChevronRight', size: 20),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (context) => Scaffold(
-                    body: SafeArea(
-                      child: ArenaRouting(
-                        client: client,
-                        onBack: () => Navigator.pop(context),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            MobileRouting(client: client),
             if (client.androidVpn)
               ListTile(
                 title: const Text('Приложения VPN'),

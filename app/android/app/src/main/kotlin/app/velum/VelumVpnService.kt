@@ -42,7 +42,8 @@ class VelumVpnService : VpnService() {
         val error: String = "",
         val fingerprint: String = "",
         val started: Long = 0,
-        val traffic: SessionTraffic? = null
+        val traffic: SessionTraffic? = null,
+        val scopeInvalid: Boolean = false
     )
     private data class Command(val generation: Long, val request: String, val reply: MethodChannel.Result)
     private data class Active(val body: String, val network: Network, val ip: String, val linkIndex: Int, val snapshot: Snapshot)
@@ -74,6 +75,7 @@ class VelumVpnService : VpnService() {
                 put("state", current.state)
                 put("error", current.error)
                 put("mode", "tun")
+                if (current.scopeInvalid) put("scopeInvalid", true)
                 put("tunAllowed", true)
                 put("serviceMode", "android")
                 put("verified", false)
@@ -427,7 +429,7 @@ class VelumVpnService : VpnService() {
                 VpnEngine.close(true)
                 VpnEngine.route = null
                 active = null
-                snapshot = Snapshot("reconnecting", message)
+                snapshot = Snapshot("reconnecting", message, scopeInvalid = true)
                 notifyState("Туннель приостановлен. Проверьте список приложений.")
             } else if (reply == null && desired != null && (retryable || active != null)) {
                 snapshot = Snapshot("reconnecting", message, previous?.snapshot?.fingerprint ?: "")
