@@ -31,12 +31,20 @@ class SwitchMetricsTest(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
             run.assert_not_called()
 
+    def test_sni_only_cannot_skip_requested_checks(self):
+        with patch.object(lab.subprocess, 'run') as run, contextlib.redirect_stderr(io.StringIO()):
+            for option in (['--geo-dir', 'unused'], ['--switch-cycles', '1']):
+                with self.subTest(option=option), self.assertRaises(SystemExit) as error:
+                    lab.main(['--sni-only', *option])
+                self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+
     @unittest.skipUnless(sys.platform == 'linux', 'Linux namespaces')
     @patch.object(lab.os, 'geteuid', return_value=0)
     @patch.object(lab.os, 'readlink', return_value='host')
     def test_internal_commands_reject_missing_or_unchanged_namespaces(self, *_):
         host = {'VELUM_NETWORK_HOST_' + kind + 'NS': 'host' for kind in ('NET', 'MNT', 'PID')}
-        for args in (['--isolated', '--switch-cycles', '1'], ['--peer', 'unused']):
+        for args in (['--isolated', '--switch-cycles', '1'], ['--isolated', '--sni-only'], ['--peer', 'unused']):
             for markers in ({}, host):
                 with self.subTest(args=args, markers=markers), patch.dict(lab.os.environ, markers, clear=True):
                     with patch.object(lab, 'wait_for') as wait, patch.object(lab, 'run') as run, \
