@@ -1,0 +1,212 @@
+package app.velum
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.ImageReader
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.Surface
+import android.view.TextureView
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/** Non-exported, foreground-only scan. The result still needs user confirmation in Flutter. */
+class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
+    companion object { const val REQUEST = 104 }
+
+    private lateinit var preview: TextureView
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = HandlerThread("velum-qr")
+    private var device: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var output: Surface? = null
+    private var frames: ImageReader? = null
+    private var active = false
+    private var epoch = 0
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        worker.start()
+        preview = TextureView(this).also { it.surfaceTextureListener = this }
+        val pad = (resources.displayMetrics.density * 16).toInt()
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
+            setPadding(pad, pad * 3, pad, pad * 3)
+            setBackgroundColor(Color.rgb(20, 12, 32))
+            addView(TextView(context).apply {
+                text = "Наведите камеру на один QR-код"
+                textSize = 20f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                setPadding(0, 0, 0, pad)
+            })
+            addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(Button(context).apply {
+                text = "Отмена"
+                minimumHeight = pad * 3
+                setOnClickListener { finish() }
+            }, -1, -2)
+        })
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST)
+        }
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code != REQUEST) return
+        if (results.firstOrNull() != PackageManager.PERMISSION_GRANTED) unavailable(epoch) else startPreview()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        active = true
+        startPreview()
+    }
+
+    private fun unavailable(id: Int) {
+        if (id == epoch && !isFinishing && !isDestroyed) {
+            setResult(RESULT_FIRST_USER)
+            finish()
+        }
+    }
+
+    private fun startPreview() {
+        val texture = preview.surfaceTexture ?: return
+        if (!active || isFinishing || frames != null ||
+            checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        val id = ++epoch
+        try {
+            val manager = getSystemService(CameraManager::class.java)
+            val camera = manager.cameraIdList.first {
+                manager.getCameraCharacteristics(it)[CameraCharacteristics.LENS_FACING] == CameraCharacteristics.LENS_FACING_BACK
+            }
+            val info = manager.getCameraCharacteristics(camera)
+            val formats = requireNotNull(info[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP])
+            val supported = formats.getOutputSizes(SurfaceTexture::class.java).toSet()
+            val size = formats.getOutputSizes(ImageFormat.YUV_420_888)
+                .filter { it in supported && it.width in 320..1280 && it.height in 240..960 }
+                .maxBy { it.width * it.height }
+            texture.setDefaultBufferSize(size.width, size.height)
+            val target = Surface(texture)
+            output = target
+            val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
+            frames = reader
+            val handler = Handler(worker.looper)
+            var next = 0L
+            reader.setOnImageAvailableListener({ source ->
+                // Keep at most one frame in decode. Never store a camera frame.
+                val result = runCatching {
+                    source.acquireLatestImage()?.use { frame ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (now < next) return@use null
+                        next = now + 300
+                        val y = frame.planes[0]
+                        QrDecoder.camera(frame.width, frame.height, y.rowStride, y.buffer)
+                    }
+                }.getOrNull()
+                if (result != null) main.post {
+                    if (epoch == id && active && !isFinishing) {
+                        setResult(RESULT_OK, Intent().putExtra("code", result))
+                        finish()
+                    }
+                }
+            }, handler)
+            val focus = info[CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES]
+                ?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true
+            manager.openCamera(camera, object : CameraDevice.StateCallback() {
+                override fun onOpened(value: CameraDevice) {
+                    if (epoch != id || !active || isFinishing) {
+                        value.close()
+                        return
+                    }
+                    device = value
+                    capture(id, value, listOf(target, reader.surface), focus)
+                }
+                override fun onDisconnected(value: CameraDevice) {
+                    value.close()
+                    unavailable(id)
+                }
+                override fun onError(value: CameraDevice, error: Int) = onDisconnected(value)
+            }, main)
+        } catch (_: Exception) {
+            unavailable(id)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun capture(id: Int, value: CameraDevice, targets: List<Surface>, focus: Boolean) {
+        try {
+            val request = value.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                targets.forEach { addTarget(it) }
+                if (focus) set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            }.build()
+            value.createCaptureSession(targets, object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(current: CameraCaptureSession) {
+                    if (epoch != id || !active || isFinishing) {
+                        current.close()
+                        return
+                    }
+                    session = current
+                    try { current.setRepeatingRequest(request, null, main) }
+                    catch (_: Exception) { unavailable(id) }
+                }
+                override fun onConfigureFailed(current: CameraCaptureSession) {
+                    current.close()
+                    unavailable(id)
+                }
+            }, main)
+        } catch (_: Exception) { unavailable(id) }
+    }
+
+    private fun release() {
+        epoch++
+        session?.close()
+        session = null
+        device?.close()
+        device = null
+        output?.release()
+        output = null
+        frames?.let { reader ->
+            reader.setOnImageAvailableListener(null, null)
+            // Closing a reader invalidates in-flight native plane buffers.
+            Handler(worker.looper).post { reader.close() }
+        }
+        frames = null
+    }
+
+    override fun onPause() {
+        active = false
+        release()
+        super.onPause()
+    }
+    override fun onDestroy() {
+        worker.quitSafely()
+        super.onDestroy()
+    }
+    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) = startPreview()
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {}
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
+    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        release()
+        return true
+    }
+}

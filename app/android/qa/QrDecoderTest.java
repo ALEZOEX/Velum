@@ -7,6 +7,7 @@ import com.google.zxing.qrcode.QRCodeWriter;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 /** Standalone offline checks. Run with the production ZXing JAR. */
@@ -49,6 +50,19 @@ public final class QrDecoderTest {
         int[] single = new int[SIDE * SIDE];
         draw(single, SIDE, 0, LINK);
         if (!LINK.equals(QrDecoder.decode(SIDE, SIDE, single))) throw new AssertionError("Wrong payload");
+        int stride = SIDE + 16;
+        ByteBuffer y = ByteBuffer.allocateDirect(3 + (SIDE - 1) * stride + SIDE);
+        y.position(3);
+        for (int i = 0; i < single.length; i++) {
+            y.put(3 + (i / SIDE) * stride + (i % SIDE), (byte) single[i]);
+        }
+        if (!LINK.equals(QrDecoder.camera(SIDE, SIDE, stride, y)) || y.position() != 3) {
+            throw new AssertionError("Wrong padded camera frame");
+        }
+        reject("invalid stride", () -> QrDecoder.camera(SIDE, SIDE, SIDE - 1, y));
+        reject("overflow", () -> QrDecoder.camera(SIDE, SIDE, Integer.MAX_VALUE, y));
+        y.limit(y.limit() - 1);
+        reject("truncated camera frame", () -> QrDecoder.camera(SIDE, SIDE, stride, y));
         Arrays.fill(single, 0xffffffff);
         reject("no code", () -> QrDecoder.decode(SIDE, SIDE, single));
         int[] pair = new int[SIDE * SIDE * 2];

@@ -12,6 +12,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var pending: Pair<String, MethodChannel.Result>? = null
+    private var scan: MethodChannel.Result? = null
     private var qrPicker: QrPicker? = null
     private var geoRequests: GeoRequests? = null
     private var apps: MethodChannel? = null
@@ -43,6 +44,15 @@ class MainActivity : FlutterActivity() {
             setMethodCallHandler { call, result ->
                 when (call.method) {
                     "directory" -> result.success(noBackupFilesDir.absolutePath)
+                    "scanQr" -> if (call.arguments == null && scan == null) {
+                        scan = result
+                        try {
+                            startActivityForResult(Intent(context, QrCameraActivity::class.java), QrCameraActivity.REQUEST)
+                        } catch (_: Exception) {
+                            scan = null
+                            result.error("camera_unavailable", null, null)
+                        }
+                    } else result.error("qr_busy", null, null)
                     "pickQr" -> if (call.arguments == null) {
                         qr.open(this@MainActivity, result)
                     } else result.error("qr_invalid", null, null)
@@ -93,6 +103,16 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == QrCameraActivity.REQUEST) {
+            val reply = scan
+            scan = null
+            when (resultCode) {
+                Activity.RESULT_OK -> reply?.success(data?.getStringExtra("code"))
+                Activity.RESULT_CANCELED -> reply?.success(null)
+                else -> reply?.error("camera_unavailable", null, null)
+            }
+            return
+        }
         if (requestCode == QrPicker.REQUEST) {
             qrPicker?.selected(resultCode, data)
             return
@@ -110,6 +130,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         cancelPermission()
+        scan?.success(null)
+        scan = null
         qrPicker?.close()
         qrPicker = null
         geoRequests?.close()

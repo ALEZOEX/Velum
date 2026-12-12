@@ -13,12 +13,21 @@ const _invalid = FormatException(
 
 // The payload remains local to this operation and is never placed in an
 // editable field, accessibility label, error message or platform log.
-Future<bool> importMobileQr(BuildContext context, VelumClient client) async {
+Future<bool> importMobileQr(
+  BuildContext context,
+  VelumClient client, {
+  bool camera = false,
+}) async {
   final route = ModalRoute.of(context);
   final String? text;
   try {
-    text = await _channel.invokeMethod<String>('pickQr');
+    text = await _channel.invokeMethod<String>(camera ? 'scanQr' : 'pickQr');
   } catch (_) {
+    if (camera) {
+      throw const FormatException(
+        'Камера недоступна. Проверьте разрешение или выберите QR из файла.',
+      );
+    }
     throw const FormatException(
       'Не удалось прочитать QR-код. Выберите локальный PNG, JPEG или WebP до 8 МБ.',
     );

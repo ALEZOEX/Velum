@@ -48,13 +48,17 @@ class _ArenaImportState extends State<ArenaImport> {
     super.dispose();
   }
 
-  Future<void> pickMobileQr() async {
+  Future<void> pickMobileQr({bool camera = false}) async {
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      final imported = await importMobileQr(context, widget.client);
+      final imported = await importMobileQr(
+        context,
+        widget.client,
+        camera: camera,
+      );
       if (imported && mounted && ModalRoute.of(context)?.isCurrent == true) {
         Navigator.pop(context);
       }
@@ -396,6 +400,18 @@ class _ArenaImportState extends State<ArenaImport> {
                     ),
                 ],
               ),
+              if (mobile)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    onPressed: busy ? null : () => pickMobileQr(camera: true),
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: const Text('Сканировать камерой'),
+                  ),
+                ),
               if (!mobile || isSub) ...[
                 const SizedBox(height: 14),
                 const Text(

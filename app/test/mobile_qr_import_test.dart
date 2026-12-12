@@ -27,15 +27,17 @@ void main() {
   late _Client client;
   late Future<String?> Function() select;
   late int calls;
+  late bool camera;
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   setUp(() {
     calls = 0;
+    camera = false;
     client = _Client();
     select = () async => profile;
     messenger.setMockMethodCallHandler(channel, (call) async {
-      expect(call.method, 'pickQr');
+      expect(call.method, camera ? 'scanQr' : 'pickQr');
       expect(call.arguments, isNull);
       calls++;
       return select();
@@ -107,7 +109,15 @@ void main() {
     );
     await tester.tap(find.text('Открыть'));
     await tester.pumpAndSettle();
-    await pick(tester);
+    if (camera) {
+      final scan = find.text('Сканировать камерой');
+      await tester.ensureVisible(scan);
+      await tester.pumpAndSettle();
+      await tester.tap(scan);
+      await tester.pumpAndSettle();
+    } else {
+      await pick(tester);
+    }
   }
 
   void expectPrivate() {
@@ -123,6 +133,32 @@ void main() {
       );
     }
   }
+
+  testWidgets('camera uses the same private confirmation before saving', (
+    tester,
+  ) async {
+    camera = true;
+    await open(tester);
+    expectPrivate();
+    expect(calls, 1);
+    expect(client.imports, isEmpty);
+    await tester.tap(find.text('Добавить').last);
+    await tester.pumpAndSettle();
+    expect(client.imports, [profile]);
+  });
+
+  testWidgets('camera denial keeps the image importer accessible', (
+    tester,
+  ) async {
+    camera = true;
+    select = () async =>
+        throw PlatformException(code: 'camera_unavailable', message: profile);
+    await open(tester);
+    expectPrivate();
+    expect(client.imports, isEmpty);
+    expect(find.textContaining('Камера недоступна'), findsOneWidget);
+    expect(find.text('QR из файла'), findsOneWidget);
+  });
 
   testWidgets('a profile is saved only after confirmation and never pasted', (
     tester,
