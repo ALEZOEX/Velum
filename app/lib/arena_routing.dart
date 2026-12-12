@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'live_routes.dart';
 import 'route_catalog_page.dart';
 import 'route_dialogs.dart';
 import 'route_profiles.dart';
@@ -390,6 +391,15 @@ class _ArenaRoutingState extends State<ArenaRouting> {
               icon: const Icon(Icons.add),
               label: const Text('Добавить правило'),
             ),
+            if (client.running && !client.androidVpn)
+              OutlinedButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => LiveRoutes(client: client),
+                ),
+                icon: const Icon(Icons.hub_outlined),
+                label: const Text('Активные маршруты'),
+              ),
             OutlinedButton.icon(
               onPressed: invalid.isNotEmpty
                   ? null

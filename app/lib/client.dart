@@ -1592,6 +1592,23 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
+  Future<List<Map<String, dynamic>>> liveRoutes() async {
+    final revision = _connectionRevision;
+    final service = _daemonRevision;
+    if (androidVpn || !running || _closing)
+      throw StateError('No desktop tunnel');
+    final response = await _request('routes');
+    final entries = response['entries'];
+    if (revision != _connectionRevision ||
+        service != _daemonRevision ||
+        !running ||
+        _closing ||
+        entries is! List) {
+      throw const FormatException('Устаревший ответ службы.');
+    }
+    return entries.cast<Map<String, dynamic>>();
+  }
+
   Future<void> refreshLogs() async {
     final result = await _request('logs');
     if (_closing) return;

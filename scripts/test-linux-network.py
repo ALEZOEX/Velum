@@ -274,6 +274,10 @@ def check_destination_rules(api, folder, baseline, datasets=None):
         try:
             conn.request('GET', '/route', headers={'Host': host})
             proof = json.load(conn.getresponse())
+            if host in ('store.epicgames.com', 'epicgames-download1.akamaized.net'):
+                groups = api('routes')['entries']
+                assert any(group['action'] == 'direct' and group['kind'] == 'geosite:epicgames'
+                           and group['count'] > 0 for group in groups), groups
         except (ConnectionResetError, ConnectionRefusedError, http.client.RemoteDisconnected):
             if expected is not None:
                 raise

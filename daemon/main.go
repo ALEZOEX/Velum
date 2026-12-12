@@ -866,6 +866,10 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Неверный токен службы"})
 		return
 	}
+	if r.URL.Path == "/v1/routes" && r.Method == http.MethodGet {
+		s.liveRoutes(w, r)
+		return
+	}
 	if r.URL.Path == "/v1/geodata" {
 		s.handleGeo(w, r)
 		return
