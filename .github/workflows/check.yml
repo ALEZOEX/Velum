@@ -16,6 +16,8 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: daemon/go.sum
+      - name: Verify release artifact selection offline
+        run: python3 -I scripts/tests/stage_desktop_release_test.py
       - name: Check formatting
         run: test -z "$(gofmt -l daemon)"
       - name: Run tests & vet
