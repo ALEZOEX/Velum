@@ -47,11 +47,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
-          cache-dependency-path: |
-            app/android/**/*.gradle.kts
-            app/android/gradle.properties
-            app/android/gradle/wrapper/gradle-wrapper.properties
+      # Keep the existing setup-java cache layout. Let Gradle reuse
+      # unchanged artifacts when one build script changes the cache key.
+      - id: gradle-home
+        run: echo "home=$HOME/.gradle" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.gradle-home.outputs.home }}/caches
+            ${{ steps.gradle-home.outputs.home }}/wrapper
+          key: setup-java-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || runner.arch }}-gradle-${{ hashFiles('app/android/**/*.gradle.kts', 'app/android/gradle.properties', 'app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            setup-java-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || runner.arch }}-gradle-
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
