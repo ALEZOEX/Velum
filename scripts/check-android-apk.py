@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Check the two-ABI Flutter debug APK without extracting or executing it."""
+"""Check the two-ABI Flutter debug or release APK without extracting or executing it."""
 import argparse
 from pathlib import Path
+import re
 import struct
+import subprocess
 import zipfile
 
 
@@ -12,13 +14,22 @@ MACHINES = {'arm64-v8a': 183, 'x86_64': 62}  # ELF EM_AARCH64, EM_X86_64
 LIBRARIES = ('libvelum.so', 'libflutter.so')
 
 
-def check_apk(path):
-    required = {'AndroidManifest.xml', 'classes.dex', 'assets/flutter_assets/kernel_blob.bin'}
+def check_apk(path, release=False):
+    required = {'AndroidManifest.xml', 'classes.dex'}
+    kernel = 'assets/flutter_assets/kernel_blob.bin'
+    if release:
+        required.update(f'lib/{abi}/libapp.so' for abi in MACHINES)
+    else:
+        required.add(kernel)
     required.update(f'lib/{abi}/{name}' for abi in MACHINES for name in LIBRARIES)
     with zipfile.ZipFile(path) as apk:
         seen = set()
         for entry in apk.infolist():
             name = entry.filename
+            if release and (name == kernel or 'velum-hy2-lab-ca.pem' in name):
+                raise ValueError(f'non-release component: {name}')
+            if release and not entry.is_dir() and b'velum-hy2-lab-ca.pem' in apk.read(entry):
+                raise ValueError(f'lab trust configuration in {name}')
             if name in seen:
                 raise ValueError(f'duplicate ZIP entry: {name}')
             seen.add(name)
@@ -36,7 +47,7 @@ def check_apk(path):
                 raise ValueError(f'unexpected native library path: {name}')
             with apk.open(entry) as library:
                 header = library.read(64)
-                if parts[2] == 'libvelum.so' and b'velum-hy2-lab-ca.pem' in library.read():
+                if not release and parts[2] == 'libvelum.so' and b'velum-hy2-lab-ca.pem' in library.read():
                     raise ValueError(f'lab-only trust configuration in {name}')
             if (len(header) != 64 or not header.startswith(b'\x7fELF\x02\x01\x01') or
                     struct.unpack_from('<HH', header, 16) != (3, MACHINES[abi])):
@@ -49,12 +60,28 @@ def check_apk(path):
             raise ValueError(f'bad ZIP checksum: {corrupt}')
 
 
+def check_callback(apk, tool):
+    # JNI_OnLoad is the only caller. The method is invisible to the shrinker.
+    output = subprocess.check_output([tool, str(apk)], stderr=subprocess.STDOUT)
+    method = (
+        rb"\(in Lapp/velum/VpnEngine;\)\s+name\s+: 'protectSocket'\s+"
+        rb"type\s+: '\(I\)Z'\s+access\s+: 0x[0-9a-fA-F]+ \(PUBLIC STATIC\b"
+    )
+    if not re.search(method, output):
+        raise ValueError('missing static JNI callback VpnEngine.protectSocket(int)')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('apk', nargs='?', default=DEFAULT_APK, type=Path)
+    parser.add_argument('--release', action='store_true', help='require AOT libraries and reject debug and lab assets')
+    parser.add_argument('--dexdump', default='dexdump', help='Android SDK tool for release callback validation')
     args = parser.parse_args()
     try:
-        check_apk(args.apk)
-    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+        check_apk(args.apk, args.release)
+        if args.release:
+            check_callback(args.apk, args.dexdump)
+    except (subprocess.CalledProcessError, OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         parser.exit(1, f'Invalid APK: {error}\n')
-    print(f'{args.apk}: verified Flutter debug assets, libvelum.so and libflutter.so for arm64-v8a and x86_64')
+    variant = 'release' if args.release else 'debug'
+    print(f'{args.apk}: verified Flutter {variant} assets, libvelum.so and libflutter.so for arm64-v8a and x86_64')

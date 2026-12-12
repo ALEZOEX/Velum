@@ -69,6 +69,15 @@ jobs:
           flutter pub get
       - name: Build both JNI libraries and check their native entry points
         run: bash scripts/build-android-core.sh
+      - name: Check optimized APK and the JNI callback without signing or publishing
+        run: |
+          (cd app && flutter build apk --release --no-pub --target-platform android-arm64,android-x64)
+          apk=app/build/app/outputs/flutter-apk/app-release.apk
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          python3 scripts/check-android-apk.py --release --dexdump "$tools/dexdump" "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/velum-release-badging.txt"
+          grep -q "^package: name='app.velum' " "$RUNNER_TEMP/velum-release-badging.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/velum-release-badging.txt"; then exit 1; fi
       - name: Build one debug APK
         working-directory: app
         run: flutter build apk --debug --no-pub --target-platform android-arm64,android-x64
