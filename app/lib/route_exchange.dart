@@ -85,8 +85,145 @@ Map<String, dynamic> _readObject(String text) {
   return decoded;
 }
 
-/// Imports one inert profile. The caller decides whether to store or select it.
+String? _httpsHost(Object? value) {
+  if (value is! String || !value.startsWith('https://')) return null;
+  final uri = Uri.tryParse(value);
+  if (uri == null ||
+      uri.host.isEmpty ||
+      uri.authority.contains('@') ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      uri.path.isEmpty) {
+    return null;
+  }
+  return uri.host;
+}
+
+// Happ 4.3.0 (318) fills in two DoH resolvers, their host overrides and two
+// geofile URLs even for a rules-only link. Only recognize that complete shape.
+// These fields are inert. Never fetch, display, or persist their values.
+bool _happClipboardSettings(Map<String, dynamic> data) {
+  final updated = data['LastUpdated'];
+  final hosts = data['DnsHosts'];
+  if (updated is! int ||
+      updated < 0 ||
+      updated > 9999999999 ||
+      hosts is! Map ||
+      hosts.length != 2 ||
+      data['FakeDNS'] != 'false' ||
+      data['GlobalProxy'] != 'true' ||
+      !data.containsKey('RouteOrder') ||
+      data.containsKey('RemoteDns') ||
+      data.containsKey('DomesticDns') ||
+      data.containsKey('UseChunkFiles')) {
+    return false;
+  }
+  final names = <String>{};
+  for (final prefix in ['Remote', 'Domestic']) {
+    final name = _httpsHost(data['${prefix}DNSDomain']);
+    final ip = data['${prefix}DNSIP'];
+    if (data['${prefix}DNSType'] != 'DoH' ||
+        name == null ||
+        !names.add(name) ||
+        ip is! String ||
+        InternetAddress.tryParse(ip)?.type != InternetAddressType.IPv4 ||
+        hosts[name] != ip) {
+      return false;
+    }
+  }
+  return _geoFields.every((key) => _httpsHost(data[key]) != null);
+}
+
+const _incyBypass = {'bypassPrivateIPs', 'bypassLocalDNS'};
+
+// Only the offline, editable GLOBAL profile exported by INCY Linux 3.9.10.
+// Require every field, including the null subscription and update metadata.
+const _incyFixed = <String, Object?>{
+  'description': '',
+  'type': 'GLOBAL',
+  'GlobalProxy': true,
+  'FakeDNS': false,
+  'DomainStrategy': 'AsIs',
+  'RouteOrder': 'block-proxy-direct',
+  'RemoteDNSType': 'DoH',
+  'DomesticDNSType': 'DoU',
+  'DomesticDNSDomain': '',
+  'LastUpdated': null,
+  'GeoipHash': null,
+  'GeositeHash': null,
+  'UseChunkFiles': false,
+  'bypassLocalDNS': false,
+  'isDefault': false,
+  'isEditable': true,
+  'sortOrder': 0,
+  'sourceURL': null,
+  'updateInterval': 86400,
+  'sourceLastUpdated': null,
+  'geoUpdateIntervalHours': null,
+  'providerGeoUpdateIntervalHours': null,
+  'geoLastChecked': null,
+  'providerSubscriptionId': null,
+  'providerName': null,
+};
+
+bool _incyClipboardSettings(Map<String, dynamic> data) {
+  final id = data['id'];
+  final created = data['createdAt'];
+  final updated = data['updatedAt'];
+  final remote = data['RemoteDNSIP'];
+  final domestic = data['DomesticDNSIP'];
+  bool ipv4(Object? ip) =>
+      ip is String &&
+      InternetAddress.tryParse(ip)?.type == InternetAddressType.IPv4;
+  return _incyFixed.entries.every(
+        (e) =>
+            data[e.key] == e.value && (e.value is! int || data[e.key] is int),
+      ) &&
+      id is String &&
+      RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$').hasMatch(id) &&
+      created is int &&
+      created >= 0 &&
+      updated is int &&
+      updated >= created &&
+      data['bypassPrivateIPs'] is bool &&
+      [
+        'DnsHosts',
+        'remoteDnsAddresses',
+        'domesticDnsAddresses',
+      ].every((key) => data[key] is Map && (data[key] as Map).isEmpty) &&
+      ipv4(remote) &&
+      ipv4(domestic) &&
+      _httpsHost(data['RemoteDNSDomain']) != null &&
+      data['RemoteDns'] == 'https://$remote/dns-query' &&
+      data['DomesticDns'] == domestic &&
+      _geoFields.every((key) => _httpsHost(data[key]) != null);
+}
+
+enum RoutingReview { happ, incy, incyWithPrivateBypass }
+
+typedef RoutingImportPreview = ({RouteProfile profile, RoutingReview? review});
+
+/// Noninteractive imports (including feed refreshes) never drop DNS settings.
 RouteProfile importRouting(
+  String text, {
+  required bool android,
+  RouteCatalog catalog = const {},
+}) {
+  final preview = previewRoutingImport(
+    text,
+    android: android,
+    catalog: catalog,
+  );
+  if (preview.review != null) {
+    throw const FormatException(
+      'В профиле есть настройки DNS и геобаз. Чтобы перенести только правила, импортируйте профиль вручную.',
+    );
+  }
+  return preview.profile;
+}
+
+/// Only manual paste can offer a rules-only copy after explicit review.
+RoutingImportPreview previewRoutingImport(
   String text, {
   required bool android,
   RouteCatalog catalog = const {},
@@ -115,21 +252,35 @@ RouteProfile importRouting(
     plain ? input : _decode(input.substring(link?.end ?? 0)),
   );
   if (plain && data['format'] == 'velum-routing') {
-    return RouteProfile.import(input, android: android, catalog: catalog);
+    return (
+      profile: RouteProfile.import(input, android: android, catalog: catalog),
+      review: null,
+    );
   }
 
   // INCY also accepts the legacy ://routing/add/ and ://routing/onadd/.
   // A raw Base64 header has no client identity, so use no implicit defaults.
   final scheme = link == null ? null : link.group(1) ?? 'incy';
+  final incyClipboard = plain && data.containsKey('id');
   final happ =
-      scheme == 'happ' || scheme == null && data.containsKey('RouteOrder');
+      !incyClipboard &&
+      (scheme == 'happ' || scheme == null && data.containsKey('RouteOrder'));
   final allowed = {
     'Name',
     'GlobalProxy',
     'DomainStrategy',
     'DnsHosts',
     'FakeDNS',
-    if (happ) 'RouteOrder',
+    if (happ || incyClipboard) 'RouteOrder',
+    if (!happ) ..._incyBypass,
+    if (incyClipboard) ...{
+      ..._incyFixed.keys,
+      'id',
+      'createdAt',
+      'updatedAt',
+      'remoteDnsAddresses',
+      'domesticDnsAddresses',
+    },
     'LastUpdated',
     'UseChunkFiles',
     ..._dnsFields,
@@ -141,6 +292,35 @@ RouteProfile importRouting(
       'В профиле есть неподдерживаемые поля. Проверьте формат и порядок групп.',
     );
   }
+  RoutingReview? review;
+  if (incyClipboard) {
+    if (data.length != allowed.length || !_incyClipboardSettings(data)) {
+      throw const FormatException(
+        'Нужен полный JSON локального профиля INCY 3.9.10 без подписки.',
+      );
+    }
+    review = data['bypassPrivateIPs'] == true
+        ? RoutingReview.incyWithPrivateBypass
+        : RoutingReview.incy;
+  } else if (_incyBypass.any(data.containsKey) &&
+      !_incyBypass.every((key) => data[key] == false)) {
+    throw const FormatException(
+      'В ссылке INCY укажите оба параметра обхода со значением false.',
+    );
+  } else if (input.startsWith('happ://routing/add/') &&
+      _happClipboardSettings(data)) {
+    review = RoutingReview.happ;
+  }
+  if (review != null) {
+    for (final key in {
+      ..._dnsFields,
+      ..._geoFields,
+      'DnsHosts',
+      'LastUpdated',
+    }) {
+      data.remove(key);
+    }
+  }
   for (final field in _lists) {
     if (!data.containsKey(field)) {
       throw FormatException(
@@ -148,7 +328,8 @@ RouteProfile importRouting(
       );
     }
   }
-  if (data['GlobalProxy'] != 'true' && !(happ && data['GlobalProxy'] == true)) {
+  if (data['GlobalProxy'] != 'true' &&
+      !((happ || incyClipboard) && data['GlobalProxy'] == true)) {
     throw const FormatException(
       'Нужен явный GlobalProxy=true. Иначе при отсутствии совпадения возможен прямой маршрут.',
     );
@@ -161,7 +342,7 @@ RouteProfile importRouting(
   }
   if (data.containsKey('FakeDNS') &&
           data['FakeDNS'] != 'false' &&
-          !(happ && data['FakeDNS'] == false) ||
+          !((happ || incyClipboard) && data['FakeDNS'] == false) ||
       data.containsKey('DnsHosts') &&
           !(data['DnsHosts'] is Map && (data['DnsHosts'] as Map).isEmpty) ||
       _dnsFields.any((field) => data.containsKey(field) && data[field] != '')) {
@@ -248,8 +429,32 @@ RouteProfile importRouting(
       }
     }
   }
-  if (!ordered) _independent(rules);
-  return RouteProfile(name, 'rules', rules);
+  if (!ordered || incyClipboard) _independent(rules);
+  if (review == RoutingReview.incyWithPrivateBypass) _checkPrivateBypass(rules);
+  return (profile: RouteProfile(name, 'rules', rules), review: review);
+}
+
+// Check both narrower and wider CIDRs. These guards never become saved rules.
+void _checkPrivateBypass(List<RouteRule> rules) {
+  Never conflict() => throw const FormatException(
+    'В INCY включён обход частных адресов. Правило прокси или блокировки пересекается с локальной сетью.',
+  );
+  for (final rule in rules) {
+    if (rule['action'] == 'direct') continue;
+    final warnings = routeWarnings([
+      for (final cidr in [
+        '10.0.0.0/8',
+        '172.16.0.0/12',
+        '192.168.0.0/16',
+        '127.0.0.0/8',
+        '169.254.0.0/16',
+        '100.64.0.0/10',
+      ])
+        {'action': 'direct', 'type': 'cidr', 'value': cidr},
+      rule,
+    ], onPartialConflict: (_, _) => conflict());
+    if (warnings.last != null) conflict();
+  }
 }
 
 RouteRule _checkedRule(RouteRule raw, {required bool android}) {
@@ -371,6 +576,8 @@ String _export(
     for (final action in actions)
       for (final suffix in ['Sites', 'Ip'])
         '${_groups[action]}$suffix': lists['${_groups[action]}$suffix'],
+    if (!happ)
+      for (final key in _incyBypass) key: false,
   });
   final bytes = utf8.encode(payload);
   final link = happ
