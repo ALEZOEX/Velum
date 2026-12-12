@@ -22,7 +22,16 @@ android {
     defaultConfig {
         applicationId = "app.velum"
         minSdk = 26
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        // The Flutter plugin sets splits.abi itself. AGP rejects ndk filters
+        // in that mode, so validate the requested architectures instead.
+        if (project.findProperty("split-per-abi")?.toString().toBoolean()) {
+            val targets = project.findProperty("target-platform")?.toString()?.split(",")
+            require(!targets.isNullOrEmpty() && targets.all { it in setOf("android-arm64", "android-x64") }) {
+                "Split APKs require --target-platform android-arm64,android-x64"
+            }
+        } else {
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName

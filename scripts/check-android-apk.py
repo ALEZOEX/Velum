@@ -14,14 +14,15 @@ MACHINES = {'arm64-v8a': 183, 'x86_64': 62}  # ELF EM_AARCH64, EM_X86_64
 LIBRARIES = ('libvelum.so', 'libflutter.so')
 
 
-def check_apk(path, release=False):
+def check_apk(path, release=False, abi=None):
+    expected = [abi] if abi else list(MACHINES)
     required = {'AndroidManifest.xml', 'classes.dex'}
     kernel = 'assets/flutter_assets/kernel_blob.bin'
     if release:
-        required.update(f'lib/{abi}/libapp.so' for abi in MACHINES)
+        required.update(f'lib/{abi}/libapp.so' for abi in expected)
     else:
         required.add(kernel)
-    required.update(f'lib/{abi}/{name}' for abi in MACHINES for name in LIBRARIES)
+    required.update(f'lib/{abi}/{name}' for abi in expected for name in LIBRARIES)
     with zipfile.ZipFile(path) as apk:
         seen = set()
         for entry in apk.infolist():
@@ -39,7 +40,7 @@ def check_apk(path, release=False):
                 continue
             parts = name.split('/')
             abi = parts[1]
-            if abi not in MACHINES:
+            if abi not in expected:
                 raise ValueError(f'unexpected ABI: {abi}')
             if entry.is_dir():
                 continue
@@ -76,12 +77,14 @@ if __name__ == '__main__':
     parser.add_argument('apk', nargs='?', default=DEFAULT_APK, type=Path)
     parser.add_argument('--release', action='store_true', help='require AOT libraries and reject debug and lab assets')
     parser.add_argument('--dexdump', default='dexdump', help='Android SDK tool for release callback validation')
+    parser.add_argument('--abi', choices=MACHINES, help='require exactly this architecture for a split APK')
     args = parser.parse_args()
     try:
-        check_apk(args.apk, args.release)
+        check_apk(args.apk, args.release, args.abi)
         if args.release:
             check_callback(args.apk, args.dexdump)
     except (subprocess.CalledProcessError, OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         parser.exit(1, f'Invalid APK: {error}\n')
     variant = 'release' if args.release else 'debug'
-    print(f'{args.apk}: verified Flutter {variant} assets, libvelum.so and libflutter.so for arm64-v8a and x86_64')
+    target = args.abi or 'arm64-v8a and x86_64'
+    print(f'{args.apk}: verified Flutter {variant} assets, libvelum.so and libflutter.so for {target}')
