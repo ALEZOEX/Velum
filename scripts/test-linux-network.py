@@ -194,7 +194,7 @@ def require_isolation(*, is_peer):
         raise RuntimeError('Fixture must be PID 1 in its private PID namespace')
 
 
-def check_domain_dns(api, folder):
+def check_domain_dns(api, folder, *, geo=False):
     # Both resolvers use the same test server. Observe the actual path and
     # source IP at the peer, including unwanted lookups before a refusal.
     settings = {'routeMode': 'rules', 'directDns': 'https://1.1.1.1/direct',
@@ -202,6 +202,11 @@ def check_domain_dns(api, folder):
                           for action, name in [('proxy', 'private.order.test'),
                                                ('block', 'blocked.order.test'),
                                                ('direct', 'order.test')]]}
+    if geo:
+        settings['rules'] = [
+            {'type': 'domain', 'value': 'private.epicgames.com', 'action': 'proxy'},
+            {'type': 'domain', 'value': 'blocked.epicgames.com', 'action': 'block'},
+            {'type': 'geosite', 'value': 'epicgames', 'action': 'direct'}]
     request = {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
                'settings': settings}
     assert api('connect', request)['state'] == 'running'
@@ -210,7 +215,7 @@ def check_domain_dns(api, folder):
                                 ('blocked', None, None),
                                 ('public', '/direct', '198.18.0.1')]:
         for qtype, address in [(1, '198.19.0.2'), (28, 'fd00:19::2')]:
-            name = bytes([len(label)]) + label.encode('ascii') + b'\x05order\x04test\0'
+            name = bytes([len(label)]) + label.encode('ascii') + (b'\x09epicgames\x03com\0' if geo else b'\x05order\x04test\0')
             question = name + struct.pack('!HH', qtype, 1)
             query = b'DO' + struct.pack('!HHHHH', 0x100, 1, 0, 0, 0) + question
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns:
@@ -240,7 +245,7 @@ class RouteEcho(socketserver.BaseRequestHandler):
         sock.sendto(packet + self.client_address[0].encode('ascii'), self.client_address)
 
 
-def check_destination_rules(api, folder, baseline):
+def check_destination_rules(api, folder, baseline, datasets=None):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
     blocked = []
@@ -292,6 +297,27 @@ def check_destination_rules(api, folder, baseline):
                 blocked.append(packet.hex())
             else:
                 assert expected and reply == packet + expected.encode('ascii'), reply
+
+    if datasets:
+        with policy('verified GeoIP and Epic GeoSite',
+                    ('domain', 'blocked.epicgames.com', 'block'),
+                    ('geosite', 'epicgames', 'direct'), ('geoip', 'ru', 'direct')):
+            tcp(direct, host='store.epicgames.com')
+            tcp(direct, host='epicgames-download1.akamaized.net')
+            tcp(None, host='blocked.epicgames.com')
+            tcp(target, host='fakeepicgames.com')
+            tcp(direct, '2.16.20.1')
+            tcp(target)
+            file = datasets['geosite:epicgames']
+            file.write_bytes(b'{}')
+            settings = {'routeMode': 'rules', 'rules': [
+                {'type': 'geosite', 'value': 'epicgames', 'action': 'block'}]}
+            error = api('connect', {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
+                                    'settings': settings}, 400)
+            assert 'geosite:epicgames' in error['error'], error
+            assert api('status')['state'] == 'running'
+            tcp(direct, host='store.epicgames.com')
+            tcp(target)
 
     with policy('exact IPv4 and IPv6', ('ip', target, 'direct'), ('ip', other, 'proxy'),
                 ('ip', 'fd00:19::2', 'direct'), ('ip', 'fd00:20::2', 'block'),
@@ -369,7 +395,10 @@ def peer(folder):
     try:
         class IPv6Server(http.server.ThreadingHTTPServer):
             address_family = socket.AF_INET6
-        for cls, address in [(http.server.ThreadingHTTPServer, (ip, 8080)) for ip in ['198.19.0.2', '198.20.0.2']] + [(IPv6Server, (ip, 8080)) for ip in ['fd00:19::2', 'fd00:20::2']]:
+        targets = ['198.19.0.2', '198.20.0.2']
+        if (folder / 'geo-peer').exists():
+            targets.append('2.16.20.1')
+        for cls, address in [(http.server.ThreadingHTTPServer, (ip, 8080)) for ip in targets] + [(IPv6Server, (ip, 8080)) for ip in ['fd00:19::2', 'fd00:20::2']]:
             server = cls(address, Origin)
             servers.append(server)
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -599,7 +628,7 @@ def active_profile_switches(folder, api, vision, xhttp, baseline, daemon, switch
         return measure_switches(daemon, api, switch, vision, xhttp, switch_cycles)
 
 
-def isolated(switch_cycles=0):
+def isolated(switch_cycles=0, geo_dir=None):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -624,6 +653,9 @@ def isolated(switch_cycles=0):
                 return run('nsenter', '-t', str(peer_process.pid), '-n', '--', *args)
             for command in [('ip', 'link', 'set', 'lo', 'up'), ('ip', 'link', 'set', 'lab1', 'up'), ('ip', 'addr', 'add', '198.18.0.2/24', 'dev', 'lab1'), ('ip', 'addr', 'add', '198.19.0.2/32', 'dev', 'lo'), ('ip', 'addr', 'add', '1.1.1.1/32', 'dev', 'lo'), ('ip', '-6', 'addr', 'add', 'fd00:18::2/64', 'dev', 'lab1', 'nodad'), ('ip', '-6', 'addr', 'add', 'fd00:19::2/128', 'dev', 'lo', 'nodad')]:
                 remote(*command)
+            if geo_dir:
+                remote('ip', 'addr', 'add', '2.16.20.1/32', 'dev', 'lo')
+                (folder / 'geo-peer').touch()
             remote('ip', 'addr', 'add', '198.20.0.2/32', 'dev', 'lo')
             remote('ip', '-6', 'addr', 'add', 'fd00:20::2/128', 'dev', 'lo', 'nodad')
             run('ip', 'link', 'set', 'lab0', 'up')
@@ -644,7 +676,7 @@ def isolated(switch_cycles=0):
             token_path = folder / 'token'
             token_path.write_text(token)
             token_path.chmod(0o600)
-            env = dict(os.environ, SSL_CERT_FILE=str(folder / 'cert.pem'), DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent-velum-lab-bus')
+            env = dict(os.environ, TMPDIR=str(folder), SSL_CERT_FILE=str(folder / 'cert.pem'), DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent-velum-lab-bus')
             with (folder / 'daemon.log').open('w') as log:
                 daemon = subprocess.Popen([str(DAEMON), '--tun', '--interface', 'lab0', '--core', str(CORE), '--xray', str(XRAY), '--token-file', str(token_path)], env=env, stdout=log, stderr=log)
             def api(path, body=None, expected=200):
@@ -681,7 +713,26 @@ def isolated(switch_cycles=0):
             wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
             assert routing_snapshot() == baseline, 'Policy rules/routes not restored: extra=' + str(set(routing_snapshot())-set(baseline)) + '; missing=' + str(set(baseline)-set(routing_snapshot()))
             print('PASS disconnect: TUN removed, IPv4/IPv6 policy rules restored', flush=True)
-            check_destination_rules(api, folder, baseline)
+            datasets = {}
+            inventory = {item['id']: item for item in api('geodata')['entries']}
+            assert inventory and not any(item['installed'] for item in inventory.values())
+            assert api('geodata', {'id': 'https://invalid.test'}, 400)['error']
+            if geo_dir:
+                # The network namespace cannot download anything. Seed the daemon's
+                # private temporary cache from preverified, hash-named source files.
+                cache, = folder.glob('velum-core-*/geo')
+                for name in ('geoip:ru', 'geosite:epicgames'):
+                    entry = inventory[name]
+                    filename = entry['sha256'] + '.json'
+                    data = (geo_dir / filename).read_bytes()
+                    assert hashlib.sha256(data).hexdigest() == entry['sha256']
+                    datasets[name] = file = cache / filename
+                    file.write_bytes(data)
+                    file.chmod(0o600)
+                    report = api('geodata', {'id': name})
+                    assert any(e['id'] == name and e['installed'] for e in report['entries'])
+                check_domain_dns(api, folder, geo=True)
+            check_destination_rules(api, folder, baseline, datasets)
             before_dns_rpf = reverse_path_drops()
             try:
                 check_domain_dns(api, folder)
@@ -808,13 +859,14 @@ def main(argv):
         return peer(Path(argv[1]))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--geo-dir', type=Path, help='verified offline catalog cache for real GeoIP/GeoSite packet tests')
     parser.add_argument('--switch-cycles', type=int, metavar='N',
                         help='measure N additional Vision/XHTTP cycles in the isolated lab')
     args = parser.parse_args(argv)
     if args.switch_cycles is not None and args.switch_cycles < 1:
         parser.error('--switch-cycles must be a positive integer')
     if args.isolated:
-        return isolated(args.switch_cycles or 0)
+        return isolated(args.switch_cycles or 0, args.geo_dir)
     if not XRAY.is_file():
         raise SystemExit('Build the pinned Xray companion first: make xray')
     if sys.platform != 'linux':
@@ -825,6 +877,9 @@ def main(argv):
     command = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork',
                '--mount-proc', '--kill-child=KILL', sys.executable, str(Path(__file__).resolve()), '--isolated']
     timeout = 90
+    if args.geo_dir:
+        command.extend(["--geo-dir", str(args.geo_dir.resolve())])
+        timeout += 30
     if args.switch_cycles:
         command.extend(['--switch-cycles', str(args.switch_cycles)])
         # Two switches per cycle, each with connect, status and HTTP proof.
