@@ -160,7 +160,7 @@ class DoH(Origin):
         qtype = struct.unpack('!H', query[end:end + 2])[0]
         question = query[12:end + 4]
         with self.server.doh_log.open('a') as log:
-            print(question.hex(), urllib.parse.urlsplit(self.path).path, self.client_address[0], file=log)
+            print(question.lower().hex(), urllib.parse.urlsplit(self.path).path, self.client_address[0], file=log)
         address = {'A': '198.19.0.2', 'AAAA': 'fd00:19::2'}['AAAA' if qtype == 28 else 'A']
         packed = ipaddress.ip_address(address).packed
         answer = b'\xc0\x0c' + struct.pack('!HHIH', qtype, 1, 30, len(packed)) + packed
@@ -203,6 +203,7 @@ def check_domain_dns(api, folder):
     request = {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
                'settings': settings}
     assert api('connect', request)['state'] == 'running'
+    expected = {}
     for label, path, source in [('private', '/dns-query', '1.1.1.1'),
                                 ('blocked', None, None),
                                 ('public', '/direct', '198.18.0.1')]:
@@ -214,16 +215,19 @@ def check_domain_dns(api, folder):
                 dns.settimeout(8)
                 dns.sendto(query, ('192.0.2.53', 53))
                 answer = dns.recv(4096)
-            observations = [line.split()[1:] for line in (folder / 'doh.log').read_text().splitlines()
-                            if line.split()[0] == question.hex()]
             assert answer[:2] == b'DO', answer.hex()
             if path:
-                assert observations == [[path, source]], (label, qtype, observations)
                 assert answer[3] & 15 == 0 and ipaddress.ip_address(address).packed in answer, answer.hex()
             else:
-                assert not observations and answer[3] & 15 == 5, (observations, answer.hex())
-            print(f'PASS ordered DNS {label} type {qtype}: {observations or "REFUSED, no upstream"}', flush=True)
+                assert answer[3] & 15 == 5, answer.hex()
+            expected[question.hex()] = (label, qtype, [[path, source]] if path else [])
     assert api('disconnect', {})['state'] == 'disconnected'
+    # Check after teardown so an upstream lookup after a refused reply also fails.
+    log = [line.split() for line in (folder / 'doh.log').read_text().splitlines()]
+    for key, (label, qtype, wanted) in expected.items():
+        seen = [entry[1:] for entry in log if entry[0] == key]
+        assert seen == wanted, (label, qtype, seen)
+        print(f'PASS ordered DNS {label} type {qtype}: {seen or "REFUSED, no upstream"}', flush=True)
 
 
 def peer(folder):
