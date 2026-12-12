@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 String profileIdentity(String value) {
   final uri = Uri.tryParse(value);
   return uri == null ? value : uri.replace(fragment: '').toString();
@@ -34,6 +36,9 @@ class Profile {
   final int? latencyMs;
   final DateTime? lastChecked;
   final bool customName;
+  // Matches the first eight SHA-256 bytes returned by the VPN service.
+  String get fingerprint =>
+      sha256.convert(utf8.encode(uri)).toString().substring(0, 16);
   bool get tcpProbeSupported =>
       !['hy2', 'hysteria2'].contains(Uri.parse(uri).scheme);
   String get protocol {

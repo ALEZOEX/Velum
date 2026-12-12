@@ -1,0 +1,429 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'android_vpn.dart';
+import 'arena_icons.dart';
+import 'arena_import.dart';
+import 'arena_orb.dart';
+import 'arena_style.dart';
+import 'client.dart';
+import 'mobile_actions.dart';
+import 'mobile_servers.dart';
+import 'mobile_settings.dart';
+
+/// The activity can be recreated while Android continues to own the VPN.
+class MobileApp extends StatefulWidget {
+  const MobileApp({super.key, this.client});
+
+  /// An already initialized client, when provided, is owned by the caller.
+  final VelumClient? client;
+
+  @override
+  State<MobileApp> createState() => _MobileAppState();
+}
+
+class _MobileAppState extends State<MobileApp> {
+  late final AppLifecycleListener lifecycle;
+  VelumClient? client;
+  bool failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    lifecycle = AppLifecycleListener(onResume: () => client?.refresh());
+    client = widget.client;
+    if (client == null) unawaited(start());
+  }
+
+  Future<void> start() async {
+    if (failed) setState(() => failed = false);
+    VelumClient? pending;
+    try {
+      pending = await createAndroidClient();
+      if (mounted) await pending.initialize();
+      if (mounted) {
+        setState(() => client = pending);
+      } else {
+        pending.dispose();
+      }
+    } catch (_) {
+      pending?.dispose();
+      if (mounted) setState(() => failed = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    lifecycle.dispose();
+    if (widget.client == null) client?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = client;
+    if (current == null) {
+      return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: arenaTheme(Brightness.dark),
+        home: Scaffold(
+          body: SafeArea(
+            child: Center(
+              child: failed
+                  ? FilledButton(
+                      onPressed: start,
+                      child: const Text('Не удалось открыть Velum. Повторить'),
+                    )
+                  : const CircularProgressIndicator(),
+            ),
+          ),
+        ),
+      );
+    }
+    return ListenableBuilder(
+      listenable: current,
+      builder: (context, _) => MaterialApp(
+        title: 'Velum',
+        debugShowCheckedModeBanner: false,
+        theme: arenaTheme(
+          Brightness.dark,
+          themeId: current.settings['themeId'] as String,
+        ),
+        home: _Home(client: current),
+      ),
+    );
+  }
+}
+
+class _Home extends StatefulWidget {
+  const _Home({required this.client});
+  final VelumClient client;
+
+  @override
+  State<_Home> createState() => _HomeState();
+}
+
+class _HomeState extends State<_Home> {
+  static const tabs = [
+    ('Power', 'VPN'),
+    ('Server', 'Серверы'),
+    ('Layers', 'Подписки'),
+    ('Settings', 'Настройки'),
+  ];
+
+  int page = 0;
+  VelumClient get client => widget.client;
+
+  void goTo(int index) {
+    FocusScope.of(context).unfocus();
+    setState(() => page = index);
+  }
+
+  void openImport() => showArenaImport(context, client);
+
+  Widget header(ColorScheme palette) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 6, 12, 8),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            page == 0 ? 'VELUM' : tabs[page].$2,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: page == 0 ? palette.primary : palette.onSurface,
+              fontSize: 20,
+              letterSpacing: page == 0 ? 1.4 : 0,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Журнал VPN',
+          icon: const ArenaGlyph('Terminal', size: 22),
+          onPressed: () => showMobileLogs(context, client),
+        ),
+        IconButton.filled(
+          tooltip: 'Добавить сервер или подписку',
+          icon: ArenaGlyph('Plus', size: 22, color: palette.onPrimary),
+          onPressed: openImport,
+        ),
+      ],
+    ),
+  );
+
+  Widget navigation(ColorScheme palette) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 480),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final tabWidth = constraints.maxWidth / tabs.length;
+          final compact =
+              tabWidth < MediaQuery.textScalerOf(context).scale(12) * 6;
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(30),
+            child: NavigationBar(
+              height: compact ? 60 : 72,
+              backgroundColor: palette.surfaceContainerLow,
+              indicatorColor: palette.primary.withValues(alpha: .18),
+              selectedIndex: page,
+              onDestinationSelected: goTo,
+              labelBehavior: compact
+                  ? NavigationDestinationLabelBehavior.alwaysHide
+                  : NavigationDestinationLabelBehavior.alwaysShow,
+              destinations: [
+                for (final (glyph, name) in tabs)
+                  NavigationDestination(
+                    icon: ArenaGlyph(
+                      glyph,
+                      size: 21,
+                      color: palette.onSurfaceVariant,
+                    ),
+                    selectedIcon: ArenaGlyph(
+                      glyph,
+                      size: 21,
+                      color: palette.primary,
+                    ),
+                    label: name,
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Theme.of(context).colorScheme;
+    final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final body = switch (page) {
+      1 => MobileServers(
+        client: client,
+        onSelected: () => goTo(0),
+        onImport: openImport,
+      ),
+      2 => MobileSubscriptions(client: client, onImport: openImport),
+      3 => MobileSettings(client: client),
+      _ => _Connection(
+        client: client,
+        onServers: () => goTo(1),
+        onImport: openImport,
+      ),
+    };
+    return PopScope(
+      canPop: page == 0,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) goTo(0);
+      },
+      child: Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: ArenaBackdrop(
+                  patternId: client.settings['patternId'] as String,
+                  intensity: client.settings['patternIntensity'] as int,
+                  connected: client.running,
+                ),
+              ),
+            ),
+            SafeArea(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 700),
+                  child: Column(
+                    children: [
+                      if (!typing) header(palette),
+                      // Keep the search field mounted as the keyboard replaces
+                      // the header and navigation in compact windows.
+                      Expanded(
+                        key: const ValueKey('mobile-content'),
+                        child: body,
+                      ),
+                      if (!typing) navigation(palette),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Connection extends StatelessWidget {
+  const _Connection({
+    required this.client,
+    required this.onServers,
+    required this.onImport,
+  });
+
+  final VelumClient client;
+  final VoidCallback onServers;
+  final VoidCallback onImport;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final profile = client.profiles.isEmpty
+        ? null
+        : client.profiles[client.selected];
+    final active = client.running;
+    final pending =
+        client.busy ||
+        const {
+          'connecting',
+          'reconnecting',
+          'disconnecting',
+        }.contains(client.state);
+    final offline = client.state == 'offline';
+    final needsProfile = profile == null && !active;
+    final title = switch (client.state) {
+      _ when client.busy => active ? 'Отключение…' : 'Подключение…',
+      'offline' => 'Статус VPN неизвестен',
+      'running' when client.verified => 'Соединение проверено',
+      'running' => 'Туннель запущен',
+      'connecting' || 'reconnecting' => 'Подключение…',
+      'disconnecting' => 'Отключение…',
+      'error' => 'Ошибка подключения',
+      _ => needsProfile ? 'Добавьте сервер' : 'VPN выключен',
+    };
+
+    final power = Semantics(
+      button: true,
+      enabled: !pending,
+      label: offline
+          ? 'Обновить статус'
+          : needsProfile
+          ? 'Добавить сервер'
+          : active
+          ? 'Отключить VPN'
+          : 'Подключить VPN',
+      child: ArenaOrb(
+        running: active,
+        verified: client.verified,
+        busy: pending,
+        onPressed: offline
+            ? client.refresh
+            : needsProfile
+            ? onImport
+            : () => runMobileAction(context, client.toggle, command: client),
+      ),
+    );
+    final details = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 22,
+            color: active ? colors.primary : colors.onSurface,
+          ),
+        ),
+        if (!pending) ...[
+          const SizedBox(height: 8),
+          Text(
+            offline
+                ? 'Нажмите, чтобы повторить проверку'
+                : active && !client.verified
+                ? 'Доступ в интернет не проверен'
+                : needsProfile
+                ? 'Вставьте ссылку на сервер или подписку либо откройте файл с профилями.'
+                : active
+                ? 'Нажмите для отключения'
+                : 'Нажмите для подключения',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: colors.onSurfaceVariant),
+          ),
+        ],
+        if (client.message.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(
+            client.message,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: colors.error),
+          ),
+        ],
+        if (active) ...[
+          const SizedBox(height: 16),
+          DefaultTextStyle(
+            style: TextStyle(fontFamily: 'ArenaMono', color: colors.primary),
+            child: Wrap(
+              spacing: 20,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                if (client.uploadTotal != null)
+                  Text('↑ ${arenaBytes(client.uploadTotal)}'),
+                if (client.status['uptimeSeconds'] != null)
+                  Text(arenaDuration(client.uptimeSeconds)),
+                if (client.downloadTotal != null)
+                  Text('↓ ${arenaBytes(client.downloadTotal)}'),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 28),
+        if (client.activeProfileMismatch)
+          OutlinedButton(
+            onPressed: onServers,
+            child: const Text('Выбрать другой сервер'),
+          )
+        else if (profile == null)
+          FilledButton(
+            onPressed: onImport,
+            child: const Text('Добавить профиль'),
+          )
+        else
+          MobileCard(
+            child: ListTile(
+              leading: ArenaGlyph('Server', size: 22, color: colors.primary),
+              title: Text(
+                profile.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                '${profile.protocol} · ${profile.server}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const ArenaGlyph('ChevronRight', size: 20),
+              onTap: onServers,
+            ),
+          ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, box) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: box.maxHeight),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: box.maxWidth >= 560 && box.maxHeight < 450
+                ? Row(
+                    children: [
+                      power,
+                      const SizedBox(width: 24),
+                      Expanded(child: details),
+                    ],
+                  )
+                : Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [power, const SizedBox(height: 16), details],
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}

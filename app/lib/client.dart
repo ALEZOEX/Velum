@@ -77,7 +77,8 @@ class VelumClient extends ChangeNotifier {
     this.daemonRequest,
     this.proxyListenerProbe,
     LinuxServiceController? linuxServiceController,
-  }) : directory =
+  }) : androidVpn = false,
+       directory =
            directory ??
            Directory(
              Platform.environment['VELUM_CONFIG_DIR'] ??
@@ -87,6 +88,26 @@ class VelumClient extends ChangeNotifier {
        _linuxServiceController =
            linuxServiceController ?? LinuxServiceController();
 
+  /// Android owns the tunnel and provides app-private storage. There is no
+  /// loopback service, bearer token, or desktop proxy to manage.
+  VelumClient.android({required this.directory, required DaemonRequest request})
+    : androidVpn = true,
+      daemonRequest = request,
+      proxyListenerProbe = null,
+      apiBase = Uri(),
+      _linuxServiceController = LinuxServiceController() {
+    settings.addAll(_androidSettings);
+  }
+
+  static const _androidSettings = {
+    'mode': 'tun',
+    'minimizeToTray': false,
+    'systemProxy': false,
+    'autostart': false,
+  };
+  final bool androidVpn;
+  bool get _posixDesktop =>
+      !androidVpn && (Platform.isLinux || Platform.isMacOS);
   final Directory directory;
   final Uri apiBase;
   final DaemonRequest? daemonRequest;
@@ -180,6 +201,11 @@ class VelumClient extends ChangeNotifier {
   int? get uploadRate => status['uploadRate'] as int?;
   int? get downloadRate => status['downloadRate'] as int?;
   String get activeProfile => status['activeProfile'] as String? ?? '';
+  bool get activeProfileMismatch =>
+      androidVpn &&
+      running &&
+      activeProfile.isNotEmpty &&
+      (profiles.isEmpty || profiles[selected].fingerprint != activeProfile);
   int indexOf(Profile profile) => profiles.indexWhere(
     (p) => p.id == profile.id && p.subscriptionId == profile.subscriptionId,
   );
@@ -222,18 +248,21 @@ class VelumClient extends ChangeNotifier {
       _storageError = message;
     }
     if (_closing) return;
-    if (Platform.isLinux || Platform.isMacOS) {
-      await _ensureClientToken();
-    }
-    try {
-      _token = (await _tokenFile.readAsString()).trim();
-    } catch (_) {
-      if (message.isEmpty) {
-        message = 'Служба ещё не настроена. Выполните scripts/init-client.py.';
+    if (!androidVpn) {
+      if (_posixDesktop) await _ensureClientToken();
+      try {
+        _token = (await _tokenFile.readAsString()).trim();
+      } catch (_) {
+        if (message.isEmpty) {
+          message =
+              'Служба ещё не настроена. Выполните scripts/init-client.py.';
+        }
       }
+      if (_closing) return;
+      proxyManager ??= await createSystemProxyManager(
+        configDirectory: directory,
+      );
     }
-    if (_closing) return;
-    proxyManager ??= await createSystemProxyManager(configDirectory: directory);
     if (_closing) return;
     await refresh();
     if (_closing) return;
@@ -621,7 +650,9 @@ class VelumClient extends ChangeNotifier {
   Future<void> activateProfile(int index) {
     if (_closing || busy) return Future<void>.value();
     RangeError.checkValidIndex(index, profiles);
-    if (index == selected) return Future<void>.value();
+    if (index == selected && !activeProfileMismatch) {
+      return Future<void>.value();
+    }
     if (!running) return select(index);
     return _connectionCommand(true, candidate: profiles[index]);
   }
@@ -794,7 +825,7 @@ class VelumClient extends ChangeNotifier {
 
   Future<void> _prepareDirectory() async {
     await directory.create(recursive: true);
-    if (Platform.isLinux || Platform.isMacOS) {
+    if (_posixDesktop) {
       final result = await Process.run('chmod', ['700', directory.path]);
       if (result.exitCode != 0) {
         throw const FileSystemException(
@@ -807,7 +838,7 @@ class VelumClient extends ChangeNotifier {
   Future<void> _privateWrite(File target, List<int> bytes) async {
     final handle = await target.open(mode: FileMode.write);
     try {
-      if (Platform.isLinux || Platform.isMacOS) {
+      if (_posixDesktop) {
         final result = await Process.run('chmod', ['600', target.path]);
         if (result.exitCode != 0) {
           throw const FileSystemException('Не удалось защитить файл Velum.');
@@ -1149,6 +1180,7 @@ class VelumClient extends ChangeNotifier {
         throw const FormatException('Некорректное правило маршрутизации.');
       }
     }
+    if (androidVpn) value.addAll(_androidSettings);
     return jsonDecode(jsonEncode(value)) as Map<String, dynamic>;
   }
 
@@ -1224,7 +1256,10 @@ class VelumClient extends ChangeNotifier {
     final revision = _daemonRevision;
     try {
       final data = await _request('status');
-      if (!_closing && revision == _daemonRevision) _apply(data);
+      if (!_closing && revision == _daemonRevision) {
+        _apply(data);
+        if (activeProfileMismatch) await _restoreActiveProfile();
+      }
     } catch (_) {
       if (!_closing && revision == _daemonRevision) _markOffline();
     } finally {
@@ -1232,6 +1267,22 @@ class VelumClient extends ChangeNotifier {
       notifyListeners();
     }
     await proxyIdle;
+  }
+
+  // Android can keep the VPN running after the activity is destroyed.
+  Future<void> _restoreActiveProfile() async {
+    final index = profiles.indexWhere((p) => p.fingerprint == activeProfile);
+    if (index < 0) return;
+    try {
+      await select(index);
+    } catch (_) {
+      if (running &&
+          index < profiles.length &&
+          profiles[index].fingerprint == activeProfile) {
+        selected = index;
+        message = 'Не удалось сохранить выбор активного сервера.';
+      }
+    }
   }
 
   void _markOffline() => _apply({...status, 'state': 'offline'});
@@ -1411,6 +1462,7 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> _connectionCommand(bool connect, {Profile? candidate}) {
+    if (androidVpn && busy) return _connectionWork;
     final revision = ++_connectionRevision;
     _daemonRevision++;
     _vpnRequested = connect;
@@ -1426,6 +1478,11 @@ class VelumClient extends ChangeNotifier {
         _apply(data);
         // Preserve the current selection until the daemon accepts the replacement.
         if (candidate != null && running) {
+          if (androidVpn &&
+              activeProfile.isNotEmpty &&
+              candidate.fingerprint != activeProfile) {
+            throw const FormatException('Служба не подтвердила смену сервера.');
+          }
           final index = indexOf(candidate);
           if (index < 0) {
             throw const FormatException(
@@ -1456,8 +1513,11 @@ class VelumClient extends ChangeNotifier {
         .toList(),
     'settings': {for (final key in _networkKeys) key: settings[key]},
   };
-  Future<void> toggle() =>
-      (_vpnRequested ?? running) ? disconnect() : reconnect();
+  Future<void> toggle() {
+    // Permission can be denied or revoked outside the app on Android.
+    final active = androidVpn ? running : _vpnRequested ?? running;
+    return active ? disconnect() : reconnect();
+  }
 
   /// Installs and starts the privileged Windows service after a UAC prompt.
   /// The GUI itself never asks for permanent administrator rights.
@@ -1685,11 +1745,15 @@ class VelumClient extends ChangeNotifier {
     try {
       await action();
     } on FormatException catch (error) {
+      // A failed handover may also have stopped the old Android tunnel.
+      if (androidVpn && !_closing && !_polling) await _refresh();
       if (!_closing) message = error.message;
     } catch (_) {
       if (!_closing) {
         _markOffline();
-        message = 'Служба недоступна. Проверьте её запуск и токен.';
+        message = androidVpn
+            ? 'Служба VPN недоступна. Повторите попытку.'
+            : 'Служба недоступна. Проверьте её запуск и токен.';
       }
     } finally {
       busy = false;

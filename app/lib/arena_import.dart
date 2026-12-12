@@ -31,10 +31,11 @@ class _ArenaImportState extends State<ArenaImport> {
   final name = TextEditingController();
   String? error;
   bool busy = false;
+  bool get mobile => widget.client.androidVpn;
   @override
   void initState() {
     super.initState();
-    if (widget.scan) {
+    if (widget.scan && !mobile) {
       WidgetsBinding.instance.addPostFrameCallback((_) => pick(qr: true));
     }
   }
@@ -193,7 +194,7 @@ class _ArenaImportState extends State<ArenaImport> {
                           ),
                         ),
                         Text(
-                          'Провайдер',
+                          mobile ? 'Сервер или подписку' : 'Провайдер',
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
@@ -204,75 +205,84 @@ class _ArenaImportState extends State<ArenaImport> {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Закрыть импорт',
                     onPressed: busy ? null : () => Navigator.pop(context),
                     icon: const ArenaGlyph('X'),
                   ),
                 ],
               ),
               const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xa00d061a),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: detected
-                        ? acid.withValues(alpha: .45)
-                        : const Color(0x38a855f7),
+              if (!mobile) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xa00d061a),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: detected
+                          ? acid.withValues(alpha: .45)
+                          : const Color(0x38a855f7),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      ArenaGlyph(
+                        detected ? 'Check' : 'Sparkles',
+                        color: detected ? acid : const Color(0xffc084fc),
+                        size: 20,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Определение типа',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Color(0xffb5a1cc),
+                              ),
+                            ),
+                            Text(
+                              detected ? 'Тип определён' : 'Ожидание ссылки',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: detected
+                                    ? acid
+                                    : const Color(0xffe9d5ff),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        badge,
+                        style: TextStyle(
+                          color: acid,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                child: Row(
-                  children: [
-                    ArenaGlyph(
-                      detected ? 'Check' : 'Sparkles',
-                      color: detected ? acid : const Color(0xffc084fc),
-                      size: 20,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Определение типа',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Color(0xffb5a1cc),
-                            ),
-                          ),
-                          Text(
-                            detected ? 'Тип определён' : 'Ожидание ссылки',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: detected ? acid : const Color(0xffe9d5ff),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      badge,
-                      style: TextStyle(
-                        color: acid,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
+                const SizedBox(height: 16),
+              ],
               Row(
                 children: [
-                  const Text(
-                    'Ссылка',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  const Expanded(
+                    child: Text(
+                      'Ссылка',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
-                  const Spacer(),
                   TextButton(
                     onPressed: busy ? null : () => setState(input.clear),
                     child: const Text(
@@ -287,6 +297,9 @@ class _ArenaImportState extends State<ArenaImport> {
                 controller: input,
                 minLines: 3,
                 maxLines: 5,
+                enableSuggestions: false,
+                autocorrect: false,
+                enableIMEPersonalizedLearning: false,
                 onChanged: (_) => setState(() {}),
                 style: TextStyle(
                   fontFamily: 'ArenaMono',
@@ -303,7 +316,7 @@ class _ArenaImportState extends State<ArenaImport> {
                   for (final item in [
                     ('ClipboardPaste', 'Вставить'),
                     ('FileText', 'Файл'),
-                    ('ScanLine', 'Сканировать'),
+                    if (!mobile) ('ScanLine', 'Сканировать'),
                   ])
                     Expanded(
                       child: Padding(
@@ -326,6 +339,7 @@ class _ArenaImportState extends State<ArenaImport> {
                                   }
                                 },
                           style: OutlinedButton.styleFrom(
+                            minimumSize: mobile ? const Size(0, 48) : null,
                             padding: const EdgeInsets.symmetric(
                               vertical: 12,
                               horizontal: 2,
@@ -349,19 +363,21 @@ class _ArenaImportState extends State<ArenaImport> {
                     ),
                 ],
               ),
-              const SizedBox(height: 14),
-              const Text(
-                'Название (опционально)',
-                style: TextStyle(fontSize: 12),
-              ),
-              const SizedBox(height: 6),
-              TextField(
-                controller: name,
-                style: const TextStyle(fontSize: 12),
-                decoration: const InputDecoration(
-                  hintText: 'Определится автоматически',
+              if (!mobile || isSub) ...[
+                const SizedBox(height: 14),
+                const Text(
+                  'Название (опционально)',
+                  style: TextStyle(fontSize: 12),
                 ),
-              ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: name,
+                  style: const TextStyle(fontSize: 12),
+                  decoration: const InputDecoration(
+                    hintText: 'Определится автоматически',
+                  ),
+                ),
+              ],
               if (error != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
