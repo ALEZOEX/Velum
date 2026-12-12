@@ -49,6 +49,10 @@ const _networkKeys = {
   'interface',
 };
 
+class WindowsServiceUnavailable extends FormatException {
+  const WindowsServiceUnavailable(super.message);
+}
+
 enum LinuxServiceState {
   notInstalled,
   installedStopped,
@@ -1553,9 +1557,40 @@ class VelumClient extends ChangeNotifier {
     return active ? disconnect() : reconnect();
   }
 
-  /// Installs and starts the privileged Windows service after a UAC prompt.
-  /// The GUI itself never asks for permanent administrator rights.
+  bool get usesWindowsService => Platform.isWindows;
+
   Future<void> installWindowsService() async {
+    await runWindowsServiceInstaller();
+    await verifyWindowsService();
+  }
+
+  /// A successful installer exit only confirms SCM startup. The GUI user
+  /// may not be the identity that granted elevation and received token access.
+  Future<void> verifyWindowsService() async {
+    if (_closing) throw StateError('Velum client is closing');
+    _token = '';
+    // Ignore any poll started with the previous token. A periodic refresh()
+    // can skip a busy poll, so always request fresh authenticated status here.
+    _daemonRevision++;
+    await _readStatus();
+    notifyListeners();
+    if (_closing || state == 'offline') {
+      throw const WindowsServiceUnavailable(
+        'Установка завершена, но приложение не может связаться со службой. '
+        'Проверьте, запущена ли служба Velum. Если в UAC выбрана другая '
+        'учётная запись, у текущего пользователя может не быть доступа к токену.',
+      );
+    }
+    if (status['serviceMode'] != 'windows-service' || !tunAllowed) {
+      throw const WindowsServiceUnavailable(
+        'Установка завершена, но служба Windows с поддержкой TUN недоступна. '
+        'Проверьте, какой процесс Velum запущен.',
+      );
+    }
+  }
+
+  @protected
+  Future<void> runWindowsServiceInstaller() async {
     if (!Platform.isWindows) {
       throw const FormatException(
         'Системная служба доступна только в Windows.',
@@ -1585,15 +1620,11 @@ class VelumClient extends ChangeNotifier {
       encoded,
     ]);
     if (result.exitCode != 0) {
-      final detail = '${result.stderr}'.trim();
       throw FormatException(
-        detail.isEmpty
-            ? 'Установка службы отменена или завершилась с ошибкой.'
-            : 'Установка службы не удалась: $detail',
+        'Установка службы отменена или завершилась с ошибкой '
+        '(код ${result.exitCode}). Проверьте подтверждение UAC и журнал Windows.',
       );
     }
-    _token = '';
-    await refresh();
   }
 
   Future<void> _ensureClientToken() async {
