@@ -643,7 +643,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       );
 
   Widget _server(Profile profile) {
-    final isSelected = selected?.id == profile.id;
+    final isSelected =
+        selected?.id == profile.id && !client.activeProfileMismatch;
     final uri = Uri.tryParse(profile.uri);
     final transport = uri?.queryParameters['type'] ?? 'TCP';
     final secure = uri?.queryParameters['security'] ?? '';
@@ -962,6 +963,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       Text(
         client.busy
             ? 'Выполняется запрос…'
+            : running && client.activeProfileMismatch
+            ? 'Активен другой профиль'
             : running
             ? selected?.name ?? 'Ядро запущено'
             : 'Нажмите для подключения',

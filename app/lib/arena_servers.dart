@@ -493,7 +493,7 @@ class _ArenaServersState extends State<ArenaServers> {
   Widget _serverRow((int, Profile) entry) {
     final colors = Theme.of(context).colorScheme;
     final profile = entry.$2;
-    final chosen = entry.$1 == client.selected;
+    final chosen = entry.$1 == client.selected && !client.activeProfileMismatch;
     final protocol = profile.protocol;
     final badgeColor = switch (protocol) {
       'HYSTERIA2' => const Color(0xffe9d5ff),
