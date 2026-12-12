@@ -345,13 +345,14 @@ class _ServiceManagementDialog extends StatefulWidget {
 class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   VelumClient get client => widget.client;
   LinuxServiceState? _linuxState;
+  bool _verifyWindowsOnly = false;
   bool _loading = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    if (Platform.isLinux) {
+    if (!client.usesWindowsService && Platform.isLinux) {
       _checkLinux();
     }
   }
@@ -374,6 +375,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     Future<void> Function() action,
     String successMessage,
   ) async {
+    if (_loading && client.usesWindowsService) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -401,6 +403,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
         if (mounted) {
           setState(() {
             _loading = false;
+            if (e is WindowsServiceUnavailable) _verifyWindowsOnly = true;
             _error = e.message;
           });
         }
@@ -418,31 +421,55 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    if (Platform.isWindows) {
-      return AlertDialog(
-        title: const Text('Системный туннель TUN (Windows)'),
-        content: const Text(
-          'Для перенаправления трафика всей системы Velum устанавливает службу Windows. '
-          'Потребуется подтверждение UAC. Служба запускает sing-box и TUN, '
-          'а интерфейс продолжает работать без постоянных прав администратора.\n\n'
-          'Если служба уже установлена, проверьте, что она запущена и собрана с поддержкой TUN. '
-          'Обновить или удалить её можно командами:\n'
-          'velumd.exe --service install --tun\n'
-          'velumd.exe --service uninstall',
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => _runAction(
-              () => client.installWindowsService(),
-              'Служба Velum установлена и запущена.',
+    if (client.usesWindowsService) {
+      return PopScope(
+        canPop: !_loading,
+        child: AlertDialog(
+          scrollable: true,
+          title: const Text('Системный туннель TUN (Windows)'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_loading)
+                Text(
+                  _verifyWindowsOnly
+                      ? 'Проверяем доступ к службе…'
+                      : 'Подтвердите установку в UAC. Ждём запуска службы…',
+                )
+              else if (_error != null)
+                Text(_error!, style: TextStyle(color: colors.error))
+              else
+                const Text(
+                  'Для системного туннеля нужна служба Velum. '
+                  'Подтвердите установку в UAC под текущей учётной записью. '
+                  'Само приложение работает без прав администратора.\n\n'
+                  'Если служба уже установлена, проверьте, запущена ли она '
+                  'с поддержкой TUN. Перед обновлением удалите старую службу '
+                  'по инструкции README-WINDOWS.txt.',
+                ),
+            ],
+          ),
+          actions: [
+            FilledButton(
+              onPressed: _loading
+                  ? null
+                  : () => _runAction(
+                        _verifyWindowsOnly
+                            ? client.verifyWindowsService
+                            : client.installWindowsService,
+                        'Служба Velum запущена и доступна.',
+                      ),
+              child: Text(
+                _verifyWindowsOnly ? 'Проверить доступ' : 'Установить службу',
+              ),
             ),
-            child: const Text('Установить службу'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Закрыть'),
-          ),
-        ],
+            TextButton(
+              onPressed: _loading ? null : () => Navigator.pop(context),
+              child: const Text('Закрыть'),
+            ),
+          ],
+        ),
       );
     }
 
