@@ -30,7 +30,7 @@ LINUX_SCRIPTS = (
 SUPPORT = {
     'linux': (*LINUX_SCRIPTS, 'packaging/linux/app.velum.service.policy',
               'patches/sing-box-1.12.12-tun-fd.patch',
-              'scripts/build-linux-core.py'),
+              'scripts/build-linux-core.py', 'scripts/linux-guard/velum_guard.py'),
     'windows': ('scripts/install-windows-service.ps1',),
 }
 EXECUTABLES = {'velum', 'bin/velumd', 'bin/sing-box', 'bin/xray', *LINUX_SCRIPTS}

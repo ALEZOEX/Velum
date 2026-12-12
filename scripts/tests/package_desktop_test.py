@@ -100,6 +100,7 @@ class PackageTest(unittest.TestCase):
                          'packaging/linux/velum-service-control'):
                 self.assertEqual(package.getmember('bundle/' + name).mode, 0o755)
             for name in ('LICENSE', 'NOTICE', 'docs/packaging.md', 'docs/linux-service.md',
+                         'scripts/linux-guard/velum_guard.py',
                          'docs/README.md', 'docs/feature-matrix.md', 'docs/adr/0002-android-tun-detach.md',
                          'packaging/linux/app.velum.service.policy', 'bin/LICENSE.sing-box',
                          'bin/LICENSE.xray', 'data/flutter_assets/NOTICES.Z', 'lib/libcnativeapi.so'):
@@ -122,7 +123,8 @@ class PackageTest(unittest.TestCase):
                          'data/app.so', 'cnativeapi.dll', 'flutter_windows.dll'):
                 self.assertIn(name, package.namelist())
             for name in ('bin/xray', 'bin/velumd', 'bin/daemon.log', 'bin/token', 'lib/libapp.so',
-                         'native_assets.json', 'scripts/install-linux-service.sh'):
+                         'native_assets.json', 'scripts/install-linux-service.sh',
+                         'scripts/linux-guard/velum_guard.py'):
                 self.assertNotIn(name, package.namelist())
 
     def test_missing_input_preserves_previous_archive(self):
