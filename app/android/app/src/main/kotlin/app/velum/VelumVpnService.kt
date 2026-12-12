@@ -98,6 +98,36 @@ class VelumVpnService : VpnService() {
             JSONObject().put("entries", JSONArray(events.toList())).toString()
         }
 
+        /** Read only on request, off the UI thread, and never across a profile switch. */
+        fun diagnostics(method: String, reply: (Any?) -> Unit) {
+            if (method == "protection" && Build.VERSION.SDK_INT < 29) {
+                reply(mapOf("supported" to false))
+                return
+            }
+            val service = owner
+            val session = snapshot
+            val id = generation.get()
+            if (service == null || session.state != "running" || pending != null) {
+                reply(null)
+                return
+            }
+            fun current() = service.current(id) && session === snapshot
+            worker.execute {
+                val value = if (current() && service.active?.snapshot === session) runCatching {
+                    when {
+                        method == "routes" && VpnEngine.loaded -> VpnEngine.routes()
+                        method == "protection" && Build.VERSION.SDK_INT >= 29 -> mapOf(
+                            "supported" to true,
+                            "alwaysOn" to service.isAlwaysOn,
+                            "lockdown" to service.isLockdownEnabled
+                        )
+                        else -> null
+                    }
+                }.getOrNull() else null
+                main.post { reply(if (current()) value else null) }
+            }
+        }
+
         private fun record(message: String, failure: Boolean = false) = synchronized(events) {
             if (events.size >= 50) events.removeFirst()
             events.addLast(JSONObject().put("message", message)

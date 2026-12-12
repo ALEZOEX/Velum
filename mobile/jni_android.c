@@ -97,6 +97,14 @@ JNIEXPORT jboolean JNICALL Java_app_velum_VpnEngine_start(JNIEnv *env, jobject s
     return velumStart(fd);
 }
 
+JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_routes(JNIEnv *env, jobject self) {
+    char *json = velumRoutes();
+    if (!json) return NULL;
+    jstring result = (*env)->NewStringUTF(env, json);
+    free(json);
+    return result;
+}
+
 JNIEXPORT void JNICALL Java_app_velum_VpnEngine_close(JNIEnv *env, jobject self, jboolean all) {
     velumClose(all);
 }

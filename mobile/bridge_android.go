@@ -11,6 +11,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/sagernet/sing-box/experimental/clashapi/trafficontrol"
 	"github.com/sagernet/sing-box/experimental/libbox"
 )
 
@@ -18,6 +19,7 @@ type session struct {
 	box      *libbox.BoxService
 	platform *androidPlatform
 	bridge   *xhttpBridge
+	routes   *trafficontrol.Manager
 }
 
 // VPN calls arrive on the serial service executor. The socket callback must
@@ -84,13 +86,27 @@ func velumPrepare(data *C.char, n C.int, ip, name *C.char, index, mtu C.int) C.i
 		return 0
 	}
 	p := &androidPlatform{fd: -1, name: C.GoString(name), index: int32(index), mtu: int32(mtu), protect: func(fd int32) bool { return C.protect_socket(C.int(fd)) != 0 }}
-	candidate, err := libbox.NewService(cfg, p)
+	candidate, routes, err := newMobileService(cfg, p)
 	if err != nil {
 		bridge.close()
 		return 0
 	}
-	engine.candidate = &session{candidate, p, bridge}
+	engine.candidate = &session{candidate, p, bridge, routes}
 	return 1
+}
+
+//export velumRoutes
+func velumRoutes() *C.char {
+	engine.Lock()
+	defer engine.Unlock()
+	if engine.active == nil {
+		return nil
+	}
+	data := mobileRoutes(engine.active.routes)
+	if data == nil {
+		return nil
+	}
+	return C.CString(string(data))
 }
 
 //export velumStart

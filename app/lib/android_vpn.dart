@@ -43,7 +43,7 @@ Future<Map<String, dynamic>> _request(
   try {
     final data = jsonDecode(response ?? '');
     if (data is Map<String, dynamic>) {
-      if (method == 'logs' || method == 'geodata') {
+      if (method == 'logs' || method == 'geodata' || method == 'routes') {
         if (data['entries'] is List) return data;
       } else if (_states.contains(data['state']) &&
           data['mode'] is String? &&

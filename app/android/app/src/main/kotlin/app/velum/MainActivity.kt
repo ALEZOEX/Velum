@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.content.Intent
 import android.net.VpnService
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -59,6 +60,21 @@ class MainActivity : FlutterActivity() {
                     "geodata" -> geo.request(call.arguments, result)
                     "status" -> result.success(VelumVpnService.status())
                     "logs" -> result.success(VelumVpnService.logs())
+                    "routes", "protection" -> {
+                        val source = this
+                        VelumVpnService.diagnostics(call.method) { value ->
+                            if (channel === source) {
+                                if (value != null) result.success(value)
+                                else result.error("unavailable", null, null)
+                            }
+                        }
+                    }
+                    "openVpnSettings" -> try {
+                        startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+                        result.success(null)
+                    } catch (_: Exception) {
+                        result.error("unavailable", null, null)
+                    }
                     "disconnect" -> {
                         cancelPermission()
                         VelumVpnService.disconnect(result)
