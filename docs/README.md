@@ -4,6 +4,7 @@
 
 - [Назначение Velum](product.md) · [Дизайн и поведение интерфейса](design.md)
 - [Архитектура и границы платформ](architecture.md) · [Решения](adr/0001-runtime-ownership.md) · [Безопасность](security.md) · [Правила DNS](adr/0004-dns-policy.md)
+- [Предварительная проверка формата WireGuard](wireguard.md)
 - [Редактор маршрутов и геобазы](routing.md) · [Изолированный эксперимент с блокировкой трафика](linux-guard.md)
 - [Работа с исходниками](development.md) · [Сборка, установка и выпуск](releasing.md)
 - Linux — [служба](linux-service.md), [владение TUN](linux-tun-ownership.md), [проверка systemd](linux-systemd-recovery.md), [проверка распакованного GUI](linux-gui-vm.md), [direct CIDR](linux-direct-cidr.md), [смена адреса сервера](dynamic-endpoint.md)
