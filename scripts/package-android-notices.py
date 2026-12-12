@@ -19,6 +19,7 @@ SOURCES = (
     'LICENSE', 'mobile', 'daemon/go.mod', 'daemon/go.sum', 'daemon/profile', 'daemon/geodata',
     'scripts/android-engine-mod.py', 'scripts/android-xray', 'scripts/build-android-core.sh',
     'scripts/package-android-notices.py', 'docs/android-licenses.md',
+    'app/android/app/src/main/assets/licenses/zxing-core',
     'app/assets/fonts/LICENSE', 'app/assets/icons/LICENSE',
 )
 NOTICES = re.compile(r'^(license|licence|copying|notice|copyright|authors|patents)([.-]|$)', re.I)
