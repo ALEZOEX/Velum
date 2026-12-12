@@ -493,8 +493,14 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         },
       );
       if (accepted == null || !mounted) return;
-      if (preview.requiresHappConfirmation &&
-          !await reviewHappRules(context, preview.profile, client.exclusions)) {
+      final review = preview.review;
+      if (review != null &&
+          !await reviewExternalRules(
+            context,
+            preview.profile,
+            client.exclusions,
+            review,
+          )) {
         return;
       }
       if (!mounted || locked || before != profiles) return;

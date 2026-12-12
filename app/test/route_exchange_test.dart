@@ -6,6 +6,7 @@ import 'package:velum/route_profiles.dart';
 import 'package:velum/route_rules.dart';
 
 import 'happ_clipboard_fixture.dart';
+import 'incy_clipboard_fixture.dart';
 
 RouteRule _rule(String action, String type, String value) => {
   'action': action,
@@ -45,7 +46,7 @@ void main() {
         throwsFormatException,
       );
       final preview = previewRoutingImport(link, android: android);
-      expect(preview.requiresHappConfirmation, isTrue);
+      expect(preview.review, RoutingReview.happ);
       final rules = [
         _rule('block', 'domain', 'block.example.org'),
         _rule('proxy', 'domain', 'proxy.example.org'),
@@ -58,10 +59,7 @@ void main() {
       final copy = exportHapp(preview.profile);
       expect(_payload(copy)['DnsHosts'], isEmpty);
       expect(jsonEncode(_payload(copy)), isNot(contains('.invalid')));
-      expect(
-        previewRoutingImport(copy, android: android).requiresHappConfirmation,
-        isFalse,
-      );
+      expect(previewRoutingImport(copy, android: android).review, isNull);
       expect(importRouting(copy, android: android).rules, rules);
     }
   });
@@ -488,6 +486,142 @@ void main() {
       expect(payload[key], isEmpty);
     }
     expect(payload.keys, isNot(contains('RemoteDNSIP')));
+  });
+
+  test('INCY links disable both bypasses and accept only the false pair', () {
+    final link = exportIncy(const RouteProfile('Lab', 'rules', []));
+    final data = _payload(link);
+    expect(data, {
+      ..._empty(),
+      'Name': 'Lab',
+      'FakeDNS': 'false',
+      'DnsHosts': {},
+      'bypassPrivateIPs': false,
+      'bypassLocalDNS': false,
+    });
+    expect(_read(jsonEncode(data)).rules, isEmpty);
+    expect(() => _read(_link('happ', jsonEncode(data))), throwsFormatException);
+    for (final key in ['bypassPrivateIPs', 'bypassLocalDNS']) {
+      for (final changed in [
+        {...data}..remove(key),
+        for (final bad in [true, 'false', 0, null]) {...data, key: bad},
+      ]) {
+        final raw = _link('incy', jsonEncode(changed));
+        expect(
+          () => previewRoutingImport(raw, android: false),
+          throwsFormatException,
+        );
+      }
+    }
+  });
+
+  test(
+    'INCY JSON requires manual review and copies only explicit IP rules',
+    () {
+      for (final bypass in [false, true]) {
+        final json = jsonEncode({
+          ...incyClipboardFixture,
+          'bypassPrivateIPs': bypass,
+        });
+        expect(() => _read(json), throwsFormatException);
+        for (final android in [true, false]) {
+          final preview = previewRoutingImport(json, android: android);
+          expect(
+            preview.review,
+            bypass ? RoutingReview.incyWithPrivateBypass : RoutingReview.incy,
+          );
+          final expected = RouteProfile('Lab', 'rules', [
+            _rule('block', 'cidr', '192.0.2.0/24'),
+            _rule('proxy', 'ip', '203.0.113.8'),
+            _rule('direct', 'ip', '198.51.100.10'),
+          ]);
+          expect(preview.profile.toJson(), expected.toJson());
+          expect(
+            previewRoute(preview.profile.rules, ip: '10.0.0.1'),
+            contains('Через прокси'),
+          );
+          expect(exportIncy(preview.profile), exportIncy(expected));
+        }
+      }
+    },
+  );
+
+  test('INCY bypass rejects conflicts including covering CIDRs', () {
+    for (final key in ['BlockIp', 'ProxyIp']) {
+      for (final ip in [
+        '10.0.0.1',
+        '172.16.0.0/12',
+        '192.168.9.0/24',
+        '8.0.0.0/6',
+        '127.0.0.1',
+      ]) {
+        final data = {
+          ...incyClipboardFixture,
+          key: [ip],
+        };
+        expect(
+          () => previewRoutingImport(jsonEncode(data), android: true),
+          throwsFormatException,
+        );
+        data['bypassPrivateIPs'] = false;
+        expect(
+          previewRoutingImport(jsonEncode(data), android: true).review,
+          RoutingReview.incy,
+        );
+      }
+    }
+  });
+
+  test('INCY review requires the complete local JSON shape', () {
+    final json = jsonEncode(incyClipboardFixture);
+    for (final input in [
+      _link('incy', json),
+      _link('happ', json),
+      base64.encode(utf8.encode(json)),
+      json.replaceFirst('{', '{"id":"duplicate",'),
+      for (final key in incyClipboardFixture.keys)
+        jsonEncode({...incyClipboardFixture}..remove(key)),
+      for (final change in <Map<String, Object?>>[
+        {'Unknown': null},
+        {'type': 'OTHER'},
+        {'GlobalProxy': false},
+        {'FakeDNS': true},
+        {'DomainStrategy': 'IPIfNonMatch'},
+        {'RouteOrder': 'direct-proxy-block'},
+        {'bypassPrivateIPs': 'false'},
+        {'bypassLocalDNS': true},
+        {'sourceURL': 'https://feed.invalid'},
+        {'providerSubscriptionId': 'id'},
+        {'providerName': 'name'},
+        {'updateInterval': 1},
+        {'id': 'bad'},
+        {'Geoipurl': 'file:///path'},
+        {'RemoteDNSDomain': 'http://dns.invalid/query'},
+        {
+          'remoteDnsAddresses': {'host': '192.0.2.1'},
+        },
+        {'DnsHosts': []},
+        {
+          'BlockSites': ['domain:example.org'],
+        },
+        {
+          'ProxyIp': ['geoip:private'],
+        },
+        {
+          'DirectIp': ['192.0.2.1'],
+        },
+        {
+          'ProxyIp': ['2001:db8::1'],
+        },
+        {'BlockIp': List.filled(501, '192.0.2.1')},
+      ])
+        jsonEncode({...incyClipboardFixture, ...change}),
+    ]) {
+      expect(
+        () => previewRoutingImport(input, android: false),
+        throwsFormatException,
+      );
+    }
   });
 
   test('INCY round-trips disjoint IP rules and refuses ambiguous priority', () {

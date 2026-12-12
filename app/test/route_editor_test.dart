@@ -12,6 +12,7 @@ import 'package:velum/route_rules.dart';
 import 'package:velum/route_profiles.dart';
 
 import 'happ_clipboard_fixture.dart';
+import 'incy_clipboard_fixture.dart';
 
 class _Client extends VelumClient {
   _Client() : super(directory: Directory('unused'));
@@ -317,6 +318,41 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'INCY review warns only for an active private bypass and saves an inactive copy',
+    (tester) async {
+      await mount(tester);
+      final original = jsonEncode(client.settings);
+      for (final bypass in [false, true]) {
+        await action(tester, 'Импорт JSON или ссылки');
+        await input(
+          tester,
+          'JSON или ссылка',
+          jsonEncode({...incyClipboardFixture, 'bypassPrivateIPs': bypass}),
+        );
+        await button(tester, 'Продолжить');
+        expect(
+          find.textContaining('bypassPrivateIPs'),
+          bypass ? findsOneWidget : findsNothing,
+        );
+        expect(find.textContaining('DNS-сервера INCY'), findsOneWidget);
+        expect(find.textContaining('Служебные данные'), findsOneWidget);
+        expect(find.textContaining('GeoIP и GeoSite'), findsOneWidget);
+        expect(find.textContaining('192.0.2.0/24'), findsOneWidget);
+        expect(find.textContaining('.invalid'), findsNothing);
+        await button(tester, bypass ? 'Перенести только правила' : 'Отмена');
+        expect(jsonEncode(client.settings), original);
+      }
+      await button(tester, 'Сохранить');
+      expect(client.settings['routeProfile'], defaultRouteProfile);
+      expect(client.settings['rules'], isEmpty);
+      expect(client.routeFeeds, isEmpty);
+      expect(client.settings['routeProfiles'].single['rules'], hasLength(3));
+      expect(jsonEncode(client.settings), isNot(contains('.invalid')));
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'explicit import adds an inactive profile and export excludes settings',
