@@ -374,6 +374,13 @@ def manage(args, lock):
         return dict(report(target), state='preview')
     write_journal(active, pending=target)
     try:
+        # A dry run and durable journal write can both be slow. The table
+        # handle alone cannot detect an extra chain added in that interval.
+        # nft does not lock out another privileged writer after this read.
+        if target and target['tun'] and args.operation == 'allow-tun' and velum_tun() != target['tun']:
+            raise RuntimeError('TUN changed during preparation')
+        if snapshot(lock) != objects:
+            raise RuntimeError('table changed during preparation, refusing operation')
         # One atomic batch. Deletion is by the verified table handle only.
         nft(lock, '-f', '-', commands=commands)
         actual = snapshot(lock)

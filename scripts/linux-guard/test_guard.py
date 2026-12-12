@@ -170,11 +170,19 @@ def interrupt(lock, *args, **kwargs):
     if args == ('-f', '-') and side == 'before':
         os.kill(os.getpid(), signal.SIGKILL)
     result = nft(lock, *args, **kwargs)
+    if args == ('-c', '-f', '-') and side == 'edit':
+        import subprocess
+        subprocess.run(['nft', 'add', 'chain', 'inet', 'velum_guard', 'late_writer'], check=True)
     if args == ('-f', '-') and side == 'after':
         os.kill(os.getpid(), signal.SIGKILL)
     return result
 main.__globals__['nft'] = interrupt
-main()
+try:
+    main()
+except RuntimeError as error:
+    if side != 'edit' or 'table changed during preparation' not in str(error):
+        raise
+    sys.exit(1)
 """
 
 
@@ -187,7 +195,7 @@ def system_guard(*args, reject=False, crash=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith('SSH_')}
     result = subprocess.run([*cmd, str(SYSTEM_SCRIPT), *args], env=env, check=False,
                             timeout=12, capture_output=True, text=True)
-    if crash:
+    if crash and crash != 'edit':
         assert result.returncode == -9, result.stderr
     elif reject:
         assert result.returncode in (1, 2) and not result.stdout and 'Traceback' not in result.stderr, result
@@ -237,6 +245,16 @@ def check_system_guard(start_daemon, api, established, baseline):
     handle = json.loads(changed)['nftables'][-1]['rule']['handle']
     run('nft', 'delete', 'rule', 'inet', SYSTEM_TABLE, 'output', 'handle', str(handle))
     assert ctl('recover')['state'] == 'locked'
+    # A third party edits the existing table after nft -c. Never remove its
+    # chain just because the original table still has the same handle.
+    ctl('disable', reject=True, crash='edit')
+    changed = table(SYSTEM_TABLE)
+    assert 'late_writer' in changed
+    ctl('recover', reject=True)
+    assert table(SYSTEM_TABLE) == changed
+    run('nft', 'delete', 'chain', 'inet', SYSTEM_TABLE, 'late_writer')
+    assert ctl('recover')['state'] == 'locked'
+    print('PASS administrator CLI: late chain after dry run preserved', flush=True)
     journal, = Path('/run/velum-guard').glob('net-*.json')
     saved = journal.read_bytes()
     journal.chmod(0o644)
