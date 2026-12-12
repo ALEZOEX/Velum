@@ -195,8 +195,8 @@ The tests ran independently of the SCM fixture.
 The GUI now shows installer errors, blocks duplicate requests and verifies
 a fresh authenticated status with `serviceMode=windows-service` and
 `tunAllowed=true`. Retrying the status check does not repeat elevation.
-The dialog tests simulate UAC and API replies. The token can still be
-issued to a different administrator (F12).
+The dialog tests simulate UAC and API replies. Interactive validation of the
+[same-account check](#gui-elevation-and-token-ownership-f12) remains open.
 
 Not verified on Windows 11:
 
@@ -206,3 +206,31 @@ Not verified on Windows 11:
 - UAC install flow from a packaged GUI
 - proxy mode against a live provider
 - interaction with third-party VPN adapters and Windows Filtering Platform
+
+
+## GUI elevation and token ownership (F12)
+
+Before [RunAs](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works),
+the GUI helper reads its [WindowsIdentity](https://learn.microsoft.com/en-us/dotnet/api/system.security.principal.windowsidentity.getcurrent?view=netframework-4.8.1)
+and passes the caller's SID in the distinct action `--service gui-install:<SID>`.
+The elevated daemon obtains its process token user independently. A missing SID,
+a different identity, a failed lookup or a custom service account vetoes that
+action before setup, file creation and SCM operations. The supplied value never
+selects a token reader. The ACL policy still derives the reader from the
+installer token. Older daemons reject this unknown action.
+
+This check prevents accidental installation under another account through
+the updated GUI. It cannot authenticate a GUI to a malicious administrator,
+secure the distribution directory, delegate to a standard user or protect the
+old GUI and explicit administrative `--service install` command. Use a matched,
+trusted package. F12 remains open pending interactive evidence.
+
+On a clean disposable Windows 11 snapshot, record service absence and the
+initial state of ProgramData/Velum without reading token contents. Test UAC
+cancellation and then supply another administrator's credentials from a
+standard account. Require an error in the GUI, no service and no new files.
+Separately test consent from a split-token administrator. Require one prompt,
+a running service, an authenticated GUI status, and access denied to a second
+ordinary account. Repeat the status check without elevation. Revert the VM
+between cases. The native `TestServiceGUIProcessIdentity` unit test compares
+a real process SID with a synthetic mismatch and never invokes the installer.

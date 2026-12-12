@@ -14,6 +14,7 @@ import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
 import 'system_proxy.dart';
+import 'windows_service_install.dart';
 export 'models.dart';
 export 'system_proxy.dart';
 
@@ -2043,12 +2044,7 @@ class VelumClient extends ChangeNotifier {
         'Не найден bin\\velumd.exe рядом с приложением Velum.',
       );
     }
-    final script =
-        "\$ErrorActionPreference = 'Stop'\n"
-        "\$arguments = '--service install --tun'\n"
-        "\$process = Start-Process -FilePath '${executable.path.replaceAll("'", "''")}' "
-        "-ArgumentList \$arguments -Verb RunAs -PassThru -Wait -WindowStyle Hidden\n"
-        "exit \$process.ExitCode\n";
+    final script = windowsServiceInstallScript(executable.path);
     final encoded = base64Encode(_utf16le(script));
     final result = await Process.run('powershell', [
       '-NoProfile',
@@ -2061,7 +2057,8 @@ class VelumClient extends ChangeNotifier {
     if (result.exitCode != 0) {
       throw FormatException(
         'Установка службы отменена или завершилась с ошибкой '
-        '(код ${result.exitCode}). Проверьте подтверждение UAC и журнал Windows.',
+        '(код ${result.exitCode}). Для UAC нужна та же учётная запись Windows. '
+        'Проверьте подтверждение и журнал Windows.',
       );
     }
   }
