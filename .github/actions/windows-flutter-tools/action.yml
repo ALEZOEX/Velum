@@ -1,0 +1,26 @@
+name: Windows Flutter extraction tools
+description: Use the Windows inbox tar.exe when the Flutter setup action cannot find unzip.
+runs:
+  using: composite
+  steps:
+    - name: Check ZIP extraction for subosito/flutter-action
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v unzip >/dev/null; then exit 0; fi
+        helpers="$(cygpath -u "$RUNNER_TEMP")/velum-tools"
+        mkdir -p "$helpers"
+        cat > "$helpers/unzip" <<'SCRIPT'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        # The Flutter action currently uses exactly this invocation.
+        [[ $# == 5 && $1 == -q && $2 == -o && $4 == -d ]] || exit 2
+        exec "$(cygpath -u "$WINDIR")/System32/tar.exe" -xf "$3" -C "$5"
+        SCRIPT
+        chmod +x "$helpers/unzip"
+        mkdir -p "$helpers/out"
+        echo test > "$helpers/input"
+        "$(cygpath -u "$WINDIR")/System32/tar.exe" -a -cf "$helpers/test.zip" -C "$helpers" input
+        "$helpers/unzip" -q -o "$helpers/test.zip" -d "$helpers/out"
+        cmp "$helpers/input" "$helpers/out/input"
+        cygpath -w "$helpers" >> "$GITHUB_PATH"
