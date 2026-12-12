@@ -171,6 +171,17 @@ class Profile {
   };
 }
 
+/// A closed set so the UI never displays the response body or raw headers.
+enum SubscriptionFormat {
+  links('Ссылки'),
+  encodedLinks('Ссылки в Base64'),
+  xray('JSON Xray'),
+  encodedXray('JSON Xray в Base64');
+
+  const SubscriptionFormat(this.label);
+  final String label;
+}
+
 class Subscription {
   const Subscription({
     required this.id,
@@ -186,6 +197,7 @@ class Subscription {
     this.expires,
     this.error = '',
     this.importSummary = '',
+    this.importFormat,
     this.supportUrl,
     this.webpageUrl,
     this.announceText,
@@ -203,6 +215,7 @@ class Subscription {
   final DateTime? expires;
   final String error;
   final String importSummary;
+  final SubscriptionFormat? importFormat;
   final String? supportUrl;
   final String? webpageUrl;
   final String? announceText;
@@ -218,6 +231,7 @@ class Subscription {
     DateTime? expires,
     String? error,
     String? importSummary,
+    SubscriptionFormat? importFormat,
     String? supportUrl,
     String? webpageUrl,
     String? announceText,
@@ -235,6 +249,7 @@ class Subscription {
     expires: expires ?? this.expires,
     error: error ?? this.error,
     importSummary: importSummary ?? this.importSummary,
+    importFormat: importFormat ?? this.importFormat,
     supportUrl: supportUrl ?? this.supportUrl,
     webpageUrl: webpageUrl ?? this.webpageUrl,
     announceText: announceText ?? this.announceText,
@@ -252,6 +267,7 @@ class Subscription {
     'total': total,
     'expires': expires?.toIso8601String(),
     'error': error,
+    if (importFormat != null) 'importFormat': importFormat!.name,
     if (importSummary.isNotEmpty) 'importSummary': importSummary,
     'supportUrl': supportUrl,
     'webpageUrl': webpageUrl,

@@ -437,6 +437,18 @@ class MobileSubscriptions extends StatelessWidget {
     if (code != null) {
       return 'Обновление не удалось. Сервер вернул HTTP ${code[1]}.';
     }
+    if (error == 'Импорт отменён. В JSON есть повторяющиеся поля.' ||
+        error == 'Подписка содержит повреждённый JSON.' ||
+        error == 'Подписка больше 1 МБ.' ||
+        error == 'Допустимо от 1 до 500 профилей.') {
+      return '$error Прежний список сохранён.';
+    }
+    final json = RegExp(
+      r'^Импорт отменён\. JSON-профиль (\d{1,3} из \d{1,3}) содержит ',
+    ).firstMatch(error);
+    if (json != null) {
+      return 'JSON-профиль ${json[1]} несовместим с Velum. Прежний список сохранён.';
+    }
     final row = RegExp(
       r'^Импорт отменён\. Некорректная запись (\d{1,3} из \d{1,3})\.',
     ).firstMatch(error);
@@ -748,6 +760,8 @@ class MobileSubscriptions extends StatelessWidget {
                   const SizedBox(height: 8),
                   if (sub.error.isNotEmpty)
                     const Text('Последний успешный импорт'),
+                  if (sub.importFormat case final format?)
+                    Text('Формат ответа · ${format.label}'),
                   Text(sub.importSummary),
                   Text(
                     'Учтены распознанные записи из ответа сервера. Состав списка может зависеть от формата подписки и User-Agent.',

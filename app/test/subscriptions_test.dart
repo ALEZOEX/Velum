@@ -155,6 +155,7 @@ void main() {
         body = const JsonEncoder.withIndent('  ').convert(rows);
         await client.importText(source);
         final id = client.subscriptions.single.id;
+        expect(client.subscriptions.single.importFormat, SubscriptionFormat.xray);
         final identities = client.profiles.map((p) => p.id).toList();
         expect(identities.toSet(), hasLength(188));
         expect(client.profiles.last.name, 'Profile-187');
@@ -165,11 +166,13 @@ void main() {
         );
         body = base64.encode(utf8.encode('  \n$body'));
         await client.updateSubscription(id);
+        expect(client.subscriptions.single.importFormat, SubscriptionFormat.encodedXray);
         expect(client.profiles.map((p) => p.id), identities);
         body = base64.encode(
           utf8.encode(jsonEncode(List.filled(501, rows.first))),
         );
         await expectLater(client.updateSubscription(id), throwsFormatException);
+        expect(client.subscriptions.single.importFormat, SubscriptionFormat.encodedXray);
         expect(client.profiles.map((p) => p.id), identities);
       }, _TrustedTestClient(trustedContext));
     },
@@ -198,6 +201,7 @@ void main() {
         'Импортировано 188 из 189. Пропущено дублей 1.',
       );
       expect(sub.importSummary, client.lastImportSummary);
+      expect(sub.importFormat, SubscriptionFormat.encodedLinks);
       expect(client.profiles.map((p) => p.sni), everyElement('front.test'));
 
       await client.select(12);
@@ -246,6 +250,7 @@ void main() {
         restarted.profiles.map((p) => p.id),
         client.profiles.map((p) => p.id),
       );
+      expect(restarted.subscriptions.first.importFormat, SubscriptionFormat.links);
       expect(restarted.profiles[restarted.selected].id, chosen);
       expect(restarted.profiles[restarted.selected].sni, 'front.test');
       expect(

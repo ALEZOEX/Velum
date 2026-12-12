@@ -564,6 +564,7 @@ class VelumClient extends ChangeNotifier {
           expires: expires,
           error: '',
           importSummary: parsed.summary(),
+          importFormat: parsed.format,
           supportUrl: _safeWebUrl(header('support-url')),
           webpageUrl: _safeWebUrl(header('profile-web-page-url')),
           announceText: (header('announce') ?? '').substring(
@@ -1166,6 +1167,9 @@ class VelumClient extends ChangeNotifier {
           download: number('download'),
           total: number('total'),
           expires: date('expires'),
+          importFormat: SubscriptionFormat.values
+              .where((f) => f.name == row['importFormat'])
+              .firstOrNull,
           importSummary:
               row['importSummary'] is String &&
                   RegExp(

@@ -149,6 +149,22 @@ void main() {
     expect(client.saves, 0);
   });
 
+  testWidgets('JSON failure keeps last format and never echoes provider data', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      sub: source.copyWith(
+        importFormat: SubscriptionFormat.encodedXray,
+        error: 'Импорт отменён. JSON-профиль 157 из 188 содержит ${source.url}',
+      ),
+    );
+    expect(find.textContaining('157 из 188'), findsOneWidget);
+    expect(find.text('Формат ответа · JSON Xray в Base64'), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    expect(find.text('Последний успешный импорт'), findsOneWidget);
+  });
+
   testWidgets('failure and no-op never claim an update or expose data', (
     tester,
   ) async {

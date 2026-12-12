@@ -147,10 +147,16 @@ Profile parseProfile(String input, {String? subscriptionId}) {
 }
 
 class SubscriptionImport {
-  const SubscriptionImport(this.profiles, this.received, this.keepLabels);
+  const SubscriptionImport(
+    this.profiles,
+    this.received,
+    this.keepLabels,
+    this.format,
+  );
   final List<Profile> profiles;
   final int received;
   final bool keepLabels;
+  final SubscriptionFormat format;
 
   String identity(Profile p) => keepLabels ? p.uri : profileIdentity(p.uri);
 
@@ -168,7 +174,8 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
     throw const FormatException('Подписка больше 1 МБ.');
   }
   var payload = unwrapImport(input);
-  if (!_isJson(payload) && !payload.contains('://')) {
+  final encoded = !_isJson(payload) && !payload.contains('://');
+  if (encoded) {
     try {
       payload = utf8
           .decode(
@@ -198,6 +205,12 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
     <Profile>[],
     lines.length,
     json || subscriptionId != null,
+    switch ((json, encoded)) {
+      (true, true) => SubscriptionFormat.encodedXray,
+      (true, false) => SubscriptionFormat.xray,
+      (false, true) => SubscriptionFormat.encodedLinks,
+      (false, false) => SubscriptionFormat.links,
+    },
   );
   final identities = <String>{};
   for (final (index, line) in lines.indexed) {
