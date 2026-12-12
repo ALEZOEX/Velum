@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"velum/daemon/geodata"
 )
 
 // Application-local convention, not an OS reservation. Linux ownership uses
@@ -24,6 +26,7 @@ type RouteRule struct {
 	Value  string `json:"value"`
 }
 type ConnectionSettings struct {
+	sets      map[string]geodata.Set
 	Mode      string      `json:"mode,omitempty"`
 	MTU       int         `json:"mtu,omitempty"`
 	IPv6      *bool       `json:"ipv6,omitempty"`
@@ -78,6 +81,12 @@ func compileRule(r RouteRule) (map[string]any, error) {
 		return nil, errors.New("Пустое или слишком длинное правило")
 	}
 	switch r.Type {
+	case "geoip", "geosite":
+		id, err := geoID(r)
+		if err != nil {
+			return nil, err
+		}
+		result["rule_set"] = []string{id}
 	case "ip":
 		addr, err := netip.ParseAddr(value)
 		if err != nil || addr.Zone() != "" {
@@ -267,17 +276,32 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 	}
 	rules := []any{map[string]any{"action": "sniff"}, map[string]any{"protocol": "dns", "action": "hijack-dns"}}
 	dnsRules := []any{}
+	var sets []any
+	used := map[string]bool{}
 	if s.RouteMode == "rules" {
 		for _, rule := range s.Rules {
 			r, e := compileRule(rule)
 			if e != nil {
 				return nil, e
 			}
+			if ids, ok := r["rule_set"].([]string); ok && !used[ids[0]] {
+				id := ids[0]
+				set, ok := s.sets[id]
+				if !ok {
+					return nil, errors.New("База маршрутизации не загружена")
+				}
+				sets = append(sets, map[string]any{"type": "inline", "tag": id, "rules": []geodata.Set{set}})
+				used[id] = true
+			}
 			rules = append(rules, r)
 			// DNS and traffic use the same normalized domains and first match.
 			// A later direct suffix must not expose a proxied or blocked name.
-			if rule.Type == "domain" {
-				dnsRule := map[string]any{"domain_suffix": r["domain_suffix"], "action": r["action"]}
+			if rule.Type == "domain" || rule.Type == "geosite" {
+				field := "domain_suffix"
+				if rule.Type == "geosite" {
+					field = "rule_set"
+				}
+				dnsRule := map[string]any{field: r[field], "action": r["action"]}
 				switch rule.Action {
 				case "direct":
 					dnsRule["server"] = "direct-dns"
@@ -289,6 +313,9 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 		}
 	}
 	route := map[string]any{"auto_detect_interface": true, "final": "proxy", "rules": rules}
+	if len(sets) > 0 {
+		route["rule_set"] = sets
+	}
 	if interfaceName != "" {
 		route["auto_detect_interface"] = false
 		route["default_interface"] = interfaceName
