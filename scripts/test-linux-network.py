@@ -312,6 +312,11 @@ def active_profile_switches(folder, api, vision, xhttp, baseline):
     rejected_switches(folder, api, current, vision)
     switch(xhttp, 'xhttp-reconnect-after-rejection', reconnect=True)
     switch(vision, 'xhttp-to-vision')
+    # Each XHTTP start allocates a fresh SOCKS bridge and Clash API. A running
+    # snapshot alone can precede a bind failure, so exercise both data paths.
+    for cycle in range(1, 5):
+        switch(xhttp, f'cycle-{cycle}-xhttp')
+        switch(vision, f'cycle-{cycle}-vision')
     assert api('disconnect', {})['state'] == 'disconnected'
     wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
     assert routing_snapshot() == baseline, 'Profile switches left stale routes or rules'
