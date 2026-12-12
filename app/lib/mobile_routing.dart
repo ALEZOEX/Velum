@@ -4,21 +4,49 @@ import 'arena_icons.dart';
 import 'arena_routing.dart';
 import 'client.dart';
 
-/// Both entry points open the same editor. This is the saved policy, not a
-/// promise that an already running Android service uses the latest settings.
+/// Both entry points open the same editor. Only the saved settings are known
+/// here, since an Android tunnel can outlive the UI.
 class MobileRouting extends StatelessWidget {
   const MobileRouting({super.key, required this.client, this.compact = false});
   final VelumClient client;
   final bool compact;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: client,
+    builder: (context, _) => _tile(context),
+  );
+
+  Widget _tile(BuildContext context) {
     final settings = client.settings;
     final rules = (settings['rules'] as List).length;
     final name = settings['routeProfile'];
-    final summary = settings['routeMode'] == 'rules'
-        ? '$name · правил $rules'
-        : '$name · глобальный режим';
+    final byRules = settings['routeMode'] == 'rules';
+    final exceptions = client.exclusions
+        .split(RegExp(r'[,\n]'))
+        .where((entry) => entry.trim().isNotEmpty)
+        .length;
+    final mode = byRules ? 'По правилам ($rules)' : 'Глобальный режим';
+    final active = client.running || client.connecting || client.disconnecting;
+    final saved = [
+      if (active)
+        'Профиль для следующего подключения · $name'
+      else
+        'Сохранённый профиль · $name',
+      if (!byRules && rules > 0) '$mode · правила выключены ($rules)' else mode,
+      'По умолчанию трафик VPN идёт через прокси.',
+      if (exceptions > 0)
+        byRules
+            ? 'Прямые исключения ($exceptions) проверяются после правил.'
+            : 'Прямые исключения ($exceptions) обходят прокси.',
+      if (active) 'Для изменений отключите VPN.',
+    ];
+    final summary = [
+      '$name · ${mode.toLowerCase()}',
+      if (!active && !client.profileSelectionLocked)
+        'По умолчанию — через прокси.',
+      if (exceptions > 0) 'Прямые исключения · $exceptions',
+    ];
     return ListTile(
       leading: compact
           ? Icon(
@@ -27,7 +55,11 @@ class MobileRouting extends StatelessWidget {
             )
           : null,
       title: Text(compact ? 'Маршрутизация' : 'Профили маршрутизации'),
-      subtitle: Text(summary, maxLines: 2, overflow: TextOverflow.ellipsis),
+      // An active name can be 64 characters. Both parents scroll, so let
+      // the mode wrap instead of losing it to an ellipsis at large text sizes.
+      subtitle: compact
+          ? Text(summary.join('\n'), semanticsLabel: saved.join('\n'))
+          : Text(saved.join('\n')),
       trailing: const ArenaGlyph('ChevronRight', size: 20),
       onTap: () => Navigator.push(
         context,
