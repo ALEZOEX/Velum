@@ -34,13 +34,31 @@ def check_isolation():
         raise SystemExit('Refusing to run outside a private user and network namespace with only lo')
 
 
-def credentials(core, folder, nonce):
-    cert, key = folder / 'cert.pem', folder / 'key.pem'
-    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-                    '-nodes', '-days', '1', '-subj', '/CN=Velum Android fixture',
-                    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:10.0.2.2',
-                    '-keyout', key, '-out', cert], check=True, timeout=15,
+def openssl(*args):
+    subprocess.run(['openssl', *args], check=True, timeout=15,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def certificates(folder):
+    # The negative control uses a valid independent root, never a broken PEM.
+    new_key = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes']
+    for name in ('ca', 'control'):
+        openssl('req', '-x509', *new_key, '-days', '1', '-subj', f'/CN=Velum lab {name}',
+                '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
+                '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
+                '-keyout', folder / f'{name}.key', '-out', folder / f'{name}.pem')
+    cert, key = folder / 'cert.pem', folder / 'key.pem'
+    csr, extensions = folder / 'server.csr', folder / 'server.ext'
+    extensions.write_text('basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n'
+                          'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:10.0.2.2\n')
+    openssl('req', '-new', *new_key, '-subj', '/CN=localhost', '-keyout', key, '-out', csr)
+    openssl('x509', '-req', '-in', csr, '-days', '1', '-CA', folder / 'ca.pem',
+            '-CAkey', folder / 'ca.key', '-set_serial', '1', '-extfile', extensions, '-out', cert)
+    return cert, key
+
+
+def credentials(core, folder, nonce):
+    cert, key = certificates(folder)
     output = subprocess.check_output([core, 'generate', 'reality-keypair'], text=True,
                                      stderr=subprocess.DEVNULL, timeout=10)
     keys = dict(line.split(': ', 1) for line in output.splitlines() if ': ' in line)
@@ -49,7 +67,9 @@ def credentials(core, folder, nonce):
         'hy2': f'hy2://{password}@{EMULATOR}:{HY2}?sni=localhost',
         'vision': (f'vless://{user}@{EMULATOR}:{VISION}?security=reality&type=tcp&sni=localhost'
                    f'&pbk={keys["PublicKey"]}&sid={sid}&flow=xtls-rprx-vision&fp=chrome'),
-        'nonce': nonce, 'ca': str(cert),
+        'nonce': nonce, 'hy2_nonce': 'hy2-' + secrets.token_hex(16),
+        'ca': str(folder / 'ca.pem'), 'ca_pem': (folder / 'ca.pem').read_text(),
+        'control_pem': (folder / 'control.pem').read_text(),
     }
     tls = {'enabled': True, 'certificate_path': str(cert), 'key_path': str(key)}
     inbounds = [
@@ -74,20 +94,36 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         self.wfile.write(body)
-        print('HTTP fixture answered', flush=True)
+        print('HTTP fixture answered', self.server.transport, flush=True)
 
     def log_message(self, *_):
         pass
 
 
-def server_config(inbounds, port):
+@contextmanager
+def origin(transport, nonce):
+    with http.server.ThreadingHTTPServer((LOCAL, 0), Origin) as server:
+        server.nonce = nonce.encode('ascii')
+        server.transport = transport
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def server_config(inbounds, vision_port, hy2_port):
+    # Distinct responses prevent a surviving Vision tunnel from proving HY2.
+    rules = [
+        {'inbound': [transport], 'network': 'tcp', 'port': HTTP_PORT,
+         'ip_cidr': [IPV4 + '/32', IPV6 + '/128'], 'action': 'route', 'outbound': 'origin',
+         'override_address': LOCAL, 'override_port': port}
+        for transport, port in [('vision', vision_port), ('hy2', hy2_port)]
+    ]
     return {'inbounds': inbounds, 'outbounds': [{'type': 'direct', 'tag': 'origin'}],
-            'route': {'rules': [
-                {'inbound': ['hy2', 'vision'], 'network': 'tcp', 'port': HTTP_PORT,
-                 'ip_cidr': [IPV4 + '/32', IPV6 + '/128'], 'action': 'route', 'outbound': 'origin',
-                 'override_address': LOCAL, 'override_port': port},
-                {'action': 'reject'},
-            ]}}
+            'route': {'rules': rules + [{'action': 'reject'}]}}
 
 
 def client_config(uri, cert):
@@ -145,6 +181,7 @@ def engine(core, folder, name, config, ready_port):
 def self_test(core, folder, profiles):
     for transport in ('hy2', 'vision'):
         config = client_config(profiles[transport], profiles['ca'])
+        expected = profiles['hy2_nonce' if transport == 'hy2' else 'nonce'].encode()
         with engine(core, folder, transport, config, HTTP_PROXY):
             for address in (IPV4, f'[{IPV6}]'):
                 client = http.client.HTTPConnection(LOCAL, HTTP_PROXY, timeout=10)
@@ -152,7 +189,7 @@ def self_test(core, folder, profiles):
                     client.set_tunnel(address, HTTP_PORT)
                     client.request('GET', '/')
                     response = client.getresponse()
-                    if response.status != 200 or response.read(256) != profiles['nonce'].encode():
+                    if response.status != 200 or response.read(256) != expected:
                         raise RuntimeError(f'Unexpected HTTP result for {transport}')
                     print(f'PASS {transport} {address}', flush=True)
                 finally:
@@ -195,24 +232,17 @@ def main():
         folder = Path(tmp)
         output = parent / args.profiles.name if args.profiles else folder / 'self-test.json'
         profiles, inbounds = credentials(core, folder, args.nonce)
-        with http.server.ThreadingHTTPServer((LOCAL, 0), Origin) as origin:
-            origin.nonce = args.nonce.encode('ascii')
-            worker = threading.Thread(target=origin.serve_forever, daemon=True)
-            worker.start()
-            try:
-                config = server_config(inbounds, origin.server_port)
-                with engine(core, folder, 'server', config, VISION) as server, publish(folder, output, profiles):
-                    print('READY Hysteria2 and VLESS Reality/Vision', flush=True)
-                    if args.self_test:
-                        self_test(core, folder, json.loads(output.read_text()))
-                    else:
-                        while server.poll() is None:
-                            check_isolation()
-                            time.sleep(0.5)
-                        raise RuntimeError('Test server stopped unexpectedly')
-            finally:
-                origin.shutdown()
-                worker.join()
+        with origin('vision', args.nonce) as vision_port, origin('hy2', profiles['hy2_nonce']) as hy2_port:
+            config = server_config(inbounds, vision_port, hy2_port)
+            with engine(core, folder, 'server', config, VISION) as server, publish(folder, output, profiles):
+                print('READY Hysteria2 and VLESS Reality/Vision', flush=True)
+                if args.self_test:
+                    self_test(core, folder, json.loads(output.read_text()))
+                else:
+                    while server.poll() is None:
+                        check_isolation()
+                        time.sleep(0.5)
+                    raise RuntimeError('Test server stopped unexpectedly')
 
 
 if __name__ == '__main__':
