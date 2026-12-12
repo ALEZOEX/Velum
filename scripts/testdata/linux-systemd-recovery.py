@@ -4,13 +4,16 @@ import json
 import os
 import pwd
 import secrets
+import shutil
 import stat
 import subprocess
+import tarfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from xml.etree import ElementTree
 
 BUNDLE = Path('/mnt/velum-f2/bundle')
 BASE = Path('/usr/local/lib/velum')
@@ -40,6 +43,8 @@ def require_disposable_vm():
         raise RuntimeError('Run only via the disposable VM wrapper with assertions enabled')
     if (run('systemd-detect-virt', '--vm') not in ('kvm', 'qemu')
             or Path('/run/velum-f2-disposable').read_text().strip() != 'no-host-network'
+            or Path(__file__).resolve().parent != BUNDLE.parent or not BUNDLE.parent.is_mount()
+            or not os.statvfs(BUNDLE.parent).f_flag & os.ST_RDONLY
             or {p.name for p in Path('/sys/class/net').iterdir()} != {'lo'}):
         raise RuntimeError('Expected an isolated QEMU guest with loopback only')
     for path in (BASE, CONFIG, UNIT, POLICY):
@@ -126,6 +131,99 @@ def kill_cgroup():
     # Stop every process first, then kill the cgroup. No Go defer can run.
     run('systemctl', 'kill', '--kill-whom=all', '--signal=SIGSTOP', 'velum.service')
     run('systemctl', 'kill', '--kill-whom=all', '--signal=SIGKILL', 'velum.service')
+
+
+def test_gui_package(archive):
+    """Run the packaged service scripts only after matching the controller's exact request."""
+    directory = Path('/opt/Velum QA')
+    directory.mkdir(mode=0o755)
+    with tarfile.open(archive, 'r:gz') as package:
+        for member in package:
+            if not (member.isfile() or member.isdir()) or Path(member.name).parts[:1] != ('bundle',):
+                raise RuntimeError(f'Unexpected package entry: {member.name}')
+        package.extractall(directory, filter='data')
+    bundle = directory / 'bundle'
+    assert (bundle / 'velum').is_file()
+    probe = bundle / 'gui-qa'
+    assert not probe.exists()
+    shutil.copy(BUNDLE / 'gui-qa', probe)
+    POLICY.parent.mkdir(parents=True, exist_ok=True)
+    run('useradd', '--create-home', 'velumtest')
+    user = pwd.getpwnam('velumtest')
+    as_user = ['runuser', '-u', user.pw_name, '--']
+    run(*as_user, 'python3', bundle / 'scripts/init-client.py')
+    original = Path(user.pw_dir) / '.config/velum/token'
+    original_bytes = original.read_bytes()
+    helper = BASE / 'velum-service-control'
+    http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    results = []
+
+    def ready(token):
+        req = urllib.request.Request('http://127.0.0.1:27841/v1/status',
+                                     headers={'Authorization': 'Bearer ' + token.read_text().strip()})
+        with http.open(req, timeout=2) as response:
+            status = json.load(response)
+        assert status['state'] == 'disconnected' and status['serviceMode'] == 'systemd', status
+        assert status['tunAllowed'] and status['xrayAvailable'], status
+        return True
+
+    def command(action, token=original, *, bootstrap=False, refuse=False):
+        args = [*as_user, probe, action]
+        if action == 'install':
+            args.append(token)
+        with subprocess.Popen(args, cwd='/', text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            if refuse:
+                output, _ = child.communicate(input='', timeout=10)
+                assert not output and child.returncode == 42, 'Expected rejection before pkexec'
+                results.append('refused-untrusted-' + action)
+                return
+            expected = ([str(bundle / 'scripts/install-linux-service.sh')] if bootstrap else [str(helper), action])
+            if action == 'install':
+                expected += ['--token-file', str(token)]
+            request = json.loads(child.stdout.readline())
+            if request != ['/usr/bin/pkexec', *expected]:
+                raise RuntimeError('Unexpected GUI command or arguments')
+            print('VM mock pkexec:', expected, flush=True)
+            # Do not execute data from the unprivileged process or inherit its environment.
+            result = subprocess.run(expected, env={'PKEXEC_UID': str(user.pw_uid), 'HOME': '/root',
+                                    'PATH': '/usr/bin:/bin', 'LANG': 'C', 'USER': 'root'},
+                                    cwd='/', text=True, capture_output=True, timeout=40, check=False)
+            reply = {'code': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+            output, _ = child.communicate(input=json.dumps(reply) + '\n', timeout=10)
+            assert not output and result.returncode == child.returncode == 0, (action, result.stderr)
+
+        if action == 'stop':
+            assert run('systemctl', 'is-active', 'velum.service', check=False) == 'inactive'
+        elif action == 'uninstall':
+            assert not any(p.exists() or p.is_symlink() for p in (BASE, CONFIG, UNIT, POLICY))
+            assert original.read_bytes() == original_bytes and token.stat().st_uid == user.pw_uid
+        else:
+            wait(lambda: ready(token))
+            assert (CONFIG / 'token').read_bytes() == token.read_bytes()
+            assert json.loads((BASE / 'manifest.json').read_text())['gui_uid'] == user.pw_uid
+            policy = ElementTree.parse(POLICY)
+            annotation = policy.find('./action/annotate[@key="org.freedesktop.policykit.exec.path"]')
+            assert annotation is not None and annotation.text == str(helper)
+        assert {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}
+        results.append('bootstrap-install' if bootstrap else 'installed-' + action)
+
+    os.chown(bundle, user.pw_uid, user.pw_gid)
+    command('install', refuse=True)
+    os.chown(bundle, 0, 0)
+    command('install', bootstrap=True)
+    for action in ('status', 'stop', 'start', 'restart'):
+        command(action)
+    # This path must arrive as one literal argument, without shell expansion.
+    token = original.with_name('new $HOME token')
+    token.write_text(secrets.token_hex(32) + '\n')
+    token.chmod(0o600)
+    os.chown(token, user.pw_uid, user.pw_gid)
+    command('install', token)
+    helper.chmod(0o775)
+    command('start', refuse=True)
+    helper.chmod(0o755)
+    command('uninstall', token)
+    return {'mode': 'gui-package', 'passed': results, 'xray': True, 'pkexec': 'mocked'}
 
 
 def test():
@@ -340,14 +438,16 @@ def test():
     assert run('systemctl', 'show', 'velum.service', '-p', 'LoadState', '--value') == 'not-found'
     assert token_file.read_text().strip() == token and token_file.stat().st_uid == user.pw_uid
     results.append('installed-uninstall-active-TUN-preserves-GUI-token')
-    return {'passed': results, 'xray': HAS_XRAY, 'systemd': run('systemctl', '--version').splitlines()[0],
-            'kernel': run('uname', '-r'), 'os': Path('/etc/os-release').read_text()}
+    return {'mode': 'tun-recovery', 'passed': results, 'xray': HAS_XRAY}
 
 
 if __name__ == '__main__':
     require_disposable_vm()
     try:
-        result = test()
+        archive = BUNDLE / 'velum-linux-x64.tar.gz'
+        result = test_gui_package(archive) if archive.is_file() else test()
+        result.update(systemd=run('systemctl', '--version').splitlines()[0],
+                      kernel=run('uname', '-r'), os=Path('/etc/os-release').read_text())
         print('VELUM_SYSTEMD_RESULT:' + json.dumps({'success': True, **result}), flush=True)
     except BaseException as e:
         print(run('journalctl', '-u', 'velum.service', '--no-pager', '-n', '100', check=False), flush=True)
