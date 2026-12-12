@@ -72,7 +72,7 @@ python3 scripts/package-desktop.py linux
 
 Цель `make core` в Linux проверяет хеш модуля, применяет
 `patches/sing-box-1.12.12-tun-fd.patch` в отдельной копии и собирает
-sing-box с `with_utls,with_quic,with_clash_api,with_gvisor`. Установка
+sing-box с `with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard`. Установка
 обычной версии из Go module cache без патча для Linux TUN не подходит.
 
 Для Windows CI собирает три серверных компонента на Linux x64. Команды
@@ -86,7 +86,7 @@ mkdir -p bin
 make daemon-windows
 GOBIN='' CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go install -trimpath \
   -ldflags '-s -w -X github.com/sagernet/sing-box/constant.Version=1.12.12' \
-  -tags with_utls,with_quic,with_clash_api github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
+  -tags with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
 cp "$(go env GOPATH)/bin/windows_amd64/sing-box.exe" bin/sing-box.exe
 cp "$(go env GOMODCACHE)/github.com/sagernet/sing-box@v1.12.12/LICENSE" bin/LICENSE.sing-box
 python3 scripts/fetch-xray.py --windows

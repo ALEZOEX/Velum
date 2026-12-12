@@ -4,7 +4,7 @@
 
 - [Назначение Velum](product.md) · [Дизайн и поведение интерфейса](design.md)
 - [Архитектура и границы платформ](architecture.md) · [Решения](adr/0001-runtime-ownership.md) · [Безопасность](security.md) · [Правила DNS](adr/0004-dns-policy.md)
-- [Стенд WireGuard](wireguard.md)
+- [WireGuard на компьютере и ограничения импорта](wireguard.md)
 - [Редактор маршрутов](routing.md) · [Happ и INCY](routing-exchange.md) · [Обновление геобаз](geodata.md) · [Порядок применения](adr/0005-route-policy.md)
 - [Фильтр Linux](linux-guard.md) · [Стенд Windows WFP](windows-guard.md) · [Испытания Epic Games Launcher](epic-games-windows.md)
 - [Диагностика Android и Lockdown](android-protection.md) · [Сканирование QR](android-qr.md)
