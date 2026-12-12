@@ -178,9 +178,24 @@ void main() {
   test('legacy flat rules survive profile changes, restart and service payload filtering', () async {
     final folder = await Directory.systemTemp.createTemp('velum-routing-');
     Map<String, dynamic>? sent;
+    var installed = false;
     VelumClient create() => VelumClient.android(
       directory: folder,
       request: (method, body) async {
+        if (method == 'geodata') {
+          return {
+            'entries': [
+              {
+                'id': 'geoip:a_set',
+                'installed': installed,
+                'count': 4,
+                'size': 96,
+                'sha256': 'a' * 64,
+                'version': 'f' * 40,
+              },
+            ],
+          };
+        }
         if (method == 'connect') sent = body;
         return {'state': method == 'connect' ? 'running' : 'disconnected'};
       },
@@ -217,15 +232,14 @@ void main() {
       throwsFormatException,
     );
     expect(client.settings['rules'], old['rules']);
-    client.updateRouteCatalog({
-      'geoip': {'a_set'},
-    });
+    installed = true;
     await client.saveSettings(changed.patch());
     await expectLater(
       client.saveSettings(changed.add(geo.copyWith(name: 'WORK')).patch()),
       throwsFormatException,
     );
     client.dispose();
+    installed = false;
     client = create();
     await client.initialize();
     expect(client.message, isEmpty);
@@ -239,9 +253,7 @@ void main() {
     expect(sent, isNull);
     expect(client.message, contains('a_set'));
     expect(client.settings['routeMode'], 'rules');
-    client.updateRouteCatalog({
-      'geoip': {'a_set'},
-    });
+    installed = true;
     await client.reconnect();
     final body = sent!['settings'] as Map;
     expect(body['rules'], geo.rules);

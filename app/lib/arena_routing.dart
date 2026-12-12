@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'route_catalog_page.dart';
 import 'route_dialogs.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
-
-/// Provide a page here when the verified, local catalog manager is available.
-WidgetBuilder? routeCatalogPage(VelumClient client) => null;
 
 class ArenaRouting extends StatefulWidget {
   const ArenaRouting({super.key, required this.client, required this.onBack});
@@ -29,6 +27,16 @@ class _ArenaRoutingState extends State<ArenaRouting> {
   Map<String, dynamic>? source;
   late RoutingProfiles profiles;
   late List<String?> warnings;
+
+  @override
+  void initState() {
+    super.initState();
+    // Discover already installed datasets even before the first geo rule.
+    // The catalog page handles service errors and offers an explicit retry.
+    if (client.catalogAvailable) {
+      client.refreshRouteCatalog().catchError((Object _) {});
+    }
+  }
 
   void message(String text) {
     if (mounted) {
@@ -330,7 +338,6 @@ class _ArenaRoutingState extends State<ArenaRouting> {
   }
 
   Widget header() {
-    final catalog = routeCatalogPage(client);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 12,
@@ -372,15 +379,16 @@ class _ArenaRoutingState extends State<ArenaRouting> {
               icon: const Icon(Icons.play_arrow_outlined),
               label: const Text('Симуляция'),
             ),
-            if (catalog != null)
-              OutlinedButton.icon(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(builder: catalog),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => RouteCatalogPage(client: client),
                 ),
-                icon: const Icon(Icons.public),
-                label: const Text('Геобазы'),
               ),
+              icon: const Icon(Icons.public),
+              label: const Text('Геобазы'),
+            ),
           ],
         ),
         Text(
