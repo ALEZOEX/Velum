@@ -9,6 +9,7 @@ import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_settings.dart';
 import 'package:velum/route_rules.dart';
+import 'package:velum/route_profiles.dart';
 
 class _Client extends VelumClient {
   _Client() : super(directory: Directory('unused'));
@@ -17,6 +18,20 @@ class _Client extends VelumClient {
         directory: Directory('unused'),
         request: (_, _) async => throw StateError('Unexpected command'),
       );
+
+  int downloads = 0;
+  @override
+  Future<RouteProfile> downloadRouting(Uri url) async {
+    expect(url.host, 'example.org');
+    downloads++;
+    return RouteProfile('Provider', 'rules', [
+      {
+        'type': 'domain',
+        'value': 'name.example',
+        'action': downloads == 1 ? 'proxy' : 'direct',
+      },
+    ]);
+  }
 
   RouteCatalog installed = const {};
   @override
@@ -88,6 +103,60 @@ void main() {
     await tap(tester, find.byTooltip('Действия с профилем'));
     await button(tester, text);
   }
+
+  testWidgets(
+    'a feed never selects itself, and an update requires explicit review',
+    (tester) async {
+      await mount(tester);
+      await action(tester, 'Подписка на правила');
+      await input(tester, 'HTTPS-ссылка', 'https://example.org/private');
+      await button(tester, 'Проверить');
+      await button(tester, 'Сохранить');
+      expect(find.textContaining('private'), findsNothing);
+      await button(tester, 'Добавить');
+      expect(client.settings['routeProfile'], defaultRouteProfile);
+      expect(client.routeFeeds['Provider'], 'https://example.org/private');
+      for (final act in ['Отмена', 'Обновить']) {
+        await button(tester, defaultRouteProfile);
+        await tap(tester, find.byTooltip('Обновить подписку Provider'));
+        expect(find.textContaining('Напрямую ·'), findsOneWidget);
+        await button(tester, act);
+        expect(client.settings['routeProfile'], defaultRouteProfile);
+        expect(
+          client.settings['routeProfiles'].single['rules'].single['action'],
+          act == 'Отмена' ? 'proxy' : 'direct',
+        );
+      }
+      await button(tester, defaultRouteProfile);
+      await tap(tester, find.byTooltip('Удалить профиль Provider'));
+      await button(tester, 'Удалить');
+      expect(client.routeFeeds, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'preset controls put the chosen resource first and preserve the original',
+    (tester) async {
+      await mount(tester, android: true, size: const Size(360, 720));
+      await button(tester, 'Профили маршрутизации');
+      await button(tester, 'Готовые режимы');
+      await button(tester, 'Только выбранные через VPN');
+      await input(tester, 'Ресурсы', '192.0.2.0/24');
+      await button(tester, 'Продолжить');
+      await button(tester, 'Сохранить');
+      expect(
+        client.settings['routeProfiles'].single['name'],
+        defaultRouteProfile,
+      );
+      expect(client.settings['rules'].first['action'], 'proxy');
+      expect(client.settings['rules'].last['action'], 'direct');
+      await button(tester, 'Добавить правило');
+      await input(tester, 'Домен и поддомены', 'example.org');
+      await button(tester, 'Сохранить');
+      expect(client.settings['rules'][1]['type'], 'domain');
+      expect(client.settings['rules'].last['value'], 'udp');
+    },
+  );
 
   testWidgets('desktop first match follows add, edit, move and delete', (
     tester,

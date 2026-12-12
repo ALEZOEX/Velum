@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'android_protection.dart';
 import 'arena_icons.dart';
 import 'arena_settings.dart';
 import 'mobile_routing.dart';
@@ -168,7 +169,7 @@ class MobileSettings extends StatelessWidget {
               },
             ),
         ]),
-        // Android protection and diagnostics follow connection settings here.
+        AndroidProtection(client: client),
       ],
     );
     final other = Column(

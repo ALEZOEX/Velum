@@ -664,7 +664,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
               icon: const Icon(Icons.add),
               label: const Text('Добавить правило'),
             ),
-            if (client.running && !client.androidVpn)
+            if (client.running)
               OutlinedButton.icon(
                 onPressed: () => showDialog<void>(
                   context: context,

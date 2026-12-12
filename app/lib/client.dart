@@ -1734,7 +1734,7 @@ class VelumClient extends ChangeNotifier {
   Future<List<Map<String, dynamic>>> liveRoutes() async {
     final revision = _connectionRevision;
     final service = _daemonRevision;
-    if (androidVpn || !running || _closing) {
+    if (!running || _closing) {
       throw const FormatException('Активное подключение недоступно.');
     }
     final response = await _request('routes');
