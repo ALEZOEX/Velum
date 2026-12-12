@@ -1,7 +1,29 @@
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
 import 'package:velum/linux_service.dart';
+import 'package:velum/network_mode_control.dart';
+
+class _LinuxClient extends VelumClient {
+  _LinuxClient(this.serviceState, LinuxServiceController controller)
+    : super(
+        linuxServiceController: controller,
+        daemonRequest: (path, body) async => {
+          'state': 'disconnected',
+          'tunAllowed': true,
+        },
+      );
+
+  final LinuxServiceState serviceState;
+
+  @override
+  Future<LinuxServiceState> checkLinuxServiceState() async => serviceState;
+
+  @override
+  Future<bool> hasLinuxSystemd() async => true;
+}
 
 void main() {
   late List<List<String>> calls;
@@ -9,9 +31,11 @@ void main() {
   String? unsafePath;
   String unsafeStat = '1000 81ed 1';
   late LinuxServiceController controller;
+  late ProcessResult polkitResult;
 
   setUp(() {
     calls = [];
+    polkitResult = ProcessResult(1, 0, '', '');
     unsafePath = null;
     unsafeStat = '1000 81ed 1';
     files = {
@@ -45,7 +69,7 @@ void main() {
           );
         }
         expect(executable, '/usr/bin/pkexec');
-        return ProcessResult(1, 0, '', '');
+        return polkitResult;
       },
     );
   });
@@ -145,9 +169,75 @@ void main() {
     },
   );
 
-  test('helper validation failure prevents control operation', () async {
-    unsafePath = '/usr/local/lib/velum/linux_service_installer.py';
-    await expectLater(controller.control('start'), throwsFormatException);
-    expect(calls.any((call) => call.first == '/usr/bin/pkexec'), isFalse);
+  for (final (state, button, action) in [
+    (LinuxServiceState.installedStopped, 'Запустить службу', 'start'),
+    (LinuxServiceState.unavailable, 'Перезапустить службу', 'restart'),
+  ]) {
+    testWidgets('Linux service dialog sends only $action for $state', (
+      tester,
+    ) async {
+      final client = _LinuxClient(state, controller);
+      addTearDown(client.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: NetworkModeControl(client: client)),
+        ),
+      );
+      await tester.tap(find.text('Как включить VPN для всей системы'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(button));
+      await tester.pumpAndSettle();
+
+      expect(calls.where((call) => call.first != '/usr/bin/stat'), [
+        [
+          '/usr/bin/pkexec',
+          '/usr/local/lib/velum/velum-service-control',
+          action,
+        ],
+      ]);
+      expect(client.tunAllowed, isTrue);
+      expect(find.text('Управление службой Linux'), findsNothing);
+    }, skip: !Platform.isLinux);
+  }
+
+  test('control rejects unsupported actions before invoking Polkit', () async {
+    await expectLater(controller.control('reload'), throwsFormatException);
+    expect(calls, isEmpty);
   });
+
+  test(
+    'missing Polkit agent suggests the requested restart without retrying',
+    () async {
+      polkitResult = ProcessResult(1, 127, '', 'No authentication agent found');
+      final client = _LinuxClient(LinuxServiceState.unavailable, controller);
+      addTearDown(client.dispose);
+      await expectLater(
+        client.startLinuxService(restart: true),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('sudo systemctl restart velum.service'),
+          ),
+        ),
+      );
+      expect(calls.where((call) => call.first != '/usr/bin/stat'), [
+        [
+          '/usr/bin/pkexec',
+          '/usr/local/lib/velum/velum-service-control',
+          'restart',
+        ],
+      ]);
+      expect(client.tunAllowed, isFalse);
+    },
+    skip: !Platform.isLinux,
+  );
+
+  for (final action in ['start', 'restart']) {
+    test('helper validation failure prevents $action', () async {
+      unsafePath = '/usr/local/lib/velum/linux_service_installer.py';
+      await expectLater(controller.control(action), throwsFormatException);
+      expect(calls.any((call) => call.first == '/usr/bin/pkexec'), isFalse);
+    });
+  }
 }

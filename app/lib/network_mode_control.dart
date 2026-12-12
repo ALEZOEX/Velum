@@ -675,7 +675,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
             onPressed: _loading
                 ? null
                 : () => _runAction(
-                      () => client.startLinuxService(),
+                      () => client.startLinuxService(restart: true),
                       'Служба перезапущена.',
                     ),
             icon: const Icon(Icons.refresh, size: 16),
