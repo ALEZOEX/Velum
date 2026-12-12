@@ -10,7 +10,7 @@
 
 ## Граф объединения
 
-В каждой строке сначала коммит интеграции, затем его родители по порядку. Второй родитель указывает на сохранённую ветку разработки. Срез включает объединения по `483ba86` включительно. Последующие коммиты видны через `git log --first-parent --reverse --format="%h %p %s" 483ba86..integration/desktop-alpha`.
+В каждой строке сначала коммит интеграции, затем его родители по порядку. Второй родитель указывает на сохранённую ветку разработки. Срез включает объединения по `2bb2204` включительно. Последующие коммиты видны через `git log --first-parent --reverse --format="%h %p %s" 2bb2204..integration/desktop-alpha`.
 
 ```text
 e0b28ce 1a65f8c 15a6bd2 Merge F15 installer with F2 recovery, legacy unit verification and isolated CI
@@ -47,4 +47,9 @@ cc2400e aacc02a fix(android): guard system restore and keep command errors visib
 de65801 454d4f9 02b2f7f Merge branch 'alpha/linux-restart' into integration/desktop-alpha
 93238db de65801 b36d96e Merge branch 'alpha/windows-feedback' into integration/desktop-alpha
 483ba86 93238db 6829888 Merge branch 'alpha/active-profile' into integration/desktop-alpha
+36ba90f 483ba86 docs: record desktop service checks, session identity and integration history
+9003bb6 36ba90f ci(windows): exercise the exact packaged binaries in isolated Job and Wintun tests
+a085e52 9003bb6 test(windows): wait for the connected route before probing Wintun
+21639a4 a085e52 fix(daemon): reserve distinct core and XHTTP ports and probe the SOCKS5 handshake
+2bb2204 21639a4 6bdc717 Merge live Vision and XHTTP switch regression checks
 ```
