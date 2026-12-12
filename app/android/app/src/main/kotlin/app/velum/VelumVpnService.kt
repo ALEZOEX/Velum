@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -23,7 +24,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
 import java.net.NetworkInterface
-import java.security.MessageDigest
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.ScheduledFuture
@@ -219,12 +219,13 @@ class VelumVpnService : VpnService() {
     private var tunnel: Tunnel? = null // worker owns the original FD until disconnect
     private var active: Active? = null // worker only
     private var observed: ScheduledFuture<*>? = null
-    private var desired: String? = null
+    private var desired: SessionRequest? = null
     private val retry = RetrySchedule()
     private var registered = false
     private val observer = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = changed()
         override fun onLost(network: Network) = changed()
+        override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) = changed()
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
         private fun changed() {
             worker.execute { if (owner === this@VelumVpnService && desired != null) schedule(2) }
@@ -304,7 +305,6 @@ class VelumVpnService : VpnService() {
                     stopSelfResult(startId)
                 }
             } else {
-                if (command == null) desired = body
                 applyRequest(body, id, command?.reply)
             }
         }
@@ -319,7 +319,7 @@ class VelumVpnService : VpnService() {
         observed?.cancel(false)
         observed = worker.schedule({
             retry.clearDeadline()
-            if (current(id)) desired?.let { applyRequest(it, id, null) }
+            if (current(id)) desired?.let { applyRequest(it.body, id, null) }
         }, seconds, TimeUnit.SECONDS)
     }
 
@@ -327,7 +327,11 @@ class VelumVpnService : VpnService() {
     private fun physicalNetwork(): Network? = connectivity.allNetworks.mapNotNull { network ->
         val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
         if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) ||
+            (Build.VERSION.SDK_INT >= 28 &&
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED))) return@mapNotNull null
         val score = (if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 4 else 0) +
             (if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 2
              else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) 1 else 0)
@@ -354,10 +358,13 @@ class VelumVpnService : VpnService() {
             require(host.isNotBlank())
             val request = JSONObject(body)
             val settings = request.getJSONObject("settings")
+            val candidate = SessionRequest(body, request.getString("uri"))
+            if (reply == null && desired == null) desired = candidate
             message = "Проверьте список приложений VPN. Пакет мог измениться или быть удалён."
             checkingApps = true
             val scope = AppScope(this)
             val apps = scope.read()
+            requireSameScope(tunnel?.apps, apps)
             checkingApps = false
             message = "Нет доступной сети. Проверьте Wi-Fi или мобильные данные."
             retryable = true
@@ -377,6 +384,10 @@ class VelumVpnService : VpnService() {
             }
             val ip = addresses.firstOrNull { it == previous?.ip } ?: addresses.first()
             if (!current(id)) return
+            // DNS may have blocked while an installed package was replaced.
+            checkingApps = true
+            scope.validate(apps)
+            checkingApps = false
             if (reply == null && previous != null && previous.body == body &&
                 previous.network == network && previous.linkIndex == index && previous.ip == ip && snapshot.state == "running") {
                 retry.resetBackoff()
@@ -393,6 +404,9 @@ class VelumVpnService : VpnService() {
             val mtu = settings.optInt("mtu", 1400)
             val ipv6 = settings.optBoolean("ipv6", true)
             val existing = tunnel
+            checkingApps = true
+            scope.validate(apps)
+            checkingApps = false
             // libbox duplicates this FD. Replacing the OS tunnel on every
             // handoff leaves previous Android interfaces down but allocated.
             val linkFd = if (existing != null) {
@@ -409,19 +423,15 @@ class VelumVpnService : VpnService() {
                 if (ipv6) builder.addAddress("fdfe:7665:6c75::1", 126).addRoute("::", 0)
                 // A package can change while DNS and engine preparation run.
                 checkingApps = true
-                scope.validate(apps)
                 apps.applyTo(builder)
                 checkingApps = false
                 val fd = builder.establish() ?: error("no interface")
-                try {
-                    checkingApps = true
-                    scope.validate(apps)
-                    checkingApps = false
-                } catch (e: Exception) {
-                    fd.close()
-                    throw e
-                }
+                // From establish() onward recovery owns the original FD.
+                // Keep it paused if a package changed during establishment.
                 tunnel = Tunnel(fd, mtu, ipv6, apps)
+                checkingApps = true
+                scope.validate(apps)
+                checkingApps = false
                 fd
             }
             replaced = true
@@ -429,16 +439,11 @@ class VelumVpnService : VpnService() {
             VpnEngine.route = VpnEngine.Route(this, network)
             check(current(id) && VpnEngine.start(linkFd.fd))
             if (!current(id)) return
-            if (desired != body) {
-                message = "Не удалось сохранить параметры восстановления."
-                saved.save(body)
-            }
-            val fingerprint = MessageDigest.getInstance("SHA-256")
-                .digest(request.getString("uri").toByteArray()).take(8).joinToString("") { "%02x".format(it) }
-            val state = Snapshot("running", "", fingerprint, SystemClock.elapsedRealtime(), startTraffic())
-            if (!current(id)) return
+            val state = Snapshot("running", "", candidate.fingerprint, SystemClock.elapsedRealtime(), startTraffic())
+            message = "Не удалось сохранить параметры восстановления."
+            if (!candidate.persist(desired, saved) { current(id) }) return
             active = Active(body, network, ip, index, state)
-            desired = body
+            desired = candidate
             retry.resetBackoff()
             snapshot = state
             record("VPN-интерфейс запущен")
@@ -464,7 +469,7 @@ class VelumVpnService : VpnService() {
                 Recovery.RETRY_ACCEPTED -> {
                     // Keep the original FD as a sink while the last accepted request
                     // is retried. Never let a failed candidate become the next retry.
-                    val fingerprint = active?.snapshot?.fingerprint.orEmpty()
+                    val fingerprint = desired?.fingerprint.orEmpty()
                     snapshot = Snapshot("reconnecting", message, fingerprint)
                     notifyState("Повторное подключение")
                     schedule(retry.nextSeconds())

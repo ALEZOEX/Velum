@@ -41,3 +41,43 @@ internal class RetrySchedule {
         return delay
     }
 }
+
+internal interface SessionStorage {
+    fun read(): String
+    fun save(body: String)
+    fun clear()
+}
+
+// The native engine can disappear while the accepted request is still owned
+// by this service. Keep the public fingerprint with that request, never with
+// a rejected candidate. Avoid a data class that would print the private body.
+internal class SessionRequest(val body: String, uri: String) {
+    val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(uri.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+
+    fun persist(previous: SessionRequest?, disk: SessionStorage, current: () -> Boolean): Boolean {
+        if (!current()) return false
+        if (previous?.body == body) return true
+        var committed = false
+        try {
+            disk.save(body)
+            check(disk.read() == body)
+            committed = current()
+            return committed
+        } finally {
+            // Cancellation can race the filesystem commit. Never leave the
+            // rejected candidate as the next Always-on restore on that path.
+            if (!committed) {
+                val restored = previous != null && runCatching {
+                    if (runCatching { disk.read() }.getOrNull() != previous.body) disk.save(previous.body)
+                    disk.read() == previous.body
+                }.getOrDefault(false)
+                if (!restored) disk.clear()
+            }
+        }
+    }
+}
+
+internal fun <T> requireSameScope(established: T?, requested: T) {
+    require(established == null || established == requested)
+}

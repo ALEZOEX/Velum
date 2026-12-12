@@ -9,10 +9,10 @@ import java.io.File
  * Same private, credential-encrypted storage boundary as Flutter profiles.
  * No Intent, external storage, OS backup, crash report or log receives a URI.
  */
-internal class LastSession(context: Context) {
+internal class LastSession(context: Context) : SessionStorage {
     private val file = AtomicFile(File(context.noBackupFilesDir, "vpn-session.json"))
-    fun read(): String = file.readFully().decodeToString()
-    fun save(body: String) {
+    override fun read(): String = file.readFully().decodeToString(throwOnInvalidSequence = true)
+    override fun save(body: String) {
         val out = file.startWrite()
         try {
             out.write(body.toByteArray())
@@ -22,5 +22,5 @@ internal class LastSession(context: Context) {
             throw e
         }
     }
-    fun clear() { file.delete() }
+    override fun clear() { file.delete() }
 }
