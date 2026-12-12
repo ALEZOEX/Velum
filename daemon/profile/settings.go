@@ -3,6 +3,7 @@ package profile
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"net/url"
 	"runtime"
 	"strconv"
@@ -77,6 +78,39 @@ func compileRule(r RouteRule) (map[string]any, error) {
 		return nil, errors.New("Пустое или слишком длинное правило")
 	}
 	switch r.Type {
+	case "ip":
+		addr, err := netip.ParseAddr(value)
+		if err != nil || addr.Zone() != "" {
+			return nil, errors.New("Укажите один IPv4 или IPv6 адрес без маски или зоны")
+		}
+		addr = addr.Unmap()
+		result["ip_cidr"] = []string{netip.PrefixFrom(addr, addr.BitLen()).String()}
+	case "port":
+		first, last, isRange := strings.Cut(value, "-")
+		start, err := strconv.ParseUint(first, 10, 16)
+		if err != nil || start == 0 {
+			return nil, errors.New("Укажите порт назначения от 1 до 65535 или диапазон через дефис")
+		}
+		if isRange {
+			end, err := strconv.ParseUint(last, 10, 16)
+			if err != nil || end < start {
+				return nil, errors.New("Конец диапазона портов должен быть от начала диапазона до 65535")
+			}
+			result["port_range"] = []string{strconv.FormatUint(start, 10) + ":" + strconv.FormatUint(end, 10)}
+		} else {
+			result["port"] = []uint16{uint16(start)}
+		}
+	case "protocol":
+		switch value {
+		case "tcp", "udp":
+			result["network"] = value
+		case "http", "tls", "quic", "bittorrent", "stun":
+			result["protocol"] = value
+		case "dns":
+			return nil, errors.New("DNS обрабатывается до правил маршрутизации. Для выбора DNS используйте доменные правила")
+		default:
+			return nil, errors.New("Неизвестный протокол маршрутизации")
+		}
 	case "cidr":
 		if _, _, err := net.ParseCIDR(value); err != nil {
 			return nil, errors.New("Некорректная CIDR-сеть")
