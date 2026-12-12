@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"regexp"
@@ -8,6 +9,8 @@ import (
 	"sync"
 	"time"
 )
+
+const maxLogLineBytes = 16 << 10
 
 type LogEntry struct {
 	Time    string `json:"time"`
@@ -18,6 +21,7 @@ type logBuffer struct {
 	mu      sync.Mutex
 	lines   []LogEntry
 	pending string
+	discard bool
 	secrets []string
 }
 
@@ -29,6 +33,7 @@ func (l *logBuffer) setSecrets(values []string) {
 	defer l.mu.Unlock()
 	l.secrets = values
 	l.pending = ""
+	l.discard = false
 }
 func collectSecrets(cfg map[string]any, uri, apiSecret string) []string {
 	result := []string{uri, apiSecret}
@@ -92,13 +97,23 @@ func (l *logBuffer) add(level, message string) {
 func (l *logBuffer) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.pending += string(p)
-	if len(l.pending) > 16384 {
-		l.pending = l.pending[len(l.pending)-16384:]
-	}
-	parts := strings.Split(l.pending, "\n")
-	l.pending = parts[len(parts)-1]
-	for _, line := range parts[:len(parts)-1] {
+	n := len(p)
+	for len(p) > 0 {
+		part, rest, complete := bytes.Cut(p, []byte("\n"))
+		p = rest
+		// Truncating the beginning can leave a key suffix that clean cannot
+		// recognize. Skip the entire oversized line, including later writes.
+		if l.discard || len(part) > maxLogLineBytes-len(l.pending) {
+			l.pending = ""
+			l.discard = !complete
+			continue
+		}
+		l.pending += string(part)
+		if !complete {
+			break
+		}
+		line := l.pending
+		l.pending = ""
 		level := "info"
 		upper := strings.ToUpper(line)
 		if strings.Contains(upper, "ERROR") || strings.Contains(upper, "FATAL") {
@@ -106,7 +121,7 @@ func (l *logBuffer) Write(p []byte) (int, error) {
 		}
 		l.append(level, line)
 	}
-	return len(p), nil
+	return n, nil
 }
 func (l *logBuffer) entries() []LogEntry {
 	l.mu.Lock()
@@ -115,4 +130,11 @@ func (l *logBuffer) entries() []LogEntry {
 	copy(result, l.lines)
 	return result
 }
-func (l *logBuffer) clear() { l.mu.Lock(); defer l.mu.Unlock(); l.lines = nil; l.pending = "" }
+func (l *logBuffer) clear() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = nil
+	// The writer may still be in the middle of a secret.
+	l.discard = l.discard || l.pending != ""
+	l.pending = ""
+}

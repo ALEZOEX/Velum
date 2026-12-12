@@ -171,6 +171,9 @@ func (s *service) stop() error {
 	if err := s.stopCore(); err != nil {
 		return err
 	}
+	// The lifecycle is still held and both child Wait calls have drained
+	// their log writers. Release the old URI and key copies on disconnect.
+	s.logs.setSecrets(nil)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastError = ""
