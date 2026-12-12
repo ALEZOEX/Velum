@@ -148,7 +148,10 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       !client.busy &&
       !client.connecting &&
       !client.disconnecting &&
-      (!client.running || !client.activeProfileMismatch);
+      (!client.running ||
+          (client.activeProfile.isNotEmpty &&
+              !client.activeProfileMismatch &&
+              profiles.others.isNotEmpty));
 
   Future<void> usePreset() async {
     final before = profiles;

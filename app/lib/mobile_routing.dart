@@ -27,6 +27,16 @@ class MobileRouting extends StatelessWidget {
         .where((entry) => entry.trim().isNotEmpty)
         .length;
     final mode = byRules ? 'По правилам ($rules)' : 'Глобальный режим';
+    final directDefault =
+        byRules &&
+        ['tcp', 'udp'].every(
+          (proto) => (settings['rules'] as List).any(
+            (r) =>
+                r['type'] == 'protocol' &&
+                r['value'] == proto &&
+                r['action'] == 'direct',
+          ),
+        );
     final active = client.running || client.connecting || client.disconnecting;
     final saved = [
       if (active)
@@ -34,16 +44,21 @@ class MobileRouting extends StatelessWidget {
       else
         'Сохранённый профиль · $name',
       if (!byRules && rules > 0) '$mode · правила выключены ($rules)' else mode,
-      'По умолчанию трафик VPN идёт через прокси.',
+      if (directDefault)
+        'Есть прямые правила для TCP и UDP.'
+      else
+        'По умолчанию трафик VPN идёт через прокси.',
       if (exceptions > 0)
         byRules
             ? 'Прямые исключения ($exceptions) проверяются после правил.'
             : 'Прямые исключения ($exceptions) обходят прокси.',
-      if (active) 'Для изменений отключите VPN.',
+      if (active) 'Выберите другой профиль для переподключения. Редактирование доступно после отключения.',
     ];
     final summary = [
       '$name · ${mode.toLowerCase()}',
-      if (!active && !client.profileSelectionLocked)
+      if (directDefault)
+        'Прямой выход для TCP и UDP'
+      else if (!active && !client.profileSelectionLocked)
         'По умолчанию — через прокси.',
       if (exceptions > 0) 'Прямые исключения · $exceptions',
     ];
