@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Exercise the debug APK on the disposable VelumLab emulator only."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+import xml.etree.ElementTree as ET
+import zipfile
+
+PACKAGE = 'app.velum'
+SERIAL = 'emulator-5560'
+NONCE = b'velum-android-test'
+IPV4, IPV6 = '198.51.100.10', '2001:db8::10'
+UI_FILE = f'/data/local/tmp/vl-{secrets.token_hex(8)}.xml'
+
+
+class Failure(Exception):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise Failure(reason)
+
+
+def isolation():
+    # USER_NS_INIT_INO and NET_NS_INIT_INO from Linux uapi/linux/nsfs.h.
+    require(sys.platform == 'linux'
+            and os.stat('/proc/self/ns/user').st_ino != 0xEFFFFFFD
+            and os.stat('/proc/self/ns/net').st_ino != 0xEFFFFFF9,
+            'Refusing to run outside private Linux user and network namespaces')
+    require(not any(key.startswith(('ADB_SERVER_', 'ANDROID_ADB_SERVER_'))
+                    or key in ('ANDROID_SERIAL', 'ADBHOST', 'ADB_HOST', 'ADB_PORT', 'ADB_SOCKET')
+                    for key in os.environ), 'Refusing ADB environment overrides')
+    interfaces = json.loads(subprocess.check_output(
+        ['ip', '-j', 'link', 'show'], timeout=5, stderr=subprocess.DEVNULL))
+    require([link['ifname'] for link in interfaces] == ['lo'] and 'UP' in interfaces[0]['flags'],
+            'Expected an isolated network with only an active lo')
+
+
+def adb(*args, data=b'', timeout=15):
+    # No shell on the host. Do not copy stderr, UI dumps or profile payloads to logs.
+    result = subprocess.run(['adb', '-s', SERIAL, *args], input=data, capture_output=True,
+                            timeout=timeout)
+    require(result.returncode == 0, f'adb {args[0]} failed')
+    return result.stdout
+
+
+def shell(command, **kwargs):
+    return adb('shell', '-T', command, **kwargs)
+
+
+def emulator():
+    require(shell('getprop ro.kernel.qemu').strip() == b'1' and
+            shell('getprop ro.boot.qemu.avd_name').strip() == b'VelumLab',
+            'Expected a disposable VelumLab emulator on port 5560')
+
+
+def profiles(transports):
+    items = [{'name': name, 'uri': f'socks5://10.0.2.2:19080#{name}'}
+             for name in ('VelumLab', 'VelumBackup')]
+    items.append({'name': 'Rejected', 'uri': 'socks5://172.28.0.1:19080#Rejected'})
+    nonce = NONCE
+    if transports:
+        fixture = json.loads(transports.read_bytes())
+        uri = fixture['vision']
+        endpoint = urlsplit(uri)
+        require(endpoint.scheme == 'vless' and endpoint.hostname == '10.0.2.2'
+                and endpoint.port == 19444, 'Expected a local Vision fixture')
+        items.append({'name': 'Vision', 'uri': uri})
+        nonce = fixture.get('nonce', NONCE.decode()).encode('ascii')
+        require(re.fullmatch(rb'[A-Za-z0-9._-]{1,128}', nonce), 'Invalid fixture nonce')
+    settings = {'mode': 'tun', 'mtu': 1400, 'ipv6': True, 'dns': 'udp://192.0.2.53:53'}
+    return json.dumps({'version': 1, 'profiles': items, 'selected': 0,
+                       'settings': settings}).encode(), nonce
+
+
+def tunnels():
+    devices = shell('cat /proc/net/dev')
+    require(re.search(rb'(?m)^\s*lo:', devices), 'Cannot read Android interfaces')
+    # /proc/net/dev also includes interfaces that are down.
+    return re.findall(rb'(?m)^\s*(tun[0-9]+):', devices)
+
+
+def expect_tunnels(count):
+    deadline = time.monotonic() + 12
+    while len(tunnels()) != count:
+        require(time.monotonic() < deadline, f'Expected {count} TUN interface(s)')
+        time.sleep(.3)
+
+
+def http(address, expected=NONCE):
+    # Keep nc's status separate from adb transport failures for the negative control.
+    request = b'GET / HTTP/1.1\r\nHost: velum.test\r\nConnection: close\r\n\r\n'
+    response = shell(f"toybox nc -w 3 -q 2 {address} 18080; printf '\\nNC=%s' \"$?\"",
+                     data=request, timeout=12)
+    payload, marker, code = response.rpartition(b'\nNC=')
+    require(marker and code.isdigit(), 'Missing nc exit status')
+    if expected is None:
+        require(0 < int(code) < 126 and not payload, f'Unexpected connectivity without VPN: {address}')
+        print(f'PASS blocked without VPN {address}', flush=True)
+        return
+    header, separator, body = payload.partition(b'\r\n\r\n')
+    require(code == b'0' and re.match(rb'HTTP/1\.[01] 200(?: |$)', header)
+            and separator and body == expected, f'HTTP fixture mismatch: {address}')
+    print(f'PASS HTTP {address}', flush=True)
+
+
+def label(node):
+    lines = (node.get('content-desc') or node.get('text') or '').splitlines()
+    return lines[0] if lines else ''
+
+
+def wait_ui(*labels, resource=None, system=False, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        # A window transition can make the hierarchy temporarily unavailable.
+        xml = shell(f'uiautomator dump {UI_FILE} >/dev/null && cat {UI_FILE} || true')
+        try:
+            root = ET.fromstring(xml)
+        except ET.ParseError:
+            time.sleep(.3)
+            continue
+        nodes = [node for node in root.iter('node')
+                 if (node.get('package') != PACKAGE) == system]
+        if all(any(label(node) == name for node in nodes) for name in labels):
+            for node in nodes:
+                if resource and node.get('resource-id', '').endswith(resource):
+                    return node
+                if not resource and label(node) == labels[0]:
+                    return node
+        time.sleep(.3)
+    raise Failure('Timed out waiting for ' + (resource or ', '.join(labels)))
+
+
+def tap(node):
+    bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+    require(bounds and node.get('enabled') == 'true', 'Expected an enabled UI control')
+    left, top, right, bottom = map(int, bounds.groups())
+    require(right > left and bottom > top, 'Empty tap target')
+    shell(f'input tap {(left + right) // 2} {(top + bottom) // 2}')
+
+
+def active(name, *extra):
+    wait_ui('Отключить VPN', 'Туннель запущен', name, *extra)
+    expect_tunnels(1)
+    print(f'PASS active {name}', flush=True)
+
+
+def switch(name):
+    tap(wait_ui('Серверы'))
+    tap(wait_ui(name))
+
+
+def exercise(vision, nonce):
+    tap(wait_ui('Подключить VPN', 'VelumLab'))
+    tap(wait_ui('Connection request', resource='android:id/button2', system=True))
+    wait_ui('Android не разрешил подключение VPN.', 'Подключить VPN')
+    expect_tunnels(0)
+    print('PASS consent declined', flush=True)
+    tap(wait_ui('Подключить VPN'))
+    tap(wait_ui('Connection request', resource='android:id/button1', system=True))
+    if int(shell('getprop ro.build.version.sdk')) >= 33:
+        button = wait_ui(resource=':id/permission_allow_button', system=True)
+        require(button.get('package') in ('com.android.permissioncontroller',
+                                          'com.google.android.permissioncontroller'),
+                'Unexpected permission dialog')
+        tap(button)
+    active('VelumLab')
+    for address in (IPV4, IPV6, 'velum.test'):
+        http(address)
+
+    switch('Rejected')
+    active('VelumLab', 'Настройки сервера отклонены ядром.')
+    http(IPV4)
+    # Let the error snackbar uncover the navigation bar.
+    time.sleep(4)
+    switch('VelumBackup')
+    active('VelumBackup')
+    http(IPV4)
+    if vision:
+        switch('Vision')
+        active('Vision')
+        for address in (IPV4, IPV6):
+            http(address, nonce)
+    tap(wait_ui('Отключить VPN'))
+    wait_ui('VPN выключен', 'Подключить VPN')
+    expect_tunnels(0)
+    http(IPV4, None)
+
+
+def run(args):
+    isolation()
+    payload, nonce = profiles(args.transports)
+    with zipfile.ZipFile(args.apk) as apk:
+        require('assets/flutter_assets/kernel_blob.bin' in apk.namelist(),
+                'Expected a Flutter debug APK')
+        manifest = apk.read('AndroidManifest.xml')
+        require(any(PACKAGE.encode(codec) in manifest for codec in ('utf-8', 'utf-16le')),
+                'Expected the Velum package in AndroidManifest.xml')
+    emulator()
+    packages = shell('pm list packages -u').splitlines()
+    require(b'package:android' in packages and b'package:app.velum' not in packages,
+            'Cannot confirm absence of app.velum')
+    require(not tunnels(), 'Existing TUN interface on emulator')
+    print('Installing debug APK on disposable VelumLab', flush=True)
+    result = adb('install', '-t', str(args.apk.resolve()), timeout=120)
+    require(b'Success' in result.splitlines(), 'Installation not confirmed')
+    # Never uninstall on a failed or ambiguous installation.
+    try:
+        shell("run-as app.velum sh -c 'mkdir -p no_backup && cat >no_backup/profiles.json'",
+              data=payload)
+        shell('am start -W -n app.velum/.MainActivity', timeout=45)
+        exercise(args.transports is not None, nonce)
+    finally:
+        emulator()
+        try:
+            shell(f'rm -f {UI_FILE}')
+        finally:
+            result = adb('uninstall', PACKAGE, timeout=45)
+            require(b'Success' in result.splitlines(), 'Uninstall not confirmed')
+            print('Removed app.velum', flush=True)
+    print('PASS Android VPN', flush=True)
+
+
+def interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--disposable', action='store_true', required=True,
+                        help='confirm that VelumLab on emulator-5560 is disposable')
+    parser.add_argument('--apk', type=Path, required=True)
+    parser.add_argument('--transports', type=Path, help='private local transport fixture JSON')
+    options = parser.parse_args()
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        run(options)
+    except Failure as error:
+        parser.exit(1, f'FAIL {error}\n')
+    except KeyboardInterrupt:
+        parser.exit(130, 'Interrupted. Check the disposable emulator.\n')
+    except (OSError, ValueError, TypeError, KeyError, AttributeError,
+            subprocess.SubprocessError, zipfile.BadZipFile) as error:
+        parser.exit(1, f'FAIL {type(error).__name__}. Check prerequisites and the disposable emulator.\n')
