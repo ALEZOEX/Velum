@@ -11,8 +11,10 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import signal
 import socket
+import socketserver
 import ssl
 import struct
 import subprocess
@@ -230,6 +232,134 @@ def check_domain_dns(api, folder):
         print(f'PASS ordered DNS {label} type {qtype}: {seen or "REFUSED, no upstream"}', flush=True)
 
 
+class RouteEcho(socketserver.BaseRequestHandler):
+    def handle(self):
+        packet, sock = self.request
+        with self.server.receipts.open('a') as log:
+            print(packet.hex(), file=log)
+        sock.sendto(packet + self.client_address[0].encode('ascii'), self.client_address)
+
+
+def check_destination_rules(api, folder, baseline):
+    target, direct = '198.19.0.2', '198.18.0.1'
+    other = '198.20.0.2'
+    blocked = []
+
+    @contextlib.contextmanager
+    def policy(label, *rules):
+        settings = {'routeMode': 'rules', 'rules': [
+            {'type': kind, 'value': value, 'action': action} for kind, value, action in rules]}
+        request = {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost', 'settings': settings}
+        before = reverse_path_drops()
+        assert api('connect', request)['state'] == 'running'
+        # Neither an unbound root client nor another UID with an explicit
+        # physical source may skip the TUN based on a server-side return rule.
+        for proto in ('tcp', 'udp'):
+            for source in [[], ['from', direct, 'uid', '1000']]:
+                route = run('ip', '-4', 'route', 'get', target, *source, 'ipproto', proto, 'dport', '8080')
+                assert 'dev velum0' in route, route
+        yield
+        assert api('disconnect', {})['state'] == 'disconnected'
+        assert reverse_path_drops() == before, f'{label} lost a return packet'
+        assert routing_snapshot() == baseline, f'{label} left stale routes or rules'
+        print(f'PASS ordered routes {label}', flush=True)
+
+    def tcp(expected, address=target, host='fixture.test'):
+        conn = http.client.HTTPConnection(address, 8080, timeout=4)
+        try:
+            conn.request('GET', '/route', headers={'Host': host})
+            proof = json.load(conn.getresponse())
+        except (ConnectionResetError, ConnectionRefusedError, http.client.RemoteDisconnected):
+            if expected is not None:
+                raise
+        else:
+            assert proof['peer'] == expected, (host, address, proof, expected)
+        finally:
+            conn.close()
+
+    def udp(expected, stun=False):
+        # STUN binding request or a distinct, unclassified datagram.
+        packet = (b'\x00\x01\x00\x00\x21\x12\xa4\x42' if stun else b'route-check:') + secrets.token_bytes(12)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(4 if expected else 1)
+            sock.connect((target, 8080))
+            sock.send(packet)
+            try:
+                reply = sock.recv(256)
+            except (TimeoutError, ConnectionRefusedError):
+                if expected is not None:
+                    raise
+                blocked.append(packet.hex())
+            else:
+                assert expected and reply == packet + expected.encode('ascii'), reply
+
+    with policy('exact IPv4 and IPv6', ('ip', target, 'direct'), ('ip', other, 'proxy'),
+                ('ip', 'fd00:19::2', 'direct'), ('ip', 'fd00:20::2', 'block'),
+                ('protocol', 'tcp', 'block')):
+        tcp(direct)
+        tcp(other, other)
+        tcp('fd00:18::1', 'fd00:19::2')
+        tcp(None, 'fd00:20::2')
+
+    with policy('port direct', ('port', '8000-8079', 'block'), ('port', '8080', 'direct'),
+                ('protocol', 'tcp', 'block'), ('protocol', 'udp', 'block')):
+        tcp(direct)
+        udp(direct)
+        outside = run('ip', '-4', 'route', 'get', target, 'from', direct, 'ipproto', 'tcp', 'dport', '8079')
+        assert 'dev velum0' in outside, outside
+    with policy('port range direct', ('port', '8080-8100', 'direct'), ('port', '8080', 'block')):
+        tcp(direct)
+        udp(direct)
+    with policy('port range proxy', ('port', '8079-8080', 'proxy'), ('port', '8080', 'block')):
+        tcp(target)
+        udp(target)
+    with policy('port block', ('port', '8080', 'block'), ('port', '8000-8100', 'direct')):
+        tcp(None)
+        udp(None)
+    with policy('TCP proxy, UDP direct', ('protocol', 'tcp', 'proxy'), ('protocol', 'udp', 'direct'),
+                ('port', '8080', 'block')):
+        tcp(target)
+        udp(direct)
+    with policy('sniff HTTP and STUN', ('protocol', 'http', 'direct'), ('protocol', 'stun', 'proxy'),
+                ('protocol', 'udp', 'block'), ('port', '8080', 'block')):
+        tcp(direct)
+        udp(target, stun=True)
+        udp(None)
+    with policy('sniffed domains', ('domain', 'blocked.fixture.test', 'block'),
+                ('domain', 'private.fixture.test', 'proxy'), ('domain', 'fixture.test', 'direct')):
+        tcp(direct)
+        tcp(target, host='private.fixture.test')
+        tcp(None, host='blocked.fixture.test')
+
+    # A real, renamed executable in the PID namespace, with no external launcher.
+    launcher = folder / 'EpicGamesLauncher.exe'
+    shutil.copyfile(sys.executable, launcher)
+    launcher.chmod(0o700)
+    probe = """
+import http.client
+import json
+import socket
+
+c = http.client.HTTPConnection('198.19.0.2', 8080, timeout=4)
+c.request('GET', '/launcher')
+print(json.load(c.getresponse())['peer'])
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(4)
+    sock.sendto(b'launcher', ('198.19.0.2', 8080))
+    print(sock.recv(256).decode())
+"""
+    for selector, action, expected, fallback in [(launcher.name, 'proxy', target, 'direct'),
+                                                (str(launcher), 'direct', direct, 'proxy')]:
+        with policy(f'launcher {selector} {action}', ('process', selector, action), ('port', '8080', fallback)):
+            seen = run(str(launcher), '-I', '-S', '-c', probe).splitlines()
+            assert seen == [expected, 'launcher' + expected], seen
+            tcp(direct if fallback == 'direct' else target)
+            udp(direct if fallback == 'direct' else target)
+
+    received = (folder / 'udp.log').read_text().splitlines()
+    assert not set(blocked).intersection(received), 'Rejected UDP reached the server'
+
+
 def peer(folder):
     require_isolation(is_peer=True)
     wait_for(lambda: (folder / 'network-ready').exists())
@@ -243,6 +373,10 @@ def peer(folder):
             server = cls(address, Origin)
             servers.append(server)
             threading.Thread(target=server.serve_forever, daemon=True).start()
+        echo = socketserver.UDPServer(('198.19.0.2', 8080), RouteEcho)
+        echo.receipts = folder / 'udp.log'
+        servers.append(echo)
+        threading.Thread(target=echo.serve_forever, daemon=True).start()
         dns = http.server.ThreadingHTTPServer(('1.1.1.1', 443), DoH)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(folder / 'cert.pem', folder / 'key.pem')
@@ -547,6 +681,7 @@ def isolated(switch_cycles=0):
             wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
             assert routing_snapshot() == baseline, 'Policy rules/routes not restored: extra=' + str(set(routing_snapshot())-set(baseline)) + '; missing=' + str(set(baseline)-set(routing_snapshot()))
             print('PASS disconnect: TUN removed, IPv4/IPv6 policy rules restored', flush=True)
+            check_destination_rules(api, folder, baseline)
             before_dns_rpf = reverse_path_drops()
             try:
                 check_domain_dns(api, folder)
