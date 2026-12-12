@@ -1,70 +1,114 @@
-# Disposable systemd recovery verification
+# Disposable systemd installation and TUN recovery tests
 
-The wrapper uses an unprivileged QEMU/KVM process, a qcow2 overlay and a read-only
-NoCloud ISO. There is **no virtual NIC**, TAP, bridge, host port forwarding or
-shared writable host filesystem. All network operations, systemd installation,
-signals and test accounts/paths belong to the guest. The host installer is never
-run. The base image is not modified; only the temporary overlay is writable.
+The wrapper runs QEMU/KVM as an ordinary user with `-nic none`, a temporary
+qcow2 overlay and a read-only NoCloud ISO. No TAP, bridge, host port forwarding
+or shared host filesystem is configured. The installer, systemd operations,
+signals and all network changes run inside the guest. The wrapper never invokes
+sudo or falls back to the host if isolation fails.
 
-Requirements: QEMU/KVM access, qemu-img, genisoimage, Python3 and a verified Debian13
-genericcloud amd64 image. A statically built FD core and daemon avoid depending
-on the host glibc version. The fixture reads the real unit template from
-`install-linux-service.sh`; it does not import F15's installer changes.
+## Run locally
+
+Use an x86-64 Linux host with KVM access, `qemu-system-x86_64`, `qemu-img`,
+`genisoimage`, Python 3 and the project build tools. From the repository root,
+prepare a verified Debian 13 genericcloud amd64 image and static Linux binaries.
+The example downloads the image and its SHA-512 checksum from the
+[Debian cloud archive](https://cloud.debian.org/images/cloud/trixie/).
+Verify a signed checksum file as well when available.
 
 ```sh
-CGO_ENABLED=0 python3 scripts/build-linux-core.py --output /tmp/velum-f2-static-core
-(cd daemon && CGO_ENABLED=0 go build -o /tmp/velum-f2-static-daemon .)
+set -eu
+work=$(mktemp -d)
+image=debian-13-genericcloud-amd64.qcow2
+url=https://cloud.debian.org/images/cloud/trixie/latest
+(
+  cd "$work"
+  curl -fsSLO "$url/SHA512SUMS"
+  curl -fsSLO "$url/$image"
+  grep -F "  $image" SHA512SUMS | sha512sum --check -
+)
+CGO_ENABLED=0 make core daemon
+make xray
 python3 scripts/test-linux-systemd-vm.py \
-  --image /path/to/verified/debian-13-genericcloud-amd64.qcow2 \
-  --core /tmp/velum-f2-static-core --daemon /tmp/velum-f2-static-daemon \
-  --log /tmp/velum-systemd.log
+  --image "$work/$image" \
+  --core bin/sing-box --daemon bin/velumd --xray bin/xray \
+  --log "$work/velum-systemd.log"
 ```
 
-Download images/checksums from the [Debian cloud archive](https://cloud.debian.org/images/cloud/trixie/).
-Verify the downloaded image against its SHA512SUMS (and the signature when
-applicable) before supplying it. The tested image SHA512 was:
+The wrapper uses the supplied image as the backing file without modifying it.
+It removes the overlay and ISO on exit. The caller keeps the image, checksum
+file and serial log in `$work`. If Xray is unavailable, omit `make xray` and
+`--xray bin/xray`. That run switches between two VLESS Vision endpoints and
+reports `"xray": false`.
+
+## What runs inside the guest
+
+The fixture requires QEMU/KVM virtualization, an explicit disposable marker
+and loopback as the sole initial interface. It creates a dummy uplink, foreign
+IPv4/IPv6 rules and routes, and a private token for a new unprivileged user.
+The read-only ISO contains the repository layout with the installer scripts,
+Python module, Polkit policy, control helper and supplied binaries. All files
+are root-owned on the ISO. Executable files retain their execute bits.
+
+The guest runs the production installer, which generates the service unit,
+installs the binaries and starts the daemon. The tests check the following
+properties.
+
+- The service starts enabled and disconnected, accepts the GUI token and
+  reports systemd mode with TUN allowed. Installed paths have the expected
+  permissions. The private system token matches the GUI token.
+- A real TUN opens on connect. A reconnect recreates the interface with the
+  same active profile. A second connect while running changes the active
+  profile and endpoint. With Xray supplied, the second profile uses XHTTP
+  Reality and the API reports `sing-box+xray`. Disconnect restores the original
+  IPv4/IPv6 routes and policy rules.
+- Restart through the installed control helper and reinstall through the
+  installed `install-service.sh` each begin with an active TUN. Each produces
+  a new systemd invocation with a disconnected daemon and clean network.
+  Reinstall preserves the interface setting, unit and manifest without
+  passing `--bin-dir`.
+- Normal stop preserves the private runtime directory. A source-bound route
+  lookup for UID 1000 cannot use the root-only direct path. Foreign IPv4/IPv6
+  rules at the same priority and routes in the same table survive stop.
+- SIGSTOP followed by SIGKILL of the whole cgroup prevents Go cleanup.
+  A temporary override disables restart so that `ExecStopPost` must clean up
+  without help from a replacement daemon. A second crash checks the default
+  automatic restart and a fresh connection.
+- Suppressing `ExecStopPost` for one crash leaves a recovery journal and stale
+  rules. Corrupting the journal must block startup, reinstall and uninstall
+  while preserving the original files and network state. After repair, a
+  second `ExecStartPre` command checks that the production hook removes the
+  journal before the main process can attempt recovery.
+- Repeated connect/disconnect cycles restore the network after recovery.
+  The installed uninstaller stops an active tunnel and removes the managed
+  files and enable link while preserving the unprivileged user's token.
+
+Between independent scenarios the fixture runs `systemctl reset-failed` for
+`velum.service` before a manual start. This avoids accumulating unrelated
+starts against systemd's rate limit. The limit stays enabled, and the fixture
+leaves the automatic restart after SIGKILL entirely to systemd.
+
+The wrapper requires one successful result marker and a zero guest exit code.
+A missing marker, timeout, failed assertion or denied KVM access fails the test.
+Serial getty is masked only in the guest so it cannot interrupt the serial
+test output. Network wait-online can time out during boot because the VM has
+no external interface.
+
+These checks cover the authenticated daemon API, local process lifecycle and
+kernel network state. The example endpoints have no remote VPN servers.
+For actual traffic through local test servers use `make test-network` in its
+separate network namespaces. This VM also leaves GUI interaction, interactive
+Polkit authorization, desktop DNS and other operating systems untested.
+
+## Verification record
+
+The tested `debian-13-genericcloud-amd64.qcow2` matched Debian's SHA-512 entry.
 
 ```text
-37cb32b320820417eb04b335afcf489bfb4cecce4a957190d09cb2bffbe02b56a1cadd62d78c6ead92aa7839d5ea65e4260f994bbb4b54490df59fdf11ee1d97
+5edd7292735159fc16780bd3a4316e35a3efd1cfd0bf4f8696ebb59142c764d793a4b274bbae704c7cf63b8de8dc8bff03ac8ec2c4f6e1d5e7bd0d13607afb9b
 ```
 
-The guest asserts QEMU/KVM virtualization, an explicit disposable marker and no
-external NIC before any mutation. It configures a dummy uplink, IPv4/IPv6 foreign
-VPN sentinels, root-private token and the actual production service unit.
-Serial getty is masked **only inside the guest**: otherwise getty's startup
-hangup invalidates an already open test output FD and Python can exit120 without
-a result. Network wait-online may time out because the VM intentionally has no
-NIC; this boot fixture condition is separate from Velum's tests.
-
-The suite exercises:
-
-- Real ExecStartPre/ExecStopPost, RuntimeDirectory mode/preservation and normal
-  TUN connection/stop.
-- Direct-return ownership on the guest kernel and rejection of a UID1000
-  source-bound bypass.
-- Foreign IPv4/IPv6 rules at the same priority and routes in the same table
-  surviving service stop.
-- SIGSTOP followed by SIGKILL of the entire service cgroup: all Go cleanup is
-  prevented. ExecStopPost must clean before any replacement daemon starts.
-- Default Restart=on-failure and a fresh connection after cgroup death.
-- A fixture-only drop-in suppresses StopPost for one kill to deliberately retain
-  journal/rules. Restoring the production hook and corrupting that journal must
-  block startup without mutation. After restoring the known original journal,
-  production ExecStartPre must clean it **before** main can run: a second Pre
-  assertion checks this, preventing main's own recovery from masking a broken hook.
-- Repeated connect/disconnect and final service removal inside the VM.
-
-A missing result, failed assertion, VM timeout, denied KVM or failed isolation
-returns failure; there is no host systemd or host TUN fallback. The wrapper leaves
-its requested diagnostic log and removes its own temporary overlay/ISO. It does
-not remove user images or logs.
-
-The network CI job separately runs real ownership/crash and data-plane tests in
-user/network/mount/PID namespaces. It permits user namespaces via an AppArmor
-sysctl **only in a disposable GitHub-hosted runner**, guarded by
-`RUNNER_ENVIRONMENT=github-hosted`. No such sysctl is run on the developer's host.
-
-Recorded result: **PASS**, all eight scenarios in Debian13.7 with systemd257.13
-and kernel6.12.117+deb13-cloud-amd64. The result marker reported success and the
-guest exited0. The developer host's network/systemd and Happ were not touched.
-This does not validate every distribution, host TUN, desktop DNS or Windows.
+On 2026-12-12, both runs passed all 14 scenarios on Debian 13.8 with
+systemd 257.13-1~deb13u1 and kernel 6.12.121+deb13-cloud-amd64. One run used
+Xray 26.10.31 and switched from Vision to XHTTP. The other omitted Xray and
+switched between Vision endpoints. Each serial log contained one successful
+result and `GUEST_EXIT:0`. The base image checksum still matched after both runs.
