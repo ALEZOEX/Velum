@@ -4,8 +4,10 @@
 
 - [Назначение Velum](product.md) · [Дизайн и поведение интерфейса](design.md)
 - [Архитектура и границы платформ](architecture.md) · [Решения](adr/0001-runtime-ownership.md) · [Безопасность](security.md) · [Правила DNS](adr/0004-dns-policy.md)
-- [Предварительная проверка формата WireGuard](wireguard.md)
-- [Редактор маршрутов и геобазы](routing.md) · [Изолированный эксперимент с блокировкой трафика](linux-guard.md)
+- [Стенд WireGuard](wireguard.md)
+- [Редактор маршрутов](routing.md) · [Happ и INCY](routing-exchange.md) · [Обновление геобаз](geodata.md) · [Порядок применения](adr/0005-route-policy.md)
+- [Фильтр Linux](linux-guard.md) · [Стенд Windows WFP](windows-guard.md) · [Испытания Epic Games Launcher](epic-games-windows.md)
+- [Диагностика Android и Lockdown](android-protection.md) · [Сканирование QR](android-qr.md)
 - [Работа с исходниками](development.md) · [Сборка, установка и выпуск](releasing.md)
 - Linux — [служба](linux-service.md), [владение TUN](linux-tun-ownership.md), [проверка systemd](linux-systemd-recovery.md), [проверка распакованного GUI](linux-gui-vm.md), [direct CIDR](linux-direct-cidr.md), [смена адреса сервера](dynamic-endpoint.md)
 - Windows — [установка и ограничения](windows.md), [ACL](windows-service-acl.md), [аудит F1](windows-service-acl-review.md), [испытание Wintun](windows-runtime.md)
