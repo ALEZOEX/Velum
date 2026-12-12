@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Windows runtime probes for a clean, disposable GitHub-hosted VM only."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ctypes
 import hashlib
 import http.client
@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import zipfile
 
 LOOPBACK = '127.0.0.1'
@@ -52,7 +53,7 @@ def check_vm(from_package=False):
     clean = powershell("""
         $model = (Get-CimInstance Win32_ComputerSystem).Model
         $service = Get-Service Velum -ErrorAction SilentlyContinue
-        $existing = Get-Process velumd,sing-box -ErrorAction SilentlyContinue
+        $existing = Get-Process velumd,sing-box,xray -ErrorAction SilentlyContinue
         $adapters = Get-NetAdapter -IncludeHidden | Where-Object {
           $_.Name -in @('Velum', 'Velum-CI') -or $_.InterfaceDescription -match 'Wintun'
         }
@@ -153,7 +154,7 @@ def process(args, directory):
 
 
 @contextmanager
-def fixture():
+def fixture(verify_peer=None):
     # Respond locally to the test's HTTP CONNECT. Never dial the requested host.
     nonce = secrets.token_hex(16).encode('ascii')
 
@@ -165,7 +166,7 @@ def fixture():
             pass
 
         def do_CONNECT(self):
-            if self.path != f'{LOOPBACK}:{TEST_PORT}':
+            if verify_peer or self.path != f'{LOOPBACK}:{TEST_PORT}':
                 self.send_error(403)
                 return
             self.tunnel = True
@@ -173,9 +174,12 @@ def fixture():
             self.end_headers()
 
         def do_GET(self):
-            if self.path != ('/proxy' if self.tunnel else '/wintun'):
+            expected = '/xhttp' if verify_peer else ('/proxy' if self.tunnel else '/wintun')
+            if self.path != expected:
                 self.send_error(403)
                 return
+            if verify_peer:
+                verify_peer(self.client_address[1], self.server.server_port)
             self.send_response(200)
             self.send_header('Content-Length', str(len(nonce)))
             self.send_header('Connection', 'close')
@@ -258,36 +262,132 @@ def api(token, endpoint, payload=None):
         client.close()
 
 
-@contextmanager
-def proxy_process(daemon, core, port):
-    # Keep a process handle, so a recycled PID cannot satisfy the exit check.
-    record = powershell(f"""
-        $child = @(Get-CimInstance Win32_Process -Filter "ParentProcessId={daemon.pid} AND Name='sing-box.exe'")
-        $listeners = @(Get-NetTCPConnection -State Listen | Where-Object OwningProcess -in $child.ProcessId)
-        if ($child.Count -ne 1 -or $listeners.LocalAddress -ne '127.0.0.1' -or
-            $listeners.LocalPort -notcontains {port}) {{ throw 'Missing or non-loopback proxy' }}
-        $child[0] | Select-Object ProcessId,ExecutablePath | ConvertTo-Json -Compress
+def xhttp_config(port, origin_port, identity):
+    # Same VLESS transport as TestXrayBridgeHTTPAndCrashCleanup. Only the
+    # fixture's specific TCP destination may reach the freedom outbound.
+    return {
+        'log': {'loglevel': 'warning'},
+        'inbounds': [{
+            'listen': LOOPBACK, 'port': port, 'protocol': 'vless',
+            'settings': {'clients': [{'id': identity}], 'decryption': 'none'},
+            'streamSettings': {'network': 'xhttp', 'security': 'none',
+                               'xhttpSettings': {'path': '/test-xhttp', 'mode': 'auto'}},
+        }],
+        'outbounds': [{'protocol': 'blackhole', 'tag': 'deny'},
+                      {'protocol': 'freedom', 'tag': 'origin', 'settings': {'finalRules': [
+                          {'action': 'allow', 'network': 'tcp', 'ip': [LOOPBACK + '/32'], 'port': str(origin_port)},
+                      ]}}],
+        'routing': {'rules': [{'type': 'field', 'network': 'tcp', 'ip': [LOOPBACK + '/32'],
+                               'port': str(origin_port), 'outboundTag': 'origin'}]},
+    }
+
+
+def verify_xhttp_peer(server, source, destination):
+    pid = powershell(f"""
+        (Get-NetTCPConnection -State Established -LocalAddress {LOOPBACK} -LocalPort {source} `
+          -RemoteAddress {LOOPBACK} -RemotePort {destination}).OwningProcess | ConvertTo-Json
     """)
-    require(Path(record['ExecutablePath']).samefile(core), 'Wrong engine process')
+    require(pid == server.pid and server.poll() is None, 'HTTP origin was not reached by the XHTTP server')
+
+
+@contextmanager
+def proxy_target(xray, directory):
+    if not xray:
+        with fixture() as (port, nonce):
+            yield f'http://{LOOPBACK}:{port}', TEST_PORT, '/proxy', nonce
+        return
+
+    # Check the client end of the still-open connection before sending the
+    # nonce. A direct connection bypassing the XHTTP server must not pass.
+    def verify_peer(source, destination):
+        verify_xhttp_peer(server, source, destination)
+
+    with fixture(verify_peer) as (origin, nonce):
+        with socket.socket() as available:
+            available.bind((LOOPBACK, 0))
+            port = available.getsockname()[1]
+        identity = str(uuid.uuid4())
+        config = directory / 'server.json'
+        config.write_text(json.dumps(xhttp_config(port, origin, identity)), encoding='utf-8')
+        subprocess.run([xray, 'run', '-test', '-config', config], cwd=directory, check=True, timeout=15)
+        with process([xray, 'run', '-config', config], directory) as server:
+            deadline = time.monotonic() + 20
+            while True:
+                require(server.poll() is None, 'XHTTP server exited before readiness')
+                listeners = powershell(f"""
+                    ConvertTo-Json -InputObject @(Get-NetTCPConnection -State Listen |
+                      Where-Object OwningProcess -eq {server.pid} | ForEach-Object {{ "$($_.LocalAddress):$($_.LocalPort)" }})
+                """)
+                if listeners:
+                    require(listeners == [f'{LOOPBACK}:{port}'], 'Unexpected XHTTP server listener')
+                    break
+                require(time.monotonic() < deadline, 'XHTTP server did not become ready')
+            uri = f'vless://{identity}@{LOOPBACK}:{port}?type=xhttp&security=none&path=%2Ftest-xhttp&mode=auto'
+            yield uri, origin, '/xhttp', nonce
+            require(server.poll() is None, 'XHTTP server exited during test')
+
+
+def check_engine_ports(children, port, xhttp):
+    expected = {'sing-box.exe', 'xray.exe'} if xhttp else {'sing-box.exe'}
+    require(len(children) == len(expected) and {c['name'] for c in children} == expected,
+            'Missing or duplicate daemon child')
+    ports = {}
+    for child in children:
+        require(child['addresses'] and set(child['addresses']) == {LOOPBACK}, 'Non-loopback engine listener')
+        ports[child['name']] = set(child['ports'])
+    core = ports['sing-box.exe']
+    require(port in core, 'Missing mixed proxy listener')
+    if xhttp:
+        bridge = ports['xray.exe']
+        require(len(core) == 2 and len(bridge) == 1 and core.isdisjoint(bridge),
+                'Expected distinct mixed, Clash API and Xray bridge ports')
+
+
+@contextmanager
+def proxy_process(daemon, core, port, xray=None):
+    records = powershell(f"""
+        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId={daemon.pid}" |
+            Where-Object Name -in @('sing-box.exe','xray.exe'))
+        $listeners = @(Get-NetTCPConnection -State Listen)
+        ConvertTo-Json -Depth 4 -InputObject @(foreach ($child in $children) {{
+            $owned = @($listeners | Where-Object OwningProcess -eq $child.ProcessId)
+            @{{ name = $child.Name; path = $child.ExecutablePath; pid = $child.ProcessId;
+               addresses = @($owned.LocalAddress); ports = @($owned.LocalPort) }}
+        }})
+    """)
+    check_engine_ports(records, port, xray is not None)
+    # Hold the exact process instances through the request and teardown.
     kernel = ctypes.windll.kernel32
     kernel.OpenProcess.restype = ctypes.c_void_p
-    handle = ctypes.c_void_p(kernel.OpenProcess(0x00100000, False, record['ProcessId']))  # SYNCHRONIZE
-    require(handle, 'Cannot observe proxy child')
-    try:
-        require(kernel.WaitForSingleObject(handle, 0) == 258, 'Child already stopped')
-        yield
-        require(kernel.WaitForSingleObject(handle, 8000) == 0, 'Engine survived daemon shutdown')
-    finally:
-        kernel.CloseHandle(handle)
+    with ExitStack() as stack:
+        handles = {}
+        for record in records:
+            name = record['name']
+            require(Path(record['path']).samefile(core if name == 'sing-box.exe' else xray), 'Wrong engine process')
+            handle = ctypes.c_void_p(kernel.OpenProcess(0x00100000, False, record['pid']))  # SYNCHRONIZE
+            require(handle, f'Cannot observe {name}')
+            stack.callback(kernel.CloseHandle, handle)
+            handles[name] = handle
+
+        def check_alive():
+            for name, handle in handles.items():
+                require(kernel.WaitForSingleObject(handle, 0) == 258, f'{name} already stopped')
+
+        check_alive()
+        yield check_alive
+        for name, handle in handles.items():
+            require(kernel.WaitForSingleObject(handle, 8000) == 0, f'{name} survived shutdown')
 
 
-def test_proxy(core, daemon, directory, checks):
+def test_proxy(core, daemon, directory, checks, xray=None):
     token = secrets.token_hex(32)
     token_file = directory / 'token'
     token_file.write_text(token, encoding='ascii')
     with socket.socket() as available:
         available.bind((LOOPBACK, API_PORT))
-    with fixture() as (port, nonce), process([daemon, '--core', core, '--token-file', token_file], directory) as owner:
+    with proxy_target(xray, directory) as target, process(
+            [daemon, '--core', core, '--token-file', token_file], directory) as owner:
+        uri, destination, path, nonce = target
         deadline = time.monotonic() + 20
         while True:
             require(owner.poll() is None, 'Daemon exited before readiness')
@@ -298,29 +398,39 @@ def test_proxy(core, daemon, directory, checks):
                 require(time.monotonic() < deadline, 'Daemon API did not become ready')
                 time.sleep(0.1)
         require(initial['state'] == 'disconnected' and not initial['tunAllowed'], 'Expected proxy-only daemon')
+        if xray:
+            require(initial['xrayAvailable'], 'Packaged Xray was not discovered')
         for crash in (False, True):
             with socket.socket() as available:
                 available.bind((LOOPBACK, 0))
                 local_port = available.getsockname()[1]
             status = api(token, 'connect', {
-                'uri': f'http://{LOOPBACK}:{port}',
+                'uri': uri,
                 'settings': {'mode': 'proxy', 'proxyPort': local_port, 'dns': 'https://127.0.0.1/dns-query'},
             })
             require(status['state'] == 'running' and status['mode'] == 'proxy', 'Proxy not running')
-            with proxy_process(owner, core, local_port):
-                client = http.client.HTTPConnection(LOOPBACK, local_port, timeout=8)
-                client.set_tunnel(LOOPBACK, TEST_PORT)
-                request_probe(client, '/proxy', nonce)
+            if xray:
+                require(status['engine'] == 'sing-box+xray' and
+                        status['activeProfile'] == hashlib.sha256(uri.encode()).hexdigest()[:16],
+                        'Unexpected XHTTP engine or profile')
+            with proxy_process(owner, core, local_port, xray) as check_alive:
+                client = http.client.HTTPConnection(LOOPBACK, local_port, timeout=40 if xray else 8)
+                client.set_tunnel(LOOPBACK, destination)
+                request_probe(client, path, nonce)
+                check_alive()
                 require(owner.poll() is None, 'Daemon already exited')
                 if crash:
                     owner.kill()
                     owner.wait(timeout=10)
                 else:
                     require(api(token, 'disconnect', {})['state'] == 'disconnected', 'Disconnect failed')
-            checks.append('real HTTP proxy and ' + ('job cleanup after daemon kill' if crash else 'normal disconnect'))
+            if xray:
+                checks.append('distinct proxy, Clash and Xray ports; HTTP nonce via local VLESS/XHTTP pair')
+            children = 'sing-box + Xray' if xray else 'real HTTP proxy'
+            checks.append(children + ' and ' + ('job cleanup after daemon kill' if crash else 'normal disconnect'))
 
 
-def stage_packaged_engines(temp):
+def stage_packaged_engines(temp, include_xray=False):
     archive = temp / 'velum-package/velum-windows-x64.zip'
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = archive.with_suffix('.zip.sha256').read_text(encoding='ascii').split()
@@ -329,6 +439,8 @@ def stage_packaged_engines(temp):
     destination = temp / 'velum-windows-runtime'
     with zipfile.ZipFile(archive) as package:
         members = ('bin/velumd.exe', 'bin/sing-box.exe')
+        if include_xray:
+            members += ('bin/xray.exe',)
         for name in members:
             require(package.namelist().count(name) == 1, 'Missing or duplicate packaged executable')
         destination.mkdir()
@@ -339,24 +451,30 @@ def stage_packaged_engines(temp):
 
 
 def run(case, from_package=False):
+    require(case in ('proxy', 'wintun') or (case == 'xhttp' and from_package),
+            'XHTTP requires the packaged Windows executables')
     check_vm(from_package)
     temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
     core = temp / 'velum-windows-runtime/sing-box.exe'
     daemon = core.with_name('velumd.exe')
+    xray = core.with_name('xray.exe') if case == 'xhttp' else None
     checks = []
     evidence = {'case': case, 'checks': checks, 'passed': False, 'commit': os.environ['GITHUB_SHA']}
     try:
         if from_package:
-            evidence['archive_sha256'] = stage_packaged_engines(temp)
+            evidence['archive_sha256'] = stage_packaged_engines(temp, include_xray=xray is not None)
         version = subprocess.check_output([core, 'version', '--name'], text=True, timeout=10)
         require(version.strip() == '1.12.12', 'Unexpected sing-box version')
-        evidence['sha256'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (core, daemon)}
+        if xray:
+            version = subprocess.check_output([xray, 'version'], timeout=10)
+            require(version.startswith(b'Xray 26.10.31 '), 'Unexpected packaged Xray version')
+        evidence['sha256'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (core, daemon, xray) if p}
         before = snapshot()
         check_baseline(before)
         try:
             with tempfile.TemporaryDirectory(dir=temp) as private:
-                if case == 'proxy':
-                    test_proxy(core, daemon, Path(private), checks)
+                if case in ('proxy', 'xhttp'):
+                    test_proxy(core, daemon, Path(private), checks, xray)
                 else:
                     test_wintun(core, Path(private), before, checks)
         finally:
@@ -375,7 +493,7 @@ def run(case, from_package=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--disposable-ci', required=True, action='store_true')
-    parser.add_argument('case', choices=('proxy', 'wintun'))
+    parser.add_argument('case', choices=('proxy', 'wintun', 'xhttp'))
     parser.add_argument('--from-package', action='store_true')
     args = parser.parse_args()
     run(args.case, args.from_package)

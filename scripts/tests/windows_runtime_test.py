@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
+import warnings
 import zipfile
 import unittest
 from unittest.mock import Mock, patch
@@ -93,6 +94,96 @@ class WindowsRuntimeTest(unittest.TestCase):
             self.assertFalse((temp / 'outside.exe').exists())
             with self.assertRaises(FileExistsError):
                 runtime.stage_packaged_engines(temp)
+
+    def test_xhttp_only_accepts_a_verified_package_with_one_xray(self):
+        with patch.object(runtime, 'check_vm') as check:
+            with self.assertRaisesRegex(RuntimeError, 'packaged'):
+                runtime.run('xhttp')
+            check.assert_not_called()
+        for count in (0, 1, 2):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as directory:
+                temp = Path(directory)
+                archive = temp / 'velum-package/velum-windows-x64.zip'
+                archive.parent.mkdir()
+                with zipfile.ZipFile(archive, 'w') as package, warnings.catch_warnings():
+                    warnings.filterwarnings('ignore', 'Duplicate name', UserWarning)
+                    package.writestr('bin/velumd.exe', b'daemon')
+                    package.writestr('bin/sing-box.exe', b'core')
+                    for _ in range(count):
+                        package.writestr('bin/xray.exe', b'xray')
+                    package.writestr('xray.exe', b'wrong location')
+                digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                archive.with_suffix('.zip.sha256').write_text(digest + '  ' + archive.name)
+                dest = temp / 'velum-windows-runtime'
+                if count == 1:
+                    self.assertEqual(runtime.stage_packaged_engines(temp, include_xray=True), digest)
+                    self.assertEqual((dest / 'xray.exe').read_bytes(), b'xray')
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'Missing or duplicate'):
+                        runtime.stage_packaged_engines(temp, include_xray=True)
+                    self.assertFalse(dest.exists())
+
+    def test_xhttp_server_only_forwards_to_the_loopback_origin(self):
+        config = runtime.xhttp_config(45133, 45134, 'user')
+        inbound, = config['inbounds']
+        self.assertEqual((inbound['listen'], inbound['port']), ('127.0.0.1', 45133))
+        self.assertEqual(inbound['streamSettings']['network'], 'xhttp')
+        self.assertEqual(inbound['settings']['clients'], [{'id': 'user'}])
+        deny, origin = config['outbounds']
+        self.assertEqual(deny['protocol'], 'blackhole')
+        self.assertEqual(origin['protocol'], 'freedom')
+        rule, = config['routing']['rules']
+        self.assertEqual(rule, {'type': 'field', 'network': 'tcp', 'ip': ['127.0.0.1/32'],
+                                'port': '45134', 'outboundTag': origin['tag']})
+        self.assertEqual(origin['settings']['finalRules'], [
+            {'action': 'allow', 'network': 'tcp', 'ip': ['127.0.0.1/32'], 'port': '45134'}])
+
+    def test_xhttp_proof_rejects_a_bypass_and_an_exited_server(self):
+        server = Mock(pid=4096, poll=lambda: None)
+        with patch.object(runtime, 'powershell', side_effect=[4096, 4097, 4096]):
+            runtime.verify_xhttp_peer(server, 45133, 45134)
+            with self.assertRaisesRegex(RuntimeError, 'origin'):
+                runtime.verify_xhttp_peer(server, 45133, 45134)
+            server.poll = lambda: 0
+            with self.assertRaisesRegex(RuntimeError, 'origin'):
+                runtime.verify_xhttp_peer(server, 45133, 45134)
+
+    def test_xhttp_rejects_missing_children_and_port_conflicts(self):
+        core = {'name': 'sing-box.exe', 'ports': [30100, 30101], 'addresses': [runtime.LOOPBACK] * 2}
+        bridge = {'name': 'xray.exe', 'ports': [30102], 'addresses': [runtime.LOOPBACK]}
+        runtime.check_engine_ports([core], 30100, False)
+        runtime.check_engine_ports([bridge, core], 30100, True)
+        for children in (
+            [core], [bridge, bridge], [bridge, core, core],
+            [core, dict(bridge, ports=[30100])], [core, dict(bridge, ports=[30101])],
+            [dict(core, ports=[30100, 30100]), bridge], [dict(core, ports=[30101, 30103]), bridge],
+            [core, dict(bridge, addresses=['0.0.0.0'])],
+        ):
+            with self.subTest(children=children), self.assertRaises(RuntimeError):
+                runtime.check_engine_ports(children, 30100, True)
+
+    def test_both_pinned_children_must_exit_and_the_handles_are_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            core = Path(folder) / 'sing-box.exe'
+            xray = Path(folder) / 'xray.exe'
+            core.touch()
+            xray.touch()
+            children = [
+                {'name': core.name, 'path': str(core), 'pid': 31, 'addresses': [runtime.LOOPBACK] * 2,
+                 'ports': [30100, 30101]},
+                {'name': xray.name, 'path': str(xray), 'pid': 32, 'addresses': [runtime.LOOPBACK],
+                 'ports': [30102]},
+            ]
+            for stuck in (31, 32):
+                with self.subTest(stuck=stuck), patch.object(runtime, 'powershell', return_value=children), \
+                        patch.object(runtime.ctypes, 'windll', create=True) as dll:
+                    kernel = dll.kernel32
+                    kernel.OpenProcess.side_effect = lambda access, inherit, pid: pid
+                    kernel.WaitForSingleObject.side_effect = lambda h, ms: 258 if ms == 0 or h.value == stuck else 0
+                    with self.assertRaisesRegex(RuntimeError, 'survived shutdown'):
+                        with runtime.proxy_process(Mock(pid=30), core, 30100, xray) as check_alive:
+                            check_alive()
+                    self.assertEqual({call.args[0].value for call in kernel.CloseHandle.call_args_list}, {31, 32})
 
     def test_clean_baseline_and_new_on_link_route(self):
         runtime.check_baseline(self.before)
