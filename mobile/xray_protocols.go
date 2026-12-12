@@ -1,3 +1,5 @@
+//go:build android || velum_overlay
+
 package main
 
 // Register only the Android bridge, VLESS/XHTTP and JSON configuration

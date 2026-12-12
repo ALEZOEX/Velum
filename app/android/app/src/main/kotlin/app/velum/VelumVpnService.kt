@@ -246,7 +246,7 @@ class VelumVpnService : VpnService() {
         // Leave the profile picker usable, including under Always-on.
         var retryable = false
         var response: String? = null
-        var message = "Проверьте параметры профиля. XHTTP на Android пока недоступен."
+        var message = "Проверьте адрес сервера и параметры профиля."
         try {
             if (!current(id)) return
             val bytes = body.toByteArray()

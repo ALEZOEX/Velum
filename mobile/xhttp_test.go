@@ -1,0 +1,139 @@
+//go:build velum_overlay
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"velum/daemon/profile"
+)
+
+type testSocket struct {
+	fd  uintptr
+	err error
+}
+
+func (s testSocket) Control(fn func(uintptr)) error {
+	if s.err != nil {
+		return s.err
+	}
+	fn(s.fd)
+	return nil
+}
+func (testSocket) Read(func(uintptr) bool) error  { panic("not used") }
+func (testSocket) Write(func(uintptr) bool) error { panic("not used") }
+
+func TestXHTTPRequiresProtectedPinnedSocket(t *testing.T) {
+	defer activeRoute.Store(nil)
+	pin := netip.MustParseAddrPort("[2001:db8::1]:443")
+	s := testSocket{fd: 17}
+	if controlXHTTP("tcp6", pin.String(), s) == nil {
+		t.Fatal("unowned dial")
+	}
+	for _, network := range []string{"tcp6", "udp6"} {
+		var calls int
+		b := xhttpBridge{route: xhttpRoute{endpoint: pin}}
+		b.activate(func(fd int32) bool { calls++; return fd == 17 })
+		if controlXHTTP(network, pin.String(), s) != nil || calls != 1 {
+			t.Fatal("allowed dial did not call protect")
+		}
+		for _, other := range []string{"example.org:443", "[2001:db8::1]:444", "[2001:db8::2]:443", "127.0.0.1:443"} {
+			if controlXHTTP(network, other, s) == nil || calls != 1 {
+				t.Fatal("unexpected endpoint reached protect")
+			}
+		}
+		if controlXHTTP(network, pin.String(), testSocket{fd: 29}) == nil {
+			t.Fatal("unprotected socket")
+		}
+		if controlXHTTP(network, pin.String(), testSocket{err: errors.New("closed fd")}) == nil {
+			t.Fatal("closed socket")
+		}
+		stale := xhttpBridge{route: xhttpRoute{endpoint: pin}}
+		stale.activate(func(fd int32) bool { activeRoute.Store(&b.route); return true })
+		if controlXHTTP(network, pin.String(), s) == nil {
+			t.Fatal("route changed while protecting")
+		}
+	}
+}
+
+func xhttpBody(extra string) []byte {
+	r := request{URI: "vless://00000000-0000-4000-8000-000000000001@example.org:443?security=tls&type=xhttp&path=%2Fa" + extra, Settings: profile.ConnectionSettings{Mode: "tun", MTU: 1400}}
+	data, _ := json.Marshal(r)
+	return data
+}
+
+func TestXHTTPPrepareAndClose(t *testing.T) {
+	body := xhttpBody("")
+	if endpoint(body) != "example.org" {
+		t.Fatal("Android must resolve the remote endpoint")
+	}
+	for _, invalid := range []string{"", "::1", "127.0.0.1", "172.28.0.1", "fdfe:7665:6c75::1", "host.example"} {
+		if _, b, err := prepareSession(body, invalid); err == nil || b != nil {
+			t.Fatal("invalid address accepted")
+		}
+	}
+	if endpoint(xhttpBody("&flow=xtls-rprx-vision")) != "" {
+		t.Fatal("invalid flow accepted")
+	}
+	cfg, b, err := prepareSession(body, "2001:db8::1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.close()
+	if activeRoute.Load() != nil {
+		t.Fatal("candidate can dial before handoff")
+	}
+	var c struct {
+		Outbounds []struct {
+			Server   string
+			Port     int    `json:"server_port"`
+			Bind     string `json:"inet4_bind_address"`
+			Password string
+		}
+	}
+	if err = json.Unmarshal([]byte(cfg), &c); err != nil || len(c.Outbounds) != 2 {
+		t.Fatal("bad config")
+	}
+	out := c.Outbounds[0]
+	if out.Bind != "127.0.0.1" || out.Server != out.Bind || out.Port < 1 || len(out.Password) != 64 || c.Outbounds[1].Bind != "" {
+		t.Fatal("only the authenticated bridge may bind loopback")
+	}
+	addr := netip.AddrPortFrom(netip.MustParseAddr(out.Bind), uint16(out.Port)).String()
+	conn, err := net.DialTimeout("tcp4", addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err = conn.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 2)
+	if n, _ := conn.Read(reply); n == 2 && reply[0] == 5 && reply[1] == 0 {
+		t.Fatal("anonymous SOCKS enabled")
+	}
+	conn.Close()
+	b.activate(func(int32) bool { return false })
+	_, candidate, err := prepareSession(body, "192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.close()
+	if activeRoute.Load() != &b.route {
+		t.Fatal("candidate revoked active route")
+	}
+	b.close()
+	b.close()
+	if activeRoute.Load() != nil {
+		t.Fatal("disconnected route still authorized")
+	}
+	if c, err := net.DialTimeout("tcp4", addr, time.Second); err == nil {
+		c.Close()
+		t.Fatal("bridge listener leaked")
+	}
+}

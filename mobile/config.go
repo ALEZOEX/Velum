@@ -18,25 +18,35 @@ type request struct {
 	Exclusions []string                   `json:"exclusions"`
 }
 
-func parseRequest(body []byte) (request, map[string]any, error) {
+func parseRequest(body []byte) (request, error) {
 	var r request
 	if len(body) > 1<<20 || json.Unmarshal(body, &r) != nil ||
 		r.Settings.Mode != "tun" || r.Settings.Interface != "" || r.Settings.Validate(true) != nil {
-		return request{}, nil, errors.New("invalid VPN settings")
+		return request{}, errors.New("invalid VPN settings")
 	}
 	for _, rule := range r.Settings.Rules {
 		if rule.Type == "process" {
-			return request{}, nil, errors.New("desktop process rules are unsupported")
+			return request{}, errors.New("desktop process rules are unsupported")
 		}
 	}
-	out, err := profile.Outbound(r.URI)
-	return r, out, err
+	if r.Settings.Fragment && profile.IsXHTTP(r.URI) {
+		return request{}, errors.New("XHTTP does not support fragmentation")
+	}
+	return r, nil
 }
 
 // Resolve through Android's physical Network before establishing or switching
 // the VPN. Keep TLS identity separate from the numeric transport address.
 func prepare(body []byte, address string) (string, error) {
-	r, out, err := parseRequest(body)
+	r, err := parseRequest(body)
+	if err != nil {
+		return "", err
+	}
+	return prepareNative(r, address)
+}
+
+func prepareNative(r request, address string) (string, error) {
+	out, err := profile.Outbound(r.URI)
 	if err != nil {
 		return "", err
 	}
@@ -54,6 +64,10 @@ func prepare(body []byte, address string) (string, error) {
 		tls["server_name"] = server
 	}
 	out["server"] = ip.Unmap().String()
+	return mobileConfig(r, out)
+}
+
+func mobileConfig(r request, out map[string]any) (string, error) {
 	cfg, err := profile.BuildConfigForOS(out, true, "", r.Settings, "android")
 	if err != nil {
 		return "", err
@@ -82,11 +96,24 @@ func prepare(body []byte, address string) (string, error) {
 }
 
 func endpoint(body []byte) string {
-	_, out, err := parseRequest(body)
+	r, err := parseRequest(body)
 	if err != nil {
 		return ""
 	}
-	host, _ := out["server"].(string)
+	var host string
+	if profile.IsXHTTP(r.URI) {
+		parsed, err := profile.ParseXHTTP(r.URI)
+		if err != nil {
+			return ""
+		}
+		host = parsed.Server
+	} else {
+		out, err := profile.Outbound(r.URI)
+		if err != nil {
+			return ""
+		}
+		host, _ = out["server"].(string)
+	}
 	// JNI NewStringUTF uses modified UTF-8. Only DNS A-labels and literal
 	// addresses are passed to it (international names use punycode).
 	if len(host) > 253 || strings.IndexFunc(host, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {

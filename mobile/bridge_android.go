@@ -16,6 +16,7 @@ import (
 type session struct {
 	box      *libbox.BoxService
 	platform *androidPlatform
+	bridge   *xhttpBridge
 }
 
 // JNI calls arrive on the serial service executor. The socket callback must
@@ -29,6 +30,7 @@ var engine struct {
 func closeSession(slot **session) {
 	if *slot != nil {
 		_ = (*slot).box.Close()
+		(*slot).bridge.close()
 		*slot = nil
 	}
 }
@@ -60,16 +62,17 @@ func velumPrepare(data *C.char, n C.int, ip, name *C.char, index, mtu C.int) C.i
 	engine.Lock()
 	defer engine.Unlock()
 	closeSession(&engine.candidate)
-	cfg, err := prepare(C.GoBytes(unsafe.Pointer(data), n), C.GoString(ip))
+	cfg, bridge, err := prepareSession(C.GoBytes(unsafe.Pointer(data), n), C.GoString(ip))
 	if err != nil {
 		return 0
 	}
 	p := &androidPlatform{fd: -1, name: C.GoString(name), index: int32(index), mtu: int32(mtu), protect: func(fd int32) bool { return C.protect_socket(C.int(fd)) != 0 }}
 	candidate, err := libbox.NewService(cfg, p)
 	if err != nil {
+		bridge.close()
 		return 0
 	}
-	engine.candidate = &session{candidate, p}
+	engine.candidate = &session{candidate, p, bridge}
 	return 1
 }
 
@@ -84,8 +87,9 @@ func velumStart(fd C.int) C.int {
 	next := engine.candidate
 	engine.candidate = nil
 	next.platform.fd = int32(fd)
+	next.bridge.activate(next.platform.protect)
 	if err := next.box.Start(); err != nil {
-		_ = next.box.Close()
+		closeSession(&next)
 		return 0
 	}
 	engine.active = next
