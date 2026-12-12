@@ -4,6 +4,7 @@ import 'arena_icons.dart';
 import 'arena_orb.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
+import 'mobile_profile_qr.dart';
 
 class MobileServers extends StatefulWidget {
   const MobileServers({
@@ -55,6 +56,12 @@ class _MobileServersState extends State<MobileServers> {
       if (client.indexOf(profile) != client.selected) return;
     }
     widget.onSelected();
+  }
+
+  void showQr(Profile profile) {
+    if (!mounted) return;
+    final dialog = MobileProfileQr(client: client, profile: profile);
+    showDialog<void>(context: context, builder: (_) => dialog);
   }
 
   Future<void> edit(Profile profile, String action) async {
@@ -230,6 +237,9 @@ class _MobileServersState extends State<MobileServers> {
                   ),
                   trailing: PopupMenuButton<String>(
                     tooltip: 'Действия с сервером',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                    ),
                     icon: const ArenaGlyph('MoreHorizontal', size: 23),
                     onSelected: (action) => edit(profile, action),
                     itemBuilder: (_) => [
@@ -242,6 +252,12 @@ class _MobileServersState extends State<MobileServers> {
                       const PopupMenuItem(
                         value: 'rename',
                         child: Text('Переименовать'),
+                      ),
+                      PopupMenuItem(
+                        // Capture the row that opened the menu, even if a
+                        // subscription refresh rebuilds the list underneath.
+                        onTap: () => showQr(profile),
+                        child: const Text('QR-код'),
                       ),
                       PopupMenuItem(
                         value: 'remove',

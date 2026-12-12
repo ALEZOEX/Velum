@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
@@ -399,6 +400,139 @@ void main() {
     expect(find.text('Выбрать другой сервер'), findsOneWidget);
     expect(client.activeProfile, active.fingerprint);
     expect(calls, isEmpty);
+  });
+
+  Future<void> tapAction(WidgetTester tester, Finder target) async {
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(target).shortestSide, greaterThanOrEqualTo(48));
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openQr(WidgetTester tester) async {
+    await tapAction(tester, find.byTooltip('Действия с сервером'));
+    await tapAction(
+      tester,
+      find.widgetWithText(PopupMenuItem<String>, 'QR-код'),
+    );
+    expect(find.textContaining('данные доступа'), findsOneWidget);
+    expect(find.byType(QrImageView), findsNothing);
+  }
+
+  final revealQr = find.widgetWithText(FilledButton, 'Показать');
+  final closeQr = find.widgetWithText(TextButton, 'Закрыть');
+
+  testWidgets('QR uses the filtered row and exported label after reordering', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    prepare();
+    const server = 'trojan://synthetic@192.0.2.3:443?sni=qr.invalid';
+    client.profiles.add(parseProfile('$server#Old').copyWith(name: 'Lab QR'));
+    await mount(tester, const Size(360, 800));
+    await tab(tester, 1);
+    await tester.enterText(find.byType(TextField), 'Lab');
+    await tester.pumpAndSettle();
+    await openQr(tester);
+    await tapAction(tester, find.widgetWithText(TextButton, 'Отмена'));
+    expect(find.byType(QrImageView), findsNothing);
+    await openQr(tester);
+    client.profiles.insert(0, parseProfile('socks5://192.0.2.8:1080#Lab'));
+    client.selected = 1;
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    await tapAction(tester, revealQr);
+    expect(find.bySemanticsLabel('QR-код профиля'), findsOneWidget);
+    final paint = tester.widget<CustomPaint>(
+      find.descendant(
+        of: find.byType(QrImageView),
+        matching: find.byType(CustomPaint),
+      ),
+    );
+    final expected = QrPainter(
+      data: '$server#Lab%20QR',
+      version: QrVersions.auto,
+      gapless: true,
+    );
+    await tester.runAsync(() async {
+      final actual = await (paint.painter! as QrPainter).toImageData(256);
+      final reference = await expected.toImageData(256);
+      expect(actual!.buffer.asUint8List(), reference!.buffer.asUint8List());
+    });
+    expect(find.textContaining('synthetic'), findsNothing);
+    expect(client.selected, 1);
+    expect(calls, isEmpty);
+    await tapAction(tester, closeQr);
+    expect(find.byType(QrImageView), findsNothing);
+  });
+
+  testWidgets('QR of an active server requires fresh consent on resume', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    prepare();
+    status = {
+      'state': 'running',
+      'activeProfile': client.profiles.first.fingerprint,
+    };
+    client
+      ..state = 'running'
+      ..status = status;
+    await mount(tester, const Size(320, 568), scale: 2);
+    await tab(tester, 1);
+    await openQr(tester);
+    await tapAction(tester, revealQr);
+    expect(find.byType(QrImageView), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(find.byType(QrImageView), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.byType(QrImageView), findsNothing);
+    await tapAction(tester, revealQr);
+    expect(find.byType(QrImageView), findsOneWidget);
+    client.profiles.clear();
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.byType(QrImageView), findsNothing);
+    expect(find.textContaining('изменился или удалён'), findsOneWidget);
+    await tapAction(tester, closeQr);
+  });
+
+  testWidgets('QR rejects changed credentials and oversized payloads', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    prepare();
+    await mount(tester, const Size(700, 320));
+    await tab(tester, 1);
+    await tapAction(tester, find.byTooltip('Действия с сервером'));
+    client.profiles[0] = client.profiles.single.copyWith(name: 'New label');
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    await tapAction(
+      tester,
+      find.widgetWithText(PopupMenuItem<String>, 'QR-код'),
+    );
+    expect(revealQr, findsNothing);
+    expect(find.textContaining('изменился или удалён'), findsOneWidget);
+    await tapAction(tester, closeQr);
+    await openQr(tester);
+    client.profiles[0] = client.profiles.single.copyWith(
+      uri: 'trojan://${'x' * 3000}@192.0.2.1:443',
+    );
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(revealQr, findsNothing);
+    expect(find.textContaining('изменился или удалён'), findsOneWidget);
+    await tapAction(tester, closeQr);
+    await openQr(tester);
+    await tapAction(tester, revealQr);
+    expect(find.textContaining('слишком длинный'), findsOneWidget);
+    expect(find.byType(QrImageView), findsNothing);
+    expect(find.textContaining('trojan://'), findsNothing);
+    await tapAction(tester, closeQr);
   });
 
   testWidgets('a failed switch from search shows the preserved session', (
