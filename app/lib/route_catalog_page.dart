@@ -62,13 +62,17 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
               tilePadding: EdgeInsets.zero,
               title: const Text('Версия и SHA-256'),
               children: [
+                if (entry.updateAvailable)
+                  SelectableText(
+                    'Установлено\n${entry.installedVersion}\n${entry.installedSha256}\nДоступное обновление',
+                  ),
                 SelectableText(
                   '${entry.version}\n\n${entry.sha256}',
                   style: const TextStyle(fontFamily: 'ArenaMono', fontSize: 12),
                 ),
               ],
             ),
-            if (entry.installed)
+            if (entry.installed && !entry.updateAvailable)
               Text(
                 'Установлен и проверен',
                 style: TextStyle(color: colors.primary),
@@ -77,7 +81,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
               OutlinedButton.icon(
                 onPressed: loading ? null : () => load(entry),
                 icon: const Icon(Icons.download),
-                label: const Text('Скачать'),
+                label: Text(entry.updateAvailable ? 'Обновить' : 'Скачать'),
               ),
           ],
         ),
@@ -115,14 +119,44 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: 10,
                     children: [
-                      const Text(
-                        'Выберите установленный набор в правиле GeoIP или GeoSite.',
+                      const Text('Наборы GeoIP и GeoSite'),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Автообновление геобаз'),
+                        subtitle: const Text(
+                          'Раз в сутки для установленных наборов.',
+                        ),
+                        value: widget.client.settings['geoAutoUpdate'] == true,
+                        onChanged: loading
+                            ? null
+                            : (enabled) async {
+                                try {
+                                  await widget.client.saveSettings({
+                                    'geoAutoUpdate': enabled,
+                                  });
+                                  if (enabled)
+                                    await widget.client.checkGeoUpdates();
+                                } catch (_) {
+                                  if (mounted)
+                                    setState(
+                                      () => error =
+                                          'Не удалось сохранить настройку.',
+                                    );
+                                }
+                              },
                       ),
+                      if (widget.client.geoUpdateError.isNotEmpty)
+                        Text(
+                          widget.client.geoUpdateError,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
                       ExpansionTile(
                         title: const Text('Источник и хранение'),
                         children: [
                           const Text(
-                            'Наборы MetaCubeX/meta-rules-dat загружаются только по вашему запросу. Версии и SHA-256 закреплены в каждой сборке Velum. Обновляйте приложение для получения новых версий.',
+                            'Наборы MetaCubeX/meta-rules-dat загружаются по запросу или при включённом автообновлении. Обновления применяются при следующем подключении. Версии и SHA-256 закреплены в каждой сборке Velum. Обновляйте приложение для получения новых версий.',
                           ),
                           if (!widget.client.androidVpn)
                             const Text(

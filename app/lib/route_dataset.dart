@@ -10,10 +10,14 @@ class RouteDataset {
     this.sha256,
     this.version,
     this.installed,
+    this.installedVersion,
+    this.installedSha256,
+    this.updateAvailable,
   );
   final String id, sha256, version;
   final int size, count;
-  final bool installed;
+  final bool installed, updateAvailable;
+  final String? installedVersion, installedSha256;
   String get type => id.split(':').first;
   String get name => id.split(':').last;
   String get title => '${routeTypes[type]} · $name';
@@ -48,7 +52,36 @@ class RouteDataset {
           installed is! bool) {
         throw invalid;
       }
-      result.add(RouteDataset._(id, size, count, sha, version, installed));
+      final update = row['updateAvailable'] ?? false;
+      final previous = row['installedVersion'];
+      final digest = row['installedSha256'];
+      if (update is! bool ||
+          previous != null &&
+              (previous is! String ||
+                  !RegExp(r'^[a-fA-F0-9]{40}$').hasMatch(previous)) ||
+          digest != null &&
+              (digest is! String ||
+                  !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(digest)) ||
+          update &&
+              (!installed ||
+                  previous == null ||
+                  digest == null ||
+                  previous == version)) {
+        throw invalid;
+      }
+      result.add(
+        RouteDataset._(
+          id,
+          size,
+          count,
+          sha,
+          version,
+          installed,
+          previous as String?,
+          digest as String?,
+          update,
+        ),
+      );
     }
     return List.unmodifiable(result);
   }

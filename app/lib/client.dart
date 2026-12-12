@@ -27,6 +27,7 @@ const defaultSettings = <String, dynamic>{
   'ipv6': true,
   'dns': 'https://1.1.1.1/dns-query',
   'directDns': 'local',
+  'geoAutoUpdate': false,
   'routeMode': 'global',
   'routeProfile': defaultRouteProfile,
   'routeProfiles': <Map<String, dynamic>>[],
@@ -131,13 +132,68 @@ class VelumClient extends ChangeNotifier {
   Future<void>? _catalogTask;
 
   void _forgetCatalog() {
+    _lastGeoCheck = null;
     _catalogRevision++;
     _datasets = const [];
     _catalogTask = null;
   }
 
+  DateTime? _lastGeoCheck;
+  Future<void>? _geoUpdate;
+  String geoUpdateError = '';
+
+  // The trusted revision comes from the authenticated local service. A feed
+  // can neither change the catalog nor opt a user into background downloads.
+  Future<void> checkGeoUpdates({DateTime? now}) {
+    if (_geoUpdate != null) return _geoUpdate!;
+    final instant = now ?? DateTime.now();
+    if (_closing ||
+        busy ||
+        !catalogAvailable ||
+        settings['geoAutoUpdate'] != true ||
+        (_lastGeoCheck != null &&
+            instant.difference(_lastGeoCheck!).inHours < 24)) {
+      return Future.value();
+    }
+    _lastGeoCheck = instant;
+    return _geoUpdate = _updateInstalledGeo().whenComplete(() {
+      _geoUpdate = null;
+      if (!_closing) notifyListeners();
+    });
+  }
+
+  Future<void> _updateInstalledGeo() async {
+    geoUpdateError = '';
+    try {
+      await refreshRouteCatalog();
+      for (final entry in _datasets.where(
+        (e) => e.installed && e.updateAvailable,
+      )) {
+        if (_closing ||
+            busy ||
+            settings['geoAutoUpdate'] != true ||
+            !_datasets.any(
+              (e) =>
+                  e.id == entry.id &&
+                  e.sha256 == entry.sha256 &&
+                  e.updateAvailable,
+            ))
+          return;
+        try {
+          await refreshRouteCatalog(install: entry.id);
+        } on FormatException {
+          geoUpdateError =
+              'Не все обновления установлены. Проверьте версии наборов.';
+          if (!_closing) await refreshRouteCatalog();
+        }
+      }
+    } on FormatException {
+      geoUpdateError = 'Не удалось проверить обновления геобаз.';
+    }
+  }
+
   /// GET inspects the local inventory only. POST is reserved for an explicit
-  /// user request naming an entry in the service's current inventory.
+  /// download or an opt-in update of a previously installed entry.
   Future<void> refreshRouteCatalog({String? install}) {
     if (_closing) {
       return Future.error(const FormatException('Приложение закрывается.'));
@@ -150,7 +206,11 @@ class VelumClient extends ChangeNotifier {
       );
     }
     if (install != null &&
-        !_datasets.any((entry) => entry.id == install && !entry.installed)) {
+        !_datasets.any(
+          (entry) =>
+              entry.id == install &&
+              (!entry.installed || entry.updateAvailable),
+        )) {
       return Future.error(
         const FormatException('Обновите список геобаз перед загрузкой.'),
       );
@@ -174,7 +234,9 @@ class VelumClient extends ChangeNotifier {
       ).timeout(const Duration(seconds: 25));
       final entries = RouteDataset.parse(response);
       if (install != null &&
-          !entries.any((e) => e.id == install && e.installed)) {
+          !entries.any(
+            (e) => e.id == install && e.installed && !e.updateAvailable,
+          )) {
         throw const FormatException('Служба не подтвердила установку.');
       }
       if (_closing || revision != _catalogRevision) {
@@ -383,7 +445,9 @@ class VelumClient extends ChangeNotifier {
       const Duration(seconds: 3),
       (_) => unawaited(refresh()),
     );
+    unawaited(checkGeoUpdates());
     _subscriptionTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      unawaited(checkGeoUpdates());
       if (_closing || _autoUpdateWork != null) return;
       _autoUpdateWork = _updateDueSubscriptions().whenComplete(() {
         _autoUpdateWork = null;
@@ -1297,6 +1361,7 @@ class VelumClient extends ChangeNotifier {
       throw const FormatException('Неизвестный параметр настроек.');
     }
     for (final key in [
+      'geoAutoUpdate',
       'ipv6',
       'fragment',
       'reconnect',

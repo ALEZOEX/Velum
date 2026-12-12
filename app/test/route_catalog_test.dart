@@ -37,6 +37,8 @@ void main() {
       {'sha256': 'x' * 64},
       {'version': 'c' * 39},
       {'installed': 'true'},
+      {'updateAvailable': true},
+      {'installedSha256': 'untrusted'},
     ]) {
       expect(
         () => RouteDataset.parse({
@@ -53,6 +55,64 @@ void main() {
       }),
       throwsFormatException,
     );
+  });
+
+  test('opt-in updates only verified previous revisions, retries after a day and keeps fallback', () async {
+    final day = DateTime.utc(2026, 12, 12);
+    final calls = <Map<String, dynamic>?>[];
+    var failed = false;
+    var current = false;
+    final client = VelumClient(
+      directory: Directory('unused'),
+      daemonRequest: (method, body) async {
+        expect(method, 'geodata');
+        calls.add(body);
+        if (body != null) {
+          if (!failed) {
+            failed = true;
+            throw const FormatException('private upstream details');
+          }
+          current = true;
+        }
+        return {
+          'entries': [
+            {...entry(false), 'id': 'geoip:other'},
+            {...entry(true), 'id': 'geosite:extra'},
+            {
+              ...entry(true),
+              if (!current) ...{
+                'installedVersion': 'b' * 40,
+                'installedSha256': 'd' * 64,
+                'updateAvailable': true,
+              },
+            },
+          ],
+        };
+      },
+    );
+    addTearDown(client.dispose);
+    await client.checkGeoUpdates(now: day);
+    expect(calls, isEmpty);
+    client.settings['geoAutoUpdate'] = true;
+    final pending = client.checkGeoUpdates(now: day);
+    await Future.wait([pending, client.checkGeoUpdates(now: day)]);
+    expect(calls, [
+      null,
+      {'id': 'geoip:sample'},
+      null,
+    ]);
+    expect(client.routeCatalog['geoip'], {'sample'});
+    expect(client.geoUpdateError, isNotEmpty);
+    expect(client.geoUpdateError, isNot(contains('private')));
+    await client.checkGeoUpdates(now: day.add(const Duration(hours: 23)));
+    expect(calls.length, 3);
+    await client.checkGeoUpdates(now: day.add(const Duration(days: 1)));
+    expect(calls.skip(3), [
+      null,
+      {'id': 'geoip:sample'},
+    ]);
+    expect(client.datasets.last.updateAvailable, isFalse);
+    expect(client.geoUpdateError, isEmpty);
   });
 
   test('Android lists inventory, posts only known IDs and clears stale trust on failure', () async {
