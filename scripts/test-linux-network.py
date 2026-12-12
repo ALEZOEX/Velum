@@ -164,9 +164,15 @@ class DoH(Origin):
         with self.server.doh_log.open('a') as log:
             print(question.lower().hex(), urllib.parse.urlsplit(self.path).path, self.client_address[0], file=log)
         address = {'A': '198.19.0.2', 'AAAA': 'fd00:19::2'}['AAAA' if qtype == 28 else 'A']
+        if qtype == 1 and question.startswith(b'\x08geoblock\x09epicgames\x03com\0'):
+            address = '2.16.20.1'
         packed = ipaddress.ip_address(address).packed
         answer = b'\xc0\x0c' + struct.pack('!HHIH', qtype, 1, 30, len(packed)) + packed
         data = query[:2] + struct.pack('!HHHHH', 0x8180, 1, 1, 0, 0) + question + answer
+        if question.startswith(b'\x05empty\x05mixed\x04test\0'):
+            data = query[:2] + struct.pack('!HHHHH', 0x8180, 1, 0, 0, 0) + question
+        if question.startswith(b'\x06failed\x05mixed\x04test\0'):
+            data = query[:2] + struct.pack('!HHHHH', 0x8182, 1, 0, 0, 0) + question
         self.send_response(200)
         self.send_header('Content-Type', 'application/dns-message')
         self.send_header('Content-Length', str(len(data)))
@@ -243,6 +249,69 @@ class RouteEcho(socketserver.BaseRequestHandler):
         with self.server.receipts.open('a') as log:
             print(packet.hex(), file=log)
         sock.sendto(packet + self.client_address[0].encode('ascii'), self.client_address)
+
+
+def check_mixed_destinations(api, folder, baseline, geo=False):
+    # The same destination over CONNECT must not skip an earlier IP restriction.
+    direct = {'198.18.0.1', 'fd00:18::1'}
+    proxy = {'198.19.0.2', 'fd00:19::2'}
+    server = 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost'
+
+    def connect(host, allowed, dns_path=None):
+        log = folder / 'doh.log'
+        offset = log.stat().st_size
+        client = http.client.HTTPConnection('127.0.0.1', 2080, timeout=5)
+        client.set_tunnel(host, 8080)
+        try:
+            client.request('GET', '/mixed', headers={'Host': host})
+            reply = json.load(client.getresponse())
+        except (ConnectionResetError, ConnectionRefusedError, http.client.RemoteDisconnected):
+            if allowed:
+                raise
+        else:
+            assert reply['peer'] in allowed, (host, allowed, reply)
+        finally:
+            client.close()
+        events = [line.split() for line in log.read_bytes()[offset:].decode().splitlines()]
+        expected = [] if not dns_path else [(dns_path, 1), (dns_path, 28)]
+        observed = [(path, int(name[-8:-4], 16)) for name, path, source in events]
+        assert sorted(observed) == expected, (host, events)
+        for name, path, source in events:
+            assert source == ('1.1.1.1' if path == '/dns-query' else '198.18.0.1'), events
+
+    @contextlib.contextmanager
+    def policy(mode, *rules):
+        settings = {'mode': mode, 'routeMode': 'rules', 'directDns': 'https://1.1.1.1/direct',
+                    'rules': [{'type': k, 'value': v, 'action': a} for k, v, a in rules]}
+        assert api('connect', {'uri': server, 'settings': settings})['state'] == 'running'
+        yield
+        assert api('disconnect', {})['state'] == 'disconnected'
+        assert routing_snapshot() == baseline
+
+    for mode in ('proxy', 'tun'):
+        with policy(mode, ('domain', 'early.mixed.test', 'direct'), ('ip', '198.19.0.2', 'block'),
+                    ('domain', 'denied.mixed.test', 'block'), ('domain', 'mixed.test', 'direct')):
+            connect('early.mixed.test', direct, '/direct')
+            connect('denied.mixed.test', set())
+            connect('blocked.mixed.test', set(), '/dns-query')
+            connect('198.19.0.2', set())
+            connect('empty.mixed.test', set(), '/dns-query')
+            connect('failed.mixed.test', set(), '/dns-query')
+        with policy(mode, ('cidr', 'fd00:19::/64', 'proxy'), ('domain', 'mixed.test', 'direct')):
+            connect('forced.mixed.test', proxy, '/dns-query')
+        # A nonmatching restriction must not let one address open a direct
+        # path to the rest of the answer. Preserve explicit numeric direct.
+        with policy(mode, ('ip', '192.0.2.77', 'block'), ('ip', '198.19.0.2', 'direct')):
+            connect('other.mixed.test', proxy, '/dns-query')
+            connect('198.19.0.2', direct)
+        with policy(mode, ('ip', 'fd00:19::2', 'block')):
+            connect('default.mixed.test', set(), '/dns-query')
+        print(f'PASS mixed {mode} CONNECT by name, address precedence, remote A/AAAA, empty reply and SERVFAIL', flush=True)
+    if geo:
+        with policy('tun', ('geoip', 'ru', 'block'), ('geosite', 'epicgames', 'direct')):
+            connect('geoblock.epicgames.com', set(), '/dns-query')
+            connect('geodirect.epicgames.com', direct, '/dns-query')
+        print('PASS mixed GeoIP block before Epic GeoSite direct', flush=True)
 
 
 def check_destination_rules(api, folder, baseline, datasets=None):
@@ -736,6 +805,7 @@ def isolated(switch_cycles=0, geo_dir=None):
                     report = api('geodata', {'id': name})
                     assert any(e['id'] == name and e['installed'] for e in report['entries'])
                 check_domain_dns(api, folder, geo=True)
+            check_mixed_destinations(api, folder, baseline, geo=bool(datasets))
             check_destination_rules(api, folder, baseline, datasets)
             before_dns_rpf = reverse_path_drops()
             try:

@@ -300,6 +300,7 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	if err = profile.ApplyExclusions(cfg, req.Exclusions); err != nil {
 		return err
 	}
+	profile.ProtectMixedNames(cfg)
 	if tun {
 		remote := companionServer(companionConfig)
 		if remote == "" {
