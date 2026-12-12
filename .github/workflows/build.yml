@@ -115,6 +115,15 @@ jobs:
       - name: Build release GUI
         working-directory: app
         run: flutter build ${{ matrix.target }} --release
+      - name: Require relocatable Linux plugin lookup
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cd app/build/linux/x64/release/bundle
+          for plugin in lib/*_plugin.so; do
+            paths=$(LC_ALL=C readelf -d "$plugin" | awk '/\((RUNPATH|RPATH)\)/ {print $NF}')
+            test "$paths" = '[$ORIGIN]'
+          done
       - uses: actions/download-artifact@v4
         with:
           name: backend-${{ matrix.target }}

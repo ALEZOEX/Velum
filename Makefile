@@ -6,7 +6,7 @@ else
 	GOBIN=$(CURDIR)/bin go install -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.12.12" -tags with_utls,with_quic,with_clash_api github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
 endif
 daemon:
-	cd daemon && go build -o ../bin/velumd .
+	cd daemon && go build -trimpath -o ../bin/velumd .
 daemon-windows:
 	cd daemon && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o ../bin/velumd.exe .
 test:
