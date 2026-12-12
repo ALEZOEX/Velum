@@ -10,7 +10,7 @@
 
 ## Граф объединения
 
-В каждой строке сначала коммит интеграции, затем его родители по порядку. Второй родитель указывает на сохранённую ветку разработки. Срез включает все слияния до `8f56826`. Для последующих коммитов выполните `git log --first-parent --reverse --format="%h %p %s" 8f56826..integration/desktop-alpha`.
+В каждой строке сначала коммит интеграции, затем его родители по порядку. Второй родитель указывает на сохранённую ветку разработки. Срез включает объединения по `483ba86` включительно. Последующие коммиты видны через `git log --first-parent --reverse --format="%h %p %s" 483ba86..integration/desktop-alpha`.
 
 ```text
 e0b28ce 1a65f8c 15a6bd2 Merge F15 installer with F2 recovery, legacy unit verification and isolated CI
@@ -39,4 +39,12 @@ d550b18 07a5c56 ci(android): use platform-tools instead of the removed SDK tools
 14518dc 92d703f 10b3b5d Merge branch 'alpha/android-e2e' into integration/desktop-alpha
 b101cba 14518dc fix(android): stop the old gVisor reader and reuse one TUN across network and profile changes
 8f56826 b101cba test(android): verify Wi-Fi recovery and read the complete Vision response before closing stdin
+aacc02a 8f56826 docs: map supported features, test evidence, ownership and release gates in both desktop packages
+cc2400e aacc02a fix(android): guard system restore and keep command errors visible across status polls
+4a65699 cc2400e fix(linux): load bundled plugins relative to their directory and check RUNPATH in CI
+04a9b52 4a65699 fix(profiles): import and export VMess UUID URIs accepted by the shared core
+454d4f9 04a9b52 test(android): verify live Vision traffic through Wi-Fi and cellular handovers
+de65801 454d4f9 02b2f7f Merge branch 'alpha/linux-restart' into integration/desktop-alpha
+93238db de65801 b36d96e Merge branch 'alpha/windows-feedback' into integration/desktop-alpha
+483ba86 93238db 6829888 Merge branch 'alpha/active-profile' into integration/desktop-alpha
 ```

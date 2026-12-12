@@ -192,6 +192,12 @@ HTTP crossed a real Wintun adapter on an isolated subnet with auto_route and
 strict_route disabled. The proxy test checked child cleanup after daemon death.
 The tests ran independently of the SCM fixture.
 
+The GUI now shows installer errors, blocks duplicate requests and verifies
+a fresh authenticated status with `serviceMode=windows-service` and
+`tunAllowed=true`. Retrying the status check does not repeat elevation.
+The dialog tests simulate UAC and API replies. The token can still be
+issued to a different administrator (F12).
+
 Not verified on Windows 11:
 
 - Full-tunnel Wintun routing, strict_route, IPv6 and WFP
