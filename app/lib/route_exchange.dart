@@ -6,22 +6,23 @@ import 'route_rules.dart';
 
 const _limit = 1024 * 1024;
 const _groups = {'block': 'Block', 'proxy': 'Proxy', 'direct': 'Direct'};
-const _emptyFields = {
+const _dnsFields = {
   'RemoteDns',
   'DomesticDns',
-  'Geoipurl',
-  'Geositeurl',
-  'LastUpdated',
+  'RemoteDNSType',
+  'RemoteDNSDomain',
+  'RemoteDNSIP',
+  'DomesticDNSType',
+  'DomesticDNSDomain',
+  'DomesticDNSIP',
 };
-final _link = RegExp(r'^(happ|incy)://routing/(?:add|onadd)/');
+const _geoFields = {'Geoipurl', 'Geositeurl'};
+final _header = RegExp(r'^routing:[ \t]*', caseSensitive: false);
+final _link = RegExp(r'^(happ|incy)?://routing/(?:add|onadd)/');
 final _lists = {
   for (final prefix in _groups.values)
     for (final suffix in ['Sites', 'Ip']) '$prefix$suffix',
 };
-
-Never _unsupported() => throw const FormatException(
-  'Нужны правила с GlobalProxy=true и DomainStrategy=AsIs без внешних настроек DNS и геобаз.',
-);
 
 Never _orderError() => throw const FormatException(
   'Нельзя сохранить порядок и приоритет правил. Используйте формат Velum.',
@@ -91,7 +92,23 @@ RouteProfile importRouting(
   RouteCatalog catalog = const {},
 }) {
   _checkSize(text);
-  final input = text.trim();
+  final source = text.trim();
+  final header = _header.firstMatch(source);
+  final input = source.substring(header?.end ?? 0);
+  if (header != null &&
+      (input.isEmpty ||
+          input.contains(RegExp(r'[\r\n]')) ||
+          input.startsWith('{'))) {
+    throw const FormatException(
+      'Нужна одна строка routing с Base64 или ссылкой на профиль.',
+    );
+  }
+  if (input == 'off' ||
+      RegExp(r'^(happ|incy)?://routing/off$').hasMatch(input)) {
+    throw const FormatException(
+      'Команда отключения маршрутизации не содержит профиля.',
+    );
+  }
   final link = _link.firstMatch(input);
   final plain = input.startsWith('{');
   final data = _readObject(
@@ -101,7 +118,9 @@ RouteProfile importRouting(
     return RouteProfile.import(input, android: android, catalog: catalog);
   }
 
-  final scheme = link?.group(1);
+  // INCY also accepts the legacy ://routing/add/ and ://routing/onadd/.
+  // A raw Base64 header has no client identity, so use no implicit defaults.
+  final scheme = link == null ? null : link.group(1) ?? 'incy';
   final happ =
       scheme == 'happ' || scheme == null && data.containsKey('RouteOrder');
   final allowed = {
@@ -111,22 +130,64 @@ RouteProfile importRouting(
     'DnsHosts',
     'FakeDNS',
     if (happ) 'RouteOrder',
-    ..._emptyFields,
+    'LastUpdated',
+    'UseChunkFiles',
+    ..._dnsFields,
+    ..._geoFields,
     ..._lists,
   };
-  if (!data.keys.every(allowed.contains) ||
-      !_lists.every(data.containsKey) ||
-      data['GlobalProxy'] != 'true' && !(happ && data['GlobalProxy'] == true) ||
-      data['DomainStrategy'] != 'AsIs' ||
-      data.containsKey('FakeDNS') &&
+  if (!data.keys.every(allowed.contains)) {
+    throw const FormatException(
+      'В профиле есть неподдерживаемые поля. Проверьте формат и порядок групп.',
+    );
+  }
+  for (final field in _lists) {
+    if (!data.containsKey(field)) {
+      throw FormatException(
+        'Отсутствует список $field. Укажите его явно, даже если он пуст.',
+      );
+    }
+  }
+  if (data['GlobalProxy'] != 'true' && !(happ && data['GlobalProxy'] == true)) {
+    throw const FormatException(
+      'Нужен явный GlobalProxy=true. Иначе при отсутствии совпадения возможен прямой маршрут.',
+    );
+  }
+  if (data['DomainStrategy'] != 'AsIs' &&
+      !(scheme == 'incy' && !data.containsKey('DomainStrategy'))) {
+    throw const FormatException(
+      'Поддерживается DomainStrategy=AsIs. Разрешение домена до проверки IP может изменить маршрут.',
+    );
+  }
+  if (data.containsKey('FakeDNS') &&
           data['FakeDNS'] != 'false' &&
           !(happ && data['FakeDNS'] == false) ||
       data.containsKey('DnsHosts') &&
           !(data['DnsHosts'] is Map && (data['DnsHosts'] as Map).isEmpty) ||
-      _emptyFields.any(
-        (field) => data.containsKey(field) && data[field] != '',
-      )) {
-    _unsupported();
+      _dnsFields.any((field) => data.containsKey(field) && data[field] != '')) {
+    throw const FormatException(
+      'Настройки DNS, FakeDNS и записи DnsHosts не переносятся. Импорт отменён.',
+    );
+  }
+  if (_geoFields.any((field) => data.containsKey(field) && data[field] != '')) {
+    throw const FormatException(
+      'Загрузка внешних геобаз при импорте запрещена.',
+    );
+  }
+  // Only metadata about the other client's geofiles. Do not copy its refresh
+  // timestamp or chunk preference into a newly exported routing profile.
+  final updated = data['LastUpdated'];
+  if (data.containsKey('LastUpdated') &&
+      (updated is! String ||
+          updated.isNotEmpty && !RegExp(r'^[0-9]{1,10}$').hasMatch(updated))) {
+    throw const FormatException(
+      'LastUpdated должен быть пустой строкой или временем Unix в секундах.',
+    );
+  }
+  if (data.containsKey('UseChunkFiles') && data['UseChunkFiles'] is! bool) {
+    throw const FormatException(
+      'Поле UseChunkFiles должно быть логическим значением.',
+    );
   }
 
   final name = routeProfileName(data['Name']);
@@ -153,12 +214,22 @@ RouteProfile importRouting(
   final rules = <RouteRule>[];
   for (final action in actions) {
     for (final sites in [true, false]) {
-      final values = data['${_groups[action]}${sites ? 'Sites' : 'Ip'}'];
+      final field = '${_groups[action]}${sites ? 'Sites' : 'Ip'}';
+      final values = data[field];
       if (values is! List || values.length + rules.length > 500) {
         throw const FormatException('Нужны списки суммарно до 500 правил.');
       }
-      for (final value in values) {
-        if (value is! String) _unsupported();
+      for (final (index, value) in values.indexed) {
+        if (value is! String) {
+          throw FormatException(
+            'В $field нужна строка в позиции ${index + 1}.',
+          );
+        }
+        if (value.startsWith('geosite:') || value.startsWith('geoip:')) {
+          throw const FormatException(
+            'Состав внешних геокатегорий может отличаться. Переносите GeoIP и GeoSite в формате Velum.',
+          );
+        }
         if (sites && (!happ || !value.startsWith('domain:'))) {
           throw const FormatException(
             'Для Happ нужен префикс domain:. Для INCY поддержаны только IPv4 и сети IPv4.',
@@ -227,17 +298,38 @@ void _independent(List<RouteRule> rules) {
       rules.any((r) => r['type'] != 'domain')) {
     _orderError();
   }
+  Never ambiguous() => throw const FormatException(
+    'Без RouteOrder приоритет пересекающихся правил неизвестен. Используйте формат Velum.',
+  );
   final warnings = routeWarnings(
     rules,
-    onPartialConflict: (_, _) => _orderError(),
+    onPartialConflict: (_, _) => ambiguous(),
   );
-  if (warnings.any((message) => message != null)) _orderError();
+  if (warnings.any((message) => message != null)) ambiguous();
+  // A narrower suffix first leaves a later broader suffix reachable.
+  // Only an overlap between different actions makes the result ambiguous.
+  if (rules.first['type'] == 'domain') {
+    for (final (index, narrow) in rules.indexed) {
+      for (final broad in rules.skip(index + 1)) {
+        if (narrow['action'] != broad['action'] &&
+            narrow['value']!.endsWith('.${broad['value']}')) {
+          ambiguous();
+        }
+      }
+    }
+  }
 }
 
-String exportHapp(RouteProfile profile) => _export(profile, happ: true);
-String exportIncy(RouteProfile profile) => _export(profile, happ: false);
+String exportHapp(RouteProfile profile, {bool header = false}) =>
+    _export(profile, happ: true, header: header);
+String exportIncy(RouteProfile profile, {bool header = false}) =>
+    _export(profile, happ: false, header: header);
 
-String _export(RouteProfile profile, {required bool happ}) {
+String _export(
+  RouteProfile profile, {
+  required bool happ,
+  required bool header,
+}) {
   if (profile.mode != 'rules' || profile.rules.length > 500) {
     throw const FormatException(
       'Экспортируйте активные правила (до 500) или используйте формат Velum.',
@@ -284,6 +376,7 @@ String _export(RouteProfile profile, {required bool happ}) {
   final link = happ
       ? 'happ://routing/add/${base64Url.encode(bytes).replaceAll('=', '')}'
       : 'incy://routing/add/${base64.encode(bytes)}';
-  _checkSize(link);
-  return link;
+  final result = header ? 'routing: $link' : link;
+  _checkSize(result);
+  return result;
 }
