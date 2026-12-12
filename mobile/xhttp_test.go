@@ -5,8 +5,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
+	"os"
 	"testing"
 	"time"
 
@@ -114,10 +116,25 @@ func TestXHTTPPrepareAndClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := make([]byte, 2)
-	if n, _ := conn.Read(reply); n == 2 && reply[0] == 5 && reply[1] == 0 {
+	if _, err = io.ReadFull(conn, reply); err == nil && (reply[0] != 5 || reply[1] != 255) {
 		t.Fatal("anonymous SOCKS enabled")
 	}
-	conn.Close()
+	// Hold a real accepted connection across disconnect. A closed listener
+	// by itself says nothing about sockets previously accepted by Xray.
+	pending, err := net.DialTimeout("tcp4", addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pending.Close()
+	if err = pending.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pending.Write([]byte{5, 1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = io.ReadFull(pending, reply); err != nil || reply[0] != 5 || reply[1] != 2 {
+		t.Fatal("password method was not selected", err)
+	}
 	b.activate(func(int32) bool { return false })
 	_, candidate, err := prepareSession(body, "192.0.2.1")
 	if err != nil {
@@ -129,6 +146,9 @@ func TestXHTTPPrepareAndClose(t *testing.T) {
 	}
 	b.close()
 	b.close()
+	if n, err := pending.Read(reply); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("accepted SOCKS connection outlived session", err)
+	}
 	if activeRoute.Load() != nil {
 		t.Fatal("disconnected route still authorized")
 	}

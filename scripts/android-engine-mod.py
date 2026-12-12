@@ -43,6 +43,44 @@ def patch(name, version, checksum, source, digest, old, new):
     target.write_bytes(data.replace(old, new))
 
 
+def scope_xhttp(metadata):
+    # A standalone Xray process exits on disconnect. The Android process lives
+    # across profiles, so its client pools and sockets need a session lifetime.
+    dest = folder / 'xray'
+    shutil.copytree(metadata['Dir'], dest, copy_function=shutil.copyfile)
+    subprocess.run(['go', 'mod', 'edit', f'-modfile={modfile}',
+                    f'-replace=github.com/xtls/xray-core={dest}'], check=True)
+    split = dest / 'transport/internet/splithttp'
+    split.chmod(0o700)
+    shutil.copyfile(Path(__file__).parent / 'android-xray/session.go', split / 'velum_session.go')
+    dialer = split / 'dialer.go'
+    data = dialer.read_text()
+    for before, after in (
+        ('globalDialerMap    map[dialerConf]*XmuxManager', ''),
+        ('if globalDialerMap == nil {\n\t\tglobalDialerMap = make(map[dialerConf]*XmuxManager)\n\t}',
+         'pool := poolFrom(ctx)\n\tglobalDialerMap := pool.clients'),
+        ('return createHTTPClient(dest, streamSettings)', 'return pool.createHTTPClient(dest, streamSettings)'),
+        ('func createHTTPClient(', 'func (pool *sessionPool) createHTTPClient('),
+        ('internet.DialSystem(ctxInner, dest,', 'pool.dial(ctxInner, dest,'),
+        ('internet.DialSystem(ctx, dest,', 'pool.dial(ctx, dest,'),
+        ('(stat.Connection, error) {', '(stat.Connection, error) {\n'
+         '\tif pool := poolFrom(ctx); pool == nil || pool.ctx.Err() != nil { return nil, context.Canceled }'),
+    ):
+        if data.count(before) != 1:
+            raise SystemExit('Review XHTTP session lifetime against the pinned source')
+        data = data.replace(before, after)
+    dialer.write_text(data)
+
+    worker = dest / 'app/proxyman/inbound/worker.go'
+    data = worker.read_text()
+    callback = 'func (w *tcpWorker) callback(conn stat.Connection) {'
+    if data.count(callback) != 1:
+        raise SystemExit('Review Xray SOCKS association lifetime')
+    # Capture the original socket before any stats wrapper changes conn.
+    worker.write_text(data.replace(callback, callback + '\n\toriginal := conn'
+                      '\n\tdefer context.AfterFunc(w.ctx, func() { _ = original.Close() })()'))
+
+
 def prepare_xray():
     # The v26.10.31 tag is not a valid Go version for this module path.
     xray = checked_source('github.com/xtls/xray-core', 'v1.260327.1-0.20261031132019-a4a3dff5b20c',
@@ -50,6 +88,7 @@ def prepare_xray():
     origin = json.loads(Path(xray['Info']).read_text()).get('Origin', {})
     if origin.get('Hash') != 'a4a3dff5b20c2faae567b742c172c7b95e75c083':
         raise SystemExit('Unexpected Xray v26.10.31 commit')
+    scope_xhttp(xray)
     checked_source('github.com/sagernet/sing-box', 'v1.12.12',
                    'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
     checked_source('golang.org/x/net', 'v0.61.0',

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/splithttp"
 	"velum/daemon/profile"
 )
 
@@ -55,6 +57,7 @@ func controlXHTTP(network, address string, raw syscall.RawConn) error {
 // Instances are started and disposed by the serial VPN executor. An unused
 // candidate can be closed without revoking the active profile's route.
 type xhttpBridge struct {
+	cancel   context.CancelFunc
 	instance *core.Instance
 	route    xhttpRoute
 }
@@ -71,6 +74,7 @@ func (b *xhttpBridge) close() {
 		return
 	}
 	activeRoute.CompareAndSwap(&b.route, nil)
+	b.cancel()
 	_ = b.instance.Close()
 	b.instance = nil
 }
@@ -122,11 +126,13 @@ func prepareSession(body []byte, address string) (string, *xhttpBridge, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	instance, err := core.New(parsed)
+	ctx, cancel := context.WithCancel(context.Background())
+	instance, err := core.NewWithContext(splithttp.WithSession(ctx), parsed)
 	if err != nil {
+		cancel()
 		return "", nil, err
 	}
-	b := &xhttpBridge{instance: instance, route: xhttpRoute{endpoint: netip.AddrPortFrom(ip.Unmap(), uint16(x.Port))}}
+	b := &xhttpBridge{cancel: cancel, instance: instance, route: xhttpRoute{endpoint: netip.AddrPortFrom(ip.Unmap(), uint16(x.Port))}}
 	if err = reservation.Close(); err == nil {
 		err = instance.Start()
 	}

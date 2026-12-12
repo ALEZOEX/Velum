@@ -49,7 +49,7 @@ def stage(destination):
     # or uncommitted changes from the working directory.
     archive = subprocess.check_output([
         'git', 'archive', '--format=tar', 'HEAD', '--', 'app', 'mobile', 'daemon',
-        'scripts/build-android-core.sh', 'scripts/android-engine-mod.py',
+        'scripts/build-android-core.sh', 'scripts/android-engine-mod.py', 'scripts/android-xray',
     ], cwd=ROOT)
     root.mkdir(mode=0o700)
     with tarfile.open(fileobj=io.BytesIO(archive)) as source:
