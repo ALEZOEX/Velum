@@ -60,8 +60,10 @@ jobs:
           CGO_ENABLED: '1'
           VELUM_F2_RACE: '1'
         run: scripts/test-linux-tun-ownership.sh > ownership.log 2>&1
+      - name: Validate switch measurements and isolation guards
+        run: python3 -I scripts/tests/linux_switch_metrics_test.py
       - name: Full dual-stack data plane, direct CIDR, DNS, Vision and XHTTP
-        run: python3 scripts/test-linux-network.py > network.log 2>&1
+        run: python3 scripts/test-linux-network.py --switch-cycles 2 > network.log 2>&1
       - name: Dynamic endpoint DNS, transport and recovery
         run: python3 scripts/test-linux-dynamic-endpoint.py > endpoint.log 2>&1
       - uses: actions/upload-artifact@v4

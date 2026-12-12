@@ -36,6 +36,8 @@ def check_apk(path):
                 raise ValueError(f'unexpected native library path: {name}')
             with apk.open(entry) as library:
                 header = library.read(64)
+                if parts[2] == 'libvelum.so' and b'velum-hy2-lab-ca.pem' in library.read():
+                    raise ValueError(f'lab-only trust configuration in {name}')
             if (len(header) != 64 or not header.startswith(b'\x7fELF\x02\x01\x01') or
                     struct.unpack_from('<HH', header, 16) != (3, MACHINES[abi])):
                 raise ValueError(f'expected an ELF64 shared object for {abi}: {name}')
