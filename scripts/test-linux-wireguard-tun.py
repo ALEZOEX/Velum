@@ -46,6 +46,43 @@ def origin():
         threading.Event().wait()
 
 
+def enable_guard(run):
+    lab["require_isolation"](is_peer=False)
+    # Verify the device number of the visible /run and the owning mount
+    # namespace, even on systems that also mount the host /run on tmpfs.
+    guard_dir = src / "scripts/linux-guard"
+    run(
+        sys.executable, "-I", "-B", "-c",
+        "import sys; sys.path.insert(0,sys.argv[1]); import guard; guard.receipt_file()",
+        str(guard_dir),
+    )
+    script = Path("/run/velum_guard.py")
+    with script.open("xb") as file:
+        file.write((guard_dir / "velum_guard.py").read_bytes())
+    script.chmod(0o600)
+
+    def guard(*args):
+        return json.loads(run(sys.executable, "-I", "-S", str(script), *args))
+
+    result = guard(
+        "enable", "--confirm-network-lock", "--interface", "lab0",
+        "--endpoint", "198.18.0.2", "--protocol", "udp", "--port", "51820",
+    )
+    assert result["state"] == "locked"
+    return guard
+
+
+def check_direct_dns_blocked():
+    for family, host in [(socket.AF_INET, "198.18.0.3"), (socket.AF_INET6, "fd00:18::3")]:
+        with socket.socket(family, socket.SOCK_DGRAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lab0\0")
+            try:
+                probe.sendto(b"blocked", (host, 53))
+            except PermissionError:
+                continue
+            raise AssertionError(("direct UDP/53 accepted", host))
+
+
 def frontend():
     if not __debug__ or os.geteuid() == 0 or sys.platform != "linux":
         raise SystemExit("Run as an ordinary Linux user with Python assertions enabled")
@@ -72,7 +109,7 @@ def frontend():
         ],
         env=env,
         check=True,
-        timeout=75,
+        timeout=110,  # Six HTTP proof rounds plus guard verification and cleanup.
     )
 
 
@@ -89,12 +126,14 @@ def isolated():
     run, wait, stop = lab["run"], lab["wait_for"], lab["stop"]
     core, daemon = src / "bin/sing-box", src / "bin/velumd"
     run("mount", "--make-rprivate", "/")
+    old_run_device = os.stat("/run").st_dev
     run("mount", "-t", "tmpfs", "-o", "mode=0700", "tmpfs", "/run")
+    assert os.stat("/run").st_dev != old_run_device
     os.chdir("/run")
     os.environ.update(
         TMPDIR="/run", DBUS_SYSTEM_BUS_ADDRESS="unix:path=/missing-velum-bus"
     )
-    peer = subprocess.Popen(["unshare", "--net", "sleep", "80"])
+    peer = subprocess.Popen(["unshare", "--net", "sleep", "115"])
     children = [peer]
     try:
         wait(
@@ -262,7 +301,16 @@ def isolated():
                 raise RuntimeError("No unique managed WireGuard core")
             os.kill(matches[0], signal.SIGKILL)
 
-        for endpoint in ["198.18.0.2:51820", "[fd00:18::2]:51820"]:
+        # Keep the plain TUN cases first. A firewall drop would otherwise
+        # mask an AllowedIPs or Linux policy-routing regression.
+        for endpoint, guarded in [
+            ("198.18.0.2:51820", False),
+            ("[fd00:18::2]:51820", False),
+            ("198.18.0.2:51820", True),
+        ]:
+            if guarded:
+                guard = enable_guard(run)
+                check_direct_dns_blocked()
             conf = f"[Interface]\nPrivateKey={ck}\nAddress=10.77.0.2/32,fd20::2/128\nDNS=10.77.0.1\n[Peer]\nPublicKey={sp}\nPresharedKey={psk}\nEndpoint={endpoint}\nAllowedIPs=10.77.0.1/32,fd20::1/128\n"
             ep = api("wireguard", {"config": conf})["endpoint"]
             assert ep == endpoint
@@ -278,6 +326,25 @@ def isolated():
             assert (
                 status["state"] == "running" and status["activeProfile"] == fingerprint
             )
+            if guarded:
+                assert guard("allow-tun")["tunPresent"]
+                proof()
+                check_direct_dns_blocked()
+                assert api("reconnect", {})["activeProfile"] == fingerprint
+                assert not guard("status")["tunPresent"]
+                check_direct_dns_blocked()
+                assert guard("allow-tun")["tunPresent"]
+                proof()
+                service.kill()
+                assert service.wait(timeout=10) == -signal.SIGKILL
+                wait(lambda: lab["routing_snapshot"]() == baseline)
+                state = guard("recover")
+                assert state["state"] == "locked" and not state["tunPresent"]
+                check_direct_dns_blocked()
+                assert guard("disable")["state"] == "disabled"
+                check_physical()
+                print("PASS WireGuard with guard, TUN reselection, SIGKILL and recovery", flush=True)
+                continue
             proof()
             for host in OUTSIDE:
                 selected = run("ip", "-6" if ":" in host else "-4", "route", "get", host)
