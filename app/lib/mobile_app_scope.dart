@@ -22,7 +22,9 @@ class _MobileAppScopeState extends State<MobileAppScope> {
   final selected = <String>{};
   List<_App> apps = [];
   String? mode;
+  final searchField = TextEditingController();
   String search = '';
+  bool onlySelected = false;
   String? error;
   bool loading = true;
   bool saving = false;
@@ -31,6 +33,12 @@ class _MobileAppScopeState extends State<MobileAppScope> {
   void initState() {
     super.initState();
     load();
+  }
+
+  @override
+  void dispose() {
+    searchField.dispose();
+    super.dispose();
   }
 
   Future<void> load() async {
@@ -102,8 +110,9 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     final visible = apps
         .where(
           (a) =>
-              a.label.toLowerCase().contains(search) ||
-              a.name.toLowerCase().contains(search),
+              (!onlySelected || selected.contains(a.name)) &&
+              (a.label.toLowerCase().contains(search) ||
+                  a.name.toLowerCase().contains(search)),
         )
         .toList();
     final filtered = mode == 'only' || mode == 'except';
@@ -114,118 +123,173 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     return PopScope(
       canPop: !saving,
       child: Scaffold(
-        appBar: AppBar(title: const Text('Приложения VPN')),
+        appBar: AppBar(
+          title: Text(
+            'Приложения VPN',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+        ),
         body: SafeArea(
-          child: loading
-              ? const Center(child: CircularProgressIndicator())
-              : ListView(
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    if (mode != null) ...[
-                      if (mode == 'invalid')
-                        const Text(
-                          'Выбранное приложение изменилось или удалено. Укажите приложения заново.',
-                        ),
-                      DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        initialValue: choices.containsKey(mode) ? mode : null,
-                        decoration: const InputDecoration(
-                          labelText: 'Кто использует VPN',
-                        ),
-                        items: [
-                          for (final item in choices.entries)
-                            DropdownMenuItem(
-                              value: item.key,
-                              child: Text(item.value),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : ListView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.all(16),
+                      children: [
+                        if (mode != null) ...[
+                          if (mode == 'invalid')
+                            const Text(
+                              'Выбранное приложение изменилось или удалено. Укажите приложения заново.',
                             ),
+                          DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            isDense: false,
+                            itemHeight: null,
+                            initialValue: choices.containsKey(mode)
+                                ? mode
+                                : null,
+                            decoration: const InputDecoration(
+                              labelText: 'Кто использует VPN',
+                            ),
+                            items: [
+                              for (final item in choices.entries)
+                                DropdownMenuItem(
+                                  value: item.key,
+                                  child: Text(item.value),
+                                ),
+                            ],
+                            onChanged: saving
+                                ? null
+                                : (value) => setState(() {
+                                    if (mode != value) {
+                                      selected.clear();
+                                      searchField.clear();
+                                      onlySelected = false;
+                                      search = '';
+                                    }
+                                    mode = value;
+                                    error = null;
+                                  }),
+                          ),
+                          const SizedBox(height: 12),
+                          if (!filtered)
+                            const Text(
+                              'Действует на этом устройстве при следующем подключении.',
+                            ),
+                          if (filtered) ...[
+                            Text(
+                              mode == 'only'
+                                  ? 'Только отмеченные приложения попадут в VPN. Все остальные смогут выходить в сеть напрямую.'
+                                  : 'Отмеченные приложения смогут выходить в сеть напрямую, в обход правил Velum.',
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Android может блокировать доступ вне VPN. Доступны приложения с ярлыком и отдельным UID.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              key: ValueKey(mode),
+                              enabled: !saving,
+                              controller: searchField,
+                              textInputAction: TextInputAction.search,
+                              decoration: InputDecoration(
+                                prefixIcon: const Icon(Icons.search),
+                                labelText: 'Имя или пакет',
+                                suffixIcon: searchField.text.isEmpty
+                                    ? null
+                                    : IconButton(
+                                        tooltip: 'Очистить поиск',
+                                        icon: const Icon(Icons.close),
+                                        onPressed: () => setState(() {
+                                          searchField.clear();
+                                          search = '';
+                                        }),
+                                      ),
+                              ),
+                              onChanged: (value) => setState(
+                                () => search = value.trim().toLowerCase(),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              children: [
+                                Text('Выбрано ${selected.length} из 128'),
+                                FilterChip(
+                                  label: const Text('Показать выбранные'),
+                                  selected: onlySelected,
+                                  onSelected:
+                                      saving ||
+                                          selected.isEmpty && !onlySelected
+                                      ? null
+                                      : (value) => setState(
+                                          () => onlySelected = value,
+                                        ),
+                                ),
+                              ],
+                            ),
+                            const Divider(),
+                          ],
                         ],
-                        onChanged: saving
-                            ? null
-                            : (value) => setState(() {
-                                if (mode != value) {
-                                  selected.clear();
-                                  search = '';
-                                }
-                                mode = value;
+                        if (error != null && mode == null)
+                          Text(
+                            error!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        if (mode == null)
+                          TextButton(
+                            onPressed: () {
+                              setState(() {
                                 error = null;
-                              }),
-                      ),
-                      const SizedBox(height: 12),
-                      if (!filtered)
-                        const Text(
-                          'Действует на этом устройстве при следующем подключении.',
-                        ),
-                      if (filtered) ...[
-                        Text(
-                          mode == 'only'
-                              ? 'Только отмеченные приложения попадут в VPN. Все остальные смогут выходить в сеть напрямую.'
-                              : 'Отмеченные приложения смогут выходить в сеть напрямую, в обход правил Velum.',
-                        ),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Android может блокировать доступ вне VPN. Доступны приложения с ярлыком и отдельным UID.',
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          key: ValueKey(mode),
-                          enabled: !saving,
-                          decoration: const InputDecoration(
-                            labelText: 'Имя или пакет',
+                                loading = true;
+                              });
+                              load();
+                            },
+                            child: const Text('Повторить'),
                           ),
-                          onChanged: (value) => setState(
-                            () => search = value.trim().toLowerCase(),
+                        if (filtered && visible.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text('Нет подходящих приложений'),
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text('Выбрано ${selected.length} из 128'),
+                        if (filtered)
+                          for (final app in visible)
+                            CheckboxListTile(
+                              key: ValueKey(app.name),
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(app.label),
+                              subtitle: Text(
+                                app.name,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              selected: selected.contains(app.name),
+                              value: selected.contains(app.name),
+                              onChanged:
+                                  saving ||
+                                      (selected.length >= 128 &&
+                                          !selected.contains(app.name))
+                                  ? null
+                                  : (value) => setState(() {
+                                      if (value == true) {
+                                        selected.add(app.name);
+                                      } else {
+                                        selected.remove(app.name);
+                                      }
+                                    }),
+                            ),
                       ],
-                    ],
-                    if (error != null && mode == null)
-                      Text(
-                        error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    if (mode == null)
-                      TextButton(
-                        onPressed: () {
-                          setState(() {
-                            error = null;
-                            loading = true;
-                          });
-                          load();
-                        },
-                        child: const Text('Повторить'),
-                      ),
-                    if (filtered && visible.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Text('Нет подходящих приложений'),
-                      ),
-                    if (filtered)
-                      for (final app in visible)
-                        CheckboxListTile(
-                          key: ValueKey(app.name),
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(app.label),
-                          subtitle: Text(app.name),
-                          value: selected.contains(app.name),
-                          onChanged:
-                              saving ||
-                                  (selected.length >= 128 &&
-                                      !selected.contains(app.name))
-                              ? null
-                              : (value) => setState(() {
-                                  if (value == true) {
-                                    selected.add(app.name);
-                                  } else {
-                                    selected.remove(app.name);
-                                  }
-                                }),
-                        ),
-                  ],
-                ),
+                    ),
+            ),
+          ),
         ),
         bottomNavigationBar: mode == null
             ? null
@@ -234,24 +298,38 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                   horizontal: 16,
                   vertical: 8,
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (error != null)
-                      Text(
-                        error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
+                child: Center(
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 648),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (error != null)
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight:
+                                  MediaQuery.sizeOf(context).height * .22,
+                            ),
+                            child: SingleChildScrollView(
+                              child: Text(
+                                error!,
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                              ),
+                            ),
+                          ),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size.fromHeight(48),
+                          ),
+                          onPressed: canSave ? save : null,
+                          child: Text(saving ? 'Сохранение…' : 'Сохранить'),
                         ),
-                      ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
-                      ),
-                      onPressed: canSave ? save : null,
-                      child: Text(saving ? 'Сохранение…' : 'Сохранить'),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
               ),
       ),
