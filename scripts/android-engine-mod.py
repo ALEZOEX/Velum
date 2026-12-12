@@ -1,4 +1,5 @@
 """Prepare private copies for the Android build only. Never edit GOMODCACHE."""
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -7,27 +8,76 @@ import subprocess
 import sys
 
 
-def patch(name, version, checksum, source, digest, old, new):
-    module = f'github.com/sagernet/{name}'
-    metadata = json.loads(subprocess.check_output(['go', 'mod', 'download', '-json', module]))
+def checked_source(module, version, checksum):
+    metadata = json.loads(subprocess.check_output(
+        ['go', 'mod', 'download', '-json', f'-modfile={modfile}', module]))
     if metadata.get('Version') != version or metadata.get('Sum') != checksum:
-        raise SystemExit(f'Review Android detach fix before updating {module}')
+        raise SystemExit(f'Review Android dependency before updating {module}')
+    # Recompute Go's h1 over the extracted files. The cached .ziphash alone
+    # cannot detect a local edit to the source used by copytree or the linker.
+    src = Path(metadata['Dir'])
+    digest = hashlib.sha256()
+    for name in sorted(p.relative_to(src).as_posix() for p in src.rglob('*') if p.is_file()):
+        sha = hashlib.sha256((src / name).read_bytes()).hexdigest()
+        digest.update(f"{sha}  {metadata['Path']}@{version}/{name}\n".encode())
+    if 'h1:' + base64.b64encode(digest.digest()).decode() != checksum:
+        raise SystemExit(f'Unexpected Android dependency contents in {module}')
+    return metadata
+
+
+def private_copy(name, version, checksum):
+    module = f'github.com/sagernet/{name}'
+    metadata = checked_source(module, version, checksum)
     dest = folder / name
     # Copy file data, never hardlink or chmod shared dependencies.
     shutil.copytree(metadata['Dir'], dest, copy_function=shutil.copyfile)
-    target = dest / source
+    subprocess.run(['go', 'mod', 'edit', f'-modfile={modfile}', f'-replace={module}={dest}'], check=True)
+    return dest
+
+
+def patch(name, version, checksum, source, digest, old, new):
+    target = private_copy(name, version, checksum) / source
     data = target.read_bytes()
     if hashlib.sha256(data).hexdigest() != digest or data.count(old) != 1:
-        raise SystemExit(f'Unexpected {target.name} in {module}')
+        raise SystemExit(f'Unexpected {target.name} in {name}')
     target.write_bytes(data.replace(old, new))
-    subprocess.run(['go', 'mod', 'edit', f'-modfile={modfile}', f'-replace={module}={dest}'], check=True)
+
+
+def prepare_xray():
+    # The v26.10.31 tag is not a valid Go version for this module path.
+    xray = checked_source('github.com/xtls/xray-core', 'v1.260327.1-0.20261031132019-a4a3dff5b20c',
+                          'h1:XijTasBJ2fImHZo1GoAgSfHuDqloQGYHEADLy9CgrJ8=')
+    origin = json.loads(Path(xray['Info']).read_text()).get('Origin', {})
+    if origin.get('Hash') != 'a4a3dff5b20c2faae567b742c172c7b95e75c083':
+        raise SystemExit('Unexpected Xray v26.10.31 commit')
+    checked_source('github.com/sagernet/sing-box', 'v1.12.12',
+                   'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
+    checked_source('golang.org/x/net', 'v0.61.0',
+                   'h1:RR+6j/BTBCrggOLugxa+66R8FvoN6MHlzDlZIbN9YFw=')
+    checked_source('github.com/quic-go/qpack', 'v0.6.0',
+                   'h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=')
+    checked_source('velum/qpack051', 'v0.5.1',
+                   'h1:giqksBPnT/HDtZ6VhtFKgoLOWmlyo9Ei6u9PqzIMbhI=')
+
+    # Xray needs qpack 0.6, while the sing-box fork still calls DecodeFull
+    # from 0.5.1. Change only the import paths in the verified private fork.
+    quic = private_copy('quic-go', 'v0.52.0-sing-box-mod.3',
+                        'h1:ySqffGm82rPqI1TUPqmtHIYd12pfEGScygnOxjTL56w=')
+    old = b'"github.com/quic-go/qpack"'
+    for name in ('client', 'conn', 'headers', 'http_stream', 'request_writer', 'response_writer', 'server'):
+        path = quic / 'http3' / f'{name}.go'
+        data = path.read_bytes()
+        if data.count(old) != 1:
+            raise SystemExit(f'Unexpected qpack import in {path.name}')
+        path.write_bytes(data.replace(old, b'"velum/qpack051"'))
 
 
 if __name__ == '__main__':
     folder = Path(sys.argv[1]).resolve()
     modfile = folder / 'mobile.mod'
-    shutil.copyfile('go.mod', modfile)
-    shutil.copyfile('go.sum', folder / 'mobile.sum')
+    shutil.copyfile('xray.mod', modfile)
+    shutil.copyfile('xray.sum', folder / 'mobile.sum')
+    prepare_xray()
     patch('sing-tun', 'v0.7.3', 'h1:MFnAir+l24ElEyxdfwtY8mqvUUL9nPnL9TDYLkOmVes=',
           'stack_gvisor_filter.go', '9fc5164671a89a8aec5c2d9929af360e774a2a74f38364ac512d268ad23ede4b',
           b'\tw.LinkEndpoint.Attach(&networkDispatcherFilter',

@@ -4,13 +4,13 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root/mobile"
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
-# copytree preserves directory modes. Restore write access only inside our
-# private tree so it can be removed after the build.
+# copytree preserves read-only directory modes, even on a failed hash check.
+trap 'chmod -R u+w "$tmp"; rm -rf -- "$tmp"' EXIT
 python3 -I "$root/scripts/android-engine-mod.py" "$tmp"
-chmod -R u+w "$tmp"
-tags=with_utls,with_gvisor,with_quic,with_clash_api
+# sing-box 1.12.12 links x/net/http2's original Transport.connPool.
+tags=with_utls,with_gvisor,with_quic,with_clash_api,http2legacy
 if [[ ${1:-} == --test ]]; then
+  go vet -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay" ./...
   go test -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay" -race -count=1 ./...
   exit
 fi
@@ -28,8 +28,9 @@ build() {
   # for its pidfd_android.go workaround (Go issue 70508).
   CC="$cc" GOOS=android GOARCH="$arch" CGO_ENABLED=1 go build -mod=readonly -modfile="$tmp/mobile.mod" -trimpath \
     -tags "$tags" -buildmode=c-shared \
-    -ldflags '-s -w -checklinkname=0 -X github.com/sagernet/sing-box/constant.Version=1.12.12 -extldflags=-Wl,-z,max-page-size=16384' \
+    -ldflags '-s -w -checklinkname=0 -X github.com/sagernet/sing-box/constant.Version=1.12.12 -extldflags=-Wl,-z,max-page-size=16384,--no-undefined' \
     -o "$dest/libvelum.so" .
+  go version -m "$dest/libvelum.so" | grep -F $'\tdep\tgithub.com/xtls/xray-core\t'
   "$toolchain/llvm-nm" -D "$dest/libvelum.so" | grep ' T Java_app_velum_VpnEngine_start$'
 }
 build arm64-v8a arm64 aarch64-linux-android
