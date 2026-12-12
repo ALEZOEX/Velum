@@ -298,6 +298,35 @@ List<String?> routeWarnings(
   });
 }
 
+// Mirroring profile.BuildConfigWithOutbound, only domain and GeoSite rows
+// participate in hijacked DNS. An OS routing exclusion is not a DNS rule.
+String previewDns(List<RouteRule> rules, String domain) {
+  final query = _Criterion.rule(
+    validateRouteRule({
+      'type': 'domain',
+      'action': 'proxy',
+      'value': domain,
+    }, android: false),
+  );
+  for (final (index, rule) in rules.indexed) {
+    final number = index + 1;
+    if (rule['type'] == 'geosite') {
+      return 'DNS · нужен GeoSite «${rule['value']}» из правила №$number. '
+          'Симуляция не читает содержимое базы.';
+    }
+    if (rule['type'] != 'domain' || !_Criterion.rule(rule).covers(query))
+      continue;
+    final path = switch (rule['action']) {
+      'proxy' => 'через прокси',
+      'direct' => 'прямой резолвер',
+      'block' => 'отказ без запроса к резолверу',
+      _ => throw const FormatException('Неизвестное действие правила DNS.'),
+    };
+    return 'DNS · $path по правилу №$number (${rule['value']}).';
+  }
+  return 'DNS · через прокси по умолчанию. Прямые исключения не меняют DNS.';
+}
+
 String previewRoute(
   List<RouteRule> rules, {
   String domain = '',

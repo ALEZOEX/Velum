@@ -252,7 +252,7 @@ Future<void> showRoutePreview(
   RouteProfile profile,
 ) {
   final values = <String, String>{};
-  String? result, error;
+  String? result, dns, error;
   final enabled = profile.mode == 'rules';
   return showDialog<void>(
     context: context,
@@ -263,6 +263,7 @@ Future<void> showRoutePreview(
           if (result != null || error != null) {
             refresh(() {
               result = null;
+              dns = null;
               error = null;
             });
           }
@@ -299,6 +300,7 @@ Future<void> showRoutePreview(
               ),
             if (result != null)
               Text(result!, style: Theme.of(context).textTheme.titleMedium),
+            if (dns != null) Text(dns!),
             if (error != null) _error(context, error!),
           ],
           'Проверить',
@@ -314,7 +316,15 @@ Future<void> showRoutePreview(
                 process: values['process'] ?? '',
                 exclusions: client.exclusions,
               );
-              refresh(() => result = message);
+              final domain = values['domain']?.trim() ?? '';
+              final resolution = domain.isEmpty
+                  ? null
+                  : previewDns(enabled ? profile.rules : [], domain);
+              refresh(() {
+                result = message;
+                dns = resolution;
+                error = null;
+              });
             } on FormatException catch (e) {
               refresh(() => error = e.message);
             }

@@ -126,6 +126,37 @@ void main() {
     expect(conflict, isNot(contains('Напрямую')));
   });
 
+  test('DNS explains the first domain match, independently of IP or port', () {
+    final rules = [
+      rule('port', '443'),
+      rule('geoip', 'ru'),
+      rule('domain', 'a.example.org', 'proxy'),
+      direct,
+    ];
+    expect(
+      previewDns(rules, 'A.EXAMPLE.ORG'),
+      contains('через прокси по правилу №3'),
+    );
+    expect(
+      previewDns(rules, 'b.example.org'),
+      contains('прямой резолвер по правилу №4'),
+    );
+    expect(
+      previewDns([rule('domain', 'example.org')], 'a.example.org'),
+      contains('без запроса'),
+    );
+    expect(
+      previewDns([rule('geosite', 'google'), direct], 'example.org'),
+      contains('нужен GeoSite'),
+    );
+    expect(
+      previewDns([direct, rule('geosite', 'google')], 'example.org'),
+      contains('резолвер по правилу №1'),
+    );
+    expect(previewDns([direct], 'otherexample.org'), contains('по умолчанию'));
+    expect(() => previewDns([], 'wrong domain'), throwsFormatException);
+  });
+
   testWidgets('global skips stored rules but still checks direct exclusions', (
     tester,
   ) async {
@@ -157,6 +188,10 @@ void main() {
       await tester.tap(find.text('Проверить'));
       await tester.pumpAndSettle();
       expect(find.text(answer), findsOneWidget);
+      expect(
+        find.textContaining('DNS · через прокси по умолчанию'),
+        findsOneWidget,
+      );
     }
   });
 }
