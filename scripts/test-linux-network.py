@@ -371,12 +371,13 @@ def check_destination_rules(api, folder, baseline, datasets=None):
         finally:
             conn.close()
 
-    def udp(expected, stun=False):
+    def udp(expected, stun=False, address=target):
         # STUN binding request or a distinct, unclassified datagram.
         packet = (b'\x00\x01\x00\x00\x21\x12\xa4\x42' if stun else b'route-check:') + secrets.token_bytes(12)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        family = socket.AF_INET6 if ':' in address else socket.AF_INET
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
             sock.settimeout(4 if expected else 1)
-            sock.connect((target, 8080))
+            sock.connect((address, 8080))
             sock.send(packet)
             try:
                 reply = sock.recv(256)
@@ -386,6 +387,35 @@ def check_destination_rules(api, folder, baseline, datasets=None):
                 blocked.append(packet.hex())
             else:
                 assert expected and reply == packet + expected.encode('ascii'), reply
+
+    # Mirror RoutePreset.expand, switching on one live server. Verify source
+    # addresses reported by both recipients instead of trusting 'running'.
+    def switch(action, resources):
+        rows = [*resources, *[('protocol', proto, action) for proto in ('tcp', 'udp')]]
+        result = api('connect', {
+            'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
+            'exclusions': [target + '/32', 'fd00:19::/64'],
+            'settings': {'routeMode': 'rules', 'rules': [
+                {'type': t, 'value': v, 'action': a} for t, v, a in rows]}})
+        assert result['state'] == 'running', result['state']
+    switch('proxy', [])
+    tcp(target)
+    udp(target)
+    udp('fd00:19::2', address='fd00:19::2')
+    switch('proxy', [('cidr', 'fd00:19::/64', 'direct'), ('ip', target, 'direct')])
+    tcp(direct)
+    udp(direct)
+    udp('fd00:18::1', address='fd00:19::2')
+    tcp(other, other)
+    switch('direct', [('ip', target, 'proxy')])
+    tcp(target)
+    udp(target)
+    tcp(direct, other)
+    tcp('fd00:18::1', 'fd00:19::2')
+    udp('fd00:18::1', address='fd00:19::2')
+    assert api('disconnect', {})['state'] == 'disconnected'
+    assert routing_snapshot() == baseline, 'preset switch leaked a route or policy rule'
+    print('PASS same-server policy replacements, TCP/UDP IPv4/IPv6 source addresses', flush=True)
 
     if datasets:
         with policy('verified GeoIP and Epic GeoSite',
@@ -515,10 +545,13 @@ def peer(folder):
                 server.receipts = folder / 'origin.log'
             servers.append(server)
             threading.Thread(target=server.serve_forever, daemon=True).start()
-        echo = socketserver.UDPServer(('198.19.0.2', 8080), RouteEcho)
-        echo.receipts = folder / 'udp.log'
-        servers.append(echo)
-        threading.Thread(target=echo.serve_forever, daemon=True).start()
+        class IPv6Echo(socketserver.UDPServer):
+            address_family = socket.AF_INET6
+        for cls, address in [(socketserver.UDPServer, '198.19.0.2'), (IPv6Echo, 'fd00:19::2')]:
+            echo = cls((address, 8080), RouteEcho)
+            echo.receipts = folder / 'udp.log'
+            servers.append(echo)
+            threading.Thread(target=echo.serve_forever, daemon=True).start()
         dns = http.server.ThreadingHTTPServer(('1.1.1.1', 443), DoH)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(folder / 'cert.pem', folder / 'key.pem')
