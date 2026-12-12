@@ -190,6 +190,51 @@ void main() {
     });
   }
 
+  testWidgets('session traffic labels distinguish VPN from app counters', (
+    tester,
+  ) async {
+    prepare();
+    await mount(tester, const Size(320, 568), scale: 1.75);
+    Future<void> poll(Object? traffic, {String state = 'running'}) async {
+      status = {
+        'state': state,
+        'uptimeSeconds': 10,
+        'verified': false,
+        'traffic': traffic,
+      };
+      await client.refresh();
+      await tester.pumpAndSettle();
+    }
+
+    await poll({'source': 'tun', 'bytes': 2048});
+    expect(find.text('Трафик VPN-интерфейса за сеанс · 2 КБ'), findsOneWidget);
+    expect(find.textContaining('служебные запросы'), findsNothing);
+    expect(find.text('Доступ в интернет не проверен'), findsOneWidget);
+    const app = {'source': 'uid', 'bytes': 1048576};
+    await poll(app);
+    expect(find.textContaining('Трафик VPN'), findsNothing);
+    expect(find.text('Трафик Velum (UID) за сеанс · 1.0 МБ'), findsOneWidget);
+    expect(find.textContaining('служебные запросы'), findsOneWidget);
+    expect(find.textContaining('↑'), findsNothing);
+    expect(find.textContaining('↓'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await poll(app, state: 'reconnecting');
+    expect(find.textContaining('за сеанс'), findsNothing);
+
+    for (final invalid in [
+      null,
+      {'source': 'tun', 'bytes': -1},
+      {'source': 'uid', 'bytes': 0},
+      {'source': 'tun', 'bytes': '256'},
+      {'source': 'device', 'bytes': 4096},
+      {'bytes': 10},
+    ]) {
+      await poll(invalid);
+      expect(find.textContaining('за сеанс'), findsNothing);
+      expect(find.text('Туннель запущен'), findsOneWidget);
+    }
+  });
+
   testWidgets('loss of status hides stale traffic and only retries status', (
     tester,
   ) async {

@@ -10,11 +10,13 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.SystemClock
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
@@ -39,7 +41,8 @@ class VelumVpnService : VpnService() {
         val state: String = "disconnected",
         val error: String = "",
         val fingerprint: String = "",
-        val started: Long = 0
+        val started: Long = 0,
+        val traffic: SessionTraffic? = null
     )
     private data class Command(val generation: Long, val request: String, val reply: MethodChannel.Result)
     private data class Active(val body: String, val network: Network, val ip: String, val linkIndex: Int, val snapshot: Snapshot)
@@ -49,6 +52,8 @@ class VelumVpnService : VpnService() {
         private const val CONNECT = "app.velum.CONNECT"
         private const val STOP = "app.velum.STOP"
         private const val ID = 27841
+        private const val TUN_ADDRESS = "172.28.0.1"
+        private const val TUN_PREFIX = 30
         private val main = Handler(Looper.getMainLooper())
         private val worker = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
         // Android DNS may ignore interruption. Bound both wait time and the
@@ -64,6 +69,7 @@ class VelumVpnService : VpnService() {
 
         fun status(): String {
             val current = snapshot
+            val now = SystemClock.elapsedRealtime()
             return JSONObject().apply {
                 put("state", current.state)
                 put("error", current.error)
@@ -72,8 +78,17 @@ class VelumVpnService : VpnService() {
                 put("serviceMode", "android")
                 put("verified", false)
                 put("activeProfile", current.fingerprint)
-                put("uptimeSeconds", if (current.started == 0L) 0 else
-                    (SystemClock.elapsedRealtime() - current.started) / 1000)
+                put("uptimeSeconds", if (current.started == 0L) 0 else (now - current.started) / 1000)
+                current.traffic?.let { meter ->
+                    meter.bytes(now)?.let { bytes ->
+                        put("traffic", JSONObject().put("source", meter.source).put("bytes", bytes))
+                    }
+                    // Status also runs on the main looper. Sample off-thread,
+                    // only while the UI is polling and this profile is active.
+                    worker.execute {
+                        if (snapshot === current) meter.update(SystemClock.elapsedRealtime())
+                    }
+                }
             }.toString()
         }
 
@@ -121,6 +136,36 @@ class VelumVpnService : VpnService() {
     }
 
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+
+    @Suppress("DEPRECATION")
+    private fun startTraffic(): SessionTraffic? {
+        val uid = Process.myUid()
+        var bound: Pair<Network, String>? = null
+        return SessionTraffic.start(tun = {
+            if (Build.VERSION.SDK_INT < 31) return@start null
+            // Interface names are reused. Pin the Android network and verify
+            // ownership, name and tunnel address again on every sample.
+            val networks = bound?.let { arrayOf(it.first) } ?: connectivity.allNetworks
+            val link = networks.mapNotNull { network ->
+                val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || caps.ownerUid != uid) {
+                    return@mapNotNull null
+                }
+                val props = connectivity.getLinkProperties(network) ?: return@mapNotNull null
+                val matches = props.linkAddresses.any {
+                    it.address.hostAddress == TUN_ADDRESS && it.prefixLength == TUN_PREFIX
+                }
+                if (!matches) return@mapNotNull null
+                props.interfaceName?.takeIf { it.isNotBlank() }?.let { network to it }
+            }.singleOrNull() ?: return@start null
+            if (bound != null && link != bound) return@start null
+            bound = link
+            SessionTraffic.Counters(TrafficStats.getTxBytes(link.second), TrafficStats.getRxBytes(link.second))
+        }, uid = {
+            SessionTraffic.Counters(TrafficStats.getUidTxBytes(uid), TrafficStats.getUidRxBytes(uid))
+        })
+    }
+
     private val saved by lazy { LastSession(this) }
     private data class Tunnel(val descriptor: ParcelFileDescriptor, val mtu: Int, val ipv6: Boolean)
     private var tunnel: Tunnel? = null // worker owns the original FD until disconnect
@@ -303,7 +348,7 @@ class VelumVpnService : VpnService() {
                 existing.descriptor
             } else {
                 val builder = Builder().setSession("Velum").setMtu(mtu)
-                    .addAddress("172.28.0.1", 30).addRoute("0.0.0.0", 0)
+                    .addAddress(TUN_ADDRESS, TUN_PREFIX).addRoute("0.0.0.0", 0)
                     .addDnsServer("172.28.0.2").setUnderlyingNetworks(arrayOf(network))
                 if (ipv6) builder.addAddress("fdfe:7665:6c75::1", 126).addRoute("::", 0)
                 val fd = builder.establish() ?: error("no interface")
@@ -318,7 +363,8 @@ class VelumVpnService : VpnService() {
             if (desired != body) saved.save(body)
             val fingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(request.getString("uri").toByteArray()).take(8).joinToString("") { "%02x".format(it) }
-            val state = Snapshot("running", "", fingerprint, SystemClock.elapsedRealtime())
+            val state = Snapshot("running", "", fingerprint, SystemClock.elapsedRealtime(), startTraffic())
+            if (!current(id)) return
             active = Active(body, network, ip, index, state)
             desired = body
             failures = 0

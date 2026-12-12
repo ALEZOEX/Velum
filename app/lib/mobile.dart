@@ -382,22 +382,33 @@ class _ConnectionState extends State<_Connection> {
         ],
         if (active) ...[
           const SizedBox(height: 16),
-          DefaultTextStyle(
-            style: TextStyle(fontFamily: 'ArenaMono', color: colors.primary),
-            child: Wrap(
-              spacing: 20,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              children: [
-                if (client.uploadTotal != null)
-                  Text('↑ ${arenaBytes(client.uploadTotal)}'),
-                if (client.status['uptimeSeconds'] != null)
-                  Text(arenaDuration(client.uptimeSeconds)),
-                if (client.downloadTotal != null)
-                  Text('↓ ${arenaBytes(client.downloadTotal)}'),
-              ],
+          if (client.status['uptimeSeconds'] != null)
+            Text(
+              arenaDuration(client.uptimeSeconds),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                inherit: false,
+                fontFamily: 'ArenaMono',
+                color: colors.primary,
+              ),
             ),
-          ),
+          if (client.status['traffic']
+              case {'source': final String source, 'bytes': final int bytes}
+              when bytes > 0 && (source == 'tun' || source == 'uid')) ...[
+            const SizedBox(height: 8),
+            Text(
+              source == 'tun'
+                  ? 'Трафик VPN-интерфейса за сеанс · ${arenaBytes(bytes)}'
+                  : 'Трафик Velum (UID) за сеанс · ${arenaBytes(bytes)}',
+              textAlign: TextAlign.center,
+            ),
+            if (source == 'uid')
+              Text(
+                'Весь трафик приложения, включая служебные запросы.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+          ],
         ],
         const SizedBox(height: 28),
         if (client.connecting && client.activeProfile.isEmpty)
