@@ -120,6 +120,17 @@ func tunPlan(in map[string]any, index int, mark uint32) ([]tunObject, error) {
 			}
 			ranges = next
 		}
+		// In the family without a pinned endpoint the route is still /0.
+		// The early lookup suppresses /0, allowing a connected prefix or
+		// a host route in main to sidestep the core (including AllowedIPs).
+		// Use two /1 routes so both families reach the same policy first.
+		if len(ranges) == 1 && ranges[0] == base {
+			other := netip.MustParsePrefix("128.0.0.0/1")
+			if family == unix.AF_INET6 {
+				other = netip.MustParsePrefix("8000::/1")
+			}
+			ranges = []netip.Prefix{netip.PrefixFrom(base.Addr(), 1), other}
+		}
 		for _, prefix := range ranges {
 			objects = append(objects, tunRoute(prefix, index, mark))
 		}

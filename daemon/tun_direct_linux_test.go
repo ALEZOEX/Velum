@@ -203,3 +203,34 @@ func TestTUNDirectDNSReturnScope(t *testing.T) {
 		}
 	}
 }
+
+// A /0-only plan loses the early lookup to suppress_prefixlength 0. Check
+// coverage on both sides of the high bit for both transport families.
+func TestTUNUnsuppressedDualStackRoutes(t *testing.T) {
+	for _, transport := range []string{"198.18.0.2/32", "fd00:18::2/128"} {
+		in, err := linuxTUNInbound(tunTestConfig(t, true))
+		mustF2(t, err)
+		in["route_exclude_address"] = []string{transport}
+		objects, err := tunPlan(in, 12, 123456)
+		mustF2(t, err)
+		for _, raw := range []string{"10.1.1.1", "198.19.0.2", "2001:db8::1", "fd00:19::2"} {
+			ip := netip.MustParseAddr(raw)
+			hits := 0
+			for _, o := range objects {
+				if o.Kind != "route" || o.Wire[1] == 0 {
+					continue
+				}
+				attrs, err := tunAttrs(o.Wire)
+				mustF2(t, err)
+				addr, ok := netip.AddrFromSlice(attrs[unix.RTA_DST])
+				if ok && netip.PrefixFrom(addr, int(o.Wire[1])).Contains(ip) &&
+					tunValue(attrs, unix.RTA_OIF) == 12 && tunValue(attrs, unix.RTA_TABLE) == linuxTUNTable && o.marked(123456) {
+					hits++
+				}
+			}
+			if hits != 1 {
+				t.Fatalf("%s via %s: got %d unsuppressed TUN routes", raw, transport, hits)
+			}
+		}
+	}
+}

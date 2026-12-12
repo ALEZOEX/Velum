@@ -23,6 +23,11 @@ src = Path(__file__).resolve().parents[1]
 lab = runpy.run_path(str(src / "scripts/test-linux-network.py"))
 
 
+# Both connected prefixes and more specific main-table routes must stay
+# behind the tunnel, even for the family opposite the transport endpoint.
+OUTSIDE = ("198.19.0.2", "fd00:19::2", "198.18.0.3", "fd00:18::3")
+
+
 def origin():
     lab["require_isolation"](is_peer=True)
 
@@ -31,7 +36,7 @@ def origin():
 
     with contextlib.ExitStack() as stack:
         # Listener pairs on the physical test network and behind the peer.
-        for host in ("::1", "fd00:19::2", "198.19.0.2", "127.0.0.1"):
+        for host in ("::1", "127.0.0.1", *OUTSIDE):
             server_type = IPv6Server if ":" in host else http.server.ThreadingHTTPServer
             server = stack.enter_context(server_type((host, 8080), lab["Origin"]))
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -104,6 +109,8 @@ def isolated():
             "link set lab0 up",
             "addr add 198.18.0.1/24 dev lab0",
             "-6 addr add fd00:18::1/64 dev lab0 nodad",
+            "route add 198.19.0.2/32 via 198.18.0.2",
+            "-6 route add fd00:19::2/128 via fd00:18::2",
             "route add default via 198.18.0.2",
             "-6 route add default via fd00:18::2",
         ]:
@@ -113,6 +120,8 @@ def isolated():
             "link set lab1 up",
             "addr add 198.18.0.2/24 dev lab1",
             "-6 addr add fd00:18::2/64 dev lab1 nodad",
+            "addr add 198.18.0.3/24 dev lab1",
+            "-6 addr add fd00:18::3/64 dev lab1 nodad",
             "addr add 198.19.0.2/32 dev lo",
             "-6 addr add fd00:19::2/128 dev lo nodad",
         ]:
@@ -165,7 +174,7 @@ def isolated():
             [*net, sys.executable, str(Path(__file__).resolve()), "--origin"]
         )
         children.append(http_peer)
-        wait(lambda: run(*net, "ss", "-ntl").count(":8080") == 4, http_peer)
+        wait(lambda: run(*net, "ss", "-ntl").count(":8080") == len(OUTSIDE) + 2, http_peer)
         token = secrets.token_hex(32)
         tokenfile = Path("/run/token")
         tokenfile.write_text(token)
@@ -211,10 +220,12 @@ def isolated():
 
         wait(lambda: api("status"), service)
 
-        outside = ("198.19.0.2", "fd00:19::2")
-        for host in outside:
-            nonce = secrets.token_hex(12)
-            assert lab["http_proof"](host, nonce)["path"] == "/" + nonce
+        def check_physical():
+            for host in OUTSIDE:
+                nonce = secrets.token_hex(12)
+                assert lab["http_proof"](host, nonce)["path"] == "/" + nonce
+
+        check_physical()
 
         def proof():
             # WireGuard retries an unanswered handshake after 5 s plus jitter.
@@ -263,7 +274,8 @@ def isolated():
                 status["state"] == "running" and status["activeProfile"] == fingerprint
             )
             proof()
-            for host in outside:
+            for host in OUTSIDE:
+                selected = run("ip", "-6" if ":" in host else "-4", "route", "get", host)
                 try:
                     lab["http_proof"](host, secrets.token_hex(12), timeout=2)
                 except (
@@ -272,8 +284,10 @@ def isolated():
                     urllib.error.URLError,
                     http.client.RemoteDisconnected,
                 ):
+                    assert "velum0" in selected, (endpoint, host, selected)
                     continue
-                raise AssertionError("physical origin reachable outside AllowedIPs")
+                raise AssertionError(("physical origin reachable outside AllowedIPs",
+                                      endpoint, host, selected))
             index = socket.if_nametoindex("velum0")
             unsafe = {
                 **settings,
@@ -312,6 +326,7 @@ def isolated():
             assert not list(Path("/run").glob("velum*/config.json"))
             api("disconnect", {})
             wait(lambda: lab["routing_snapshot"]() == baseline, service)
+            check_physical()
             print(
                 "PASS TUN, IPv4/IPv6 HTTP nonce, direct rejection and clean rollback for",
                 endpoint,
