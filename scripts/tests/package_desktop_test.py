@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Exercise the desktop archive CLI with inert x64 header fixtures."""
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PACKAGER = ROOT / 'scripts/package-desktop.py'
+ELF = b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00' + bytes(44)
+PE = b'MZ' + bytes(58) + b'\x40\0\0\0PE\0\0\x64\x86'
+TAGS = b'build\t-tags=with_utls,with_quic,with_clash_api'
+FD = b'json:"file_descriptor,omitempty"'
+
+
+class PackageTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.gui = self.root / 'GUI release'
+        self.bin = self.root / 'bin'
+        self.output = self.root / 'output'
+        self.bin.mkdir()
+        self.output.mkdir()
+        for path in ('data/icudtl.dat', 'data/flutter_assets/AssetManifest.bin',
+                     'data/flutter_assets/NativeAssetsManifest.json', 'data/flutter_assets/NOTICES.Z',
+                     'data/flutter_assets/assets/icons/LICENSE', 'data/flutter_assets/assets/fonts/LICENSE',
+                     'data/flutter_assets/FontManifest.json', 'data/flutter_assets/assets/fonts/NotoSans-Regular.ttf',
+                     'data/flutter_assets/assets/tray/tray_running.png', 'data/flutter_assets/assets/tray/tray_error.png',
+                     'data/flutter_assets/assets/tray/tray_connecting.png',
+                     'data/flutter_assets/assets/tray/tray_disconnected.png',
+                     'lib/libapp.so', 'lib/libflutter_linux_gtk.so', 'lib/libfile_selector_linux_plugin.so',
+                     'lib/libcnativeapi.so', 'flutter_windows.dll', 'data/app.so',
+                     'file_selector_windows_plugin.dll', 'cnativeapi.dll', 'native_assets.json'):
+            file = self.gui / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b'asset')
+        (self.gui / 'velum').write_bytes(ELF)
+        (self.gui / 'velum.exe').write_bytes(PE)
+        for name in ('velumd', 'xray'):
+            (self.bin / name).write_bytes(ELF)
+            (self.bin / (name + '.exe')).write_bytes(PE)
+        (self.bin / 'sing-box').write_bytes(ELF + TAGS + b',with_gvisor\n' + FD)
+        (self.bin / 'sing-box.exe').write_bytes(PE + TAGS + b'\n')
+        for name in ('LICENSE.sing-box', 'LICENSE.xray', 'LICENSE.xray.exe', 'LICENSE.wintun',
+                     'daemon.log', 'token'):
+            (self.bin / name).write_text(name)
+
+    def build(self, target, failure=None):
+        result = subprocess.run(
+            [sys.executable, str(PACKAGER), target, '--bundle', str(self.gui),
+             '--bin-dir', str(self.bin), '--output-dir', str(self.output)],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        if failure is not None:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(failure, result.stderr)
+            return
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = self.output / ('velum-linux-x64.tar.gz' if target == 'linux' else 'velum-windows-x64.zip')
+        self.assertEqual(result.stdout.strip(), hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name)
+        return path
+
+    def test_linux_executable_modes_and_service_layout(self):
+        with tarfile.open(self.build('linux')) as package:
+            for name in ('velum', 'bin/velumd', 'bin/sing-box', 'bin/xray',
+                         'scripts/init-client.py', 'scripts/install-linux-service.sh',
+                         'scripts/uninstall-linux-service.sh', 'scripts/linux_service_installer.py',
+                         'packaging/linux/velum-service-control'):
+                self.assertEqual(package.getmember('bundle/' + name).mode, 0o755)
+            for name in ('LICENSE', 'NOTICE', 'docs/packaging.md', 'docs/linux-service.md',
+                         'packaging/linux/app.velum.service.policy', 'bin/LICENSE.sing-box',
+                         'bin/LICENSE.xray', 'data/flutter_assets/NOTICES.Z', 'lib/libcnativeapi.so'):
+                self.assertEqual(package.getmember('bundle/' + name).mode, 0o644)
+            self.assertEqual(package.extractfile('bundle/bin/velumd').read(), ELF)
+            for member in package:
+                self.assertTrue(member.name == 'bundle' or member.name.startswith('bundle/'))
+                self.assertIn(member.mode, (0o644, 0o755))
+                self.assertFalse(member.name.endswith(('.exe', '.dll', '.log', '/token', 'native_assets.json')))
+
+    def test_windows_gui_daemon_and_licenses(self):
+        with zipfile.ZipFile(self.build('windows')) as package:
+            self.assertIsNone(package.testzip())
+            self.assertEqual(package.read('velum.exe'), PE)
+            for name in ('bin/velumd.exe', 'bin/sing-box.exe', 'bin/xray.exe',
+                         'bin/LICENSE.xray.exe', 'bin/LICENSE.sing-box', 'bin/LICENSE.wintun',
+                         'LICENSE', 'NOTICE', 'docs/windows.md', 'docs/windows-service-acl.md',
+                         'README-WINDOWS.txt', 'scripts/install-windows-service.ps1',
+                         'data/app.so', 'cnativeapi.dll', 'flutter_windows.dll'):
+                self.assertIn(name, package.namelist())
+            for name in ('bin/xray', 'bin/velumd', 'bin/daemon.log', 'bin/token', 'lib/libapp.so',
+                         'native_assets.json', 'scripts/install-linux-service.sh'):
+                self.assertNotIn(name, package.namelist())
+
+    def test_missing_input_preserves_previous_archive(self):
+        output = self.build('linux')
+        original = output.read_bytes()
+        for path in (self.bin / 'xray', self.bin / 'LICENSE.xray',
+                     self.gui / 'lib/libapp.so', self.gui / 'data/flutter_assets/NOTICES.Z'):
+            with self.subTest(path=path):
+                data = path.read_bytes()
+                path.unlink()
+                self.build('linux', path.name)
+                self.assertEqual(output.read_bytes(), original)
+                path.write_bytes(data)
+
+    def test_incompatible_core_or_executable_is_rejected(self):
+        for target, name, data, error in (
+            ('linux', 'sing-box', ELF + TAGS + b'\n' + FD, 'with_gvisor'),
+            ('linux', 'sing-box', ELF + TAGS + b',with_gvisor\n', 'FD adapter'),
+            ('windows', 'sing-box.exe', PE + TAGS + b'\n' + FD, 'FD adapter'),
+            ('windows', 'sing-box.exe', PE + TAGS + b',with_gvisor\n', 'tags'),
+            ('windows', 'velumd.exe', ELF, 'windows x64'),
+        ):
+            with self.subTest(target=target, file=name, error=error):
+                (self.bin / name).write_bytes(data)
+                self.build(target, error)
+
+    def test_unexpected_asset_is_not_published(self):
+        (self.gui / 'data/flutter_assets/token').write_bytes(b'local-only')
+        self.build('windows', 'Unexpected Flutter asset')
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    @unittest.skipIf(sys.platform == 'win32', 'Creating Windows symlinks may require elevation')
+    def test_symlink_cannot_copy_external_data(self):
+        (self.gui / 'data/flutter_assets/link').symlink_to(self.bin / 'token')
+        self.build('linux', 'Symbolic links')
+        self.assertEqual(list(self.output.iterdir()), [])
+
+
+if __name__ == '__main__':
+    unittest.main()
