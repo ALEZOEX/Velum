@@ -26,13 +26,17 @@ void main() {
   late VelumClient client;
   late Map<String, dynamic> status;
   late FutureOr<String> Function(Map<String, dynamic>) connect;
+  late FutureOr<String> Function() disconnect;
+  late FutureOr<String> Function() readStatus;
   final calls = <String>[];
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('velum-android-');
     calls.clear();
     status = stopped;
+    readStatus = () => jsonEncode(status);
     connect = (_) => jsonEncode(running);
+    disconnect = () => jsonEncode(stopped);
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
       if (call.method == 'directory') {
@@ -42,9 +46,9 @@ void main() {
       final body = jsonDecode(call.arguments as String) as Map<String, dynamic>;
       if (call.method != 'connect') expect(body, isEmpty);
       return switch (call.method) {
-        'status' => jsonEncode(status),
+        'status' => readStatus(),
         'connect' => connect(body),
-        'disconnect' => jsonEncode(stopped),
+        'disconnect' => disconnect(),
         'logs' => '{"entries":[{"level":"INFO","message":"example"}]}',
         _ => throw MissingPluginException(),
       };
@@ -147,6 +151,85 @@ void main() {
   );
 
   test(
+    'background retry restores and protects the saved profile until stopped',
+    () async {
+      await client.importText(profiles);
+      status = {
+        ...running,
+        'state': 'reconnecting',
+        'error': 'Нет доступной сети.',
+      };
+      await client.initialize();
+      expect(client.running, isFalse);
+      expect(client.message, 'Нет доступной сети.');
+      expect(client.selected, 1);
+      await client.activateProfile(0);
+      expect(client.selected, 1);
+      expect(
+        jsonDecode(
+          File('${directory.path}/profiles.json').readAsStringSync(),
+        )['selected'],
+        1,
+      );
+      await client.toggle();
+      expect(calls, ['directory', 'status', 'disconnect']);
+      expect(client.state, 'disconnected');
+      expect(client.selected, 1);
+    },
+  );
+
+  test(
+    'always-on refusal keeps the background retry visible and stoppable',
+    () async {
+      status = {...running, 'state': 'reconnecting'};
+      await client.initialize();
+      const message = 'Сначала отключите постоянный VPN в настройках Android.';
+      disconnect = () =>
+          throw PlatformException(code: 'vpn_error', message: message);
+      await client.toggle();
+      expect(client.state, 'reconnecting');
+      expect(client.message, message);
+      expect(client.busy, isFalse);
+      disconnect = () => jsonEncode(stopped);
+      await client.toggle();
+      expect(client.state, 'disconnected');
+      expect(calls, [
+        'directory',
+        'status',
+        'disconnect',
+        'status',
+        'disconnect',
+      ]);
+    },
+  );
+
+  test(
+    'failed switch rechecks status even if an old status poll is in flight',
+    () async {
+      await client.importText(profiles);
+      status = running;
+      await client.initialize();
+      final oldStatus = Completer<String>();
+      readStatus = () {
+        readStatus = () => jsonEncode(stopped);
+        return oldStatus.future;
+      };
+      final poll = client.refresh();
+      connect = (_) => throw PlatformException(
+        code: 'vpn_error',
+        message: 'Смена не выполнена',
+      );
+      await client.activateProfile(0);
+      oldStatus.complete(jsonEncode(running));
+      await poll;
+      expect(client.running, isFalse);
+      expect(client.state, 'disconnected');
+      expect(client.message, 'Смена не выполнена');
+      expect(client.selected, 1);
+    },
+  );
+
+  test(
     'failed handover that stopped the old tunnel clears stale running state',
     () async {
       await client.importText(profiles);
@@ -175,5 +258,17 @@ void main() {
     await client.toggle();
     expect(client.message, 'Некорректный ответ службы VPN.');
     expect(client.running, isFalse);
+  });
+
+  test('unknown service state never triggers a new connection', () async {
+    await client.importText(profiles);
+    status = {'state': 'unexpected'};
+    await client.initialize();
+    expect(client.state, 'offline');
+    status = running;
+    await client.toggle();
+    expect(client.running, isTrue);
+    expect(client.selected, 1);
+    expect(calls, ['directory', 'status', 'status']);
   });
 }

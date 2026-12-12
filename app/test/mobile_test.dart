@@ -14,6 +14,7 @@ void main() {
   late VelumClient client;
   final calls = <String>[];
   late Completer<Map<String, dynamic>> connected;
+  late Map<String, dynamic> status;
   const power = ValueKey('arena-power');
 
   setUpAll(() async {
@@ -33,10 +34,12 @@ void main() {
     directory = Directory.systemTemp.createTempSync('velum-mobile-');
     calls.clear();
     connected = Completer();
+    status = {'state': 'disconnected'};
     client = VelumClient.android(
       directory: directory,
       request: (method, body) async {
         calls.add(method);
+        if (method == 'status') return status;
         if (method == 'connect') return connected.future;
         if (method == 'logs') {
           return {
@@ -102,6 +105,123 @@ void main() {
       expect(find.text('VPN выключен'), findsOneWidget);
     },
   );
+
+  for (final state in ['connecting', 'reconnecting']) {
+    testWidgets('Android $state can be stopped once without a profile', (
+      tester,
+    ) async {
+      prepare();
+      client.profiles.clear();
+      client
+        ..state = state
+        ..status = {'verified': true, 'uptimeSeconds': 10}
+        ..message = 'Нет доступной сети.';
+      await mount(tester, const Size(320, 568), scale: 1.3);
+      expect(find.text('Нет доступной сети.'), findsOneWidget);
+      expect(find.text('00:00:10'), findsNothing);
+      expect(find.text('Туннель запущен'), findsNothing);
+      expect(find.text('Соединение проверено'), findsNothing);
+      expect(
+        find.text(
+          state == 'connecting' ? 'Подключение…' : 'Повторное подключение…',
+        ),
+        findsOneWidget,
+      );
+      final button = find.byKey(power);
+      expect(tester.getSemantics(button).label, 'Отключить VPN');
+      expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(48));
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await tester.tap(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(calls, ['disconnect']);
+      expect(find.text('Добавьте сервер'), findsOneWidget);
+    });
+  }
+
+  testWidgets('loss of status hides stale traffic and only retries status', (
+    tester,
+  ) async {
+    prepare();
+    client
+      ..state = 'offline'
+      ..status = {'verified': true, 'uptimeSeconds': 10};
+    status = {'state': 'reconnecting', 'error': 'Нет доступной сети.'};
+    await mount(tester, const Size(360, 800));
+    expect(find.text('Статус VPN неизвестен'), findsOneWidget);
+    expect(find.text('00:00:10'), findsNothing);
+    expect(find.text('Соединение проверено'), findsNothing);
+    await tester.tap(find.byKey(power));
+    await tester.pumpAndSettle();
+    expect(calls, ['status']);
+    expect(find.text('Повторное подключение…'), findsOneWidget);
+    expect(find.text('Нет доступной сети.'), findsOneWidget);
+    await tab(tester, 1);
+    expect(tester.widget<ListTile>(find.byType(ListTile)).enabled, isFalse);
+    await tab(tester, 0);
+    await tester.tap(find.byKey(power));
+    await tester.tap(find.byKey(power));
+    await tester.pumpAndSettle();
+    expect(calls, ['status', 'disconnect']);
+    expect(find.text('VPN выключен'), findsOneWidget);
+  });
+
+  testWidgets('a failed switch from search shows the preserved session', (
+    tester,
+  ) async {
+    prepare();
+    client.profiles.add(parseProfile('trojan://fake@192.0.2.2:443#Берлин'));
+    status = {
+      'state': 'running',
+      'activeProfile': client.profiles.first.fingerprint,
+      'verified': false,
+    };
+    client
+      ..state = 'running'
+      ..status = status;
+    await mount(tester, const Size(360, 800));
+    await tab(tester, 1);
+    await tester.enterText(find.byType(TextField), 'Берлин');
+    await tester.pumpAndSettle();
+    expect(find.text('Хельсинки'), findsNothing);
+    await tester.tap(
+      find.descendant(of: find.byType(ListTile), matching: find.text('Берлин')),
+    );
+    await tester.pump();
+    connected.completeError(
+      const FormatException('Не удалось сменить сервер.'),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, ['connect', 'status']);
+    expect(client.selected, 0);
+    expect(find.text('Туннель запущен'), findsOneWidget);
+    expect(find.text('Соединение проверено'), findsNothing);
+    expect(find.text('Хельсинки'), findsOneWidget);
+    expect(find.text('Берлин'), findsNothing);
+    expect(find.text('Не удалось сменить сервер.'), findsWidgets);
+  });
+
+  testWidgets('a double tap across a quick stop cannot restart Android VPN', (
+    tester,
+  ) async {
+    prepare();
+    client.state = 'reconnecting';
+    await mount(tester, const Size(360, 800));
+    final button = find.byKey(power);
+    await tester.tap(button);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('VPN выключен'), findsOneWidget);
+    await tester.tap(button);
+    await tester.pump();
+    expect(calls, ['disconnect']);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(button);
+    await tester.pump();
+    expect(calls, ['disconnect', 'connect']);
+    connected.complete({'state': 'running', 'verified': false});
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('Android tap targets and accessibility labels', (tester) async {
     prepare();

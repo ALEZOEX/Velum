@@ -27,14 +27,24 @@ class _MobileServersState extends State<MobileServers> {
 
   Future<void> choose(Profile profile) async {
     final index = client.indexOf(profile);
-    if (index < 0 || client.busy) return;
+    if (index < 0 || client.profileSelectionLocked) return;
     if (index != client.selected || client.activeProfileMismatch) {
       final ok = await runMobileAction(
         context,
         () => client.activateProfile(index),
         command: client.running ? client : null,
       );
-      if (!mounted || !ok || client.indexOf(profile) != client.selected) return;
+      if (!mounted) return;
+      if (!ok) {
+        // The current search may hide the server Android kept running.
+        if (client.running &&
+            client.activeProfile.isNotEmpty &&
+            !client.activeProfileMismatch) {
+          widget.onSelected();
+        }
+        return;
+      }
+      if (client.indexOf(profile) != client.selected) return;
     }
     widget.onSelected();
   }
@@ -45,7 +55,7 @@ class _MobileServersState extends State<MobileServers> {
         context,
         'Удалить сервер «${profile.name}»?',
       );
-      if (!mounted || !confirmed || client.busy) return;
+      if (!mounted || !confirmed || client.profileSelectionLocked) return;
       final index = client.indexOf(profile);
       if (index < 0 || client.running && client.selected == index) return;
       await runMobileAction(context, () => client.remove(index));
@@ -113,6 +123,17 @@ class _MobileServersState extends State<MobileServers> {
             ),
           ),
         ),
+        if (client.connecting || client.state == 'offline')
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Text(
+                client.connecting
+                    ? 'Чтобы сменить сервер, остановите подключение на вкладке VPN.'
+                    : 'Для смены сервера обновите статус на вкладке VPN.',
+              ),
+            ),
+          ),
         if (profiles.isEmpty)
           const SliverToBoxAdapter(
             child: Center(child: Text('Ничего не найдено')),
@@ -138,7 +159,7 @@ class _MobileServersState extends State<MobileServers> {
                   ),
                   selected: selected,
                   selectedTileColor: colors.primary.withValues(alpha: .06),
-                  enabled: !client.busy,
+                  enabled: !client.profileSelectionLocked,
                   onTap: () => choose(profile),
                   title: Text(
                     '${profile.favorite ? "★ " : ""}${profile.name}',
@@ -167,7 +188,9 @@ class _MobileServersState extends State<MobileServers> {
                       ),
                       PopupMenuItem(
                         value: 'remove',
-                        enabled: !client.busy && !(selected && client.running),
+                        enabled:
+                            !client.profileSelectionLocked &&
+                            !(selected && client.running),
                         child: const Text('Удалить'),
                       ),
                     ],
@@ -201,7 +224,12 @@ class MobileSubscriptions extends StatelessWidget {
       context,
       'Удалить подписку «${sub.title}» и все её серверы?',
     );
-    if (!context.mounted || !confirmed || client.busy || isActive(sub)) return;
+    if (!context.mounted ||
+        !confirmed ||
+        client.profileSelectionLocked ||
+        isActive(sub)) {
+      return;
+    }
     await runMobileAction(context, () => client.removeSubscription(sub.id));
   }
 
@@ -276,7 +304,10 @@ class MobileSubscriptions extends StatelessWidget {
                     IconButton(
                       tooltip: 'Удалить подписку',
                       icon: const ArenaGlyph('Trash2', size: 20),
-                      onPressed: updating || client.busy || isActive(sub)
+                      onPressed:
+                          updating ||
+                              client.profileSelectionLocked ||
+                              isActive(sub)
                           ? null
                           : () => remove(context, sub),
                     ),

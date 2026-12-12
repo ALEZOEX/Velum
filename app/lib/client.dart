@@ -184,6 +184,13 @@ class VelumClient extends ChangeNotifier {
   }
 
   bool get running => state == 'running';
+  bool get connecting => state == 'connecting' || state == 'reconnecting';
+  bool get disconnecting =>
+      state == 'disconnecting' || (busy && _vpnRequested == false);
+  // During a background retry Android still owns the previous profile.
+  bool get profileSelectionLocked =>
+      busy ||
+      (androidVpn && (connecting || disconnecting || state == 'offline'));
   bool get proxyInboundActive => running && (mode == 'proxy' || mode.isEmpty);
   String get engineState =>
       status['engineState'] as String? ?? (running ? 'running' : 'stopped');
@@ -203,7 +210,7 @@ class VelumClient extends ChangeNotifier {
   String get activeProfile => status['activeProfile'] as String? ?? '';
   bool get activeProfileMismatch =>
       androidVpn &&
-      running &&
+      (running || connecting) &&
       activeProfile.isNotEmpty &&
       (profiles.isEmpty || profiles[selected].fingerprint != activeProfile);
   int indexOf(Profile profile) => profiles.indexWhere(
@@ -648,7 +655,7 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> activateProfile(int index) {
-    if (_closing || busy) return Future<void>.value();
+    if (_closing || profileSelectionLocked) return Future<void>.value();
     RangeError.checkValidIndex(index, profiles);
     if (index == selected && !activeProfileMismatch) {
       return Future<void>.value();
@@ -1253,6 +1260,16 @@ class VelumClient extends ChangeNotifier {
 
   Future<void> _refresh() async {
     _polling = true;
+    try {
+      await _readStatus();
+    } finally {
+      _polling = false;
+      notifyListeners();
+    }
+    await proxyIdle;
+  }
+
+  Future<void> _readStatus() async {
     final revision = _daemonRevision;
     try {
       final data = await _request('status');
@@ -1262,11 +1279,7 @@ class VelumClient extends ChangeNotifier {
       }
     } catch (_) {
       if (!_closing && revision == _daemonRevision) _markOffline();
-    } finally {
-      _polling = false;
-      notifyListeners();
     }
-    await proxyIdle;
   }
 
   // Android can keep the VPN running after the activity is destroyed.
@@ -1276,7 +1289,7 @@ class VelumClient extends ChangeNotifier {
     try {
       await select(index);
     } catch (_) {
-      if (running &&
+      if ((running || connecting) &&
           index < profiles.length &&
           profiles[index].fingerprint == activeProfile) {
         selected = index;
@@ -1517,14 +1530,14 @@ class VelumClient extends ChangeNotifier {
     // A second click may arrive before the disabled button is rendered.
     // Explicit disconnect() still supersedes an in-flight desktop command.
     if (busy) return _connectionWork;
+    if (androidVpn && state == 'offline') return refresh();
+    if (androidVpn && disconnecting) return _connectionWork;
     // A rejected command is not evidence that the tunnel is active. Only
     // fall back to the last intent when the daemon's state is unknown.
     final active =
         running ||
-        (!androidVpn &&
-            (state == 'connecting' ||
-                state == 'reconnecting' ||
-                (state == 'offline' && _vpnRequested == true)));
+        connecting ||
+        (!androidVpn && state == 'offline' && _vpnRequested == true);
     return active ? disconnect() : reconnect();
   }
 
@@ -1754,8 +1767,9 @@ class VelumClient extends ChangeNotifier {
     try {
       await action();
     } on FormatException catch (error) {
-      // A failed handover may also have stopped the old Android tunnel.
-      if (androidVpn && !_closing && !_polling) await _refresh();
+      // Only a post-command snapshot can confirm whether Android kept the
+      // previous tunnel. A poll started before the command is already stale.
+      if (androidVpn && !_closing) await _readStatus();
       if (!_closing) message = error.message;
     } catch (_) {
       if (!_closing) {

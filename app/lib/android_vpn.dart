@@ -6,6 +6,14 @@ import 'package:flutter/services.dart';
 import 'client.dart';
 
 const _vpn = MethodChannel('app.velum/vpn');
+const _states = {
+  'disconnected',
+  'connecting',
+  'running',
+  'reconnecting',
+  'disconnecting',
+  'error',
+};
 
 Future<VelumClient> createAndroidClient() async {
   final path = await _vpn.invokeMethod<String>('directory');
@@ -37,7 +45,7 @@ Future<Map<String, dynamic>> _request(
     if (data is Map<String, dynamic>) {
       if (method == 'logs') {
         if (data['entries'] is List) return data;
-      } else if (data['state'] is String &&
+      } else if (_states.contains(data['state']) &&
           data['mode'] is String? &&
           data['error'] is String? &&
           data['activeProfile'] is String? &&

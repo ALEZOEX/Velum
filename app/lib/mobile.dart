@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 
 import 'android_vpn.dart';
@@ -257,7 +258,7 @@ class _HomeState extends State<_Home> {
   }
 }
 
-class _Connection extends StatelessWidget {
+class _Connection extends StatefulWidget {
   const _Connection({
     required this.client,
     required this.onServers,
@@ -269,51 +270,75 @@ class _Connection extends StatelessWidget {
   final VoidCallback onImport;
 
   @override
+  State<_Connection> createState() => _ConnectionState();
+}
+
+class _ConnectionState extends State<_Connection> {
+  VelumClient get client => widget.client;
+  Timer? _doubleTap;
+
+  @override
+  void dispose() {
+    _doubleTap?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final profile = client.profiles.isEmpty
         ? null
         : client.profiles[client.selected];
-    final active = client.running;
-    final pending =
-        client.busy ||
-        const {
-          'connecting',
-          'reconnecting',
-          'disconnecting',
-        }.contains(client.state);
-    final offline = client.state == 'offline';
-    final needsProfile = profile == null && !active;
-    final title = switch (client.state) {
-      _ when client.busy => active ? 'Отключение…' : 'Подключение…',
+    final state = client.state;
+    final pending = client.busy || client.disconnecting;
+    final active = client.running && !pending;
+    final canStop = active || client.connecting;
+    final offline = state == 'offline';
+    final needsProfile = profile == null && !canStop;
+    final title = switch (state) {
+      _ when client.disconnecting => 'Отключение…',
+      _ when client.busy => client.running ? 'Смена сервера…' : 'Подключение…',
       'offline' => 'Статус VPN неизвестен',
       'running' when client.verified => 'Соединение проверено',
       'running' => 'Туннель запущен',
-      'connecting' || 'reconnecting' => 'Подключение…',
-      'disconnecting' => 'Отключение…',
+      'connecting' => 'Подключение…',
+      'reconnecting' => 'Повторное подключение…',
       'error' => 'Ошибка подключения',
       _ => needsProfile ? 'Добавьте сервер' : 'VPN выключен',
     };
 
     final power = Semantics(
+      container: true,
       button: true,
       enabled: !pending,
-      label: offline
+      label: pending
+          ? title
+          : offline
           ? 'Обновить статус'
           : needsProfile
           ? 'Добавить сервер'
-          : active
+          : canStop
           ? 'Отключить VPN'
           : 'Подключить VPN',
       child: ArenaOrb(
         running: active,
-        verified: client.verified,
+        verified: active && client.verified,
         busy: pending,
-        onPressed: offline
-            ? client.refresh
-            : needsProfile
-            ? onImport
-            : () => runMobileAction(context, client.toggle, command: client),
+        onPressed: () {
+          // Android can answer and repaint between the two taps. A second
+          // tap must not reverse the first command.
+          if (client.busy || client.state != state || _doubleTap != null) {
+            return;
+          }
+          _doubleTap = Timer(kDoubleTapTimeout, () => _doubleTap = null);
+          if (offline) {
+            client.refresh();
+          } else if (needsProfile) {
+            widget.onImport();
+          } else {
+            runMobileAction(context, client.toggle, command: client);
+          }
+        },
       ),
     );
     final details = Column(
@@ -334,6 +359,8 @@ class _Connection extends StatelessWidget {
           Text(
             offline
                 ? 'Нажмите, чтобы повторить проверку'
+                : client.connecting
+                ? 'Нажмите, чтобы остановить подключение'
                 : active && !client.verified
                 ? 'Доступ в интернет не проверен'
                 : needsProfile
@@ -373,14 +400,19 @@ class _Connection extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 28),
-        if (client.activeProfileMismatch)
+        if (client.connecting && client.activeProfile.isEmpty)
+          const Text('Ждём данные о сервере', textAlign: TextAlign.center)
+        else if (client.connecting &&
+            (profile == null || client.activeProfileMismatch))
+          const Text('Сервер отсутствует в списке', textAlign: TextAlign.center)
+        else if (client.activeProfileMismatch)
           OutlinedButton(
-            onPressed: onServers,
+            onPressed: widget.onServers,
             child: const Text('Выбрать другой сервер'),
           )
         else if (profile == null)
           FilledButton(
-            onPressed: onImport,
+            onPressed: widget.onImport,
             child: const Text('Добавить профиль'),
           )
         else
@@ -398,7 +430,7 @@ class _Connection extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
               trailing: const ArenaGlyph('ChevronRight', size: 20),
-              onTap: onServers,
+              onTap: widget.onServers,
             ),
           ),
       ],
