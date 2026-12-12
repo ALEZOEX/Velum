@@ -52,9 +52,7 @@ def check_executable(path, target):
 
 def check_core(path, target):
     # Inspect the Go build settings and TUN JSON field without launching sing-box.
-    tags = b'with_utls,with_quic,with_clash_api'
-    if target == 'linux':
-        tags += b',with_gvisor'
+    tags = b'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
     with path.open('rb') as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as data:
         if data.find(b'build\t-tags=' + tags + b'\n') == -1:
             raise ValueError(f'Expected sing-box build tags {tags.decode()} in {path}')

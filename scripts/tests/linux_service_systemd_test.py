@@ -86,7 +86,7 @@ def main():
     (repo / 'bin').mkdir()
     shutil.copyfile(args.daemon, repo / 'bin/velumd')
     os.chmod(repo / 'bin/velumd', 0o755)
-    for name, version in (('sing-box', 'sing-box version 1.12.12\nTags: with_utls,with_quic,with_clash_api,with_gvisor'), ('xray', 'Xray 26.10.31 F15 inert fixture')):
+    for name, version in (('sing-box', 'sing-box version 1.12.12\nTags: with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'), ('xray', 'Xray 26.10.31 F15 inert fixture')):
         file = repo / 'bin' / name
         file.write_text(f'#!/bin/bash\nif [[ $# == 1 && $1 == version ]]; then printf "%s\\n" "{version}"; exit 0; fi\nprintf "Refusing engine execution\\n" >&2\nexit 97\n')
         os.chmod(file, 0o755)

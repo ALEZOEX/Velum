@@ -48,7 +48,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $source.Sum -cne 'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=') {
             throw 'Unexpected sing-box module'
           }
-          go install -trimpath -ldflags '-s -w -X github.com/sagernet/sing-box/constant.Version=1.12.12' -tags 'with_utls,with_quic,with_clash_api' github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
+          go install -trimpath -ldflags '-s -w -X github.com/sagernet/sing-box/constant.Version=1.12.12' -tags 'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard' github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
           if ($LASTEXITCODE -ne 0) { throw 'Windows core build failed' }
           go build -C daemon -trimpath -ldflags '-s -w' -o "$env:GOBIN\velumd.exe" .
           if ($LASTEXITCODE -ne 0) { throw 'Windows daemon build failed' }

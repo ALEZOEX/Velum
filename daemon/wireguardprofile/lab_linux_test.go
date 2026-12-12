@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"velum/daemon/profile"
 )
 
 // Reject direct invocation before touching links or starting a core. The wrapper
@@ -297,6 +298,7 @@ func TestWireGuardLab(t *testing.T) {
 	const input = `[Interface]
 PrivateKey=%s
 Address=10.77.0.2/32,fd20::2/128
+DNS=10.77.0.1
 [Peer]
 PublicKey=%s
 PresharedKey=%s
@@ -304,23 +306,21 @@ Endpoint=198.18.0.2:51820
 AllowedIPs=10.77.0.1/32,fd20::1/128
 `
 	client := func(shared []byte) func() {
-		profile, err := Parse([]byte(fmt.Sprintf(input,
-			encode(clientKey.Bytes()), encode(serverKey.PublicKey().Bytes()), encode(shared))))
+		conf := fmt.Sprintf(input, encode(clientKey.Bytes()), encode(serverKey.PublicKey().Bytes()), encode(shared))
+		raw := Scheme + "198.18.0.2:51820/" + base64.RawURLEncoding.EncodeToString([]byte(conf))
+		cfg, err := BuildDesktopConfig(raw, false, "", profile.ConnectionSettings{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := profile.EndpointJSON("client")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return startBox(t, core, map[string]any{
-			"endpoints": []json.RawMessage{raw},
-			"inbounds": []any{
-				map[string]any{"type": "direct", "listen": "127.0.0.1", "listen_port": 18080, "override_address": "10.77.0.1", "override_port": 18088},
-				map[string]any{"type": "direct", "listen": "127.0.0.1", "listen_port": 18081, "override_address": "fd20::1", "override_port": 18088},
-			},
-			"route": map[string]string{"final": "client"},
-		}, 18080)
+		// There is no physical uplink in this namespace. Keep the desktop
+		// mixed inbound, add fixed local test targets, and retain its rules.
+		delete(cfg["route"].(map[string]any), "auto_detect_interface")
+		cfg["inbounds"] = append(cfg["inbounds"].([]any),
+			map[string]any{"type": "direct", "listen": "127.0.0.1", "listen_port": 18080, "override_address": "10.77.0.1", "override_port": 18088},
+			map[string]any{"type": "direct", "listen": "127.0.0.1", "listen_port": 18081, "override_address": "fd20::1", "override_port": 18088},
+			map[string]any{"type": "direct", "listen": "127.0.0.1", "listen_port": 18082, "override_address": "127.0.0.1", "override_port": 18089},
+			map[string]any{"type": "direct", "listen": "127.0.0.1", "listen_port": 18083, "override_address": "192.0.2.1", "override_port": 53})
+		return startBox(t, core, cfg, 18080)
 	}
 	const in4, in6 = "127.0.0.1:18080", "127.0.0.1:18081"
 	const out4, out6 = "127.0.0.1:18088", "[::1]:18088"
@@ -346,6 +346,9 @@ AllowedIPs=10.77.0.1/32,fd20::1/128
 	}
 	traffic()
 	t.Log("IPv4 and IPv6 TCP/UDP nonces returned")
+	transfer(t, "udp", "127.0.0.1:18089", "127.0.0.1:18082", true)
+	t.Log("reachable local origin outside AllowedIPs did not receive any packet")
+	verifyDesktopDNS(t)
 	link.paused.Store(true)
 	transfer(t, "udp", out6, in6, true)
 	if link.dropped.Load() == 0 {
@@ -354,4 +357,45 @@ AllowedIPs=10.77.0.1/32,fd20::1/128
 	link.paused.Store(false)
 	traffic()
 	t.Logf("TCP/UDP restored without restarting either peer, outer packets sent %d received %d blocked %d", link.sent.Load(), link.received.Load(), link.dropped.Load())
+}
+
+// The queried address is outside AllowedIPs. The DNS hijack must forward
+// the query through the protected 10.77.0.1 peer to the sole DNS server.
+func verifyDesktopDNS(t *testing.T) {
+	t.Helper()
+	origin, err := net.ListenPacket("udp4", "127.0.0.1:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer origin.Close()
+	client, err := net.Dial("udp4", "127.0.0.1:18083")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	until := time.Now().Add(4 * time.Second)
+	client.SetDeadline(until)
+	origin.SetDeadline(until)
+	q := []byte{0x42, 0x24, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 'v', 'p', 'n', 4, 't', 'e', 's', 't', 0, 0, 1, 0, 1}
+	if _, err = client.Write(q); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1024)
+	n, src, err := origin.ReadFrom(buf)
+	if err != nil || n < len(q) || !bytes.Equal(q[12:], buf[12:len(q)]) {
+		t.Fatal("DNS did not reach peer", err)
+	}
+	reply := bytes.Clone(q)
+	copy(reply[:2], buf[:2])
+	reply[2], reply[3], reply[7] = 0x81, 0x80, 1
+	answer := []byte{10, 77, 0, 9}
+	reply = append(reply, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4)
+	if _, err = origin.WriteTo(append(reply, answer...), src); err != nil {
+		t.Fatal(err)
+	}
+	n, err = client.Read(buf)
+	if err != nil || n < 12 || !bytes.Equal(q[:2], buf[:2]) || !bytes.Contains(buf[:n], answer) {
+		t.Fatal("missing DNS reply", err)
+	}
+	t.Log("intercepted DNS returned a synthetic answer through WireGuard")
 }
