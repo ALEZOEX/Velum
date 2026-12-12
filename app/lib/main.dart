@@ -6,6 +6,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'app_version.dart';
 import 'client.dart';
 import 'mobile.dart';
 import 'arena_style.dart';
@@ -355,7 +356,7 @@ class _HomeState extends State<Home> {
                                 const SizedBox(width: 10),
                                 const Flexible(
                                   child: Text(
-                                    'v0.2.0',
+                                    'v$appVersion',
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 12,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'android_protection.dart';
+import 'app_version.dart';
 import 'arena_icons.dart';
 import 'arena_settings.dart';
 import 'mobile_routing.dart';
@@ -215,6 +216,7 @@ class MobileSettings extends StatelessWidget {
           ]),
           appearance(context, 'Фон', 'patternId', ArenaSettings.patterns),
         ]),
+        Text('Velum v$appVersion', style: theme.textTheme.bodySmall),
       ],
     );
     return LayoutBuilder(
