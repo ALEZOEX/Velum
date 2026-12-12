@@ -410,6 +410,243 @@ class MobileSubscriptions extends StatelessWidget {
   final VelumClient client;
   final VoidCallback onImport;
 
+  // Old installations may contain arbitrary text in error and title fields.
+  // Never echo a subscription URL, authorization header or raw exception.
+  static final _credential = RegExp(
+    r'://|\b(?:basic|bearer)\s+|(?:token|password|secret|authorization|api[-_]?key)\s*[:=]',
+    caseSensitive: false,
+  );
+  static final _summary = RegExp(
+    r'^Импортировано \d{1,3} из \d{1,3}\. Пропущено дублей \d{1,3}\.$',
+  );
+  String _title(Subscription sub) =>
+      _credential.hasMatch(sub.title) ? 'Подписка' : sub.title;
+
+  String _failure(String error) {
+    final code = RegExp(r'^Подписка вернула HTTP (\d{3})\b').firstMatch(error);
+    if (code != null) {
+      return 'Обновление не удалось. Сервер вернул HTTP ${code[1]}.';
+    }
+    final row = RegExp(
+      r'^Импорт отменён\. Некорректная запись (\d{1,3} из \d{1,3})\.',
+    ).firstMatch(error);
+    if (row != null) {
+      return 'Импорт отменён. Некорректная запись ${row[1]}. Проверьте формат подписки.';
+    }
+    return 'Не удалось обновить подписку. Проверьте подключение и формат ответа.';
+  }
+
+  Future<void> _refresh(BuildContext context, Subscription sub) async {
+    if (client.updatingSubscriptions.contains(sub.id)) return;
+    var failed = false;
+    try {
+      await client.updateSubscription(sub.id);
+    } catch (_) {
+      failed = true;
+    }
+    if (!context.mounted) return;
+    final latest = client.subscriptions
+        .where((s) => s.id == sub.id)
+        .firstOrNull;
+    if (latest == null || latest.url != sub.url) return;
+    final String message;
+    if (failed || latest.error.isNotEmpty) {
+      message = _failure(latest.error);
+    } else if (latest.lastUpdated == null ||
+        latest.lastUpdated == sub.lastUpdated) {
+      message = 'Обновление не подтверждено.';
+    } else {
+      final count = client.profiles
+          .where((p) => p.subscriptionId == sub.id)
+          .length;
+      message = _summary.hasMatch(latest.importSummary)
+          ? 'Подписка обновлена. ${latest.importSummary}'
+          : 'Подписка обновлена. Серверы · $count';
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _options(BuildContext context, Subscription sub) async {
+    final form = GlobalKey<FormState>();
+    var name = _title(sub);
+    var minutes = '${sub.intervalMinutes}';
+    final initialAgent = _credential.hasMatch(sub.userAgent)
+        ? ''
+        : sub.userAgent;
+    var agent = initialAgent;
+    var saving = false;
+    String? error;
+
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, change) {
+          Future<void> save() async {
+            if (saving) return;
+            final invalid = form.currentState!.validateGranularly();
+            if (invalid.isNotEmpty) {
+              final field = invalid.first;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (field.mounted) Scrollable.ensureVisible(field.context);
+              });
+              return;
+            }
+            final current = client.subscriptions
+                .where((s) => s.id == sub.id)
+                .firstOrNull;
+            if (client.updatingSubscriptions.contains(sub.id)) {
+              change(() => error = 'Дождитесь завершения обновления.');
+              return;
+            }
+            if (current == null ||
+                current.url != sub.url ||
+                current.title != sub.title ||
+                current.userAgent != sub.userAgent ||
+                current.intervalMinutes != sub.intervalMinutes) {
+              change(
+                () => error = 'Подписка изменилась. Откройте настройки заново.',
+              );
+              return;
+            }
+            final interval = int.parse(minutes.trim());
+            if (name.trim() == _title(sub) &&
+                interval == sub.intervalMinutes &&
+                agent == initialAgent) {
+              Navigator.pop(context);
+              return;
+            }
+            change(() {
+              error = null;
+              saving = true;
+            });
+            try {
+              await client.configureSubscription(
+                sub.id,
+                title: name.trim() == _title(sub) ? null : name.trim(),
+                intervalMinutes: interval == sub.intervalMinutes
+                    ? null
+                    : interval,
+                userAgent: agent == initialAgent ? null : agent,
+              );
+              if (context.mounted) Navigator.pop(context);
+            } catch (_) {
+              if (!context.mounted) return;
+              change(() {
+                saving = false;
+                error = 'Не удалось сохранить параметры подписки.';
+              });
+            }
+          }
+
+          return PopScope(
+            canPop: !saving,
+            child: Dialog.fullscreen(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Form(
+                  key: form,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 16,
+                    children: [
+                      Text(
+                        'Настройки подписки',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      TextFormField(
+                        enabled: !saving,
+                        initialValue: name,
+                        decoration: const InputDecoration(
+                          labelText: 'Название',
+                          errorMaxLines: 5,
+                        ),
+                        onChanged: (value) => name = value,
+                        validator: (_) =>
+                            name.trim().isEmpty ||
+                                name.trim().length > 200 ||
+                                _credential.hasMatch(name)
+                            ? 'Введите имя до 200 символов без ссылок и ключей.'
+                            : null,
+                      ),
+                      TextFormField(
+                        enabled: !saving,
+                        keyboardType: TextInputType.number,
+                        initialValue: minutes,
+                        decoration: const InputDecoration(
+                          labelText: 'Интервал, мин',
+                          errorMaxLines: 4,
+                        ),
+                        onChanged: (value) => minutes = value,
+                        validator: (_) {
+                          final n = int.tryParse(minutes.trim(), radix: 10);
+                          return n == null || n < 15 || n > 10080
+                              ? 'Укажите от 15 до 10 080 минут.'
+                              : null;
+                        },
+                      ),
+                      const Text(
+                        'Интервал действует при включённом автообновлении в приложении.',
+                      ),
+                      TextFormField(
+                        enabled: !saving,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        initialValue: agent,
+                        decoration: const InputDecoration(
+                          labelText: 'User-Agent',
+                          errorMaxLines: 6,
+                        ),
+                        onChanged: (value) => agent = value,
+                        validator: (_) =>
+                            agent != initialAgent &&
+                                (agent.trim().isEmpty ||
+                                    agent.length > 256 ||
+                                    RegExp(r'[^\x20-\x7e]').hasMatch(agent) ||
+                                    _credential.hasMatch(agent))
+                            ? 'Введите до 256 печатных символов ASCII без ссылок и ключей.'
+                            : null,
+                      ),
+                      if (initialAgent != sub.userAgent)
+                        const Text(
+                          'Значение скрыто. Оставьте поле пустым, чтобы сохранить его.',
+                        ),
+                      const Text(
+                        'User-Agent отправляется провайдеру при загрузке подписки. Меняйте его только по инструкции провайдера. Не вводите пароли или токены.',
+                      ),
+                      if (error != null)
+                        Text(
+                          error!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: saving ? null : save,
+                        child: Text(saving ? 'Сохранение…' : 'Сохранить'),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: saving ? null : () => Navigator.pop(context),
+                        child: const Text('Отмена'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   bool isActive(Subscription sub) =>
       client.running &&
       client.profiles.isNotEmpty &&
@@ -418,7 +655,7 @@ class MobileSubscriptions extends StatelessWidget {
   Future<void> remove(BuildContext context, Subscription sub) async {
     final confirmed = await confirmRemoval(
       context,
-      'Удалить подписку «${sub.title}» и все её серверы?',
+      'Удалить подписку «${_title(sub)}» и все её серверы?',
     );
     if (!context.mounted ||
         !confirmed ||
@@ -443,7 +680,7 @@ class MobileSubscriptions extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       itemCount: client.subscriptions.length,
       separatorBuilder: (_, _) => const SizedBox(height: 12),
-      itemBuilder: (context, index) {
+      itemBuilder: (_, index) {
         final sub = client.subscriptions[index];
         final count = client.profiles
             .where((p) => p.subscriptionId == sub.id)
@@ -457,7 +694,34 @@ class MobileSubscriptions extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(sub.title, style: Theme.of(context).textTheme.titleMedium),
+                Text(
+                  _title(sub),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  children: [
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: updating ? null : () => _refresh(context, sub),
+                      icon: const Icon(Icons.refresh),
+                      label: Text(updating ? 'Обновление…' : 'Обновить'),
+                    ),
+                    IconButton(
+                      tooltip: 'Настройки подписки',
+                      style: IconButton.styleFrom(
+                        minimumSize: const Size.square(48),
+                      ),
+                      onPressed: updating ? null : () => _options(context, sub),
+                      icon: const Icon(Icons.tune),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
                 Text('Серверы · $count'),
                 if (sub.lastUpdated != null)
                   Text('Обновлено ${arenaDate(sub.lastUpdated!.toLocal())}'),
@@ -466,7 +730,20 @@ class MobileSubscriptions extends StatelessWidget {
                 if (sub.expires != null)
                   Text('До ${arenaDate(sub.expires!.toLocal())}'),
                 if (sub.error.isNotEmpty)
-                  Text(sub.error, style: TextStyle(color: colors.error)),
+                  Text(
+                    _failure(sub.error),
+                    style: TextStyle(color: colors.error),
+                  ),
+                if (_summary.hasMatch(sub.importSummary)) ...[
+                  const SizedBox(height: 8),
+                  if (sub.error.isNotEmpty)
+                    const Text('Последний успешный импорт'),
+                  Text(sub.importSummary),
+                  Text(
+                    'Учтены распознанные записи из ответа сервера. Состав списка может зависеть от формата подписки и User-Agent.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Автообновление'),
@@ -484,30 +761,21 @@ class MobileSubscriptions extends StatelessWidget {
                           ),
                         ),
                 ),
-                Wrap(
-                  spacing: 8,
-                  alignment: WrapAlignment.spaceBetween,
-                  children: [
-                    OutlinedButton(
-                      onPressed: updating
-                          ? null
-                          : () => runMobileAction(
-                              context,
-                              () => client.updateSubscription(sub.id),
-                            ),
-                      child: Text(updating ? 'Обновление…' : 'Обновить'),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: IconButton(
+                    tooltip: 'Удалить подписку',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(48),
                     ),
-                    IconButton(
-                      tooltip: 'Удалить подписку',
-                      icon: const ArenaGlyph('Trash2', size: 20),
-                      onPressed:
-                          updating ||
-                              client.profileSelectionLocked ||
-                              isActive(sub)
-                          ? null
-                          : () => remove(context, sub),
-                    ),
-                  ],
+                    icon: const ArenaGlyph('Trash2', size: 20),
+                    onPressed:
+                        updating ||
+                            client.profileSelectionLocked ||
+                            isActive(sub)
+                        ? null
+                        : () => remove(context, sub),
+                  ),
                 ),
               ],
             ),
