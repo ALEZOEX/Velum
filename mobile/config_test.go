@@ -89,3 +89,29 @@ func TestEndpointJNIEncoding(t *testing.T) {
 		}
 	}
 }
+
+func TestAndroidOrderedDNSConfig(t *testing.T) {
+	body := []byte(`{"uri":"socks5://192.0.2.1:1080","settings":{
+		"mode":"tun","routeMode":"rules","directDns":"https://[2001:db8::1]/direct",
+		"rules":[{"type":"domain","action":"block","value":"blocked.order.test"},
+		         {"type":"domain","action":"proxy","value":"private.order.test"},
+		         {"type":"domain","action":"direct","value":"order.test"}]}}`)
+	// prepare also validates the complete Android config with libbox.
+	config, err := prepare(body, "192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		DNS struct {
+			Rules []struct{ Action, Server string }
+		}
+	}
+	if err = json.Unmarshal([]byte(config), &result); err != nil {
+		t.Fatal(err)
+	}
+	rules := result.DNS.Rules
+	if len(rules) != 3 || rules[0].Action != "reject" || rules[0].Server != "" ||
+		rules[1].Server != "remote" || rules[2].Server != "direct-dns" {
+		t.Fatalf("unexpected Android DNS precedence: %+v", rules)
+	}
+}
