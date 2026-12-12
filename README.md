@@ -2,7 +2,7 @@
 
 Открытый VPN/прокси-клиент: Flutter + Go + sing-box 1.12.12. Лицензия исходников Velum — GPL-3.0-or-later.
 
-Ветка интеграции alpha. [Документация](docs/README.md) · [Что проверено по ОС](docs/feature-matrix.md) · [План](docs/roadmap.md) · [Установка desktop](docs/packaging.md) · [Android](docs/android.md).
+Текущая разработка ведётся в `main`. Проект остаётся на стадии alpha. [Документация](docs/README.md) · [Что проверено по ОС](docs/feature-matrix.md) · [План](docs/roadmap.md) · [Установка desktop](docs/packaging.md) · [Android](docs/android.md).
 
 ## Возможности desktop
 
