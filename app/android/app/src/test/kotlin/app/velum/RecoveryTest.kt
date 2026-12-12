@@ -2,6 +2,8 @@ package app.velum
 
 // No Android SDK stubs. Run with scripts/test-android-recovery.sh.
 fun main() {
+    rejectedStartKeepsRetry()
+
     val accepted = SessionRequest("old request", "vless://synthetic")
     val candidate = SessionRequest("new request", "vless://candidate")
     check(accepted.fingerprint == "293cdd63f6d4080f")
@@ -64,4 +66,39 @@ fun main() {
     repeat(10000) { check(retry.nextSeconds() == 300L) }
     retry.resetBackoff()
     check(retry.nextSeconds() == 5L)
+}
+
+private fun rejectedStartKeepsRetry() {
+    val generation = SessionGeneration()
+    val retry = RetrySchedule()
+    val queued = generation.advance()
+    check(retry.reserve(queued, 0, 5_000))
+
+    val operations = mutableSetOf<Long>()
+    val denied = runCatching {
+        generation.advance { id ->
+            operations.add(id)
+            check(generation.current == queued)
+            throw SecurityException("foreground service denied")
+        }
+    }
+    check(denied.exceptionOrNull() is SecurityException)
+    check(generation.current == queued)
+    // A missing component can also produce a null result without an exception.
+    check(runCatching {
+        generation.advance { id ->
+            operations.add(id)
+            false
+        }
+    }.isFailure)
+    check(generation.current == queued)
+    check(!retry.reserve(generation.current, 100, 5_000))
+
+    val accepted = generation.advance { id ->
+        check(generation.current == queued)
+        operations.add(id)
+    }
+    check(operations.size == 3)
+    check(generation.current == accepted && accepted != queued)
+    check(retry.reserve(accepted, 200, 5_000))
 }
