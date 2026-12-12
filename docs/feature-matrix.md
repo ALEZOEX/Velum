@@ -15,7 +15,7 @@
 | VLESS XHTTP через Xray, трафик | ? | T | I | N |
 | Импорт VMess Base64 JSON и UUID URI, экспорт URI | ? | T | I | I |
 | VMess, Trojan, Shadowsocks, проверка конфигурации | H,I | T | I | T |
-| Hysteria2, передача данных | I | T | I | I, T конфиг |
+| Hysteria2, передача данных | I | T | I | T, [лабораторный APK](android-vpn-test.md) |
 | SOCKS5, HTTP(S) как upstream, проверка конфигурации | SOCKS H,I | T | I | T HTTP/SOCKS, I HTTPS |
 | WireGuard | I | N | N | N |
 | AmneziaWG, OpenConnect, SSTP | ? | N | N | N |
