@@ -20,6 +20,22 @@ internal enum class Recovery {
     }
 }
 
+/** Only the main looper advances the generation. The worker reads it during retries and handoffs. */
+internal class SessionGeneration {
+    private var sequence = 0L
+    @Volatile var current = 0L
+        private set
+
+    fun advance(dispatch: (Long) -> Boolean = { true }): Long {
+        // Never reuse an operation ID, even if Android rejected the start.
+        // Publishing it early would cancel the previous session's queued retry.
+        val id = ++sequence
+        check(dispatch(id))
+        current = id
+        return id
+    }
+}
+
 /** Ignore redundant network callbacks that would postpone a queued retry. */
 internal class RetrySchedule {
     private var generation = -1L

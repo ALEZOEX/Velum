@@ -29,7 +29,6 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One owner and one executor per application process, including service
@@ -62,7 +61,7 @@ class VelumVpnService : VpnService() {
         private val resolver = ThreadPoolExecutor(
             0, 1, 15, TimeUnit.SECONDS, SynchronousQueue()
         )
-        private val generation = AtomicLong()
+        private val generation = SessionGeneration()
         private val events = ArrayDeque<JSONObject>()
         @Volatile private var owner: VelumVpnService? = null
         @Volatile private var snapshot = Snapshot()
@@ -106,7 +105,7 @@ class VelumVpnService : VpnService() {
             }
             val service = owner
             val session = snapshot
-            val id = generation.get()
+            val id = generation.current
             if (service == null || session.state != "running" || pending != null) {
                 reply(null)
                 return
@@ -156,13 +155,14 @@ class VelumVpnService : VpnService() {
                 reply.error("vpn_error", "Подключение уже выполняется.", null)
                 return
             }
-            val id = generation.incrementAndGet()
-            pending = Command(id, body, reply)
             try {
-                context.startForegroundService(Intent(context, VelumVpnService::class.java)
-                    .setAction(CONNECT).putExtra("operation", id))
+                // onStartCommand runs on the same looper after this call returns.
+                val id = generation.advance { operation ->
+                    context.startForegroundService(Intent(context, VelumVpnService::class.java)
+                        .setAction(CONNECT).putExtra("operation", operation)) != null
+                }
+                pending = Command(id, body, reply)
             } catch (_: Exception) {
-                pending = null
                 reply.error("vpn_error", "Android не разрешил запуск службы VPN.", null)
             }
         }
@@ -176,7 +176,7 @@ class VelumVpnService : VpnService() {
             pending?.reply?.error("vpn_error", "Подключение отменено.", null)
             pending = null
             if (service == null) {
-                generation.incrementAndGet()
+                generation.advance()
                 snapshot = Snapshot()
                 reply?.success(status())
             } else service.finishSession(reply, false)
@@ -215,6 +215,7 @@ class VelumVpnService : VpnService() {
     }
 
     private val saved by lazy { LastSession(this) }
+    @Volatile private var revokePending = false
     private data class Tunnel(val descriptor: ParcelFileDescriptor, val mtu: Int, val ipv6: Boolean, val apps: AppScope.Policy)
     private var tunnel: Tunnel? = null // worker owns the original FD until disconnect
     private var active: Active? = null // worker only
@@ -287,7 +288,7 @@ class VelumVpnService : VpnService() {
             notifyState(if (snapshot.state == "running") "Туннель активен" else "Подготовка VPN")
             return START_STICKY
         }
-        val id = command?.generation ?: generation.incrementAndGet()
+        val id = command?.generation ?: generation.advance()
         if (snapshot.state == "disconnected" || snapshot.state == "error") {
             // Publish before disk or DNS work. Flutter auto-connect must see
             // that a system restore already owns the pending connection.
@@ -311,10 +312,10 @@ class VelumVpnService : VpnService() {
         return START_STICKY
     }
 
-    private fun current(id: Long) = owner === this && id == generation.get()
+    private fun current(id: Long) = owner === this && id == generation.current
 
     private fun schedule(seconds: Long) {
-        val id = generation.get()
+        val id = generation.current
         if (!retry.reserve(id, SystemClock.uptimeMillis(), seconds * 1000)) return
         observed?.cancel(false)
         observed = worker.schedule({
@@ -531,7 +532,7 @@ class VelumVpnService : VpnService() {
     }
 
     private fun finishSession(reply: MethodChannel.Result?, revoked: Boolean) {
-        val id = generation.incrementAndGet()
+        val id = generation.advance()
         worker.execute {
             // Revocation must also invalidate the sticky request if Android
             // destroys this instance before the worker gets to run.
@@ -554,8 +555,11 @@ class VelumVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        // Android can notify us off the main thread just before onDestroy.
+        revokePending = true
         main.post {
             if (owner !== this) return@post
+            revokePending = false
             pending?.reply?.error("permission_denied", "Разрешение VPN отозвано.", null)
             pending = null
             finishSession(null, true)
@@ -566,10 +570,18 @@ class VelumVpnService : VpnService() {
         if (registered) connectivity.unregisterNetworkCallback(observer)
         if (owner === this) {
             owner = null
-            generation.incrementAndGet()
+            generation.advance()
             if (snapshot.state != "error") snapshot = Snapshot()
         }
-        worker.execute { release() }
+        worker.execute {
+            try {
+                // If destruction beat the posted callback, invalidate this
+                // session before the next instance can restore on this worker.
+                if (revokePending) saved.clear()
+            } finally {
+                release()
+            }
+        }
         super.onDestroy()
     }
 }
