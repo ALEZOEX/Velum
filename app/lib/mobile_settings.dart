@@ -5,6 +5,7 @@ import 'arena_settings.dart';
 import 'arena_routing.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
+import 'mobile_app_scope.dart';
 
 class MobileSettings extends StatelessWidget {
   const MobileSettings({super.key, required this.client});
@@ -124,6 +125,32 @@ class MobileSettings extends StatelessWidget {
                 ),
               ),
             ),
+            if (client.androidVpn)
+              ListTile(
+                title: const Text('Приложения VPN'),
+                enabled: !client.running && !client.profileSelectionLocked,
+                subtitle: Text(
+                  client.running || client.profileSelectionLocked
+                      ? 'Сначала отключите VPN'
+                      : 'Выбрать приложения на этом устройстве',
+                ),
+                trailing: const ArenaGlyph('ChevronRight', size: 20),
+                onTap: () async {
+                  final saved = await Navigator.push<bool>(
+                    context,
+                    MaterialPageRoute(builder: (_) => const MobileAppScope()),
+                  );
+                  if (saved == true && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Выбор сохранён для следующего подключения.',
+                        ),
+                      ),
+                    );
+                  }
+                },
+              ),
             for (final (key, title) in [
               ('dns', 'Сервер DNS'),
               ('mtu', 'MTU'),

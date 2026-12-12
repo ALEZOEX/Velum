@@ -103,6 +103,22 @@ class VelumVpnService : VpnService() {
                 .put("time", java.time.Instant.now().toString()))
         }
 
+        // Serialize policy commits with FD creation, teardown and Always-on restore.
+        fun saveAppScope(context: Context, args: Any?, reply: MethodChannel.Result) {
+            worker.execute {
+                if (owner != null) {
+                    main.post { reply.error("active", null, null) }
+                    return@execute
+                }
+                try {
+                    AppScope(context).save(args)
+                    main.post { reply.success(null) }
+                } catch (_: Exception) {
+                    main.post { reply.error("invalid", null, null) }
+                }
+            }
+        }
+
         fun connect(context: Context, body: String, reply: MethodChannel.Result) {
             if (pending != null) {
                 reply.error("vpn_error", "Подключение уже выполняется.", null)
@@ -167,7 +183,7 @@ class VelumVpnService : VpnService() {
     }
 
     private val saved by lazy { LastSession(this) }
-    private data class Tunnel(val descriptor: ParcelFileDescriptor, val mtu: Int, val ipv6: Boolean)
+    private data class Tunnel(val descriptor: ParcelFileDescriptor, val mtu: Int, val ipv6: Boolean, val apps: AppScope.Policy)
     private var tunnel: Tunnel? = null // worker owns the original FD until disconnect
     private var active: Active? = null // worker only
     private var observed: ScheduledFuture<*>? = null
@@ -287,6 +303,7 @@ class VelumVpnService : VpnService() {
     private fun applyRequest(body: String, id: Long, reply: MethodChannel.Result?) {
         val previous = active
         var replaced = false
+        var checkingApps = false
         // A corrupt saved request cannot recover by waiting for a network.
         // Leave the profile picker usable, including under Always-on.
         var retryable = false
@@ -303,6 +320,11 @@ class VelumVpnService : VpnService() {
             require(host.isNotBlank())
             val request = JSONObject(body)
             val settings = request.getJSONObject("settings")
+            message = "Проверьте список приложений VPN. Пакет мог измениться или быть удалён."
+            checkingApps = true
+            val scope = AppScope(this)
+            val apps = scope.read()
+            checkingApps = false
             message = "Нет доступной сети. Проверьте Wi-Fi или мобильные данные."
             retryable = true
             val network = physicalNetwork() ?: error("offline")
@@ -340,8 +362,8 @@ class VelumVpnService : VpnService() {
             // libbox duplicates this FD. Replacing the OS tunnel on every
             // handoff leaves previous Android interfaces down but allocated.
             val linkFd = if (existing != null) {
-                if (existing.mtu != mtu || existing.ipv6 != ipv6) {
-                    message = "Для изменения MTU или IPv6 сначала отключите VPN."
+                if (existing.mtu != mtu || existing.ipv6 != ipv6 || existing.apps != apps) {
+                    message = "Для изменения MTU, IPv6 или приложений сначала отключите VPN."
                     error("tunnel layout changed")
                 }
                 if (previous?.network != network) check(setUnderlyingNetworks(arrayOf(network)))
@@ -351,8 +373,21 @@ class VelumVpnService : VpnService() {
                     .addAddress(TUN_ADDRESS, TUN_PREFIX).addRoute("0.0.0.0", 0)
                     .addDnsServer("172.28.0.2").setUnderlyingNetworks(arrayOf(network))
                 if (ipv6) builder.addAddress("fdfe:7665:6c75::1", 126).addRoute("::", 0)
+                // A package can change while DNS and engine preparation run.
+                checkingApps = true
+                scope.validate(apps)
+                apps.applyTo(builder)
+                checkingApps = false
                 val fd = builder.establish() ?: error("no interface")
-                tunnel = Tunnel(fd, mtu, ipv6)
+                try {
+                    checkingApps = true
+                    scope.validate(apps)
+                    checkingApps = false
+                } catch (e: Exception) {
+                    fd.close()
+                    throw e
+                }
+                tunnel = Tunnel(fd, mtu, ipv6, apps)
                 fd
             }
             replaced = true
@@ -378,8 +413,23 @@ class VelumVpnService : VpnService() {
             if (replaced) {
                 release()
             }
+            if (checkingApps) {
+                retryable = false
+                message = "Список приложений изменился. Отключите VPN и заново выберите приложения."
+            }
             record(message, true)
-            if (reply == null && desired != null && (retryable || active != null)) {
+            if (checkingApps && active != null) {
+                // Keep Android's current FD as a sink until an explicit disconnect.
+                // Do not retry a stale UID selection or silently switch to all apps.
+                desired = null
+                observed?.cancel(false)
+                observed = null
+                VpnEngine.close(true)
+                VpnEngine.route = null
+                active = null
+                snapshot = Snapshot("reconnecting", message)
+                notifyState("Туннель приостановлен. Проверьте список приложений.")
+            } else if (reply == null && desired != null && (retryable || active != null)) {
                 snapshot = Snapshot("reconnecting", message, previous?.snapshot?.fingerprint ?: "")
                 notifyState("Повторное подключение")
                 schedule(minOf(300L, 5L shl minOf(failures++, 6)))
