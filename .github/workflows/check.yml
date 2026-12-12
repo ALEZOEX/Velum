@@ -177,6 +177,14 @@ jobs:
       - name: Analyze & test
         working-directory: app
         run: flutter pub get && flutter analyze && flutter test
+      - name: Preserve Windows rendering differences for review
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-golden-differences
+          path: app/test/failures/*.png
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Build windows
         working-directory: app
         run: flutter build windows --release
