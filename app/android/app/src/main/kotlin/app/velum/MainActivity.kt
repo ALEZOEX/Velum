@@ -1,0 +1,86 @@
+package app.velum
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
+import android.content.Intent
+import android.net.VpnService
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private var pending: Pair<String, MethodChannel.Result>? = null
+    private var channel: MethodChannel? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.velum/vpn").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "directory" -> result.success(noBackupFilesDir.absolutePath)
+                    "status" -> result.success(VelumVpnService.status())
+                    "logs" -> result.success(VelumVpnService.logs())
+                    "disconnect" -> {
+                        cancelPermission()
+                        VelumVpnService.disconnect(result)
+                    }
+                    "connect" -> {
+                        val body = call.arguments as? String
+                        if (body.isNullOrBlank() || body.length > 1048576 || pending != null) {
+                            result.error("vpn_error", "Проверьте профиль или дождитесь ответа Android.", null)
+                        } else try {
+                            val consent = VpnService.prepare(this)
+                            if (consent == null) startVpn(body, result)
+                            else {
+                                pending = body to result
+                                startActivityForResult(consent, 101)
+                            }
+                        } catch (_: Exception) {
+                            pending = null
+                            result.error("permission_denied", null, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    private fun startVpn(body: String, reply: MethodChannel.Result) {
+        VelumVpnService.connect(this, body, reply)
+        // Android may still run a foreground service if notifications are denied.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !getPreferences(MODE_PRIVATE).getBoolean("askedForNotifications", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedForNotifications", true).apply()
+            runCatching { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 102) }
+        }
+    }
+
+    private fun cancelPermission() {
+        val reply = pending?.second
+        pending = null
+        reply?.error("permission_denied", null, null)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != 101) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val (body, reply) = pending ?: return
+        pending = null
+        if (resultCode == Activity.RESULT_OK && runCatching { VpnService.prepare(this) == null }.getOrDefault(false)) {
+            startVpn(body, reply)
+        } else reply.error("permission_denied", null, null)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        cancelPermission()
+        channel?.setMethodCallHandler(null)
+        channel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+}

@@ -1,0 +1,371 @@
+package app.velum
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.VpnService
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.InetAddress
+import java.security.MessageDigest
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * One owner and one executor per application process, including service
+ * recreation. All FD changes, DNS answers and shutdown run in order.
+ * Status is an immutable snapshot, never blocked behind resolver I/O.
+ */
+class VelumVpnService : VpnService() {
+    private data class Snapshot(
+        val state: String = "disconnected",
+        val error: String = "",
+        val fingerprint: String = "",
+        val started: Long = 0
+    )
+    private data class Command(val generation: Long, val request: String, val reply: MethodChannel.Result)
+    private data class Active(val body: String, val network: Network, val ip: String, val snapshot: Snapshot)
+
+    companion object {
+        private const val CHANNEL = "velum-vpn"
+        private const val CONNECT = "app.velum.CONNECT"
+        private const val STOP = "app.velum.STOP"
+        private const val ID = 27841
+        private val main = Handler(Looper.getMainLooper())
+        private val worker = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+        // Android DNS may ignore interruption. Bound both wait time and the
+        // number of outstanding lookups, including after service recreation.
+        private val resolver = ThreadPoolExecutor(
+            0, 1, 15, TimeUnit.SECONDS, SynchronousQueue()
+        )
+        private val generation = AtomicLong()
+        private val events = ArrayDeque<JSONObject>()
+        @Volatile private var owner: VelumVpnService? = null
+        @Volatile private var snapshot = Snapshot()
+        private var pending: Command? = null // main looper only
+
+        fun status(): String {
+            val current = snapshot
+            return JSONObject().apply {
+                put("state", current.state)
+                put("error", current.error)
+                put("mode", "tun")
+                put("tunAllowed", true)
+                put("serviceMode", "android")
+                put("verified", false)
+                put("activeProfile", current.fingerprint)
+                put("uptimeSeconds", if (current.started == 0L) 0 else
+                    (SystemClock.elapsedRealtime() - current.started) / 1000)
+            }.toString()
+        }
+
+        fun logs(): String = synchronized(events) {
+            JSONObject().put("entries", JSONArray(events.toList())).toString()
+        }
+
+        private fun record(message: String, failure: Boolean = false) = synchronized(events) {
+            if (events.size >= 50) events.removeFirst()
+            events.addLast(JSONObject().put("message", message)
+                .put("level", if (failure) "error" else "info")
+                .put("time", java.time.Instant.now().toString()))
+        }
+
+        fun connect(context: Context, body: String, reply: MethodChannel.Result) {
+            if (pending != null) {
+                reply.error("vpn_error", "Подключение уже выполняется.", null)
+                return
+            }
+            val id = generation.incrementAndGet()
+            pending = Command(id, body, reply)
+            try {
+                context.startForegroundService(Intent(context, VelumVpnService::class.java)
+                    .setAction(CONNECT).putExtra("operation", id))
+            } catch (_: Exception) {
+                pending = null
+                reply.error("vpn_error", "Android не разрешил запуск службы VPN.", null)
+            }
+        }
+
+        fun disconnect(reply: MethodChannel.Result?) {
+            val service = owner
+            if (service != null && Build.VERSION.SDK_INT >= 29 && service.isAlwaysOn) {
+                reply?.error("vpn_error", "Сначала отключите постоянный VPN в настройках Android.", null)
+                return
+            }
+            pending?.reply?.error("vpn_error", "Подключение отменено.", null)
+            pending = null
+            if (service == null) {
+                generation.incrementAndGet()
+                snapshot = Snapshot()
+                reply?.success(status())
+            } else service.finishSession(reply, false)
+        }
+    }
+
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private val saved by lazy { LastSession(this) }
+    private var active: Active? = null // worker only
+    private var observed: ScheduledFuture<*>? = null
+    private var desired: String? = null
+    private var failures = 0
+    private var registered = false
+    private val observer = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = changed()
+        override fun onLost(network: Network) = changed()
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
+        private fun changed() {
+            worker.execute { if (owner === this@VelumVpnService && desired != null) schedule(2) }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        owner = this
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "VPN Velum", NotificationManager.IMPORTANCE_LOW)
+        )
+        val networks = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        connectivity.registerNetworkCallback(networks, observer)
+        registered = true
+    }
+
+    private fun notification(message: String): Notification {
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+        val stop = PendingIntent.getService(this, 1, Intent(this, VelumVpnService::class.java)
+            .setAction(STOP), flags)
+        return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_velum)
+            .setContentTitle("Velum").setContentText(message).setOngoing(true)
+            .setContentIntent(open).apply {
+                if (Build.VERSION.SDK_INT < 29 || !isAlwaysOn) {
+                    addAction(Notification.Action.Builder(null, "Отключить", stop).build())
+                }
+            }.build()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == STOP) {
+            disconnect(null)
+            return START_NOT_STICKY
+        }
+        val command = if (intent?.action == CONNECT) {
+            val next = pending
+            if (next == null || next.generation != intent.getLongExtra("operation", -1)) {
+                if (snapshot.state == "disconnected") stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+            pending = null
+            next
+        } else null
+        try {
+            startForeground(ID, notification("Подготовка VPN"))
+        } catch (_: Exception) {
+            command?.reply?.error("vpn_error", "Не удалось показать уведомление VPN.", null)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        val id = command?.generation ?: generation.incrementAndGet()
+        worker.execute {
+            val body = command?.request ?: runCatching { saved.read() }.getOrNull()
+            if (body == null) {
+                if (current(id)) {
+                    snapshot = Snapshot("error", "Откройте Velum и выберите профиль.")
+                    stopSelfResult(startId)
+                }
+            } else {
+                if (command == null) desired = body
+                applyRequest(body, id, command?.reply)
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun current(id: Long) = owner === this && id == generation.get()
+
+    private fun schedule(seconds: Long) {
+        observed?.cancel(false)
+        val id = generation.get()
+        observed = worker.schedule({
+            if (current(id)) desired?.let { applyRequest(it, id, null) }
+        }, seconds, TimeUnit.SECONDS)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun physicalNetwork(): Network? = connectivity.allNetworks.mapNotNull { network ->
+        val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
+        val score = (if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 4 else 0) +
+            (if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 2
+             else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) 1 else 0)
+        network to score
+    }.maxByOrNull { it.second }?.first
+
+    private fun applyRequest(body: String, id: Long, reply: MethodChannel.Result?) {
+        val previous = active
+        var replaced = false
+        var response: String? = null
+        var message = "Проверьте параметры профиля. XHTTP на Android пока недоступен."
+        try {
+            if (!current(id)) return
+            val bytes = body.toByteArray()
+            if (!VpnEngine.loaded) {
+                message = "Не удалось загрузить сетевое ядро Velum."
+                error("JNI unavailable")
+            }
+            val host = VpnEngine.endpoint(bytes)
+            require(host.isNotBlank())
+            val request = JSONObject(body)
+            val settings = request.getJSONObject("settings")
+            message = "Нет доступной сети. Проверьте Wi-Fi или мобильные данные."
+            val network = physicalNetwork() ?: error("offline")
+            message = "Не удалось определить IP сервера."
+            val requestDns = resolver.submit<List<String>> {
+                network.getAllByName(host).mapNotNull(InetAddress::getHostAddress)
+            }
+            val addresses = try {
+                requestDns.get(5, TimeUnit.SECONDS)
+            } finally {
+                requestDns.cancel(true)
+            }
+            val ip = addresses.firstOrNull { it == previous?.ip } ?: addresses.first()
+            if (!current(id)) return
+            if (reply == null && previous != null && previous.body == body &&
+                previous.network == network && previous.ip == ip && snapshot.state == "running") {
+                failures = 0
+                schedule(60)
+                return
+            }
+            message = "Настройки сервера отклонены ядром."
+            check(VpnEngine.prepare(bytes, ip))
+            if (!current(id)) return
+            if (previous == null) snapshot = Snapshot("connecting")
+            message = "Android не создал VPN-интерфейс. Проверьте разрешение и постоянный VPN."
+            val builder = Builder().setSession("Velum").setMtu(settings.optInt("mtu", 1400))
+                .addAddress("172.28.0.1", 30).addRoute("0.0.0.0", 0)
+                .addDnsServer("172.28.0.2").setUnderlyingNetworks(arrayOf(network))
+            if (settings.optBoolean("ipv6", true)) {
+                builder.addAddress("fdfe:7665:6c75::1", 126).addRoute("::", 0)
+            }
+            // No allowBypass or UID exclusions. Only protected engine sockets
+            // are bound to the selected physical Network.
+            val descriptor = builder.establish() ?: error("no interface")
+            descriptor.use {
+                replaced = true
+                message = "Не удалось запустить VPN. Туннель закрыт."
+                VpnEngine.route = VpnEngine.Route(this, network)
+                check(current(id) && VpnEngine.start(it.fd))
+            }
+            if (!current(id)) return
+            if (desired != body) saved.save(body)
+            val fingerprint = MessageDigest.getInstance("SHA-256")
+                .digest(request.getString("uri").toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+            val state = Snapshot("running", "", fingerprint, SystemClock.elapsedRealtime())
+            active = Active(body, network, ip, state)
+            desired = body
+            failures = 0
+            snapshot = state
+            record("VPN-интерфейс запущен")
+            notifyState("Туннель активен")
+            schedule(60)
+            response = status()
+        } catch (_: Exception) {
+            if (!current(id)) return
+            if (replaced) {
+                release()
+            }
+            record(message, true)
+            if (reply == null && desired != null) {
+                snapshot = Snapshot("reconnecting", message, previous?.snapshot?.fingerprint ?: "")
+                notifyState("Повторное подключение")
+                schedule(minOf(300L, 5L shl minOf(failures++, 6)))
+            } else if (active != null) {
+                snapshot = active!!.snapshot.copy(error = message)
+                notifyState("Предыдущий туннель активен")
+                schedule(60)
+            } else {
+                snapshot = Snapshot("error", message)
+                main.post { if (current(id)) stopSelf() }
+            }
+        } finally {
+            if (VpnEngine.loaded) VpnEngine.close(false)
+            if (!current(id) && replaced) release()
+            if (reply != null) {
+                val result = response
+                val error = if (current(id)) message else "Подключение отменено."
+                main.post {
+                    if (result != null && current(id)) reply.success(result)
+                    else reply.error("vpn_error", if (result != null) "Подключение отменено." else error, null)
+                }
+            }
+        }
+    }
+
+    private fun notifyState(message: String) {
+        try {
+            getSystemService(NotificationManager::class.java).notify(ID, notification(message))
+        } catch (_: SecurityException) {
+            record("Android ограничил показ уведомлений.", true)
+        }
+    }
+
+    private fun release() {
+        observed?.cancel(false)
+        observed = null
+        if (VpnEngine.loaded) VpnEngine.close(true)
+        VpnEngine.route = null
+        active = null
+    }
+
+    private fun finishSession(reply: MethodChannel.Result?, revoked: Boolean) {
+        val id = generation.incrementAndGet()
+        worker.execute {
+            if (current(id)) {
+                desired = null
+                release()
+                saved.clear()
+                snapshot = if (revoked) Snapshot("error", "Разрешение VPN отозвано.") else Snapshot()
+                record(if (revoked) "Разрешение VPN отозвано" else "VPN отключён")
+            }
+            main.post {
+                if (current(id)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+                reply?.success(status())
+            }
+        }
+    }
+
+    override fun onRevoke() { main.post { if (owner === this) finishSession(null, true) } }
+
+    override fun onDestroy() {
+        if (registered) connectivity.unregisterNetworkCallback(observer)
+        if (owner === this) {
+            owner = null
+            generation.incrementAndGet()
+            if (snapshot.state != "error") snapshot = Snapshot()
+        }
+        worker.execute { release() }
+        super.onDestroy()
+    }
+}

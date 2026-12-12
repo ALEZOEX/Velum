@@ -1,0 +1,36 @@
+package app.velum
+
+import android.net.Network
+import android.net.VpnService
+import android.os.ParcelFileDescriptor
+
+/** Called on the service executor except for protectSocket (libbox dial workers). */
+internal object VpnEngine {
+    val loaded = try {
+        System.loadLibrary("velum")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    data class Route(val service: VpnService, val network: Network)
+    @Volatile var route: Route? = null
+
+    external fun endpoint(request: ByteArray): String
+    external fun prepare(request: ByteArray, ip: String): Boolean
+    external fun start(fd: Int): Boolean
+    external fun close(all: Boolean)
+
+    @JvmStatic
+    fun protectSocket(fd: Int): Boolean {
+        val target = route ?: return false
+        if (!target.service.protect(fd)) return false
+        return try {
+            // The socket belongs to Go. The duplicate is ours and is closed here.
+            ParcelFileDescriptor.fromFd(fd).use { target.network.bindSocket(it.fileDescriptor) }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
