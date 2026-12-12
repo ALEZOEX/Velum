@@ -105,24 +105,60 @@ class RouteProfile {
 // The selected profile stays in the original flat fields. Keep only the
 // other profiles in routeProfiles so there are no two copies to reconcile.
 class RoutingProfiles {
-  const RoutingProfiles(this.active, this.others);
+  const RoutingProfiles(
+    this.active,
+    this.others, {
+    this.invalidRows = const {},
+  });
+  final Set<int> invalidRows;
   final RouteProfile active;
   final List<RouteProfile> others;
 
   factory RoutingProfiles.read(
     Map<String, dynamic> settings, {
     required bool android,
+    bool retainLegacy = false,
   }) {
-    final active = RouteProfile.parse(
-      {
-        'name': settings['routeProfile'] ?? defaultRouteProfile,
-        'routeMode': settings['routeMode'],
-        'rules': settings['rules'],
-      },
-      android: android,
-      stored: true,
+    final rows = settings.containsKey('routeProfiles')
+        ? settings['routeProfiles']
+        : const [];
+    final name = routeProfileName(
+      settings.containsKey('routeProfile')
+          ? settings['routeProfile']
+          : defaultRouteProfile,
     );
-    final rows = settings['routeProfiles'] ?? const [];
+    final mode = settings['routeMode'];
+    final raw = settings['rules'];
+    if (mode != 'global' && mode != 'rules' ||
+        raw is! List ||
+        raw.length > 500) {
+      throw const FormatException(
+        'Проверьте режим и количество правил (до 500).',
+      );
+    }
+    final rules = <RouteRule>[];
+    final invalid = <int>{};
+    for (final row in raw) {
+      try {
+        rules.add(validateRouteRule(row, android: android, stored: true));
+      } on FormatException {
+        // The original flat editor allowed arbitrary nonempty values, even
+        // malformed networks. Keep those rows locally so they can be repaired.
+        if (!retainLegacy ||
+            row is! Map ||
+            row.length != 3 ||
+            !['domain', 'cidr', 'process'].contains(row['type']) ||
+            !routeActions.containsKey(row['action']) ||
+            row['value'] is! String ||
+            (row['value'] as String).trim().isEmpty ||
+            (row['value'] as String).length > 1024) {
+          rethrow;
+        }
+        invalid.add(rules.length);
+        rules.add(Map<String, String>.from(row));
+      }
+    }
+    final active = RouteProfile(name, mode as String, rules);
     if (rows is! List || rows.length >= 50) {
       throw const FormatException('Допускается до 50 профилей маршрутизации.');
     }
@@ -135,7 +171,7 @@ class RoutingProfiles {
       }
       others.add(profile);
     }
-    return RoutingProfiles(active, others);
+    return RoutingProfiles(active, others, invalidRows: invalid);
   }
 
   RoutingProfiles update(RouteProfile profile) =>

@@ -264,4 +264,68 @@ void main() {
     await client.saveSettings(loaded.select(loaded.others.single).patch());
     expect(client.settings['rules'], old['rules']);
   });
+
+  test(
+    'unusable legacy rows survive locally and can be repaired individually',
+    () async {
+      final folder = await Directory.systemTemp.createTemp(
+        'velum-legacy-routing-',
+      );
+      Map<String, dynamic>? sent;
+      final client = VelumClient.android(
+        directory: folder,
+        request: (method, body) async {
+          if (method == 'connect') sent = body;
+          return {'state': 'disconnected'};
+        },
+      );
+      addTearDown(() async {
+        client.dispose();
+        await folder.delete(recursive: true);
+      });
+      final old = [
+        rule('cidr', 'invalid network'),
+        rule('domain', 'https://example.org'),
+      ];
+      await File('${folder.path}/profiles.json').writeAsString(
+        jsonEncode({
+          'version': 2,
+          'profiles': [
+            {'uri': 'trojan://fake@192.0.2.1:443'},
+          ],
+          'settings': {'routeMode': 'rules', 'rules': old},
+        }),
+      );
+      await client.initialize();
+      expect(client.profiles, hasLength(1));
+      expect(client.settings['routeMode'], 'rules');
+      expect(client.settings['rules'], old);
+      await client.reconnect();
+      expect(sent, isNull);
+      await expectLater(
+        client.restoreBackup(client.exportBackup()),
+        throwsFormatException,
+      );
+      await expectLater(
+        client.saveSettings({
+          'rules': [old.first, old.first],
+        }),
+        throwsFormatException,
+      );
+      await client.saveSettings({'theme': 'dark'});
+      await client.saveSettings({
+        'rules': [old.first],
+      });
+      await client.reconnect();
+      expect(sent, isNull);
+      final valid = [rule('cidr', '10.0.0.0/8')];
+      await client.saveSettings({'rules': valid});
+      await client.reconnect();
+      expect(sent!['settings']['rules'], valid);
+      await client.saveSettings({'routeMode': 'global'});
+      await client.reconnect();
+      expect(sent!['settings']['rules'], isEmpty);
+      expect(client.settings['rules'], valid);
+    },
+  );
 }

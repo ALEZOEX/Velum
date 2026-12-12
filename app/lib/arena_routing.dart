@@ -27,6 +27,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
   Map<String, dynamic>? source;
   late RoutingProfiles profiles;
   late List<String?> warnings;
+  Set<int> get invalid => profiles.invalidRows;
 
   @override
   void initState() {
@@ -82,7 +83,16 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     final rule = await editRouteRule(
       context,
       client,
-      existing: index == null ? null : rules[index],
+      existing: index == null
+          ? null
+          : invalid.contains(index)
+          ? {
+              ...rules[index],
+              'value': '',
+              if (client.androidVpn && rules[index]['type'] == 'process')
+                'type': 'domain',
+            }
+          : rules[index],
     );
     if (rule == null) return;
     if (index == null) {
@@ -104,7 +114,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       if (!await confirmRouteAction(
         context,
         'Удалить правило №${index + 1}?',
-        rule['value']!,
+        invalid.contains(index) ? 'Старое правило с ошибкой.' : rule['value']!,
         'Удалить',
       )) {
         return;
@@ -308,7 +318,9 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                   }.entries)
                     PopupMenuItem(
                       value: entry.key,
-                      enabled: !locked || entry.key == 'export',
+                      enabled: entry.key == 'export'
+                          ? invalid.isEmpty
+                          : !locked,
                       child: Text(entry.value),
                     ),
                 ],
@@ -362,6 +374,11 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           'DNS перехватывается до правил. Прямые исключения проверяются после них. Изменения вступят в силу при следующем подключении.',
           style: TextStyle(color: colors.onSurfaceVariant),
         ),
+        if (invalid.isNotEmpty)
+          Text(
+            'В старых правилах есть ошибки. Исправьте их перед подключением по правилам или экспортом.',
+            style: TextStyle(color: colors.error),
+          ),
         if (locked && !saving)
           const Text('Отключите соединение для изменения маршрутизации.'),
         Wrap(
@@ -374,8 +391,9 @@ class _ArenaRoutingState extends State<ArenaRouting> {
               label: const Text('Добавить правило'),
             ),
             OutlinedButton.icon(
-              onPressed: () =>
-                  showRoutePreview(context, client, profiles.active),
+              onPressed: invalid.isNotEmpty
+                  ? null
+                  : () => showRoutePreview(context, client, profiles.active),
               icon: const Icon(Icons.play_arrow_outlined),
               label: const Text('Симуляция'),
             ),
@@ -411,11 +429,13 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '№${i + 1} · ${routeTypes[type]}',
+          '№${i + 1} · ${invalid.contains(i) ? 'Старое правило' : routeTypes[type]}',
           style: Theme.of(context).textTheme.labelLarge,
         ),
         SelectableText(
-          rule['value']!,
+          invalid.contains(i)
+              ? 'Исправьте или удалите старое правило.'
+              : rule['value']!,
           style: Theme.of(context).textTheme.titleMedium,
         ),
         Text(
@@ -492,8 +512,12 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         profiles = RoutingProfiles.read(
           client.settings,
           android: client.androidVpn,
+          retainLegacy: true,
         );
-        warnings = routeWarnings(profiles.active.rules);
+        final rules = profiles.active.rules;
+        warnings = invalid.isEmpty
+            ? routeWarnings(rules)
+            : List.filled(rules.length, null);
       }
       return Align(
         alignment: Alignment.topCenter,

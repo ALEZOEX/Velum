@@ -917,11 +917,22 @@ class VelumClient extends ChangeNotifier {
     await _mutate(() {
       final validated = _validateSettings({...settings, ...value});
       if (routing) {
-        routeRules(
-          validated['rules'],
-          android: androidVpn,
-          catalog: routeCatalog,
-        );
+        // A legacy row can survive edits to another rule, but cannot be
+        // introduced anew or silently enabled by a profile/mode change.
+        final unchangedProfile =
+            validated['routeProfile'] == settings['routeProfile'] &&
+            validated['routeMode'] == settings['routeMode'];
+        final previous = (settings['rules'] as List).cast<Map>().toList();
+        for (final row in (validated['rules'] as List).cast<Map>()) {
+          try {
+            validateRouteRule(row, android: androidVpn, catalog: routeCatalog);
+          } on FormatException {
+            if (!unchangedProfile) rethrow;
+            final index = previous.indexWhere((old) => mapEquals(old, row));
+            if (index < 0) rethrow;
+            previous.removeAt(index);
+          }
+        }
       }
       settings = validated;
     });
@@ -938,7 +949,7 @@ class VelumClient extends ChangeNotifier {
     if (decoded is! Map || decoded['format'] != 'velum-backup') {
       throw const FormatException('Это не резервная копия Velum.');
     }
-    final document = _validatedDocument(decoded);
+    final document = _validatedDocument(decoded, retainLegacy: false);
     await _mutate(() {
       _applyDocument(document);
     }, allowRecovery: true);
@@ -1036,7 +1047,10 @@ class VelumClient extends ChangeNotifier {
     return clean;
   }
 
-  Map<String, dynamic> _validatedDocument(dynamic raw) {
+  Map<String, dynamic> _validatedDocument(
+    dynamic raw, {
+    bool retainLegacy = true,
+  }) {
     if (raw is! Map<String, dynamic>) {
       throw const FormatException('Некорректный файл профилей.');
     }
@@ -1206,7 +1220,10 @@ class VelumClient extends ChangeNotifier {
       'subscriptions': subs,
       'selected': selectedIndex,
       'exclusions': exclusionsValue,
-      'settings': _validateSettings({...defaultSettings, ...config}),
+      'settings': _validateSettings({
+        ...defaultSettings,
+        ...config,
+      }, retainLegacy: retainLegacy),
       'migrated': version != 2,
     };
   }
@@ -1223,7 +1240,10 @@ class VelumClient extends ChangeNotifier {
     settings = document['settings'] as Map<String, dynamic>;
   }
 
-  Map<String, dynamic> _validateSettings(Map<String, dynamic> value) {
+  Map<String, dynamic> _validateSettings(
+    Map<String, dynamic> value, {
+    bool retainLegacy = true,
+  }) {
     if (value.keys.any((k) => !defaultSettings.containsKey(k))) {
       throw const FormatException('Неизвестный параметр настроек.');
     }
@@ -1293,7 +1313,13 @@ class VelumClient extends ChangeNotifier {
         throw const FormatException('Некорректные сетевые настройки.');
       }
     }
-    value.addAll(RoutingProfiles.read(value, android: androidVpn).patch());
+    value.addAll(
+      RoutingProfiles.read(
+        value,
+        android: androidVpn,
+        retainLegacy: retainLegacy,
+      ).patch(),
+    );
     if (androidVpn) value.addAll(_androidSettings);
     return jsonDecode(jsonEncode(value)) as Map<String, dynamic>;
   }
@@ -1656,7 +1682,10 @@ class VelumClient extends ChangeNotifier {
           .map((v) => v.trim())
           .where((v) => v.isNotEmpty)
           .toList(),
-      'settings': {for (final key in _networkKeys) key: settings[key]},
+      'settings': {
+        for (final key in _networkKeys) key: settings[key],
+        if (settings['routeMode'] == 'global') 'rules': const [],
+      },
     };
   }
 
