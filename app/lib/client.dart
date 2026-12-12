@@ -1619,10 +1619,13 @@ class VelumClient extends ChangeNotifier {
     } catch (_) {}
   }
 
+  @protected
+  Future<bool> hasLinuxSystemd() => Directory('/run/systemd/system').exists();
+
   Future<LinuxServiceState> checkLinuxServiceState() async {
     if (!Platform.isLinux) return LinuxServiceState.notInstalled;
     try {
-      if (!await Directory('/run/systemd/system').exists()) {
+      if (!await hasLinuxSystemd()) {
         return LinuxServiceState.checkError;
       }
       final unitFile = File('/etc/systemd/system/velum.service');
@@ -1657,17 +1660,18 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  Future<void> startLinuxService() async {
+  Future<void> startLinuxService({bool restart = false}) async {
     if (!Platform.isLinux) {
       throw const FormatException('Действие доступно только на Linux.');
     }
-    if (!await Directory('/run/systemd/system').exists()) {
+    if (!await hasLinuxSystemd()) {
       throw const FormatException(
         'В системе не обнаружен активный systemd. Служба Velum требует systemd.',
       );
     }
 
-    final result = await _linuxServiceController.control('start');
+    final action = restart ? 'restart' : 'start';
+    final result = await _linuxServiceController.control(action);
     if (result.exitCode != 0) {
       final stderr = result.stderr.toString().trim();
       if (result.exitCode == 126 ||
@@ -1677,16 +1681,14 @@ class VelumClient extends ChangeNotifier {
         throw const FormatException('Авторизация отменена пользователем.');
       }
       if (stderr.contains('No authentication agent found')) {
-        throw const FormatException(
+        throw FormatException(
           'В графической сессии не найден Polkit Authentication Agent. '
-          'Запустите службу вручную в терминале: sudo systemctl start velum.service',
+          'Выполните в терминале sudo systemctl $action velum.service',
         );
       }
-      throw FormatException(
-        stderr.isEmpty
-            ? 'Не удалось запустить службу (код ${result.exitCode}).'
-            : 'Ошибка запуска службы: $stderr',
-      );
+      final operation = restart ? 'перезапустить' : 'запустить';
+      final detail = stderr.isEmpty ? 'код ${result.exitCode}' : stderr;
+      throw FormatException('Не удалось $operation службу ($detail).');
     }
 
     final deadline = DateTime.now().add(const Duration(seconds: 10));
@@ -1739,7 +1741,7 @@ class VelumClient extends ChangeNotifier {
     if (!Platform.isLinux) {
       throw const FormatException('Действие доступно только на Linux.');
     }
-    if (!await Directory('/run/systemd/system').exists()) {
+    if (!await hasLinuxSystemd()) {
       throw const FormatException(
         'В системе не обнаружен активный systemd. Служба Velum требует systemd.',
       );
