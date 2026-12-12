@@ -32,6 +32,8 @@ jobs:
             daemon/go.sum
       - name: Check isolated Hysteria2 fixtures and CA separation
         run: python3 -I scripts/tests/android_hy2_lab_test.py
+      - name: Check XHTTP fixture and connection leak detection
+        run: python3 -I scripts/tests/android_xhttp_test.py
       - name: Test the mobile engine on Linux with the Android build tags
         working-directory: mobile
         env:
@@ -78,7 +80,10 @@ jobs:
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging dist/velum-android-debug.apk > "$RUNNER_TEMP/velum-badging.txt"
           grep -q "^package: name='app.velum' " "$RUNNER_TEMP/velum-badging.txt"
           grep -Eq '^application-debuggable([[:space:]]|$)' "$RUNNER_TEMP/velum-badging.txt"
+          python3 -I scripts/package-android-notices.py dist/velum-android-notices.zip
           cd dist
+          sha256sum velum-android-notices.zip > velum-android-notices.zip.sha256
+          sha256sum -c velum-android-notices.zip.sha256
           sha256sum velum-android-debug.apk | tee velum-android-debug.apk.sha256
           sha256sum -c velum-android-debug.apk.sha256
       - uses: actions/upload-artifact@v4
@@ -89,3 +94,5 @@ jobs:
           path: |
             dist/velum-android-debug.apk
             dist/velum-android-debug.apk.sha256
+            dist/velum-android-notices.zip
+            dist/velum-android-notices.zip.sha256

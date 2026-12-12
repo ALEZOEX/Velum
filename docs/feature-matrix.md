@@ -12,7 +12,7 @@
 |---|---|---|---|---|
 | VLESS, Reality и Vision, трафик TCP | H,I | T | I | T, Vision |
 | VLESS с TLS через WebSocket или gRPC, проверка конфигурации | I | T | I | P |
-| VLESS XHTTP через Xray, трафик | ? | T | I | N |
+| VLESS XHTTP через Xray, трафик | ? | T | T, loopback из ZIP | T, [Reality в AVD](android-xhttp.md) |
 | Импорт VMess Base64 JSON и UUID URI, экспорт URI | ? | T | I | I |
 | VMess, Trojan, Shadowsocks, проверка конфигурации | H,I | T | I | T |
 | Hysteria2, передача данных | I | T | I | T, [лабораторный APK](android-vpn-test.md) |

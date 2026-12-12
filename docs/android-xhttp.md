@@ -73,9 +73,30 @@ HTTP-обработчик. TLS-узел Reality слушает `127.0.0.1:19448`
 клиентом в режиме `--self-test`. Сертификат и ключи создаются заново
 во временном каталоге. Устанавливать сертификат в Android не требуется.
 
-Когда испытание закончено, остановите запущенную в этой оболочке фикстуру.
+## Проверка на Android
+
+В той же изолированной сети и при запущенном сервере XHTTP подготовьте
+[одноразовый VelumLab и обычный debug APK](android-vpn-test.md). На время
+теста нужен ещё и локальный SOCKS5-сервер. Дождитесь его сообщения READY.
 
 ```bash
+python3 -I scripts/test-android-peer.py --nonce velum-android-test &
+peer_pid=$!
+apk="$PWD/app/build/app/outputs/flutter-apk/app-debug.apk"
+python3 -I scripts/test-android-vpn.py --disposable --apk "$apk" --xhttp "$lab/profiles.json"
+```
+
+Сценарий переключает SOCKS5 → XHTTP → SOCKS5 → XHTTP, проверяет имя TUN,
+отдельные тела ответов по IPv4 и IPv6 и отключение. Если ADB shell видит
+таблицы TCP, сценарий сверяет локальный порт моста и ждёт до пяти секунд
+исчезновения ESTABLISHED у UID Velum на внешнем порту 19447 после каждого
+ухода с XHTTP. TIME_WAIT допустим. Строка SKIP означает, что освобождение
+сокетов на этом образе проверить не удалось.
+
+Остановите собственные фикстуры в этой же оболочке после удаления APK.
+
+```bash
+kill "$peer_pid"  # только если запускали сервер SOCKS5
 kill "$fixture_pid"
 wait "$fixture_pid"
 rmdir "$lab"
