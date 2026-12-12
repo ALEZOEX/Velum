@@ -5,6 +5,7 @@ package wfp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -72,11 +73,18 @@ func (s *nativePolicy) lookup(slot int) (bool, error) {
 		return false, err
 	}
 	if slot == subLayer {
-		if !s.plan.matchesLayer((*subLayer0)(object)) {
-			return false, errors.New("foreign WFP sublayer")
+		l := (*subLayer0)(object)
+		if !s.plan.matchesLayer(l) {
+			want := s.plan.layer()
+			return false, fmt.Errorf("foreign WFP sublayer: keyMatch=%t flags=%#x provider=%t zeroProvider=%t weight=%d dataSize=%d stampMatch=%t",
+				l.key == want.key, l.flags, l.provider != nil, l.provider != nil && *l.provider == (guid{}), l.weight,
+				l.providerData.size, sameBlob(&l.providerData, &want.providerData))
 		}
-	} else if !s.plan.matchesFilter(slot, (*filter0)(object)) {
-		return false, errors.New("foreign WFP filter")
+	} else if f := (*filter0)(object); !s.plan.matchesFilter(slot, f) {
+		want := s.plan.filter(slot)
+		return false, fmt.Errorf("foreign WFP filter: keyMatch=%t layerMatch=%t flags=%#x provider=%t action=%#x weightType=%d conditions=%d dataSize=%d stampMatch=%t",
+			f.key == want.key, f.layer == want.layer && f.subLayer == want.subLayer, f.flags, f.provider != nil,
+			f.action.kind, f.weight.kind, f.count, f.providerData.size, sameBlob(&f.providerData, &want.providerData))
 	}
 	return true, nil
 }

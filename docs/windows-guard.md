@@ -136,15 +136,15 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -tags wfp_lab -o velum-wfp-pr
 ```powershell
 $env:VELUM_WFP_TEST_VM = 'isolated'
 $env:VELUM_WFP_EXPECT = 'echo'
-.\velum-wfp-probe.exe -test.v -test.run '^TestLabConnections$'
-.\control.exe -test.v -test.run '^TestLabConnections$'
+.\velum-wfp-probe.exe '-test.v' '-test.run' '^TestLabConnections$'
+.\control.exe '-test.v' '-test.run' '^TestLabConnections$'
 ```
 
 4. Запустите отдельное тестовое ядро с Wintun `Velum` без автоматического восстановления. Проверьте два семейства адресов и оба протокола через туннель. Сохраните исходные маршруты, параметры адаптера и состояние WFP. В консоли с правами управления WFP запустите владельца и дождитесь подтверждения установки.
 
 ```powershell
 $env:VELUM_WFP_TEST_VM = 'isolated'
-.\velum-wfp-probe.exe -test.v -test.timeout 10m -test.run '^TestLabOwner$'
+.\velum-wfp-probe.exe '-test.v' '-test.timeout=10m' '-test.run' '^TestLabOwner$'
 ```
 
 5. Не закрывая владельца, повторите четыре проверки echo. Убедитесь, что сервер видит трафик через туннель. Сверьте один новый подслой и четыре правила с идентификатором пробы. Аварийно завершите только тестовое сетевое ядро. Проверьте исчезновение тестового туннеля и наличие резервного маршрута. Контрольная копия должна по-прежнему получать ответы напрямую.
@@ -152,7 +152,7 @@ $env:VELUM_WFP_TEST_VM = 'isolated'
 
 ```powershell
 $env:VELUM_WFP_EXPECT = 'denied'
-.\velum-wfp-probe.exe -test.v -test.run '^TestLabConnections$'
+.\velum-wfp-probe.exe '-test.v' '-test.run' '^TestLabConnections$'
 ```
 
 Для каждого нового соединения требуется [WSAEACCES](https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2) и отсутствие соответствующего запроса в журнале сервера. Тайм-аут, отсутствие маршрута, недоступная контрольная копия или потеря журнала оставляют результат неподтверждённым. При любом прямом пакете от защищённой пробы остановите эксперимент.

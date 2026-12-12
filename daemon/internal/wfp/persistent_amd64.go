@@ -150,6 +150,20 @@ func transact(ctx context.Context, s policyStore, op operation) (err error) {
 					return err
 				}
 			}
+			// Reject BFE normalization we cannot verify later, while the
+			// entire batch can still be rolled back without a delete.
+			for i := range objectCount {
+				if err = ctx.Err(); err != nil {
+					return err
+				}
+				present, e := s.lookup(i)
+				if e != nil {
+					return fmt.Errorf("read back staged WFP object %d: %w", i, e)
+				}
+				if !present {
+					return fmt.Errorf("missing staged WFP object %d", i)
+				}
+			}
 		}
 	case verify:
 		if found != objectCount {

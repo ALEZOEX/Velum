@@ -165,7 +165,7 @@ func TestPersistentRecovery(t *testing.T) {
 		}
 		want := []string{"begin", "read0", "read1", "read2"}
 		if op == publish {
-			want = append(want, "add0", "add1", "add2")
+			want = append(want, "add0", "add1", "add2", "read0", "read1", "read2")
 		}
 		if op == recoverPolicy && before != 0 {
 			want = append(want, "remove2", "remove1", "remove0")
@@ -190,6 +190,26 @@ func TestPersistentRefusalBeforeMutation(t *testing.T) {
 					t.Fatalf("unexpected mutation: %v (%v)", s.calls, err)
 				}
 			})
+		}
+	}
+}
+
+func TestRejectUnverifiableStagedPolicy(t *testing.T) {
+	for slot := range objectCount {
+		for _, missing := range []bool{false, true} {
+			s := new(simulatedStore)
+			s.after = func(op string) {
+				if op == "add2" {
+					if missing {
+						s.pending &^= 1 << slot
+					} else {
+						s.fail = fmt.Sprintf("read%d", slot)
+					}
+				}
+			}
+			if err := transact(t.Context(), s, publish); err == nil || s.mask != 0 || s.calls[len(s.calls)-1] != "abort" {
+				t.Fatalf("unverifiable staged object %d was committed: %v", slot, s.calls)
+			}
 		}
 	}
 }

@@ -49,7 +49,7 @@ type byteBlob struct {
 type subLayer0 struct {
 	key          guid
 	display      displayData
-	flags        uint16
+	flags        uint32
 	provider     *guid
 	providerData byteBlob
 	weight       uint16
