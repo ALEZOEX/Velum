@@ -1754,7 +1754,38 @@ class VelumClient extends ChangeNotifier {
     return _connectionCommand(false);
   }
 
-  Future<void> _connectionCommand(bool connect, {Profile? candidate}) {
+  // Replace through the same command queue as a server switch. Services
+  // validate their candidate before stopping the old core. A polling response
+  // for the previous session must never commit a pending routing choice.
+  Future<bool> switchRoutingProfile(String name) async {
+    if (_closing ||
+        busy ||
+        !running ||
+        profiles.isEmpty ||
+        activeProfile.isEmpty ||
+        activeProfileMismatch ||
+        _storageError.isNotEmpty) {
+      throw const FormatException(
+        'Проверьте активный сервер и состояние службы.',
+      );
+    }
+    final current = RoutingProfiles.read(settings, android: androidVpn);
+    final target = current.others.where((p) => p.name == name).firstOrNull;
+    if (target == null)
+      throw const FormatException('Профиль больше недоступен.');
+    final policy = current.select(target).patch();
+    await _connectionCommand(true, policy: policy);
+    return !_closing && running && settings['routeProfile'] == name;
+  }
+
+  Future<void> _connectionCommand(
+    bool connect, {
+    Profile? candidate,
+    Map<String, dynamic>? policy,
+  }) {
+    final original = settings;
+    final snapshot = activeProfile;
+    final originalExclusions = exclusions;
     if (androidVpn && busy) return _connectionWork;
     final revision = ++_connectionRevision;
     _daemonRevision++;
@@ -1763,18 +1794,55 @@ class VelumClient extends ChangeNotifier {
     _connectionWork = _connectionWork.then((_) async {
       if (_closing || revision != _connectionRevision) return;
       await _runCommand(() async {
+        final network = policy == null
+            ? settings
+            : _validateSettings({...original, ...policy});
         if (connect &&
-            settings['routeMode'] == 'rules' &&
-            usesDatasets(settings['rules'])) {
+            network['routeMode'] == 'rules' &&
+            usesDatasets(network['rules'])) {
           await refreshRouteCatalog();
           if (_closing || revision != _connectionRevision) return;
         }
+        if (policy != null &&
+            (!running ||
+                snapshot != activeProfile ||
+                activeProfileMismatch ||
+                !identical(settings, original) ||
+                exclusions != originalExclusions)) {
+          throw const FormatException(
+            'Соединение или настройки изменились. Выберите профиль ещё раз.',
+          );
+        }
         final data = await _request(
           connect ? 'connect' : 'disconnect',
-          connect ? _connectBody(candidate ?? profiles[selected]) : {},
+          connect ? _connectBody(candidate ?? profiles[selected], network) : {},
         );
         if (revision != _connectionRevision) return;
         _apply(data);
+        if (policy != null) {
+          if (_closing ||
+              !running ||
+              activeProfile != snapshot ||
+              (data['error'] as String? ?? '').isNotEmpty) {
+            throw const FormatException(
+              'Служба не подтвердила смену маршрутизации.',
+            );
+          }
+          try {
+            await _mutate(() {
+              if (!identical(settings, original)) {
+                throw const FormatException(
+                  'Настройки изменились во время переподключения.',
+                );
+              }
+              settings = network;
+            });
+          } catch (_) {
+            throw const FormatException(
+              'Правила применены, но не сохранены. Перед следующим подключением проверьте профиль.',
+            );
+          }
+        }
         // Preserve the current selection until the daemon accepts the replacement.
         if (candidate != null && running) {
           if (androidVpn &&
@@ -1803,9 +1871,12 @@ class VelumClient extends ChangeNotifier {
     return _connectionWork;
   }
 
-  Map<String, dynamic> _connectBody(Profile profile) {
-    if (settings['routeMode'] == 'rules') {
-      routeRules(settings['rules'], android: androidVpn, catalog: routeCatalog);
+  Map<String, dynamic> _connectBody(
+    Profile profile,
+    Map<String, dynamic> network,
+  ) {
+    if (network['routeMode'] == 'rules') {
+      routeRules(network['rules'], android: androidVpn, catalog: routeCatalog);
     }
     return {
       'uri': profile.uri,
@@ -1815,8 +1886,8 @@ class VelumClient extends ChangeNotifier {
           .where((v) => v.isNotEmpty)
           .toList(),
       'settings': {
-        for (final key in _networkKeys) key: settings[key],
-        if (settings['routeMode'] == 'global') 'rules': const [],
+        for (final key in _networkKeys) key: network[key],
+        if (network['routeMode'] == 'global') 'rules': const [],
       },
     };
   }

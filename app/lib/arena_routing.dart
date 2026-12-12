@@ -5,6 +5,7 @@ import 'live_routes.dart';
 import 'route_catalog_page.dart';
 import 'route_dialogs.dart';
 import 'route_profiles.dart';
+import 'route_preset.dart';
 import 'route_rules.dart';
 
 class ArenaRouting extends StatefulWidget {
@@ -98,7 +99,16 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     );
     if (rule == null) return;
     if (index == null) {
-      rules.add(rule);
+      // Keep newly added exceptions above a preset's two terminal rows.
+      final end = rules.length;
+      final terminal =
+          end >= 2 &&
+          rules[end - 2]['type'] == 'protocol' &&
+          rules.last['type'] == 'protocol' &&
+          rules[end - 2]['value'] == 'tcp' &&
+          rules.last['value'] == 'udp' &&
+          rules[end - 2]['action'] == rules.last['action'];
+      rules.insert(terminal ? end - 2 : end, rule);
     } else {
       rules[index] = rule;
     }
@@ -130,6 +140,88 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     );
   }
 
+  bool get canSwitch =>
+      !saving &&
+      !client.busy &&
+      !client.connecting &&
+      !client.disconnecting &&
+      (!client.running || !client.activeProfileMismatch);
+
+  Future<void> usePreset() async {
+    final before = profiles;
+    final preset = await showModalBottomSheet<RoutePreset>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final item in RoutePreset.values)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
+                leading: Icon(switch (item) {
+                  RoutePreset.tunnel => Icons.shield_outlined,
+                  RoutePreset.except => Icons.call_split,
+                  RoutePreset.only => Icons.filter_alt_outlined,
+                }),
+                title: Text(item.title),
+                subtitle: Text(item.hint),
+                onTap: () => Navigator.pop(ctx, item),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || preset == null || locked) return;
+    var input = '';
+    if (preset != RoutePreset.tunnel) {
+      final values = await routeText(
+        context,
+        preset.title,
+        'Ресурсы',
+        lines: 4,
+        info: '${preset.hint} По одному в строке или через запятую.',
+        action: 'Продолжить',
+        validate: (v) {
+          preset.expand(v);
+          return v;
+        },
+      );
+      if (values == null || !mounted) return;
+      input = values;
+    }
+    final rules = preset.expand(input);
+    final name = await routeText(
+      context,
+      'Новый профиль',
+      'Имя профиля',
+      initial: preset.title,
+      info:
+          '${preset.hint} Будет выбран при следующем подключении. Предыдущий профиль сохранится.',
+      validate: (v) {
+        final n = routeProfileName(v);
+        if ([
+          before.active,
+          ...before.others,
+        ].any((p) => p.name.toLowerCase() == n.toLowerCase())) {
+          throw const FormatException('Введите другое имя профиля.');
+        }
+        return n;
+      },
+    );
+    if (name != null) {
+      await save(
+        before.select(RouteProfile(name, 'rules', rules)),
+        original: before,
+      );
+    }
+  }
+
   Future<void> pickProfile() async {
     final before = profiles;
     final result = await showDialog<(RouteProfile, bool)>(
@@ -149,6 +241,8 @@ class _ArenaRoutingState extends State<ArenaRouting> {
               ),
               trailing: p == before.active
                   ? const Icon(Icons.check)
+                  : locked
+                  ? const Icon(Icons.chevron_right)
                   : IconButton(
                       tooltip: 'Удалить профиль ${p.name}',
                       onPressed: () => Navigator.pop(ctx, (p, true)),
@@ -168,6 +262,39 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           'Будут удалены только правила этого профиля.',
           'Удалить',
         )) {
+      return;
+    }
+    if (!mounted || before != profiles || !canSwitch) return;
+    if (!remove && client.running) {
+      final server = client.activeProfile;
+      if (!await confirmRouteAction(
+        context,
+        'Переключить на «${profile.name}»?',
+        '${routeImpact(profile, client.exclusions)} Служба переподключится к тому же серверу. Во время перезапуска возможен выход без VPN, если нет системной блокировки.',
+        'Переподключиться',
+      ))
+        return;
+      if (!mounted ||
+          before != profiles ||
+          !canSwitch ||
+          !client.running ||
+          client.activeProfile != server)
+        return;
+      setState(() => saving = true);
+      try {
+        final ok = await client.switchRoutingProfile(profile.name);
+        message(
+          ok
+              ? 'Применён профиль «${profile.name}».'
+              : client.message.isEmpty
+              ? 'Смена профиля не подтверждена.'
+              : client.message,
+        );
+      } on FormatException catch (e) {
+        message(e.message);
+      } finally {
+        if (mounted) setState(() => saving = false);
+      }
       return;
     }
     await save(
@@ -300,7 +427,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                   subtitle: Text(
                     'Выбор профиля · ${profiles.others.length + 1}',
                   ),
-                  onTap: locked ? null : pickProfile,
+                  onTap: canSwitch ? pickProfile : null,
                   trailing: const Icon(Icons.expand_more),
                 ),
               ),
@@ -330,12 +457,19 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             ],
           ),
           const Divider(height: 1),
+          if (!locked)
+            ListTile(
+              onTap: usePreset,
+              leading: const Icon(Icons.tune),
+              title: const Text('Готовые режимы'),
+              trailing: const Icon(Icons.chevron_right),
+            ),
           SwitchListTile(
             title: const Text('По правилам'),
             value: enabled,
             subtitle: Text(
               enabled
-                  ? 'Первое совпадение определяет маршрут. Остальное идёт через прокси.'
+                  ? 'Срабатывает первое совпадение. Проверьте порядок и прямые правила.'
                   : 'Глобальный режим. Сохранённые правила выключены.',
             ),
             onChanged: locked
@@ -373,7 +507,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         ),
         profileCard(),
         Text(
-          'DNS перехватывается до правил. Прямые исключения проверяются после них. Изменения вступят в силу при следующем подключении.',
+          'DNS перехватывается до правил. Общие прямые исключения действуют после правил.',
           style: TextStyle(color: colors.onSurfaceVariant),
         ),
         if (invalid.isNotEmpty)
@@ -382,7 +516,9 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             style: TextStyle(color: colors.error),
           ),
         if (locked && !saving)
-          const Text('Отключите соединение для изменения маршрутизации.'),
+          const Text(
+            'Выбор профиля переподключит VPN. Для редактирования отключитесь.',
+          ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
