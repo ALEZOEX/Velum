@@ -236,8 +236,17 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 				return nil, e
 			}
 			rules = append(rules, r)
-			if rule.Action == "direct" && rule.Type == "domain" {
-				dnsRules = append(dnsRules, map[string]any{"domain_suffix": []string{strings.TrimPrefix(strings.ToLower(strings.TrimSpace(rule.Value)), ".")}, "action": "route", "server": "direct-dns"})
+			// DNS and traffic use the same normalized domains and first match.
+			// A later direct suffix must not expose a proxied or blocked name.
+			if rule.Type == "domain" {
+				dnsRule := map[string]any{"domain_suffix": r["domain_suffix"], "action": r["action"]}
+				switch rule.Action {
+				case "direct":
+					dnsRule["server"] = "direct-dns"
+				case "proxy":
+					dnsRule["server"] = "remote"
+				}
+				dnsRules = append(dnsRules, dnsRule)
 			}
 		}
 	}

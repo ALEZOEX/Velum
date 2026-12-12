@@ -159,6 +159,8 @@ class DoH(Origin):
         end += 1
         qtype = struct.unpack('!H', query[end:end + 2])[0]
         question = query[12:end + 4]
+        with self.server.doh_log.open('a') as log:
+            print(question.hex(), urllib.parse.urlsplit(self.path).path, self.client_address[0], file=log)
         address = {'A': '198.19.0.2', 'AAAA': 'fd00:19::2'}['AAAA' if qtype == 28 else 'A']
         packed = ipaddress.ip_address(address).packed
         answer = b'\xc0\x0c' + struct.pack('!HHIH', qtype, 1, 30, len(packed)) + packed
@@ -190,6 +192,40 @@ def require_isolation(*, is_peer):
         raise RuntimeError('Fixture must be PID 1 in its private PID namespace')
 
 
+def check_domain_dns(api, folder):
+    # Both resolvers use the same test server. Observe the actual path and
+    # source IP at the peer, including unwanted lookups before a refusal.
+    settings = {'routeMode': 'rules', 'directDns': 'https://1.1.1.1/direct',
+                'rules': [{'action': action, 'type': 'domain', 'value': name}
+                          for action, name in [('proxy', 'private.order.test'),
+                                               ('block', 'blocked.order.test'),
+                                               ('direct', 'order.test')]]}
+    request = {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
+               'settings': settings}
+    assert api('connect', request)['state'] == 'running'
+    for label, path, source in [('private', '/dns-query', '1.1.1.1'),
+                                ('blocked', None, None),
+                                ('public', '/direct', '198.18.0.1')]:
+        for qtype, address in [(1, '198.19.0.2'), (28, 'fd00:19::2')]:
+            name = bytes([len(label)]) + label.encode('ascii') + b'\x05order\x04test\0'
+            question = name + struct.pack('!HH', qtype, 1)
+            query = b'DO' + struct.pack('!HHHHH', 0x100, 1, 0, 0, 0) + question
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns:
+                dns.settimeout(8)
+                dns.sendto(query, ('192.0.2.53', 53))
+                answer = dns.recv(4096)
+            observations = [line.split()[1:] for line in (folder / 'doh.log').read_text().splitlines()
+                            if line.split()[0] == question.hex()]
+            assert answer[:2] == b'DO', answer.hex()
+            if path:
+                assert observations == [[path, source]], (label, qtype, observations)
+                assert answer[3] & 15 == 0 and ipaddress.ip_address(address).packed in answer, answer.hex()
+            else:
+                assert not observations and answer[3] & 15 == 5, (observations, answer.hex())
+            print(f'PASS ordered DNS {label} type {qtype}: {observations or "REFUSED, no upstream"}', flush=True)
+    assert api('disconnect', {})['state'] == 'disconnected'
+
+
 def peer(folder):
     require_isolation(is_peer=True)
     wait_for(lambda: (folder / 'network-ready').exists())
@@ -206,6 +242,7 @@ def peer(folder):
         dns = http.server.ThreadingHTTPServer(('1.1.1.1', 443), DoH)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(folder / 'cert.pem', folder / 'key.pem')
+        dns.doh_log = folder / "doh.log"
         dns.socket = context.wrap_socket(dns.socket, server_side=True)
         servers.append(dns)
         threading.Thread(target=dns.serve_forever, daemon=True).start()
@@ -503,6 +540,13 @@ def isolated(switch_cycles=0):
             wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
             assert routing_snapshot() == baseline, 'Policy rules/routes not restored: extra=' + str(set(routing_snapshot())-set(baseline)) + '; missing=' + str(set(baseline)-set(routing_snapshot()))
             print('PASS disconnect: TUN removed, IPv4/IPv6 policy rules restored', flush=True)
+            before_dns_rpf = reverse_path_drops()
+            try:
+                check_domain_dns(api, folder)
+            finally:
+                print('DIAG split DNS reverse path drops:', reverse_path_drops() - before_dns_rpf, flush=True)
+            assert reverse_path_drops() == before_dns_rpf, 'Direct DNS reply dropped by strict rp_filter'
+            assert routing_snapshot() == baseline, 'Policy rules/routes changed after domain DNS test'
             assert api('connect', {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost', 'exclusions': ['198.19.0.0/24', '198.19.0.0/25', '198.19.0.2/32', 'fd00:19::/64', 'fd00:19::/96', 'fd00:19::2/128']})['state'] == 'running'
             print('DIAG strict rp_filter:', {n: Path('/proc/sys/net/ipv4/conf/' + n + '/rp_filter').read_text().strip() for n in ['all', 'lab0']}, flush=True)
             before_rpf = reverse_path_drops()

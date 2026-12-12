@@ -1,6 +1,7 @@
 package profile_test
 
 import (
+	"reflect"
 	"testing"
 
 	"velum/daemon/profile"
@@ -20,4 +21,35 @@ func TestTypedDNSDialer(t *testing.T) {
 			t.Fatalf("remote DNS lost its proxy detour: %v, %v", remote, err)
 		}
 	}
+}
+
+func TestDomainDNSOrder(t *testing.T) {
+	s := profile.ConnectionSettings{RouteMode: "rules", Rules: []profile.RouteRule{
+		{Type: "domain", Action: "proxy", Value: " .Private.Order.TEST "},
+		{Type: "cidr", Action: "direct", Value: "192.0.2.0/24"},
+		{Type: "domain", Action: "block", Value: "blocked.order.test"},
+		{Type: "process", Action: "direct", Value: "browser"},
+		{Type: "domain", Action: "direct", Value: "order.test"},
+		{Type: "domain", Action: "proxy", Value: "later.order.test"},
+	}}
+	want := []any{
+		map[string]any{"action": "route", "server": "remote", "domain_suffix": []string{"private.order.test"}},
+		map[string]any{"action": "reject", "domain_suffix": []string{"blocked.order.test"}},
+		map[string]any{"action": "route", "server": "direct-dns", "domain_suffix": []string{"order.test"}},
+		map[string]any{"action": "route", "server": "remote", "domain_suffix": []string{"later.order.test"}},
+	}
+	check := func(want []any) {
+		t.Helper()
+		cfg, err := profile.BuildConfigWithOutbound(map[string]any{"tag": "proxy"}, true, "", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dns := cfg["dns"].(map[string]any)
+		if dns["final"] != "remote" || !reflect.DeepEqual(dns["rules"], want) {
+			t.Fatalf("unexpected DNS policy for %s: %v", s.RouteMode, dns)
+		}
+	}
+	check(want)
+	s.RouteMode = "global"
+	check([]any{})
 }
