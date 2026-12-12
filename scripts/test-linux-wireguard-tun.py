@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Exercise the actual desktop daemon and Linux TUN in two private network namespaces."""
+
+import base64
+import contextlib
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import runpy
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+src = Path(__file__).resolve().parents[1]
+lab = runpy.run_path(str(src / "scripts/test-linux-network.py"))
+
+
+def origin():
+    lab["require_isolation"](is_peer=True)
+
+    class IPv6Server(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    with contextlib.ExitStack() as stack:
+        # Listener pairs on the physical test network and behind the peer.
+        for host in ("::1", "fd00:19::2", "198.19.0.2", "127.0.0.1"):
+            server_type = IPv6Server if ":" in host else http.server.ThreadingHTTPServer
+            server = stack.enter_context(server_type((host, 8080), lab["Origin"]))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Event().wait()
+
+
+def frontend():
+    if not __debug__ or os.geteuid() == 0 or sys.platform != "linux":
+        raise SystemExit("Run as an ordinary Linux user with Python assertions enabled")
+    env = dict(
+        os.environ,
+        VELUM_NETWORK_HOST_NETNS=os.readlink("/proc/self/ns/net"),
+        VELUM_NETWORK_HOST_MNTNS=os.readlink("/proc/self/ns/mnt"),
+        VELUM_NETWORK_HOST_PIDNS=os.readlink("/proc/self/ns/pid"),
+    )
+    subprocess.run(
+        [
+            "unshare",
+            "--user",
+            "--map-root-user",
+            "--mount",
+            "--net",
+            "--pid",
+            "--fork",
+            "--mount-proc",
+            "--kill-child=KILL",
+            sys.executable,
+            __file__,
+            "isolated",
+        ],
+        env=env,
+        check=True,
+        timeout=75,
+    )
+
+
+def isolated():
+    lab["require_isolation"](is_peer=False)
+    mapping = Path("/proc/self/uid_map").read_text().split()
+    assert (
+        len(mapping) == 3
+        and mapping[0] == "0"
+        and int(mapping[1]) > 0
+        and mapping[2] == "1"
+    )
+    assert {n for i, n in socket.if_nameindex()} == {"lo"}
+    run, wait, stop = lab["run"], lab["wait_for"], lab["stop"]
+    core, daemon = src / "bin/sing-box", src / "bin/velumd"
+    run("mount", "--make-rprivate", "/")
+    run("mount", "-t", "tmpfs", "-o", "mode=0700", "tmpfs", "/run")
+    os.chdir("/run")
+    os.environ.update(
+        TMPDIR="/run", DBUS_SYSTEM_BUS_ADDRESS="unix:path=/missing-velum-bus"
+    )
+    peer = subprocess.Popen(["unshare", "--net", "sleep", "80"])
+    children = [peer]
+    try:
+        wait(
+            lambda: (
+                os.readlink(f"/proc/{peer.pid}/ns/net")
+                != os.readlink("/proc/self/ns/net")
+            ),
+            peer,
+        )
+        net = ["nsenter", "-t", str(peer.pid), "-n", "--"]
+        for cmd in [
+            "link set lo up",
+            "link add lab0 type veth peer name lab1",
+            f"link set lab1 netns {peer.pid}",
+            "link set lab0 up",
+            "addr add 198.18.0.1/24 dev lab0",
+            "-6 addr add fd00:18::1/64 dev lab0 nodad",
+            "route add default via 198.18.0.2",
+            "-6 route add default via fd00:18::2",
+        ]:
+            run("ip", *cmd.split())
+        for cmd in [
+            "link set lo up",
+            "link set lab1 up",
+            "addr add 198.18.0.2/24 dev lab1",
+            "-6 addr add fd00:18::2/64 dev lab1 nodad",
+            "addr add 198.19.0.2/32 dev lo",
+            "-6 addr add fd00:19::2/128 dev lo nodad",
+        ]:
+            run(*net, "ip", *cmd.split())
+        wait(lambda: "tentative" not in run("ip", "-6", "addr", "show", "dev", "lab0"))
+        baseline = lab["routing_snapshot"]()
+
+        def key():
+            return [
+                line.split(":", 1)[1].strip()
+                for line in run(str(core), "generate", "wg-keypair").splitlines()
+            ]
+
+        sk, sp = key()
+        ck, cp = key()
+        psk = base64.b64encode(secrets.token_bytes(32)).decode()
+        srv = {
+            "log": {"disabled": True},
+            "endpoints": [
+                {
+                    "type": "wireguard",
+                    "tag": "server",
+                    "system": False,
+                    "listen_port": 51820,
+                    "address": ["10.77.0.1/32", "fd20::1/128"],
+                    "private_key": sk,
+                    "peers": [
+                        {
+                            "public_key": cp,
+                            "pre_shared_key": psk,
+                            "allowed_ips": ["10.77.0.2/32", "fd20::2/128"],
+                        }
+                    ],
+                }
+            ],
+            "outbounds": [{"type": "direct", "tag": "local"}],
+            "route": {"final": "local"},
+        }
+        box = subprocess.Popen(
+            [*net, str(core), "run", "-c", "stdin"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        children.append(box)
+        box.stdin.write(json.dumps(srv).encode())
+        box.stdin.close()
+        wait(lambda: "51820" in run(*net, "ss", "-unl"), box)
+        http_peer = subprocess.Popen(
+            [*net, sys.executable, str(Path(__file__).resolve()), "--origin"]
+        )
+        children.append(http_peer)
+        wait(lambda: run(*net, "ss", "-ntl").count(":8080") == 4, http_peer)
+        token = secrets.token_hex(32)
+        tokenfile = Path("/run/token")
+        tokenfile.write_text(token)
+        tokenfile.chmod(0o600)
+        service = subprocess.Popen(
+            [
+                str(daemon),
+                "--tun",
+                "--interface",
+                "lab0",
+                "--core",
+                str(core),
+                "--token-file",
+                str(tokenfile),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        children.append(service)
+        HTTP = lab["HTTP"]
+
+        def api(path, body=None, expect=200):
+            req = urllib.request.Request(
+                "http://127.0.0.1:27841/v1/" + path,
+                data=None if body is None else json.dumps(body).encode(),
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "Content-Type": "application/json",
+                },
+            )
+            try:
+                answer = HTTP.open(req, timeout=12)
+            except urllib.error.HTTPError as ex:
+                answer = ex
+            with answer:
+                data = answer.read()
+            assert all(
+                k.encode() not in data for k in [ck, sp, psk, sk, cp, "wireguard://"]
+            )
+            info = json.loads(data)
+            assert answer.code == expect, (answer.code, path)
+            return info
+
+        wait(lambda: api("status"), service)
+
+        outside = ("198.19.0.2", "fd00:19::2")
+        for host in outside:
+            nonce = secrets.token_hex(12)
+            assert lab["http_proof"](host, nonce)["path"] == "/" + nonce
+
+        def proof():
+            # WireGuard retries an unanswered handshake after 5 s plus jitter.
+            # Allow two tries, but never retry HTTP with a different nonce.
+            for ip, source in [("10.77.0.1", "127.0.0.1"), ("fd20::1", "::1")]:
+                assert "velum0" in run(
+                    "ip", "-6" if ":" in ip else "-4", "route", "get", ip
+                )
+                nonce = secrets.token_hex(12)
+                result = lab["http_proof"](ip, nonce, timeout=12)
+                assert result == {"path": "/" + nonce, "peer": source}
+
+        def crash_owned_core():
+            # The daemon owns the guardian, which owns the only client-side
+            # sing-box. Never signal the peer, an unrelated command or a host PID.
+            matches = []
+            for proc in Path("/proc").glob("[0-9]*"):
+                try:
+                    if not (proc / "exe").samefile(core):
+                        continue
+                    guardian = Path("/proc") / (proc / "stat").read_text().split()[3]
+                    if not (guardian / "exe").samefile(daemon):
+                        continue
+                    if int((guardian / "stat").read_text().split()[3]) == service.pid:
+                        matches.append(int(proc.name))
+                except FileNotFoundError:
+                    continue
+            if len(matches) != 1:
+                raise RuntimeError("No unique managed WireGuard core")
+            os.kill(matches[0], signal.SIGKILL)
+
+        for endpoint in ["198.18.0.2:51820", "[fd00:18::2]:51820"]:
+            conf = f"[Interface]\nPrivateKey={ck}\nAddress=10.77.0.2/32,fd20::2/128\nDNS=10.77.0.1\n[Peer]\nPublicKey={sp}\nPresharedKey={psk}\nEndpoint={endpoint}\nAllowedIPs=10.77.0.1/32,fd20::1/128\n"
+            ep = api("wireguard", {"config": conf})["endpoint"]
+            assert ep == endpoint
+            uri = (
+                "wireguard://"
+                + ep
+                + "/"
+                + base64.urlsafe_b64encode(conf.encode()).decode().rstrip("=")
+            )
+            fingerprint = hashlib.sha256(uri.encode()).hexdigest()[:16]
+            settings = {"mode": "tun", "ipv6": True, "reconnect": True}
+            status = api("connect", {"uri": uri, "settings": settings})
+            assert (
+                status["state"] == "running" and status["activeProfile"] == fingerprint
+            )
+            proof()
+            for host in outside:
+                try:
+                    lab["http_proof"](host, secrets.token_hex(12), timeout=2)
+                except (
+                    ConnectionError,
+                    TimeoutError,
+                    urllib.error.URLError,
+                    http.client.RemoteDisconnected,
+                ):
+                    continue
+                raise AssertionError("physical origin reachable outside AllowedIPs")
+            index = socket.if_nametoindex("velum0")
+            unsafe = {
+                **settings,
+                "routeMode": "rules",
+                "rules": [{"type": "protocol", "action": "direct", "value": "tcp"}],
+            }
+            refused = api("connect", {"uri": uri, "settings": unsafe}, 400)
+            assert (
+                refused["state"] == "running"
+                and refused["activeProfile"] == fingerprint
+            )
+            assert socket.if_nametoindex("velum0") == index
+            proof()
+            if endpoint.startswith("["):
+                crash_owned_core()
+
+                def restored(expected=fingerprint):
+                    current = api("status")
+                    return (
+                        current["state"] == "running"
+                        and current["activeProfile"] == expected
+                        and current["reconnectAttempts"] == 1
+                    )
+
+                wait(restored, service)
+                proof()
+                print(
+                    "PASS automatic recovery after the isolated client core stopped",
+                    flush=True,
+                )
+            else:
+                assert api("reconnect", {})["activeProfile"] == fingerprint
+                proof()
+                print("PASS reconnect retained active profile", flush=True)
+            api("logs")
+            assert not list(Path("/run").glob("velum*/config.json"))
+            api("disconnect", {})
+            wait(lambda: lab["routing_snapshot"]() == baseline, service)
+            print(
+                "PASS TUN, IPv4/IPv6 HTTP nonce, direct rejection and clean rollback for",
+                endpoint,
+                flush=True,
+            )
+    finally:
+        for child in reversed(children):
+            stop(child)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        frontend()
+    elif sys.argv[1:] == ["--origin"]:
+        origin()
+    elif sys.argv[1:] == ["isolated"]:
+        isolated()
+    else:
+        raise SystemExit("Run without arguments")

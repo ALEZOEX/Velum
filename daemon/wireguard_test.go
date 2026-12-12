@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -79,6 +80,14 @@ func TestWireGuardDesktop(t *testing.T) {
 	}
 	s.logs.setSecrets(collectSecrets(cfg, raw, "local-secret"))
 	s.logs.add("info", strings.Join([]string{raw, psk, pub, priv}, " "))
+	for _, key := range []string{priv, pub, psk} {
+		data, _ := base64.StdEncoding.DecodeString(key)
+		literal := hex.EncodeToString(data)
+		s.logs.add("error", "setup wireguard: "+literal)
+		if strings.Contains(fmt.Sprint(s.logs.entries()), literal) {
+			t.Fatal("hexadecimal IPC key leaked")
+		}
+	}
 	rejectSecrets(fmt.Sprint(s.logs.entries()))
 	if probeContext(t.Context(), raw)["ok"] != false {
 		t.Fatal("TCP probe for WireGuard")

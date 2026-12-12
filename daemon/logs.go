@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"regexp"
 	"strings"
 	"sync"
@@ -38,6 +40,14 @@ func collectSecrets(cfg map[string]any, uri, apiSecret string) []string {
 				if k == "password" || k == "uuid" || k == "public_key" || k == "private_key" || k == "pre_shared_key" || k == "username" || k == "id" || k == "pass" || k == "publicKey" || k == "privateKey" || k == "shortId" {
 					if text, ok := v.(string); ok && len(text) >= 4 {
 						result = append(result, text)
+						// The WireGuard IPC setup diagnostic in sing-box 1.12
+						// includes key bytes in hex rather than original Base64.
+						if k == "private_key" || k == "pre_shared_key" || k == "public_key" {
+							if data, err := base64.StdEncoding.DecodeString(text); err == nil && len(data) == 32 {
+								result = append(result, hex.EncodeToString(data))
+								clear(data)
+							}
+						}
 					}
 				}
 				visit(v)

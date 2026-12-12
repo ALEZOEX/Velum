@@ -339,10 +339,10 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	path := filepath.Join(s.dir, "config.json")
 	// A candidate is checked before replacing an existing connection.
 	candidate := filepath.Join(s.dir, "candidate.json")
+	defer os.Remove(candidate)
 	if err = os.WriteFile(candidate, data, 0600); err != nil {
 		return err
 	}
-	defer os.Remove(candidate)
 	ctx, cancel := context.WithTimeout(opCtx, 8*time.Second)
 	defer cancel()
 	check := exec.CommandContext(ctx, s.core, "check", "-c", candidate)
@@ -386,6 +386,11 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	}
 	if err = os.Rename(candidate, path); err != nil {
 		return err
+	}
+	if wireguard {
+		// After the core API is ready no component needs another read.
+		// Reconnect builds a new candidate from the in-memory request.
+		defer os.Remove(path)
 	}
 	cmd := exec.Command(s.core, "run", "-c", path)
 	secrets := collectSecrets(cfg, req.URI, secret)
