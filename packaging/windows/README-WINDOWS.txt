@@ -1,79 +1,54 @@
-Velum for Windows
-=================
+Velum for Windows x64 (alpha)
+=============================
 
-Contents
---------
-velum.exe              Flutter desktop GUI
-bin\velumd.exe         privileged service host and loopback REST API
-bin\sing-box.exe       pinned sing-box 1.12.12 core
-bin\xray.exe           optional XHTTP companion
-bin\LICENSE.*          third-party notices
-LICENSE                Velum license (GPL-3.0-or-later)
-NOTICE                 dependency and trademark notes
+Before starting
+---------------
+Verify the ZIP against SHA256SUMS from the same trusted release. In PowerShell,
+use Get-FileHash .\velum-windows-x64.zip -Algorithm SHA256. Extract the complete
+ZIP to a dedicated local directory on NTFS. Keep the DLLs, data and bin next
+to velum.exe. The desktop GUI requires the Microsoft Visual C++ Redistributable
+v14 for x64. If it is missing, use Microsoft's installer.
+https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
 
-Requirements
-------------
-- Windows 10 1809 or newer, x64
-- WebView2 is not required; the GUI uses native Flutter rendering
-- Administrator rights only for service installation and TUN mode
+Run velum.exe as your normal user. Only authorize elevation for a verified
+package. The GUI uses a local service for TUN. Windows x64 sing-box embeds
+Wintun 0.14.1. No separate Wintun DLL download is needed.
 
 Install the service
 -------------------
-The GUI asks for elevation once and runs:
+Use the service installation button in the GUI to request UAC elevation.
+Alternatively, from an elevated PowerShell window in the extracted directory,
+run ONE of these commands.
 
-    bin\velumd.exe --service install --tun
-
-Manual installation from an elevated PowerShell prompt:
-
+    .\scripts\install-windows-service.ps1 -Action install
     .\bin\velumd.exe --service install --tun
 
-The installer copies velumd.exe, sing-box.exe and xray.exe into
-%ProgramData%\Velum\bin and registers the service as "Velum". The service
-starts automatically with a delayed start. The GUI itself runs as a standard
-user and talks to the service over 127.0.0.1:27841 with a Bearer token.
+The installer registers the Velum service with delayed automatic startup.
+It copies velumd.exe, sing-box.exe and xray.exe into the system ProgramData
+known folder under Velum\bin. The service runs as LocalSystem by default.
+The GUI authenticates to 127.0.0.1:27841 with the token in Velum\token under
+that same known folder. SYSTEM and Administrators have full control. The
+elevated installing identity receives read access. Using a different account
+at the UAC prompt can leave the GUI user without access to the token.
 
-The service account is LocalSystem by default because Wintun, adapter creation
-and route changes require those privileges. Do not replace the binaries in
-%ProgramData%\Velum\bin with user-writable copies.
+The installer refuses unexpected existing files, unsafe permissions and
+links. Do not repair a failure by granting broad access. For new binaries,
+remove the old service first. See docs\windows-service-acl.md for the checks.
 
 Remove the service
 ------------------
-From an elevated PowerShell prompt:
+Disconnect first. From elevated PowerShell run ONE of these commands.
 
+    .\scripts\install-windows-service.ps1 -Action uninstall
     .\bin\velumd.exe --service uninstall
 
-The token in %ProgramData%\Velum\token and user profiles are kept. Deleting
-them is a manual decision.
+The service token and user profiles are retained. Profiles can contain
+plaintext credentials. Keep them private.
 
-Proxy and TUN modes
--------------------
-- Proxy mode: local SOCKS5/HTTP listener, no administrator rights.
-- TUN mode: sing-box creates a "Velum" Wintun adapter with auto_route and
-  strict_route. The resolved VPN endpoint is excluded from the tunnel to
-  prevent routing loops.
-
-If the explicitly selected outbound interface disappears, the daemon stops the
-engine and reports an error instead of claiming a working connection.
-
-Limitations
------------
-This build has no kill switch. If the service or engine crashes, normal
-connectivity may return. Do not treat it as leak protection.
-
-Windows Wintun packet flow, Service Control Manager timing under recovery,
-UAC installation from the packaged GUI, and route/DNS restoration after a
-forced crash have not been verified on real Windows hardware. See
-docs/windows.md in the source tree for the full verification status.
-
-There is no MSI installer, no system tray, no background subscription refresh
-while the GUI is closed, and no AmneziaWG, crypt1 or TV Relay.
-
-Security notes
---------------
-- The REST API binds only to 127.0.0.1 and requires a Bearer token.
-- The token ACL grants full control to SYSTEM and Administrators and read
-  access to the installing user.
-- Password-bearing profiles are stored locally in plain text in the private
-  user profile directory. Do not publish or sync that directory.
-
-Velum is not affiliated with INCY or SagerNet.
+Scope and limitations
+---------------------
+This ZIP contains a Flutter GUI, Go daemon, sing-box 1.12.12 and Xray
+26.10.31 for XHTTP. See LICENSE, NOTICE and bin\LICENSE.* for terms.
+There is no MSI or kill switch. Normal connectivity can return after a crash.
+Packaging checks do not verify GUI elevation, Wintun traffic or DNS and route
+recovery. See docs\windows.md for runtime validation status.

@@ -1,0 +1,142 @@
+# Пакеты Velum для Linux и Windows x64
+
+Для установки скачайте архив своей системы и `SHA256SUMS` из одного
+доверенного предварительного выпуска. Сверьте SHA-256 до распаковки.
+Контрольная сумма позволяет проверить целостность скачанного файла.
+Подписи пакетов в этом процессе нет.
+
+| Архив | Что запускать после распаковки |
+| --- | --- |
+| `velum-linux-x64.tar.gz` | `bundle/velum` от обычного пользователя |
+| `velum-windows-x64.zip` | `velum.exe` из отдельной папки, куда распакован весь ZIP |
+
+В каждом архиве есть Flutter GUI с нативными библиотеками и ресурсами,
+`bin/velumd`, `bin/sing-box` 1.12.12, `bin/xray` 26.10.31 для XHTTP
+(на Windows с расширением `.exe`), инструкции и лицензии. Условия
+сторонних компонентов перечислены в `NOTICE`. Токен создаётся локально.
+Не переносите между версиями исполняемые файлы по отдельности.
+
+## Запуск готового пакета
+
+На Linux нужны GTK 3, X11/Xi и совместимые системные библиотеки. Основной
+архив CI собирается на Ubuntu x64. Для проверки и запуска локального прокси
+откройте терминал в каталоге со скачанными файлами.
+
+```bash
+grep '  velum-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -
+tar -xzf velum-linux-x64.tar.gz
+cd bundle
+python3 scripts/init-client.py
+./bin/velumd --core "$PWD/bin/sing-box" --xray "$PWD/bin/xray" --token-file "$HOME/.config/velum/token"
+```
+
+Во втором терминале из того же каталога `bundle` запустите `./velum`.
+Для системного TUN сначала остановите локальный демон. Из проверенной
+копии `bundle` с уже подготовленным токеном выполните
+`sudo ./scripts/install-linux-service.sh`. Удаление выполняется командой
+`sudo ./scripts/uninstall-linux-service.sh`. Нужны systemd, Polkit, Bash,
+Python 3 и доступный `/dev/net/tun`. Сохраните расположение `bin/`,
+`scripts/` и `packaging/linux/`. Модуль `linux_service_installer.py`,
+обработчик Polkit и policy входят в пакет. Для первого запуска из
+пользовательской папки нужна ручная установка службы. Порядок обновления
+и восстановления описан в [инструкции Linux](linux-service.md).
+
+В Windows сверяйте результат `Get-FileHash .\velum-windows-x64.zip -Algorithm SHA256`
+с `SHA256SUMS`. Нужны локальный NTFS для службы и
+[Microsoft Visual C++ Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+Wintun входит в Windows-сборку sing-box. Запускайте GUI с обычными правами.
+Для установки службы используйте кнопку в GUI либо запустите из корня
+распакованного архива в повышенном PowerShell
+`.\scripts\install-windows-service.ps1 -Action install`.
+Для удаления замените `install` на `uninstall`. Доступ к токену получает
+учётная запись, от имени которой подтверждено повышение прав.
+См. `README-WINDOWS.txt` и [инструкцию Windows](windows.md).
+
+## Сборка из исходников
+
+Выполняйте команды из корня репозитория того же тега. В CI используются
+Flutter 3.47.9 и Go 1.27.3. Нужен Python 3 с поддержкой zlib. На Linux
+понадобятся также команда `patch`, Clang, CMake, Ninja, pkg-config,
+заголовочные файлы GTK 3, X11 и Xi.
+
+```bash
+CGO_ENABLED=0 make core xray daemon
+(cd app && flutter pub get && flutter build linux --release)
+python3 scripts/package-desktop.py linux
+```
+
+Цель `make core` в Linux проверяет хеш модуля, применяет
+`patches/sing-box-1.12.12-tun-fd.patch` в отдельной копии и собирает
+sing-box с `with_utls,with_quic,with_clash_api,with_gvisor`. Установка
+обычной версии из Go module cache без патча для Linux TUN не подходит.
+
+Для Windows CI собирает три серверных компонента на Linux x64. Команды
+ниже рассчитаны на Bash. Скрипт Xray проверяет SHA-256 архива до записи
+бинарника. Лицензия Wintun берётся из [официального ZIP](https://www.wintun.net/).
+Образ DLL в архиве сверяется с модулем, из которого собирается sing-box.
+
+```bash
+set -euo pipefail
+mkdir -p bin
+make daemon-windows
+GOBIN='' CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go install -trimpath \
+  -ldflags '-s -w -X github.com/sagernet/sing-box/constant.Version=1.12.12' \
+  -tags with_utls,with_quic,with_clash_api github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
+cp "$(go env GOPATH)/bin/windows_amd64/sing-box.exe" bin/sing-box.exe
+cp "$(go env GOMODCACHE)/github.com/sagernet/sing-box@v1.12.12/LICENSE" bin/LICENSE.sing-box
+python3 scripts/fetch-xray.py --windows
+curl -fsSLo bin/wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+echo '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51  bin/wintun.zip' | sha256sum -c -
+unzip -p bin/wintun.zip wintun/bin/amd64/wintun.dll | cmp - "$(go env GOMODCACHE)/github.com/sagernet/sing-tun@v0.7.3/internal/wintun/amd64/wintun.dll"
+unzip -p bin/wintun.zip wintun/LICENSE.txt >bin/LICENSE.wintun
+```
+
+Скопируйте `bin/*.exe`, `bin/LICENSE.sing-box`, `bin/LICENSE.xray.exe` и
+`bin/LICENSE.wintun` в `bin` той же ревизии на машине Windows x64 с Flutter
+и средствами разработки Windows desktop для Visual Studio. В PowerShell
+выполните следующие команды.
+
+```powershell
+cd app
+flutter pub get
+flutter build windows --release
+cd ..
+python scripts/package-desktop.py windows
+```
+
+Упаковщик берёт GUI из `app/build/linux/x64/release/bundle` или
+`app/build/windows/x64/runner/Release`. Пути можно переопределить флагами
+`--bundle`, `--bin-dir` и `--output-dir`. Для sing-box используется
+`bin/LICENSE.sing-box` либо файл из Go module cache. Проверяются заголовки
+исполняемых файлов x64, флаги sing-box, наличие поля TUN FD только на Linux
+и обязательные файлы. Упаковщик перечитывает каждый файл архива, сверяет
+его SHA-256 с исходным файлом и проверяет режимы доступа в tar. После
+проверки он помещает архив в `dist/` и печатает его SHA-256.
+Тесты с инертными данными запускаются командой
+`python3 scripts/tests/package_desktop_test.py`.
+
+## CI и публикация
+
+При push в `integration/desktop-alpha` workflow `Build` собирает оба GUI
+на соответствующих ОС и выдаёт артефакты `desktop-linux` и `desktop-windows`.
+Каждый содержит архив и файл `.sha256`. Push тега `v*` и ручной запуск
+дополнительно проверяют сборки Debian, Arch, Fedora и openSUSE.
+Ни один push не создаёт GitHub Release.
+
+Для выпуска уже существующего проверенного тега `vX.Y.Z-alpha` или
+`vX.Y.Z-alpha.N` сопровождающий явно запускает workflow на этом теге.
+Например, для тега `v0.2.0-alpha.1` команда выглядит так.
+
+```bash
+gh workflow run build.yml --ref v0.2.0-alpha.1 -f publish=true
+```
+
+Публикация требует успешной сборки и проверки архивов в этом запуске.
+Workflow повторно сверяет тег с проверенным коммитом и создаёт GitHub
+prerelease с двумя основными архивами и `SHA256SUMS`. Параметр `publish`
+по умолчанию выключен. Для ручного запуска версия workflow с этим
+параметром должна присутствовать в теге, а workflow должен быть доступен
+в основной ветке репозитория.
+
+Эти проверки не запускают VPN и не подтверждают работу TUN, UAC, Polkit
+или восстановление DNS и маршрутов на машине пользователя.

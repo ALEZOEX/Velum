@@ -1,16 +1,28 @@
-Velum source code is licensed under GPL-3.0-or-later.
+Velum source code is licensed under GPL-3.0-or-later. See LICENSE.
+Velum is not affiliated with INCY, SagerNet or WireGuard LLC.
 
-sing-box is an independent external executable, pinned to v1.12.12.
-Source: https://github.com/SagerNet/sing-box/tree/v1.12.12
-Its license and additional name/association condition are retained in:
-https://github.com/SagerNet/sing-box/blob/v1.12.12/LICENSE
-When distributing binaries, include dependency notices and provide corresponding
-source and build instructions as required by their licenses. The local bin/
-folder is ignored by Git. Flutter-generated runner code and bundled dependencies
-retain their respective notices.
-Velum is not affiliated with INCY or SagerNet.
+The desktop archives contain the following separate executables.
 
-Lucide SVG icons in app/assets/icons are derived from lucide-react 0.511.x
-used by the Arena reference. License: app/assets/icons/LICENSE.
-Noto Sans and Noto Sans Mono in app/assets/fonts retain the installed upstream
-license in app/assets/fonts/LICENSE.
+sing-box v1.12.12
+https://github.com/SagerNet/sing-box/tree/v1.12.12
+See bin/LICENSE.sing-box for the upstream license and the additional
+condition governing names and association. Linux builds include Velum's
+TUN descriptor change in patches/sing-box-1.12.12-tun-fd.patch. Windows
+builds use the unmodified upstream module. See docs/packaging.md for builds.
+
+The Windows sing-box binary includes Wintun 0.14.1 from WireGuard LLC
+via sing-tun v0.7.3. See bin/LICENSE.wintun and https://www.wintun.net/.
+
+Xray-core v26.10.31
+https://github.com/XTLS/Xray-core/tree/v26.10.31
+See bin/LICENSE.xray on Linux or bin/LICENSE.xray.exe on Windows.
+
+Flutter and dependency notices are in data/flutter_assets/NOTICES.Z.
+The Lucide SVG icons are derived from lucide-react 0.511.x.
+The icon, Noto Sans and Noto Sans Mono license texts are in
+data/flutter_assets/assets/icons/LICENSE and data/flutter_assets/assets/fonts/LICENSE.
+In the source tree, these licenses are under app/assets/icons and app/assets/fonts.
+
+When redistributing binaries, preserve the applicable license texts and
+notices and make corresponding source and build instructions available as
+required by each license.

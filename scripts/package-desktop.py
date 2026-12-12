@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Package a Flutter release with the matching Velum backend. Never runs the payload."""
+import argparse
+import hashlib
+import mmap
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BUNDLES = {
+    'linux': ROOT / 'app/build/linux/x64/release/bundle',
+    'windows': ROOT / 'app/build/windows/x64/runner/Release',
+}
+ARCHIVES = {'linux': 'velum-linux-x64.tar.gz', 'windows': 'velum-windows-x64.zip'}
+GUI = {
+    'linux': ('velum', 'lib/libapp.so', 'lib/libflutter_linux_gtk.so',
+              'lib/libfile_selector_linux_plugin.so', 'lib/libcnativeapi.so'),
+    'windows': ('velum.exe', 'data/app.so', 'flutter_windows.dll',
+                'file_selector_windows_plugin.dll', 'cnativeapi.dll'),
+}
+LINUX_SCRIPTS = (
+    'scripts/init-client.py', 'scripts/install-linux-service.sh',
+    'scripts/uninstall-linux-service.sh', 'scripts/linux_service_installer.py',
+    'packaging/linux/velum-service-control',
+)
+SUPPORT = {
+    'linux': (*LINUX_SCRIPTS, 'packaging/linux/app.velum.service.policy',
+              'docs/linux-tun-ownership.md',
+              'docs/linux-systemd-recovery.md', 'patches/sing-box-1.12.12-tun-fd.patch',
+              'scripts/build-linux-core.py'),
+    'windows': ('scripts/install-windows-service.ps1',),
+}
+EXECUTABLES = {'velum', 'bin/velumd', 'bin/sing-box', 'bin/xray', *LINUX_SCRIPTS}
+
+
+def check_executable(path, target):
+    """Catch the wrong OS or architecture before archiving a mixed build."""
+    with path.open('rb') as binary:
+        header = binary.read(64)
+        if target == 'linux':
+            if header.startswith(b'\x7fELF\x02\x01') and header[18:20] == b'\x3e\x00':
+                return
+        elif header.startswith(b'MZ') and len(header) == 64:
+            binary.seek(int.from_bytes(header[60:64], 'little'))
+            if binary.read(6) == b'PE\x00\x00\x64\x86':
+                return
+    raise ValueError(f'Expected {target} x64 executable: {path}')
+
+
+def check_core(path, target):
+    # Inspect the Go build settings and TUN JSON field without launching sing-box.
+    tags = b'with_utls,with_quic,with_clash_api'
+    if target == 'linux':
+        tags += b',with_gvisor'
+    with path.open('rb') as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        if data.find(b'build\t-tags=' + tags + b'\n') == -1:
+            raise ValueError(f'Expected sing-box build tags {tags.decode()} in {path}')
+        has_fd = data.find(b'json:"file_descriptor,omitempty"') != -1
+        if has_fd != (target == 'linux'):
+            raise ValueError(f'Wrong TUN FD adapter for {target}: {path}')
+
+
+def files_for(target, bundle, binaries):
+    suffix = '.exe' if target == 'windows' else ''
+    files = {}
+
+    def add(base, name, archive_name=None):
+        path = base / name
+        if path.is_symlink() or path.resolve() != base.resolve() / name:
+            raise ValueError(f'Symbolic links are not allowed: {path}')
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f'Missing or empty input: {path}')
+        files[archive_name or name] = path
+
+    for name in GUI[target]:
+        add(bundle, name)
+    check_executable(files[GUI[target][0]], target)
+    add(bundle, 'data/icudtl.dat')
+    # Only the generated asset tree is recursive. Build directories can also
+    # contain test manifests with absolute paths, old backends or local logs.
+    assets = bundle / 'data/flutter_assets'
+    for path in sorted(assets.rglob('*')):
+        if path.is_symlink() or not path.is_dir():
+            relative = path.relative_to(bundle)
+            if any(part.startswith('.') or '\\' in part for part in relative.parts):
+                raise ValueError(f'Unexpected asset path: {relative}')
+            add(bundle, relative.as_posix())
+            if path.name != 'LICENSE' and path.suffix not in {
+                    '.json', '.bin', '.Z', '.png', '.svg', '.ttf', '.otf', '.frag'}:
+                raise ValueError(f'Unexpected Flutter asset: {relative}')
+    for name in ('AssetManifest.bin', 'NativeAssetsManifest.json', 'FontManifest.json', 'NOTICES.Z',
+                 'assets/icons/LICENSE', 'assets/fonts/LICENSE', 'assets/fonts/NotoSans-Regular.ttf',
+                 'assets/tray/tray_running.png', 'assets/tray/tray_error.png',
+                 'assets/tray/tray_connecting.png', 'assets/tray/tray_disconnected.png'):
+        if 'data/flutter_assets/' + name not in files:
+            raise ValueError(f'Missing Flutter asset: {name}')
+
+    for name in ('velumd', 'sing-box', 'xray'):
+        filename = name + suffix
+        add(binaries, filename, 'bin/' + filename)
+        check_executable(binaries / filename, target)
+    check_core(binaries / ('sing-box' + suffix), target)
+    add(binaries, 'LICENSE.xray' + suffix, 'bin/LICENSE.xray' + suffix)
+    if (binaries / 'LICENSE.sing-box').exists():
+        add(binaries, 'LICENSE.sing-box', 'bin/LICENSE.sing-box')
+    else:
+        cache = Path(subprocess.check_output(['go', 'env', 'GOMODCACHE'], text=True).strip())
+        add(cache, 'github.com/sagernet/sing-box@v1.12.12/LICENSE', 'bin/LICENSE.sing-box')
+
+    for name in ('LICENSE', 'NOTICE', 'README.md', 'docs/packaging.md',
+                 'docs/window-lifecycle.md', 'docs/linux-service.md', 'docs/windows.md',
+                 'docs/windows-service-acl.md', 'docs/windows-service-acl-review.md',
+                 'scripts/fetch-xray.py', *SUPPORT[target]):
+        add(ROOT, name)
+    if target == 'windows':
+        add(binaries, 'LICENSE.wintun', 'bin/LICENSE.wintun')
+        add(ROOT, 'packaging/windows/README-WINDOWS.txt', 'README-WINDOWS.txt')
+    return files
+
+
+def digest(stream):
+    checksum = hashlib.sha256()
+    for block in iter(lambda: stream.read(1024 * 1024), b''):
+        checksum.update(block)
+    return checksum.hexdigest()
+
+
+def verify_member(path, stream):
+    with path.open('rb') as original, stream:
+        if digest(original) != digest(stream):
+            raise ValueError(f'Archive content differs from input: {path}')
+
+
+def package_linux(output, files):
+    # Explicit directory modes keep the installer usable under a group-writable umask.
+    directories = {'bundle'}
+    for name in files:
+        directories.update(p.as_posix() for p in (Path('bundle') / name).parents if p != Path('.'))
+    modes = {name: 0o755 if name in EXECUTABLES else 0o644 for name in files}
+    with tarfile.open(output, 'w:gz', compresslevel=6) as archive:
+        for directory in sorted(directories):
+            entry = tarfile.TarInfo(directory)
+            entry.type = tarfile.DIRTYPE
+            entry.mode = 0o755
+            archive.addfile(entry)
+        for name, path in sorted(files.items()):
+            entry = tarfile.TarInfo('bundle/' + name)
+            entry.mode = modes[name]
+            entry.size = path.stat().st_size
+            with path.open('rb') as source:
+                archive.addfile(entry, source)
+    with tarfile.open(output, 'r:gz') as archive:
+        expected = {'bundle/' + name: name for name in files}
+        for entry in archive:
+            if entry.isdir() and entry.mode == 0o755 and entry.name in directories:
+                directories.remove(entry.name)
+                continue
+            name = expected.pop(entry.name, None)
+            if not entry.isfile() or not name or modes[name] != entry.mode:
+                raise ValueError(f'Unexpected tar member or mode: {entry.name}')
+            verify_member(files[name], archive.extractfile(entry))
+        if expected or directories:
+            raise ValueError('Incomplete tar archive')
+
+
+def package_windows(output, files):
+    with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, path in sorted(files.items()):
+            archive.write(path, name)
+    with zipfile.ZipFile(output) as archive:
+        if sorted(archive.namelist()) != sorted(files):
+            raise ValueError('Unexpected ZIP contents')
+        for name, path in files.items():
+            verify_member(path, archive.open(name))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('target', choices=BUNDLES)
+    parser.add_argument('--bundle', type=Path)
+    parser.add_argument('--bin-dir', type=Path, default=ROOT / 'bin')
+    parser.add_argument('--output-dir', type=Path, default=ROOT / 'dist')
+    args = parser.parse_args()
+    files = files_for(args.target, args.bundle or BUNDLES[args.target], args.bin_dir)
+    destination = args.output_dir / ARCHIVES[args.target]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+        output = Path(temp) / destination.name
+        pack = package_linux if args.target == 'linux' else package_windows
+        pack(output, files)
+        with output.open('rb') as stream:
+            checksum = digest(stream)
+        output.replace(destination)
+    print(f'{checksum}  {destination.name}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f'Packaging failed: {error}') from error
