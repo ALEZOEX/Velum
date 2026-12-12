@@ -6,6 +6,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'arena_icons.dart';
 import 'client.dart';
+import 'wireguard.dart';
 
 class ArenaInspector extends StatefulWidget {
   const ArenaInspector({
@@ -31,6 +32,36 @@ class _ArenaInspectorState extends State<ArenaInspector> {
       final matches = widget.client.profiles.where((p) => p.id == identity);
       if (matches.isEmpty) return const SizedBox.shrink();
       final p = matches.first;
+      if (p.wireGuard) {
+        return AlertDialog(
+          scrollable: true,
+          title: Text(p.name),
+          content: Text(
+            'WireGuard · UDP · ${Uri.parse(p.uri).authority}\n\n$wireGuardHint\n\n$wireGuardSecret',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => widget.onAction('favorite'),
+              child: Text(p.favorite ? 'Убрать из избранного' : 'В избранное'),
+            ),
+            for (final (action, label) in const [
+              ('rename', 'Переименовать'),
+              ('delete', 'Удалить'),
+            ])
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  widget.onAction(action);
+                },
+                child: Text(label),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Закрыть'),
+            ),
+          ],
+        );
+      }
       final uri = Uri.parse(p.uri);
       final colors = Theme.of(context).colorScheme;
       final source = json

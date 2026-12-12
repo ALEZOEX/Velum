@@ -500,7 +500,9 @@ class _ArenaServersState extends State<ArenaServers> {
       _ => colors.primary,
     };
     final uri = Uri.tryParse(profile.uri);
-    final transport = (uri?.queryParameters['type'] ?? 'TCP').toUpperCase();
+    final transport =
+        (profile.wireGuard ? 'UDP' : uri?.queryParameters['type'] ?? 'TCP')
+            .toUpperCase();
     final security = (uri?.queryParameters['security'] ?? '').toUpperCase();
     final flow = (uri?.queryParameters['flow'] ?? '').contains('vision')
         ? 'VISION'
