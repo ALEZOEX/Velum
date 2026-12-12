@@ -23,9 +23,12 @@ src = Path(__file__).resolve().parents[1]
 lab = runpy.run_path(str(src / "scripts/test-linux-network.py"))
 
 
-# Both connected prefixes and more specific main-table routes must stay
-# behind the tunnel, even for the family opposite the transport endpoint.
-OUTSIDE = ("198.19.0.2", "fd00:19::2", "198.18.0.3", "fd00:18::3")
+# All physical routes must stay behind the policy with either outer family.
+OUTSIDE = (
+    "198.19.0.2", "fd00:19::2",  # Host routes via the physical peer
+    "198.18.0.3", "fd00:18::3",  # Directly connected subnet
+    "198.19.0.3", "fd00:19::3",  # Reachable only through the default route
+)
 
 
 def origin():
@@ -124,6 +127,8 @@ def isolated():
             "-6 addr add fd00:18::3/64 dev lab1 nodad",
             "addr add 198.19.0.2/32 dev lo",
             "-6 addr add fd00:19::2/128 dev lo nodad",
+            "addr add 198.19.0.3/32 dev lo",
+            "-6 addr add fd00:19::3/128 dev lo nodad",
         ]:
             run(*net, "ip", *cmd.split())
         wait(lambda: "tentative" not in run("ip", "-6", "addr", "show", "dev", "lab0"))
