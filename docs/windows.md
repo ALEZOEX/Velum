@@ -70,6 +70,44 @@ touching SCM, then deletes only verified binary handles and an empty bin
 directory. It does not recursively traverse directories. Unsafe trees are
 preserved and require administrator diagnosis; uninstall refuses them.
 
+## Updating an installed service
+
+Use the same Windows account and a trusted, complete package. Disconnect
+Velum and quit the GUI. Keep the previous matching package until verification
+succeeds. The installer refuses an existing service even if it is stopped.
+
+1. Uninstall using the previous package. If the operation fails, stop and
+   investigate. The protected token and profile data should be retained.
+2. Install from the new package with the intended mode. Confirm that the
+   service runs and the GUI authenticates using the retained token. Test the
+   intended connection only after those checks succeed.
+3. If startup fails after registration, the installer attempts to disable,
+   stop and delete the new SCM entry. The verified new files can remain.
+   Check the Windows event log and service state. Once the service is absent
+   and the cause has been resolved, retry the same verified package.
+   [SCM deletion](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-deleteservice)
+   can wait for open service handles. A failed rollback requires administrator
+   diagnosis.
+4. To return to the previous version after an upgrade, uninstall the verified
+   new service first. Then reinstall the old package and check authentication
+   again. No automatic binary rollback is provided. If a failed installation
+   left files without a service and the matching package cannot be retried,
+   preserve the directory for investigation. Do not loosen permissions or
+   force replacement.
+
+The disposable VM test in [test-windows-service-scm.ps1](../scripts/test-windows-service-scm.ps1)
+builds a second daemon from the same commit using a different linker build ID.
+It requires distinct SHA-256 values, refusal of in-place replacement, and an
+unchanged running PID. After uninstall it occupies the loopback API port to
+exercise startup failure. It checks SCM and process removal, retained files,
+token integrity, owner and protected DACLs, and standard-user denial while
+stopped. It then checks refusal of the mismatched old build, a matching retry,
+and explicit removal and restoration of the original build. Both builds must
+accept the original token and reject unauthenticated requests. The existing
+`windows-service-scm-results` artifact records successful checks.
+The fixture uses version-only engines and sends only idle status requests.
+It does not cover migration between released versions, UAC, TUN or a live VPN.
+
 ## Service account and token
 
 The default account is `LocalSystem`. This is deliberate: loading the Wintun
