@@ -135,7 +135,14 @@ class _ArenaImportState extends State<ArenaImport> {
         input.text,
         title: name.text.trim().isEmpty ? null : name.text.trim(),
       );
-      if (mounted) Navigator.pop(context);
+      if (!mounted) return;
+      final summary = widget.client.lastImportSummary;
+      if (mobile && summary.isNotEmpty) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(summary)));
+      }
+      Navigator.pop(context);
     } catch (e) {
       if (mounted) {
         setState(() {

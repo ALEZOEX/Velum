@@ -79,6 +79,28 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets(
+    '188 labels on two endpoints show separate server and probe counts',
+    (tester) async {
+      client.profiles
+        ..clear()
+        ..addAll(
+          List.generate(
+            188,
+            (i) => parseProfile(
+              'trojan://synthetic@s${i % 2}.invalid:443#Server$i',
+              subscriptionId: 'fixture',
+            ),
+          ),
+        );
+      await mount(tester);
+      expect(find.text('Профилей 188  ·  TCP-адресов 2'), findsOneWidget);
+      await tap(tester, find.text('Пинг TCP'));
+      expect(network.calls.length, 2);
+      await tap(tester, find.text('Стоп · 0/2'));
+    },
+  );
+
   testWidgets('TCP action, progress, failure, sorting and UDP exclusion', (
     tester,
   ) async {
@@ -88,7 +110,7 @@ void main() {
     await tap(tester, find.byTooltip('Как измеряется пинг TCP'));
     expect(find.textContaining('не гарантирует работу VPN'), findsOneWidget);
     await tap(tester, find.text('Закрыть'));
-    await tap(tester, find.text('Пинг TCP · 2'));
+    await tap(tester, find.text('Пинг TCP'));
     expect(network.calls, [('a.invalid', 443), ('b.invalid', 1080)]);
     expect(find.text('Стоп · 0/2'), findsOneWidget);
     expect(find.text('UDP · TCP не проверяется'), findsOneWidget);
@@ -119,7 +141,7 @@ void main() {
     await mount(tester);
     await tester.enterText(find.byType(TextField), 'Beta');
     await tester.pumpAndSettle();
-    await tap(tester, find.text('Пинг TCP · 1'));
+    await tap(tester, find.text('Пинг TCP'));
     expect(network.calls.single, ('b.invalid', 1080));
     await tap(tester, find.text('Стоп · 0/1'));
     expect(network.cancelled, 1);
@@ -145,20 +167,20 @@ void main() {
   ) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await mount(tester, scale: 2);
-    await tap(tester, find.text('Пинг TCP · 2'));
+    await tap(tester, find.text('Пинг TCP'));
     client
       ..state = 'running'
       ..notifyListeners();
     await tester.pumpAndSettle();
     expect(network.cancelled, 2);
     expect(find.textContaining('Отключите VPN'), findsOneWidget);
-    await tap(tester, find.text('Пинг TCP · 2'));
+    await tap(tester, find.text('Пинг TCP'));
     expect(network.calls, hasLength(2));
     client
       ..state = 'disconnected'
       ..notifyListeners();
     await tester.pumpAndSettle();
-    await tap(tester, find.text('Пинг TCP · 2'));
+    await tap(tester, find.text('Пинг TCP'));
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pumpAndSettle();
     expect(network.cancelled, 4);

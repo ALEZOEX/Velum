@@ -94,7 +94,7 @@ class _MobileServersState extends State<MobileServers> {
                   label: Text(
                     running
                         ? 'Стоп · ${probes.completed}/${probes.total}'
-                        : 'Пинг TCP · $count',
+                        : 'Пинг TCP',
                   ),
                 ),
               ),
@@ -121,6 +121,16 @@ class _MobileServersState extends State<MobileServers> {
                 icon: const Icon(Icons.info_outline),
               ),
             ],
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text(
+                'Профилей ${profiles.length}  ·  TCP-адресов $count',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
           ),
           if (running)
             LinearProgressIndicator(value: probes.completed / probes.total)

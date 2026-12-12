@@ -186,8 +186,6 @@ class _ArenaServersState extends State<ArenaServers> {
                           'Избранное',
                           'VLESS',
                           'HYSTERIA2',
-                          'AMNEZIAWG',
-                          'WIREGUARD',
                           'TROJAN',
                           'VMESS',
                           'SS',
