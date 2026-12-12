@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the guard with a real daemon in two isolated network namespaces."""
 import argparse
+import fcntl
 import importlib.util
 import json
 import os
@@ -49,14 +50,15 @@ def counters():
     return result
 
 
-def expect_drop(operation):
+def expect_drop(operation, prefix=''):
     before = counters()
     try:
         operation()
     except (PermissionError, TimeoutError):
         pass
     after = counters()
-    assert after['before'] > before['before'] and after['after'] == before['after'], (before, after)
+    assert (after[prefix + 'before'] > before[prefix + 'before'] and
+            after[prefix + 'after'] == before[prefix + 'after']), (before, after)
 
 
 def blocked_paths(established):
@@ -96,6 +98,10 @@ def check_guard(folder, bindir):
             f'{{ type filter hook output priority {priority}; policy accept; }}')
         run('nft', 'add', 'rule', 'inet', 'guard_probe', chain, 'oifname', 'lab0',
             'meta', 'l4proto', '{ tcp, udp }', 'counter')
+        run('nft', 'add', 'chain', 'inet', 'guard_probe', 'tun_' + chain,
+            f'{{ type filter hook output priority {priority}; policy accept; }}')
+        run('nft', 'add', 'rule', 'inet', 'guard_probe', 'tun_' + chain, 'oifname', 'velum0',
+            'ip', 'daddr', ORIGIN, 'udp', 'dport', '8080', 'counter')
     run('nft', 'add', 'table', 'inet', 'foreign_lab')
     foreign = table('foreign_lab')
     run('nft', 'add', 'table', 'inet', TABLE)
@@ -130,11 +136,6 @@ def check_guard(folder, bindir):
         token_file.chmod(0o600)
         env = dict(os.environ, SSL_CERT_FILE=str(folder / 'cert.pem'),
                    DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent-velum-lab-bus')
-        with (folder / 'daemon.log').open('w') as log:
-            daemon = subprocess.Popen([str(bindir / 'velumd'), '--tun', '--interface', 'lab0',
-                                       '--core', str(network.CORE), '--token-file', str(token_file)],
-                                      stdout=log, stderr=log, env=env)
-
         def api(path, body=None):
             data = None if body is None else json.dumps(body).encode()
             request = urllib.request.Request('http://127.0.0.1:27841/v1/' + path, data=data,
@@ -143,24 +144,45 @@ def check_guard(folder, bindir):
             with network.HTTP.open(request, timeout=20) as response:
                 return json.load(response)
 
-        try:
-            wait_for(lambda: api('status'), daemon)
-            result = api('connect', {'uri': f'hy2://velum-local-test@{ENDPOINT}:8443?sni=localhost'})
-            assert result['state'] == 'running', result
-            selected = guard('allow-tun', receipt)
-            guard('disable', receipt, reject=True)
-            assert network.http_proof(ORIGIN, 'vpn')['peer'] == ORIGIN
-            assert network.http_proof(ORIGIN6, 'vpn')['peer'] == ORIGIN6
-            check_dns()
-            print('PASS daemon loopback, pinned Hysteria2, TCP v4/v6 and DNS via TUN', flush=True)
-            daemon.kill()
-            assert daemon.wait(timeout=8) == -9
-            wait_for(lambda: network.routing_snapshot() == baseline)
-            assert guard('status', selected) == 'verified'
-            blocked_paths(established)
-            print('PASS SIGKILL velumd, TUN gone, OUTPUT guard remains active', flush=True)
-        finally:
-            network.stop(daemon)
+        original = json.loads(table(TABLE))['nftables']
+        selected = receipt
+        previous_index = None
+        for phase in ('startup', 'recovery'):
+            with (folder / 'daemon.log').open('a') as log:
+                daemon = subprocess.Popen([str(bindir / 'velumd'), '--tun', '--interface', 'lab0',
+                                           '--core', str(network.CORE), '--token-file', str(token_file)],
+                                          stdout=log, stderr=log, env=env)
+            try:
+                wait_for(lambda: api('status'), daemon)
+                result = api('connect', {'uri': f'hy2://velum-local-test@{ENDPOINT}:8443?sni=localhost'})
+                assert result['state'] == 'running', result
+                index = socket.if_nametoindex('velum0')
+                assert index != previous_index
+                previous_index = index
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                    expect_drop(lambda: probe.sendto(b'unselected', (ORIGIN, 8080)), 'tun_')
+                with open('/proc/self/ns/net', 'rb', buffering=0) as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    guard('allow-tun', selected, reject=True)
+                assert guard('status', selected) == 'verified'
+                old = selected
+                selected = guard('allow-tun', old)
+                assert json.loads(table(TABLE))['nftables'][:-1] == original
+                guard('disable', old, reject=True)
+                guard('allow-tun', selected, reject=True)
+                assert network.http_proof(ORIGIN, 'vpn')['peer'] == ORIGIN
+                assert network.http_proof(ORIGIN6, 'vpn')['peer'] == ORIGIN6
+                check_dns()
+                print(f'PASS {phase}: locked command refused, pinned Hysteria2, TCP v4/v6 and DNS via TUN', flush=True)
+                daemon.kill()
+                assert daemon.wait(timeout=8) == -9
+                wait_for(lambda: network.routing_snapshot() == baseline)
+                guard('allow-tun', selected, reject=True)
+                assert guard('status', selected) == 'verified'
+                blocked_paths(established)
+                print('PASS SIGKILL velumd, TUN gone, OUTPUT guard remains active', flush=True)
+            finally:
+                network.stop(daemon)
         guard('disable', selected)
         assert table('foreign_lab') == foreign
         assert network.http_proof(ORIGIN, 'after')['peer'] == '198.18.0.1'

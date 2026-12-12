@@ -92,10 +92,18 @@ def verified(token):
     return objects
 
 
-def install(commands, previous, nonce):
+def install(commands, previous, nonce, *, remove_handle=None):
     # The receipt covers the kernel objects echoed by this transaction.
     # Never adopt additional rules found by a later table dump.
-    events = nft('--echo', '-f', '-', batch='\n'.join(commands) + '\n')
+    batch = '\n'.join(commands) + '\n'
+    if remove_handle is not None:
+        # Delete and add together. The new handle invalidates old receipts
+        # even if a future interface eventually recycles an earlier index.
+        batch = f'delete rule inet {TABLE} {CHAIN} handle {remove_handle}\n' + batch
+    events = nft('--echo', '-f', '-', batch=batch)
+    if remove_handle is not None and events and 'delete' in events[0]:
+        if events.pop(0)['delete']['rule']['handle'] != remove_handle:
+            raise RuntimeError('unexpected deletion receipt, discard this namespace')
     added = [event.get('create') or event['add'] for event in events]
     if len(added) != len(commands):
         raise RuntimeError('incomplete transaction receipt, discard this namespace')
@@ -121,6 +129,24 @@ def enable(args):
     ], [], nonce)
 
 
+def allow_tun(objects, nonce):
+    index = link_index('velum0', 'tun')
+    remove_handle = None
+    if len(objects) == 6:
+        # verified() checked the entire table and normalized oif to ifindex.
+        old = objects[-1]['rule']
+        indices = [expr['match']['right'] for expr in old['expr']
+                   if expr.get('match', {}).get('left') == {'meta': {'key': 'oif'}}]
+        if len(indices) != 1 or indices[0] in dict(socket.if_nameindex()):
+            raise RuntimeError('previous TUN index is still present or cannot be verified')
+        remove_handle = int(old['handle'])
+        objects = objects[:-1]
+    elif len(objects) != 5:
+        raise RuntimeError('unexpected table layout')
+    return install([f'add rule inet {TABLE} {CHAIN} meta oifname "velum0" meta oif {index} '
+                    'meta oifkind "tun" accept'], objects, nonce, remove_handle=remove_handle)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest='operation', required=True)
@@ -144,11 +170,7 @@ def apply_operation(args):
         return
     objects = verified(args.receipt)
     if args.operation == 'allow-tun':
-        if len(objects) != 5:
-            raise RuntimeError('TUN already selected')
-        index = link_index('velum0', 'tun')
-        print(install([f'add rule inet {TABLE} {CHAIN} meta oifname "velum0" meta oif {index} '
-                       'meta oifkind "tun" accept'], objects, args.receipt.split('.')[0]))
+        print(allow_tun(objects, args.receipt.split('.')[0]))
     elif args.operation == 'disable':
         handle = int(objects[0]['table']['handle'])
         nft('delete', 'table', 'inet', 'handle', str(handle))
