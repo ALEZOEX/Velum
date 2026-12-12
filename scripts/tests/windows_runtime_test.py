@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import zipfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import windows_runtime as runtime
 
@@ -96,6 +96,32 @@ class WindowsRuntimeTest(unittest.TestCase):
         self.active['routes'].pop(-2)
         with self.assertRaisesRegex(RuntimeError, 'on-link'):
             runtime.check_active(self.before, self.active)
+
+    def test_address_can_precede_connected_route_in_a_snapshot(self):
+        partial = deepcopy(self.active)
+        partial['routes'].pop(-2)
+        with patch.object(runtime, 'snapshot', side_effect=[partial, self.active]), \
+                patch.object(runtime.time, 'sleep') as delay:
+            self.assertEqual(runtime.wait_for_adapter(Mock(poll=lambda: None), self.before), 17)
+            delay.assert_called_once_with(0.5)
+
+    def test_missing_route_times_out_but_wrong_scope_fails_immediately(self):
+        partial = deepcopy(self.active)
+        partial['routes'].pop(-2)
+        child = Mock(poll=lambda: None)
+        with patch.object(runtime, 'snapshot', return_value=partial), \
+                patch.object(runtime.time, 'sleep') as delay:
+            with patch.object(runtime.time, 'monotonic', side_effect=[0, 51]), \
+                    self.assertRaisesRegex(RuntimeError, 'Missing on-link'):
+                runtime.wait_for_adapter(child, self.before)
+            partial['routes'].append('17|0.0.0.0/0|0.0.0.0|0|1')
+            with self.assertRaisesRegex(RuntimeError, 'unexpected route'):
+                runtime.wait_for_adapter(child, self.before)
+            partial['routes'].pop()
+            partial['dns'].append('3|2|192.0.2.2')
+            with self.assertRaisesRegex(RuntimeError, 'Existing dns changed'):
+                runtime.wait_for_adapter(child, self.before)
+            delay.assert_not_called()
 
     def test_fixture_redirects_only_to_loopback_then_rejects(self):
         config = runtime.tun_config(45239)

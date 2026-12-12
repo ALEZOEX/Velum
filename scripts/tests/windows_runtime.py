@@ -90,6 +90,10 @@ def check_baseline(state):
             'An existing route overlaps the synthetic subnet')
 
 
+class RoutePending(RuntimeError):
+    """Only our on-link route can still be pending after a valid snapshot."""
+
+
 def check_active(before, active):
     require(len(active['adapter']) == 1 and active['source'] == active['adapter'],
             'Missing or ambiguous Wintun address')
@@ -100,13 +104,31 @@ def check_active(before, active):
         require([r for r in active[field] if not r.startswith(prefix)] == before[field],
                 f'Existing {field} changed during Wintun test')
     routes = [r.split('|') for r in active['routes'] if r.startswith(prefix)]
-    require(any(r[1:3] == [str(SUBNET), '0.0.0.0'] for r in routes), 'Missing on-link route')
     for row in routes:
         network = ipaddress.ip_network(row[1])
         require((network.version == 4 and network.subnet_of(SUBNET)) or
                 network.is_link_local or network.is_multicast or str(network) == '255.255.255.255/32',
                 'Wintun added an unexpected route')
+    if not any(r[1:3] == [str(SUBNET), '0.0.0.0'] for r in routes):
+        raise RoutePending('Missing on-link route')
     return index
+
+
+def wait_for_adapter(child, before):
+    # Get-NetRoute is sampled before Get-NetIPAddress. During startup one
+    # PowerShell invocation can observe an address but not its connected route.
+    deadline = time.monotonic() + 50
+    reason = 'Wintun did not become ready'
+    while True:
+        require(child.poll() is None, 'Wintun core exited before readiness')
+        active = snapshot()
+        if active['source'] and active['adapter']:
+            try:
+                return check_active(before, active)
+            except RoutePending as error:
+                reason = str(error)
+        require(time.monotonic() < deadline, reason)
+        time.sleep(0.5)
 
 
 @contextmanager
@@ -200,15 +222,7 @@ def test_wintun(core, directory, before, checks):
         config.write_text(json.dumps(tun_config(port)), encoding='utf-8')
         subprocess.run([core, 'check', '-c', config], cwd=directory, check=True, timeout=15)
         with process([core, 'run', '-c', config], directory) as child:
-            deadline = time.monotonic() + 50
-            while True:
-                require(child.poll() is None, 'Wintun core exited before readiness')
-                active = snapshot()
-                if active['source'] and active['adapter']:
-                    break
-                require(time.monotonic() < deadline, 'Wintun did not become ready')
-                time.sleep(0.5)
-            index = check_active(before, active)
+            index = wait_for_adapter(child, before)
             listeners = powershell(f"""
                 ConvertTo-Json -InputObject @(Get-NetTCPConnection -State Listen |
                   Where-Object OwningProcess -eq {child.pid} | ForEach-Object {{ $_.LocalAddress }})
