@@ -191,6 +191,9 @@ class _Criterion {
     if (type != other.type) return false;
     return switch (type) {
       'domain' => other.value == value || other.value.endsWith('.$value'),
+      // sing-box compares process_name with the basename of ProcessPath.
+      'process' when !value.startsWith('/') =>
+        other.value.split('/').last == value,
       _ => value == other.value,
     };
   }
@@ -331,14 +334,50 @@ String previewRoute(
   if (probes.isEmpty) {
     throw const FormatException('Укажите хотя бы один параметр соединения.');
   }
-  for (final (index, rule) in rules.indexed) {
-    final type = rule['type'];
-    if (type == 'geoip' && ip.isNotEmpty ||
-        type == 'geosite' && domain.isNotEmpty) {
-      return 'Результат зависит от набора в правиле №${index + 1}. Симуляция не читает содержимое геобаз.';
+  String? missingField(_Criterion criterion) => switch (criterion.type) {
+    'domain' when domain.trim().isEmpty => 'домен',
+    'ip' || 'cidr' when ip.trim().isEmpty => 'IP-адрес',
+    'port' when port.trim().isEmpty => 'порт',
+    'protocol' when const {'tcp', 'udp'}.contains(criterion.value) =>
+      transport.trim().isEmpty ? 'транспорт' : null,
+    'protocol' when protocol.trim().isEmpty => 'протокол',
+    'process' when process.trim().isEmpty => 'процесс',
+    'process'
+        when !process.trim().startsWith('/') &&
+            criterion.value.endsWith('/${process.trim()}') =>
+      'полный путь к процессу',
+    _ => null,
+  };
+
+  // An untested earlier rule can win. Keep its first occurrence per action
+  // so an uncertain rule number need not hide a certain routing decision.
+  final pending = <String, String>{};
+  String result(String action, String exact, String partial) {
+    if (pending.isEmpty) return exact;
+    final conflict = pending.entries.where((e) => e.key != action).firstOrNull;
+    if (conflict != null) {
+      return 'Маршрут не определён. ${conflict.value}\n$partial';
     }
-    if (probes.any(_Criterion.rule(rule).covers)) {
-      return 'Правило №${index + 1} · ${routeActions[rule['action']]}';
+    return '${routeActions[action]}. Первое совпадение не определено. '
+        '${pending.values.first}\n$partial';
+  }
+
+  for (final (index, rule) in rules.indexed) {
+    final criterion = _Criterion.rule(rule);
+    final action = rule['action']!;
+    final number = index + 1;
+    if (criterion.type == 'geoip' || criterion.type == 'geosite') {
+      pending[action] ??=
+          'Правило №$number использует ${routeTypes[criterion.type]}. '
+          'Симуляция не читает содержимое геобаз.';
+    } else if (missingField(criterion) case final field?) {
+      pending[action] ??= 'Для правила №$number укажите $field.';
+    } else if (probes.any(criterion.covers)) {
+      return result(
+        action,
+        'Правило №$number · ${routeActions[action]}',
+        'По заполненным полям совпало правило №$number.',
+      );
     }
   }
   for (final part in exclusions.split(RegExp(r'[,\n]'))) {
@@ -351,7 +390,19 @@ String previewRoute(
         'action': 'direct',
       }, android: false),
     );
-    if (probes.any(criterion.covers)) return 'Прямое исключение · Напрямую';
+    if (missingField(criterion) case final field?) {
+      pending['direct'] ??= 'Для проверки прямого исключения укажите $field.';
+    } else if (probes.any(criterion.covers)) {
+      return result(
+        'direct',
+        'Прямое исключение · Напрямую',
+        'По заполненным полям совпало прямое исключение.',
+      );
+    }
   }
-  return 'Совпадений нет · Через прокси';
+  return result(
+    'proxy',
+    'Совпадений нет · Через прокси',
+    'Совпадений нет по заполненным полям.',
+  );
 }
