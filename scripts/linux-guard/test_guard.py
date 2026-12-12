@@ -5,6 +5,8 @@ import importlib.util
 import json
 import os
 import secrets
+import select
+import signal
 import socket
 import stat
 import struct
@@ -205,6 +207,88 @@ def system_guard(*args, reject=False, crash=None):
     return None
 
 
+def client_core(daemon):
+    # Both peer servers run the same binary. Only accept the private client's
+    # daemon -> guardian -> sing-box tree, in the test's own network namespace.
+    require_lab()
+    network.require_isolation(is_peer=False)
+    if daemon.poll() is not None:
+        raise RuntimeError('test daemon exited')
+
+    def parent(proc):
+        return Path('/proc') / (proc / 'stat').read_text().rsplit(') ', 1)[1].split()[1]
+
+    service = Path('/proc') / str(daemon.pid)
+    candidates = []
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if not (proc / 'ns/net').samefile('/proc/self/ns/net') or not (proc / 'exe').samefile(network.CORE):
+                continue
+            guardian = parent(proc)
+            if parent(guardian) == service and (guardian / 'exe').samefile(service / 'exe'):
+                candidates.append(proc)
+        except FileNotFoundError:
+            continue
+    if len(candidates) != 1:
+        raise RuntimeError('expected one owned client core')
+    return candidates[0]
+
+
+def check_forced_uplink():
+    # Route explicit direct attempts to the veth even with TUN up.
+    # Independent counters must see the packet only before OUTPUT.
+    for family, address in [(socket.AF_INET, ORIGIN), (socket.AF_INET6, ORIGIN6)]:
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with socket.socket(family, kind) as direct:
+                direct.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'lab0\0')
+                direct.settimeout(.2)
+                if kind == socket.SOCK_STREAM:
+                    expect_drop(lambda: direct.connect((address, 8080)))
+                else:
+                    expect_drop(lambda: direct.sendto(b'direct', (address, 53)))
+
+
+def check_stalled_core(daemon):
+    core = client_core(daemon)
+
+    def stopped():
+        return (core / 'stat').read_text().rsplit(') ', 1)[1].startswith('T ')
+
+    tun = socket.if_nametoindex('velum0')
+    packet = b'stalled-' + secrets.token_bytes(12)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        fd = os.pidfd_open(int(core.name))
+        try:
+            # Recheck ownership after pinning the process, never signal by PID.
+            if client_core(daemon) != core:
+                raise RuntimeError('client core changed')
+            signal.pidfd_send_signal(fd, signal.SIGSTOP)
+            try:
+                wait_for(stopped, daemon)
+                status = system_guard('status')
+                assert status['state'] == 'locked' and status['tunPresent']
+                before = counters()
+                probe.sendto(packet, (ORIGIN, 8080))
+                assert not select.select([probe], [], [], .3)[0], 'response while the core was stopped'
+                after = counters()
+                assert after['tun_after'] > before['tun_after'] and after['after'] == before['after']
+                check_forced_uplink()
+                assert stopped()
+            finally:
+                signal.pidfd_send_signal(fd, signal.SIGCONT)
+            probe.settimeout(5)
+            assert probe.recv(256) == packet + ORIGIN.encode()
+            for address in (ORIGIN, ORIGIN6):
+                nonce = secrets.token_hex(12)
+                assert network.http_proof(address, nonce) == {'peer': address, 'path': '/' + nonce}
+            check_dns()
+            assert socket.if_nametoindex('velum0') == tun and client_core(daemon) == core
+            signal.pidfd_send_signal(fd, 0)
+        finally:
+            os.close(fd)
+    print('PASS client SIGSTOP: direct TCP/8080 and UDP/53 blocked v4/v6, SIGCONT: queued UDP, HTTP4/6, DNS, same TUN', flush=True)
+
+
 def check_system_guard(start_daemon, api, established, baseline):
     require_lab()
     require_owner('mnt')
@@ -313,6 +397,8 @@ def check_system_guard(start_daemon, api, established, baseline):
             assert network.http_proof(ORIGIN, 'locked')['peer'] == ORIGIN
             assert network.http_proof(ORIGIN6, 'locked')['peer'] == ORIGIN6
             check_dns()
+            if server == ENDPOINT:
+                check_stalled_core(daemon)
             daemon.kill()
             assert daemon.wait(timeout=8) == -9
             wait_for(lambda: network.routing_snapshot() == baseline)
