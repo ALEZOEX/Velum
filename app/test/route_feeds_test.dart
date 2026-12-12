@@ -26,6 +26,37 @@ void main() {
     );
   });
 
+  test(
+    'backup rejects long encoded URLs before replacing working settings',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('velum-feed-size');
+      final client = VelumClient(directory: dir);
+      addTearDown(() async {
+        client.dispose();
+        await dir.delete(recursive: true);
+      });
+      final url = 'https://test.invalid/${'я' * 700}';
+      final shorter = routeFeedUrl('https://test.invalid/профиль');
+      expect(routeFeedUrl(shorter.toString()), shorter);
+      await client.saveSettings({
+        'routeFeeds': {defaultRouteProfile: shorter.toString()},
+      });
+      final before = client.exportBackup();
+      final data = jsonDecode(before);
+      data['settings']['routeFeeds'][defaultRouteProfile] = url;
+      await expectLater(
+        client.restoreBackup(jsonEncode(data)),
+        throwsFormatException,
+      );
+      expect(client.exportBackup(), before);
+      expect(() => routeFeedUrl(url), throwsFormatException);
+      expect(
+        () => routeFeedUrl(Uri.parse(url).toString()),
+        throwsFormatException,
+      );
+    },
+  );
+
   test('reject redirects, oversized and invalid UTF-8 responses', () async {
     await expectLater(
       readRoutingResponse(302, const Stream.empty()),
@@ -57,7 +88,7 @@ void main() {
     );
   });
 
-  test('alpha.4 settings migrate with no subscriptions, private URLs never enter an export or service payload', () async {
+  test('alpha.4 settings migrate with no subscriptions, private URLs never enter a route export or service payload', () async {
     final dir = await Directory.systemTemp.createTemp('velum-feed');
     late Map<String, dynamic> request;
     final client = VelumClient(

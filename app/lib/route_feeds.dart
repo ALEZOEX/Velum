@@ -17,6 +17,7 @@ Uri routeFeedUrl(Object? raw) {
   }
   final uri = Uri.tryParse(raw);
   if (uri == null ||
+      uri.toString().length > 4096 ||
       uri.scheme != 'https' ||
       uri.host.isEmpty ||
       uri.hasFragment ||
