@@ -63,6 +63,30 @@ def outage():
     print('PASS outage on both uplinks, same VPN after recovery', flush=True)
 
 
+def wait_restart(old_pid, seconds=90):
+    # A lingering TUN alone does not prove that the restarted service owns it.
+    started = time.monotonic()
+    previous = None
+    saw_process = False
+    while True:
+        current = shell('pidof app.velum || true').strip()
+        require(not current or current.isdigit(), 'Expected at most one Velum process')
+        alive = bool(current and current != old_pid)
+        saw_process |= alive
+        count = len(lab['tunnels']())
+        elapsed = time.monotonic() - started
+        if previous != (current, count):
+            print(f'crash +{elapsed:.1f}s newProcess={alive} tunnels={count}', flush=True)
+            previous = (current, count)
+        require(count <= 1, 'Multiple tunnels during recovery')
+        reason = ('Process seen but no automatic TUN recovery after crash' if saw_process
+                  else 'No replacement Velum process observed after crash')
+        require(elapsed <= seconds, reason)
+        if alive and count == 1:
+            return
+        time.sleep(1)
+
+
 def crash():
     # am crash is a framework exception, deliberately distinct from force-stop.
     pid = shell('pidof app.velum').strip()
@@ -75,8 +99,10 @@ def crash():
         result = shell('toybox nc -w 3 10.0.2.2 19080 2>&1 || true', data=b'\x05\x01\x00')
         require(b'Permission denied' in result, 'Missing Lockdown denial during outage')
         print('PASS direct TCP denied without TUN', flush=True)
+    else:
+        print('UNVERIFIED direct TCP denial: no tunnel-free window observed', flush=True)
     ready()
-    wait_until(lambda: len(lab['tunnels']()) == 1, 90, 'No automatic TUN recovery after crash')
+    wait_restart(pid)
     both()
     print('PASS restart after application crash', flush=True)
 
