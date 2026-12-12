@@ -1,0 +1,293 @@
+package geodata
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const nextBody = `{"version":3,"rules":[{"domain_suffix":["example.org","next.example.org"]}]}`
+
+// Synthetic approved releases allow exercising a migration even when upstream
+// has published no newer trusted revision of the production catalog.
+func migration(t *testing.T) (*Store, source, source) {
+	t.Helper()
+	s := storeFor(t)
+	old := sampleSource()
+	old.Version = strings.Repeat("a", 40)
+	next := fixture(old.ID, []byte(nextBody), 2, old.probe)
+	if err := s.publish(t.Context(), old, []byte(sample)); err != nil {
+		t.Fatal(err)
+	}
+	return s, next, old
+}
+
+func report(t *testing.T, data []byte) inventoryItem {
+	t.Helper()
+	var response struct {
+		Entries []inventoryItem `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil || len(response.Entries) != 1 {
+		t.Fatalf("inventory: %v, %d entries", err, len(response.Entries))
+	}
+	for _, field := range []string{"https://", "example.org", "domain_suffix"} {
+		if bytes.Contains(data, []byte(field)) {
+			t.Fatal("source location or contents in inventory")
+		}
+	}
+	return response.Entries[0]
+}
+
+func localItem(t *testing.T, s *Store, next, old source) inventoryItem {
+	t.Helper()
+	data, err := s.manage(t.Context(), "", []source{next}, map[string]source{next.ID: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report(t, data)
+}
+
+func TestApprovedUpgrade(t *testing.T) {
+	s, next, old := migration(t)
+	reader, err := New(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.client.Transport = transport(func(*http.Request) (*http.Response, error) {
+		t.Error("inventory must not perform an upstream request")
+		return nil, ErrDownload
+	})
+	prior := localItem(t, reader, next, old)
+	if !prior.Installed || !prior.UpdateAvailable || prior.Entry != next.Entry ||
+		prior.InstalledVersion != old.Version || prior.InstalledSHA256 != old.SHA256 {
+		t.Fatalf("wrong pending upgrade: %+v", prior)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var calls atomic.Int32
+	start, release := make(chan struct{}), make(chan struct{})
+	s.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != next.url() || calls.Add(1) != 1 {
+			return nil, ErrDownload
+		}
+		close(start)
+		select {
+		case <-release:
+			return reply(nextBody), nil
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	})
+	type result struct {
+		data []byte
+		err  error
+	}
+	done := make(chan result, 4)
+	for range cap(done) {
+		go func() {
+			data, err := s.manage(ctx, next.ID, []source{next}, map[string]source{next.ID: old})
+			done <- result{data, err}
+		}()
+	}
+	select {
+	case <-start:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if localItem(t, reader, next, old) != prior {
+		t.Fatal("partially downloaded data visible")
+	}
+	close(release)
+	for range cap(done) {
+		r := <-done
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		current := report(t, r.data)
+		if current.Entry != next.Entry || !current.Installed || current.UpdateAvailable ||
+			current.InstalledVersion != next.Version || current.InstalledSHA256 != next.SHA256 {
+			t.Fatalf("wrong completed upgrade: %+v", current)
+		}
+	}
+	set, active, err := reader.active(ctx, next, old)
+	if err != nil || active != next.Entry || len(set.DomainSuffix) != 2 || calls.Load() != 1 {
+		t.Fatalf("active after publish: %v %v, downloads=%d", active, err, calls.Load())
+	}
+	// A rollback to a build pinned to the previous version can still load it.
+	if _, err := reader.load(ctx, old); err != nil {
+		t.Fatalf("lost previous verified file: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		for _, src := range []source{old, next} {
+			info, err := os.Stat(filepath.Join(s.dir, src.SHA256+".json"))
+			if err != nil || info.Mode().Perm() != 0600 {
+				t.Fatal("unsafe mode after publish")
+			}
+		}
+	}
+}
+
+func TestFailedUpgradeKeepsPreviousPin(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		want error
+	}{
+		{"wrong digest", ErrIntegrity}, {"unsupported schema", ErrInvalid},
+		{"cancelled", context.Canceled}, {"offline", ErrDownload},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, next, old := migration(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			body := nextBody
+			switch test.want {
+			case ErrIntegrity:
+				body = strings.ToUpper(body)
+			case ErrInvalid:
+				body = strings.Replace(body, "domain_suffix", "unsupported", 1)
+				next = fixture(next.ID, []byte(body), 2, next.probe)
+			}
+			s.client.Transport = transport(func(*http.Request) (*http.Response, error) {
+				if test.want == context.Canceled {
+					cancel()
+				}
+				if test.want == ErrDownload {
+					return nil, errors.New("private upstream failure")
+				}
+				return reply(body), nil
+			})
+			data, err := s.manage(ctx, next.ID, []source{next}, map[string]source{next.ID: old})
+			if data != nil || !errors.Is(err, test.want) {
+				t.Fatalf("upgrade result: %v %s", err, data)
+			}
+			installed := localItem(t, s, next, old)
+			if !installed.Installed || !installed.UpdateAvailable || installed.InstalledSHA256 != old.SHA256 {
+				t.Fatalf("lost previous version: %+v", installed)
+			}
+			files, err := os.ReadDir(s.dir)
+			if err != nil || len(files) != 1 || files[0].Name() != old.SHA256+".json" {
+				t.Fatal("unexpected file after failure")
+			}
+		})
+	}
+}
+
+func TestNoImplicitDowngradeOrDiscovery(t *testing.T) {
+	s, next, old := migration(t)
+	other := old
+	other.ID = "geosite:other"
+	for _, untrusted := range []source{{}, other} {
+		item := localItem(t, s, next, untrusted)
+		if item.Installed || item.UpdateAvailable || item.InstalledVersion != "" || item.InstalledSHA256 != "" {
+			t.Fatal("adopted unknown or cross-dataset predecessor")
+		}
+	}
+	path := filepath.Join(s.dir, next.SHA256+".json")
+	if err := os.WriteFile(path, []byte(strings.ToUpper(nextBody)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.active(t.Context(), next, old); err != ErrIntegrity {
+		t.Fatalf("failed to reject corrupt current version: %v", err)
+	}
+	if item := localItem(t, s, next, old); item.Installed || item.UpdateAvailable {
+		t.Fatal("downgraded after current data corruption")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		oldPath := filepath.Join(s.dir, old.SHA256+".json")
+		if err := os.Chmod(oldPath, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.active(t.Context(), next, old); err != ErrCache {
+			t.Fatalf("public predecessor accepted: %v", err)
+		}
+	}
+}
+
+func TestInterruptedPublication(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		want error
+	}{
+		{"cancel after staging", context.Canceled},
+		{"poison staged data", ErrCache},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, next, old := migration(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			func() {
+				// Stop publication at the exclusive commit lock. A read of
+				// the complete staged file is the signal to interrupt it.
+				cacheFiles.Lock()
+				defer cacheFiles.Unlock()
+				go func() { done <- s.publish(ctx, next, []byte(nextBody)) }()
+				for {
+					files, err := os.ReadDir(s.dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, file := range files {
+						if !strings.HasPrefix(file.Name(), ".geodata-") {
+							continue
+						}
+						path := filepath.Join(s.dir, file.Name())
+						data, err := os.ReadFile(path)
+						if err != nil || string(data) != nextBody {
+							continue
+						}
+						if test.want == context.Canceled {
+							cancel()
+						} else if err := os.WriteFile(path, []byte(strings.ToUpper(nextBody)), 0600); err != nil {
+							t.Fatal(err)
+						}
+						return
+					}
+					select {
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					case err := <-done:
+						t.Fatalf("premature publication: %v", err)
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}()
+			if err := <-done; !errors.Is(err, test.want) {
+				t.Fatalf("publication: %v", err)
+			}
+			if item := localItem(t, s, next, old); !item.UpdateAvailable || item.InstalledSHA256 != old.SHA256 {
+				t.Fatalf("lost approved predecessor: %+v", item)
+			}
+			files, err := os.ReadDir(s.dir)
+			if err != nil || len(files) != 1 {
+				t.Fatal("abandoned temporary or unverified file")
+			}
+		})
+	}
+}
+
+func TestManageQueueCancellation(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache")
+	manageSlot <- struct{}{}
+	defer func() { <-manageSlot }()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if data, err := Manage(ctx, dir, "geosite:telegram"); err != context.Canceled || data != nil {
+		t.Fatalf("queued cancellation returned %v %v", err, data)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("cancelled request touched the cache")
+	}
+}

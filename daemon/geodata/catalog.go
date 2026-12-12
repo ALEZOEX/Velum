@@ -72,6 +72,12 @@ var catalog = [...]source{
 	{Entry{"geosite:zoom", Version, "65175a6f212e08c81846cba370ad35ec1feed6bde07270643a755f71fe9aed77", 143, 3}, "zoom.us"},
 }
 
+// On a pin change retain at most one explicitly approved predecessor per ID.
+// Copy its complete old source (including the old commit, not Version). Never
+// discover versions by listing cache files or querying an upstream branch.
+// This is the first trusted revision, so there is no predecessor yet.
+var previousCatalog = map[string]source{}
+
 // Catalog returns an independent snapshot of the approved metadata.
 func Catalog() []Entry {
 	result := make([]Entry, len(catalog))

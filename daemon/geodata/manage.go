@@ -13,9 +13,14 @@ var manageSlot = make(chan struct{}, 1)
 
 type inventoryItem struct {
 	Entry
-	Installed bool `json:"installed"`
+	Installed        bool   `json:"installed"`
+	UpdateAvailable  bool   `json:"updateAvailable"`
+	InstalledVersion string `json:"installedVersion,omitempty"`
+	InstalledSHA256  string `json:"installedSha256,omitempty"`
 }
 
+// Manage lists local installations when id is empty. A caller that opted in
+// to upgrades can submit the same ID for each installed, updatable entry.
 func Manage(ctx context.Context, dir string, id string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
@@ -37,21 +42,45 @@ func Manage(ctx context.Context, dir string, id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if id != "" {
-		if err := store.Update(ctx, id); err != nil {
-			return nil, err
+	return store.manage(ctx, id, catalog[:], previousCatalog)
+}
+
+func (s *Store) manage(ctx context.Context, id string, targets []source, previous map[string]source) ([]byte, error) {
+	// Complete the cancellable inventory scan before publishing an update.
+	// A timeout scanning an unrelated dataset must not turn a commit into
+	// a reported failure.
+	entries := make([]inventoryItem, len(targets))
+	requested := -1
+	for i, target := range targets {
+		if target.ID == id {
+			requested = i
+			continue
 		}
-	}
-	entries := make([]inventoryItem, 0, len(catalog))
-	for _, e := range Catalog() {
-		installed := store.Installed(ctx, e.ID)
+		_, active, err := s.active(ctx, target, previous[target.ID])
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if e.ID == id && !installed {
-			return nil, ErrIntegrity
+		entries[i] = inventoryItem{Entry: target.Entry}
+		if err == nil {
+			entries[i] = installedItem(target.Entry, active)
 		}
-		entries = append(entries, inventoryItem{e, installed})
+	}
+	if id != "" {
+		if requested < 0 {
+			return nil, ErrUnknown
+		}
+		target := targets[requested]
+		if err := s.update(ctx, target); err != nil {
+			return nil, err
+		}
+		entries[requested] = installedItem(target.Entry, target.Entry)
 	}
 	return json.Marshal(map[string]any{"entries": entries})
+}
+
+func installedItem(target, active Entry) inventoryItem {
+	return inventoryItem{
+		Entry: target, Installed: true, UpdateAvailable: target.SHA256 != active.SHA256,
+		InstalledVersion: active.Version, InstalledSHA256: active.SHA256,
+	}
 }
