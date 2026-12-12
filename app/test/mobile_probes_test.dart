@@ -1,0 +1,272 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_style.dart';
+import 'package:velum/client.dart';
+import 'package:velum/imports.dart';
+import 'package:velum/mobile_probes.dart';
+import 'package:velum/mobile_servers.dart';
+
+class _Socket extends Fake implements Socket {
+  bool destroyed = false;
+  @override
+  void destroy() => destroyed = true;
+}
+
+class _Network {
+  final calls = <(String, int)>[];
+  final tasks = <Completer<Socket>>[];
+  int cancelled = 0;
+  Future<ConnectionTask<Socket>> connect(String host, int port) async {
+    calls.add((host, port));
+    final request = Completer<Socket>();
+    tasks.add(request);
+    return ConnectionTask.fromSocket(request.future, () {
+      cancelled++;
+      request.completeError(const SocketException('cancelled'));
+    });
+  }
+}
+
+void main() {
+  late VelumClient client;
+  late _Network network;
+  setUp(() {
+    network = _Network();
+    client = VelumClient.android(
+      directory: Directory('unused'),
+      request: (_, _) => throw StateError('Unexpected platform request'),
+    )..state = 'disconnected';
+    client.profiles.addAll([
+      parseProfile('trojan://synthetic@a.invalid:443#Alpha'),
+      parseProfile('socks5://b.invalid:1080#Beta'),
+      parseProfile('hy2://fake@a.invalid:443#Gamma'),
+    ]);
+    addTearDown(client.dispose);
+  });
+
+  Future<void> mount(WidgetTester tester, {double scale = 1}) async {
+    tester.view.physicalSize = const Size(340, 800);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = scale;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: arenaTheme(Brightness.dark),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: client,
+            builder: (_, _) => MobileServers(
+              client: client,
+              onSelected: () => fail('Selected a server'),
+              onImport: () => fail('Opened import'),
+              connect: network.connect,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('TCP action, progress, failure, sorting and UDP exclusion', (
+    tester,
+  ) async {
+    await mount(tester);
+    final original = client.profiles.toList();
+    expect(network.calls, isEmpty);
+    await tap(tester, find.byTooltip('Как измеряется пинг TCP'));
+    expect(find.textContaining('не гарантирует работу VPN'), findsOneWidget);
+    await tap(tester, find.text('Закрыть'));
+    await tap(tester, find.text('Пинг TCP · 2'));
+    expect(network.calls, [('a.invalid', 443), ('b.invalid', 1080)]);
+    expect(find.text('Стоп · 0/2'), findsOneWidget);
+    expect(find.text('UDP · TCP не проверяется'), findsOneWidget);
+    network.tasks.first.completeError(const SocketException('synthetic'));
+    await tester.pumpAndSettle();
+    expect(find.text('Стоп · 1/2'), findsOneWidget);
+    expect(find.text('TCP · нет соединения'), findsOneWidget);
+    final socket = _Socket();
+    network.tasks.last.complete(socket);
+    await tester.pumpAndSettle();
+    expect(socket.destroyed, isTrue);
+    expect(find.textContaining(' мс'), findsOneWidget);
+    await tap(tester, find.byTooltip('Сортировка'));
+    await tap(
+      tester,
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'По задержке TCP'),
+    );
+    final first = tester.widget<ListTile>(find.byType(ListTile).first);
+    expect((first.title! as Text).data, 'Beta');
+    expect(client.profiles, orderedEquals(original));
+    expect(client.selected, 0);
+    expect(find.textContaining('synthetic'), findsNothing);
+  });
+
+  testWidgets('filtered batch, individual check and stale menu', (
+    tester,
+  ) async {
+    await mount(tester);
+    await tester.enterText(find.byType(TextField), 'Beta');
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Пинг TCP · 1'));
+    expect(network.calls.single, ('b.invalid', 1080));
+    await tap(tester, find.text('Стоп · 0/1'));
+    expect(network.cancelled, 1);
+    expect(find.text('TCP · нет соединения'), findsNothing);
+    await tap(tester, find.byTooltip('Действия с сервером'));
+    await tap(tester, find.text('Проверить TCP'));
+    expect(network.calls.last, ('b.invalid', 1080));
+    network.tasks.last.complete(_Socket());
+    await tester.pumpAndSettle();
+    await tap(tester, find.byTooltip('Действия с сервером'));
+    client.profiles[1] = client.profiles[1].copyWith(
+      uri: 'socks5://new.invalid:8080',
+    );
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Проверить TCP'));
+    expect(network.calls, hasLength(2));
+    expect(find.textContaining(' мс'), findsNothing);
+  });
+
+  testWidgets('VPN transitions and app background stop TCP attempts', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await mount(tester, scale: 2);
+    await tap(tester, find.text('Пинг TCP · 2'));
+    client
+      ..state = 'running'
+      ..notifyListeners();
+    await tester.pumpAndSettle();
+    expect(network.cancelled, 2);
+    expect(find.textContaining('Отключите VPN'), findsOneWidget);
+    await tap(tester, find.text('Пинг TCP · 2'));
+    expect(network.calls, hasLength(2));
+    client
+      ..state = 'disconnected'
+      ..notifyListeners();
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Пинг TCP · 2'));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(network.cancelled, 4);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(network.calls, hasLength(4));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('500 rows use four workers, timeout advances and cancel drains', (
+    tester,
+  ) async {
+    client.profiles
+      ..clear()
+      ..addAll(
+        List.generate(500, (i) => parseProfile('socks5://node$i.invalid:1080')),
+      );
+    final probes = MobileProbes(client, connect: network.connect);
+    addTearDown(probes.dispose);
+    final batch = probes.start(client.profiles);
+    await tester.pump();
+    expect(network.calls, hasLength(4));
+    expect(probes.label(client.profiles.first), 'Проверка TCP…');
+    expect(probes.label(client.profiles.last), 'В очереди TCP');
+    await tester.pump(const Duration(seconds: 3));
+    expect(network.cancelled, 4);
+    expect(network.calls, hasLength(8));
+    expect(probes.completed, 4);
+    probes.cancel();
+    await tester.pump();
+    await batch;
+    expect(network.cancelled, 8);
+    expect(network.calls, hasLength(8));
+    expect(probes.running, isFalse);
+  });
+
+  testWidgets(
+    'a changed subscription cancels pending and skips replaced targets',
+    (tester) async {
+      final probes = MobileProbes(client, connect: network.connect);
+      addTearDown(probes.dispose);
+      final batch = probes.start(client.profiles);
+      await tester.pump();
+      client.profiles[0] = client.profiles[0].copyWith(
+        uri: 'socks5://new.invalid:8080',
+      );
+      client.notifyListeners();
+      await tester.pump();
+      await batch;
+      expect(network.cancelled, 2);
+      expect(probes.label(client.profiles.first), isNull);
+      expect(probes.running, isFalse);
+      for (final state in [
+        'offline',
+        'connecting',
+        'reconnecting',
+        'disconnecting',
+      ]) {
+        client.state = state;
+        await probes.start(client.profiles);
+      }
+      expect(network.calls, hasLength(2));
+    },
+  );
+
+  testWidgets('leaving the page cancels sockets and ignores late completions', (
+    tester,
+  ) async {
+    final dial = Completer<ConnectionTask<Socket>>();
+    final socket = _Socket();
+    var cancelled = false;
+    final probes = MobileProbes(client, connect: (_, _) => dial.future);
+    final batch = probes.start([client.profiles.first]);
+    probes.dispose();
+    dial.complete(
+      ConnectionTask.fromSocket(
+        Future<Socket>.value(socket),
+        () => cancelled = true,
+      ),
+    );
+    await tester.pump();
+    await batch;
+    expect(cancelled, isTrue);
+    expect(socket.destroyed, isTrue);
+    final next = MobileProbes(client, connect: network.connect);
+    addTearDown(next.dispose);
+    expect(next.label(client.profiles.first), isNull);
+  });
+
+  test('deduplicate TCP addresses, keep history only for this client and order by time', () async {
+    client.profiles.add(parseProfile('http://a.invalid:443#Alias'));
+    final probes = MobileProbes(client, connect: network.connect);
+    final run = probes.start(client.profiles);
+    expect(network.calls, hasLength(2));
+    network.tasks.last.complete(_Socket());
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final pending = client.profiles.toList();
+    probes.sort(pending);
+    expect(pending.first.name, 'Alias');
+    network.tasks.first.complete(_Socket());
+    await run;
+    probes.dispose();
+    final next = MobileProbes(client, connect: network.connect);
+    addTearDown(next.dispose);
+    final rows = client.profiles.toList();
+    next.sort(rows);
+    expect(rows.first.name, 'Beta');
+    expect(rows.last.name, 'Gamma');
+    expect(next.label(client.profiles.first), next.label(client.profiles.last));
+  });
+}

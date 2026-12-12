@@ -4,6 +4,7 @@ import 'arena_icons.dart';
 import 'arena_orb.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
+import 'mobile_probes.dart';
 import 'mobile_profile_qr.dart';
 
 class MobileServers extends StatefulWidget {
@@ -12,10 +13,12 @@ class MobileServers extends StatefulWidget {
     required this.client,
     required this.onSelected,
     required this.onImport,
+    this.connect,
   });
   final VelumClient client;
   final VoidCallback onSelected;
   final VoidCallback onImport;
+  final MobileTcpConnect? connect;
 
   @override
   State<MobileServers> createState() => _MobileServersState();
@@ -23,6 +26,8 @@ class MobileServers extends StatefulWidget {
 
 class _MobileServersState extends State<MobileServers> {
   VelumClient get client => widget.client;
+  late MobileProbes probes;
+  late final AppLifecycleListener lifecycle;
   String query = '';
   bool favorites = false;
   String sort = 'name';
@@ -32,7 +37,102 @@ class _MobileServersState extends State<MobileServers> {
     'name': 'По имени',
     'original': 'Исходный порядок',
     'protocol': 'По протоколу',
+    'tcp': 'По задержке TCP',
   };
+
+  @override
+  void initState() {
+    super.initState();
+    probes = MobileProbes(client, connect: widget.connect)..addListener(update);
+    lifecycle = AppLifecycleListener(onInactive: () => probes.cancel());
+  }
+
+  @override
+  void didUpdateWidget(MobileServers oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (client != oldWidget.client) {
+      probes
+        ..removeListener(update)
+        ..dispose();
+      probes = MobileProbes(client, connect: widget.connect)
+        ..addListener(update);
+    }
+  }
+
+  void update() => setState(() {});
+
+  @override
+  void dispose() {
+    lifecycle.dispose();
+    probes
+      ..removeListener(update)
+      ..dispose();
+    super.dispose();
+  }
+
+  Widget probeControls(List<Profile> profiles) {
+    final count = probes.count(profiles);
+    final running = probes.running;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  onPressed: running
+                      ? probes.cancel
+                      : !probes.allowed || count == 0
+                      ? null
+                      : () => probes.start(profiles),
+                  icon: Icon(running ? Icons.stop : Icons.speed),
+                  label: Text(
+                    running
+                        ? 'Стоп · ${probes.completed}/${probes.total}'
+                        : 'Пинг TCP · $count',
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Как измеряется пинг TCP',
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    scrollable: true,
+                    title: const Text('Пинг TCP'),
+                    content: const Text(
+                      'Число на кнопке показывает количество разных адресов и портов в отфильтрованном списке.\n\n'
+                      'Velum замеряет время открытия TCP-соединения, включая поиск адреса через DNS. Лимит на адрес — 3 секунды. Учётные данные не отправляются.\n\n'
+                      'Успешное соединение не гарантирует работу VPN. Hysteria 2 использует UDP и пропускается. Для проверки одного сервера откройте его меню.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Закрыть'),
+                      ),
+                    ],
+                  ),
+                ),
+                icon: const Icon(Icons.info_outline),
+              ),
+            ],
+          ),
+          if (running)
+            LinearProgressIndicator(value: probes.completed / probes.total)
+          else if (!probes.allowed)
+            Text(
+              client.state == 'offline'
+                  ? 'Для проверки TCP обновите статус VPN.'
+                  : 'Отключите VPN Velum для замера TCP. Туннель влияет на результат.',
+            ),
+        ],
+      ),
+    );
+  }
 
   Future<void> choose(Profile profile) async {
     final index = client.indexOf(profile);
@@ -111,9 +211,10 @@ class _MobileServersState extends State<MobileServers> {
     final profiles = client.filteredProfiles(
       query: query,
       favoritesOnly: favorites,
-      sort: sort,
+      sort: sort == 'tcp' ? 'original' : sort,
       subscriptionId: source?.id,
     );
+    if (sort == 'tcp') probes.sort(profiles);
     return CustomScrollView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
@@ -187,6 +288,8 @@ class _MobileServersState extends State<MobileServers> {
               ),
             ),
           ),
+        if (profiles.isNotEmpty || probes.running)
+          SliverToBoxAdapter(child: probeControls(profiles)),
         if (client.connecting || client.state == 'offline')
           SliverToBoxAdapter(
             child: Padding(
@@ -230,10 +333,17 @@ class _MobileServersState extends State<MobileServers> {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  subtitle: Text(
-                    '${profile.protocol} · ${profile.server}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${profile.protocol} · ${profile.server}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (probes.label(profile) case final label?)
+                        Text(label, style: TextStyle(color: colors.primary)),
+                    ],
                   ),
                   trailing: PopupMenuButton<String>(
                     tooltip: 'Действия с сервером',
@@ -243,6 +353,14 @@ class _MobileServersState extends State<MobileServers> {
                     icon: const ArenaGlyph('MoreHorizontal', size: 23),
                     onSelected: (action) => edit(profile, action),
                     itemBuilder: (_) => [
+                      if (profile.tcpProbeSupported)
+                        PopupMenuItem(
+                          enabled: probes.allowed && !probes.running,
+                          onTap: () {
+                            if (mounted) probes.start([profile]);
+                          },
+                          child: const Text('Проверить TCP'),
+                        ),
                       PopupMenuItem(
                         value: 'favorite',
                         child: Text(
