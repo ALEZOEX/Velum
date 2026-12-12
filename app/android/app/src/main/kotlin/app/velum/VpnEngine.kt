@@ -16,8 +16,9 @@ internal object VpnEngine {
     data class Route(val service: VpnService, val network: Network)
     @Volatile var route: Route? = null
 
+    external fun setup(directory: String): Boolean
     external fun endpoint(request: ByteArray): String
-    external fun prepare(request: ByteArray, ip: String): Boolean
+    external fun prepare(request: ByteArray, ip: String, link: String, index: Int, mtu: Int): Boolean
     external fun start(fd: Int): Boolean
     external fun close(all: Boolean)
 

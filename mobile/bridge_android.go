@@ -7,9 +7,10 @@ int protect_socket(int fd);
 import "C"
 
 import (
-	"github.com/sagernet/sing-box/experimental/libbox"
 	"sync"
 	"unsafe"
+
+	"github.com/sagernet/sing-box/experimental/libbox"
 )
 
 type session struct {
@@ -22,6 +23,7 @@ type session struct {
 var engine struct {
 	sync.Mutex
 	candidate, active *session
+	directory         string
 }
 
 func closeSession(slot **session) {
@@ -31,13 +33,30 @@ func closeSession(slot **session) {
 	}
 }
 
+//export velumSetup
+func velumSetup(directory *C.char) C.int {
+	engine.Lock()
+	defer engine.Unlock()
+	path := C.GoString(directory)
+	if engine.directory == "" {
+		if setupPlatform(path) != nil {
+			return 0
+		}
+		engine.directory = path
+	}
+	if engine.directory != path {
+		return 0
+	}
+	return 1
+}
+
 //export velumEndpoint
 func velumEndpoint(data *C.char, n C.int) *C.char {
 	return C.CString(endpoint(C.GoBytes(unsafe.Pointer(data), n)))
 }
 
 //export velumPrepare
-func velumPrepare(data *C.char, n C.int, ip *C.char) C.int {
+func velumPrepare(data *C.char, n C.int, ip, name *C.char, index, mtu C.int) C.int {
 	engine.Lock()
 	defer engine.Unlock()
 	closeSession(&engine.candidate)
@@ -45,7 +64,7 @@ func velumPrepare(data *C.char, n C.int, ip *C.char) C.int {
 	if err != nil {
 		return 0
 	}
-	p := &androidPlatform{fd: -1, protect: func(fd int32) bool { return C.protect_socket(C.int(fd)) != 0 }}
+	p := &androidPlatform{fd: -1, name: C.GoString(name), index: int32(index), mtu: int32(mtu), protect: func(fd int32) bool { return C.protect_socket(C.int(fd)) != 0 }}
 	candidate, err := libbox.NewService(cfg, p)
 	if err != nil {
 		return 0

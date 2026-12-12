@@ -36,6 +36,14 @@ int protect_socket(int fd) {
     return ok == JNI_TRUE;
 }
 
+JNIEXPORT jboolean JNICALL Java_app_velum_VpnEngine_setup(JNIEnv *env, jobject self, jstring directory) {
+    const char *path = (*env)->GetStringUTFChars(env, directory, NULL);
+    if (!path) return JNI_FALSE;
+    int ok = velumSetup((char *)path);
+    (*env)->ReleaseStringUTFChars(env, directory, path);
+    return ok;
+}
+
 JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_endpoint(JNIEnv *env, jobject self, jbyteArray body) {
     jsize n = (*env)->GetArrayLength(env, body);
     jbyte *data = (*env)->GetByteArrayElements(env, body, NULL);
@@ -47,16 +55,22 @@ JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_endpoint(JNIEnv *env, jobject
     return result;
 }
 
-JNIEXPORT jboolean JNICALL Java_app_velum_VpnEngine_prepare(JNIEnv *env, jobject self, jbyteArray body, jstring ip) {
+JNIEXPORT jboolean JNICALL Java_app_velum_VpnEngine_prepare(JNIEnv *env, jobject self, jbyteArray body, jstring ip, jstring name, jint index, jint mtu) {
     jsize n = (*env)->GetArrayLength(env, body);
     const char *address = (*env)->GetStringUTFChars(env, ip, NULL);
     if (!address) return JNI_FALSE;
+    const char *link = (*env)->GetStringUTFChars(env, name, NULL);
+    if (!link) {
+        (*env)->ReleaseStringUTFChars(env, ip, address);
+        return JNI_FALSE;
+    }
     jbyte *data = (*env)->GetByteArrayElements(env, body, NULL);
     int ok = 0;
     if (data) {
-        ok = velumPrepare((char *)data, n, (char *)address);
+        ok = velumPrepare((char *)data, n, (char *)address, (char *)link, index, mtu);
         (*env)->ReleaseByteArrayElements(env, body, data, JNI_ABORT);
     }
+    (*env)->ReleaseStringUTFChars(env, name, link);
     (*env)->ReleaseStringUTFChars(env, ip, address);
     return ok;
 }

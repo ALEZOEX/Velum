@@ -19,6 +19,7 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.security.MessageDigest
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -40,7 +41,7 @@ class VelumVpnService : VpnService() {
         val started: Long = 0
     )
     private data class Command(val generation: Long, val request: String, val reply: MethodChannel.Result)
-    private data class Active(val body: String, val network: Network, val ip: String, val snapshot: Snapshot)
+    private data class Active(val body: String, val network: Network, val ip: String, val linkIndex: Int, val snapshot: Snapshot)
 
     companion object {
         private const val CHANNEL = "velum-vpn"
@@ -228,7 +229,7 @@ class VelumVpnService : VpnService() {
         try {
             if (!current(id)) return
             val bytes = body.toByteArray()
-            if (!VpnEngine.loaded) {
+            if (!VpnEngine.loaded || !VpnEngine.setup(noBackupFilesDir.absolutePath)) {
                 message = "Не удалось загрузить сетевое ядро Velum."
                 error("JNI unavailable")
             }
@@ -238,6 +239,10 @@ class VelumVpnService : VpnService() {
             val settings = request.getJSONObject("settings")
             message = "Нет доступной сети. Проверьте Wi-Fi или мобильные данные."
             val network = physicalNetwork() ?: error("offline")
+            val link = connectivity.getLinkProperties(network) ?: error("link unavailable")
+            val name = link.interfaceName ?: error("missing interface")
+            val index = NetworkInterface.getByName(name)?.index ?: error("link lost")
+            require(index > 0)
             message = "Не удалось определить IP сервера."
             val requestDns = resolver.submit<List<String>> {
                 network.getAllByName(host).mapNotNull(InetAddress::getHostAddress)
@@ -250,13 +255,13 @@ class VelumVpnService : VpnService() {
             val ip = addresses.firstOrNull { it == previous?.ip } ?: addresses.first()
             if (!current(id)) return
             if (reply == null && previous != null && previous.body == body &&
-                previous.network == network && previous.ip == ip && snapshot.state == "running") {
+                previous.network == network && previous.linkIndex == index && previous.ip == ip && snapshot.state == "running") {
                 failures = 0
                 schedule(60)
                 return
             }
             message = "Настройки сервера отклонены ядром."
-            check(VpnEngine.prepare(bytes, ip))
+            check(VpnEngine.prepare(bytes, ip, name, index, link.mtu))
             if (!current(id)) return
             if (previous == null) snapshot = Snapshot("connecting")
             message = "Android не создал VPN-интерфейс. Проверьте разрешение и постоянный VPN."
@@ -280,7 +285,7 @@ class VelumVpnService : VpnService() {
             val fingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(request.getString("uri").toByteArray()).take(8).joinToString("") { "%02x".format(it) }
             val state = Snapshot("running", "", fingerprint, SystemClock.elapsedRealtime())
-            active = Active(body, network, ip, state)
+            active = Active(body, network, ip, index, state)
             desired = body
             failures = 0
             snapshot = state
