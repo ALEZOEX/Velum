@@ -21,6 +21,7 @@ internal object VpnEngine {
     external fun endpoint(request: ByteArray): String
     external fun prepare(request: ByteArray, ip: String, link: String, index: Int, mtu: Int): Boolean
     external fun start(fd: Int): Boolean
+    external fun routes(): String?
     external fun close(all: Boolean)
 
     @JvmStatic
