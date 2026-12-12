@@ -254,6 +254,9 @@ class _HomeState extends State<Home> {
       exclusions.text = client.exclusions;
     }
     final scheme = Theme.of(context).colorScheme;
+    final wideDock = MediaQuery.sizeOf(context).width >= 640;
+    final dockFont = wideDock ? 12.0 : 11.0;
+    final extraHeight = MediaQuery.textScalerOf(context).scale(dockFont) - dockFont;
     final body = switch (page) {
       0 => ArenaConnection(
         client: client,
@@ -357,11 +360,14 @@ class _HomeState extends State<Home> {
                                   ),
                                 ),
                                 const SizedBox(width: 10),
-                                const Text(
-                                  'v0.2.0',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Color(0x8ce9d5ff),
+                                const Flexible(
+                                  child: Text(
+                                    'v0.2.0',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Color(0x8ce9d5ff),
+                                    ),
                                   ),
                                 ),
                               ],
@@ -428,7 +434,7 @@ class _HomeState extends State<Home> {
                   constraints: const BoxConstraints(maxWidth: 440),
                   child: Container(
                     key: const ValueKey('arena-dock'),
-                    height: MediaQuery.sizeOf(context).width >= 640 ? 52 : 66,
+                    height: (wideDock ? 52 : 66) + extraHeight.clamp(0, 40) * 1.2,
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
                       color: const Color(0xe00e071b),
@@ -464,11 +470,7 @@ class _HomeState extends State<Home> {
                                     tapTargetSize:
                                         MaterialTapTargetSize.shrinkWrap,
                                     padding: EdgeInsets.symmetric(
-                                      vertical:
-                                          MediaQuery.sizeOf(context).width >=
-                                              640
-                                          ? 10
-                                          : 8,
+                                      vertical: wideDock ? 10 : 8,
                                       horizontal: 4,
                                     ),
                                     shape: StadiumBorder(
@@ -484,7 +486,7 @@ class _HomeState extends State<Home> {
                                         ? scheme.secondary.withValues(alpha: .2)
                                         : Colors.transparent,
                                   ),
-                                  child: MediaQuery.sizeOf(context).width >= 640
+                                  child: wideDock
                                       ? Row(
                                           mainAxisAlignment:
                                               MainAxisAlignment.center,
@@ -500,6 +502,8 @@ class _HomeState extends State<Home> {
                                             Flexible(
                                               child: Text(
                                                 entry.$3,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
                                                   fontSize: 12,
                                                   height: 1.2,
@@ -525,6 +529,8 @@ class _HomeState extends State<Home> {
                                             const SizedBox(height: 4),
                                             Text(
                                               entry.$3,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontSize: 11,
                                                 height: 1.2,

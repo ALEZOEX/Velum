@@ -213,9 +213,24 @@ void main() {
         );
         expect(
           menu.items!.firstWhere((i) => i.key == 'status').label,
-          'Статус: Подключено',
+          'Статус: Ядро запущено',
         );
         expect(mockTray.currentIcon, contains('tray_running.png'));
+        expect(mockTray.currentTooltip, 'Velum — Ядро запущено');
+        client.status['verified'] = true;
+        client.notifyListeners();
+        await service.updateTray();
+        expect(mockTray.currentTooltip, 'Velum — Соединение проверено');
+        expect(
+          mockTray.currentMenu!.items!
+              .firstWhere((i) => i.key == 'status')
+              .label,
+          'Статус: Соединение проверено',
+        );
+        client.status['verified'] = false;
+        client.notifyListeners();
+        await service.updateTray();
+        expect(mockTray.currentTooltip, 'Velum — Ядро запущено');
 
         // 4. Error state
         client.state = 'error';

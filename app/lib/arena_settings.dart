@@ -108,26 +108,23 @@ class _ArenaSettingsState extends State<ArenaSettings> {
     if (!client.systemProxySupported) {
       return 'Не поддерживается (${client.systemProxyEnvironment})';
     }
-    final port = client.settings['proxyPort'] ?? 2080;
-    final vpnConnected = client.running;
-    final localProxyActive = client.proxyInboundActive;
-
     switch (client.systemProxyStatus) {
       case SystemProxyStatus.enabled:
-        if (vpnConnected && localProxyActive) {
-          return 'Применен в ОС (127.0.0.1:$port) · Локальный порт активен · VPN подключен';
-        } else if (localProxyActive) {
-          return 'Применен в ОС (127.0.0.1:$port) · Локальный порт активен · VPN не подключен';
-        } else {
-          return 'Применен в ОС (127.0.0.1:$port) · VPN и локальный прокси не запущены';
-        }
+        final endpoint = client.status['proxy'] ??
+            '127.0.0.1:${client.settings['proxyPort'] ?? 2080}';
+        final status = !client.proxyInboundActive
+            ? 'Локальный прокси не запущен'
+            : client.verified
+            ? 'Соединение проверено'
+            : 'Доступ в интернет не проверен';
+        return 'Прокси включён в ОС ($endpoint) · $status';
       case SystemProxyStatus.conflict:
         return 'Конфликт: системный прокси в ОС изменен сторонней программой';
       case SystemProxyStatus.error:
         return 'Ошибка чтения/записи настроек ОС';
       case SystemProxyStatus.disabled:
         if (client.settings['systemProxy'] == true) {
-          return vpnConnected
+          return client.running
               ? 'Выключен в ОС (проверьте подключение)'
               : 'Выключен в ОС · активируется автоматически при старте VPN';
         }
@@ -722,7 +719,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Подключено',
+                        'Пример сервера',
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,

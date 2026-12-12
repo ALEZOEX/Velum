@@ -215,6 +215,7 @@ class VelumTrayService with tm.TrayListener {
   String _cachedActiveProfile = '';
   int _cachedProfilesCount = -1;
   bool _cachedBusy = false;
+  bool _cachedVerified = false;
 
   /// Initializes the tray icon, listeners, and window close-interception settings.
   Future<void> initialize() async {
@@ -238,6 +239,7 @@ class VelumTrayService with tm.TrayListener {
 
     // Only update native tray menu/icon if functional state or connection status changed
     if (client.state != _cachedState ||
+        client.verified != _cachedVerified ||
         client.activeProfile != _cachedActiveProfile ||
         client.profiles.length != _cachedProfilesCount ||
         client.busy != _cachedBusy) {
@@ -262,6 +264,7 @@ class VelumTrayService with tm.TrayListener {
 
     if (!force &&
         currentState == _cachedState &&
+        client.verified == _cachedVerified &&
         currentProfile == _cachedActiveProfile &&
         count == _cachedProfilesCount &&
         busy == _cachedBusy) {
@@ -269,6 +272,7 @@ class VelumTrayService with tm.TrayListener {
     }
 
     _cachedState = currentState;
+    _cachedVerified = client.verified;
     _cachedActiveProfile = currentProfile;
     _cachedProfilesCount = count;
     _cachedBusy = busy;
@@ -312,7 +316,7 @@ class VelumTrayService with tm.TrayListener {
   String _statusLabel(String state) {
     switch (state) {
       case 'running':
-        return 'Подключено';
+        return client.verified ? 'Соединение проверено' : 'Ядро запущено';
       case 'connecting':
         return 'Подключение...';
       case 'reconnecting':
@@ -345,7 +349,7 @@ class VelumTrayService with tm.TrayListener {
         tm.MenuItem(
           key: 'toggle',
           label: toggleLabel,
-          disabled: !hasProfiles || client.busy,
+          disabled: (!running && !hasProfiles) || client.busy,
         ),
         tm.MenuItem.separator(),
         tm.MenuItem(
@@ -383,7 +387,7 @@ class VelumTrayService with tm.TrayListener {
         unawaited(showWindow());
         break;
       case 'toggle':
-        unawaited(client.toggle());
+        if (!client.busy) unawaited(client.toggle());
         break;
       case 'exit':
         unawaited(exitApplication());

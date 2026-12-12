@@ -47,6 +47,68 @@ void main() {
       }
     },
   );
+  test('v1 migration preserves settings, duplicate entries and subscriptions across restarts', () async {
+    final oldSettings = {
+      'themeId': 'cyber-orchid',
+      'mode': 'tun',
+      'mtu': 1350,
+      'ipv6': false,
+      'routeMode': 'rules',
+      'rules': [
+        {'action': 'direct', 'type': 'domain', 'value': 'example.org'},
+      ],
+    };
+    const uri = 'hy2://fake@192.0.2.1:443#First';
+    final original = jsonEncode({
+      'version': 1,
+      'profiles': [
+        {'uri': uri, 'name': 'Первый', 'favorite': true},
+        {'uri': uri, 'name': 'Второй', 'customName': true},
+        {'uri': 'trojan://fake@192.0.2.2:443', 'subscriptionId': 's'},
+      ],
+      'subscriptions': [
+        {'id': 's', 'url': 'https://example.invalid/sub', 'title': 'Подписка'},
+      ],
+      'selected': 1,
+      'settings': oldSettings,
+      'exclusions': 'example.org\n192.0.2.0/24',
+    });
+    final store = File('${directory.path}/profiles.json');
+    final backup = File('${directory.path}/profiles.v1.backup.json');
+    await store.writeAsString(original);
+    String? migrated;
+    for (var start = 0; start < 2; start++) {
+      await client.shutdown();
+      client.dispose();
+      client = VelumClient(
+        directory: directory,
+        proxyManager: UnsupportedSystemProxyManager(
+          configDirectory: directory,
+          reason: 'test',
+        ),
+        daemonRequest: (_, _) async => {'state': 'disconnected'},
+      );
+      await client.initialize();
+      expect(client.profiles.map((p) => p.id).toSet(), hasLength(3));
+      expect(client.profiles.first.favorite, isTrue);
+      expect(client.profiles[client.selected].name, 'Второй');
+      expect(client.profiles[client.selected].customName, isTrue);
+      expect(
+        client.profiles.last.subscriptionId,
+        client.subscriptions.single.id,
+      );
+      expect(client.subscriptions.single.url, 'https://example.invalid/sub');
+      expect(client.exclusions, 'example.org\n192.0.2.0/24');
+      for (final entry in oldSettings.entries) {
+        expect(client.settings[entry.key], entry.value);
+      }
+      final saved = await store.readAsString();
+      expect(jsonDecode(saved)['version'], 2);
+      migrated ??= saved;
+      expect(saved, migrated);
+      expect(await backup.readAsString(), original);
+    }
+  });
   test('Backup roundtrip keeps favorite, custom name and selection; invalid backup is atomic', () async {
     await client.importText(
       'hy2://test@192.0.2.1:443#First\ntrojan://test@192.0.2.2:443#Second',

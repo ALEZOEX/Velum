@@ -26,9 +26,14 @@ class _ArenaServersState extends State<ArenaServers> {
   String query = '', filter = 'Все', sort = 'none';
   final collapsed = <String>{};
   VelumClient get client => widget.client;
-  Future<void> act(Future<void> Function() fn) async {
+  Future<void> act(Future<void> Function() fn, {bool switching = false}) async {
     try {
       await fn();
+      // Connection commands report daemon errors through the client.
+      if (mounted && switching && client.message.isNotEmpty) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(client.message)));
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -527,26 +532,31 @@ class _ArenaServersState extends State<ArenaServers> {
           borderRadius: BorderRadius.circular(16),
           onTap: client.busy || chosen
               ? null
-              : () => act(() => client.activateProfile(entry.$1)),
+              : () => act(
+                  () => client.activateProfile(client.indexOf(profile)),
+                  switching: client.running,
+                ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
               children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: const Color(0xff180c30),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: chosen
-                          ? colors.primary.withValues(alpha: .40)
-                          : const Color(0x24a855f7),
+                if (MediaQuery.sizeOf(context).width >= 400) ...[
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: const Color(0xff180c30),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: chosen
+                            ? colors.primary.withValues(alpha: .40)
+                            : const Color(0x24a855f7),
+                      ),
                     ),
+                    child: Center(child: _flag(profile.name)),
                   ),
-                  child: Center(child: _flag(profile.name)),
-                ),
-                const SizedBox(width: 12),
+                  const SizedBox(width: 12),
+                ],
                 Expanded(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,

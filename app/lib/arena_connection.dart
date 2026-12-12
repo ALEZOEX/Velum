@@ -141,7 +141,6 @@ class _ArenaConnectionState extends State<ArenaConnection> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
             children: [
               _orb(),
-              NetworkModeControl(client: client),
               if (client.message.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
@@ -153,6 +152,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                     ),
                   ),
                 ),
+              NetworkModeControl(client: client),
               if (client.profiles.isEmpty && client.subscriptions.isEmpty)
                 _empty()
               else ...[
@@ -510,45 +510,18 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       if (subscription.expires != null || total != null)
         Padding(
           padding: const EdgeInsets.only(top: 12),
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 12,
+            runSpacing: 6,
             children: [
-              if (subscription.expires != null) ...[
+              if (subscription.expires != null)
                 label(
                   subscription.expires!.isBefore(DateTime.now())
                       ? 'Срок истёк'
                       : 'Осталось ${subscription.expires!.difference(DateTime.now()).inDays + 1} дн.',
                 ),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: SizedBox(
-                    height: 6,
-                    child: ColoredBox(
-                      color: Colors.white.withValues(alpha: .08),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: FractionallySizedBox(
-                          heightFactor: 1,
-                          widthFactor: total != null && total > 0
-                              ? (used / total).clamp(.04, 1)
-                              : .04,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                colors: [const Color(0xffa855f7), acid],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              if (total != null) ...[
-                const SizedBox(width: 12),
+              if (total != null)
                 Text(
                   '${arenaBytes(used)} / ${arenaBytes(total)}',
                   style: TextStyle(
@@ -557,8 +530,17 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                     color: muted,
                   ),
                 ),
-              ],
             ],
+          ),
+        ),
+      if (total != null && total > 0)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: LinearProgressIndicator(
+            minHeight: 6,
+            value: (used / total).clamp(0, 1),
+            backgroundColor: Colors.white.withValues(alpha: .08),
+            borderRadius: BorderRadius.circular(10),
           ),
         ),
       if (subscription.announceText?.isNotEmpty == true)
@@ -597,32 +579,20 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       if (hasLinks || subscription.lastUpdated != null)
         Padding(
           padding: const EdgeInsets.only(top: 12),
-          child: Row(
+          child: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
-              if (hasLinks)
-                Flexible(
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      if (subscription.supportUrl != null)
-                        _supportLink(
-                          'Поддержка',
-                          'HelpCircle',
-                          true,
-                          subscription.supportUrl!,
-                        ),
-                      if (subscription.webpageUrl != null)
-                        _supportLink(
-                          'Сайт',
-                          'Globe',
-                          false,
-                          subscription.webpageUrl!,
-                        ),
-                    ],
-                  ),
+              if (subscription.supportUrl != null)
+                _supportLink(
+                  'Поддержка',
+                  'HelpCircle',
+                  true,
+                  subscription.supportUrl!,
                 ),
-              const Spacer(),
+              if (subscription.webpageUrl != null)
+                _supportLink('Сайт', 'Globe', false, subscription.webpageUrl!),
               if (subscription.lastUpdated != null)
                 Text(
                   '${arenaDate(subscription.lastUpdated!)} · ${client.profiles.where((p) => p.subscriptionId == subscription.id).length} ▤',
@@ -939,6 +909,18 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     );
   }
 
+  Widget _rate(String glyph, String direction, int value) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Semantics(
+        label: direction,
+        child: ArenaGlyph(glyph, color: acid, size: 14),
+      ),
+      const SizedBox(width: 4),
+      label('${arenaBytes(value)}/с', color: acid),
+    ],
+  );
+
   Widget _orb() => Column(
     children: [
       const SizedBox(height: 4),
@@ -948,25 +930,38 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           runSpacing: 8,
           alignment: WrapAlignment.center,
           children: [
-            label('↑ ${arenaBytes(client.uploadRate)}/с', color: acid),
-            label(arenaDuration(client.uptimeSeconds)),
-            label('↓ ${arenaBytes(client.downloadRate)}/с', color: acid),
+            if (client.uploadRate case final int value)
+              _rate('ArrowUp', 'Отправка', value),
+            if (client.status['uptimeSeconds'] != null)
+              label(arenaDuration(client.uptimeSeconds)),
+            if (client.downloadRate case final int value)
+              _rate('ArrowDown', 'Приём', value),
           ],
         ),
         const SizedBox(height: 12),
       ],
-      ArenaOrb(
-        running: running,
-        verified: client.mode == 'tun' && client.verified,
-        busy: client.busy,
-        onPressed: selected == null
-            ? widget.onImport
-            : () => perform(client.toggle),
+      Semantics(
+        container: true,
+        button: true,
+        enabled: !client.busy,
+        label: running
+            ? 'Отключить'
+            : selected == null
+            ? 'Добавить сервер'
+            : 'Подключить',
+        child: ArenaOrb(
+          running: running,
+          verified: client.mode == 'tun' && client.verified,
+          busy: client.busy,
+          onPressed: selected == null && !running
+              ? widget.onImport
+              : () => perform(client.toggle),
+        ),
       ),
       const SizedBox(height: 10),
       Text(
         client.busy
-            ? 'Подключение...'
+            ? 'Выполняется запрос…'
             : running
             ? selected?.name ?? 'Ядро запущено'
             : 'Нажмите для подключения',
@@ -997,6 +992,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                   vertical: 8,
                 ),
                 textStyle: const TextStyle(
+                  fontFamily: 'ArenaSans',
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
                 ),
