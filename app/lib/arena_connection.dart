@@ -696,9 +696,11 @@ class _ArenaConnectionState extends State<ArenaConnection> {
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: client.busy || running
+          onTap: client.busy || isSelected
               ? null
-              : () => perform(() => client.select(client.indexOf(profile))),
+              : () => perform(
+                  () => client.activateProfile(client.indexOf(profile)),
+                ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             child: Row(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -32,6 +33,66 @@ void main() {
     expect(client.profiles, isEmpty);
     expect(await File('${directory.path}/profiles.json').exists(), isFalse);
   });
+
+  test(
+    'Switching keeps the selected server until the daemon accepts',
+    () async {
+      final sent = Completer<Map<String, dynamic>>();
+      final reply = Completer<Map<String, dynamic>>();
+      final calls = <String>[];
+      client.dispose();
+      client = VelumClient(
+        directory: directory,
+        daemonRequest: (path, body) {
+          calls.add(path);
+          sent.complete(body!);
+          return reply.future;
+        },
+      );
+      await client.importText(
+        'hy2://test@192.0.2.1:443#Alpha\nhy2://test@192.0.2.2:443#Beta',
+      );
+      final target = client.profiles[1];
+      client.state = 'running';
+
+      await client.activateProfile(0);
+      expect(calls, isEmpty);
+      final switching = client.activateProfile(1);
+      final request = await sent.future;
+      expect(request['uri'], target.uri);
+      expect(client.selected, 0);
+
+      reply.complete({'state': 'running', 'mode': 'tun'});
+      await switching;
+      expect(calls, ['connect']);
+      expect(client.selected, 1);
+      expect(client.running, isTrue);
+      final saved = jsonDecode(
+        await File('${directory.path}/profiles.json').readAsString(),
+      ) as Map<String, dynamic>;
+      expect(saved['selected'], 1);
+    },
+  );
+
+  test(
+    'Selecting a profile while disconnected makes no daemon request',
+    () async {
+      client.dispose();
+      client = VelumClient(
+        directory: directory,
+        daemonRequest: (path, body) async => fail('Unexpected request: $path'),
+      );
+      await client.importText(
+        'hy2://test@192.0.2.1:443#Alpha\nhy2://test@192.0.2.2:443#Beta',
+      );
+      client.state = 'disconnected';
+
+      await client.activateProfile(1);
+      expect(client.selected, 1);
+      expect(client.state, 'disconnected');
+    },
+  );
+
   test('Token is automatically initialized on Linux if absent', () async {
     expect(await File('${directory.path}/token').exists(), isFalse);
     await client.initialize();

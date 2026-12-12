@@ -1127,7 +1127,9 @@ class _HomeState extends State<Home> {
               style: const TextStyle(fontSize: 12),
             ),
           ),
-          onTap: locked ? null : () => selectProfile(index),
+          onTap: locked || selected
+              ? null
+              : () => action(() => client.activateProfile(index)),
           trailing: PopupMenuButton<String>(
             tooltip: 'Действия с сервером',
             onSelected: (value) => profileAction(value, index),
@@ -1165,10 +1167,6 @@ class _HomeState extends State<Home> {
     );
   }
 
-  Future<void> selectProfile(int index) async => action(() async {
-    await client.select(index);
-    if (running) await client.reconnect();
-  });
   Future<void> profileAction(String value, int index) async {
     final p = client.profiles[index];
     switch (value) {

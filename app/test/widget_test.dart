@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,7 +7,8 @@ import 'package:velum/client.dart';
 import 'package:velum/main.dart';
 
 class TestClient extends VelumClient {
-  TestClient(Directory directory) : super(directory: directory);
+  TestClient(Directory directory, {super.daemonRequest})
+    : super(directory: directory);
   int toggleCalls = 0;
   int reconnectCalls = 0;
   @override
@@ -161,4 +163,44 @@ void main() {
     await tester.pump();
     expect(client.toggleCalls, 1);
   });
+
+  for (final screen in ['connection', 'servers']) {
+    testWidgets('Running $screen card requests another profile', (
+      tester,
+    ) async {
+      const alpha = Profile('hy2://test@192.0.2.1:443', 'Alpha', id: 'alpha');
+      const beta = Profile('hy2://test@192.0.2.2:443', 'Beta', id: 'beta');
+      final requests = <(String, Object?)>[];
+      final reply = Completer<Map<String, dynamic>>();
+      client.dispose();
+      client =
+          TestClient(
+              directory,
+              daemonRequest: (path, body) {
+                requests.add((path, body?['uri']));
+                return reply.future;
+              },
+            )
+            ..profiles.addAll([alpha, beta])
+            ..state = 'running'
+            ..mode = 'tun';
+      await mount(tester, size: const Size(800, 1150));
+      if (screen == 'servers') {
+        await tester.tap(find.byKey(const ValueKey('nav-1')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Beta'));
+      await tester.pump();
+      expect(requests, [('connect', beta.uri)]);
+      expect(client.selected, 0);
+      await tester.tap(find.text('Beta'));
+      await tester.pump();
+      expect(requests, [('connect', beta.uri)]);
+      reply.completeError(const FormatException('Профиль недоступен.'));
+      await tester.pump();
+      expect(client.message, 'Профиль недоступен.');
+      expect(client.state, 'running');
+      expect(client.selected, 0);
+    });
+  }
 }

@@ -618,6 +618,14 @@ class VelumClient extends ChangeNotifier {
     });
   }
 
+  Future<void> activateProfile(int index) {
+    if (_closing || busy) return Future<void>.value();
+    RangeError.checkValidIndex(index, profiles);
+    if (index == selected) return Future<void>.value();
+    if (!running) return select(index);
+    return _connectionCommand(true, candidate: profiles[index]);
+  }
+
   Future<void> remove(int index) async {
     RangeError.checkValidIndex(index, profiles);
     final id = profiles[index].id;
@@ -1402,7 +1410,7 @@ class VelumClient extends ChangeNotifier {
     return _connectionCommand(false);
   }
 
-  Future<void> _connectionCommand(bool connect) {
+  Future<void> _connectionCommand(bool connect, {Profile? candidate}) {
     final revision = ++_connectionRevision;
     _daemonRevision++;
     _vpnRequested = connect;
@@ -1412,16 +1420,35 @@ class VelumClient extends ChangeNotifier {
       await _runCommand(() async {
         final data = await _request(
           connect ? 'connect' : 'disconnect',
-          connect ? _connectBody() : {},
+          connect ? _connectBody(candidate ?? profiles[selected]) : {},
         );
-        if (revision == _connectionRevision) _apply(data);
+        if (revision != _connectionRevision) return;
+        _apply(data);
+        // Preserve the current selection until the daemon accepts the replacement.
+        if (candidate != null && running) {
+          final index = indexOf(candidate);
+          if (index < 0) {
+            throw const FormatException(
+              'Подключённый профиль удалён из списка.',
+            );
+          }
+          try {
+            await select(index);
+          } on FileSystemException {
+            final currentIndex = indexOf(candidate);
+            if (currentIndex >= 0) selected = currentIndex;
+            throw const FormatException(
+              'Сервер переключён. Не удалось сохранить выбор профиля.',
+            );
+          }
+        }
       });
     });
     return _connectionWork;
   }
 
-  Map<String, dynamic> _connectBody() => {
-    'uri': profiles[selected].uri,
+  Map<String, dynamic> _connectBody(Profile profile) => {
+    'uri': profile.uri,
     'exclusions': exclusions
         .split(RegExp(r'[,\n]'))
         .map((v) => v.trim())
