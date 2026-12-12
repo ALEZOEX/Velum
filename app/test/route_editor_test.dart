@@ -123,6 +123,59 @@ void main() {
     expect(client.settings['rules'][0]['value'], 'example.org');
   });
 
+  for (final android in [false, true]) {
+    testWidgets('range feedback follows priority changes (Android $android)', (
+      tester,
+    ) async {
+      await mount(
+        tester,
+        android: android,
+        size: Size(android ? 340 : 800, 920),
+      );
+      await client.saveSettings({
+        'routeMode': 'rules',
+        'rules': [
+          {'type': 'port', 'value': '1-100', 'action': 'block'},
+          {'type': 'port', 'value': '101-200', 'action': 'direct'},
+          {'type': 'port', 'value': '1-200', 'action': 'proxy'},
+        ],
+      });
+      await tester.pumpAndSettle();
+      if (android) await button(tester, 'Профили маршрутизации');
+      final blocked = find.textContaining('покрывают правила №1, №2');
+      await tester.scrollUntilVisible(
+        blocked,
+        150,
+        scrollable: find
+            .descendant(
+              of: find.byType(ArenaRouting),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(blocked, findsOneWidget);
+      await tap(tester, find.byTooltip('Поднять правило №3'));
+      expect(blocked, findsNothing);
+      expect(
+        find.textContaining(
+          'Для порта 1 раньше совпадёт правило №1 · Блокировать',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Раньше совпадёт правило №2 · Через прокси'),
+        findsOneWidget,
+      );
+      await tap(tester, find.byTooltip('Поднять правило №2'));
+      expect(find.textContaining('Частичное пересечение'), findsNothing);
+      expect(
+        find.textContaining('Раньше совпадёт правило №1 · Через прокси'),
+        findsNWidgets(2),
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'explicit import adds an inactive profile and export excludes settings',
     (tester) async {

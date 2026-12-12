@@ -123,6 +123,69 @@ void main() {
     expect(() => previewRoute(rules, port: '1-5'), throwsFormatException);
   });
 
+  test('several ranges together can make a later rule unreachable', () {
+    final warnings = routeWarnings([
+      rule('port', '1-100', 'block'),
+      rule('port', '101-200'),
+      rule('port', '1-200', 'proxy'),
+      rule('port', '1-201', 'proxy'),
+      rule('cidr', '192.0.2.130/25'),
+      rule('cidr', '192.0.2.0/25', 'block'),
+      rule('cidr', '192.0.2.0/24', 'proxy'),
+      rule('ip', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe'),
+      rule('ip', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'block'),
+      rule('cidr', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe/127'),
+    ]);
+    expect(warnings[2], contains('№1, №2'));
+    expect(warnings[3], isNull);
+    expect(warnings[6], contains('№5, №6'));
+    expect(warnings[9], contains('№8, №9'));
+  });
+
+  test('partial overlap names an actual exception, never a hidden row', () {
+    final rules = [
+      rule('port', '1050-1100', 'proxy'),
+      rule('port', '1000-1100', 'block'),
+      rule('port', '1050-1200', 'proxy'),
+      rule('port', '1200-65535'),
+      rule('cidr', '2001:db8::/127', 'block'),
+      rule('cidr', '2001:db8::/126'),
+      rule('ip', '::ffff:192.0.2.9', 'proxy'),
+      rule('cidr', '192.0.2.0/24', 'block'),
+      rule('cidr', '0.0.0.0/0', 'proxy'),
+    ];
+    final hints = <int, String>{};
+    final warnings = routeWarnings(
+      rules,
+      onPartialConflict: (i, message) => hints[i] = message,
+    );
+    expect(warnings, everyElement(isNull));
+    expect(hints[2], isNull);
+    expect(hints[3], contains('порта 1200'));
+    expect(hints[3], contains('№3 · Через прокси'));
+    expect(previewRoute(rules, port: '1200'), 'Правило №3 · Через прокси');
+    expect(hints[5], contains('адреса 2001:db8::'));
+    expect(hints[5], contains('№5 · Блокировать'));
+    expect(hints[6], isNull);
+    expect(hints[7], contains('адреса 192.0.2.9'));
+    expect(hints[7], contains('№7 · Через прокси'));
+    expect(hints[8], contains('№8 · Блокировать'));
+  });
+
+  test('equal numeric values stay separate and partial rules can repeat', () {
+    final warnings = routeWarnings([
+      rule('port', '443'),
+      rule('ip', '0.0.1.187'),
+      rule('ip', '::1bb'),
+      rule('port', '443-65535', 'block'),
+      rule('port', '443-65535', 'block'),
+      rule('port', '65535', 'proxy'),
+    ]);
+    expect(warnings.take(4), everyElement(isNull));
+    expect(warnings[4], 'Дубликат правила №4');
+    expect(warnings[5], contains('№4 · Блокировать'));
+  });
+
   test(
     'strict import permits legacy JSON but excludes settings and credentials',
     () {
