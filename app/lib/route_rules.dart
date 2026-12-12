@@ -314,8 +314,9 @@ String previewDns(List<RouteRule> rules, String domain) {
       return 'DNS · нужен GeoSite «${rule['value']}» из правила №$number. '
           'Симуляция не читает содержимое базы.';
     }
-    if (rule['type'] != 'domain' || !_Criterion.rule(rule).covers(query))
+    if (rule['type'] != 'domain' || !_Criterion.rule(rule).covers(query)) {
       continue;
+    }
     final path = switch (rule['action']) {
       'proxy' => 'через прокси',
       'direct' => 'прямой резолвер',
