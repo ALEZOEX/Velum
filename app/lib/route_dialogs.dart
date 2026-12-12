@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'process_picker.dart';
 import 'route_profiles.dart';
 import 'route_preset.dart';
 import 'route_rules.dart';
@@ -96,7 +99,13 @@ Future<RouteRule?> editRouteRule(
   BuildContext context,
   VelumClient client, {
   RouteRule? existing,
+  Future<String?> Function({required bool windows}) chooseFile =
+      selectProcessFile,
 }) {
+  final windows = client.usesWindowsService;
+  var picking = false;
+  var revision = 0;
+  var fieldKey = 0;
   final types = {...routeTypes};
   if (client.androidVpn) types.remove('process');
   for (final key in ['geoip', 'geosite']) {
@@ -118,12 +127,43 @@ Future<RouteRule?> editRouteRule(
         final options = type == 'protocol'
             ? routeProtocols
             : client.routeCatalog[type]?.toList();
-        const hints = {
+        Future<void> pickProcess() async {
+          final before = revision;
+          refresh(() => picking = true);
+          String? selected;
+          String? failure;
+          try {
+            final path = await chooseFile(windows: windows);
+            if (path != null) {
+              selected = windows
+                  ? windowsProcessName(path)
+                  : await linuxProcessPath(path);
+            }
+          } catch (_) {
+            failure = windows
+                ? 'Не удалось выбрать приложение. Выберите локальный файл .exe.'
+                : 'Не удалось выбрать приложение. Выберите доступный исполняемый файл ELF.';
+          }
+          if (!context.mounted) return;
+          refresh(() {
+            picking = false;
+            if (before != revision || type != 'process') return;
+            if (selected != null) {
+              value = selected;
+              fieldKey++;
+              error = null;
+            } else if (failure != null) {
+              error = failure;
+            }
+          });
+        }
+
+        final hints = {
           'domain': 'example.org',
           'ip': '192.0.2.1',
           'cidr': '192.0.2.0/24',
           'port': '443 или 1000-1100',
-          'process': 'Имя или путь Linux',
+          'process': windows ? 'Пример.exe' : 'Имя или путь Linux',
         };
         return _FormDialog(
           existing == null ? 'Новое правило' : 'Изменить правило',
@@ -133,6 +173,7 @@ Future<RouteRule?> editRouteRule(
               types,
               type,
               (v) => refresh(() {
+                revision++;
                 type = v;
                 value = '';
                 error = null;
@@ -146,11 +187,23 @@ Future<RouteRule?> editRouteRule(
                 (v) => refresh(() => value = v),
               )
             else
-              _field(
-                routeTypes[type]!,
-                initial: value,
-                hint: hints[type],
-                change: (v) => value = v,
+              KeyedSubtree(
+                key: ValueKey(fieldKey),
+                child: _field(
+                  routeTypes[type]!,
+                  initial: value,
+                  hint: hints[type],
+                  change: (v) {
+                    revision++;
+                    value = v;
+                  },
+                ),
+              ),
+            if (type == 'process' && (windows || Platform.isLinux))
+              OutlinedButton.icon(
+                onPressed: picking ? null : pickProcess,
+                icon: const Icon(Icons.folder_open),
+                label: const Text('Выбрать приложение'),
               ),
             _select(
               'Действие',
@@ -163,14 +216,20 @@ Future<RouteRule?> editRouteRule(
                 'TCP и UDP сопоставляются по транспорту. Остальные протоколы ядро определяет по трафику. DNS перехватывается раньше правил.',
               ),
             if (type == 'process')
-              const Text(
-                'Укажите точное имя исполняемого файла или абсолютный путь в Linux.',
+              Text(
+                windows
+                    ? 'Правило действует на все файлы .exe с тем же именем в любых папках. Учитывается регистр.'
+                    : 'Введите имя процесса или абсолютный путь. При выборе файла ELF сохранится полный путь с раскрытыми символьными ссылками.',
               ),
             if (error != null) _error(context, error!),
           ],
           'Сохранить',
           () {
+            if (picking) return;
             try {
+              if (type == 'process' && windows) {
+                validateWindowsProcessName(value);
+              }
               final result = validateRouteRule(
                 {'type': type, 'action': action, 'value': value},
                 android: client.androidVpn,
