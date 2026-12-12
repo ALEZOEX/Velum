@@ -192,7 +192,65 @@ def restore_wifi():
     print('PASS Wi-Fi outage and recovery', flush=True)
 
 
-def exercise(vision, nonce, wifi):
+def uplinks():
+    # API 34 AOSP. Never log dumpsys output (SSIDs and other private data).
+    result = {}
+    for line in shell('dumpsys connectivity').decode().splitlines():
+        match = re.search(r'NetworkAgentInfo\{network\{(\d+)\}.*?ni\{(MOBILE|WIFI|VPN)'
+                          r'.*? CONNECTED .*?UnderlyingNetworks: (Null|\[\d+\])', line)
+        if match:
+            number, transport, underlying = match.groups()
+            require(transport not in result, 'Ambiguous Android network selection')
+            result[transport] = number
+            if transport == 'VPN':
+                result['under'] = underlying
+    return result
+
+
+def counters():
+    rows = (line.split() for line in shell('cat /proc/net/dev').decode().splitlines()[2:])
+    return {row[0].rstrip(':'): (int(row[1]), int(row[9])) for row in rows}
+
+
+def cellular_cycle(nonce):
+    emulator()
+    original = uplinks()
+    require(all(key in original for key in ('VPN', 'MOBILE', 'WIFI')),
+            'Need Android 14 Wi-Fi and active cellular emulation')
+    expect_tunnels(1)
+    tunnel = tunnels()[0].decode("ascii")
+
+    def probe(transport, interface):
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            status = uplinks()
+            if transport in status and status.get('under') == '[' + status[transport] + ']':
+                break
+            time.sleep(1)
+        else:
+            raise Failure('No VPN handover to ' + transport)
+        require(status['VPN'] == original['VPN'], 'VPN network changed during handover')
+        expect_tunnels(1)
+        before = counters()
+        for address in (IPV4, IPV6):
+            http(address, nonce)
+        after = counters()
+        for name in (interface, tunnel):
+            require(all(a > b for a, b in zip(after[name], before[name])),
+                    'No bidirectional traffic on ' + name)
+        print('PASS active uplink', transport, status[transport], flush=True)
+
+    probe('WIFI', 'wlan0')
+    try:
+        shell('svc wifi disable')
+        probe('MOBILE', 'eth0')
+    finally:
+        emulator()
+        shell('svc wifi enable')
+    probe('WIFI', 'wlan0')
+
+
+def exercise(vision, nonce, wifi, cellular):
     tap(wait_ui('Подключить VPN', 'VelumLab'))
     tap(wait_ui('Connection request', resource='android:id/button2', system=True))
     wait_ui('Android не разрешил подключение VPN.', 'Подключить VPN')
@@ -225,6 +283,8 @@ def exercise(vision, nonce, wifi):
         active('Vision')
         for address in (IPV4, IPV6):
             http(address, nonce)
+    if cellular:
+        cellular_cycle(nonce)
     tap(wait_ui('Отключить VPN'))
     wait_ui('VPN выключен', 'Подключить VPN')
     expect_tunnels(0)
@@ -253,7 +313,7 @@ def run(args):
         shell("run-as app.velum sh -c 'mkdir -p no_backup && cat >no_backup/profiles.json'",
               data=payload)
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
-        exercise(args.transports is not None, nonce, args.wifi_cycle)
+        exercise(args.transports is not None, nonce, args.wifi_cycle, args.cellular_cycle)
     finally:
         emulator()
         try:
@@ -275,8 +335,11 @@ if __name__ == '__main__':
                         help='confirm that VelumLab on emulator-5560 is disposable')
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--transports', type=Path, help='private local transport fixture JSON')
-    parser.add_argument('--wifi-cycle', action='store_true',
+    change = parser.add_mutually_exclusive_group()
+    change.add_argument('--wifi-cycle', action='store_true',
                         help='exercise a Wi-Fi-only outage inside the isolated emulator')
+    change.add_argument('--cellular-cycle', action='store_true',
+                        help='exercise Wi-Fi to cellular and back on the Android 14 AVD')
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupt)
     try:

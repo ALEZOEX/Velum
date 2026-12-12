@@ -16,6 +16,13 @@
 
 На `92d703f` прошли также [сборки desktop](https://github.com/ALEZOEX/Velum/actions/runs/48970087223) и [сборка APK](https://github.com/ALEZOEX/Velum/actions/runs/48970087155). Ошибку завершения TUN выявило испытание реального трафика после сборки. Причина и тест на восемь повторений описаны в [ADR 2](adr/0002-android-tun-detach.md). Для проверки последней ревизии сверяйте SHA в [Actions](https://github.com/ALEZOEX/Velum/actions?query=branch%3Aintegration%2Fdesktop-alpha).
 
+## Повторная проверка cc2400e
+
+- [Checks](https://github.com/ALEZOEX/Velum/actions/runs/48972144816), [Build](https://github.com/ALEZOEX/Velum/actions/runs/48972144842), [Windows runtime](https://github.com/ALEZOEX/Velum/actions/runs/48972144798) и [Android debug](https://github.com/ALEZOEX/Velum/actions/runs/48972144739) прошли. Локально 214 Flutter-тестов успешны, два платформенных пропущены. На архиве Linux повторены девять сценариев управления в Debian KVM.
+- В Android 14 x86_64 повторён сквозной тест с потерей Wi-Fi. В отдельном прогоне с включённым системным Always-on подложен заведомо неверный запрос восстановления в тестовое хранилище. Пользователь получил ошибку и смог сразу выбрать Vision. Оба HTTP-запроса прошли. После включения Lockdown и перезагрузки до запуска GUI подтвердились HTTP по IPv4 и IPv6.
+- В эмуляторе с модемом служба сохранила VPN 101 при переходе Wi-Fi 102 → HSPA 100 → Wi-Fi 103. На каждом этапе ответ Vision соответствовал nonce. При повторном переходе Wi-Fi 103 → HSPA 100 → Wi-Fi 104 вновь подтверждены пакеты и прирост счётчиков. При SIGKILL собственного процесса гостя с Always-on и Lockdown в течение 50 с автоматического перезапуска не было, TUN исчез, IPv4-контроль остался недоступен.
+- Эти результаты разделяют системный запуск при загрузке, потерю сети при живом процессе и гибель самого процесса. Последний сценарий остаётся открытым. Ручная проверка этого APK не переносится автоматически на следующие сборки.
+
 ## Архив · 2026-11-03
 
 - Flutter 3.47.9 / Dart 3.13.7: flutter analyze — без замечаний.
