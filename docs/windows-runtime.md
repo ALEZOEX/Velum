@@ -1,6 +1,6 @@
 # Проверка Windows в одноразовых виртуальных машинах
 
-Workflow `Windows runtime` запускается по push в `integration/desktop-alpha`.
+Workflow `Windows runtime` запускается по push в `main`.
 Два задания выполняются на отдельных GitHub-hosted Windows x64 VM. Сборка
 использует тот же Windows-вариант sing-box 1.12.12, что и пакет, с флагами
 `with_utls,with_quic,with_clash_api`, и `velumd.exe` из проверяемого коммита.
@@ -27,7 +27,7 @@ SHA-256 velumd.exe при одной ревизии. Два задания `ZIP 
 теперь скачивают `desktop-windows` того же запуска после упаковки. В двух
 чистых Windows VM они сверяют SHA-256 всего ZIP и извлекают только
 `bin/velumd.exe` и `bin/sing-box.exe` под фиксированными именами. Проверки
-выполняются только по push в интеграционную ветку. Вариант
+выполняются только по push в `main`. Вариант
 `--from-package` требует workflow Build, а обычная проверка по-прежнему
 требует Windows runtime. Сохраняются все ограничения на ОС и окружение.
 В отчётах `windows-zip-proxy` и `windows-zip-wintun` сопоставьте

@@ -45,7 +45,7 @@ def powershell(script):
 def check_vm(from_package=False):
     expected = {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
                 'RUNNER_OS': 'Windows', 'RUNNER_ARCH': 'X64', 'GITHUB_EVENT_NAME': 'push',
-                'GITHUB_REF': 'refs/heads/integration/desktop-alpha', 'GITHUB_WORKFLOW': 'Build' if from_package else 'Windows runtime'}
+                'GITHUB_REF': 'refs/heads/main', 'GITHUB_WORKFLOW': 'Build' if from_package else 'Windows runtime'}
     require(sys.platform == 'win32' and all(os.getenv(k) == v for k, v in expected.items()),
             'Refusing to run outside the Windows integration workflow')
     require(ctypes.windll.shell32.IsUserAnAdmin(), 'This disposable VM must be elevated')

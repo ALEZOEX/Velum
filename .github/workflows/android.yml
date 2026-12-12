@@ -2,7 +2,7 @@ name: Android debug
 
 on:
   push:
-    branches: [integration/desktop-alpha]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

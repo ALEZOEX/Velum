@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [integration/desktop-alpha]
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -151,7 +151,7 @@ jobs:
   windows-package-runtime:
     name: ZIP runtime / ${{ matrix.case }}
     needs: desktop
-    if: github.event_name == 'push' && github.ref == 'refs/heads/integration/desktop-alpha'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
@@ -178,10 +178,8 @@ jobs:
           path: ${{ runner.temp }}/velum-runtime-${{ matrix.case }}.json
           if-no-files-found: error
 
-  # Preserve the additional distribution builds on tags and manual builds.
-  # Each integration push also runs the Linux compatibility matrix in check.yml.
+  # Package on every main push as well as tags and manual builds.
   linux-compatibility:
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     name: Flutter / ${{ matrix.distro }}
     needs: backend
     runs-on: ubuntu-latest

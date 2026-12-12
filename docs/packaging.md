@@ -122,10 +122,10 @@ python scripts/package-desktop.py windows
 
 ## CI и публикация
 
-При push в `integration/desktop-alpha` workflow `Build` собирает оба GUI
+При push в `main` workflow `Build` собирает оба GUI
 на соответствующих ОС и выдаёт артефакты `desktop-linux` и `desktop-windows`.
-Каждый содержит архив и файл `.sha256`. Push тега `v*` и ручной запуск
-дополнительно проверяют сборки Debian, Arch, Fedora и openSUSE.
+Каждый содержит архив и файл `.sha256`. Сборки Debian, Arch, Fedora и openSUSE
+проверяются на каждом push в main, на тегах `v*` и при ручном запуске.
 Ни один push не создаёт GitHub Release.
 
 Для выпуска уже существующего проверенного тега `vX.Y.Z-alpha` или

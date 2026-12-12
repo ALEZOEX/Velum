@@ -24,11 +24,37 @@ class WindowsRuntimeTest(unittest.TestCase):
         self.active['routes'].extend(['17|192.0.2.0/30|0.0.0.0|256|15', '17|fe80::/64|::|256|15'])
         self.active['dns'].append('17|2|')
 
+    def test_main_push_guard_for_native_and_packaged_probes(self):
+        for workflow, packaged in [('Windows runtime', False), ('Build', True)]:
+            env = {
+                'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
+                'RUNNER_OS': 'Windows', 'RUNNER_ARCH': 'X64', 'GITHUB_EVENT_NAME': 'push',
+                'GITHUB_REF': 'refs/heads/main', 'GITHUB_WORKFLOW': workflow,
+            }
+            with self.subTest(workflow=workflow), patch.dict(os.environ, env, clear=True), \
+                    patch.object(runtime.sys, 'platform', 'win32'), \
+                    patch.object(runtime.ctypes, 'windll', create=True) as win, \
+                    patch.object(runtime, 'powershell', return_value=True) as ps:
+                win.shell32.IsUserAnAdmin.return_value = True
+                runtime.check_vm(from_package=packaged)
+                ps.assert_called_once()
+                for change in ({'GITHUB_REF': 'refs/heads/topic'},
+                               {'GITHUB_REF': 'refs/tags/v1.0.0-alpha'},
+                               {'GITHUB_EVENT_NAME': 'workflow_dispatch'},
+                               {'GITHUB_EVENT_NAME': 'pull_request'}):
+                    ps.reset_mock()
+                    win.reset_mock()
+                    with self.subTest(change=change), patch.dict(os.environ, change), \
+                            self.assertRaisesRegex(RuntimeError, 'Refusing'):
+                        runtime.check_vm(from_package=packaged)
+                    win.shell32.IsUserAnAdmin.assert_not_called()
+                    ps.assert_not_called()
+
     def test_self_hosted_refused_before_any_system_call(self):
         with patch.dict(os.environ, {
             'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'self-hosted',
             'RUNNER_OS': 'Windows', 'RUNNER_ARCH': 'X64', 'GITHUB_EVENT_NAME': 'push',
-            'GITHUB_REF': 'refs/heads/integration/desktop-alpha', 'GITHUB_WORKFLOW': 'Windows runtime',
+            'GITHUB_REF': 'refs/heads/main', 'GITHUB_WORKFLOW': 'Windows runtime',
         }, clear=True), patch.object(runtime.sys, 'platform', 'win32'), patch.object(runtime, 'powershell') as ps:
             with self.assertRaisesRegex(RuntimeError, 'Refusing'):
                 runtime.check_vm()
@@ -38,7 +64,7 @@ class WindowsRuntimeTest(unittest.TestCase):
         with patch.dict(os.environ, {
             'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
             'RUNNER_OS': 'Windows', 'RUNNER_ARCH': 'X64', 'GITHUB_EVENT_NAME': 'push',
-            'GITHUB_REF': 'refs/heads/integration/desktop-alpha', 'GITHUB_WORKFLOW': 'Windows runtime',
+            'GITHUB_REF': 'refs/heads/main', 'GITHUB_WORKFLOW': 'Windows runtime',
         }, clear=True), patch.object(runtime.sys, 'platform', 'win32'):
             with self.assertRaisesRegex(RuntimeError, 'Refusing'):
                 runtime.check_vm(from_package=True)
