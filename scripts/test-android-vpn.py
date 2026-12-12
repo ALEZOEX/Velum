@@ -99,8 +99,23 @@ def expect_tunnels(count):
 def http(address, expected=NONCE):
     # Keep nc's status separate from adb transport failures for the negative control.
     request = b'GET / HTTP/1.1\r\nHost: velum.test\r\nConnection: close\r\n\r\n'
-    response = shell(f"toybox nc -w 3 -q 2 {address} 18080; printf '\\nNC=%s' \"$?\"",
-                     data=request, timeout=12)
+    # Keep stdin open until the HTTP server closes the connection.
+    # communicate(input=...) sends an early TCP FIN. A Vision server can
+    # already have handled GET when that FIN cancels the response.
+    command = f"toybox nc -w 5 {address} 18080; printf '\\nNC=%s' \"$?\""
+    with subprocess.Popen(['adb', '-s', SERIAL, 'shell', '-T', command],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as client:
+        try:
+            client.stdin.write(request)
+            client.stdin.flush()
+            # The isolated fixture returns a fixed response under 1 KiB.
+            require(client.wait(timeout=12) == 0, 'adb transport failed')
+            response = client.stdout.read()
+        finally:
+            if client.poll() is None:
+                client.kill()
+                client.wait()
     payload, marker, code = response.rpartition(b'\nNC=')
     require(marker and code.isdigit(), 'Missing nc exit status')
     if expected is None:
@@ -159,7 +174,25 @@ def switch(name):
     tap(wait_ui(name))
 
 
-def exercise(vision, nonce):
+def restore_wifi():
+    emulator()
+    require(b'Wifi is enabled' in shell('cmd wifi status'), 'Expected Wi-Fi on VelumLab')
+    original = tunnels()
+    try:
+        shell('svc wifi disable')
+        wait_ui('Повторное подключение…', 'Отключить VPN')
+        require(tunnels() == original, 'TUN lost during network outage')
+    finally:
+        emulator()
+        shell('svc wifi enable')
+    active('VelumBackup')
+    require(tunnels() == original, 'TUN changed during recovery')
+    for address in (IPV4, IPV6, 'velum.test'):
+        http(address)
+    print('PASS Wi-Fi outage and recovery', flush=True)
+
+
+def exercise(vision, nonce, wifi):
     tap(wait_ui('Подключить VPN', 'VelumLab'))
     tap(wait_ui('Connection request', resource='android:id/button2', system=True))
     wait_ui('Android не разрешил подключение VPN.', 'Подключить VPN')
@@ -185,6 +218,8 @@ def exercise(vision, nonce):
     switch('VelumBackup')
     active('VelumBackup')
     http(IPV4)
+    if wifi:
+        restore_wifi()
     if vision:
         switch('Vision')
         active('Vision')
@@ -218,7 +253,7 @@ def run(args):
         shell("run-as app.velum sh -c 'mkdir -p no_backup && cat >no_backup/profiles.json'",
               data=payload)
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
-        exercise(args.transports is not None, nonce)
+        exercise(args.transports is not None, nonce, args.wifi_cycle)
     finally:
         emulator()
         try:
@@ -240,6 +275,8 @@ if __name__ == '__main__':
                         help='confirm that VelumLab on emulator-5560 is disposable')
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--transports', type=Path, help='private local transport fixture JSON')
+    parser.add_argument('--wifi-cycle', action='store_true',
+                        help='exercise a Wi-Fi-only outage inside the isolated emulator')
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupt)
     try:

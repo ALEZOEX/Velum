@@ -47,13 +47,20 @@ lab=$(mktemp -d /tmp/velum-android.XXXXXXXX)
 python3 -I scripts/test-android-transports.py --profiles "$lab/profiles.json" &
 transport_pid=$!
 python3 -I scripts/test-android-vpn.py --disposable --apk "$apk" \
-  --transports "$lab/profiles.json"
+  --transports "$lab/profiles.json" --wifi-cycle
 ```
 
 Сценарий читает локальный профиль `vision` и ожидаемый `nonce` из JSON.
 URI передаются приложению через стандартный ввод. Не публикуйте JSON
 или содержимое каталога приложения. Временный Hysteria2-сертификат
 в хранилище Android не устанавливается, Hysteria2 здесь не проверяется.
+
+Для `--wifi-cycle` нужен эмулятор с включённым Wi-Fi без сотового uplink.
+Тест выключает Wi-Fi только в госте, ждёт «Повторное подключение…»,
+возвращает Wi-Fi и сверяет имя TUN, IPv4, IPv6 и запрос по имени.
+Без этого флага смена сети не проверяется. При ручном повторе Vision
+держите stdin клиента nc открытым до ответа сервера. Преждевременный
+TCP FIN иногда прерывает чтение уже отправленного ответа.
 
 ## Что считается успехом
 
