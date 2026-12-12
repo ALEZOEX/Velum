@@ -28,6 +28,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
   Map<String, dynamic>? source;
   late RoutingProfiles profiles;
   late List<String?> warnings;
+  final partialConflicts = <int, String>{};
   Set<int> get invalid => profiles.invalidRows;
 
   @override
@@ -465,6 +466,8 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           ),
         if (warnings[i] != null)
           Text(warnings[i]!, style: TextStyle(color: colors.error)),
+        if (partialConflicts[i] case final message?)
+          Text(message, style: TextStyle(color: colors.onSurfaceVariant)),
       ],
     );
     Widget button(IconData icon, String name, VoidCallback? perform) =>
@@ -525,8 +528,13 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           retainLegacy: true,
         );
         final rules = profiles.active.rules;
+        partialConflicts.clear();
         warnings = invalid.isEmpty
-            ? routeWarnings(rules)
+            ? routeWarnings(
+                rules,
+                onPartialConflict: (i, message) =>
+                    partialConflicts[i] = message,
+              )
             : List.filled(rules.length, null);
       }
       return Align(

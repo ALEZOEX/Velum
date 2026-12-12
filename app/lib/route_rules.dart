@@ -172,45 +172,123 @@ RouteRule validateRouteRule(
   return {'type': type, 'action': raw['action'] as String, 'value': value};
 }
 
-// Compile each criterion once. Warnings only claim full coverage, never
-// partial overlap or a guessed relationship between a domain and an IP.
+// Compile each criterion once. Never infer a relationship between a domain
+// and an IP, or between independently matched attributes of a connection.
 class _Criterion {
   _Criterion(this.type, this.value);
   _Criterion.rule(RouteRule rule) : this(rule['type']!, rule['value']!);
   final String type, value;
-  late final network = _subnet(type, value);
-  late final ports = _ports(value);
+  late final range = _range(type, value);
 
   bool covers(_Criterion other) {
-    if (type == 'ip' || type == 'cidr') {
-      if (other.type != 'ip' && other.type != 'cidr') return false;
-      final a = network, b = other.network;
-      if (a.bytes.length != b.bytes.length || a.prefix > b.prefix) return false;
-      for (var i = 0; i * 8 < a.prefix; i++) {
-        final shift = (8 - a.prefix + i * 8).clamp(0, 8);
-        if ((a.bytes[i] >> shift) != (b.bytes[i] >> shift)) return false;
-      }
-      return true;
+    if (range case final a?) {
+      final b = other.range;
+      return b != null &&
+          a.bytes == b.bytes &&
+          a.start <= b.start &&
+          a.end >= b.end;
     }
     if (type != other.type) return false;
     return switch (type) {
       'domain' => other.value == value || other.value.endsWith('.$value'),
-      'port' => ports.$1 <= other.ports.$1 && ports.$2 >= other.ports.$2,
       _ => value == other.value,
     };
   }
 }
 
-List<String?> routeWarnings(List<RouteRule> rules) {
+// Half-open intervals. Keep ports, IPv4 and IPv6 in separate number spaces.
+typedef _Range = ({int bytes, BigInt start, BigInt end});
+
+_Range? _range(String type, String value) {
+  if (type == 'port') {
+    final (first, last) = _ports(value);
+    return (bytes: 0, start: BigInt.from(first), end: BigInt.from(last + 1));
+  }
+  if (type != 'ip' && type != 'cidr') return null;
+  final (:bytes, :prefix) = _subnet(type, value);
+  final hostBits = bytes.length * 8 - prefix;
+  final ip = bytes.fold(BigInt.zero, (n, byte) => (n << 8) | BigInt.from(byte));
+  final start = (ip >> hostBits) << hostBits;
+  return (
+    bytes: bytes.length,
+    start: start,
+    end: start + (BigInt.one << hostBits),
+  );
+}
+
+String _example(int bytes, BigInt value) {
+  if (bytes == 0) return 'порта $value';
+  final address = Uint8List(bytes);
+  for (var i = bytes - 1; i >= 0; i--) {
+    address[i] = value.toUnsigned(8).toInt();
+    value >>= 8;
+  }
+  return 'адреса ${InternetAddress.fromRawAddress(address).address}';
+}
+
+List<String?> routeWarnings(
+  List<RouteRule> rules, {
+  void Function(int index, String message)? onPartialConflict,
+}) {
   final criteria = rules.map(_Criterion.rule).toList();
+  // Matching cannot change between adjacent boundaries. Track the first
+  // matching row for each segment, at most two boundaries per rule.
+  final owners = <int, Map<BigInt, int?>>{};
+  for (final range in criteria.map((c) => c.range).nonNulls) {
+    final points = owners[range.bytes] ??= {};
+    points[range.start] = points[range.end] = null;
+  }
   return List.generate(rules.length, (i) {
+    final range = criteria[i].range;
+    if (range != null) {
+      final points = owners[range.bytes]!;
+      final earlier = <int>{};
+      var reachable = false;
+      (int, BigInt)? conflict;
+      for (final point in points.keys) {
+        if (point < range.start || point >= range.end) continue;
+        final owner = points[point];
+        if (owner == null) {
+          points[point] = i;
+          reachable = true;
+        } else {
+          earlier.add(owner);
+          if (rules[owner]['action'] != rules[i]['action'] &&
+              (conflict == null || point < conflict.$2)) {
+            conflict = (owner, point);
+          }
+        }
+      }
+      if (reachable) {
+        if (conflict != null) {
+          final (owner, point) = conflict;
+          onPartialConflict?.call(
+            i,
+            'Частичное пересечение. Для ${_example(range.bytes, point)} раньше совпадёт правило №${owner + 1} · ${routeActions[rules[owner]['action']]}',
+          );
+        }
+        return null;
+      }
+      if (earlier.length > 1) {
+        final rows = earlier.toList()..sort();
+        for (final j in rows) {
+          if (range == criteria[j].range &&
+              rules[j]['action'] == rules[i]['action']) {
+            return 'Дубликат правила №${j + 1}';
+          }
+        }
+        final numbers = rows.take(3).map((j) => '№${j + 1}').join(', ');
+        final more = rows.length > 3 ? ' и ещё ${rows.length - 3}' : '';
+        return 'Не сработает. Весь диапазон уже покрывают правила $numbers$more.';
+      }
+    }
     for (var j = 0; j < i; j++) {
       if (criteria[j].covers(criteria[i])) {
         if (rules[j]['action'] == rules[i]['action'] &&
             criteria[i].covers(criteria[j])) {
           return 'Дубликат правила №${j + 1}';
         }
-        return 'Не сработает. Правило №${j + 1} совпадёт раньше.';
+        return 'Не сработает. Раньше совпадёт правило №${j + 1} · ${routeActions[rules[j]['action']]}';
       }
     }
     return null;
