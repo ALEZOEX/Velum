@@ -11,7 +11,7 @@ import java.io.File
  */
 internal class LastSession(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "vpn-session.json"))
-    fun read(): String? = if (file.exists()) file.readFully().decodeToString() else null
+    fun read(): String = file.readFully().decodeToString()
     fun save(body: String) {
         val out = file.startWrite()
         try {
