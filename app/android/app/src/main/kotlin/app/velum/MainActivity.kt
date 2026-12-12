@@ -12,17 +12,23 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var pending: Pair<String, MethodChannel.Result>? = null
+    private var qrPicker: QrPicker? = null
     private var geoRequests: GeoRequests? = null
     private var channel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val qr = QrPicker(applicationContext.contentResolver)
+        qrPicker = qr
         val geo = GeoRequests(noBackupFilesDir.absolutePath)
         geoRequests = geo
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.velum/vpn").apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
                     "directory" -> result.success(noBackupFilesDir.absolutePath)
+                    "pickQr" -> if (call.arguments == null) {
+                        qr.open(this@MainActivity, result)
+                    } else result.error("qr_invalid", null, null)
                     "geodata" -> geo.request(call.arguments, result)
                     "status" -> result.success(VelumVpnService.status())
                     "logs" -> result.success(VelumVpnService.logs())
@@ -70,6 +76,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == QrPicker.REQUEST) {
+            qrPicker?.selected(resultCode, data)
+            return
+        }
         if (requestCode != 101) {
             super.onActivityResult(requestCode, resultCode, data)
             return
@@ -83,6 +93,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         cancelPermission()
+        qrPicker?.close()
+        qrPicker = null
         geoRequests?.close()
         geoRequests = null
         channel?.setMethodCallHandler(null)

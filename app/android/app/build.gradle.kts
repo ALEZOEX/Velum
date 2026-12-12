@@ -45,6 +45,13 @@ kotlin {
     }
 }
 
+dependencies {
+    // Offline decoding only. See assets/licenses/zxing-core in the APK.
+    implementation("com.google.zxing:core:3.5.4") {
+        version { strictly("3.5.4") }
+    }
+}
+
 flutter {
     source = "../.."
 }
