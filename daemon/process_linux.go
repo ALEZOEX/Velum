@@ -19,9 +19,7 @@ func configureChild(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Pdeathsig = syscall.SIGTERM
 }
 
-func afterStart(_ *exec.Cmd) error {
-	return nil
-}
+func initChildJob() error { return nil }
 
 func interruptProcess(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
