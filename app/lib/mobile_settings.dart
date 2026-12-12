@@ -90,93 +90,148 @@ class MobileSettings extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(12),
-    children: [
-      MobileCard(
-        child: Column(
-          children: [
-            SwitchListTile(
-              title: const Text('Подключаться при запуске'),
-              value: client.settings['autoConnect'] == true,
-              onChanged: (value) => save(context, 'autoConnect', value),
-            ),
-            const Divider(),
-            SwitchListTile(
-              title: const Text('IPv6'),
-              value: client.settings['ipv6'] == true,
-              onChanged: (value) => save(context, 'ipv6', value),
-            ),
-            MobileRouting(client: client),
-            if (client.androidVpn)
-              ListTile(
-                title: const Text('Приложения VPN'),
-                enabled: !client.running && !client.profileSelectionLocked,
-                subtitle: Text(
-                  client.running || client.profileSelectionLocked
-                      ? 'Сначала отключите VPN'
-                      : 'Выбрать приложения на этом устройстве',
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final exclusions = client.exclusions
+        .split(RegExp(r'[,\n]'))
+        .where((entry) => entry.trim().isNotEmpty)
+        .length;
+    Widget section(String icon, String title, List<Widget> items) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(6, 8, 6, 10),
+          child: Row(
+            children: [
+              ArenaGlyph(icon, size: 19, color: theme.colorScheme.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                 ),
-                trailing: const ArenaGlyph('ChevronRight', size: 20),
-                onTap: () async {
-                  final saved = await Navigator.push<bool>(
-                    context,
-                    MaterialPageRoute(builder: (_) => const MobileAppScope()),
-                  );
-                  if (saved == true && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Выбор сохранён для следующего подключения.',
-                        ),
-                      ),
-                    );
-                  }
-                },
               ),
-            for (final (key, title) in [
-              ('dns', 'Сервер DNS'),
-              ('mtu', 'MTU'),
-              ('exclusions', 'Напрямую без VPN'),
-            ])
-              ListTile(
-                title: Text(title),
-                subtitle: Text(
-                  key == 'exclusions'
-                      ? (client.exclusions.isEmpty
-                            ? 'Домены и сети CIDR'
-                            : client.exclusions)
-                      : client.settings[key].toString(),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: const ArenaGlyph('Edit3', size: 19),
-                onTap: () => editNetwork(context, key, title),
-              ),
-          ],
-        ),
-      ),
-      Padding(
-        padding: const EdgeInsets.all(14),
-        child: Text(
-          'Изменения сети применятся при следующем подключении.',
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ],
           ),
         ),
-      ),
-      MobileCard(
-        child: Column(
-          children: [
-            appearance(context, 'Тема', 'themeId', [
-              for (final item in ArenaSettings.palettes) (item.$1, item.$2),
-            ]),
-            appearance(context, 'Фон', 'patternId', ArenaSettings.patterns),
-          ],
+        MobileCard(
+          child: Column(
+            children: [
+              for (int i = 0; i < items.length; i++) ...[
+                if (i != 0) const Divider(indent: 16, endIndent: 16),
+                items[i],
+              ],
+            ],
+          ),
         ),
+        const SizedBox(height: 12),
+      ],
+    );
+    final connection = Column(
+      children: [
+        section('Power', 'Подключение', [
+          SwitchListTile(
+            title: const Text('Подключаться при запуске'),
+            value: client.settings['autoConnect'] == true,
+            onChanged: (value) => save(context, 'autoConnect', value),
+          ),
+          MobileRouting(client: client),
+          if (client.androidVpn)
+            ListTile(
+              title: const Text('Приложения VPN'),
+              enabled: !client.running && !client.profileSelectionLocked,
+              subtitle: Text(
+                client.running || client.profileSelectionLocked
+                    ? 'Сначала отключите VPN'
+                    : 'Выбрать приложения на этом устройстве',
+              ),
+              trailing: const ArenaGlyph('ChevronRight', size: 20),
+              onTap: () async {
+                final saved = await Navigator.push<bool>(
+                  context,
+                  MaterialPageRoute(builder: (_) => const MobileAppScope()),
+                );
+                if (saved == true && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Выбор сохранён для следующего подключения.',
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
+        ]),
+        // Android protection and diagnostics follow connection settings here.
+      ],
+    );
+    final other = Column(
+      children: [
+        section('Network', 'Сеть', [
+          SwitchListTile(
+            title: const Text('IPv6'),
+            value: client.settings['ipv6'] == true,
+            onChanged: (value) => save(context, 'ipv6', value),
+          ),
+          for (final (key, title) in [
+            ('dns', 'Сервер DNS'),
+            ('mtu', 'MTU'),
+            ('exclusions', 'Напрямую без VPN'),
+          ])
+            ListTile(
+              title: Text(title),
+              subtitle: Text(
+                key == 'exclusions'
+                    ? (exclusions == 0
+                          ? 'Домены и сети CIDR'
+                          : 'Домены и сети · $exclusions')
+                    : client.settings[key].toString(),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const ArenaGlyph('Edit3', size: 19),
+              onTap: () => editNetwork(context, key, title),
+            ),
+        ]),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+          child: Text(
+            'Изменения сети применятся при следующем подключении.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        section('Palette', 'Оформление', [
+          appearance(context, 'Тема', 'themeId', [
+            for (final item in ArenaSettings.palettes) (item.$1, item.$2),
+          ]),
+          appearance(context, 'Фон', 'patternId', ArenaSettings.patterns),
+        ]),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, box) => SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: box.maxWidth >= 720
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: connection),
+                  const SizedBox(width: 18),
+                  Expanded(child: other),
+                ],
+              )
+            : Column(children: [connection, other]),
       ),
-    ],
-  );
+    );
+  }
 }
 
 Future<void> showMobileLogs(BuildContext context, VelumClient client) async {

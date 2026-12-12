@@ -237,7 +237,9 @@ class _HomeState extends State<_Home> {
             SafeArea(
               child: Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 700),
+                  constraints: BoxConstraints(
+                    maxWidth: page == 0 || page == 3 ? 900 : 720,
+                  ),
                   child: Column(
                     children: [
                       if (!typing) header(palette),
@@ -278,6 +280,71 @@ class _Connection extends StatefulWidget {
 class _ConnectionState extends State<_Connection> {
   VelumClient get client => widget.client;
   Timer? _doubleTap;
+
+  Future<void> pickServer() async {
+    if (client.profileSelectionLocked || client.profiles.isEmpty) {
+      widget.onServers();
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (context) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: FractionallySizedBox(
+          heightFactor: .90,
+          child: SafeArea(
+            child: Column(
+              children: [
+                if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 10, 8, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Выбор сервера',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Закрыть выбор сервера',
+                          onPressed: () => Navigator.pop(context),
+                          icon: const ArenaGlyph('X', size: 22),
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  key: const ValueKey('quick-picker-content'),
+                  child: ListenableBuilder(
+                    listenable: client,
+                    builder: (context, _) => MobileServers(
+                      client: client,
+                      quickPick: true,
+                      onSelected: () {
+                        if (ModalRoute.isCurrentOf(context) == true) {
+                          Navigator.pop(context);
+                        }
+                      },
+                      onImport: () {
+                        Navigator.pop(context);
+                        widget.onImport();
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   void dispose() {
@@ -345,21 +412,28 @@ class _ConnectionState extends State<_Connection> {
         },
       ),
     );
-    final details = Column(
+    final status = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          title,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 22,
-            color: active ? colors.primary : colors.onSurface,
+        Semantics(
+          liveRegion: true,
+          header: true,
+          child: Text(
+            title,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: active
+                  ? colors.primary
+                  : state == 'error'
+                  ? colors.error
+                  : colors.onSurface,
+            ),
           ),
         ),
         if (!pending) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
           Text(
             offline
                 ? 'Нажмите, чтобы повторить проверку'
@@ -385,15 +459,25 @@ class _ConnectionState extends State<_Connection> {
           ),
         ],
         if (active) ...[
-          const SizedBox(height: 16),
           if (client.status['uptimeSeconds'] != null)
-            Text(
-              arenaDuration(client.uptimeSeconds),
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                inherit: false,
-                fontFamily: 'ArenaMono',
-                color: colors.primary,
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  ArenaGlyph('Clock', size: 16, color: colors.primary),
+                  Text(
+                    arenaDuration(client.uptimeSeconds),
+                    semanticsLabel:
+                        'Время сеанса ${arenaDuration(client.uptimeSeconds)}',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontFamily: 'ArenaMono',
+                      color: colors.primary,
+                    ),
+                  ),
+                ],
               ),
             ),
           if (client.status['traffic']
@@ -414,7 +498,12 @@ class _ConnectionState extends State<_Connection> {
               ),
           ],
         ],
-        const SizedBox(height: 28),
+      ],
+    );
+    final details = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         if (client.status['scopeInvalid'] == true)
           const Text(
             'Проверьте выбор приложений в настройках после отключения VPN.',
@@ -437,45 +526,84 @@ class _ConnectionState extends State<_Connection> {
           )
         else
           MobileCard(
-            child: ListTile(
-              leading: ArenaGlyph('Server', size: 22, color: colors.primary),
-              title: Text(
-                profile.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: MobileProfileInfo(profile: profile),
-              trailing: const ArenaGlyph('ChevronRight', size: 20),
-              onTap: widget.onServers,
+            child: Column(
+              children: [
+                ListTile(
+                  key: const ValueKey('quick-server'),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 4,
+                  ),
+                  leading: ArenaGlyph(
+                    'Server',
+                    size: 22,
+                    color: colors.primary,
+                  ),
+                  title: Text(
+                    profile.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: MobileProfileInfo(profile: profile),
+                  trailing: const ArenaGlyph('ChevronDown', size: 20),
+                  onTap: pickServer,
+                ),
+                const Divider(indent: 16, endIndent: 16),
+                MobileRouting(client: client, compact: true),
+              ],
             ),
           ),
-        if (profile != null) ...[
+        if (profile != null &&
+            (client.activeProfileMismatch ||
+                client.status['scopeInvalid'] == true ||
+                client.connecting && client.activeProfile.isEmpty)) ...[
           const SizedBox(height: 10),
           MobileCard(child: MobileRouting(client: client, compact: true)),
         ],
       ],
     );
     return LayoutBuilder(
-      builder: (context, box) => SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: box.maxHeight),
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: box.maxWidth >= 560 && box.maxHeight < 450
-                ? Row(
-                    children: [
-                      power,
-                      const SizedBox(width: 24),
-                      Expanded(child: details),
-                    ],
-                  )
-                : Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [power, const SizedBox(height: 16), details],
-                  ),
+      builder: (context, box) {
+        final split =
+            box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
+        final diameter = (box.maxHeight * (split ? .54 : .30)).clamp(
+          112.0,
+          192.0,
+        );
+        final control = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox.square(
+              dimension: diameter,
+              child: FittedBox(child: power),
+            ),
+            const SizedBox(height: 12),
+            status,
+          ],
+        );
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: box.maxHeight),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: split
+                  ? Row(
+                      children: [
+                        Expanded(flex: 4, child: control),
+                        const SizedBox(width: 24),
+                        Expanded(flex: 5, child: details),
+                      ],
+                    )
+                  : Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [control, const SizedBox(height: 24), details],
+                    ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

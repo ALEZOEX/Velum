@@ -15,11 +15,13 @@ class MobileServers extends StatefulWidget {
     required this.onSelected,
     required this.onImport,
     this.connect,
+    this.quickPick = false,
   });
   final VelumClient client;
   final VoidCallback onSelected;
   final VoidCallback onImport;
   final MobileTcpConnect? connect;
+  final bool quickPick;
 
   @override
   State<MobileServers> createState() => _MobileServersState();
@@ -29,6 +31,7 @@ class _MobileServersState extends State<MobileServers> {
   VelumClient get client => widget.client;
   late MobileProbes probes;
   late final AppLifecycleListener lifecycle;
+  final search = TextEditingController();
   String query = '';
   bool favorites = false;
   String sort = 'name';
@@ -38,6 +41,7 @@ class _MobileServersState extends State<MobileServers> {
     'name': 'По имени',
     'original': 'Исходный порядок',
     'protocol': 'По протоколу',
+    'source': 'По источнику',
     'tcp': 'По задержке TCP',
   };
 
@@ -64,6 +68,7 @@ class _MobileServersState extends State<MobileServers> {
 
   @override
   void dispose() {
+    search.dispose();
     lifecycle.dispose();
     probes
       ..removeListener(update)
@@ -106,7 +111,7 @@ class _MobileServersState extends State<MobileServers> {
                     scrollable: true,
                     title: const Text('Пинг TCP'),
                     content: const Text(
-                      'Число на кнопке показывает количество разных адресов и портов в отфильтрованном списке.\n\n'
+                      'Проверяются разные TCP-адреса и порты в отфильтрованном списке.\n\n'
                       'Velum замеряет время открытия TCP-соединения, включая поиск адреса через DNS. Лимит на адрес — 3 секунды. Учётные данные не отправляются.\n\n'
                       'Успешное соединение не гарантирует работу VPN. Hysteria 2 использует UDP и пропускается. Для проверки одного сервера откройте его меню.',
                     ),
@@ -230,49 +235,91 @@ class _MobileServersState extends State<MobileServers> {
       subscriptionId: source?.id,
     );
     if (sort == 'tcp') probes.sort(profiles);
+    final headings = <int, String>{};
+    if (sort == 'source' && source == null) {
+      final groups = <String?, List<Profile>>{};
+      for (final profile in profiles) {
+        (groups[profile.subscriptionId] ??= []).add(profile);
+      }
+      final names = {
+        for (final sub in client.subscriptions)
+          sub.id: MobileSubscriptions._title(sub),
+      };
+      profiles.clear();
+      for (final group in groups.entries) {
+        final title = group.key == null
+            ? 'Добавлены вручную'
+            : names[group.key] ?? 'Подписка';
+        headings[profiles.length] = '$title · ${group.value.length}';
+        profiles.addAll(group.value);
+      }
+    }
     return CustomScrollView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-          sliver: SliverToBoxAdapter(
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    onChanged: (text) => setState(() => query = text),
-                    decoration: const InputDecoration(
-                      hintText: 'Поиск серверов',
-                      prefixIcon: Icon(Icons.search),
+        PinnedHeaderSliver(
+          child: ColoredBox(
+            color: colors.surface,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: search,
+                      onChanged: (text) => setState(() => query = text),
+                      textInputAction: TextInputAction.search,
+                      decoration: InputDecoration(
+                        hintText:
+                            MediaQuery.sizeOf(context).width <
+                                MediaQuery.textScalerOf(context).scale(16) * 21
+                            ? 'Поиск'
+                            : 'Поиск серверов',
+                        hintMaxLines: 1,
+                        prefixIcon: query.isEmpty
+                            ? const Icon(Icons.search)
+                            : null,
+                        suffixIcon: query.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: 'Очистить поиск',
+                                icon: const Icon(Icons.close),
+                                onPressed: () => setState(() {
+                                  search.clear();
+                                  query = '';
+                                }),
+                              ),
+                      ),
                     ),
                   ),
-                ),
-                PopupMenuButton<String>(
-                  tooltip: 'Сортировка',
-                  icon: ArenaGlyph(
-                    'ArrowDownUp',
-                    size: 20,
-                    color: colors.primary,
+                  PopupMenuButton<String>(
+                    tooltip: 'Сортировка',
+                    icon: ArenaGlyph(
+                      'ArrowDownUp',
+                      size: 20,
+                      color: colors.primary,
+                    ),
+                    onSelected: (value) => setState(() => sort = value),
+                    itemBuilder: (_) => [
+                      for (final option in sortOptions.entries)
+                        if (!widget.quickPick || option.key != 'tcp')
+                          CheckedPopupMenuItem(
+                            value: option.key,
+                            checked: option.key == sort,
+                            child: Text(option.value),
+                          ),
+                    ],
                   ),
-                  onSelected: (value) => setState(() => sort = value),
-                  itemBuilder: (_) => [
-                    for (final option in sortOptions.entries)
-                      CheckedPopupMenuItem(
-                        value: option.key,
-                        checked: option.key == sort,
-                        child: Text(option.value),
-                      ),
-                  ],
-                ),
-                IconButton(
-                  tooltip: favorites ? 'Все серверы' : 'Только избранные',
-                  onPressed: () => setState(() => favorites = !favorites),
-                  icon: Icon(
-                    favorites ? Icons.star : Icons.star_outline,
-                    color: colors.primary,
+                  IconButton(
+                    tooltip: favorites ? 'Все серверы' : 'Только избранные',
+                    onPressed: () => setState(() => favorites = !favorites),
+                    icon: Icon(
+                      favorites ? Icons.star : Icons.star_outline,
+                      color: colors.primary,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -292,7 +339,7 @@ class _MobileServersState extends State<MobileServers> {
                       DropdownMenuItem(
                         value: sub.id,
                         child: Text(
-                          sub.title,
+                          MobileSubscriptions._title(sub),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -303,7 +350,7 @@ class _MobileServersState extends State<MobileServers> {
               ),
             ),
           ),
-        if (profiles.isNotEmpty || probes.running)
+        if (!widget.quickPick && (profiles.isNotEmpty || probes.running))
           SliverToBoxAdapter(child: probeControls(profiles)),
         if (client.connecting || client.state == 'offline')
           SliverToBoxAdapter(
@@ -317,91 +364,144 @@ class _MobileServersState extends State<MobileServers> {
             ),
           ),
         if (profiles.isEmpty)
-          const SliverToBoxAdapter(
-            child: Center(child: Text('Ничего не найдено')),
+          SliverToBoxAdapter(
+            child: Column(
+              children: [
+                const Text('Ничего не найдено'),
+                TextButton(
+                  onPressed: () => setState(() {
+                    search.clear();
+                    query = '';
+                    favorites = false;
+                    subscriptionId = null;
+                  }),
+                  child: const Text('Сбросить фильтры'),
+                ),
+              ],
+            ),
           ),
         SliverList.builder(
           itemCount: profiles.length,
           itemBuilder: (context, index) {
             final profile = profiles[index];
             final selected =
-                client.profiles[client.selected].id == profile.id &&
+                identical(client.profiles[client.selected], profile) &&
                 !client.activeProfileMismatch;
             return Padding(
-              key: ValueKey(profile.id),
+              key: ObjectKey(profile),
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-              child: MobileCard(
-                child: ListTile(
-                  contentPadding: const EdgeInsets.only(left: 14, right: 4),
-                  leading: Icon(
-                    selected
-                        ? Icons.check_circle
-                        : Icons.radio_button_unchecked,
-                    color: selected ? colors.primary : colors.onSurfaceVariant,
-                  ),
-                  selected: selected,
-                  selectedTileColor: colors.primary.withValues(alpha: .06),
-                  enabled: !client.profileSelectionLocked,
-                  onTap: () => choose(profile),
-                  title: Text(
-                    '${profile.favorite ? "★ " : ""}${profile.name}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      MobileProfileInfo(profile: profile),
-                      if (probes.label(profile) case final label?)
-                        Text(label, style: TextStyle(color: colors.primary)),
-                    ],
-                  ),
-                  trailing: PopupMenuButton<String>(
-                    tooltip: 'Действия с сервером',
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size.square(48),
-                    ),
-                    icon: const ArenaGlyph('MoreHorizontal', size: 23),
-                    onSelected: (action) => edit(profile, action),
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(
-                        value: 'details',
-                        child: Text('Параметры сервера'),
-                      ),
-                      if (profile.tcpProbeSupported)
-                        PopupMenuItem(
-                          enabled: probes.allowed && !probes.running,
-                          onTap: () {
-                            if (mounted) probes.start([profile]);
-                          },
-                          child: const Text('Проверить TCP'),
-                        ),
-                      PopupMenuItem(
-                        value: 'favorite',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (headings[index] case final heading?)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 8, 4, 10),
+                      child: Semantics(
+                        header: true,
                         child: Text(
-                          profile.favorite ? 'Из избранного' : 'В избранное',
+                          heading,
+                          style: Theme.of(context).textTheme.titleSmall,
                         ),
                       ),
-                      const PopupMenuItem(
-                        value: 'rename',
-                        child: Text('Переименовать'),
+                    ),
+                  MobileCard(
+                    selected: selected,
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.only(left: 14, right: 4),
+                      leading: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (selected)
+                            Icon(Icons.check_circle, color: colors.primary)
+                          else if (!profile.favorite)
+                            Icon(
+                              Icons.radio_button_unchecked,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          if (profile.favorite)
+                            Icon(
+                              Icons.star,
+                              color: colors.primary,
+                              size: selected ? 18 : 24,
+                              semanticLabel: 'В избранном',
+                            ),
+                        ],
                       ),
-                      PopupMenuItem(
-                        // Capture the row that opened the menu, even if a
-                        // subscription refresh rebuilds the list underneath.
-                        onTap: () => showQr(profile),
-                        child: const Text('QR-код'),
+                      selected: selected,
+                      selectedTileColor: colors.primary.withValues(alpha: .06),
+                      enabled: !client.profileSelectionLocked,
+                      onTap: () => choose(profile),
+                      title: Text(
+                        profile.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      PopupMenuItem(
-                        value: 'remove',
-                        enabled:
-                            !client.profileSelectionLocked &&
-                            !(selected && client.running),
-                        child: const Text('Удалить'),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          MobileProfileInfo(profile: profile),
+                          if (probes.label(profile) case final label?)
+                            Text(
+                              label,
+                              style: TextStyle(color: colors.primary),
+                            ),
+                        ],
                       ),
-                    ],
+                      trailing: widget.quickPick
+                          ? null
+                          : PopupMenuButton<String>(
+                              tooltip: 'Действия с сервером',
+                              style: IconButton.styleFrom(
+                                minimumSize: const Size.square(48),
+                              ),
+                              icon: const ArenaGlyph(
+                                'MoreHorizontal',
+                                size: 23,
+                              ),
+                              onSelected: (action) => edit(profile, action),
+                              itemBuilder: (_) => [
+                                const PopupMenuItem(
+                                  value: 'details',
+                                  child: Text('Параметры сервера'),
+                                ),
+                                if (profile.tcpProbeSupported)
+                                  PopupMenuItem(
+                                    enabled: probes.allowed && !probes.running,
+                                    onTap: () {
+                                      if (mounted) probes.start([profile]);
+                                    },
+                                    child: const Text('Проверить TCP'),
+                                  ),
+                                PopupMenuItem(
+                                  value: 'favorite',
+                                  child: Text(
+                                    profile.favorite
+                                        ? 'Из избранного'
+                                        : 'В избранное',
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'rename',
+                                  child: Text('Переименовать'),
+                                ),
+                                PopupMenuItem(
+                                  // Capture the row that opened the menu, even if a
+                                  // subscription refresh rebuilds the list underneath.
+                                  onTap: () => showQr(profile),
+                                  child: const Text('QR-код'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'remove',
+                                  enabled:
+                                      !client.profileSelectionLocked &&
+                                      !(selected && client.running),
+                                  child: const Text('Удалить'),
+                                ),
+                              ],
+                            ),
+                    ),
                   ),
-                ),
+                ],
               ),
             );
           },
@@ -429,7 +529,7 @@ class MobileSubscriptions extends StatelessWidget {
   static final _summary = RegExp(
     r'^Импортировано \d{1,3} из \d{1,3}\. Пропущено дублей \d{1,3}\.$',
   );
-  String _title(Subscription sub) =>
+  static String _title(Subscription sub) =>
       _credential.hasMatch(sub.title) ? 'Подписка' : sub.title;
 
   String _failure(String error) {
@@ -708,7 +808,10 @@ class MobileSubscriptions extends StatelessWidget {
             .where((p) => p.subscriptionId == sub.id)
             .length;
         final updating = client.updatingSubscriptions.contains(sub.id);
-        final used = (sub.upload ?? 0) + (sub.download ?? 0);
+        final used = sub.upload != null && sub.download != null
+            ? sub.upload! + sub.download!
+            : null;
+        final limit = sub.total;
         return MobileCard(
           key: ValueKey(sub.id),
           child: Padding(
@@ -716,22 +819,25 @@ class MobileSubscriptions extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  _title(sub),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  alignment: WrapAlignment.spaceBetween,
+                Row(
                   children: [
-                    FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(48, 48),
+                    ArenaGlyph('Layers', size: 22, color: colors.primary),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _title(sub),
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            'Серверы · $count',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
                       ),
-                      onPressed: updating ? null : () => _refresh(context, sub),
-                      icon: const Icon(Icons.refresh),
-                      label: Text(updating ? 'Обновление…' : 'Обновить'),
                     ),
                     IconButton(
                       tooltip: 'Настройки подписки',
@@ -743,12 +849,39 @@ class MobileSubscriptions extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Text('Серверы · $count'),
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  onPressed: updating ? null : () => _refresh(context, sub),
+                  icon: const Icon(Icons.refresh),
+                  label: Text(updating ? 'Обновление…' : 'Обновить'),
+                ),
+                const SizedBox(height: 12),
                 if (sub.lastUpdated != null)
                   Text('Обновлено ${arenaDate(sub.lastUpdated!.toLocal())}'),
-                if (sub.upload != null || sub.download != null)
-                  Text('${arenaBytes(used)} / ${arenaBytes(sub.total)}'),
+                if (used != null && limit != null && limit > 0) ...[
+                  const SizedBox(height: 12),
+                  Text('${arenaBytes(used)} / ${arenaBytes(limit)}'),
+                  const SizedBox(height: 6),
+                  LinearProgressIndicator(
+                    value: (used / limit).clamp(0, 1),
+                    semanticsLabel: 'Использовано по подписке',
+                    borderRadius: BorderRadius.circular(4),
+                    minHeight: 6,
+                  ),
+                  const SizedBox(height: 8),
+                ] else ...[
+                  if (used != null)
+                    Text('Использовано · ${arenaBytes(used)}')
+                  else if (sub.upload != null)
+                    Text('Отправлено · ${arenaBytes(sub.upload)}')
+                  else if (sub.download != null)
+                    Text('Получено · ${arenaBytes(sub.download)}'),
+                  if (limit != null && limit > 0)
+                    Text('Лимит · ${arenaBytes(limit)}'),
+                ],
                 if (sub.expires != null)
                   Text('До ${arenaDate(sub.expires!.toLocal())}'),
                 if (sub.error.isNotEmpty)
@@ -768,6 +901,7 @@ class MobileSubscriptions extends StatelessWidget {
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
+                const Divider(height: 24),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Автообновление'),

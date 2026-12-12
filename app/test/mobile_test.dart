@@ -308,10 +308,15 @@ void main() {
     await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
     await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
     await filterBy(tester, 'Север');
-    List<String?> names() => tester
-        .widgetList<ListTile>(find.byType(ListTile))
-        .map((tile) => (tile.title! as Text).data)
-        .toList();
+    List<String?> names() =>
+        tester.widgetList<ListTile>(find.byType(ListTile)).map((tile) {
+          final star = find.descendant(
+            of: find.byWidget(tile),
+            matching: find.byIcon(Icons.star),
+          );
+          final name = (tile.title! as Text).data;
+          return star.evaluate().isEmpty ? name : '★ $name';
+        }).toList();
     expect(names(), ['Амстердам', '★ Берлин']);
     await sortBy(tester, 'Исходный порядок');
     expect(names(), ['★ Берлин', 'Амстердам']);
@@ -358,7 +363,13 @@ void main() {
     client.notifyListeners();
     await tester.pumpAndSettle();
     expect(find.text('Все источники'), findsOneWidget);
-    expect(find.text('★ Бонн'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Бонн'),
+        matching: find.byIcon(Icons.star),
+      ),
+      findsOneWidget,
+    );
     expect(calls, isEmpty);
   });
 

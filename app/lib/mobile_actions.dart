@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import 'client.dart';
 
 class MobileCard extends StatelessWidget {
-  const MobileCard({super.key, required this.child});
+  const MobileCard({super.key, required this.child, this.selected = false});
+  final bool selected;
 
   final Widget child;
 
@@ -11,11 +12,15 @@ class MobileCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Material(
-      color: colors.surfaceContainerLow.withValues(alpha: .90),
+      color: colors.surfaceContainerLow.withValues(alpha: .96),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: colors.secondary.withValues(alpha: .28)),
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: selected
+              ? colors.primary.withValues(alpha: .65)
+              : colors.secondary.withValues(alpha: .24),
+        ),
       ),
       child: child,
     );
