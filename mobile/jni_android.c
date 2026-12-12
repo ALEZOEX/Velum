@@ -44,6 +44,24 @@ JNIEXPORT jboolean JNICALL Java_app_velum_VpnEngine_setup(JNIEnv *env, jobject s
     return ok;
 }
 
+JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_geodata(JNIEnv *env, jobject self, jstring directory, jbyteArray body) {
+    if (!directory || !body) return NULL;
+    jsize n = (*env)->GetArrayLength(env, body);
+    jbyte request[256];
+    if (n < 2 || n > (jsize)sizeof(request)) return NULL;
+    // Do not pin a Java byte array during the download.
+    (*env)->GetByteArrayRegion(env, body, 0, n, request);
+    if ((*env)->ExceptionCheck(env)) return NULL;
+    const char *path = (*env)->GetStringUTFChars(env, directory, NULL);
+    if (!path) return NULL;
+    char *json = velumGeodata((char *)path, (char *)request, n);
+    (*env)->ReleaseStringUTFChars(env, directory, path);
+    if (!json) return NULL;
+    jstring result = (*env)->NewStringUTF(env, json);
+    free(json);
+    return result;
+}
+
 JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_endpoint(JNIEnv *env, jobject self, jbyteArray body) {
     jsize n = (*env)->GetArrayLength(env, body);
     jbyte *data = (*env)->GetByteArrayElements(env, body, NULL);
