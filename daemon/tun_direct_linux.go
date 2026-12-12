@@ -11,6 +11,37 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// A configured direct DNS server also needs a return path under strict
+// rp_filter. Never derive a prefix from a query name or a DNS response.
+func tunDirectDNSHost(cfg map[string]any) (netip.Addr, error) {
+	dns, _ := cfg["dns"].(map[string]any)
+	rules, _ := dns["rules"].([]any)
+	servers, _ := dns["servers"].([]any)
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]any)
+		if rule["action"] != "route" || rule["server"] != "direct-dns" {
+			continue
+		}
+		for _, raw := range servers {
+			srv, _ := raw.(map[string]any)
+			if srv["tag"] != "direct-dns" {
+				continue
+			}
+			if srv["type"] == "local" {
+				return netip.Addr{}, nil
+			}
+			host, _ := srv["server"].(string)
+			ip, err := netip.ParseAddr(host)
+			if err != nil || ip.Zone() != "" || ip.IsMulticast() || ip.Unmap().IsUnspecified() {
+				return netip.Addr{}, fmt.Errorf("invalid direct DNS server address %q", host)
+			}
+			return ip.Unmap(), nil
+		}
+		return netip.Addr{}, fmt.Errorf("missing direct DNS server")
+	}
+	return netip.Addr{}, nil
+}
+
 // Keep CIDR classification (including preceding DNS/reject/proxy rules) in the
 // core. Only its already physically sourced direct sockets and their reverse
 // path validation need a main-table lookup before the TUN catch-all.
@@ -34,6 +65,13 @@ func tunDirectReturnRules(cfg map[string]any, sources []netip.Addr, mark uint32)
 			}
 			prefixes[p.Masked()] = true
 		}
+	}
+	resolver, err := tunDirectDNSHost(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if resolver.IsValid() {
+		prefixes[netip.PrefixFrom(resolver, resolver.BitLen())] = true
 	}
 	ordered := make([]netip.Prefix, 0, len(prefixes))
 	for p := range prefixes {

@@ -157,3 +157,49 @@ func TestEndpointPhysicalRouteLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestTUNDirectDNSReturnScope(t *testing.T) {
+	const mark = 123456
+	sources := []netip.Addr{netip.MustParseAddr("198.18.0.1"), netip.MustParseAddr("fd00:18::1")}
+	for _, tc := range []struct {
+		resolver string
+		action   string
+		host     string
+	}{
+		{"https://192.0.2.3/dns-query", "direct", "192.0.2.3"},
+		{"udp://[2001:db8::1]:53", "direct", "2001:db8::1"},
+		{"local", "direct", ""},
+		{"192.0.2.3", "proxy", ""},
+		{"192.0.2.3", "block", ""},
+	} {
+		s := ConnectionSettings{DirectDNS: tc.resolver, RouteMode: "rules", Rules: []RouteRule{{Type: "domain", Action: tc.action, Value: "order.test"}}}
+		cfg, err := profile.BuildConfig(validVLESS, true, "", s)
+		mustF2(t, err)
+		objects, err := tunDirectReturnRules(cfg, sources, mark)
+		mustF2(t, err)
+		if tc.host == "" {
+			if len(objects) != 0 {
+				t.Fatalf("unexpected return path for %+v", tc)
+			}
+			continue
+		}
+		dst := netip.MustParseAddr(tc.host)
+		if len(objects) != 2 {
+			t.Fatalf("expected one return/failure pair for %s", dst)
+		}
+		for i, o := range objects {
+			attrs, err := tunAttrs(o.Wire)
+			mustF2(t, err)
+			src := sources[0]
+			if dst.Is6() {
+				src = sources[1]
+			}
+			if !o.marked(mark) || int(o.Wire[1]) != dst.BitLen() || int(o.Wire[2]) != src.BitLen() ||
+				!bytes.Equal(attrs[unix.FRA_SRC], src.AsSlice()) || !bytes.Equal(attrs[unix.FRA_DST], dst.AsSlice()) ||
+				!bytes.Equal(attrs[unix.FRA_UID_RANGE], make([]byte, 8)) ||
+				o.Wire[7] != []byte{unix.FR_ACT_TO_TBL, unix.FR_ACT_UNREACHABLE}[i] {
+				t.Fatalf("invalid DNS rule scope for %s", dst)
+			}
+		}
+	}
+}

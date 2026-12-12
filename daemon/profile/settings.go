@@ -136,7 +136,12 @@ func DNSServer(value, tag, detour string) (map[string]any, error) {
 	if u.Scheme != "https" && u.Scheme != "tls" && u.Scheme != "udp" && u.Scheme != "tcp" {
 		return nil, errors.New("DNS: доступны HTTPS, TLS, UDP и TCP")
 	}
-	result := map[string]any{"type": u.Scheme, "tag": tag, "server": u.Hostname(), "detour": detour}
+	result := map[string]any{"type": u.Scheme, "tag": tag, "server": u.Hostname()}
+	// Typed DNS servers in sing-box 1.12 already dial directly by default.
+	// An explicit detour to an empty direct outbound fails at startup.
+	if detour != "direct" {
+		result["detour"] = detour
+	}
 	if u.Port() != "" {
 		port, err := strconv.Atoi(u.Port())
 		if err != nil || port < 1 || port > 65535 {
