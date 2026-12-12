@@ -2,6 +2,11 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+// Only legacy VMess links encode the entire configuration in the authority.
+// UUID@host links use regular URI fields, including bracketed IPv6 hosts.
+bool isVmessJson(Uri parsed) =>
+    parsed.scheme == 'vmess' && parsed.userInfo.isEmpty;
+
 String profileIdentity(String value) {
   final uri = Uri.tryParse(value);
   return uri == null ? value : uri.replace(fragment: '').toString();
@@ -48,7 +53,7 @@ class Profile {
 
   String get server {
     final parsed = Uri.parse(uri);
-    if (parsed.scheme == 'vmess') {
+    if (isVmessJson(parsed)) {
       try {
         final value = jsonDecode(
           utf8.decode(base64.decode(base64.normalize(uri.substring(8)))),
@@ -63,7 +68,7 @@ class Profile {
 
   int get port {
     final parsed = Uri.parse(uri);
-    if (parsed.scheme == 'vmess') {
+    if (isVmessJson(parsed)) {
       try {
         final value = jsonDecode(
           utf8.decode(base64.decode(base64.normalize(uri.substring(8)))),

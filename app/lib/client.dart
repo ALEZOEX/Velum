@@ -719,7 +719,7 @@ class VelumClient extends ChangeNotifier {
   String exportProfile(int index) {
     RangeError.checkValidIndex(index, profiles);
     final profile = profiles[index];
-    if (Uri.parse(profile.uri).scheme == 'vmess') {
+    if (isVmessJson(Uri.parse(profile.uri))) {
       final data = jsonDecode(
         utf8.decode(base64.decode(base64.normalize(profile.uri.substring(8)))),
       ) as Map<String, dynamic>;

@@ -48,7 +48,7 @@ Profile parseProfile(String input, {String? subscriptionId}) {
   if (uri == null) {
     throw const FormatException('Некорректная ссылка сервера.');
   }
-  if (uri.scheme == 'vmess') {
+  if (isVmessJson(uri)) {
     try {
       final data = jsonDecode(
         utf8.decode(base64.decode(base64.normalize(raw.substring(8)))),
@@ -93,6 +93,7 @@ Profile parseProfile(String input, {String? subscriptionId}) {
   }
   if (![
         'vless',
+        'vmess',
         'trojan',
         'ss',
         'hy2',
@@ -113,6 +114,11 @@ Profile parseProfile(String input, {String? subscriptionId}) {
   if (!['socks', 'socks5', 'http', 'https'].contains(uri.scheme) &&
       uri.userInfo.isEmpty) {
     throw const FormatException('В ссылке отсутствуют учётные данные.');
+  }
+  if (uri.scheme == 'vmess' &&
+      !RegExp(r'^[0-9a-fA-F]{32}$')
+          .hasMatch(uri.userInfo.replaceAll('-', ''))) {
+    throw const FormatException('Некорректный UUID VMess.');
   }
   String name;
   if (uri.fragment.isEmpty) {
