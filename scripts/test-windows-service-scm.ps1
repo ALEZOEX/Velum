@@ -63,12 +63,15 @@ function Pass([string]$name) { $checks.Add($name); Write-Host "PASS: $name" }
 function Assert-ServiceAbsent {
   if (Get-Service Velum -ErrorAction SilentlyContinue) { throw 'Unexpected SCM registration after refused installation.' }
 }
-function Invoke-Installer([string]$action, [bool]$success) {
+function Invoke-Installer([string]$action, [bool]$success, [string]$binary = $daemon, [string]$failurePattern = '') {
   $arguments = @('--service', $action)
   if ($action -eq 'install') { $arguments += @('--core', $core, '--xray', $xray) }
-  $output = & $daemon @arguments 2>&1
+  $output = & $binary @arguments 2>&1
   $code = $LASTEXITCODE
   if (($code -eq 0) -ne $success) { throw "Installer $action exit=$code : $output" }
+  if ($failurePattern -and (($output -join ' ') -notmatch $failurePattern)) {
+    throw "Wrong refusal during $action : $output"
+  }
   if (-not $success) { Write-Host "Expected refusal: $output" }
 }
 function Assert-ACL([string]$path, [bool]$directory, [bool]$token) {
@@ -104,6 +107,62 @@ function Expect-Denied([string]$path, [uint32]$access) {
   $code = [VelumF1Access]::Probe($userName, $password, $userSid, $path, $access)
   # ERROR_SHARING_VIOLATION is NOT evidence of ACL protection.
   if ($code -ne 5) { throw "Expected ERROR_ACCESS_DENIED, got $code for $path access=$access" }
+}
+
+function Assert-IdleService {
+  $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+  if (-not $config -or $config.State -ne 'Running' -or $config.StartName -ne 'LocalSystem' -or
+      -not $config.PathName.StartsWith($imageArgument + ' ') -or $config.PathName -match '(^|\s)--tun(\s|$)') {
+    throw 'Unexpected SCM state, identity, path or TUN flag.'
+  }
+  # Reuse the initial Bearer header after every upgrade and downgrade.
+  $response = Invoke-RestMethod -Uri 'http://127.0.0.1:27841/v1/status' -NoProxy -TimeoutSec 10 -Headers $headers
+  if ($response.state -ne 'disconnected' -or $response.engineState -ne 'stopped' -or $response.tunAllowed -or $response.serviceMode -ne 'windows-service') {
+    throw 'Service must be idle with no TUN/engine.'
+  }
+  $denied = Invoke-WebRequest -Uri 'http://127.0.0.1:27841/v1/status' -NoProxy -TimeoutSec 10 -SkipHttpErrorCheck
+  if ($denied.StatusCode -ne 401) { throw 'API accepted a missing Bearer token.' }
+}
+
+function Assert-UpgradeTree([string]$daemonHash, [bool]$stopped) {
+  $binDir = Join-Path $root 'bin'
+  foreach ($path in @($root, $binDir) + $binaries + @($tokenPath)) {
+    $item = Get-Item -LiteralPath $path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected upgrade reparse point.' }
+    $directory = $path -eq $root -or $path -eq $binDir
+    if ($item.PSIsContainer -ne $directory) { throw 'Unexpected upgrade object type.' }
+    Assert-ACL $path $directory ($path -eq $tokenPath)
+    if ((Get-Acl -LiteralPath $path).Sddl -cne $descriptors[$path]) { throw "Descriptor changed during upgrade: $path" }
+    if (!$directory) {
+      $expected = if ($path -eq $installed) { $daemonHash } else { $hashes[$path] }
+      if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $expected) {
+        throw "Unexpected file content after upgrade: $path"
+      }
+    }
+    if ($stopped) {
+      Expect-Denied $path 2
+      Expect-Denied $path 0x40000
+    }
+  }
+  if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 2 -or
+      @(Get-ChildItem -LiteralPath $binDir -Force).Count -ne 3) {
+    throw 'Unexpected upgrade files or staging remnants.'
+  }
+  if ($stopped) { Expect-Denied $tokenPath 1 }
+  Assert-OutsideUnchanged
+}
+
+function Assert-RolledBack {
+  # DeleteService can be pending until the service and its handles are gone.
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  do {
+    $registration = Get-CimInstance Win32_Service -Filter "Name='Velum'" -ErrorAction Stop
+    $processes = @(Get-CimInstance Win32_Process -Filter "Name='velumd.exe'" -ErrorAction Stop |
+      Where-Object { !$_.ExecutablePath -or $_.ExecutablePath -eq $installed })
+    if (!$registration -and $processes.Count -eq 0) { return }
+    Start-Sleep -Milliseconds 250
+  } while ([DateTime]::UtcNow -lt $deadline)
+  throw 'SCM registration or service process survived a failed start.'
 }
 
 $userName = 'VF1' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -143,21 +202,14 @@ try {
   Invoke-Installer 'install' $true
   $service = Get-Service Velum
   $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
-  $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+  $service.Dispose()
   $installed = Join-Path $root 'bin\velumd.exe'
   $imageArgument = $(if ($installed.Contains(' ')) { '"' + $installed + '"' } else { $installed })
-  if ($config.StartName -ne 'LocalSystem' -or -not $config.PathName.StartsWith($imageArgument + ' ') -or $config.PathName -match '(^|\s)--tun(\s|$)') {
-    throw 'Unexpected SCM identity, path or TUN flag.'
-  }
   $tokenPath = Join-Path $root 'token'
   $token = (Get-Content -LiteralPath $tokenPath -Raw).Trim()
   $headers = @{ Authorization = "Bearer $token" }
-  $response = Invoke-RestMethod -Uri 'http://127.0.0.1:27841/v1/status' -Headers $headers
-  if ($response.state -ne 'disconnected' -or $response.engineState -ne 'stopped' -or $response.tunAllowed -or $response.serviceMode -ne 'windows-service') {
-    throw 'Service must be idle with no TUN/engine.'
-  }
-  $denied = Invoke-WebRequest -Uri 'http://127.0.0.1:27841/v1/status' -SkipHttpErrorCheck
-  if ($denied.StatusCode -ne 401) { throw 'API accepted a missing Bearer token.' }
+  Assert-IdleService
+  $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
   Pass 'real SCM install/start under LocalSystem; canonical path; authenticated idle API; no TUN'
 
   Invoke-Installer 'install' $false
@@ -200,6 +252,25 @@ try {
   Start-Service Velum
   (Get-Service Velum).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
   Pass 'real SCM stop and restart'
+
+  # Same trusted sources, different linker build ID. Never patch a signed
+  # executable or fetch another release to manufacture a second version.
+  $nextDaemon = Join-Path $workspace 'velum-f1-next.exe'
+  $source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\daemon')).Path
+  go build -C $source -mod=readonly -buildvcs=false '-ldflags=-buildid=velum-f1-next' -o $nextDaemon .
+  if ($LASTEXITCODE -ne 0) { throw 'Second daemon build failed.' }
+  $nextHash = (Get-FileHash -LiteralPath $nextDaemon -Algorithm SHA256).Hash
+  if ($nextHash -eq $hashes[$installed]) { throw 'Upgrade requires a distinct daemon image.' }
+  Pass "distinct daemon builds verified by SHA-256, initial=$($hashes[$installed]) next=$nextHash"
+  $beforeUpgrade = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+  Invoke-Installer 'install' $false $nextDaemon 'service is already installed'
+  if ((Get-CimInstance Win32_Service -Filter "Name='Velum'").ProcessId -ne $beforeUpgrade.ProcessId) {
+    throw 'In-place upgrade replaced the running service.'
+  }
+  Assert-UpgradeTree ($hashes[$installed]) $false
+  Assert-IdleService
+  Pass 'changed build refused in place with unchanged PID, binary hashes, token and ACLs'
+
   Invoke-Installer 'uninstall' $true
   Assert-ServiceAbsent
   if (Test-Path -LiteralPath (Join-Path $root 'bin')) { throw 'Uninstall left binary directory.' }
@@ -207,6 +278,36 @@ try {
   Assert-ACL $tokenPath $false $true
   if ((Get-FileHash -LiteralPath $tokenPath).Hash -ne $hashes[$tokenPath]) { throw 'Uninstall changed recovery token.' }
   Pass 'real SCM uninstall removes binaries and retains protected recovery token/root'
+
+  # Hold the daemon's exact API endpoint. The SCM must create the service
+  # and attempt startup before this failure occurs. Never send a connect.
+  $busy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 27841)
+  $busy.ExclusiveAddressUse = $true
+  try {
+    $busy.Start()
+    Invoke-Installer 'install' $false $nextDaemon 'service did not reach running state|start verified service'
+    Assert-RolledBack
+    Assert-UpgradeTree $nextHash $true
+  } finally { $busy.Stop() }
+  Pass 'failed upgrade start removed SCM registration and process, retained protected new files and original token'
+
+  Invoke-Installer 'install' $false $daemon 'trusted existing velumd\.exe differs from source'
+  Assert-ServiceAbsent
+  Assert-UpgradeTree $nextHash $true
+  Pass 'old build cannot silently replace a verified different image after rollback'
+
+  Invoke-Installer 'install' $true $nextDaemon
+  Assert-IdleService
+  Assert-UpgradeTree $nextHash $false
+  Stop-Service Velum
+  (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+  Assert-UpgradeTree $nextHash $true
+  Pass 'retry of changed build started with original token, exact DACLs and standard-user denial'
+  Invoke-Installer 'uninstall' $true $nextDaemon
+  Assert-ServiceAbsent
+  if (Test-Path -LiteralPath (Join-Path $root 'bin')) { throw 'Upgraded binaries survived uninstall.' }
+  Assert-ACL $tokenPath $false $true
+  if ((Get-FileHash -LiteralPath $tokenPath).Hash -ne $hashes[$tokenPath]) { throw 'Updated uninstall changed token.' }
 
   # Each mutation is administrator-created inside this run's fresh tree only.
   # Refusal must preserve the unsafe fixture, not silently repair/remove it.
@@ -262,7 +363,9 @@ try {
   }
   Invoke-Installer 'install' $true
   (Get-Service Velum).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
-  Pass 'safe retry after explicit fixture correction'
+  Assert-IdleService
+  Assert-UpgradeTree ($hashes[$installed]) $false
+  Pass 'original build restored after explicit uninstall and fixture correction, original token still authenticates'
   Invoke-Installer 'uninstall' $true
   Assert-ServiceAbsent
   Assert-OutsideUnchanged
@@ -286,7 +389,7 @@ try {
   if ($userCreated) { Remove-LocalUser -Name $userName }
   $password = $null
   if (Test-Path -LiteralPath $workspace) {
-    foreach ($name in @('sentinel.txt', 'access-control.txt')) {
+    foreach ($name in @('sentinel.txt', 'access-control.txt', 'velum-f1-next.exe')) {
       $path = Join-Path $workspace $name
       if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
