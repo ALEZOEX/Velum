@@ -9,6 +9,8 @@
 | Установщик | `scripts/test-linux-service-installer.sh` | Частные user/net/mount/PID namespaces и chroot, отказ при недоверенных путях и сбоях транзакции. systemctl здесь заменён |
 | Управление TUN | `VELUM_F2_RACE=1 scripts/test-linux-tun-ownership.sh` | Настоящие netlink, чужие правила, конфликты, неполная установка, SIGTERM/SIGKILL, перезапуск, IPv4/IPv6 |
 | Путь пакетов | `python3 scripts/test-linux-network.py` | HTTP через Hysteria2, Vision и XHTTP, DNS A/AAAA, direct CIDR, входной фильтр, активная замена и отклонение профиля |
+| GeoIP и GeoSite | [Стенд с двумя проверенными базами](routing.md) | Порядок DNS, путь HTTP, активная цепочка ядра, повреждение перед сменой профиля |
+| Фильтрация после SIGKILL | [Только частная сеть](linux-guard.md) | Счётчики nftables и отсутствие прямого выхода |
 | Смена адреса | `python3 scripts/test-linux-dynamic-endpoint.py` | Управляемый DNS, TTL, SERVFAIL, NXDOMAIN, тайм-аут, смена интерфейса, реальные данные и чистота маршрутов |
 | Установка в VM | [Сценарии systemd](linux-systemd-recovery.md) | Полный цикл Debian, оба recovery hook, cgroups, повторная установка и удаление. Внешней сети в госте нет |
 | Windows | [F1](windows-service-acl-review.md), [отдельные пробы](windows-runtime.md) | Различайте проверку ACL/SCM с инертным ядром, настоящую передачу Wintun в изоляции и тест всей Windows-службы |
