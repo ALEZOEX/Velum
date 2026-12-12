@@ -7,26 +7,44 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+func listenEndpointDNS(t *testing.T) (net.PacketConn, net.Listener) {
+	t.Helper()
+	// A port assigned to UDP can already be in use by TCP.
+	const maxAttempts = 8
+	const wsaEAddrInUse = syscall.Errno(10048) // Winsock uses a distinct code.
+	for attempt := 1; ; attempt++ {
+		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tcp, err := net.Listen("tcp4", udp.LocalAddr().String())
+		if err == nil {
+			return udp, tcp
+		}
+		if closeErr := udp.Close(); closeErr != nil {
+			t.Fatal(errors.Join(err, closeErr))
+		}
+		inUse := errors.Is(err, syscall.EADDRINUSE) || (runtime.GOOS == "windows" && errors.Is(err, wsaEAddrInUse))
+		if !inUse || attempt >= maxAttempts {
+			t.Fatal(err)
+		}
+	}
+}
+
 func endpointDNSServer(t *testing.T, handle func(dnsmessage.Message, bool) []byte) string {
 	t.Helper()
-	udp, e := net.ListenPacket("udp4", "127.0.0.1:0")
-	if e != nil {
-		t.Fatal(e)
-	}
-	tcp, e := net.Listen("tcp4", udp.LocalAddr().String())
-	if e != nil {
-		udp.Close()
-		t.Fatal(e)
-	}
+	udp, tcp := listenEndpointDNS(t)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
