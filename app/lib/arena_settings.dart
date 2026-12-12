@@ -5,32 +5,6 @@ import 'network_mode_control.dart';
 import 'arena_icons.dart';
 
 class ArenaSettings extends StatefulWidget {
-  const ArenaSettings({
-    super.key,
-    required this.client,
-    required this.onRouting,
-    required this.onLogs,
-    required this.onSubscriptions,
-    required this.advancedSettings,
-    this.appearance = const {},
-    this.onAppearanceChanged,
-  });
-  final VelumClient client;
-  final VoidCallback onRouting, onLogs, onSubscriptions;
-  final Widget advancedSettings;
-  final Map<String, dynamic> appearance;
-  final ValueChanged<Map<String, dynamic>>? onAppearanceChanged;
-  @override
-  State<ArenaSettings> createState() => _ArenaSettingsState();
-}
-
-class _ArenaSettingsState extends State<ArenaSettings> {
-  String screen = 'main';
-  late Map<String, dynamic> appearance = {...widget.appearance};
-  VelumClient get client => widget.client;
-  bool get locked => client.busy || client.state == 'running';
-  Color get acid => Theme.of(context).colorScheme.primary;
-  Color get secondary => Theme.of(context).colorScheme.onSurfaceVariant;
   static const palettes = [
     (
       'velum-acid-violet',
@@ -81,6 +55,32 @@ class _ArenaSettingsState extends State<ArenaSettings> {
     ('interference', 'Интерференция'),
   ];
 
+  const ArenaSettings({
+    super.key,
+    required this.client,
+    required this.onRouting,
+    required this.onLogs,
+    required this.onSubscriptions,
+    required this.advancedSettings,
+    this.appearance = const {},
+    this.onAppearanceChanged,
+  });
+  final VelumClient client;
+  final VoidCallback onRouting, onLogs, onSubscriptions;
+  final Widget advancedSettings;
+  final Map<String, dynamic> appearance;
+  final ValueChanged<Map<String, dynamic>>? onAppearanceChanged;
+  @override
+  State<ArenaSettings> createState() => _ArenaSettingsState();
+}
+
+class _ArenaSettingsState extends State<ArenaSettings> {
+  String screen = 'main';
+  late Map<String, dynamic> appearance = {...widget.appearance};
+  VelumClient get client => widget.client;
+  bool get locked => client.busy || client.state == 'running';
+  Color get acid => Theme.of(context).colorScheme.primary;
+  Color get secondary => Theme.of(context).colorScheme.onSurfaceVariant;
   Future<void> save(Map<String, dynamic> patch) async {
     try {
       await client.saveSettings(patch);
@@ -178,22 +178,22 @@ class _ArenaSettingsState extends State<ArenaSettings> {
         row(
           Icons.palette_outlined,
           'Тема оформления',
-          palettes
+          ArenaSettings.palettes
               .firstWhere(
                 (p) => p.$1 == (appearance['themeId'] ?? 'velum-acid-violet'),
-                orElse: () => palettes.first,
+                orElse: () => ArenaSettings.palettes.first,
               )
               .$2,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               swatches(
-                palettes
+                ArenaSettings.palettes
                     .firstWhere(
                       (p) =>
                           p.$1 ==
                           (appearance['themeId'] ?? 'velum-acid-violet'),
-                      orElse: () => palettes.first,
+                      orElse: () => ArenaSettings.palettes.first,
                     )
                     .$4,
                 14,
@@ -743,7 +743,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
       ),
     ),
     const SizedBox(height: 14),
-    for (final palette in palettes)
+    for (final palette in ArenaSettings.palettes)
       Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: card(
@@ -845,7 +845,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
               spacing: 6,
               runSpacing: 6,
               children: [
-                for (final pattern in patterns)
+                for (final pattern in ArenaSettings.patterns)
                   ChoiceChip(
                     label: Text(
                       pattern.$2,

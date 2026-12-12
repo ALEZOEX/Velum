@@ -1,0 +1,317 @@
+import 'package:flutter/material.dart';
+
+import 'arena_icons.dart';
+import 'arena_orb.dart';
+import 'client.dart';
+import 'mobile_actions.dart';
+
+class MobileServers extends StatefulWidget {
+  const MobileServers({
+    super.key,
+    required this.client,
+    required this.onSelected,
+    required this.onImport,
+  });
+  final VelumClient client;
+  final VoidCallback onSelected;
+  final VoidCallback onImport;
+
+  @override
+  State<MobileServers> createState() => _MobileServersState();
+}
+
+class _MobileServersState extends State<MobileServers> {
+  VelumClient get client => widget.client;
+  String query = '';
+  bool favorites = false;
+
+  Future<void> choose(Profile profile) async {
+    final index = client.indexOf(profile);
+    if (index < 0 || client.busy) return;
+    if (index != client.selected || client.activeProfileMismatch) {
+      final ok = await runMobileAction(
+        context,
+        () => client.activateProfile(index),
+        command: client.running ? client : null,
+      );
+      if (!mounted || !ok || client.indexOf(profile) != client.selected) return;
+    }
+    widget.onSelected();
+  }
+
+  Future<void> edit(Profile profile, String action) async {
+    if (action == 'remove') {
+      final confirmed = await confirmRemoval(
+        context,
+        'Удалить сервер «${profile.name}»?',
+      );
+      if (!mounted || !confirmed || client.busy) return;
+      final index = client.indexOf(profile);
+      if (index < 0 || client.running && client.selected == index) return;
+      await runMobileAction(context, () => client.remove(index));
+      return;
+    }
+    if (action == 'favorite') {
+      await runMobileAction(
+        context,
+        () => client.toggleFavorite(client.indexOf(profile)),
+      );
+      return;
+    }
+    final name = await editMobileText(
+      context,
+      title: 'Имя сервера',
+      value: profile.name,
+    );
+    if (!mounted || name == null) return;
+    await runMobileAction(
+      context,
+      () => client.rename(client.indexOf(profile), name),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (client.profiles.isEmpty) {
+      return _EmptyList(
+        title: 'Нет серверов',
+        action: 'Добавить сервер',
+        onImport: widget.onImport,
+      );
+    }
+    final colors = Theme.of(context).colorScheme;
+    final profiles = client.filteredProfiles(
+      query: query,
+      favoritesOnly: favorites,
+    );
+    return CustomScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          sliver: SliverToBoxAdapter(
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    onChanged: (text) => setState(() => query = text),
+                    decoration: const InputDecoration(
+                      hintText: 'Поиск серверов',
+                      prefixIcon: Icon(Icons.search),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: favorites ? 'Все серверы' : 'Только избранные',
+                  onPressed: () => setState(() => favorites = !favorites),
+                  icon: Icon(
+                    favorites ? Icons.star : Icons.star_outline,
+                    color: colors.primary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (profiles.isEmpty)
+          const SliverToBoxAdapter(
+            child: Center(child: Text('Ничего не найдено')),
+          ),
+        SliverList.builder(
+          itemCount: profiles.length,
+          itemBuilder: (context, index) {
+            final profile = profiles[index];
+            final selected =
+                client.profiles[client.selected].id == profile.id &&
+                !client.activeProfileMismatch;
+            return Padding(
+              key: ValueKey(profile.id),
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: MobileCard(
+                child: ListTile(
+                  contentPadding: const EdgeInsets.only(left: 14, right: 4),
+                  leading: Icon(
+                    selected
+                        ? Icons.check_circle
+                        : Icons.radio_button_unchecked,
+                    color: selected ? colors.primary : colors.onSurfaceVariant,
+                  ),
+                  selected: selected,
+                  selectedTileColor: colors.primary.withValues(alpha: .06),
+                  enabled: !client.busy,
+                  onTap: () => choose(profile),
+                  title: Text(
+                    '${profile.favorite ? "★ " : ""}${profile.name}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    '${profile.protocol} · ${profile.server}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: PopupMenuButton<String>(
+                    tooltip: 'Действия с сервером',
+                    icon: const ArenaGlyph('MoreHorizontal', size: 23),
+                    onSelected: (action) => edit(profile, action),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'favorite',
+                        child: Text(
+                          profile.favorite ? 'Из избранного' : 'В избранное',
+                        ),
+                      ),
+                      const PopupMenuItem(
+                        value: 'rename',
+                        child: Text('Переименовать'),
+                      ),
+                      PopupMenuItem(
+                        value: 'remove',
+                        enabled: !client.busy && !(selected && client.running),
+                        child: const Text('Удалить'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class MobileSubscriptions extends StatelessWidget {
+  const MobileSubscriptions({
+    super.key,
+    required this.client,
+    required this.onImport,
+  });
+  final VelumClient client;
+  final VoidCallback onImport;
+
+  bool isActive(Subscription sub) =>
+      client.running &&
+      client.profiles.isNotEmpty &&
+      client.profiles[client.selected].subscriptionId == sub.id;
+
+  Future<void> remove(BuildContext context, Subscription sub) async {
+    final confirmed = await confirmRemoval(
+      context,
+      'Удалить подписку «${sub.title}» и все её серверы?',
+    );
+    if (!context.mounted || !confirmed || client.busy || isActive(sub)) return;
+    await runMobileAction(context, () => client.removeSubscription(sub.id));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (client.subscriptions.isEmpty) {
+      return _EmptyList(
+        title: 'Нет подписок',
+        action: 'Добавить подписку',
+        onImport: onImport,
+      );
+    }
+    final colors = Theme.of(context).colorScheme;
+    return ListView.separated(
+      padding: const EdgeInsets.all(12),
+      itemCount: client.subscriptions.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 12),
+      itemBuilder: (context, index) {
+        final sub = client.subscriptions[index];
+        final count = client.profiles
+            .where((p) => p.subscriptionId == sub.id)
+            .length;
+        final updating = client.updatingSubscriptions.contains(sub.id);
+        final used = (sub.upload ?? 0) + (sub.download ?? 0);
+        return MobileCard(
+          key: ValueKey(sub.id),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(sub.title, style: Theme.of(context).textTheme.titleMedium),
+                Text('Серверы · $count'),
+                if (sub.lastUpdated != null)
+                  Text('Обновлено ${arenaDate(sub.lastUpdated!.toLocal())}'),
+                if (sub.upload != null || sub.download != null)
+                  Text('${arenaBytes(used)} / ${arenaBytes(sub.total)}'),
+                if (sub.expires != null)
+                  Text('До ${arenaDate(sub.expires!.toLocal())}'),
+                if (sub.error.isNotEmpty)
+                  Text(sub.error, style: TextStyle(color: colors.error)),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Автообновление'),
+                  subtitle: Text(
+                    'Каждые ${sub.intervalMinutes} мин. в приложении',
+                  ),
+                  value: sub.autoUpdate,
+                  onChanged: updating
+                      ? null
+                      : (value) => runMobileAction(
+                          context,
+                          () => client.configureSubscription(
+                            sub.id,
+                            autoUpdate: value,
+                          ),
+                        ),
+                ),
+                Wrap(
+                  spacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  children: [
+                    OutlinedButton(
+                      onPressed: updating
+                          ? null
+                          : () => runMobileAction(
+                              context,
+                              () => client.updateSubscription(sub.id),
+                            ),
+                      child: Text(updating ? 'Обновление…' : 'Обновить'),
+                    ),
+                    IconButton(
+                      tooltip: 'Удалить подписку',
+                      icon: const ArenaGlyph('Trash2', size: 20),
+                      onPressed: updating || client.busy || isActive(sub)
+                          ? null
+                          : () => remove(context, sub),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _EmptyList extends StatelessWidget {
+  const _EmptyList({
+    required this.title,
+    required this.action,
+    required this.onImport,
+  });
+  final String title;
+  final String action;
+  final VoidCallback onImport;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 16),
+          FilledButton(onPressed: onImport, child: Text(action)),
+        ],
+      ),
+    ),
+  );
+}

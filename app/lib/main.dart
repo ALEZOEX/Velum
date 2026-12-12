@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'mobile.dart';
 import 'arena_style.dart';
 import 'arena_connection.dart';
 import 'arena_settings.dart';
@@ -19,7 +20,8 @@ import 'arena_icons.dart';
 import 'tray_service.dart';
 import 'exit_dialogs.dart';
 
-void main() => runApp(const VelumApp());
+void main() =>
+    runApp(Platform.isAndroid ? const MobileApp() : const VelumApp());
 
 class VelumApp extends StatefulWidget {
   const VelumApp({
