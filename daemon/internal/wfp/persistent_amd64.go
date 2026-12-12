@@ -48,7 +48,12 @@ func newPolicy(app *byteBlob, label *uint16, owner, run string) (*policy, error)
 
 func (p *policy) journal() byteBlob { return byteBlob{size: uint32(len(p.tag)), data: &p.tag[0]} }
 func (p *policy) layer() *subLayer0 {
-	return &subLayer0{key: p.keys[subLayer], display: displayData{name: p.label}, flags: persistent, weight: 1, providerData: p.journal()}
+	// The hosted BFE assigned 11 when asked for 1. Spread probes over
+	// a middle band using the stable application identity so reopening
+	// can check the exact weight. This does not reserve it. If BFE
+	// remaps a collision, staged readback still aborts the transaction.
+	weight := uint16(0x4000) | (p.keys[subLayer].d2 & 0x3fff)
+	return &subLayer0{key: p.keys[subLayer], display: displayData{name: p.label}, flags: persistent, weight: weight, providerData: p.journal()}
 }
 
 func (p *policy) filter(slot int) *filter0 {

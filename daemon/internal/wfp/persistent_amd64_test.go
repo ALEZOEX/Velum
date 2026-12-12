@@ -55,6 +55,22 @@ func TestPersistentApplicationJournal(t *testing.T) {
 	if l.flags != 1 || l.provider != nil || !p.matchesLayer(l) {
 		t.Fatal("unexpected persistent sublayer")
 	}
+	// The hosted BFE mapped 1 to 11. Never accept a newly assigned
+	// weight just because the other fields match our journal.
+	if l.weight < 0x4000 || l.weight >= 0x8000 {
+		t.Fatalf("unexpected probe weight %d", l.weight)
+	}
+	for _, altered := range []uint16{1, 11, l.weight + 1} {
+		changed := *l
+		changed.weight = altered
+		if p.matchesLayer(&changed) {
+			t.Fatalf("accepted changed sublayer weight %d", altered)
+		}
+	}
+	reopened, err := newPolicy(&fixture, &label, owner, "17/1")
+	if err != nil || !reopened.matchesLayer(l) {
+		t.Fatalf("could not reconstruct the probe sublayer: %v", err)
+	}
 	l.flags = 0
 	if p.matchesLayer(l) {
 		t.Fatal("non-persistent sublayer accepted")
