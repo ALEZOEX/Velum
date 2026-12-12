@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'imports.dart';
 import 'linux_service.dart';
 import 'models.dart';
+import 'route_profiles.dart';
+import 'route_rules.dart';
 import 'system_proxy.dart';
 export 'models.dart';
 export 'system_proxy.dart';
@@ -25,6 +27,8 @@ const defaultSettings = <String, dynamic>{
   'dns': 'https://1.1.1.1/dns-query',
   'directDns': 'local',
   'routeMode': 'global',
+  'routeProfile': defaultRouteProfile,
+  'routeProfiles': <Map<String, dynamic>>[],
   'rules': <Map<String, dynamic>>[],
   'fragment': false,
   'reconnect': false,
@@ -110,6 +114,21 @@ class VelumClient extends ChangeNotifier {
     'autostart': false,
   };
   final bool androidVpn;
+
+  RouteCatalog _routeCatalog = const {};
+  RouteCatalog get routeCatalog => _routeCatalog;
+
+  // Only the local, verified installation inventory can supply these IDs.
+  // Never restore them from settings, backups or a routing profile.
+  void updateRouteCatalog(RouteCatalog verified) {
+    _routeCatalog = Map.unmodifiable({
+      for (final type in ['geoip', 'geosite'])
+        if (verified.containsKey(type))
+          type: Set<String>.unmodifiable(verified[type]!),
+    });
+    notifyListeners();
+  }
+
   bool get _posixDesktop =>
       !androidVpn && (Platform.isLinux || Platform.isMacOS);
   final Directory directory;
@@ -820,8 +839,17 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> saveSettings(Map<String, dynamic> value) async {
-    final validated = _validateSettings({...settings, ...value});
     await _mutate(() {
+      final validated = _validateSettings({...settings, ...value});
+      if (value.containsKey('rules') ||
+          value.containsKey('routeProfile') ||
+          value['routeMode'] == 'rules') {
+        routeRules(
+          validated['rules'],
+          android: androidVpn,
+          catalog: routeCatalog,
+        );
+      }
       settings = validated;
     });
   }
@@ -884,7 +912,13 @@ class VelumClient extends ChangeNotifier {
     await _prepareDirectory();
     final tmp = File('${_file.path}.${Random.secure().nextInt(1 << 32)}.tmp');
     try {
-      await _privateWrite(tmp, utf8.encode(jsonEncode(_document())));
+      final bytes = utf8.encode(jsonEncode(_document()));
+      if (bytes.length > 4 * maxImportBytes) {
+        throw const FormatException(
+          'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.',
+        );
+      }
+      await _privateWrite(tmp, bytes);
       await tmp.rename(_file.path);
     } finally {
       if (await tmp.exists()) {
@@ -1186,21 +1220,7 @@ class VelumClient extends ChangeNotifier {
         throw const FormatException('Некорректные сетевые настройки.');
       }
     }
-    final rules = value['rules'];
-    if (rules is! List || rules.length > 100) {
-      throw const FormatException('Допустимо не более 100 правил.');
-    }
-    for (final rule in rules) {
-      if (rule is! Map ||
-          !['direct', 'proxy', 'block'].contains(rule['action']) ||
-          !['domain', 'cidr', 'process'].contains(rule['type']) ||
-          rule['value'] is! String ||
-          (rule['value'] as String).trim().isEmpty ||
-          (rule['value'] as String).length > 1024 ||
-          rule.keys.any((key) => !['action', 'type', 'value'].contains(key))) {
-        throw const FormatException('Некорректное правило маршрутизации.');
-      }
-    }
+    value.addAll(RoutingProfiles.read(value, android: androidVpn).patch());
     if (androidVpn) value.addAll(_androidSettings);
     return jsonDecode(jsonEncode(value)) as Map<String, dynamic>;
   }
@@ -1542,15 +1562,21 @@ class VelumClient extends ChangeNotifier {
     return _connectionWork;
   }
 
-  Map<String, dynamic> _connectBody(Profile profile) => {
-    'uri': profile.uri,
-    'exclusions': exclusions
-        .split(RegExp(r'[,\n]'))
-        .map((v) => v.trim())
-        .where((v) => v.isNotEmpty)
-        .toList(),
-    'settings': {for (final key in _networkKeys) key: settings[key]},
-  };
+  Map<String, dynamic> _connectBody(Profile profile) {
+    if (settings['routeMode'] == 'rules') {
+      routeRules(settings['rules'], android: androidVpn, catalog: routeCatalog);
+    }
+    return {
+      'uri': profile.uri,
+      'exclusions': exclusions
+          .split(RegExp(r'[,\n]'))
+          .map((v) => v.trim())
+          .where((v) => v.isNotEmpty)
+          .toList(),
+      'settings': {for (final key in _networkKeys) key: settings[key]},
+    };
+  }
+
   Future<void> toggle() {
     // A second click may arrive before the disabled button is rendered.
     // Explicit disconnect() still supersedes an in-flight desktop command.
