@@ -3,6 +3,8 @@
 package main
 
 import (
+	"velum/daemon/profile"
+
 	"bytes"
 	"net/netip"
 	"testing"
@@ -11,9 +13,9 @@ import (
 )
 
 func TestTUNDirectReturnScope(t *testing.T) {
-	cfg, e := buildConfig(validVLESS, true, "", ConnectionSettings{})
+	cfg, e := profile.BuildConfig(validVLESS, true, "", ConnectionSettings{})
 	mustF2(t, e)
-	mustF2(t, applyExclusions(cfg, []string{"198.19.0.0/24", "198.19.0.0/24", "198.19.0.0/25", "fd00:19::/64", "example.org"}))
+	mustF2(t, profile.ApplyExclusions(cfg, []string{"198.19.0.0/24", "198.19.0.0/24", "198.19.0.0/25", "fd00:19::/64", "example.org"}))
 	objects, e := tunDirectReturnRules(cfg, []netip.Addr{netip.MustParseAddr("198.18.0.1"), netip.MustParseAddr("198.18.0.1"), netip.MustParseAddr("fd00:18::1")}, 123456)
 	mustF2(t, e)
 	if len(objects) != 6 {

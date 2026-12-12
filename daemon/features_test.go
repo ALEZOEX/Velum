@@ -1,6 +1,8 @@
 package main
 
 import (
+	"velum/daemon/profile"
+
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -37,7 +39,7 @@ func TestSupportedProtocolConfigs(t *testing.T) {
 		"ss://" + base64.RawStdEncoding.EncodeToString([]byte("aes-128-gcm:test-password")) + "@192.0.2.1:443",
 		"ss://" + base64.RawStdEncoding.EncodeToString([]byte("aes-128-gcm:test-password@192.0.2.1:443")),
 		"socks5://user:password@192.0.2.1:1080", "socks5://192.0.2.1:1080", "http://user:password@192.0.2.1:8080", "https://user:password@192.0.2.1:8443"} {
-		cfg, e := buildConfig(uri, false, "", ConnectionSettings{})
+		cfg, e := profile.BuildConfig(uri, false, "", ConnectionSettings{})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -45,7 +47,7 @@ func TestSupportedProtocolConfigs(t *testing.T) {
 	}
 }
 func TestRoutingDNSAndFragmentation(t *testing.T) {
-	cfg, e := buildConfig(validVLESS, true, "", ConnectionSettings{Fragment: true, MTU: 1500, DNS: "https://1.1.1.1/dns-query", DirectDNS: "udp://9.9.9.9", RouteMode: "rules", Rules: []RouteRule{{"block", "domain", "ads.example.com"}, {"direct", "cidr", "10.0.0.0/8"}, {"proxy", "process", "browser"}, {"direct", "domain", "example.org"}}})
+	cfg, e := profile.BuildConfig(validVLESS, true, "", ConnectionSettings{Fragment: true, MTU: 1500, DNS: "https://1.1.1.1/dns-query", DirectDNS: "udp://9.9.9.9", RouteMode: "rules", Rules: []RouteRule{{"block", "domain", "ads.example.com"}, {"direct", "cidr", "10.0.0.0/8"}, {"proxy", "process", "browser"}, {"direct", "domain", "example.org"}}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -53,12 +55,12 @@ func TestRoutingDNSAndFragmentation(t *testing.T) {
 }
 func TestSettingsRejectUnsafeOrInvalidValues(t *testing.T) {
 	for _, s := range []ConnectionSettings{{Mode: "tun"}, {MTU: 10}, {ProxyPort: 53}, {ProxyPort: 65536}, {RouteMode: "whatever"}, {Interface: "not-a-valid-interface"}} {
-		if s.validate(false) == nil {
+		if s.Validate(false) == nil {
 			t.Fatal("invalid settings accepted")
 		}
 	}
 	for _, v := range []string{"file:///etc/passwd", "https://user:pass@1.1.1.1/dns-query", "https://1.1.1.1/dns-query?secret=abc", "exec://127.0.0.1"} {
-		if _, e := dnsServer(v, "remote", "proxy"); e == nil {
+		if _, e := profile.DNSServer(v, "remote", "proxy"); e == nil {
 			t.Fatal("invalid DNS accepted")
 		}
 	}
@@ -117,7 +119,7 @@ func TestHealthAndTrafficViaAuthenticatedCoreAPI(t *testing.T) {
 
 func TestTunInboundConfigValidation(t *testing.T) {
 	uri := "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=reality&sni=example.com&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd"
-	cfg, err := buildConfig(uri, true, "", ConnectionSettings{})
+	cfg, err := profile.BuildConfig(uri, true, "", ConnectionSettings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +137,7 @@ func TestTunInboundConfigValidation(t *testing.T) {
 }
 
 func TestWindowsTunConfigKeepsStrictRouteAndExcludesServer(t *testing.T) {
-	cfg, err := buildConfigForOS(map[string]any{"type": "vless", "tag": "proxy", "server": "192.0.2.1", "server_port": 443, "uuid": "00000000-0000-4000-8000-000000000001"}, true, "", ConnectionSettings{}, "windows")
+	cfg, err := profile.BuildConfigForOS(map[string]any{"type": "vless", "tag": "proxy", "server": "192.0.2.1", "server_port": 443, "uuid": "00000000-0000-4000-8000-000000000001"}, true, "", ConnectionSettings{}, "windows")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +178,7 @@ func TestWindowsTunConfigKeepsStrictRouteAndExcludesServer(t *testing.T) {
 }
 
 func TestLinuxTunRoutingNamespace(t *testing.T) {
-	cfg, err := buildConfigForOS(map[string]any{"type": "socks", "tag": "proxy", "server": "192.0.2.1", "server_port": 1080}, true, "", ConnectionSettings{}, "linux")
+	cfg, err := profile.BuildConfigForOS(map[string]any{"type": "socks", "tag": "proxy", "server": "192.0.2.1", "server_port": 1080}, true, "", ConnectionSettings{}, "linux")
 	if err != nil {
 		t.Fatal(err)
 	}

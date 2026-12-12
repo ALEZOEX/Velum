@@ -1,6 +1,8 @@
 package main
 
 import (
+	"velum/daemon/profile"
+
 	"encoding/json"
 	"net"
 	"net/http/httptest"
@@ -16,12 +18,12 @@ const validVLESS = "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?s
 
 func TestProfiles(t *testing.T) {
 	for _, uri := range []string{validVLESS, "hy2://secret@192.0.2.2:443?sni=example.com&obfs=salamander&obfs-password=test"} {
-		if _, e := outbound(uri); e != nil {
+		if _, e := profile.Outbound(uri); e != nil {
 			t.Fatal(e)
 		}
 	}
 	for _, uri := range []string{"", "https://example.com", strings.Replace(validVLESS, ":443", ":0", 1), strings.Replace(validVLESS, "#Test", "&insecure=1#Test", 1), strings.Replace(validVLESS, "sid=abcd", "sid=xyz", 1)} {
-		if _, e := outbound(uri); e == nil {
+		if _, e := profile.Outbound(uri); e == nil {
 			t.Errorf("accepted invalid profile: %q", uri)
 		}
 	}
@@ -55,11 +57,11 @@ func TestRealCoreConfig(t *testing.T) {
 	}
 	for _, tun := range []bool{false, true} {
 		for _, uri := range []string{validVLESS, "hy2://secret@192.0.2.2:443?sni=example.com"} {
-			cfg, e := config(uri, tun, "")
+			cfg, e := profile.Config(uri, tun, "")
 			if e != nil {
 				t.Fatal(e)
 			}
-			if e = applyExclusions(cfg, []string{"example.org", "192.168.0.0/16"}); e != nil {
+			if e = profile.ApplyExclusions(cfg, []string{"example.org", "192.168.0.0/16"}); e != nil {
 				t.Fatal(e)
 			}
 			b, _ := json.Marshal(cfg)
@@ -103,11 +105,11 @@ func TestCoreLifecycle(t *testing.T) {
 
 func TestExclusionValidation(t *testing.T) {
 	for _, value := range []string{"localhost", "example.org/path", "bad..org", "192.168.1.0/99"} {
-		cfg, e := config(validVLESS, false, "")
+		cfg, e := profile.Config(validVLESS, false, "")
 		if e != nil {
 			t.Fatal(e)
 		}
-		if applyExclusions(cfg, []string{value}) == nil {
+		if profile.ApplyExclusions(cfg, []string{value}) == nil {
 			t.Errorf("accepted %s", value)
 		}
 	}
@@ -128,7 +130,7 @@ func TestBuiltCoreVersion(t *testing.T) {
 }
 
 func TestExplicitInterfaceConfig(t *testing.T) {
-	cfg, err := config(validVLESS, false, "lo")
+	cfg, err := profile.Config(validVLESS, false, "lo")
 	if err != nil {
 		t.Fatal(err)
 	}

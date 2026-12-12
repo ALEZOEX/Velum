@@ -1,4 +1,4 @@
-package main
+package profile
 
 import (
 	"encoding/base64"
@@ -34,7 +34,7 @@ func credential(u *url.URL) string {
 	}
 	return value
 }
-func outbound(raw string) (map[string]any, error) {
+func Outbound(raw string) (map[string]any, error) {
 	raw = strings.TrimSpace(raw)
 	if len(raw) > 16384 {
 		return nil, errors.New("Ссылка слишком длинная")
@@ -308,7 +308,7 @@ func vmessOutbound(raw string) (map[string]any, error) {
 	}
 	return out, nil
 }
-func resolveEndpoint(out map[string]any) error {
+func ResolveEndpoint(out map[string]any) error {
 	host := out["server"].(string)
 	if net.ParseIP(host) != nil {
 		return nil
@@ -325,10 +325,10 @@ func resolveEndpoint(out map[string]any) error {
 	}
 	return nil
 }
-func config(raw string, tun bool, interfaceName string) (map[string]any, error) {
-	return buildConfig(raw, tun, interfaceName, ConnectionSettings{})
+func Config(raw string, tun bool, interfaceName string) (map[string]any, error) {
+	return BuildConfig(raw, tun, interfaceName, ConnectionSettings{})
 }
-func applyExclusions(cfg map[string]any, values []string) error {
+func ApplyExclusions(cfg map[string]any, values []string) error {
 	if len(values) > 100 {
 		return errors.New("Не более 100 исключений")
 	}

@@ -3,6 +3,8 @@
 package main
 
 import (
+	"velum/daemon/profile"
+
 	"errors"
 	"net"
 	"os"
@@ -64,7 +66,7 @@ func familyName(family int) string {
 }
 func tunTestConfig(t *testing.T, ipv6 bool) map[string]any {
 	t.Helper()
-	cfg, err := buildConfigForOS(map[string]any{"type": "socks", "tag": "proxy", "server": "192.0.2.1", "server_port": 1080}, true, "", ConnectionSettings{IPv6: &ipv6}, "linux")
+	cfg, err := profile.BuildConfigForOS(map[string]any{"type": "socks", "tag": "proxy", "server": "192.0.2.1", "server_port": 1080}, true, "", ConnectionSettings{IPv6: &ipv6}, "linux")
 	if err != nil {
 		t.Fatal(err)
 	}

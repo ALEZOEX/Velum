@@ -1,6 +1,8 @@
 package main
 
 import (
+	"velum/daemon/profile"
+
 	"encoding/json"
 	"io"
 	"net"
@@ -157,7 +159,7 @@ func TestBridgeAuthenticationAndLoopback(t *testing.T) {
 	if out["password"] != "test-password" || out["username"] != "velum" || out["bind_interface"] == nil {
 		t.Fatal("bridge is not authenticated/local")
 	}
-	cfg, e := buildConfigWithOutbound(out, false, "", ConnectionSettings{})
+	cfg, e := profile.BuildConfigWithOutbound(out, false, "", ConnectionSettings{})
 	if e != nil {
 		t.Fatal(e)
 	}

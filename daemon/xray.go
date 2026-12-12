@@ -1,6 +1,8 @@
 package main
 
 import (
+	"velum/daemon/profile"
+
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -91,13 +93,13 @@ func xrayConfigPinned(raw, address, password, interfaceName string, pin netip.Ad
 	vq := validation.Query()
 	vq.Set("type", "tcp")
 	validation.RawQuery = vq.Encode()
-	out, e := outbound(validation.String())
+	out, e := profile.Outbound(validation.String())
 	if e != nil {
 		return nil, e
 	}
 	if pin.IsValid() {
 		pinOutboundServer(out, pin)
-	} else if e = resolveEndpoint(out); e != nil {
+	} else if e = profile.ResolveEndpoint(out); e != nil {
 		return nil, e
 	}
 	mode := q.Get("mode")

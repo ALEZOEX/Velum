@@ -223,7 +223,7 @@ func (s *service) handleControl(w http.ResponseWriter, r *http.Request) bool {
 	if r.URL.Path == "/v1/connect" {
 		e = decodeBody(w, r, &req)
 		if e == nil {
-			e = req.Settings.validate(s.tun)
+			e = req.Settings.Validate(s.tun)
 		}
 	}
 	if e != nil {

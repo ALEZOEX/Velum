@@ -1,6 +1,8 @@
 package main
 
 import (
+	"velum/daemon/profile"
+
 	"context"
 	"errors"
 	"fmt"
@@ -39,7 +41,7 @@ func managedEndpoint(tun bool, req ConnectRequest) bool {
 }
 func endpointOutbound(raw string) (map[string]any, error) {
 	if !isXHTTP(raw) {
-		return outbound(raw)
+		return profile.Outbound(raw)
 	}
 	u, e := url.Parse(raw)
 	if e != nil {
@@ -48,7 +50,7 @@ func endpointOutbound(raw string) (map[string]any, error) {
 	q := u.Query()
 	q.Set("type", "tcp")
 	u.RawQuery = q.Encode()
-	return outbound(u.String())
+	return profile.Outbound(u.String())
 }
 func pinOutboundServer(out map[string]any, ip netip.Addr) {
 	host, _ := out["server"].(string)
@@ -99,7 +101,7 @@ func (s *service) prepareEndpoint(ctx context.Context, req ConnectRequest) (*end
 	if !managedEndpoint(s.tun, req) {
 		return nil, nil
 	}
-	if e := req.Settings.validate(s.tun); e != nil {
+	if e := req.Settings.Validate(s.tun); e != nil {
 		return nil, e
 	}
 	out, e := endpointOutbound(req.URI)

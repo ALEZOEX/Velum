@@ -1,6 +1,8 @@
 package main
 
 import (
+	"velum/daemon/profile"
+
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -178,7 +180,7 @@ func (s *service) connect(uri string, exclusions ...string) error {
 	return s.connectRequest(ConnectRequest{URI: uri, Exclusions: exclusions})
 }
 func (s *service) connectRequest(req ConnectRequest) (result error) {
-	if err := req.Settings.validate(s.tun); err != nil {
+	if err := req.Settings.Validate(s.tun); err != nil {
 		return err
 	}
 	tun := s.tun
@@ -265,10 +267,10 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		if e != nil {
 			return e
 		}
-		cfg, err = buildConfigWithOutbound(bridge, tun, s.interfaceName, req.Settings)
+		cfg, err = profile.BuildConfigWithOutbound(bridge, tun, s.interfaceName, req.Settings)
 	} else {
 		if req.resolvedServer.IsValid() || req.endpoint != nil {
-			out, e := outbound(req.URI)
+			out, e := profile.Outbound(req.URI)
 			if e != nil {
 				return e
 			}
@@ -277,15 +279,15 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 				ip = req.endpoint.IP
 			}
 			pinOutboundServer(out, ip)
-			cfg, err = buildConfigWithOutbound(out, tun, activeInterface, req.Settings)
+			cfg, err = profile.BuildConfigWithOutbound(out, tun, activeInterface, req.Settings)
 		} else {
-			cfg, err = buildConfig(req.URI, tun, s.interfaceName, req.Settings)
+			cfg, err = profile.BuildConfig(req.URI, tun, s.interfaceName, req.Settings)
 		}
 	}
 	if err != nil {
 		return err
 	}
-	if err = applyExclusions(cfg, req.Exclusions); err != nil {
+	if err = profile.ApplyExclusions(cfg, req.Exclusions); err != nil {
 		return err
 	}
 	if tun {
@@ -980,7 +982,7 @@ func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 	if err := validateXrayExecutable(cfg.xray); err != nil {
 		return nil, err
 	}
-	if err := (ConnectionSettings{Interface: cfg.interfaceName}).validate(cfg.tunAllowed); err != nil {
+	if err := (ConnectionSettings{Interface: cfg.interfaceName}).Validate(cfg.tunAllowed); err != nil {
 		return nil, err
 	}
 	if !filepath.IsAbs(cfg.core) {
