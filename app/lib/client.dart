@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'imports.dart';
 import 'linux_service.dart';
 import 'models.dart';
+import 'route_dataset.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
 import 'system_proxy.dart';
@@ -115,18 +116,79 @@ class VelumClient extends ChangeNotifier {
   };
   final bool androidVpn;
 
-  RouteCatalog _routeCatalog = const {};
-  RouteCatalog get routeCatalog => _routeCatalog;
+  List<RouteDataset> _datasets = const [];
+  List<RouteDataset> get datasets => _datasets;
+  bool get catalogAvailable => daemonRequest != null || _token.isNotEmpty;
+  RouteCatalog get routeCatalog => {
+    for (final type in ['geoip', 'geosite'])
+      type: {
+        for (final entry in _datasets)
+          if (entry.installed && entry.type == type) entry.name,
+      },
+  };
 
-  // Only the local, verified installation inventory can supply these IDs.
-  // Never restore them from settings, backups or a routing profile.
-  void updateRouteCatalog(RouteCatalog verified) {
-    _routeCatalog = Map.unmodifiable({
-      for (final type in ['geoip', 'geosite'])
-        if (verified.containsKey(type))
-          type: Set<String>.unmodifiable(verified[type]!),
+  int _catalogRevision = 0;
+  Future<void>? _catalogTask;
+
+  void _forgetCatalog() {
+    _catalogRevision++;
+    _datasets = const [];
+    _catalogTask = null;
+  }
+
+  /// GET inspects the local inventory only. POST is reserved for an explicit
+  /// user request naming an entry in the service's current inventory.
+  Future<void> refreshRouteCatalog({String? install}) {
+    if (_closing) {
+      return Future.error(const FormatException('Приложение закрывается.'));
+    }
+    final pending = _catalogTask;
+    if (pending != null) {
+      if (install == null) return pending;
+      return Future.error(
+        const FormatException('Дождитесь обновления каталога.'),
+      );
+    }
+    if (install != null &&
+        !_datasets.any((entry) => entry.id == install && !entry.installed)) {
+      return Future.error(
+        const FormatException('Обновите список геобаз перед загрузкой.'),
+      );
+    }
+    final revision = ++_catalogRevision;
+    final task = _loadCatalog(revision, install).whenComplete(() {
+      if (revision == _catalogRevision) {
+        _catalogTask = null;
+        notifyListeners();
+      }
     });
-    notifyListeners();
+    _catalogTask = task;
+    return task;
+  }
+
+  Future<void> _loadCatalog(int revision, String? install) async {
+    try {
+      final response = await _request(
+        'geodata',
+        install == null ? null : {'id': install},
+      ).timeout(const Duration(seconds: 25));
+      final entries = RouteDataset.parse(response);
+      if (install != null &&
+          !entries.any((e) => e.id == install && e.installed)) {
+        throw const FormatException('Служба не подтвердила установку.');
+      }
+      if (_closing || revision != _catalogRevision) {
+        throw StateError('Stale inventory');
+      }
+      _datasets = entries;
+    } catch (_) {
+      if (revision == _catalogRevision) _datasets = const [];
+      throw FormatException(
+        install == null
+            ? 'Каталог геобаз недоступен. Проверьте подключение и версию службы.'
+            : 'Не удалось установить и проверить набор. Обновите список и повторите загрузку.',
+      );
+    }
   }
 
   bool get _posixDesktop =>
@@ -303,6 +365,12 @@ class VelumClient extends ChangeNotifier {
         state == 'disconnected' &&
         profiles.isNotEmpty) {
       await reconnect();
+    } else if (usesDatasets(settings['rules'])) {
+      try {
+        await refreshRouteCatalog();
+      } on FormatException catch (error) {
+        if (message.isEmpty) message = error.message;
+      }
     }
     notifyListeners();
   }
@@ -839,11 +907,16 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> saveSettings(Map<String, dynamic> value) async {
+    final routing =
+        value.containsKey('rules') ||
+        value.containsKey('routeProfile') ||
+        value['routeMode'] == 'rules';
+    if (routing && usesDatasets(value['rules'] ?? settings['rules'])) {
+      await refreshRouteCatalog();
+    }
     await _mutate(() {
       final validated = _validateSettings({...settings, ...value});
-      if (value.containsKey('rules') ||
-          value.containsKey('routeProfile') ||
-          value['routeMode'] == 'rules') {
+      if (routing) {
         routeRules(
           validated['rules'],
           android: androidVpn,
@@ -1337,6 +1410,10 @@ class VelumClient extends ChangeNotifier {
   void _apply(Map<String, dynamic> data) {
     if (_closing) return;
     _daemonRevision++;
+    if (data['state'] == 'offline' ||
+        status['serviceMode'] != data['serviceMode']) {
+      _forgetCatalog();
+    }
     // A poll can land immediately after a rejected permission dialog or
     // profile switch. Keep that feedback only while the same session lasts.
     if (androidVpn &&
@@ -1528,6 +1605,12 @@ class VelumClient extends ChangeNotifier {
     _connectionWork = _connectionWork.then((_) async {
       if (_closing || revision != _connectionRevision) return;
       await _runCommand(() async {
+        if (connect &&
+            settings['routeMode'] == 'rules' &&
+            usesDatasets(settings['rules'])) {
+          await refreshRouteCatalog();
+          if (_closing || revision != _connectionRevision) return;
+        }
         final data = await _request(
           connect ? 'connect' : 'disconnect',
           connect ? _connectBody(candidate ?? profiles[selected]) : {},
@@ -1604,6 +1687,7 @@ class VelumClient extends ChangeNotifier {
   Future<void> verifyWindowsService() async {
     if (_closing) throw StateError('Velum client is closing');
     _token = '';
+    _forgetCatalog();
     // Ignore any poll started with the previous token. A periodic refresh()
     // can skip a busy poll, so always request fresh authenticated status here.
     _daemonRevision++;
@@ -1737,6 +1821,7 @@ class VelumClient extends ChangeNotifier {
     }
 
     final action = restart ? 'restart' : 'start';
+    _forgetCatalog();
     final result = await _linuxServiceController.control(action);
     if (result.exitCode != 0) {
       final stderr = result.stderr.toString().trim();
@@ -1961,6 +2046,7 @@ class VelumClient extends ChangeNotifier {
 
   Future<void> _shutdown(bool disconnectConsole) async {
     _closing = true;
+    _forgetCatalog();
     final stopConsole =
         disconnectConsole &&
         !managedByService &&

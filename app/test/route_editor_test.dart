@@ -18,6 +18,17 @@ class _Client extends VelumClient {
         request: (_, _) async => throw StateError('Unexpected command'),
       );
 
+  RouteCatalog installed = const {};
+  @override
+  RouteCatalog get routeCatalog => installed;
+  void updateRouteCatalog(RouteCatalog value) {
+    installed = value;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> refreshRouteCatalog({String? install}) async {}
+
   @override
   Future<void> saveSettings(Map<String, dynamic> value) async {
     settings = {...settings, ...value};
