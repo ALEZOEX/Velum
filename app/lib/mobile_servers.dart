@@ -24,6 +24,14 @@ class _MobileServersState extends State<MobileServers> {
   VelumClient get client => widget.client;
   String query = '';
   bool favorites = false;
+  String sort = 'name';
+  String? subscriptionId;
+
+  static const sortOptions = {
+    'name': 'По имени',
+    'original': 'Исходный порядок',
+    'protocol': 'По протоколу',
+  };
 
   Future<void> choose(Profile profile) async {
     final index = client.indexOf(profile);
@@ -90,9 +98,14 @@ class _MobileServersState extends State<MobileServers> {
       );
     }
     final colors = Theme.of(context).colorScheme;
+    final source = client.subscriptions
+        .where((sub) => sub.id == subscriptionId)
+        .firstOrNull;
     final profiles = client.filteredProfiles(
       query: query,
       favoritesOnly: favorites,
+      sort: sort,
+      subscriptionId: source?.id,
     );
     return CustomScrollView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -111,6 +124,23 @@ class _MobileServersState extends State<MobileServers> {
                     ),
                   ),
                 ),
+                PopupMenuButton<String>(
+                  tooltip: 'Сортировка',
+                  icon: ArenaGlyph(
+                    'ArrowDownUp',
+                    size: 20,
+                    color: colors.primary,
+                  ),
+                  onSelected: (value) => setState(() => sort = value),
+                  itemBuilder: (_) => [
+                    for (final option in sortOptions.entries)
+                      CheckedPopupMenuItem(
+                        value: option.key,
+                        checked: option.key == sort,
+                        child: Text(option.value),
+                      ),
+                  ],
+                ),
                 IconButton(
                   tooltip: favorites ? 'Все серверы' : 'Только избранные',
                   onPressed: () => setState(() => favorites = !favorites),
@@ -123,6 +153,33 @@ class _MobileServersState extends State<MobileServers> {
             ),
           ),
         ),
+        if (client.subscriptions.isNotEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Semantics(
+                label: 'Фильтр по подписке',
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  value: source?.id,
+                  icon: const ArenaGlyph('ChevronDown', size: 20),
+                  items: [
+                    const DropdownMenuItem(child: Text('Все источники')),
+                    for (final sub in client.subscriptions)
+                      DropdownMenuItem(
+                        value: sub.id,
+                        child: Text(
+                          sub.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (id) => setState(() => subscriptionId = id),
+                ),
+              ),
+            ),
+          ),
         if (client.connecting || client.state == 'offline')
           SliverToBoxAdapter(
             child: Padding(
