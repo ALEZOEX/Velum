@@ -755,7 +755,11 @@ void main() {
       expect(await manager.backupFile.exists(), isTrue);
     } finally {
       client.dispose();
+      // dispose starts an asynchronous retry. Join the same shutdown before
+      // tearDown deletes the journal directory (Windows sharing violation).
+      await client.shutdown();
     }
+    expect(await manager.backupFile.exists(), isTrue);
   });
 
   test(
