@@ -1514,8 +1514,17 @@ class VelumClient extends ChangeNotifier {
     'settings': {for (final key in _networkKeys) key: settings[key]},
   };
   Future<void> toggle() {
-    // Permission can be denied or revoked outside the app on Android.
-    final active = androidVpn ? running : _vpnRequested ?? running;
+    // A second click may arrive before the disabled button is rendered.
+    // Explicit disconnect() still supersedes an in-flight desktop command.
+    if (busy) return _connectionWork;
+    // A rejected command is not evidence that the tunnel is active. Only
+    // fall back to the last intent when the daemon's state is unknown.
+    final active =
+        running ||
+        (!androidVpn &&
+            (state == 'connecting' ||
+                state == 'reconnecting' ||
+                (state == 'offline' && _vpnRequested == true)));
     return active ? disconnect() : reconnect();
   }
 

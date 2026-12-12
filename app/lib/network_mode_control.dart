@@ -43,6 +43,26 @@ class NetworkModeControl extends StatelessWidget {
     );
   }
 
+  String _modeDescription(String mode) {
+    if (mode == 'tun') {
+      if (!client.tunAllowed) {
+        return 'Текущая служба не может включить TUN. Установите системную службу Velum, чтобы направлять трафик всей системы.';
+      }
+      if (!client.running) {
+        return 'После подключения трафик системы будет направлен в TUN с учётом правил маршрутизации.';
+      }
+      return client.verified
+          ? 'Системный туннель работает с учётом ваших правил маршрутизации.'
+          : 'Туннель запущен. Доступ в интернет не проверен.';
+    }
+    if (client.systemProxyStatus == SystemProxyStatus.enabled) {
+      return client.running
+          ? 'Прокси включён в ОС. Его используют приложения, которые учитывают системные настройки.'
+          : 'Прокси включён в ОС. Для доступа к сайтам запустите соединение.';
+    }
+    return 'Системный трафик не перенаправляется. Этот режим работает только для приложений, настроенных на прокси Velum, либо включите системный прокси.';
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: client,
@@ -53,6 +73,8 @@ class NetworkModeControl extends StatelessWidget {
           ? client.mode
           : configured;
       final colors = Theme.of(context).colorScheme;
+      final proxy = client.status['proxy'] ??
+          '127.0.0.1:${client.settings['proxyPort'] ?? 2080}';
       final picker = DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           key: const ValueKey('network-mode-picker'),
@@ -124,18 +146,7 @@ class NetworkModeControl extends StatelessWidget {
             ),
             const SizedBox(height: 7),
             Text(
-              effective == 'tun'
-                  ? !client.tunAllowed
-                        ? 'Текущая служба не может включить TUN. Установите системную службу Velum, чтобы направлять трафик всей системы.'
-                        : running
-                        ? 'Трафик системы направляется в TUN с учётом ваших правил маршрутизации.'
-                        : 'После подключения трафик системы будет направлен в TUN с учётом правил маршрутизации.'
-                  : client.settings['systemProxy'] == true &&
-                          client.systemProxyStatus == SystemProxyStatus.enabled
-                      ? (running
-                          ? 'Системный прокси активен и VPN подключен. Трафик системы и браузеров направляется в Velum.'
-                          : 'Системный прокси применен в ОС, но VPN отключен. Для доступа к сайтам запустите соединение.')
-                      : 'Системный трафик не перенаправляется. Этот режим работает только для приложений, настроенных на прокси Velum, либо включите системный прокси.',
+              _modeDescription(effective),
               style: TextStyle(
                 fontSize: 12,
                 color: colors.onSurfaceVariant,
@@ -205,7 +216,7 @@ class NetworkModeControl extends StatelessWidget {
                                       SystemProxyStatus.enabled &&
                                   !running)
                                 Text(
-                                  'ОС направляет трафик на порт 2080, но VPN не запущен',
+                                  'В ОС выбран прокси $proxy, но ядро не запущено.',
                                   style: TextStyle(
                                     fontSize: 10,
                                     color: Colors.amber.shade700,
@@ -237,7 +248,9 @@ class NetworkModeControl extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Локальный прокси: ${client.proxyInboundActive ? "активен (127.0.0.1:${client.settings['proxyPort'] ?? 2080})" : "остановлен"}',
+                            client.proxyInboundActive
+                                ? 'Локальный прокси активен ($proxy)'
+                                : 'Локальный прокси остановлен',
                             style: TextStyle(
                               fontSize: 11,
                               color: colors.onSurfaceVariant,
@@ -250,18 +263,22 @@ class NetworkModeControl extends StatelessWidget {
                     Row(
                       children: [
                         Icon(
-                          running ? Icons.vpn_lock : Icons.vpn_lock_outlined,
+                          running && client.verified
+                              ? Icons.check_circle_outline
+                              : Icons.help_outline,
                           size: 15,
-                          color: running
+                          color: running && client.verified
                               ? colors.primary
                               : colors.onSurfaceVariant,
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            running
-                                ? 'VPN-соединение: установлено (${client.activeProfile.isNotEmpty ? client.activeProfile : "активно"})'
-                                : 'VPN-соединение: отключено',
+                            !running
+                                ? 'Соединение выключено'
+                                : client.verified
+                                ? 'Доступ через прокси проверен'
+                                : 'Доступ через прокси не проверен',
                             style: TextStyle(
                               fontSize: 11,
                               color: colors.onSurfaceVariant,
@@ -278,7 +295,7 @@ class NetworkModeControl extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: SelectableText(
-                  'SOCKS5 / HTTP: ${client.status['proxy'] ?? '127.0.0.1:${client.settings['proxyPort'] ?? 2080}'}',
+                  'SOCKS5 / HTTP: $proxy',
                   style: const TextStyle(fontSize: 12, fontFamily: 'ArenaMono'),
                 ),
               ),
