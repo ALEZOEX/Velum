@@ -1819,6 +1819,11 @@ class VelumClient extends ChangeNotifier {
         'Проверьте активный сервер и состояние службы.',
       );
     }
+    if (mode != settings['mode']) {
+      throw const FormatException(
+        'Режим службы отличается от настроек. Сначала проверьте режим подключения.',
+      );
+    }
     final current = RoutingProfiles.read(settings, android: androidVpn);
     final target = current.others.where((p) => p.name == name).firstOrNull;
     if (target == null) {
@@ -1857,8 +1862,16 @@ class VelumClient extends ChangeNotifier {
           await refreshRouteCatalog();
           if (_closing || revision != _connectionRevision) return;
         }
+        if (policy != null && !androidVpn) {
+          // The desktop service can outlive the GUI. A matching server URI
+          // alone doesn't distinguish a system tunnel from a local proxy.
+          final status = await _request('status');
+          if (_closing || revision != _connectionRevision) return;
+          _apply(status);
+        }
         if (policy != null &&
             (!running ||
+                mode != network['mode'] ||
                 snapshot != activeProfile ||
                 activeProfileMismatch ||
                 !identical(settings, original) ||
@@ -1877,6 +1890,7 @@ class VelumClient extends ChangeNotifier {
           if (_closing ||
               !running ||
               activeProfile != snapshot ||
+              mode != network['mode'] ||
               (data['error'] as String? ?? '').isNotEmpty) {
             throw const FormatException(
               'Служба не подтвердила смену маршрутизации.',
@@ -1884,12 +1898,15 @@ class VelumClient extends ChangeNotifier {
           }
           try {
             await _mutate(() {
-              if (!identical(settings, original)) {
+              // The user can change appearance while the service starts.
+              // Never overwrite a concurrent edit to routing or transport.
+              if (!_sameNetworkSettings(original, settings) ||
+                  exclusions != originalExclusions) {
                 throw const FormatException(
                   'Настройки изменились во время переподключения.',
                 );
               }
-              settings = network;
+              settings = _validateSettings({...settings, ...policy});
             }, appliedRoute: network['routeProfile'] as String);
           } catch (_) {
             throw const FormatException(
@@ -1923,6 +1940,23 @@ class VelumClient extends ChangeNotifier {
       });
     });
     return _connectionWork;
+  }
+
+  static bool _sameNetworkSettings(
+    Map<String, dynamic> before,
+    Map<String, dynamic> after,
+  ) {
+    if (identical(before, after)) return true;
+    const keys = {
+      ..._networkKeys,
+      'routeProfile',
+      'routeProfiles',
+      'routeFeeds',
+    };
+    // Validation normalizes nested rules to a stable, JSON-compatible shape.
+    return keys.every(
+      (key) => jsonEncode(before[key]) == jsonEncode(after[key]),
+    );
   }
 
   Map<String, dynamic> _connectBody(

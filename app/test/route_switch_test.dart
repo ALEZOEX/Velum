@@ -105,8 +105,62 @@ void main() {
       expect(client.settings['routeProfile'], defaultRouteProfile);
     },
   );
+  for (final phase in ['initial', 'preflight', 'response']) {
+    test('route switch rejects a different service mode at $phase', () async {
+      final dir = await Directory.systemTemp.createTemp('velum-mode');
+      var statuses = 0;
+      var connects = 0;
+      final client = VelumClient(
+        directory: dir,
+        daemonRequest: (method, body) async {
+          if (method == 'status') statuses++;
+          if (method == 'connect') connects++;
+          final mismatch =
+              phase == 'initial' ||
+              (phase == 'preflight' && statuses > 1) ||
+              (phase == 'response' && connects > 0);
+          return {
+            'activeProfile': server.fingerprint,
+            'state': 'running',
+            'mode': mismatch ? 'tun' : 'proxy',
+          };
+        },
+      );
+      addTearDown(() async {
+        client.dispose();
+        await dir.delete(recursive: true);
+      });
+      client.profiles.add(server);
+      await client.saveSettings({
+        'routeProfiles': [
+          RouteProfile('Safe', 'rules', RoutePreset.tunnel.expand('')).toJson(),
+        ],
+      });
+      await client.refresh();
+      if (phase == 'initial') {
+        await expectLater(
+          client.switchRoutingProfile('Safe'),
+          throwsFormatException,
+        );
+      } else {
+        expect(await client.switchRoutingProfile('Safe'), isFalse);
+      }
+      expect(client.running, isTrue);
+      expect(client.mode, 'tun');
+      expect(client.settings['routeProfile'], defaultRouteProfile);
+      expect(connects, phase == 'response' ? 1 : 0);
+    });
+  }
   for (final android in [true, false]) {
-    for (final result in ['ok', 'error', 'stale', 'different', 'missingGeo']) {
+    for (final result in [
+      'ok',
+      'error',
+      'stale',
+      'different',
+      'missingGeo',
+      'theme',
+      'dns',
+    ]) {
       if (android && result == 'stale') continue;
       test('policy replacement android=$android result=$result', () async {
         final directory = await Directory.systemTemp.createTemp('velum-policy');
@@ -157,9 +211,12 @@ void main() {
         });
         await client.refresh();
         final pending = client.switchRoutingProfile('Policy');
+        final applied = result == 'ok' || result == 'theme';
         if (result != 'missingGeo') {
           await called.future;
           expect(client.settings['routeProfile'], defaultRouteProfile);
+          if (result == 'theme') await client.saveSettings({'theme': 'dark'});
+          if (result == 'dns') await client.saveSettings({'dns': '9.9.9.9'});
           if (result == 'stale') {
             final stop = client.disconnect();
             finish.complete();
@@ -169,17 +226,19 @@ void main() {
             finish.complete();
           }
         }
-        expect(await pending, result == 'ok');
+        expect(await pending, applied);
         if (result == 'error' || result == 'missingGeo') {
           expect(client.running, isTrue);
         }
         expect(called.isCompleted, result != 'missingGeo');
         final saved = jsonDecode(client.exportBackup())['settings'];
-        expect(
-          saved['routeProfile'],
-          result == 'ok' ? 'Policy' : defaultRouteProfile,
-        );
-        expect(saved['rules'], result == 'ok' ? rules : []);
+        expect(saved['routeProfile'], applied ? 'Policy' : defaultRouteProfile);
+        if (result == 'theme') expect(saved['theme'], 'dark');
+        if (result == 'dns') {
+          expect(saved['dns'], '9.9.9.9');
+          expect(client.routeSaveWarning, contains('Policy'));
+        }
+        expect(saved['rules'], applied ? rules : []);
       });
     }
   }
