@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'arena_icons.dart';
 import 'client.dart';
 import 'imports.dart' show maxImportBytes;
+import 'mobile_qr_import.dart';
 
 Future<void> showArenaImport(
   BuildContext context,
@@ -45,6 +46,29 @@ class _ArenaImportState extends State<ArenaImport> {
     input.dispose();
     name.dispose();
     super.dispose();
+  }
+
+  Future<void> pickMobileQr() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final imported = await importMobileQr(context, widget.client);
+      if (imported && mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is FormatException
+              ? e.message
+              : 'Не удалось импортировать QR-код.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Future<void> pick({bool qr = false}) async {
@@ -316,7 +340,7 @@ class _ArenaImportState extends State<ArenaImport> {
                   for (final item in [
                     ('ClipboardPaste', 'Вставить'),
                     ('FileText', 'Файл'),
-                    if (!mobile) ('ScanLine', 'Сканировать'),
+                    ('ScanLine', mobile ? 'QR из файла' : 'Сканировать'),
                   ])
                     Expanded(
                       child: Padding(
@@ -334,6 +358,8 @@ class _ArenaImportState extends State<ArenaImport> {
                                         () => input.text = data?.text ?? '',
                                       );
                                     }
+                                  } else if (mobile && item.$1 == 'ScanLine') {
+                                    await pickMobileQr();
                                   } else {
                                     await pick(qr: item.$1 == 'ScanLine');
                                   }
