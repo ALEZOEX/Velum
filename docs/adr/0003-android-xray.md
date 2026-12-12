@@ -58,8 +58,8 @@ ESTABLISHED. По этой причине в проверенной времен
 привязывает карту к контексту конкретного экземпляра, а принятые SOCKS
 и исходящие TCP/UDP-сокеты закрывает при его отмене. Срок жизни нового
 кандидата независим от активного профиля. При обновлении Xray заново
-проверяйте [границы патча](../../scripts/android-engine-mod.py),
-[освобождение соединений](../../scripts/android-xray/session.go)
+проверяйте [границы патча](https://github.com/ALEZOEX/Velum/blob/e4ab8b49a3e236c49168119142eb2fb70a0eaf27/scripts/android-engine-mod.py),
+[освобождение соединений](https://github.com/ALEZOEX/Velum/blob/e4ab8b49a3e236c49168119142eb2fb70a0eaf27/scripts/android-xray/session.go)
 и [повторное подключение](../android-xhttp.md).
 
 До старта первого экземпляра приложение регистрирует

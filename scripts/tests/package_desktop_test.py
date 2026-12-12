@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the desktop archive CLI with inert x64 header fixtures."""
 import hashlib
+import posixpath
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -66,6 +68,29 @@ class PackageTest(unittest.TestCase):
         path = self.output / ('velum-linux-x64.tar.gz' if target == 'linux' else 'velum-windows-x64.zip')
         self.assertEqual(result.stdout.strip(), hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name)
         return path
+
+    def test_offline_documentation_links_in_both_archives(self):
+        for target in ('linux', 'windows'):
+            with self.subTest(target=target):
+                path = self.build(target)
+                if target == 'linux':
+                    with tarfile.open(path) as archive:
+                        docs = {m.name.removeprefix('bundle/'): archive.extractfile(m).read()
+                                for m in archive if m.isfile() and m.name.endswith('.md')}
+                else:
+                    with zipfile.ZipFile(path) as archive:
+                        docs = {name: archive.read(name) for name in archive.namelist()
+                                if name.endswith('.md')}
+                self.assertIn('docs/README.md', docs)
+                missing = set()
+                for name, body in docs.items():
+                    for url in re.findall(r'\]\(([^)]+)\)', body.decode()):
+                        local = url.partition('#')[0]
+                        if local and ':' not in local:
+                            dest = posixpath.normpath(posixpath.join(posixpath.dirname(name), local))
+                            if dest.endswith('.md') and dest not in docs:
+                                missing.add(dest)
+                self.assertEqual(missing, set())
 
     def test_linux_executable_modes_and_service_layout(self):
         with tarfile.open(self.build('linux')) as package:
