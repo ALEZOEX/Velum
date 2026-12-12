@@ -11,6 +11,8 @@ import 'package:velum/mobile_settings.dart';
 import 'package:velum/route_rules.dart';
 import 'package:velum/route_profiles.dart';
 
+import 'happ_clipboard_fixture.dart';
+
 class _Client extends VelumClient {
   _Client() : super(directory: Directory('unused'));
   _Client.android()
@@ -253,12 +255,75 @@ void main() {
     });
   }
 
+  for (final android in [false, true]) {
+    testWidgets(
+      'Happ clipboard copy requires review and save (Android $android)',
+      (tester) async {
+        await mount(
+          tester,
+          android: android,
+          size: android ? const Size(320, 568) : const Size(900, 900),
+          scale: android ? 1.75 : 1,
+        );
+        if (android) await button(tester, 'Профили маршрутизации');
+        final original = jsonEncode(client.settings);
+        for (final confirm in [false, true]) {
+          await action(tester, 'Импорт JSON или ссылки');
+          await input(
+            tester,
+            'JSON или ссылка',
+            happClipboardLink({'Unknown': true}),
+          );
+          await button(tester, 'Продолжить');
+          expect(find.textContaining('неподдерживаемые поля'), findsOneWidget);
+          expect(find.text('Перенести только правила'), findsNothing);
+          await input(tester, 'JSON или ссылка', happClipboardLink());
+          await button(tester, 'Продолжить');
+          expect(find.textContaining('DNS-сервера Happ'), findsOneWidget);
+          expect(find.textContaining('DnsHosts'), findsOneWidget);
+          expect(find.textContaining('GeoIP и GeoSite'), findsOneWidget);
+          expect(find.textContaining('198.51.100.10'), findsOneWidget);
+          expect(find.textContaining('.invalid'), findsNothing);
+          expect(jsonEncode(client.settings), original);
+          await button(tester, confirm ? 'Перенести только правила' : 'Отмена');
+          expect(jsonEncode(client.settings), original);
+          if (!confirm) {
+            expect(find.text('Имя нового профиля'), findsNothing);
+            continue;
+          }
+          await button(tester, 'Сохранить');
+          expect(client.settings['routeProfile'], defaultRouteProfile);
+          expect(client.settings['rules'], isEmpty);
+          expect(client.routeFeeds, isEmpty);
+          expect(client.settings['routeProfiles'].single, {
+            'name': 'VelumLab',
+            'routeMode': 'rules',
+            'rules': [
+              {
+                'type': 'domain',
+                'action': 'block',
+                'value': 'block.example.org',
+              },
+              {
+                'type': 'domain',
+                'action': 'proxy',
+                'value': 'proxy.example.org',
+              },
+              {'type': 'ip', 'action': 'direct', 'value': '198.51.100.10'},
+            ],
+          });
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+  }
+
   testWidgets(
     'explicit import adds an inactive profile and export excludes settings',
     (tester) async {
       await mount(tester);
-      await action(tester, 'Импорт JSON');
-      const label = 'JSON маршрутизации Velum';
+      await action(tester, 'Импорт JSON или ссылки');
+      const label = 'JSON или ссылка';
       const sample = {
         'format': 'velum-routing',
         'name': 'Работа',

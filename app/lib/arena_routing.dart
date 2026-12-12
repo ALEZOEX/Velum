@@ -475,15 +475,16 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     }
     RouteProfile? imported;
     if (action == 'import') {
+      late RoutingImportPreview preview;
       final accepted = await routeText(
         context,
         'Импорт профиля',
-        'JSON маршрутизации Velum',
+        'JSON или ссылка',
         lines: 5,
-        info: 'Также принимаются настройки Happ и INCY в JSON или ссылке routing/add. Профиль сохранится без активации.',
+        info: 'Вставьте профиль Velum, Happ или INCY. Профиль сохранится без активации.',
         action: 'Продолжить',
         validate: (text) {
-          imported = importRouting(
+          preview = previewRoutingImport(
             text,
             android: client.androidVpn,
             catalog: client.routeCatalog,
@@ -492,6 +493,12 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         },
       );
       if (accepted == null || !mounted) return;
+      if (preview.requiresHappConfirmation &&
+          !await reviewHappRules(context, preview.profile, client.exclusions)) {
+        return;
+      }
+      if (!mounted || locked || before != profiles) return;
+      imported = preview.profile;
     }
     final rename = action == 'rename';
     final initial = switch (action) {
@@ -586,7 +593,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                     'rename': 'Переименовать',
                     'copy': 'Дублировать',
                     'lan': 'Добавить Bypass LAN',
-                    'import': 'Импорт JSON',
+                    'import': 'Импорт JSON или ссылки',
                     'export': 'Экспорт JSON',
                     'subscribe': 'Подписка на правила',
                     'share': 'Экспорт в Happ / INCY',

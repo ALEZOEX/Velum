@@ -85,8 +85,81 @@ Map<String, dynamic> _readObject(String text) {
   return decoded;
 }
 
-/// Imports one inert profile. The caller decides whether to store or select it.
+// Happ 4.3.0 (318) fills in two DoH resolvers, their host overrides and two
+// geofile URLs even for a rules-only link. Only recognize that complete shape.
+// These fields are inert. Never fetch, display, or persist their values.
+bool _happClipboardSettings(Map<String, dynamic> data) {
+  final updated = data['LastUpdated'];
+  final hosts = data['DnsHosts'];
+  if (updated is! int ||
+      updated < 0 ||
+      updated > 9999999999 ||
+      hosts is! Map ||
+      hosts.length != 2 ||
+      data['FakeDNS'] != 'false' ||
+      data['GlobalProxy'] != 'true' ||
+      !data.containsKey('RouteOrder') ||
+      data.containsKey('RemoteDns') ||
+      data.containsKey('DomesticDns') ||
+      data.containsKey('UseChunkFiles')) {
+    return false;
+  }
+  String? httpsHost(Object? value) {
+    if (value is! String || !value.startsWith('https://')) return null;
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.path.isEmpty) {
+      return null;
+    }
+    return uri.host;
+  }
+
+  final names = <String>{};
+  for (final prefix in ['Remote', 'Domestic']) {
+    final name = httpsHost(data['${prefix}DNSDomain']);
+    final ip = data['${prefix}DNSIP'];
+    if (data['${prefix}DNSType'] != 'DoH' ||
+        name == null ||
+        !names.add(name) ||
+        ip is! String ||
+        InternetAddress.tryParse(ip)?.type != InternetAddressType.IPv4 ||
+        hosts[name] != ip) {
+      return false;
+    }
+  }
+  return _geoFields.every((key) => httpsHost(data[key]) != null);
+}
+
+typedef RoutingImportPreview = ({
+  RouteProfile profile,
+  bool requiresHappConfirmation,
+});
+
+/// Noninteractive imports (including feed refreshes) never drop DNS settings.
 RouteProfile importRouting(
+  String text, {
+  required bool android,
+  RouteCatalog catalog = const {},
+}) {
+  final preview = previewRoutingImport(
+    text,
+    android: android,
+    catalog: catalog,
+  );
+  if (preview.requiresHappConfirmation) {
+    throw const FormatException(
+      'В профиле Happ есть настройки DNS и геобаз. Чтобы перенести только правила, импортируйте ссылку вручную.',
+    );
+  }
+  return preview.profile;
+}
+
+/// Only manual paste can offer a rules-only copy after explicit review.
+RoutingImportPreview previewRoutingImport(
   String text, {
   required bool android,
   RouteCatalog catalog = const {},
@@ -115,7 +188,10 @@ RouteProfile importRouting(
     plain ? input : _decode(input.substring(link?.end ?? 0)),
   );
   if (plain && data['format'] == 'velum-routing') {
-    return RouteProfile.import(input, android: android, catalog: catalog);
+    return (
+      profile: RouteProfile.import(input, android: android, catalog: catalog),
+      requiresHappConfirmation: false,
+    );
   }
 
   // INCY also accepts the legacy ://routing/add/ and ://routing/onadd/.
@@ -140,6 +216,18 @@ RouteProfile importRouting(
     throw const FormatException(
       'В профиле есть неподдерживаемые поля. Проверьте формат и порядок групп.',
     );
+  }
+  final review =
+      input.startsWith('happ://routing/add/') && _happClipboardSettings(data);
+  if (review) {
+    for (final key in {
+      ..._dnsFields,
+      ..._geoFields,
+      'DnsHosts',
+      'LastUpdated',
+    }) {
+      data.remove(key);
+    }
   }
   for (final field in _lists) {
     if (!data.containsKey(field)) {
@@ -249,7 +337,10 @@ RouteProfile importRouting(
     }
   }
   if (!ordered) _independent(rules);
-  return RouteProfile(name, 'rules', rules);
+  return (
+    profile: RouteProfile(name, 'rules', rules),
+    requiresHappConfirmation: review,
+  );
 }
 
 RouteRule _checkedRule(RouteRule raw, {required bool android}) {

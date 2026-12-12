@@ -376,6 +376,39 @@ Future<String?> routeText(
   );
 }
 
+Future<bool> reviewHappRules(
+  BuildContext context,
+  RouteProfile candidate,
+  String exclusions,
+) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => _FormDialog(
+        'Перенести только правила Happ?',
+        [
+          Text(
+            'Velum сохранит профиль «${candidate.name}» без активации и оставит исходный порядок правил.',
+          ),
+          const Text(
+            '• Оба DNS-сервера Happ и записи DnsHosts не перенесутся. '
+            'Velum использует свои настройки DNS. Адреса доменов и маршруты могут отличаться.\n'
+            '• Ссылки на GeoIP и GeoSite и дата обновления не сохранятся. '
+            'Загрузки геобаз не будет.',
+          ),
+          Text(
+            'Если не сработают правила и исключения, трафик пойдёт через прокси. ${routeImpact(candidate, exclusions)}',
+          ),
+          for (final r in candidate.rules)
+            Text(
+              '${routeActions[r["action"]]} · ${routeTypes[r["type"]]} · ${r["value"]}',
+            ),
+        ],
+        'Перенести только правила',
+        () => Navigator.pop(context, true),
+      ),
+    ) ??
+    false;
+
 Future<bool> reviewRouteUpdate(
   BuildContext context,
   RouteProfile candidate,

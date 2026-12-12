@@ -5,6 +5,8 @@ import 'package:velum/route_exchange.dart';
 import 'package:velum/route_profiles.dart';
 import 'package:velum/route_rules.dart';
 
+import 'happ_clipboard_fixture.dart';
+
 RouteRule _rule(String action, String type, String value) => {
   'action': action,
   'type': type,
@@ -35,6 +37,92 @@ Map<String, dynamic> _payload(String link) {
 RouteProfile _read(String text) => importRouting(text, android: true);
 
 void main() {
+  test('Happ clipboard settings can only be omitted after manual review', () {
+    final link = happClipboardLink();
+    for (final android in [false, true]) {
+      expect(
+        () => importRouting(link, android: android),
+        throwsFormatException,
+      );
+      final preview = previewRoutingImport(link, android: android);
+      expect(preview.requiresHappConfirmation, isTrue);
+      final rules = [
+        _rule('block', 'domain', 'block.example.org'),
+        _rule('proxy', 'domain', 'proxy.example.org'),
+        _rule('direct', 'ip', '198.51.100.10'),
+      ];
+      expect(
+        preview.profile.toJson(),
+        RouteProfile('VelumLab', 'rules', rules).toJson(),
+      );
+      final copy = exportHapp(preview.profile);
+      expect(_payload(copy)['DnsHosts'], isEmpty);
+      expect(jsonEncode(_payload(copy)), isNot(contains('.invalid')));
+      expect(
+        previewRoutingImport(copy, android: android).requiresHappConfirmation,
+        isFalse,
+      );
+      expect(importRouting(copy, android: android).rules, rules);
+    }
+  });
+
+  test('Manual review cannot hide incompatible rules or unknown fields', () {
+    final original = happClipboardLink();
+    final json = jsonEncode(happClipboardFixture);
+    for (final input in [
+      original.replaceFirst('/add/', '/onadd/'),
+      original.replaceFirst('happ:', 'incy:'),
+      json,
+      _link('happ', json.replaceFirst('{', '{"Geoipurl":"",')),
+      _link(
+        'happ',
+        json.replaceFirst(
+          '"DnsHosts":{',
+          '"DnsHosts":{"remote.invalid":"192.0.2.1",',
+        ),
+      ),
+      for (final key in happClipboardFixture.keys)
+        _link('happ', jsonEncode({...happClipboardFixture}..remove(key))),
+      for (final change in <Map<String, Object?>>[
+        {'GlobalProxy': 'false'},
+        {'DomainStrategy': 'IPIfNonMatch'},
+        {'FakeDNS': 'true'},
+        {'RouteOrder': 'direct-direct-proxy'},
+        {'Unknown': true},
+        {'RemoteDns': 'custom'},
+        {'UseChunkFiles': true},
+        {'LastUpdated': -1},
+        {'LastUpdated': 1700000000000},
+        {'LastUpdated': 1700000000.0},
+        {'LastUpdated': null},
+        {'Geoipurl': 'file:///path'},
+        {'Geositeurl': 'https://user@assets.invalid/geosite.dat'},
+        {'DomesticDNSType': 'DoU'},
+        {'RemoteDNSIP': '192.0.2.2'},
+        {'RemoteDNSDomain': 'http://remote.invalid/dns-query'},
+        {
+          'DnsHosts': {'remote.invalid': '192.0.2.1', 'domestic.invalid': {}},
+        },
+        {
+          'DirectIp': ['geoip:private'],
+        },
+        {
+          'ProxySites': ['geosite:category'],
+        },
+        {
+          'DirectSites': ['regexp:.*'],
+        },
+        {'BlockIp': List.filled(501, '192.0.2.1')},
+      ])
+        happClipboardLink(change),
+    ]) {
+      expect(
+        () => previewRoutingImport(input, android: false),
+        throwsFormatException,
+      );
+    }
+  });
+
   test('One inert routing header round-trips both export formats', () {
     final ips = RouteProfile('Тест', 'rules', [
       _rule('block', 'cidr', '192.0.2.0/24'),
