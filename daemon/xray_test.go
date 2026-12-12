@@ -3,13 +3,16 @@ package main
 import (
 	"velum/daemon/profile"
 
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -167,5 +170,67 @@ func TestBridgeAuthenticationAndLoopback(t *testing.T) {
 	encoded, _ := json.Marshal(cfg)
 	if !strings.Contains(string(encoded), "test-password") {
 		t.Fatal("bridge credentials not forwarded")
+	}
+}
+
+func freeAddress() (string, error) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	address := l.Addr().String()
+	err = l.Close()
+	return address, err
+}
+
+// The upstream VLESS test server has no SOCKS listener. Only this fixture
+// may use plain TCP readiness. Real clients must negotiate the bridge method.
+func startCompanion(executable, path, address string, logs *logBuffer) (*exec.Cmd, chan struct{}, error) {
+	cmd, done, err := startXrayContext(context.Background(), executable, path, address, logs, func(net.Conn) error { return nil })
+	if err != nil {
+		return nil, nil, errors.Join(err, stopProcess(cmd, done))
+	}
+	return cmd, done, nil
+}
+
+func TestXrayReadinessRequiresPasswordMethod(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply []byte
+		want  bool
+	}{
+		{"TCP only", nil, false},
+		{"HTTP instead of SOCKS", []byte("HT"), false},
+		{"anonymous SOCKS", []byte{5, 0}, false},
+		{"short reply", []byte{5}, false},
+		{"password method", []byte{5, 2}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			if err := client.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			go func() { result <- checkBridge(client); client.Close() }()
+			var greeting [3]byte
+			if _, err := io.ReadFull(server, greeting[:]); err != nil || greeting != [3]byte{5, 1, 2} {
+				t.Fatalf("bad greeting: %v", err)
+			}
+			if len(tc.reply) > 0 {
+				if _, err := server.Write(tc.reply); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(tc.reply) < 2 {
+				server.Close()
+			} else if n, err := server.Read(greeting[:]); n != 0 || err != io.EOF {
+				t.Fatalf("probe continued past negotiation: %d %v", n, err)
+			}
+			if err := <-result; (err == nil) != tc.want {
+				t.Fatalf("unexpected readiness: %v", err)
+			}
+		})
 	}
 }

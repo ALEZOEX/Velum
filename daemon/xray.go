@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
@@ -267,14 +268,25 @@ func stopProcess(cmd *exec.Cmd, done chan struct{}) error {
 		return fmt.Errorf("%s не завершился после принудительной остановки", filepath.Base(cmd.Path))
 	}
 }
-func startCompanion(executable, path, address string, logs *logBuffer) (*exec.Cmd, chan struct{}, error) {
-	cmd, done, err := startCompanionContext(context.Background(), executable, path, address, logs)
-	if err != nil {
-		return nil, nil, errors.Join(err, stopProcess(cmd, done))
+
+// A TCP accept alone also succeeds against an HTTP listener (including the
+// statistics API). Negotiate only the SOCKS5 authentication method. Never
+// send the bridge password or issue an outbound CONNECT during this probe.
+func checkBridge(conn net.Conn) error {
+	if _, err := conn.Write([]byte{5, 1, 2}); err != nil {
+		return err
 	}
-	return cmd, done, nil
+	var answer [2]byte
+	if _, err := io.ReadFull(conn, answer[:]); err != nil {
+		return err
+	}
+	if answer != [2]byte{5, 2} {
+		return errors.New("ожидался SOCKS5 с паролем")
+	}
+	return nil
 }
-func startCompanionContext(ctx context.Context, executable, path, address string, logs *logBuffer) (*exec.Cmd, chan struct{}, error) {
+
+func startXrayContext(ctx context.Context, executable, path, address string, logs *logBuffer, probe func(net.Conn) error) (*exec.Cmd, chan struct{}, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -288,21 +300,40 @@ func startCompanionContext(ctx context.Context, executable, path, address string
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	ready, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	dialer := net.Dialer{Timeout: 100 * time.Millisecond}
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
 		select {
-		case <-ctx.Done():
-			return cmd, done, ctx.Err()
+		case <-ready.Done():
+			return cmd, done, fmt.Errorf("Локальный прокси Xray не запустился: %w", ready.Err())
 		case <-done:
-			return nil, nil, errors.New("Xray завершился при запуске; проверьте журнал")
+			return nil, nil, errors.New("Xray завершился при запуске. Проверьте журнал")
+		case <-ticker.C:
+		}
+		connection, e := dialer.DialContext(ready, "tcp4", address)
+		if e != nil {
+			continue
+		}
+		if e = connection.SetDeadline(time.Now().Add(500 * time.Millisecond)); e == nil {
+			stop := context.AfterFunc(ready, func() { connection.Close() })
+			e = probe(connection)
+			stop()
+		}
+		connection.Close()
+		if ready.Err() != nil {
+			return cmd, done, ready.Err()
+		}
+		if e != nil {
+			return cmd, done, fmt.Errorf("Проверка локального прокси Xray не прошла: %w", e)
+		}
+		select {
+		case <-done:
+			return nil, nil, errors.New("Xray завершился при запуске. Проверьте журнал")
 		default:
+			return cmd, done, ready.Err()
 		}
-		connection, e := net.DialTimeout("tcp", address, 100*time.Millisecond)
-		if e == nil {
-			connection.Close()
-			return cmd, done, nil
-		}
-		time.Sleep(25 * time.Millisecond)
 	}
-	return cmd, done, errors.New("Локальный прокси Xray не запустился")
 }

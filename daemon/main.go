@@ -214,7 +214,11 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	}
 	var cfg, companionConfig map[string]any
 	var err error
-	var bridgeAddress string
+	proxyPort := req.Settings.ProxyPort
+	if proxyPort == 0 {
+		proxyPort = 2080
+	}
+	var bridgePort *localPort
 	activeInterface := s.interfaceName
 	if req.Settings.Interface != "" {
 		activeInterface = req.Settings.Interface
@@ -246,10 +250,12 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 				return errors.New("Для XHTTP в TUN не удалось автоматически определить физический интерфейс; укажите его в настройках")
 			}
 		}
-		bridgeAddress, err = freeAddress()
+		bridgePort, err = reserveLocalPort(proxyPort, true)
 		if err != nil {
 			return errors.New("Не удалось выделить локальный порт Xray")
 		}
+		defer bridgePort.release()
+		bridgeAddress := bridgePort.address
 		password, e := randomBridgePassword()
 		if e != nil {
 			return e
@@ -299,10 +305,12 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 			return err
 		}
 	}
-	address, err := freeAddress()
+	apiPort, err := reserveLocalPort(proxyPort, false)
 	if err != nil {
 		return errors.New("Не удалось выделить порт статистики")
 	}
+	defer apiPort.release()
+	address := apiPort.address
 	random := make([]byte, 32)
 	if _, err = rand.Read(random); err != nil {
 		return err
@@ -389,7 +397,10 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		if err := os.Rename(xrayCandidate, xrayPath); err != nil {
 			return err
 		}
-		child, exited, startErr := startCompanionContext(opCtx, s.xray, xrayPath, bridgeAddress, &s.logs)
+		if err := bridgePort.release(); err != nil {
+			return err
+		}
+		child, exited, startErr := startXrayContext(opCtx, s.xray, xrayPath, bridgePort.address, &s.logs, checkBridge)
 		s.mu.Lock()
 		s.xrayCmd, s.xrayDone = child, exited
 		s.mu.Unlock()
@@ -399,6 +410,9 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		if err = startXray(); err != nil {
 			return err
 		}
+	}
+	if err = apiPort.release(); err != nil {
+		return err
 	}
 	var done chan struct{}
 	if managedTUN {
@@ -463,10 +477,7 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	s.connectedAt = time.Now().UTC()
 	s.apiAddress = address
 	s.apiSecret = secret
-	s.proxyPort = req.Settings.ProxyPort
-	if s.proxyPort == 0 {
-		s.proxyPort = 2080
-	}
+	s.proxyPort = proxyPort
 	digest := sha256.Sum256([]byte(req.URI))
 	s.activeProfile = hex.EncodeToString(digest[:8])
 	s.endpoint = req.endpoint
@@ -520,15 +531,6 @@ func awaitCoreAPI(parent context.Context, address, secret string, coreDone, comp
 	}
 }
 
-func freeAddress() (string, error) {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	address := l.Addr().String()
-	err = l.Close()
-	return address, err
-}
 func decodeBody(w http.ResponseWriter, r *http.Request, target any) error {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 131072))
 	d.DisallowUnknownFields()
