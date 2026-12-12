@@ -1,6 +1,7 @@
 package geodata
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -29,9 +30,11 @@ type Store struct {
 	base    os.FileInfo
 	client  *http.Client
 	updates chan struct{}
-	// Windows may refuse to replace a file while readers have it open.
-	files sync.RWMutex
 }
+
+// API requests and connection preparation can open separate Store handles.
+// Hold this only during local I/O. Windows may refuse to replace open files.
+var cacheFiles sync.RWMutex
 
 // New opens an absolute, private directory, creating only the last component.
 // The caller owns the trusted parent path and its access policy, including
@@ -64,14 +67,29 @@ func (s *Store) Installed(ctx context.Context, id string) bool {
 	return err == nil
 }
 
-// Load reads the pinned version locally. No network request or fallback to
-// an older or unverified file is attempted.
+// Load never downloads. An explicitly approved predecessor remains usable
+// while a new pin is absent, including during a failed or cancelled upgrade.
 func (s *Store) Load(ctx context.Context, id string) (Set, error) {
 	src, ok := lookup(id)
 	if !ok {
 		return Set{}, ErrUnknown
 	}
-	return s.load(ctx, src)
+	set, _, err := s.active(ctx, src, previousCatalog[id])
+	return set, err
+}
+
+func (s *Store) active(ctx context.Context, current, previous source) (Set, Entry, error) {
+	set, err := s.load(ctx, current)
+	// A present but corrupt or unsafe current file must not cause a downgrade.
+	if err == ErrNotInstalled && previous.ID == current.ID &&
+		previous.Version != current.Version && previous.SHA256 != current.SHA256 {
+		current = previous
+		set, err = s.load(ctx, current)
+	}
+	if err != nil {
+		return Set{}, Entry{}, err
+	}
+	return set, current.Entry, nil
 }
 
 func (s *Store) load(ctx context.Context, src source) (Set, error) {
@@ -93,12 +111,15 @@ func (s *Store) load(ctx context.Context, src source) (Set, error) {
 }
 
 func (s *Store) read(src source) ([]byte, error) {
-	s.files.RLock()
-	defer s.files.RUnlock()
+	cacheFiles.RLock()
+	defer cacheFiles.RUnlock()
 	if !s.safeDir() {
 		return nil, ErrCache
 	}
-	name := filepath.Join(s.dir, src.SHA256+".json")
+	return readPrivate(filepath.Join(s.dir, src.SHA256+".json"), src.Size)
+}
+
+func readPrivate(name string, size int) ([]byte, error) {
 	before, err := os.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotInstalled
@@ -106,10 +127,7 @@ func (s *Store) read(src source) ([]byte, error) {
 	if err != nil || !before.Mode().IsRegular() || !private(before) {
 		return nil, ErrCache
 	}
-	if before.Size() != int64(src.Size) {
-		return nil, ErrIntegrity
-	}
-	file, err := os.Open(name)
+	file, err := openCacheFile(name)
 	if err != nil {
 		return nil, ErrCache
 	}
@@ -118,8 +136,15 @@ func (s *Store) read(src source) ([]byte, error) {
 	if err != nil || !os.SameFile(before, after) || !private(after) {
 		return nil, ErrCache
 	}
-	data, err := io.ReadAll(io.LimitReader(file, int64(src.Size)+1))
+	if after.Size() != int64(size) {
+		return nil, ErrIntegrity
+	}
+	data, err := io.ReadAll(io.LimitReader(file, int64(size)+1))
 	if err != nil {
+		return nil, ErrCache
+	}
+	final, err := os.Lstat(name)
+	if err != nil || !os.SameFile(after, final) || !private(final) {
 		return nil, ErrCache
 	}
 	return data, nil
@@ -180,9 +205,16 @@ func (s *Store) publish(ctx context.Context, src source, data []byte) error {
 		return ErrCache
 	}
 
-	s.files.Lock()
-	defer s.files.Unlock()
+	cacheFiles.Lock()
+	defer cacheFiles.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !s.safeDir() {
+		return ErrCache
+	}
+	staged, err := readPrivate(tmp.Name(), src.Size)
+	if err != nil || !bytes.Equal(staged, data) {
 		return ErrCache
 	}
 	path := filepath.Join(s.dir, src.SHA256+".json")
