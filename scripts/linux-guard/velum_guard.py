@@ -1,0 +1,417 @@
+"""Opt-in OUTPUT lock for an explicitly pinned Velum Linux TUN endpoint."""
+import argparse
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+TABLE = 'velum_guard'
+ROOT = Path('/run/velum-guard')
+ENV = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LC_ALL': 'C'}
+NS_GET_USERNS = 0xb701
+MAX_STATE = 16384
+
+
+def require_owner(kind):
+    with open('/proc/self/ns/' + kind, 'rb', buffering=0) as ns:
+        owner = fcntl.ioctl(ns, NS_GET_USERNS)
+        try:
+            if not os.path.samestat(os.fstat(owner), os.stat('/proc/self/ns/user')):
+                raise RuntimeError(f'unexpected {kind} namespace owner')
+        finally:
+            os.close(owner)
+
+
+def namespace():
+    info = os.stat('/proc/self/ns/net')
+    return f'{info.st_dev:x}-{info.st_ino:x}'
+
+
+def boot():
+    value = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    if not re.fullmatch('[a-f0-9-]{36}', value):
+        raise RuntimeError('missing kernel boot identifier')
+    return value
+
+
+def private_dir(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise RuntimeError('expected a private root directory')
+    if any(name.startswith('system.posix_acl_') for name in os.listxattr(path)):
+        raise RuntimeError('unexpected runtime directory ACL')
+
+
+def preflight():
+    if sys.platform != 'linux' or os.geteuid() != 0 or not sys.flags.isolated or not sys.flags.no_site:
+        raise RuntimeError('run the trusted Linux administrator copy with python3 -I -S')
+    for kind in ('net', 'mnt', 'pid'):
+        require_owner(kind)
+    mapping = Path('/proc/self/uid_map').read_text().split()
+    if mapping != ['0', '0', '4294967295'] and (
+            len(mapping) != 3 or mapping[0] != '0' or int(mapping[1]) <= 0 or mapping[2] != '1'):
+        raise RuntimeError('unexpected UID mapping')
+    # Refuse accidental execution from a user-writable checkout. Administrators
+    # must verify the source separately before starting any privileged Python.
+    script = Path(__file__).absolute()
+    for path in (script, *script.parents):
+        if path == Path('/') and mapping[1] != '0':
+            break  # In the isolated test only /run is owned by namespace root.
+        info = path.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
+            raise RuntimeError('use a trusted root-owned copy in a protected directory')
+    for kind in ('net', 'mnt'):
+        if not os.path.samefile('/proc/self/ns/' + kind, '/proc/1/ns/' + kind):
+            raise RuntimeError('run from the local system console in the initial namespaces')
+    run = Path('/run').lstat()
+    if not stat.S_ISDIR(run.st_mode) or run.st_uid != 0 or run.st_mode & 0o022:
+        raise RuntimeError('unsafe runtime directory')
+    dev = f'{os.major(run.st_dev)}:{os.minor(run.st_dev)}'
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        fields = line.split()
+        if fields[2:5] == [dev, '/', '/run'] and fields[fields.index('-') + 1] == 'tmpfs':
+            return
+    raise RuntimeError('expected /run on tmpfs')
+
+
+def open_private(path, limit):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > limit):
+        raise RuntimeError('invalid root-owned state file')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    current = os.fdopen(fd, 'rb')
+    if not os.path.samestat(info, os.fstat(fd)):
+        current.close()
+        raise RuntimeError('state file replaced')
+    return current
+
+
+def read_private(path, limit):
+    with open_private(path, limit) as current:
+        info = os.fstat(current.fileno())
+        data = current.read(limit + 1)
+    if len(data) != info.st_size or len(data) > limit:
+        raise RuntimeError('state size changed')
+    return json.loads(data)
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def journal_path():
+    return ROOT / f'net-{namespace()}.json'
+
+
+def read_journal():
+    try:
+        private_dir(ROOT)
+        record = read_private(journal_path(), MAX_STATE)
+    except FileNotFoundError:
+        return {'active': None}
+    checksum = record.pop('checksum')
+    if (record.get('version') != 1 or record.get('boot') != boot()
+            or record.get('namespace') != namespace() or checksum != digest(record)):
+        raise RuntimeError('journal identity or checksum mismatch')
+    return record
+
+
+def write_journal(active, **change):
+    ROOT.mkdir(mode=0o700, exist_ok=True)
+    private_dir(ROOT)
+    path = journal_path()
+    if active is None and not change:
+        path.unlink()
+    else:
+        state = dict(version=1, boot=boot(), namespace=namespace(), active=active, **change)
+        state['checksum'] = digest(state)
+        data = json.dumps(state).encode()
+        if len(data) > MAX_STATE:
+            raise RuntimeError('journal too large')
+        fd, name = tempfile.mkstemp(dir=ROOT, prefix='.pending-')
+        try:
+            with os.fdopen(fd, 'wb') as out:
+                os.fchmod(fd, 0o600)
+                out.write(data)
+                out.flush()
+                os.fsync(fd)
+            os.replace(name, path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+    parent = os.open(ROOT, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
+def ip(*args):
+    return json.loads(subprocess.check_output(['ip', '-j', *args], env=ENV, stderr=subprocess.PIPE, timeout=5))
+
+
+def endpoint(args):
+    addr = ipaddress.IPv4Address(args.endpoint)
+    if (addr.is_multicast or addr.is_reserved or addr.is_loopback or addr.is_link_local
+            or addr in ipaddress.IPv4Network('0.0.0.0/8') or addr in ipaddress.IPv4Network('172.28.0.0/30')
+            or not 1 <= args.port <= 65535 or args.port in (53, 67, 68, 853, 5353, 5355)
+            or args.protocol not in ('tcp', 'udp')):
+        raise ValueError('expected a numeric unicast VPN server and non-DNS transport port')
+    name = args.interface
+    if not re.fullmatch('[a-zA-Z][a-zA-Z0-9_.-]{0,14}', name) or name in ('lo', 'velum0'):
+        raise ValueError('invalid uplink interface name')
+    link, = ip('-d', 'link', 'show', 'dev', name)
+    if (link['ifname'] != name or 'UP' not in link['flags'] or 'LOWER_UP' not in link['flags']
+            or link['link_type'] != 'ether' or link.get('linkinfo', {}).get('info_kind') not in (None, 'veth')):
+        raise RuntimeError('expected active Ethernet or Wi-Fi uplink')
+    route, = ip('-4', 'route', 'get', str(addr), 'oif', name)
+    if route.get('dev') != name or route.get('type', 'unicast') != 'unicast' or not route.get('prefsrc'):
+        raise ValueError('server must have a unicast route through the selected uplink')
+    return {'interface': name, 'index': link['ifindex'], 'endpoint': str(addr), 'protocol': args.protocol,
+            'port': args.port, 'tun': None}
+
+
+def velum_tun():
+    # Match the nonpersistent FD-backed TUN against velumd's private F2 lease.
+    base = Path('/run/velum-tun')
+    private_dir(base)
+    folder = base / ('net-' + namespace())
+    private_dir(folder)
+    state = read_private(folder / 'journal.json', 1024 * 1024)
+    with open_private(folder / 'lock', 0) as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise RuntimeError('no active Velum TUN lease')
+    link, = ip('-d', 'link', 'show', 'dev', 'velum0')
+    info = link.get('linkinfo', {})
+    # tunPlanHash uses compact Go JSON for Kind and base64 Wire.
+    plan = json.dumps(state['Objects'], separators=(',', ':')).encode()
+    if (state['Version'] != 1 or state['Boot'] != boot() or state['Namespace'] != namespace()
+            or not re.fullmatch('[a-f0-9]{32}', state['Session'])
+            or not 1 <= len(state['Objects']) <= 2048 or state['Attempt'] != len(state['Objects'])
+            or state['Hash'] != hashlib.sha256(plan).hexdigest()
+            or link.get('ifalias') != 'velum:' + state['Session'] or 'UP' not in link['flags']
+            or info.get('info_kind') != 'tun' or info.get('info_data', {}).get('type') != 'tun'):
+        raise RuntimeError('expected active velum0 with matching Velum session')
+    return {'index': link['ifindex'], 'session': state['Session']}
+
+
+def meta(key, value):
+    return {'match': {'left': {'meta': {'key': key}}, 'op': '==', 'right': value}}
+
+
+def payload(protocol, field, value):
+    return {'match': {'left': {'payload': {'protocol': protocol, 'field': field}}, 'op': '==', 'right': value}}
+
+
+def rules(policy):
+    if policy is None:
+        return []
+    shared = {'family': 'inet', 'table': TABLE}
+
+    def allow(*matches):
+        return {'rule': dict(shared, chain='output', expr=[*matches, {'accept': None}])}
+
+    objects = [
+        {'table': {'family': 'inet', 'name': TABLE, 'comment': 'velum-' + digest(policy)}},
+        {'chain': dict(shared, name='output', type='filter', hook='output', prio=10, policy='drop')},
+        allow(meta('oifname', 'lo'), payload('ip', 'daddr', {'prefix': {'addr': '127.0.0.0', 'len': 8}})),
+        allow(meta('oifname', 'lo'), payload('ip6', 'daddr', '::1')),
+        allow(meta('oifname', policy['interface']), meta('oif', policy['index']), meta('skuid', 0),
+              payload('ip', 'daddr', policy['endpoint']), payload(policy['protocol'], 'dport', policy['port'])),
+    ]
+    if policy['tun'] is not None:
+        objects.append(allow(meta('oifname', 'velum0'), meta('oif', policy['tun']['index']),
+                             meta('oifkind', 'tun')))
+    return objects
+
+
+def nft(lock, *args, commands=None):
+    batch = None if commands is None else json.dumps({'nftables': commands})
+    # Keep the namespace lock through a pending commit even if this process dies.
+    result = subprocess.run(['nft', '-jan', *args], input=batch, text=True, capture_output=True,
+                            pass_fds=(lock,), env=ENV, check=False, timeout=5)
+    if result.returncode:
+        raise RuntimeError('nft command failed: ' + result.stderr.strip()[:400])
+    if commands is not None:
+        return []
+    entries = json.loads(result.stdout)['nftables']
+    if not entries or 'metainfo' not in entries[0]:
+        raise RuntimeError('incomplete nft listing')
+    return entries[1:]
+
+
+def snapshot(lock):
+    tables = nft(lock, 'list', 'tables', 'inet')
+    if not any(item['table']['name'] == TABLE for item in tables):
+        return []
+    objects = nft(lock, 'list', 'table', 'inet', TABLE)
+    if not objects or objects[0]['table']['name'] != TABLE:
+        raise RuntimeError('unconfirmed table identity')
+    return normalize_ifindices(objects)
+
+
+def normalize_ifindices(objects):
+    for obj in objects:
+        # nft prints an oif name while the interface exists and an index after
+        # deletion. Keep a separate oifname selector to constrain both.
+        for expr in obj.get('rule', {}).get('expr', []):
+            match = expr.get('match', {})
+            if match.get('left') == {'meta': {'key': 'oif'}}:
+                raw = str(match['right'])
+                match['right'] = int(raw) if raw.isdecimal() else socket.if_nametoindex(raw)
+    return objects
+
+
+def matches(objects, policy):
+    if policy is None:
+        return not objects
+    normalized = []
+    for obj in objects:
+        if len(obj) != 1:
+            return False
+        key, value = next(iter(obj.items()))
+        if type(value.get('handle')) is not int:
+            return False
+        normalized.append({key: {k: v for k, v in value.items() if k != 'handle'}})
+    return normalized == rules(policy)
+
+
+def verified(objects, active):
+    if active is None:
+        return not objects
+    return digest(objects) == active['receipt'] and matches(objects, active['policy'])
+
+
+def report(policy):
+    if policy is None:
+        return {'state': 'disabled'}
+    present = dict(socket.if_nameindex())
+    tun = policy['tun']
+    selected = tun is not None and present.get(tun['index']) == 'velum0'
+    if selected and velum_tun() != tun:
+        raise RuntimeError('TUN identity no longer matches the recorded session')
+    return {'state': 'locked', 'interface': policy['interface'], 'endpoint': policy['endpoint'],
+            'protocol': policy['protocol'], 'port': policy['port'],
+            'uplinkPresent': present.get(policy['index']) == policy['interface'],
+            'tunPresent': selected}
+
+
+def reconcile(objects, active, target):
+    # No nft mutation during recovery. Each target has a new random nonce,
+    # committed in the private journal before its marker can appear in nft.
+    if matches(objects, target):
+        committed = None if target is None else {'policy': target, 'receipt': digest(objects)}
+    elif verified(objects, active):
+        committed = active
+    else:
+        raise RuntimeError('table differs from both journal states, refusing recovery')
+    write_journal(committed)
+    return report(committed and committed['policy'])
+
+
+def transaction(objects, target):
+    commands = []
+    if objects:
+        commands.append({'delete': {'table': {'family': 'inet', 'handle': objects[0]['table']['handle']}}})
+    for item in rules(target):
+        commands.append({'create' if 'table' in item else 'add': item})
+    return commands
+
+
+def manage(args, lock):
+    state = read_journal()
+    active = state['active']
+    objects = snapshot(lock)
+    if 'pending' in state:
+        if args.operation != 'recover':
+            raise RuntimeError('unfinished transaction, run recover before proceeding')
+        return reconcile(objects, active, state['pending'])
+    if not verified(objects, active):
+        raise RuntimeError('missing or altered table or ownership journal, refusing operation')
+    current = active and active['policy']
+    if args.operation in ('status', 'recover'):
+        return report(current)
+    if args.operation in ('plan', 'enable', 'set-endpoint'):
+        if (args.operation == 'set-endpoint') != bool(active):
+            raise RuntimeError('enable requires an empty slot and set-endpoint requires an active guard')
+        if any(name == 'velum0' for _, name in socket.if_nameindex()):
+            raise RuntimeError('disconnect the current tunnel before changing the endpoint')
+        target = endpoint(args)
+        if current and (current['interface'], current['index']) != (target['interface'], target['index']):
+            raise RuntimeError('uplink identity changed')
+    elif args.operation == 'allow-tun':
+        if not current:
+            raise RuntimeError('enable the guard first')
+        if not report(current)['uplinkPresent']:
+            raise RuntimeError('uplink identity changed')
+        if current['tun'] and current['tun']['index'] in dict(socket.if_nameindex()):
+            raise RuntimeError('previous TUN index is still present')
+        target = dict(current, tun=velum_tun())
+    else:
+        if args.operation != 'disable':
+            raise ValueError('unknown operation')
+        if not current:
+            return report(None)
+        target = None
+    if target:
+        target['nonce'] = secrets.token_hex(16)
+    commands = transaction(objects, target)
+    nft(lock, '-c', '-f', '-', commands=commands)
+    if args.operation == 'plan':
+        return dict(report(target), state='preview')
+    write_journal(active, pending=target)
+    try:
+        # One atomic batch. Deletion is by the verified table handle only.
+        nft(lock, '-f', '-', commands=commands)
+        actual = snapshot(lock)
+        if not matches(actual, target):
+            raise RuntimeError('kernel result differs from the requested policy')
+        return reconcile(actual, active, target)
+    except Exception as error:
+        raise RuntimeError(f'unconfirmed change, run recover: {error}') from error
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    sub = parser.add_subparsers(dest='operation', required=True)
+    for name in ('plan', 'enable', 'set-endpoint', 'allow-tun', 'status', 'recover', 'disable'):
+        command = sub.add_parser(name, allow_abbrev=False)
+        if name in ('plan', 'enable', 'set-endpoint'):
+            command.add_argument('--interface', required=True)
+            command.add_argument('--endpoint', required=True)
+            command.add_argument('--protocol', choices=('tcp', 'udp'), required=True)
+            command.add_argument('--port', type=int, required=True)
+        if name == 'enable':
+            command.add_argument('--confirm-network-lock', action='store_true', required=True,
+                                 help='block all other host IP output, including remote administration')
+    args = parser.parse_args()
+    if args.operation in ('enable', 'set-endpoint') and any(os.environ.get(name) for name in
+                                                           ('SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY')):
+        parser.error('network lock requires a local console')
+    preflight()
+    os.umask(0o077)
+    with open('/proc/self/ns/net', 'rb', buffering=0) as namespace_fd:
+        fcntl.flock(namespace_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = manage(args, namespace_fd.fileno())
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError, IndexError,
+            AttributeError) as error:
+        sys.exit(f'guard: {error}')

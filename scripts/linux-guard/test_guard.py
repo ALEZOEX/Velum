@@ -156,6 +156,173 @@ def rotate(old, target):
     print(f'PASS rotated {old} to {target}, previous UDP socket now blocked', flush=True)
 
 
+SYSTEM_TABLE = 'velum_guard'
+SYSTEM_SCRIPT = Path('/run/velum_guard.py')
+# Instrument the test child only. Kill it while the journal is pending,
+# either immediately before nft or after the kernel has accepted the batch.
+CRASH = """
+import os, runpy, signal, sys
+side = sys.argv[1]
+sys.argv = sys.argv[2:]
+main = runpy.run_path(sys.argv[0])['main']
+nft = main.__globals__['nft']
+def interrupt(lock, *args, **kwargs):
+    if args == ('-f', '-') and side == 'before':
+        os.kill(os.getpid(), signal.SIGKILL)
+    result = nft(lock, *args, **kwargs)
+    if args == ('-f', '-') and side == 'after':
+        os.kill(os.getpid(), signal.SIGKILL)
+    return result
+main.__globals__['nft'] = interrupt
+main()
+"""
+
+
+def system_guard(*args, reject=False, crash=None):
+    require_lab()
+    require_owner('mnt')
+    cmd = [sys.executable, '-I', '-S']
+    if crash:
+        cmd += ['-c', CRASH, crash]
+    env = {key: value for key, value in os.environ.items() if not key.startswith('SSH_')}
+    result = subprocess.run([*cmd, str(SYSTEM_SCRIPT), *args], env=env, check=False,
+                            timeout=12, capture_output=True, text=True)
+    if crash:
+        assert result.returncode == -9, result.stderr
+    elif reject:
+        assert result.returncode in (1, 2) and not result.stdout and 'Traceback' not in result.stderr, result
+    else:
+        assert result.returncode == 0, (args[0], result.stderr)
+        return json.loads(result.stdout)
+    return None
+
+
+def check_system_guard(start_daemon, api, established, baseline):
+    require_lab()
+    require_owner('mnt')
+    receipt_file()  # Confirm the fixture's private tmpfs before writing the test copy.
+    with SYSTEM_SCRIPT.open('xb') as script:
+        script.write((HERE / 'velum_guard.py').read_bytes())
+    ctl = system_guard
+    options = ['--interface', 'lab0', *ENABLE[1:]]
+    enable = ['enable', '--confirm-network-lock', *options]
+    rotate_to = ['set-endpoint', *[ALTERNATE if x == ENDPOINT else x for x in options]]
+    SYSTEM_SCRIPT.chmod(0o666)
+    ctl('status', reject=True)
+    SYSTEM_SCRIPT.chmod(0o600)
+    assert ctl('status') == {'state': 'disabled'}
+    run('nft', 'add', 'table', 'inet', SYSTEM_TABLE)
+    foreign = table(SYSTEM_TABLE)
+    for action in (enable, ['disable'], ['recover']):
+        ctl(*action, reject=True)
+        assert table(SYSTEM_TABLE) == foreign
+    run('nft', 'delete', 'table', 'inet', SYSTEM_TABLE)
+    ctl('enable', *options, reject=True)
+    for bad in ('127.0.0.1', '224.0.0.1', '198.18.0.1', '198.18.0.255', '172.28.0.1', 'vpn.invalid', '::1'):
+        ctl(*[bad if x == ENDPOINT else x for x in enable], reject=True)
+    for bad in ('0', '53', '853', '65536'):
+        ctl(*enable[:-1], bad, reject=True)
+    assert ctl('plan', *options)['state'] == 'preview'
+    assert ctl('status') == {'state': 'disabled'}
+    ctl(*enable, crash='before')
+    assert ctl('recover') == {'state': 'disabled'}
+    ctl(*enable, crash='after')
+    expect_drop(lambda: established.send(b'pending'))
+    ctl('disable', reject=True)
+    run('nft', 'add', 'rule', 'inet', SYSTEM_TABLE, 'output', 'drop')
+    changed = table(SYSTEM_TABLE)
+    ctl('recover', reject=True)
+    assert table(SYSTEM_TABLE) == changed
+    # Undo exactly the test's own added rule, leaving all other handles intact.
+    handle = json.loads(changed)['nftables'][-1]['rule']['handle']
+    run('nft', 'delete', 'rule', 'inet', SYSTEM_TABLE, 'output', 'handle', str(handle))
+    assert ctl('recover')['state'] == 'locked'
+    journal, = Path('/run/velum-guard').glob('net-*.json')
+    saved = journal.read_bytes()
+    journal.chmod(0o644)
+    ctl('disable', reject=True)
+    journal.chmod(0o600)
+    journal.write_bytes(saved.replace(b'8443', b'8444'))
+    ctl('recover', reject=True)
+    journal.write_bytes(saved)
+    copy = journal.with_suffix('.copy')
+    os.link(journal, copy)
+    ctl('disable', reject=True)
+    journal.unlink()
+    journal.symlink_to(copy)
+    ctl('disable', reject=True)
+    journal.unlink()
+    copy.rename(journal)
+    with open('/proc/self/ns/net', 'rb', buffering=0) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        ctl('disable', reject=True)
+    blocked_paths(established)
+    print('PASS administrator CLI: explicit opt-in, collisions, tampering, lock and interrupted enable', flush=True)
+
+    for server in (ENDPOINT, ALTERNATE):
+        if server == ALTERNATE:
+            ctl(*rotate_to, crash='before')
+            assert ctl('recover')['endpoint'] == ENDPOINT
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as old:
+                old.connect((ENDPOINT, 8443))
+                old.send(b'allowed')
+                ctl(*rotate_to, crash='after')
+                expect_drop(lambda: old.send(b'revoked'))
+            assert ctl('recover')['endpoint'] == ALTERNATE
+            updated = journal.read_bytes()
+            journal.write_bytes(saved)
+            ctl('disable', reject=True)
+            journal.write_bytes(updated)
+        daemon = start_daemon()
+        try:
+            wait_for(lambda: api('status'), daemon)
+            result = api('connect', {'uri': f'hy2://velum-local-test@{server}:8443?sni=localhost'})
+            assert result['state'] == 'running', result
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                expect_drop(lambda: probe.sendto(b'unselected', (ORIGIN, 8080)), 'tun_')
+            ctl(*rotate_to, reject=True)
+            if server == ENDPOINT:
+                link, = json.loads(run('ip', '-j', '-d', 'link', 'show', 'dev', 'velum0'))
+                run('ip', 'link', 'set', 'dev', 'velum0', 'alias', 'unrelated-test-tun')
+                try:
+                    ctl('allow-tun', reject=True)
+                finally:
+                    run('ip', 'link', 'set', 'dev', 'velum0', 'alias', link['ifalias'])
+                ctl('allow-tun', crash='after')
+                assert ctl('recover')['tunPresent']
+            else:
+                assert ctl('allow-tun')['tunPresent']
+            assert network.http_proof(ORIGIN, 'locked')['peer'] == ORIGIN
+            assert network.http_proof(ORIGIN6, 'locked')['peer'] == ORIGIN6
+            check_dns()
+            daemon.kill()
+            assert daemon.wait(timeout=8) == -9
+            wait_for(lambda: network.routing_snapshot() == baseline)
+            status = ctl('status')
+            assert status['state'] == 'locked' and not status['tunPresent']
+            blocked_paths(established)
+        finally:
+            network.stop(daemon)
+        print(f'PASS administrator CLI: {server}, TUN ownership, HTTP4/6, DNS, daemon SIGKILL', flush=True)
+    ctl('disable', crash='before')
+    assert ctl('recover')['state'] == 'locked'
+    ctl('disable', crash='after')
+    assert ctl('recover') == {'state': 'disabled'} and not journal.exists()
+    assert network.http_proof(ORIGIN, 'restored')['peer'] == '198.18.0.1'
+    assert network.http_proof(ORIGIN6, 'restored')['peer'] == 'fd00:18::1'
+    print('PASS administrator CLI: interrupted disable and explicit recovery', flush=True)
+    assert ctl('enable', '--confirm-network-lock', '--interface', 'lab0', '--endpoint', ORIGIN,
+               '--protocol', 'tcp', '--port', '8080')['state'] == 'locked'
+    assert network.http_proof(ORIGIN, 'tcp-only')['peer'] == '198.18.0.1'
+    expect_drop(lambda: established.send(b'wrong-transport'))
+    assert ctl('set-endpoint', *options)['endpoint'] == ENDPOINT
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as revoked:
+        revoked.settimeout(.2)
+        expect_drop(lambda: revoked.connect((ORIGIN, 8080)))
+    assert ctl('disable') == ctl('status') == {'state': 'disabled'}
+    print('PASS administrator CLI: TCP exception, UDP denied, atomic endpoint swap and disable', flush=True)
+
+
 def check_guard(folder, bindir):
     baseline = network.routing_snapshot()
     assert network.http_proof(ORIGIN, 'before')['peer'] == '198.18.0.1'
@@ -212,6 +379,12 @@ def check_guard(folder, bindir):
             with network.HTTP.open(request, timeout=20) as response:
                 return json.load(response)
 
+        def start_daemon():
+            with (folder / 'daemon.log').open('a') as log:
+                return subprocess.Popen([str(bindir / 'velumd'), '--tun', '--interface', 'lab0',
+                                           '--core', str(network.CORE), '--token-file', str(token_file)],
+                                          stdout=log, stderr=log, env=env)
+
         guard('disable', receipt)
         managed(*ENABLE)
         check_receipt()
@@ -224,10 +397,7 @@ def check_guard(folder, bindir):
                 rotate(server, target)
                 server = target
             original = [obj for obj in json.loads(table(TABLE))['nftables'] if 'velum0' not in json.dumps(obj)]
-            with (folder / 'daemon.log').open('a') as log:
-                daemon = subprocess.Popen([str(bindir / 'velumd'), '--tun', '--interface', 'lab0',
-                                           '--core', str(network.CORE), '--token-file', str(token_file)],
-                                          stdout=log, stderr=log, env=env)
+            daemon = start_daemon()
             try:
                 wait_for(lambda: api('status'), daemon)
                 result = api('connect', {'uri': f'hy2://velum-local-test@{server}:8443?sni=localhost'})
@@ -272,6 +442,8 @@ def check_guard(folder, bindir):
             revoked.settimeout(.2)
             expect_drop(lambda: revoked.connect((ORIGIN, 8080)))
         guard('disable', resumed)
+        check_system_guard(start_daemon, api, established, baseline)
+        assert table('foreign_lab') == foreign
         new = guard(*ENABLE)
         guard('disable', selected, reject=True)
         assert guard('status', new) == 'verified'

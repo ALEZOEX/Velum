@@ -14,12 +14,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+from velum_guard import normalize_ifindices, require_owner
+
 TABLE = 'velum_guard_lab'
 CHAIN = 'output'
 RECEIPT_SIZE = 32 + 1 + 64
 COMMAND_ENV = {'PATH': os.defpath + ':/usr/sbin:/sbin', 'LC_ALL': 'C'}
-# Linux nsfs.h _IO(0xb7, 0x1)
-NS_GET_USERNS = 0xb701
 
 
 def require_lab():
@@ -29,19 +29,6 @@ def require_lab():
     if len(mapping) != 3 or mapping[0] != '0' or int(mapping[1]) <= 0 or mapping[2] != '1':
         raise RuntimeError('requires one non-root UID mapped to namespace root')
     require_owner('net')
-
-
-def require_owner(kind):
-    ns = os.open('/proc/self/ns/' + kind, os.O_RDONLY)
-    try:
-        owner = fcntl.ioctl(ns, NS_GET_USERNS)
-        try:
-            if not os.path.samestat(os.fstat(owner), os.stat('/proc/self/ns/user')):
-                raise RuntimeError(f'{kind} namespace does not belong to this isolated user namespace')
-        finally:
-            os.close(owner)
-    finally:
-        os.close(ns)
 
 
 def nft(*args, batch=None):
@@ -72,14 +59,7 @@ def marker(nonce):
 
 
 def receipt(objects, nonce):
-    # nft renders meta oif as a name while a link exists, then as its
-    # numeric index after deletion. Keep oifname as a separate selector.
-    for obj in objects:
-        for expr in obj.get('rule', {}).get('expr', []):
-            match = expr.get('match', {})
-            if match.get('left') == {'meta': {'key': 'oif'}}:
-                raw = str(match['right'])
-                match['right'] = int(raw) if raw.isdecimal() else socket.if_nametoindex(raw)
+    normalize_ifindices(objects)
     net = os.stat('/proc/self/ns/net')
     encoded = json.dumps([net.st_dev, net.st_ino, objects], sort_keys=True).encode()
     return nonce + '.' + hashlib.sha256(encoded).hexdigest()
