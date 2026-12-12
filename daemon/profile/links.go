@@ -1,6 +1,8 @@
 package profile
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -68,17 +70,23 @@ func Outbound(raw string) (map[string]any, error) {
 	if err != nil {
 		return nil, errors.New("Некорректные параметры ссылки")
 	}
-	allowed := "|security|type|flow|sni|peer|fp|pbk|sid|encryption|alpn|host|path|serviceName|mode|headerType|"
+	switch u.Scheme {
+	case "vless", "vmess", "trojan", "hysteria2", "hy2", "https":
+		if err = normalizeSNI(q); err != nil {
+			return nil, err
+		}
+	}
+	allowed := "|security|type|flow|sni|fp|pbk|sid|encryption|alpn|host|path|serviceName|mode|headerType|"
 	switch u.Scheme {
 	case "hysteria2", "hy2":
-		allowed = "|sni|peer|alpn|obfs|obfs-password|"
+		allowed = "|sni|alpn|obfs|obfs-password|"
 	case "ss":
 		allowed = "|"
 	case "socks", "socks5", "http", "https":
 		allowed = "|sni|"
 	}
 	for key, values := range q {
-		if !strings.Contains(allowed, "|"+key+"|") || len(values) != 1 {
+		if strings.Contains(key, "|") || !strings.Contains(allowed, "|"+key+"|") || len(values) != 1 {
 			return nil, errors.New("Ссылка содержит неподдерживаемый или повторный параметр")
 		}
 	}
@@ -168,7 +176,7 @@ func Outbound(raw string) (map[string]any, error) {
 			}
 		}
 		if u.Scheme == "https" {
-			out["tls"] = map[string]any{"enabled": true, "server_name": u.Hostname()}
+			out["tls"] = map[string]any{"enabled": true, "server_name": cmp.Or(q.Get("sni"), u.Hostname())}
 		}
 	default:
 		return nil, errors.New("Протокол не поддерживается: используйте VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, SOCKS5 или HTTP")
@@ -195,9 +203,6 @@ func applyLinkTLS(out map[string]any, q url.Values, defaultTLS bool) error {
 	}
 	tls := map[string]any{"enabled": true}
 	sni := q.Get("sni")
-	if sni == "" {
-		sni = q.Get("peer")
-	}
 	if sni != "" {
 		tls["server_name"] = sni
 	}
@@ -257,15 +262,43 @@ func applyTransport(out map[string]any, q url.Values) error {
 	out["transport"] = t
 	return nil
 }
+
+// Decoding directly to a map would silently discard a repeated SNI or
+// endpoint. Keep the existing string/number conversion for unique fields.
+func vmessFields(data []byte) (map[string]json.RawMessage, error) {
+	invalid := errors.New("Некорректный VMess JSON")
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return nil, invalid
+	}
+	fields := make(map[string]json.RawMessage)
+	for dec.More() {
+		token, err := dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || fields[key] != nil {
+			return nil, invalid
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return nil, invalid
+		}
+		fields[key] = value
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') || len(bytes.Trim(data[dec.InputOffset():], " \t\r\n")) != 0 {
+		return nil, invalid
+	}
+	return fields, nil
+}
+
 func vmessOutbound(raw string) (map[string]any, error) {
 	body := strings.SplitN(strings.TrimPrefix(raw, "vmess://"), "#", 2)[0]
 	data, err := decodeBase64(body)
 	if err != nil {
 		return nil, err
 	}
-	var v map[string]json.RawMessage
-	if json.Unmarshal(data, &v) != nil {
-		return nil, errors.New("Некорректный VMess JSON")
+	v, err := vmessFields(data)
+	if err != nil {
+		return nil, err
 	}
 	str := func(key string) string {
 		var s string
@@ -293,7 +326,20 @@ func vmessOutbound(raw string) (map[string]any, error) {
 		}
 		out["alter_id"] = n
 	}
-	q := url.Values{"type": {str("net")}, "host": {str("host")}, "path": {str("path")}, "sni": {str("sni")}, "fp": {str("fp")}, "alpn": {str("alpn")}}
+	q := url.Values{"type": {str("net")}, "host": {str("host")}, "path": {str("path")}, "fp": {str("fp")}, "alpn": {str("alpn")}}
+	for key, field := range v {
+		if !sniKey(key) {
+			continue
+		}
+		var value string
+		if json.Unmarshal(field, &value) != nil {
+			return nil, errors.New("Некорректный SNI VMess")
+		}
+		q.Set(key, value)
+	}
+	if err = normalizeSNI(q); err != nil {
+		return nil, err
+	}
 	if q.Get("type") == "grpc" {
 		q.Set("serviceName", str("path"))
 	}

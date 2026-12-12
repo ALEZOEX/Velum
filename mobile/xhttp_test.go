@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/core"
 	"velum/daemon/profile"
 )
 
@@ -68,6 +71,56 @@ func xhttpBody(extra string) []byte {
 	r := request{URI: "vless://00000000-0000-4000-8000-000000000001@example.org:443?security=tls&type=xhttp&path=%2Fa" + extra, Settings: profile.ConnectionSettings{Mode: "tun", MTU: 1400}}
 	data, _ := json.Marshal(r)
 	return data
+}
+
+// Read Xray's parsed stream settings without creating a core or a socket.
+func TestAndroidXHTTPParsedIdentity(t *testing.T) {
+	for _, query := range []string{
+		"security=tls&sni=&serverName=front.invalid",
+		"security=reality&SNI=front.invalid&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd",
+	} {
+		body, err := json.Marshal(request{
+			URI:      "vless://00000000-0000-4000-8000-000000000001@origin.invalid:443?type=xhttp&host=cdn.invalid&" + query,
+			Settings: profile.ConnectionSettings{Mode: "tun", MTU: 1400},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if endpoint(body) != "origin.invalid" {
+			t.Fatal("the TLS identity replaced the physical endpoint")
+		}
+		r, err := parseRequest(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := profile.ParseXHTTP(r.URI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := p.AndroidConfig(netip.MustParseAddr("2001:db8::1"), 18080)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := core.LoadConfig("json", bytes.NewReader(wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sender, err := parsed.Outbound[0].SenderSettings.GetInstance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		security, err := sender.(*proxyman.SenderConfig).StreamSettings.GetEffectiveSecuritySettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name, ok := security.(interface{ GetServerName() string }); !ok || name.GetServerName() != "front.invalid" {
+			t.Fatal("Xray lost the TLS identity after IP pinning")
+		}
+	}
 }
 
 func TestXHTTPPrepareAndClose(t *testing.T) {

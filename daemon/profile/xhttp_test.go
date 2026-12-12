@@ -24,6 +24,8 @@ func TestParseXHTTP(t *testing.T) {
 		{"invalid UUID", strings.Replace(link, "8000", "xyz", 1)},
 		{"repeated transport", link + "&type=tcp"},
 		{"repeated SNI", link + "&sni=a&sni=b"},
+		{"ambiguous aliases", link + "&security=tls&sni=one.invalid&serverName=two.invalid"},
+		{"empty Reality SNI", link + "&security=reality&sni=&peer=&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
 		{"bad query escaping", link + "&host=%ZZ"},
 		{"unknown parameter", link + "&insecure=1"},
 		{"unknown mode", link + "&mode=other"},
@@ -43,6 +45,10 @@ func TestXHTTPProfile_AndroidConfig(t *testing.T) {
 		{"default SNI", "security=tls", "tls", "origin.invalid", "192.0.2.1"},
 		{"peer", "security=tls&peer=peer.invalid", "tls", "peer.invalid", "2001:db8::1"},
 		{"explicit SNI", "security=tls&sni=tls.invalid&peer=peer.invalid", "tls", "tls.invalid", "192.0.2.2"},
+		{"TLS alias", "security=tls&serverName=tls.invalid&peer=peer.invalid", "tls", "tls.invalid", "192.0.2.3"},
+		{"empty SNI", "security=tls&sni=&server_name=&peer=", "tls", "origin.invalid", "2001:db8::2"},
+		{"empty SNI with peer", "security=tls&sni=&PEER=peer.invalid", "tls", "peer.invalid", "192.0.2.4"},
+		{"Reality alias", "security=reality&sni=&server_name=front.invalid&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "reality", "front.invalid", "2001:db8::3"},
 		{"Reality", "security=reality&sni=front.invalid&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd", "reality", "front.invalid", "2001:db8::2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
