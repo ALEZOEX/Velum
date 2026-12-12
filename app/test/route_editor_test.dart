@@ -236,4 +236,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Набор не установлен'), findsOneWidget);
   });
+
+  testWidgets(
+    'a malformed local value is masked and its action survives repair',
+    (tester) async {
+      await mount(tester);
+      await client.saveSettings({
+        'routeMode': 'rules',
+        'rules': [
+          {
+            'type': 'domain',
+            'value': 'https://sensitive.invalid',
+            'action': 'block',
+          },
+        ],
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining('В старых правилах'), findsOneWidget);
+      expect(find.textContaining('sensitive'), findsNothing);
+      await tap(tester, find.byTooltip('Изменить правило №1'));
+      expect(find.textContaining('sensitive'), findsNothing);
+      await input(tester, 'Домен и поддомены', 'example.org');
+      await button(tester, 'Сохранить');
+      expect(client.settings['rules'][0], {
+        'type': 'domain',
+        'value': 'example.org',
+        'action': 'block',
+      });
+      expect(find.textContaining('В старых правилах'), findsNothing);
+      await action(tester, 'Создать профиль');
+      await input(tester, 'Имя профиля', 'Тест');
+      await button(tester, 'Сохранить');
+      expect(client.settings['routeProfile'], 'Тест');
+      expect(client.settings['rules'], isEmpty);
+      await button(tester, 'Тест');
+      await button(tester, 'Основной');
+      expect(client.settings['rules'][0]['value'], 'example.org');
+    },
+  );
 }
