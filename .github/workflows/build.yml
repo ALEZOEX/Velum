@@ -146,6 +146,38 @@ jobs:
             dist/${{ matrix.archive }}
             dist/${{ matrix.archive }}.sha256
 
+  # The native Windows build and the cross-build are not byte-identical.
+  # Probe the exact release archive on a new VM per case, without rebuilding.
+  windows-package-runtime:
+    name: ZIP runtime / ${{ matrix.case }}
+    needs: desktop
+    if: github.event_name == 'push' && github.ref == 'refs/heads/integration/desktop-alpha'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [proxy, wintun]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-windows
+          path: ${{ runner.temp }}/velum-package
+      - name: Verify the ZIP and run the guarded Windows fixture
+        run: python -I scripts/tests/windows_runtime.py --disposable-ci --from-package ${{ matrix.case }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-zip-${{ matrix.case }}
+          path: ${{ runner.temp }}/velum-runtime-${{ matrix.case }}.json
+          if-no-files-found: error
+
   # Preserve the additional distribution builds on tags and manual builds.
   # Each integration push also runs the Linux compatibility matrix in check.yml.
   linux-compatibility:

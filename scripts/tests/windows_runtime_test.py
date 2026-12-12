@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Offline tests for Windows VM gates, route scopes and fixture configuration."""
 from copy import deepcopy
+import hashlib
 import os
+from pathlib import Path
+import tempfile
+import zipfile
 import unittest
 from unittest.mock import patch
 
@@ -29,6 +33,40 @@ class WindowsRuntimeTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'Refusing'):
                 runtime.check_vm()
             ps.assert_not_called()
+
+    def test_packaged_probe_rejects_other_workflow_before_windows_calls(self):
+        with patch.dict(os.environ, {
+            'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
+            'RUNNER_OS': 'Windows', 'RUNNER_ARCH': 'X64', 'GITHUB_EVENT_NAME': 'push',
+            'GITHUB_REF': 'refs/heads/integration/desktop-alpha', 'GITHUB_WORKFLOW': 'Windows runtime',
+        }, clear=True), patch.object(runtime.sys, 'platform', 'win32'):
+            with self.assertRaisesRegex(RuntimeError, 'Refusing'):
+                runtime.check_vm(from_package=True)
+
+    def test_stages_only_the_two_engines_after_verifying_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            archive = temp / 'velum-package/velum-windows-x64.zip'
+            archive.parent.mkdir()
+            with zipfile.ZipFile(archive, 'w') as package:
+                package.writestr('bin/velumd.exe', b'daemon')
+                package.writestr('bin/sing-box.exe', b'core')
+                package.writestr('bin/other.dll', b'excluded')
+                package.writestr('../outside.exe', b'excluded')
+            check = archive.with_suffix('.zip.sha256')
+            check.write_text('0' * 64 + '  ' + archive.name)
+            with self.assertRaisesRegex(RuntimeError, 'checksum'):
+                runtime.stage_packaged_engines(temp)
+            dest = temp / 'velum-windows-runtime'
+            self.assertFalse(dest.exists())
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            check.write_text(digest + '  ' + archive.name)
+            self.assertEqual(runtime.stage_packaged_engines(temp), digest)
+            self.assertEqual({p.name: p.read_bytes() for p in dest.iterdir()},
+                             {'velumd.exe': b'daemon', 'sing-box.exe': b'core'})
+            self.assertFalse((temp / 'outside.exe').exists())
+            with self.assertRaises(FileExistsError):
+                runtime.stage_packaged_engines(temp)
 
     def test_clean_baseline_and_new_on_link_route(self):
         runtime.check_baseline(self.before)

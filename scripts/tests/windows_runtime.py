@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 
 LOOPBACK = '127.0.0.1'
 API_PORT = 27841
@@ -41,10 +42,10 @@ def powershell(script):
     return json.loads(result)
 
 
-def check_vm():
+def check_vm(from_package=False):
     expected = {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
                 'RUNNER_OS': 'Windows', 'RUNNER_ARCH': 'X64', 'GITHUB_EVENT_NAME': 'push',
-                'GITHUB_REF': 'refs/heads/integration/desktop-alpha', 'GITHUB_WORKFLOW': 'Windows runtime'}
+                'GITHUB_REF': 'refs/heads/integration/desktop-alpha', 'GITHUB_WORKFLOW': 'Build' if from_package else 'Windows runtime'}
     require(sys.platform == 'win32' and all(os.getenv(k) == v for k, v in expected.items()),
             'Refusing to run outside the Windows integration workflow')
     require(ctypes.windll.shell32.IsUserAnAdmin(), 'This disposable VM must be elevated')
@@ -305,14 +306,34 @@ def test_proxy(core, daemon, directory, checks):
             checks.append('real HTTP proxy and ' + ('job cleanup after daemon kill' if crash else 'normal disconnect'))
 
 
-def run(case):
-    check_vm()
+def stage_packaged_engines(temp):
+    archive = temp / 'velum-package/velum-windows-x64.zip'
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    checksum = archive.with_suffix('.zip.sha256').read_text(encoding='ascii').split()
+    require(checksum == [digest, archive.name], 'Unexpected Windows ZIP checksum or filename')
+    # Never extract arbitrary paths, GUI code or DLLs into the test directory.
+    destination = temp / 'velum-windows-runtime'
+    with zipfile.ZipFile(archive) as package:
+        members = ('bin/velumd.exe', 'bin/sing-box.exe')
+        for name in members:
+            require(package.namelist().count(name) == 1, 'Missing or duplicate packaged executable')
+        destination.mkdir()
+        for name in members:
+            with (destination / Path(name).name).open('xb') as output:
+                output.write(package.read(name))
+    return digest
+
+
+def run(case, from_package=False):
+    check_vm(from_package)
     temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
     core = temp / 'velum-windows-runtime/sing-box.exe'
     daemon = core.with_name('velumd.exe')
     checks = []
     evidence = {'case': case, 'checks': checks, 'passed': False, 'commit': os.environ['GITHUB_SHA']}
     try:
+        if from_package:
+            evidence['archive_sha256'] = stage_packaged_engines(temp)
         version = subprocess.check_output([core, 'version', '--name'], text=True, timeout=10)
         require(version.strip() == '1.12.12', 'Unexpected sing-box version')
         evidence['sha256'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (core, daemon)}
@@ -341,4 +362,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--disposable-ci', required=True, action='store_true')
     parser.add_argument('case', choices=('proxy', 'wintun'))
-    run(parser.parse_args().case)
+    parser.add_argument('--from-package', action='store_true')
+    args = parser.parse_args()
+    run(args.case, args.from_package)
