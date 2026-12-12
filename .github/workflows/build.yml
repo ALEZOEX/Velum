@@ -157,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [proxy, wintun]
+        case: [proxy, wintun, xhttp]
     steps:
       - uses: actions/checkout@v4
         with:
