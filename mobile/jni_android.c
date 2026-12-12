@@ -1,0 +1,70 @@
+#include <jni.h>
+#include <stdlib.h>
+#include "_cgo_export.h"
+
+static JavaVM *vm;
+static jclass engine;
+static jmethodID protect_method;
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *machine, void *reserved) {
+    JNIEnv *env;
+    if ((*machine)->GetEnv(machine, (void **)&env, JNI_VERSION_1_6) != JNI_OK)
+        return JNI_ERR;
+    jclass local = (*env)->FindClass(env, "app/velum/VpnEngine");
+    if (!local) return JNI_ERR;
+    protect_method = (*env)->GetStaticMethodID(env, local, "protectSocket", "(I)Z");
+    if (!protect_method) return JNI_ERR;
+    engine = (*env)->NewGlobalRef(env, local);
+    if (!engine) return JNI_ERR;
+    vm = machine;
+    return JNI_VERSION_1_6;
+}
+
+// libbox dials from Go worker threads. Never save a thread-local JNIEnv.
+int protect_socket(int fd) {
+    JNIEnv *env;
+    jint result = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
+    if (result == JNI_EDETACHED) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return 0;
+    } else if (result != JNI_OK) return 0;
+    jboolean ok = (*env)->CallStaticBooleanMethod(env, engine, protect_method, fd);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        ok = JNI_FALSE;
+    }
+    if (result == JNI_EDETACHED) (*vm)->DetachCurrentThread(vm);
+    return ok == JNI_TRUE;
+}
+
+JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_endpoint(JNIEnv *env, jobject self, jbyteArray body) {
+    jsize n = (*env)->GetArrayLength(env, body);
+    jbyte *data = (*env)->GetByteArrayElements(env, body, NULL);
+    if (!data) return NULL;
+    char *host = velumEndpoint((char *)data, n);
+    (*env)->ReleaseByteArrayElements(env, body, data, JNI_ABORT);
+    jstring result = (*env)->NewStringUTF(env, host);
+    free(host);
+    return result;
+}
+
+JNIEXPORT jboolean JNICALL Java_app_velum_VpnEngine_prepare(JNIEnv *env, jobject self, jbyteArray body, jstring ip) {
+    jsize n = (*env)->GetArrayLength(env, body);
+    const char *address = (*env)->GetStringUTFChars(env, ip, NULL);
+    if (!address) return JNI_FALSE;
+    jbyte *data = (*env)->GetByteArrayElements(env, body, NULL);
+    int ok = 0;
+    if (data) {
+        ok = velumPrepare((char *)data, n, (char *)address);
+        (*env)->ReleaseByteArrayElements(env, body, data, JNI_ABORT);
+    }
+    (*env)->ReleaseStringUTFChars(env, ip, address);
+    return ok;
+}
+
+JNIEXPORT jboolean JNICALL Java_app_velum_VpnEngine_start(JNIEnv *env, jobject self, jint fd) {
+    return velumStart(fd);
+}
+
+JNIEXPORT void JNICALL Java_app_velum_VpnEngine_close(JNIEnv *env, jobject self, jboolean all) {
+    velumClose(all);
+}

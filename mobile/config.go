@@ -1,0 +1,98 @@
+// Package main builds the Android JNI shared library. No desktop service,
+// local API listener or Linux routing controller runs in the app process.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"strings"
+
+	"github.com/sagernet/sing-box/experimental/libbox"
+	"velum/daemon/profile"
+)
+
+type request struct {
+	URI        string                     `json:"uri"`
+	Settings   profile.ConnectionSettings `json:"settings"`
+	Exclusions []string                   `json:"exclusions"`
+}
+
+func parseRequest(body []byte) (request, map[string]any, error) {
+	var r request
+	if len(body) > 1<<20 || json.Unmarshal(body, &r) != nil ||
+		r.Settings.Mode != "tun" || r.Settings.Interface != "" || r.Settings.Validate(true) != nil {
+		return request{}, nil, errors.New("invalid VPN settings")
+	}
+	for _, rule := range r.Settings.Rules {
+		if rule.Type == "process" {
+			return request{}, nil, errors.New("desktop process rules are unsupported")
+		}
+	}
+	out, err := profile.Outbound(r.URI)
+	return r, out, err
+}
+
+// Resolve through Android's physical Network before establishing or switching
+// the VPN. Keep TLS identity separate from the numeric transport address.
+func prepare(body []byte, address string) (string, error) {
+	r, out, err := parseRequest(body)
+	if err != nil {
+		return "", err
+	}
+	ip, err := netip.ParseAddr(address)
+	if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() ||
+		netip.MustParsePrefix("172.28.0.0/30").Contains(ip.Unmap()) ||
+		netip.MustParsePrefix("fdfe:7665:6c75::/126").Contains(ip) {
+		return "", errors.New("invalid transport address")
+	}
+	server := out["server"].(string)
+	if literal, e := netip.ParseAddr(server); e == nil && literal.Unmap() != ip.Unmap() {
+		return "", errors.New("literal mismatch")
+	}
+	if tls, ok := out["tls"].(map[string]any); ok && tls["server_name"] == nil {
+		tls["server_name"] = server
+	}
+	out["server"] = ip.Unmap().String()
+	cfg, err := profile.BuildConfigForOS(out, true, "", r.Settings, "android")
+	if err != nil {
+		return "", err
+	}
+	if err = profile.ApplyExclusions(cfg, r.Exclusions); err != nil {
+		return "", err
+	}
+	// Android supplies a TUN descriptor using VpnService.Builder and libbox.
+	// Exposing the desktop mixed proxy would open an unprotected local listener.
+	tun := cfg["inbounds"].([]any)[1].(map[string]any)
+	tun["stack"] = "gvisor"
+	tun["auto_route"] = false
+	delete(tun, "strict_route")
+	delete(tun, "interface_name")
+	cfg["inbounds"] = []any{tun}
+	cfg["log"] = map[string]any{"disabled": true}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	config := string(data)
+	if err = libbox.CheckConfig(config); err != nil {
+		return "", err
+	}
+	return config, nil
+}
+
+func endpoint(body []byte) string {
+	_, out, err := parseRequest(body)
+	if err != nil {
+		return ""
+	}
+	host, _ := out["server"].(string)
+	// JNI NewStringUTF uses modified UTF-8. Only DNS A-labels and literal
+	// addresses are passed to it (international names use punycode).
+	if len(host) > 253 || strings.IndexFunc(host, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		return ""
+	}
+	return host
+}
+
+func main() {}
