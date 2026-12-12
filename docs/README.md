@@ -2,6 +2,7 @@
 
 Первый вопрос при проверке сборки — какие функции действительно пропускают трафик на нужной ОС. Смотрите [матрицу функций](feature-matrix.md), [план M0–M6](roadmap.md) и [порядок проверок](testing.md). См. [историю интеграции](integration.md) и [журнал проверок](verification.md). Прежняя [alpha](alpha-status.md) оставлена для истории.
 
+- [Назначение Velum](product.md) · [Дизайн и поведение интерфейса](design.md)
 - [Архитектура и границы платформ](architecture.md) · [Решения](adr/0001-runtime-ownership.md) · [Безопасность](security.md)
 - [Работа с исходниками](development.md) · [Сборка, установка и выпуск](releasing.md)
 - Linux — [служба](linux-service.md), [владение TUN](linux-tun-ownership.md), [проверка systemd](linux-systemd-recovery.md), [проверка распакованного GUI](linux-gui-vm.md), [direct CIDR](linux-direct-cidr.md), [смена адреса сервера](dynamic-endpoint.md)

@@ -14,6 +14,7 @@ void main() {
   late VelumClient client;
   final calls = <String>[];
   late Completer<Map<String, dynamic>> connected;
+  String? requestedUri;
   late Map<String, dynamic> status;
   const power = ValueKey('arena-power');
 
@@ -34,13 +35,17 @@ void main() {
     directory = Directory.systemTemp.createTempSync('velum-mobile-');
     calls.clear();
     connected = Completer();
+    requestedUri = null;
     status = {'state': 'disconnected'};
     client = VelumClient.android(
       directory: directory,
       request: (method, body) async {
         calls.add(method);
         if (method == 'status') return status;
-        if (method == 'connect') return connected.future;
+        if (method == 'connect') {
+          requestedUri = body?['uri'] as String?;
+          return connected.future;
+        }
         if (method == 'logs') {
           return {
             'entries': [
@@ -166,6 +171,137 @@ void main() {
     expect(calls, ['status', 'disconnect']);
     expect(find.text('VPN выключен'), findsOneWidget);
   });
+
+  void addSubscriptions() {
+    client.subscriptions.addAll(const [
+      Subscription(id: 'a', title: 'Север', url: 'https://example.invalid/a'),
+      Subscription(id: 'b', title: 'Юг', url: 'https://example.invalid/b'),
+    ]);
+    client.profiles.addAll([
+      parseProfile(
+        'socks5://192.0.2.2:1080#Берлин',
+        subscriptionId: 'a',
+      ).copyWith(favorite: true),
+      parseProfile(
+        'trojan://fake@192.0.2.3:443#Амстердам',
+        subscriptionId: 'a',
+      ),
+      parseProfile(
+        'trojan://fake@192.0.2.4:443#Бонн',
+        subscriptionId: 'b',
+      ).copyWith(favorite: true),
+    ]);
+  }
+
+  Future<void> filterBy(WidgetTester tester, String title) async {
+    await tester.tap(find.byType(DropdownButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(title).last);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> sortBy(WidgetTester tester, String order) async {
+    await tester.tap(find.byTooltip('Сортировка'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, order));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('subscription, order, search and favorites compose locally', (
+    tester,
+  ) async {
+    prepare();
+    addSubscriptions();
+    final original = client.profiles.toList();
+    await mount(tester, const Size(390, 844));
+    await tab(tester, 1);
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    await filterBy(tester, 'Север');
+    List<String?> names() => tester
+        .widgetList<ListTile>(find.byType(ListTile))
+        .map((tile) => (tile.title! as Text).data)
+        .toList();
+    expect(names(), ['Амстердам', '★ Берлин']);
+    await sortBy(tester, 'Исходный порядок');
+    expect(names(), ['★ Берлин', 'Амстердам']);
+    await sortBy(tester, 'По имени');
+    expect(names(), ['Амстердам', '★ Берлин']);
+    await sortBy(tester, 'По протоколу');
+    expect(names(), ['★ Берлин', 'Амстердам']);
+    await tester.tap(find.byTooltip('Только избранные'));
+    await tester.pumpAndSettle();
+    expect(names(), ['★ Берлин']);
+    await tester.enterText(find.byType(TextField), 'Бонн');
+    await tester.pumpAndSettle();
+    expect(find.text('Ничего не найдено'), findsOneWidget);
+    await filterBy(tester, 'Юг');
+    expect(names(), ['★ Бонн']);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+    await filterBy(tester, 'Все источники');
+    expect(names(), ['★ Берлин', '★ Бонн']);
+    expect(client.profiles, orderedEquals(original));
+    expect(client.selected, 0);
+    expect(calls, isEmpty);
+    expect(directory.listSync(), isEmpty);
+  });
+
+  testWidgets('large-text menus and a removed subscription on a narrow phone', (
+    tester,
+  ) async {
+    prepare();
+    addSubscriptions();
+    final longTitle = 'Длинное название ' * 6;
+    client.subscriptions[0] = client.subscriptions.first.copyWith(
+      title: longTitle,
+    );
+    await mount(tester, const Size(320, 568), scale: 2);
+    await tab(tester, 1);
+    expect(find.text('Все источники'), findsOneWidget);
+    await filterBy(tester, longTitle);
+    await sortBy(tester, 'По протоколу');
+    expect(find.text(longTitle), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    client.subscriptions.removeAt(0);
+    client.profiles.removeWhere((profile) => profile.subscriptionId == 'a');
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Все источники'), findsOneWidget);
+    expect(find.text('★ Бонн'), findsOneWidget);
+    expect(calls, isEmpty);
+  });
+
+  testWidgets(
+    'a filtered row switches by profile identity and keeps the old tunnel on failure',
+    (tester) async {
+      prepare();
+      addSubscriptions();
+      status = {
+        'state': 'running',
+        'activeProfile': client.profiles.first.fingerprint,
+      };
+      client
+        ..state = 'running'
+        ..status = status;
+      await mount(tester, const Size(360, 800));
+      await tab(tester, 1);
+      await filterBy(tester, 'Север');
+      expect(find.byIcon(Icons.check_circle), findsNothing);
+      expect(calls, isEmpty);
+      await tester.tap(find.text('Амстердам'));
+      await tester.pump();
+      expect(requestedUri, client.profiles[2].uri);
+      connected.completeError(
+        const FormatException('Не удалось сменить сервер.'),
+      );
+      await tester.pumpAndSettle();
+      expect(calls, ['connect', 'status']);
+      expect(client.selected, 0);
+      expect(find.text('Туннель запущен'), findsOneWidget);
+      expect(find.text('Хельсинки'), findsOneWidget);
+    },
+  );
 
   testWidgets('a failed switch from search shows the preserved session', (
     tester,

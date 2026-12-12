@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise real Hysteria2, Vision and XHTTP tunnels in disposable Linux network namespaces."""
+import argparse
 import base64
 import contextlib
 import hashlib
@@ -29,6 +30,9 @@ CORE = Path(os.environ.get('VELUM_TEST_CORE', ROOT / 'bin/sing-box'))
 DAEMON = Path(os.environ.get('VELUM_TEST_DAEMON', ROOT / 'bin/velumd'))
 XRAY = ROOT / 'bin/xray'
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+STATUS_INTERVAL_MS = 50
+API_TIMEOUT = 20
+SWITCH_HTTP_TIMEOUT = 12
 
 
 def run(*args):
@@ -166,7 +170,28 @@ class DoH(Origin):
         self.wfile.write(data)
 
 
+def require_isolation(*, is_peer):
+    """Reject direct internal invocations before touching the supplied fixture."""
+    if sys.platform != 'linux' or not __debug__ or os.geteuid() != 0:
+        raise RuntimeError('Run through the Linux user namespace wrapper with assertions enabled')
+    # The dynamic-endpoint fixture (F10) uses the same peer with its own wrapper.
+    prefix = 'VELUM_NETWORK_HOST_'
+    if is_peer and 'VELUM_F10_HOST_NETNS' in os.environ:
+        prefix = 'VELUM_F10_HOST_'
+    for kind in ('net', 'mnt', 'pid'):
+        host = os.environ.get(prefix + kind.upper() + 'NS')
+        if not host or os.readlink('/proc/self/ns/' + kind) == host:
+            raise RuntimeError(f'Missing or unchanged {kind} namespace')
+    if is_peer:
+        # Both wrappers run the client as PID 1 and launch the peer with unshare --net.
+        if os.getppid() != 1 or os.readlink('/proc/self/ns/net') == os.readlink('/proc/1/ns/net'):
+            raise RuntimeError('Peer requires its own network namespace')
+    elif os.getpid() != 1:
+        raise RuntimeError('Fixture must be PID 1 in its private PID namespace')
+
+
 def peer(folder):
+    require_isolation(is_peer=True)
     wait_for(lambda: (folder / 'network-ready').exists())
     processes = []
     servers = []
@@ -280,13 +305,82 @@ def rejected_switches(folder, api, current, candidate):
             rejected(api('connect', body, 400), reason)
 
 
-def active_profile_switches(folder, api, vision, xhttp, baseline):
+def latency_summary(samples_ns):
+    """Nearest-rank percentiles. Round only after selecting the samples."""
+    ordered = sorted(samples_ns)
+    if not ordered:
+        raise ValueError('No latency samples collected')
+
+    def percentile(p):
+        rank = (len(ordered) * p + 99) // 100
+        return round(ordered[rank - 1] / 1_000_000, 3)
+
+    return {'n': len(ordered), 'p50': percentile(50), 'p95': percentile(95), 'maximum': percentile(100)}
+
+
+def daemon_resources(daemon):
+    """Read only the velumd child launched by this fixture, excluding its workers."""
+    if daemon.poll() is not None:
+        raise RuntimeError('velumd exited during switch measurements')
+    proc = Path('/proc') / str(daemon.pid)
+    # Skip pid and parenthesized comm (which can itself contain spaces or ')').
+    # utime, stime and rss are fields 14, 15 and 24 in /proc/pid/stat.
+    fields = (proc / 'stat').read_text().rsplit(') ', 1)[1].split()
+    return {
+        'fds': len(list((proc / 'fd').iterdir())),
+        'rss_kib': int(fields[21]) * os.sysconf('SC_PAGE_SIZE') // 1024,
+        'cpu_ms': round((int(fields[11]) + int(fields[12])) * 1000 / os.sysconf('SC_CLK_TCK')),
+    }
+
+
+def measure_switches(daemon, api, switch, vision, xhttp, cycles):
+    finished = threading.Event()
+    status_idle = threading.Lock()
+    status_ns = []
+    proof_ns = {'vision': [], 'xhttp': []}
+    marks = [daemon_resources(daemon)]
+
+    def monitor_status():
+        while not finished.is_set():
+            with status_idle:
+                start = time.monotonic_ns()
+                reply = api('status')
+                status_ns.append(time.monotonic_ns() - start)
+                assert reply['state'] in {'running', 'connecting', 'disconnecting', 'disconnected', 'reconnecting'}
+            finished.wait(STATUS_INTERVAL_MS / 1000)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monitor = pool.submit(monitor_status)
+        try:
+            for cycle in range(1, cycles + 1):
+                for kind, uri in [('vision', vision), ('xhttp', xhttp)]:
+                    if monitor.done():
+                        monitor.result()  # Propagate a failed status probe immediately.
+                    switch(uri, f'measure-{cycle}-{kind}', samples=proof_ns[kind])
+                # Sample the same XHTTP phase without a probe socket in flight.
+                with status_idle:
+                    marks.append(daemon_resources(daemon))
+        finally:
+            finished.set()
+        monitor.result()
+
+    return {
+        'cycles': cycles, 'kernel': os.uname().release, 'arch': os.uname().machine,
+        'status_interval_ms': STATUS_INTERVAL_MS, 'status_ms': latency_summary(status_ns),
+        'proof_ms': {kind: latency_summary(samples) for kind, samples in proof_ns.items()},
+        'daemon': marks,
+    }
+
+
+def active_profile_switches(folder, api, vision, xhttp, baseline, daemon, switch_cycles):
     # Both servers proxy to the same origin. Measure packets on the physical
     # lab interface so a stale tunnel cannot pass using just the status label.
     chain = ('ip', 'velum_fixture', 'transport')
     run('nft', 'add', 'chain', *chain, '{ type filter hook output priority 0; policy accept; }')
 
-    def switch(uri, label, *, reconnect=False):
+    def switch(uri, label, *, reconnect=False, samples=None):
+        if samples is not None:
+            start = time.monotonic_ns()
         result = api('reconnect', {}) if reconnect else api('connect', {'uri': uri})
         engine = 'sing-box+xray' if uri == xhttp else 'sing-box'
         for status in (result, api('status')):
@@ -297,11 +391,13 @@ def active_profile_switches(folder, api, vision, xhttp, baseline):
         run('nft', 'flush', 'chain', *chain)
         run('nft', 'add', 'rule', *chain, 'oifname', 'lab0', 'ip', 'daddr', '198.18.0.2',
             'tcp', 'dport', str(port), 'counter')
-        proof = http_proof('198.19.0.2', label, timeout=12)
+        proof = http_proof('198.19.0.2', label, timeout=SWITCH_HTTP_TIMEOUT)
         assert proof == {'peer': '198.19.0.2', 'path': '/' + label}, proof
         records = json.loads(run('nft', '-j', 'list', 'chain', *chain))['nftables']
         assert any(expr.get('counter', {}).get('packets', 0) > 0
                    for record in records for expr in record.get('rule', {}).get('expr', [])), records
+        if samples is not None:
+            samples.append(time.monotonic_ns() - start)
         print(f'PASS {label}: TUN HTTP through {engine} on TCP port {port}', flush=True)
         return result
 
@@ -321,17 +417,16 @@ def active_profile_switches(folder, api, vision, xhttp, baseline):
     wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
     assert routing_snapshot() == baseline, 'Profile switches left stale routes or rules'
     switch(xhttp, 'xhttp-after-disconnect')
+    if switch_cycles:
+        return measure_switches(daemon, api, switch, vision, xhttp, switch_cycles)
 
 
-def isolated():
-    if not __debug__:
-        raise RuntimeError('Assertions must be enabled for network isolation and test checks')
-    assert os.geteuid() == 0, 'Run through user namespace wrapper'
-    assert os.readlink('/proc/self/ns/net') != os.environ['VELUM_NETWORK_HOST_NETNS']
-    assert os.readlink('/proc/self/ns/mnt') != os.environ['VELUM_NETWORK_HOST_MNTNS']
+def isolated(switch_cycles=0):
+    require_isolation(is_peer=False)
+    if {name for _, name in socket.if_nameindex()} != {'lo'}:
+        raise RuntimeError('Refusing to change a nonempty network namespace')
     run('mount', '--make-rprivate', '/')
     run('mount', '-t', 'tmpfs', '-o', 'mode=0755', 'tmpfs', '/run')
-    assert {link['ifname'] for link in json.loads(run('ip', '-j', 'link'))} == {'lo'}, 'Refusing to change a nonempty network namespace'
     with tempfile.TemporaryDirectory(prefix='velum-network-') as tmp:
         folder = Path(tmp)
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', str(folder / 'key.pem'), '-out', str(folder / 'cert.pem'), '-days', '1', '-subj', '/CN=Velum network test', '-addext', 'subjectAltName=DNS:localhost,IP:198.18.0.2,IP:1.1.1.1'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -377,7 +472,7 @@ def isolated():
             def api(path, body=None, expected=200):
                 req = urllib.request.Request('http://127.0.0.1:27841/v1/' + path, data=None if body is None else json.dumps(body).encode(), headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
                 try:
-                    with HTTP.open(req, timeout=20) as response:
+                    with HTTP.open(req, timeout=API_TIMEOUT) as response:
                         code, payload = response.status, json.load(response)
                 except urllib.error.HTTPError as error:
                     with error:
@@ -479,7 +574,7 @@ def isolated():
             vless = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8444?security=reality&type=tcp&sni=localhost&pbk={public}&sid=abcd&flow=xtls-rprx-vision'
             xhttp = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8445?security=reality&type=xhttp&sni=localhost&pbk={public}&sid=abcd&path=%2Fxhttp-test&mode=auto&fp=chrome'
             run('nft', 'add', 'table', 'ip', 'velum_fixture')
-            active_profile_switches(folder, api, vless, xhttp, baseline)
+            metrics = active_profile_switches(folder, api, vless, xhttp, baseline, daemon, switch_cycles)
             # Model a host INPUT firewall that rejects synthetic new TCP
             # connections from the old system stack's local forwarder.
             run('nft', 'add', 'chain', 'ip', 'velum_fixture', 'input',
@@ -496,6 +591,8 @@ def isolated():
             wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
             assert routing_snapshot() == baseline, 'Policy rules/routes not restored: extra=' + str(set(routing_snapshot())-set(baseline)) + '; missing=' + str(set(baseline)-set(routing_snapshot()))
             print('PASS SIGTERM: child stopped, TUN and policy rules removed', flush=True)
+            if metrics is not None:
+                print('MEASURE', json.dumps(metrics), flush=True)
         except Exception:
             try:
                 print('Core diagnostic entries:', json.dumps(api('logs')), file=sys.stderr)
@@ -520,16 +617,34 @@ def isolated():
             stop(peer_process)
 
 
+def main(argv):
+    if len(argv) == 2 and argv[0] == '--peer':
+        return peer(Path(argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--switch-cycles', type=int, metavar='N',
+                        help='measure N additional Vision/XHTTP cycles in the isolated lab')
+    args = parser.parse_args(argv)
+    if args.switch_cycles is not None and args.switch_cycles < 1:
+        parser.error('--switch-cycles must be a positive integer')
+    if args.isolated:
+        return isolated(args.switch_cycles or 0)
+    if not XRAY.is_file():
+        raise SystemExit('Build the pinned Xray companion first: make xray')
+    if sys.platform != 'linux':
+        raise SystemExit('This test requires Linux')
+    env = dict(os.environ, VELUM_NETWORK_HOST_NETNS=os.readlink('/proc/self/ns/net'),
+               VELUM_NETWORK_HOST_MNTNS=os.readlink('/proc/self/ns/mnt'),
+               VELUM_NETWORK_HOST_PIDNS=os.readlink('/proc/self/ns/pid'))
+    command = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork',
+               '--mount-proc', '--kill-child=KILL', sys.executable, str(Path(__file__).resolve()), '--isolated']
+    timeout = 90
+    if args.switch_cycles:
+        command.extend(['--switch-cycles', str(args.switch_cycles)])
+        # Two switches per cycle, each with connect, status and HTTP proof.
+        timeout += args.switch_cycles * 2 * (2 * API_TIMEOUT + SWITCH_HTTP_TIMEOUT)
+    subprocess.run(command, env=env, check=True, timeout=timeout)
+
+
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--isolated']:
-        isolated()
-    elif len(sys.argv) == 3 and sys.argv[1] == '--peer':
-        peer(Path(sys.argv[2]))
-    else:
-        if not XRAY.is_file():
-            raise SystemExit('Build the pinned Xray companion first: make xray')
-        if sys.platform != 'linux':
-            raise SystemExit('This test requires Linux')
-        os.environ['VELUM_NETWORK_HOST_NETNS'] = os.readlink('/proc/self/ns/net')
-        os.environ['VELUM_NETWORK_HOST_MNTNS'] = os.readlink('/proc/self/ns/mnt')
-        subprocess.run(['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--mount-proc', '--kill-child=KILL', sys.executable, str(Path(__file__).resolve()), '--isolated'], check=True, timeout=90)
+    main(sys.argv[1:])

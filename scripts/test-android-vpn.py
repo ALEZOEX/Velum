@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import ssl
 import subprocess
 import sys
 import time
@@ -63,11 +64,25 @@ def emulator():
             'Expected a disposable VelumLab emulator on port 5560')
 
 
-def profiles(transports):
+def lab_ca(value):
+    # Never follow a host path supplied by the fixture or send private keys.
+    require(len(value) <= 8192 and re.fullmatch(
+        r'-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----\n', value),
+        'Expected exactly one PEM certificate')
+    store = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    store.load_verify_locations(cadata=value)
+    roots = store.get_ca_certs(binary_form=True)
+    require(len(roots) == 1, 'Expected one lab CA')
+    return ssl.DER_cert_to_PEM_cert(roots[0]).encode('ascii')
+
+
+def profiles(transports, hy2=False):
     items = [{'name': name, 'uri': f'socks5://10.0.2.2:19080#{name}'}
              for name in ('VelumLab', 'VelumBackup')]
     items.append({'name': 'Rejected', 'uri': 'socks5://172.28.0.1:19080#Rejected'})
     nonce = NONCE
+    lab = None
+    require(not hy2 or transports, '--hy2 requires --transports')
     if transports:
         fixture = json.loads(transports.read_bytes())
         uri = fixture['vision']
@@ -77,9 +92,20 @@ def profiles(transports):
         items.append({'name': 'Vision', 'uri': uri})
         nonce = fixture.get('nonce', NONCE.decode()).encode('ascii')
         require(re.fullmatch(rb'[A-Za-z0-9._-]{1,128}', nonce), 'Invalid fixture nonce')
+        if hy2:
+            uri = fixture['hy2']
+            require(re.fullmatch(r'hy2://[a-f0-9]{40}@10\.0\.2\.2:19443\?sni=localhost', uri),
+                    'Expected the local Hysteria2 fixture')
+            expected = fixture['hy2_nonce'].encode('ascii')
+            require(re.fullmatch(rb'hy2-[a-f0-9]{32}', expected) and expected not in (NONCE, nonce),
+                    'Hysteria2 must have its own HTTP response')
+            ca, control = lab_ca(fixture['ca_pem']), lab_ca(fixture['control_pem'])
+            require(ca != control, 'Expected distinct test roots')
+            lab = (ca, control, expected)
+            items.append({'name': 'VelumHY2', 'uri': uri})
     settings = {'mode': 'tun', 'mtu': 1400, 'ipv6': True, 'dns': 'udp://192.0.2.53:53'}
     return json.dumps({'version': 1, 'profiles': items, 'selected': 0,
-                       'settings': settings}).encode(), nonce
+                       'settings': settings}).encode(), nonce, lab
 
 
 def tunnels():
@@ -96,7 +122,7 @@ def expect_tunnels(count):
         time.sleep(.3)
 
 
-def http(address, expected=NONCE):
+def http(address, expected=NONCE, *, wrong_ca=False):
     # Keep nc's status separate from adb transport failures for the negative control.
     request = b'GET / HTTP/1.1\r\nHost: velum.test\r\nConnection: close\r\n\r\n'
     # Keep stdin open until the HTTP server closes the connection.
@@ -118,6 +144,12 @@ def http(address, expected=NONCE):
                 client.wait()
     payload, marker, code = response.rpartition(b'\nNC=')
     require(marker and code.isdigit(), 'Missing nc exit status')
+    if wrong_ca:
+        # The TUN may accept TCP locally and close it on the subsequent QUIC
+        # handshake error. A clean EOF (nc=0) is possible even with no HTTP.
+        require(code in (b'0', b'1') and not payload, 'Unexpected HTTP data with unrelated CA')
+        print(f'PASS no HTTP response with unrelated CA {address}', flush=True)
+        return
     if expected is None:
         require(0 < int(code) < 126 and not payload, f'Unexpected connectivity without VPN: {address}')
         print(f'PASS blocked without VPN {address}', flush=True)
@@ -250,7 +282,26 @@ def cellular_cycle(nonce):
     probe('WIFI', 'wlan0')
 
 
-def exercise(vision, nonce, wifi, cellular):
+def exercise_hy2(lab, vision_nonce):
+    ca, control, expected = lab
+    original = tunnels()
+    # A fresh service session reads the new root on every profile change.
+    # Bracket the negative control with two successful uses of the same URI.
+    for index, root in enumerate((ca, control, ca)):
+        if index:
+            switch('Vision')
+            active('Vision')
+            http(IPV4, vision_nonce)
+        shell("run-as app.velum sh -c 'umask 077; cat >no_backup/velum-hy2-lab-ca.pem'", data=root)
+        switch('VelumHY2')
+        active('VelumHY2')
+        require(tunnels() == original, 'TUN changed during Hysteria2 switch')
+        for address in (IPV4, IPV6):
+            http(address, expected, wrong_ca=root == control)
+    print('PASS Hysteria2 trusted CA, unrelated CA and recovery', flush=True)
+
+
+def exercise(vision, nonce, wifi, cellular, lab):
     tap(wait_ui('Подключить VPN', 'VelumLab'))
     tap(wait_ui('Connection request', resource='android:id/button2', system=True))
     wait_ui('Android не разрешил подключение VPN.', 'Подключить VPN')
@@ -285,6 +336,8 @@ def exercise(vision, nonce, wifi, cellular):
             http(address, nonce)
     if cellular:
         cellular_cycle(nonce)
+    if lab:
+        exercise_hy2(lab, nonce)
     tap(wait_ui('Отключить VPN'))
     wait_ui('VPN выключен', 'Подключить VPN')
     expect_tunnels(0)
@@ -293,13 +346,16 @@ def exercise(vision, nonce, wifi, cellular):
 
 def run(args):
     isolation()
-    payload, nonce = profiles(args.transports)
+    payload, nonce, lab = profiles(args.transports, args.hy2)
     with zipfile.ZipFile(args.apk) as apk:
         require('assets/flutter_assets/kernel_blob.bin' in apk.namelist(),
                 'Expected a Flutter debug APK')
         manifest = apk.read('AndroidManifest.xml')
         require(any(PACKAGE.encode(codec) in manifest for codec in ('utf-8', 'utf-16le')),
                 'Expected the Velum package in AndroidManifest.xml')
+        if lab:
+            require(b'velum-hy2-lab-ca.pem' in apk.read('lib/x86_64/libvelum.so'),
+                    'Hysteria2 requires the separate VelumLab build')
     emulator()
     packages = shell('pm list packages -u').splitlines()
     require(b'package:android' in packages and b'package:app.velum' not in packages,
@@ -313,7 +369,7 @@ def run(args):
         shell("run-as app.velum sh -c 'mkdir -p no_backup && cat >no_backup/profiles.json'",
               data=payload)
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
-        exercise(args.transports is not None, nonce, args.wifi_cycle, args.cellular_cycle)
+        exercise(args.transports is not None, nonce, args.wifi_cycle, args.cellular_cycle, lab)
     finally:
         emulator()
         try:
@@ -335,6 +391,7 @@ if __name__ == '__main__':
                         help='confirm that VelumLab on emulator-5560 is disposable')
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--transports', type=Path, help='private local transport fixture JSON')
+    parser.add_argument('--hy2', action='store_true', help='test Hysteria2 with the isolated lab APK and --transports')
     change = parser.add_mutually_exclusive_group()
     change.add_argument('--wifi-cycle', action='store_true',
                         help='exercise a Wi-Fi-only outage inside the isolated emulator')
