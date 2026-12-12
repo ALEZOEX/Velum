@@ -187,9 +187,14 @@ Verified on a disposable hosted Windows Server 2025 VM:
 These checks use version-only inert sing-box/Xray substitutes. See the
 [recorded evidence and remaining matrix](windows-service-acl.md).
 
-Not verified:
+Separate [Windows runtime tests](windows-runtime.md) passed on hosted x64 VMs.
+HTTP crossed a real Wintun adapter on an isolated subnet with auto_route and
+strict_route disabled. The proxy test checked child cleanup after daemon death.
+The tests ran independently of the SCM fixture.
 
-- Wintun adapter creation and packet flow
+Not verified on Windows 11:
+
+- Full-tunnel Wintun routing, strict_route, IPv6 and WFP
 - Windows route and DNS restoration after a forced engine crash
 - Service Control Manager crash recovery timing
 - UAC install flow from a packaged GUI

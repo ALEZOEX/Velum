@@ -29,8 +29,7 @@ LINUX_SCRIPTS = (
 )
 SUPPORT = {
     'linux': (*LINUX_SCRIPTS, 'packaging/linux/app.velum.service.policy',
-              'docs/linux-tun-ownership.md',
-              'docs/linux-systemd-recovery.md', 'patches/sing-box-1.12.12-tun-fd.patch',
+              'patches/sing-box-1.12.12-tun-fd.patch',
               'scripts/build-linux-core.py'),
     'windows': ('scripts/install-windows-service.ps1',),
 }
@@ -111,7 +110,18 @@ def files_for(target, bundle, binaries):
         cache = Path(subprocess.check_output(['go', 'env', 'GOMODCACHE'], text=True).strip())
         add(cache, 'github.com/sagernet/sing-box@v1.12.12/LICENSE', 'bin/LICENSE.sing-box')
 
+    # Keep the documentation index usable offline without archiving a whole
+    # developer directory (which may contain private working notes).
     for name in ('LICENSE', 'NOTICE', 'README.md', 'docs/packaging.md',
+                 'docs/README.md', 'docs/architecture.md', 'docs/adr/0001-runtime-ownership.md',
+                 'docs/feature-matrix.md', 'docs/roadmap.md', 'docs/development.md',
+                 'docs/testing.md', 'docs/releasing.md', 'docs/security.md',
+                 'docs/windows-runtime.md', 'docs/android.md', 'docs/android-peer.md',
+                 'docs/adr/0002-android-tun-detach.md', 'docs/integration.md',
+                 'docs/android-transports.md', 'docs/android-vpn-test.md',
+                 'docs/verification.md', 'docs/alpha-status.md', 'docs/arena-flutter.md',
+                 'docs/linux-direct-cidr.md', 'docs/linux-gui-vm.md', 'docs/dynamic-endpoint.md',
+                 'docs/linux-tun-ownership.md', 'docs/linux-systemd-recovery.md',
                  'docs/window-lifecycle.md', 'docs/linux-service.md', 'docs/windows.md',
                  'docs/windows-service-acl.md', 'docs/windows-service-acl-review.md',
                  'scripts/fetch-xray.py', *SUPPORT[target]):

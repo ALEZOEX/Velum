@@ -75,6 +75,7 @@ class PackageTest(unittest.TestCase):
                          'packaging/linux/velum-service-control'):
                 self.assertEqual(package.getmember('bundle/' + name).mode, 0o755)
             for name in ('LICENSE', 'NOTICE', 'docs/packaging.md', 'docs/linux-service.md',
+                         'docs/README.md', 'docs/feature-matrix.md', 'docs/adr/0002-android-tun-detach.md',
                          'packaging/linux/app.velum.service.policy', 'bin/LICENSE.sing-box',
                          'bin/LICENSE.xray', 'data/flutter_assets/NOTICES.Z', 'lib/libcnativeapi.so'):
                 self.assertEqual(package.getmember('bundle/' + name).mode, 0o644)
@@ -91,6 +92,7 @@ class PackageTest(unittest.TestCase):
             for name in ('bin/velumd.exe', 'bin/sing-box.exe', 'bin/xray.exe',
                          'bin/LICENSE.xray.exe', 'bin/LICENSE.sing-box', 'bin/LICENSE.wintun',
                          'LICENSE', 'NOTICE', 'docs/windows.md', 'docs/windows-service-acl.md',
+                         'docs/README.md', 'docs/feature-matrix.md', 'docs/windows-runtime.md',
                          'README-WINDOWS.txt', 'scripts/install-windows-service.ps1',
                          'data/app.so', 'cnativeapi.dll', 'flutter_windows.dll'):
                 self.assertIn(name, package.namelist())
