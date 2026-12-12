@@ -376,6 +376,17 @@ def isolated():
                 proof = json.load(response)
                 assert proof['peer'] == '198.19.0.2', proof
             print('PASS VLESS XHTTP + Reality: real Xray bridge and TUN HTTP egress verified', flush=True)
+            # Model a host INPUT firewall that rejects synthetic new TCP
+            # connections from the old system stack's local forwarder.
+            run('nft', 'add', 'table', 'ip', 'velum_fixture')
+            run('nft', 'add', 'chain', 'ip', 'velum_fixture', 'input',
+                '{ type filter hook input priority 0; policy accept; }')
+            run('nft', 'add', 'rule', 'ip', 'velum_fixture', 'input',
+                'iifname', 'velum0', 'ip', 'saddr', '172.28.0.2', 'ip', 'daddr',
+                '172.28.0.1', 'tcp', 'flags', 'syn', 'counter', 'drop')
+            assert http_proof('198.19.0.2', 'xhttp-filtered')['peer'] == '198.19.0.2'
+            assert 'counter packets 0 ' in run('nft', 'list', 'chain', 'ip', 'velum_fixture', 'input')
+            print('PASS Linux TUN TCP passes with an INPUT filter blocking synthetic TCP', flush=True)
 
             daemon.terminate()
             daemon.wait(timeout=10)
