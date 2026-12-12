@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
@@ -18,6 +19,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Size
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
@@ -37,6 +39,8 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private var session: CameraCaptureSession? = null
     private var output: Surface? = null
     private var frames: ImageReader? = null
+    private var previewSize: Size? = null
+    private var sensorOrientation = 0
     private var active = false
     private var epoch = 0
 
@@ -105,7 +109,10 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
             val size = formats.getOutputSizes(ImageFormat.YUV_420_888)
                 .filter { it in supported && it.width in 320..1280 && it.height in 240..960 }
                 .maxBy { it.width * it.height }
+            sensorOrientation = requireNotNull(info[CameraCharacteristics.SENSOR_ORIENTATION])
+            previewSize = size
             texture.setDefaultBufferSize(size.width, size.height)
+            fitPreview()
             val target = Surface(texture)
             output = target
             val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
@@ -177,6 +184,26 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
         } catch (_: Exception) { unavailable(id) }
     }
 
+    // TextureView accounts for the sensor's mounting rotation, but stretches
+    // the buffer to its bounds. Fit the full image so the decoded area is visible.
+    private fun fitPreview() {
+        val size = previewSize ?: return
+        val w = preview.width.toFloat()
+        val h = preview.height.toFloat()
+        if (w <= 0 || h <= 0) return
+        val angle = (preview.display?.rotation ?: Surface.ROTATION_0) * 90
+        val rotated = (sensorOrientation - angle) % 180 != 0
+        val sourceW = (if (rotated) size.height else size.width).toFloat()
+        val sourceH = (if (rotated) size.width else size.height).toFloat()
+        val scale = minOf(w / sourceW, h / sourceH)
+        val sideways = angle % 180 != 0
+        preview.setTransform(Matrix().apply {
+            setRotate(-angle.toFloat(), w / 2, h / 2)
+            postScale(sourceW * scale / (if (sideways) h else w),
+                sourceH * scale / (if (sideways) w else h), w / 2, h / 2)
+        })
+    }
+
     private fun release() {
         epoch++
         session?.close()
@@ -203,7 +230,7 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
         super.onDestroy()
     }
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) = startPreview()
-    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {}
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = fitPreview()
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
         release()
