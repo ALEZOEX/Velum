@@ -213,8 +213,9 @@ class VelumClient extends ChangeNotifier {
   int? get uploadRate => status['uploadRate'] as int?;
   int? get downloadRate => status['downloadRate'] as int?;
   String get activeProfile => status['activeProfile'] as String? ?? '';
+  // A refresh may remove the active URI and leave the first remaining
+  // profile selected locally. The service still owns the original session.
   bool get activeProfileMismatch =>
-      androidVpn &&
       (running || connecting) &&
       activeProfile.isNotEmpty &&
       (profiles.isEmpty || profiles[selected].fingerprint != activeProfile);
@@ -1287,7 +1288,7 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  // Android can keep the VPN running after the activity is destroyed.
+  // The service can outlive the UI or a subscription update.
   Future<void> _restoreActiveProfile() async {
     final index = profiles.indexWhere((p) => p.fingerprint == activeProfile);
     if (index < 0) return;

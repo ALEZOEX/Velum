@@ -75,6 +75,37 @@ void main() {
   );
 
   test(
+    'Switching to the fallback profile requires an explicit request',
+    () async {
+      const alpha = Profile('hy2://test@192.0.2.1:443', 'Alpha', id: 'alpha');
+      const beta = Profile('hy2://test@192.0.2.2:443', 'Beta', id: 'beta');
+      final requests = <(String, Object?)>[];
+      client.dispose();
+      client = VelumClient(
+        directory: directory,
+        daemonRequest: (path, body) async {
+          requests.add((path, body?['uri']));
+          return {
+            'state': 'running',
+            'activeProfile': path == 'status'
+                ? alpha.fingerprint
+                : beta.fingerprint,
+          };
+        },
+      )..profiles.add(beta);
+
+      await client.refresh();
+      expect(client.activeProfileMismatch, isTrue);
+      expect(requests, [('status', null)]);
+      await client.activateProfile(0);
+      expect(requests, [('status', null), ('connect', beta.uri)]);
+      expect(client.activeProfileMismatch, isFalse);
+      await client.activateProfile(0);
+      expect(requests, hasLength(2));
+    },
+  );
+
+  test(
     'Selecting a profile while disconnected makes no daemon request',
     () async {
       client.dispose();

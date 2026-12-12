@@ -187,6 +187,37 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets(
+    'subscription refresh does not relabel an active tunnel or lock its replacement',
+    (tester) async {
+      final client = await mount(
+        tester,
+        size: const Size(800, 1150),
+        richSubscription: true,
+      );
+      // The subscription no longer lists Alpha. Its session is still running.
+      final active = client.profiles.removeAt(0).fingerprint;
+      client.status['activeProfile'] = active;
+      client.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(find.text('Beta'), findsOneWidget);
+      expect(find.text('Активен другой профиль'), findsOneWidget);
+
+      for (final page in [0, 1]) {
+        if (page == 1) await go(tester, page);
+        pending = Completer();
+        await tester.tap(find.text('Beta'));
+        await tester.pump();
+        expect(calls, List.filled(page + 1, 'connect'));
+        pending.completeError(const FormatException('Профиль недоступен.'));
+        await tester.pumpAndSettle();
+        expect(client.activeProfile, active);
+        expect(client.running, isTrue);
+      }
+    },
+  );
+
+  testWidgets(
     'rapid mouse switches keep one request, selected profile and a visible error',
     (tester) async {
       final client = await mount(tester);
