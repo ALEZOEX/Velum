@@ -11,6 +11,7 @@ import java.io.File
  */
 internal class LastSession(context: Context) : SessionStorage {
     private val file = AtomicFile(File(context.noBackupFilesDir, "vpn-session.json"))
+    fun exists(): Boolean = file.baseFile.isFile
     override fun read(): String = file.readFully().decodeToString(throwOnInvalidSequence = true)
     override fun save(body: String) {
         val out = file.startWrite()

@@ -149,7 +149,7 @@ def expect_tunnels(count):
         time.sleep(.3)
 
 
-def http(address, expected=NONCE, *, wrong_ca=False):
+def http(address, expected=NONCE, *, wrong_ca=False, offline_tun=False):
     # Keep nc's status separate from adb transport failures for the negative control.
     request = b'GET / HTTP/1.1\r\nHost: velum.test\r\nConnection: close\r\n\r\n'
     # Keep stdin open until the HTTP server closes the connection.
@@ -171,6 +171,15 @@ def http(address, expected=NONCE, *, wrong_ca=False):
                 client.wait()
     payload, marker, code = response.rpartition(b'\nNC=')
     require(marker and code.isdigit(), 'Missing nc exit status')
+    if offline_tun:
+        # A local TCP stack can acknowledge SYN before a physical network is
+        # available. Require zero response bytes and verify both uplinks are
+        # absent independently. Keep the no-TUN negative control stricter.
+        require(code in (b'0', b'1') and not payload, 'Unexpected HTTP response while offline')
+        expect_tunnels(1)
+        require(not {'MOBILE', 'WIFI'}.intersection(uplinks()), 'Unexpected uplink during outage')
+        print(f'PASS no HTTP response while offline {address}', flush=True)
+        return
     if wrong_ca:
         # The TUN may accept TCP locally and close it on the subsequent QUIC
         # handshake error. A clean EOF (nc=0) is possible even with no HTTP.
