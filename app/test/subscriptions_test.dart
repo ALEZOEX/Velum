@@ -168,6 +168,16 @@ void main() {
         await client.updateSubscription(id);
         expect(client.subscriptions.single.importFormat, SubscriptionFormat.encodedXray);
         expect(client.profiles.map((p) => p.id), identities);
+        body = jsonEncode(rows).replaceFirst(
+          '"tlsSettings":',
+          '"tlsSettings":{"serverName":"other.invalid"},"tlsSettings":',
+        );
+        await expectLater(client.updateSubscription(id), throwsFormatException);
+        final retained = client.subscriptions.single;
+        expect(retained.error, 'Импорт отменён. В JSON есть повторяющиеся поля.');
+        expect(retained.importFormat, SubscriptionFormat.encodedXray);
+        expect(client.profiles.map((p) => p.id), identities);
+        expect(client.profiles.first.sni, 'front.test');
         body = base64.encode(
           utf8.encode(jsonEncode(List.filled(501, rows.first))),
         );
