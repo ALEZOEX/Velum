@@ -1,0 +1,246 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_style.dart';
+import 'package:velum/client.dart';
+import 'package:velum/mobile_servers.dart';
+
+class _Client extends VelumClient {
+  _Client()
+    : super.android(
+        directory: Directory('unused'),
+        request: (_, _) => throw StateError('Unexpected platform call'),
+      );
+  final updates = <Completer<Subscription?>>[];
+  int saves = 0;
+
+  @override
+  Future<void> updateSubscription(String id) async {
+    final request = Completer<Subscription?>();
+    updates.add(request);
+    updatingSubscriptions.add(id);
+    notifyListeners();
+    try {
+      final result = await request.future;
+      if (result == null) return;
+      subscriptions[subscriptions.indexWhere((s) => s.id == id)] = result;
+      if (result.error.isNotEmpty) throw FormatException(result.error);
+    } finally {
+      updatingSubscriptions.remove(id);
+      notifyListeners();
+    }
+  }
+
+  @override
+  Future<void> configureSubscription(
+    String id, {
+    String? title,
+    String? userAgent,
+    bool? autoUpdate,
+    int? intervalMinutes,
+  }) async {
+    saves++;
+    final index = subscriptions.indexWhere((s) => s.id == id);
+    subscriptions[index] = subscriptions[index].copyWith(
+      title: title,
+      userAgent: userAgent,
+      autoUpdate: autoUpdate,
+      intervalMinutes: intervalMinutes,
+    );
+    notifyListeners();
+  }
+}
+
+void main() {
+  const summary = 'Импортировано 2 из 2. Пропущено дублей 0.';
+  const source = Subscription(
+    id: 'a',
+    title: 'Север',
+    url: 'https://provider.invalid/private-token',
+    importSummary: summary,
+    autoUpdate: true,
+  );
+  late _Client client;
+  Future<void> mount(
+    WidgetTester tester, {
+    double scale = 1,
+    Subscription sub = source,
+  }) async {
+    client = _Client()..state = 'disconnected';
+    client.subscriptions.add(sub);
+    client.profiles.add(
+      const Profile(
+        'socks5://example.invalid:1080',
+        'Manual',
+        subscriptionId: 'a',
+      ),
+    );
+    addTearDown(client.dispose);
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = scale;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: arenaTheme(Brightness.dark),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: client,
+            builder: (_, _) => MobileSubscriptions(
+              client: client,
+              onImport: () => fail('Unexpected import'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> input(WidgetTester tester, String label, String value) async {
+    final target = find.widgetWithText(TextFormField, label);
+    await tester.ensureVisible(target);
+    await tester.enterText(target, value);
+    await tester.pumpAndSettle();
+  }
+
+  final settings = find.byTooltip('Настройки подписки');
+  final save = find.text('Сохранить');
+  final refresh = find.text('Обновить');
+
+  testWidgets('manual counts, summary and confirmed refresh stay distinct', (
+    tester,
+  ) async {
+    await mount(tester);
+    expect(find.text('Серверы · 1'), findsOneWidget);
+    expect(find.text(summary), findsOneWidget);
+    expect(
+      find.textContaining('формата подписки и User-Agent'),
+      findsOneWidget,
+    );
+    expect(client.updates, isEmpty);
+    expect(find.textContaining('private-token'), findsNothing);
+    await tap(tester, refresh);
+    expect(find.text('Обновление…'), findsOneWidget);
+    final settingsButton = find.widgetWithIcon(IconButton, Icons.tune);
+    expect(tester.widget<IconButton>(settingsButton).onPressed, isNull);
+    const result = 'Импортировано 3 из 4. Пропущено дублей 1.';
+    client.updates.single.complete(
+      source.copyWith(
+        lastUpdated: DateTime.utc(2026, 1, 1),
+        importSummary: result,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Подписка обновлена. $result'), findsOneWidget);
+    expect(find.text(result), findsOneWidget);
+    expect(find.text(summary), findsNothing);
+    expect(client.saves, 0);
+  });
+
+  testWidgets('failure and no-op never claim an update or expose data', (
+    tester,
+  ) async {
+    await mount(tester);
+    await tap(tester, refresh);
+    client.updates.single.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Обновление не подтверждено.'), findsOneWidget);
+    await tap(tester, refresh);
+    client.updates.last.complete(
+      source.copyWith(error: 'Подписка вернула HTTP 403. ${source.url}'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('HTTP 403'), findsWidgets);
+    expect(find.text('Последний успешный импорт'), findsOneWidget);
+    expect(find.text(summary), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    expect(find.textContaining('Подписка обновлена'), findsNothing);
+  });
+
+  testWidgets(
+    'large-text dialog validates and saves only intentional changes',
+    (tester) async {
+      await mount(tester, scale: 2);
+      expect(
+        tester
+            .getSize(find.widgetWithIcon(IconButton, Icons.tune))
+            .shortestSide,
+        greaterThanOrEqualTo(48),
+      );
+      await tap(tester, settings);
+      expect(find.text('Velum/0.2'), findsOneWidget);
+      await input(tester, 'Название', 'Дом');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      await input(tester, 'Интервал, мин', '14');
+      await tap(tester, save);
+      expect(find.textContaining('от 15 до 10 080'), findsOneWidget);
+      expect(client.saves, 0);
+      await input(tester, 'Интервал, мин', '10080');
+      await input(tester, 'User-Agent', 'Bearer synthetic');
+      await tap(tester, save);
+      expect(client.saves, 0);
+      await input(tester, 'User-Agent', 'Velum/0.2 (lab)');
+      await tap(tester, save);
+      expect(client.saves, 1);
+      final sub = client.subscriptions.single;
+      expect(sub.title, 'Дом');
+      expect(sub.userAgent, 'Velum/0.2 (lab)');
+      expect(sub.intervalMinutes, 10080);
+      expect(sub.autoUpdate, isTrue);
+      expect(sub.url, source.url);
+      expect(client.updates, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('opening settings and saving unchanged fields makes no request', (
+    tester,
+  ) async {
+    await mount(tester, sub: source.copyWith(userAgent: 'Velum/0.2 (lab)'));
+    await tap(tester, settings);
+    await tap(tester, save);
+    expect(client.updates, isEmpty);
+    expect(client.saves, 0);
+    expect(client.subscriptions.single.userAgent, 'Velum/0.2 (lab)');
+  });
+
+  testWidgets(
+    'cancel and concurrent changes leave the subscription untouched',
+    (tester) async {
+      await mount(
+        tester,
+        sub: source.copyWith(
+          title: source.url,
+          userAgent: 'Bearer private-token',
+        ),
+      );
+      expect(find.textContaining('private-token'), findsNothing);
+      await tap(tester, settings);
+      expect(find.textContaining('private-token'), findsNothing);
+      await input(tester, 'Название', 'A');
+      client.subscriptions[0] = source.copyWith(title: 'Изменено');
+      client.notifyListeners();
+      await tester.pumpAndSettle();
+      await tap(tester, save);
+      expect(find.textContaining('Подписка изменилась'), findsOneWidget);
+      await tap(tester, find.text('Отмена'));
+      expect(client.saves, 0);
+      expect(client.updates, isEmpty);
+      expect(client.subscriptions.single.title, 'Изменено');
+    },
+  );
+}
