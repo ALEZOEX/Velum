@@ -14,6 +14,7 @@ class MainActivity : FlutterActivity() {
     private var pending: Pair<String, MethodChannel.Result>? = null
     private var qrPicker: QrPicker? = null
     private var geoRequests: GeoRequests? = null
+    private var apps: MethodChannel? = null
     private var channel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -22,6 +23,22 @@ class MainActivity : FlutterActivity() {
         qrPicker = qr
         val geo = GeoRequests(noBackupFilesDir.absolutePath)
         geoRequests = geo
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val context = applicationContext
+        apps = MethodChannel(messenger, "app.velum/apps",
+            io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue()).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "list" -> try {
+                        result.success(AppScope(context).inventory())
+                    } catch (_: Exception) {
+                        result.error("unavailable", null, null)
+                    }
+                    "save" -> VelumVpnService.saveAppScope(context, call.arguments, result)
+                    else -> result.notImplemented()
+                }
+            }
+        }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.velum/vpn").apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -97,6 +114,8 @@ class MainActivity : FlutterActivity() {
         qrPicker = null
         geoRequests?.close()
         geoRequests = null
+        apps?.setMethodCallHandler(null)
+        apps = null
         channel?.setMethodCallHandler(null)
         channel = null
         super.cleanUpFlutterEngine(flutterEngine)
