@@ -13,6 +13,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildTypes {
+        release {
+            proguardFiles("proguard-rules.pro")
+        }
+    }
+
     defaultConfig {
         applicationId = "app.velum"
         minSdk = 26
