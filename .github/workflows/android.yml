@@ -47,6 +47,8 @@ jobs:
             app/android/gradle.properties
             app/android/gradle/wrapper/gradle-wrapper.properties
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Install Android SDK 36 and the pinned NDK
         run: sdkmanager --install 'platforms;android-36' "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
       - uses: subosito/flutter-action@v2
