@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -232,5 +233,34 @@ func TestXrayReadinessRequiresPasswordMethod(t *testing.T) {
 				t.Fatalf("unexpected readiness: %v", err)
 			}
 		})
+	}
+}
+
+func TestXHTTPDesktopEndpointAndLegacyProfile(t *testing.T) {
+	raw := "vless://00000000-0000-4000-8000-000000000001@origin.invalid:8443?type=splithttp&security=tls&host=cdn.invalid&alpn=h2%2Chttp%2F1.1&fp=chrome"
+	endpoint, err := endpointOutbound(raw)
+	if err != nil || endpoint["server"] != "origin.invalid" || endpoint["server_port"] != 8443 {
+		t.Fatalf("endpoint did not preserve original authority: %v", err)
+	}
+	if _, err := endpointOutbound(raw + "&mode=other"); err == nil {
+		t.Fatal("invalid mode passed validation before TCP probe")
+	}
+	// The legacy dry-run path accepted an unspecified pin without looking up the name.
+	if _, err := xrayConfigPinned(raw, "127.0.0.1:12345", "validation-only", "", netip.IPv4Unspecified()); err != nil {
+		t.Fatalf("desktop dry run failed: %v", err)
+	}
+	cfg, err := xrayConfigPinned(raw, "127.0.0.1:21408", "test-password", "eth0", netip.MustParseAddr("192.0.2.8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := cfg["outbounds"].([]any)[0].(map[string]any)
+	stream := out["streamSettings"].(map[string]any)
+	tls := stream["tlsSettings"].(map[string]any)
+	settings := stream["xhttpSettings"].(map[string]any)
+	if stream["sockopt"].(map[string]any)["interface"] != "eth0" || stream["network"] != "xhttp" ||
+		tls["serverName"] != "origin.invalid" || tls["fingerprint"] != "chrome" ||
+		strings.Join(tls["alpn"].([]string), ",") != "h2,http/1.1" || settings["host"] != "cdn.invalid" ||
+		settings["mode"] != "auto" || settings["path"] != "/" || cfg["log"].(map[string]any)["loglevel"] != "warning" {
+		t.Fatal("desktop transport or interface changed")
 	}
 }

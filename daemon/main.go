@@ -226,7 +226,7 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	if req.endpoint != nil && req.endpoint.Interface != "" {
 		activeInterface = req.endpoint.Interface
 	}
-	if isXHTTP(req.URI) {
+	if profile.IsXHTTP(req.URI) {
 		if s.xray == "" {
 			return errors.New("Для XHTTP необходимо установить Xray и запустить службу с --xray /полный/путь/xray")
 		}
@@ -256,7 +256,7 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		}
 		defer bridgePort.release()
 		bridgeAddress := bridgePort.address
-		password, e := randomBridgePassword()
+		password, e := profile.NewBridgePassword()
 		if e != nil {
 			return e
 		}
@@ -835,13 +835,6 @@ func (s *service) statusView() map[string]any {
 	return map[string]any{"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode, "proxy": fmt.Sprintf("127.0.0.1:%d", port), "connectedAt": at, "uptimeSeconds": uptime, "verified": verified, "latencyMs": latency, "activeProfile": s.activeProfile, "uploadTotal": s.uploadTotal, "downloadTotal": s.downloadTotal, "uploadRate": s.uploadRate, "downloadRate": s.downloadRate, "tunAllowed": s.tun, "reconnectAttempts": s.reconnectAttempts, "xrayAvailable": s.xray != "", "engine": engine, "engineState": engineState, "serviceMode": s.serviceMode}
 }
 func probeContext(parent context.Context, uri string) map[string]any {
-	if isXHTTP(uri) {
-		// Validate the companion configuration without resolving it. The probe's
-		// dialer does DNS once with the same request context and TCP deadline.
-		if _, err := xrayConfigPinned(uri, "127.0.0.1:12345", "validation-only", "", netip.IPv4Unspecified()); err != nil {
-			return map[string]any{"ok": false, "error": err.Error(), "kind": "tcp", "latencyMs": nil}
-		}
-	}
 	out, err := endpointOutbound(uri)
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error(), "kind": "tcp", "latencyMs": nil}

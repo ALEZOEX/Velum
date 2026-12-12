@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"net/url"
 	"runtime"
 	"slices"
 	"sort"
@@ -40,17 +39,14 @@ func managedEndpoint(tun bool, req ConnectRequest) bool {
 	return runtime.GOOS == "linux" && tun
 }
 func endpointOutbound(raw string) (map[string]any, error) {
-	if !isXHTTP(raw) {
+	if !profile.IsXHTTP(raw) {
 		return profile.Outbound(raw)
 	}
-	u, e := url.Parse(raw)
-	if e != nil {
-		return nil, e
+	parsed, err := profile.ParseXHTTP(raw)
+	if err != nil {
+		return nil, err
 	}
-	q := u.Query()
-	q.Set("type", "tcp")
-	u.RawQuery = q.Encode()
-	return profile.Outbound(u.String())
+	return map[string]any{"type": "vless", "server": parsed.Server, "server_port": parsed.Port}, nil
 }
 func pinOutboundServer(out map[string]any, ip netip.Addr) {
 	host, _ := out["server"].(string)
