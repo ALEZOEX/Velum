@@ -100,6 +100,29 @@ void main() {
     expect(calls, ['directory', 'status', 'connect', 'logs', 'disconnect']);
   });
 
+  for (final enabled in [false, true]) {
+    test('cold start with no TUN and autoConnect=$enabled', () async {
+      await client.initialize();
+      await client.importText(profiles);
+      await client.activateProfile(1);
+      expect(client.selected, 1);
+      await client.saveSettings({'autoConnect': enabled});
+      await client.shutdown();
+      client.dispose();
+      client = await createAndroidClient();
+      calls.clear();
+      final requests = <String>[];
+      connect = (body) {
+        requests.add(body['uri'] as String);
+        return jsonEncode(running);
+      };
+      await client.initialize();
+      expect(requests, enabled ? [profiles.split('\n').last] : isEmpty);
+      expect(client.running, enabled);
+      expect(client.selected, 1);
+    });
+  }
+
   test('system restore takes precedence over startup auto-connect', () async {
     await client.importText(profiles);
     await client.saveSettings({'autoConnect': true});

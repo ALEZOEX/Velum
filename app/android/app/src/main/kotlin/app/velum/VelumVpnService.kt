@@ -51,7 +51,6 @@ class VelumVpnService : VpnService() {
     companion object {
         private const val CHANNEL = "velum-vpn"
         private const val CONNECT = "app.velum.CONNECT"
-        private const val RESUME = "app.velum.RESUME_ALWAYS_ON"
         private const val STOP = "app.velum.STOP"
         private const val ID = 27841
         private const val TUN_ADDRESS = "172.28.0.1"
@@ -148,29 +147,6 @@ class VelumVpnService : VpnService() {
                     main.post { reply.success(null) }
                 } catch (_: Exception) {
                     main.post { reply.error("invalid", null, null) }
-                }
-            }
-        }
-
-        // Android may leave a crashed sticky service stopped until reboot.
-        // On returning to the app ask the service to check OS ownership.
-        // No URI crosses the intent and no permission prompt is launched.
-        fun resumeAlwaysOn(context: Context) {
-            if (Build.VERSION.SDK_INT < 29 || owner != null || pending != null ||
-                snapshot.state != "disconnected") return
-            val id = generation.get()
-            worker.execute {
-                if (!runCatching { LastSession(context).exists() }.getOrDefault(false)) return@execute
-                main.post {
-                    if (generation.get() != id || owner != null || pending != null) return@post
-                    try {
-                        // Only the visible app requests this check. Unlike
-                        // startForegroundService, a negative result needs no notification.
-                        context.startService(Intent(context, VelumVpnService::class.java)
-                            .setAction(RESUME).putExtra("operation", id))
-                    } catch (_: Exception) {
-                        record("Android не разрешил проверку постоянного VPN.", true)
-                    }
                 }
             }
         }
@@ -288,17 +264,6 @@ class VelumVpnService : VpnService() {
         if (intent?.action == STOP) {
             disconnect(null)
             return START_NOT_STICKY
-        }
-        if (intent?.action == RESUME) {
-            // An explicit request or system restore may already have won.
-            if (pending != null || snapshot.state !in setOf("disconnected", "error")) return START_STICKY
-            val approved = generation.get() == intent.getLongExtra("operation", -1) &&
-                Build.VERSION.SDK_INT >= 29 &&
-                runCatching { isAlwaysOn && VpnService.prepare(this) == null }.getOrDefault(false)
-            if (!approved) {
-                stopSelfResult(startId)
-                return START_NOT_STICKY
-            }
         }
         val command = if (intent?.action == CONNECT) {
             val next = pending

@@ -139,6 +139,12 @@ class MobileSettings extends StatelessWidget {
         section('Power', 'Подключение', [
           SwitchListTile(
             title: const Text('Подключаться при запуске'),
+            subtitle: client.androidVpn
+                ? const Text(
+                    'При открытии Velum подключит выбранный сервер. '
+                    'Блокировку без VPN включает Android.',
+                  )
+                : null,
             value: client.settings['autoConnect'] == true,
             onChanged: (value) => save(context, 'autoConnect', value),
           ),

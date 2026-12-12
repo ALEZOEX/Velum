@@ -19,11 +19,6 @@ class MainActivity : FlutterActivity() {
     private var apps: MethodChannel? = null
     private var channel: MethodChannel? = null
 
-    override fun onResume() {
-        super.onResume()
-        VelumVpnService.resumeAlwaysOn(applicationContext)
-    }
-
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val qr = QrPicker(applicationContext.contentResolver)

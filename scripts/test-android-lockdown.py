@@ -89,7 +89,7 @@ def reopen():
     shell('am start -n app.velum/.MainActivity --ez enable-software-rendering true')
     wait_until(lambda: len(lab['tunnels']()) == 1, 45, 'No TUN on reopening Velum')
     both()
-    print('PASS Always-on recovered when the user reopened the app', flush=True)
+    print('PASS selected profile on reopening with autoConnect enabled', flush=True)
 
 
 def main():
