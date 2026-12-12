@@ -1,0 +1,63 @@
+name: Windows runtime
+
+on:
+  push:
+    branches: [integration/desktop-alpha]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    name: Windows x64 / ${{ matrix.case }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [proxy, wintun]
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - name: Require a disposable GitHub-hosted Windows runner
+        shell: pwsh
+        env:
+          HOSTING: ${{ runner.environment }}
+        run: |
+          if ($env:HOSTING -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
+            throw 'Windows runtime probes require a GitHub-hosted Windows VM.'
+          }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: daemon/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check host refusal and route comparisons offline
+        run: python scripts/tests/windows_runtime_test.py
+      - name: Build the release Windows daemon and pinned upstream sing-box
+        shell: pwsh
+        run: |
+          $env:GOBIN = Join-Path $env:RUNNER_TEMP 'velum-windows-runtime'
+          New-Item -ItemType Directory -Path $env:GOBIN | Out-Null
+          $source = go mod download -json github.com/sagernet/sing-box@v1.12.12 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $source.Sum -cne 'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=') {
+            throw 'Unexpected sing-box module'
+          }
+          go install -trimpath -ldflags '-s -w -X github.com/sagernet/sing-box/constant.Version=1.12.12' -tags 'with_utls,with_quic,with_clash_api' github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
+          if ($LASTEXITCODE -ne 0) { throw 'Windows core build failed' }
+          go build -C daemon -trimpath -ldflags '-s -w' -o "$env:GOBIN\velumd.exe" .
+          if ($LASTEXITCODE -ne 0) { throw 'Windows daemon build failed' }
+      - name: Run the guarded local fixture and compare routes and DNS
+        shell: pwsh
+        run: python -I scripts/tests/windows_runtime.py --disposable-ci ${{ matrix.case }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-runtime-${{ matrix.case }}
+          path: ${{ runner.temp }}/velum-runtime-${{ matrix.case }}.json
+          if-no-files-found: warn
