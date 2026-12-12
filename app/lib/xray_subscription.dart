@@ -4,10 +4,26 @@ import 'dart:convert';
 /// must never become the configuration of a local or privileged VPN process.
 List<String> xrayLinks(String input) {
   Object? decoded;
+  // The Dart VM visits every property before folding its object into a map.
+  // Count properties lost this way. Xray can merge repeated settings objects,
+  // so keeping only the last one could silently drop a certificate pin.
+  var duplicateFields = 0;
   try {
-    decoded = jsonDecode(input);
+    decoded = jsonDecode(
+      input,
+      reviver: (key, value) {
+        if (key is String) duplicateFields++;
+        if (value is Map) duplicateFields -= value.length;
+        return value;
+      },
+    );
   } catch (_) {
     throw const FormatException('Подписка содержит повреждённый JSON.');
+  }
+  if (duplicateFields != 0) {
+    throw const FormatException(
+      'Импорт отменён. В JSON есть повторяющиеся поля.',
+    );
   }
   final rows = decoded is List ? decoded : [decoded];
   if (rows.isEmpty || rows.length > 500) {
@@ -140,9 +156,17 @@ String _link(Object? row) {
     add('sid', config['shortId']);
   } else {
     _require((config['allowInsecure'] ?? false) == false);
+    // This Xray placeholder requires an inbound MITM context. Treating it as
+    // a literal or falling back to the pinned IP changes the TLS identity.
+    _require(query['sni']?.toLowerCase() != 'frommitm');
     if (config['alpn'] != null) {
       final protocols = (config['alpn'] as List).cast<String>();
-      _require(protocols.every((p) => p.isNotEmpty && !p.contains(',')));
+      _require(
+        protocols.every(
+          (p) =>
+              p.isNotEmpty && !p.contains(',') && p.toLowerCase() != 'frommitm',
+        ),
+      );
       add('alpn', protocols.join(','));
     }
   }
