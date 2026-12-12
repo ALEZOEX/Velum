@@ -61,3 +61,86 @@ jobs:
           name: windows-runtime-${{ matrix.case }}
           path: ${{ runner.temp }}/velum-runtime-${{ matrix.case }}.json
           if-no-files-found: warn
+
+  wfp:
+    name: Windows x64 / isolated WFP probe
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      CGO_ENABLED: '0'
+      GOMAXPROCS: '2'
+      VELUM_WFP_TEST_VM: disposable-hosted
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Require an elevated disposable GitHub-hosted Windows VM
+        env:
+          HOSTING: ${{ runner.environment }}
+        run: |
+          $user = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+          $admin = [System.Security.Principal.WindowsPrincipal]::new($user)
+          $model = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).Model
+          if ($env:HOSTING -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or
+              !$admin.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator) -or
+              $model -notmatch 'Virtual Machine|VMware|VirtualBox|KVM|QEMU|Virtual Platform|HVM domU' -or
+              (Get-Service BFE -ErrorAction Stop).Status -ne 'Running') {
+            throw 'WFP probe requires an elevated, disposable Windows VM with BFE running.'
+          }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: daemon/go.sum
+      - name: Build only the tagged lab executable and a separate control
+        id: build_wfp
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
+          $control = Join-Path $env:RUNNER_TEMP 'velum-wfp-control.exe'
+          if ((Test-Path $probe) -or (Test-Path $control)) { throw 'Occupied WFP lab path' }
+          go test -C daemon -c -tags wfp_lab -o $probe ./internal/wfp
+          if ($LASTEXITCODE -ne 0) { throw 'WFP test build failed' }
+          Copy-Item -LiteralPath $probe -Destination $control -ErrorAction Stop
+      - name: Verify IPv4 and IPv6 loopback before, during and after owner death
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
+          & $probe -test.v -test.timeout=2m '-test.run=^TestHostedPersistentProbe$' |
+            Tee-Object -Variable events
+          if ($LASTEXITCODE -ne 0) { throw 'WFP lifecycle test failed' }
+          $stages = @('WFP_BASELINE_OK', 'WFP_OWNER_ALIVE_BLOCKED', 'WFP_OWNER_DEAD_BLOCKED', 'WFP_CONNECTIONS_RESTORED')
+          foreach ($stage in $stages) {
+            if (!($events -match $stage)) { throw "Missing WFP witness $stage" }
+          }
+          $stages | Set-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt"
+      - name: Independently recover the exact owned generation and verify absence
+        if: always() && steps.build_wfp.outcome == 'success'
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
+          & $probe -test.v -test.timeout=45s '-test.run=^TestHostedCleanup$' |
+            Tee-Object -Variable events
+          if ($LASTEXITCODE -ne 0 -or !($events -match 'WFP_CLEAN_VERIFIED')) {
+            throw 'WFP cleanup unconfirmed. Discard the VM without deleting other objects.'
+          }
+
+      - name: Record the successful lab run separately from release ZIP evidence
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
+          $stages = @(Get-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt" -ErrorAction Stop)
+          [ordered]@{
+            schema = 1
+            commit = $env:GITHUB_SHA
+            run = $env:GITHUB_RUN_ID
+            attempt = $env:GITHUB_RUN_ATTEMPT
+            probe_sha256 = (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash
+            scope = 'probe executable only, TCP loopback IPv4/IPv6, no BFE restart'
+            stages = $stages + 'WFP_CLEAN_VERIFIED'
+          } | ConvertTo-Json | Set-Content -LiteralPath "$env:RUNNER_TEMP\velum-wfp.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-wfp-lab
+          path: ${{ runner.temp }}/velum-wfp.json
+          if-no-files-found: error
