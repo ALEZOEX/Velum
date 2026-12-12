@@ -1,0 +1,289 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'route_profiles.dart';
+import 'route_rules.dart';
+
+const _limit = 1024 * 1024;
+const _groups = {'block': 'Block', 'proxy': 'Proxy', 'direct': 'Direct'};
+const _emptyFields = {
+  'RemoteDns',
+  'DomesticDns',
+  'Geoipurl',
+  'Geositeurl',
+  'LastUpdated',
+};
+final _link = RegExp(r'^(happ|incy)://routing/(?:add|onadd)/');
+final _lists = {
+  for (final prefix in _groups.values)
+    for (final suffix in ['Sites', 'Ip']) '$prefix$suffix',
+};
+
+Never _unsupported() => throw const FormatException(
+  'Нужны правила с GlobalProxy=true и DomainStrategy=AsIs без внешних настроек DNS и геобаз.',
+);
+
+Never _orderError() => throw const FormatException(
+  'Нельзя сохранить порядок и приоритет правил. Используйте формат Velum.',
+);
+
+void _checkSize(String text) {
+  if (text.length > _limit || utf8.encode(text).length > _limit) {
+    throw const FormatException('Профиль больше 1 МБ.');
+  }
+}
+
+// A deep link is only an envelope for manually imported data. Never follow
+// URLs, run activation commands, or allow URI decoding to change the payload.
+String _decode(String encoded) {
+  try {
+    if (!RegExp(r'^[A-Za-z0-9+/_-]+={0,2}$').hasMatch(encoded)) {
+      throw const FormatException();
+    }
+    final bytes = base64.decode(base64.normalize(encoded));
+    final standard = base64.encode(bytes);
+    final url = standard.replaceAll('+', '-').replaceAll('/', '_');
+    if (encoded != standard &&
+        encoded != url &&
+        encoded != standard.replaceAll('=', '') &&
+        encoded != url.replaceAll('=', '')) {
+      throw const FormatException();
+    }
+    return utf8.decode(bytes);
+  } on FormatException {
+    throw const FormatException(
+      'Вставьте JSON или ссылку Happ/INCY с профилем в Base64. Загрузка по URL недоступна.',
+    );
+  }
+}
+
+Map<String, dynamic> _readObject(String text) {
+  // The VM visits every property before collapsing repeated keys into a map.
+  var duplicates = 0;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(
+      text,
+      reviver: (key, value) {
+        if (key is String) duplicates++;
+        if (value is Map) duplicates -= value.length;
+        return value;
+      },
+    );
+  } on FormatException {
+    throw const FormatException('Проверьте синтаксис JSON.');
+  }
+  if (duplicates != 0) {
+    throw const FormatException(
+      'Импорт отменён. В JSON есть повторяющиеся поля.',
+    );
+  }
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('Нужен один JSON-профиль маршрутизации.');
+  }
+  return decoded;
+}
+
+/// Imports one inert profile. The caller decides whether to store or select it.
+RouteProfile importRouting(
+  String text, {
+  required bool android,
+  RouteCatalog catalog = const {},
+}) {
+  _checkSize(text);
+  final input = text.trim();
+  final link = _link.firstMatch(input);
+  final plain = input.startsWith('{');
+  final data = _readObject(
+    plain ? input : _decode(input.substring(link?.end ?? 0)),
+  );
+  if (plain && data['format'] == 'velum-routing') {
+    return RouteProfile.import(input, android: android, catalog: catalog);
+  }
+
+  final scheme = link?.group(1);
+  final happ =
+      scheme == 'happ' || scheme == null && data.containsKey('RouteOrder');
+  final allowed = {
+    'Name',
+    'GlobalProxy',
+    'DomainStrategy',
+    'DnsHosts',
+    'FakeDNS',
+    if (happ) 'RouteOrder',
+    ..._emptyFields,
+    ..._lists,
+  };
+  if (!data.keys.every(allowed.contains) ||
+      !_lists.every(data.containsKey) ||
+      data['GlobalProxy'] != 'true' && !(happ && data['GlobalProxy'] == true) ||
+      data['DomainStrategy'] != 'AsIs' ||
+      data.containsKey('FakeDNS') &&
+          data['FakeDNS'] != 'false' &&
+          !(happ && data['FakeDNS'] == false) ||
+      data.containsKey('DnsHosts') &&
+          !(data['DnsHosts'] is Map && (data['DnsHosts'] as Map).isEmpty) ||
+      _emptyFields.any(
+        (field) => data.containsKey(field) && data[field] != '',
+      )) {
+    _unsupported();
+  }
+
+  final name = routeProfileName(data['Name']);
+  final ordered = data.containsKey('RouteOrder');
+  final List<String> actions;
+  if (ordered) {
+    final order = data['RouteOrder'];
+    if (order is! String || order.length != 'block-proxy-direct'.length) {
+      _orderError();
+    }
+    actions = order.split('-');
+    if (actions.length != 3 || !_groups.keys.every(actions.contains)) {
+      _orderError();
+    }
+  } else {
+    // Key order is not a priority mechanism. Retain the supplied order for
+    // display only after proving that it cannot affect the routing decision.
+    actions = [
+      for (final field in data.keys)
+        for (final entry in _groups.entries)
+          if (field == '${entry.value}Ip') entry.key,
+    ];
+  }
+  final rules = <RouteRule>[];
+  for (final action in actions) {
+    for (final sites in [true, false]) {
+      final values = data['${_groups[action]}${sites ? 'Sites' : 'Ip'}'];
+      if (values is! List || values.length + rules.length > 500) {
+        throw const FormatException('Нужны списки суммарно до 500 правил.');
+      }
+      for (final value in values) {
+        if (value is! String) _unsupported();
+        if (sites && (!happ || !value.startsWith('domain:'))) {
+          throw const FormatException(
+            'Для Happ нужен префикс domain:. Для INCY поддержаны только IPv4 и сети IPv4.',
+          );
+        }
+        final rule = _checkedRule({
+          'action': action,
+          'type': sites
+              ? 'domain'
+              : value.contains('/')
+              ? 'cidr'
+              : 'ip',
+          'value': sites ? value.substring('domain:'.length) : value,
+        }, android: android);
+        rules.add(rule);
+      }
+    }
+  }
+  if (!ordered) _independent(rules);
+  return RouteProfile(name, 'rules', rules);
+}
+
+RouteRule _checkedRule(RouteRule raw, {required bool android}) {
+  if (!const {'domain', 'cidr', 'ip'}.contains(raw['type'])) {
+    throw const FormatException(
+      'Экспорт этих правил доступен только в формате Velum.',
+    );
+  }
+  final rule = validateRouteRule(raw, android: android);
+  final value = rule['value']!;
+  final source = raw['value']!;
+  if (value != (rule['type'] == 'domain' ? source.toLowerCase() : source) ||
+      source.codeUnits.any((unit) => unit > 127)) {
+    throw const FormatException(
+      'Используйте значения без пробелов и начальной точки.',
+    );
+  }
+  if (rule['type'] != 'domain') {
+    final parts = value.split('/');
+    final address = InternetAddress(parts.first);
+    if (address.type != InternetAddressType.IPv4 ||
+        address.address != parts.first) {
+      throw const FormatException(
+        'Для обмена с Happ и INCY укажите IPv4 в десятичной записи.',
+      );
+    }
+    if (parts.length == 2) {
+      final prefix = int.parse(parts.last);
+      final ip = address.rawAddress.fold<int>(0, (n, b) => (n << 8) | b);
+      final hostMask = (1 << (32 - prefix)) - 1;
+      if (parts.last != '$prefix' || (ip & hostMask) != 0) {
+        throw const FormatException(
+          'Укажите адрес сети CIDR без битов хоста и ведущих нулей.',
+        );
+      }
+    }
+  }
+  return rule;
+}
+
+// An unordered profile cannot resolve a domain/IP conflict. For a single
+// criterion family use the same containment checks as the Velum editor.
+void _independent(List<RouteRule> rules) {
+  if (rules.map((r) => r['action']).toSet().length < 2) return;
+  if (rules.any((r) => r['type'] == 'domain') &&
+      rules.any((r) => r['type'] != 'domain')) {
+    _orderError();
+  }
+  final warnings = routeWarnings(
+    rules,
+    onPartialConflict: (_, _) => _orderError(),
+  );
+  if (warnings.any((message) => message != null)) _orderError();
+}
+
+String exportHapp(RouteProfile profile) => _export(profile, happ: true);
+String exportIncy(RouteProfile profile) => _export(profile, happ: false);
+
+String _export(RouteProfile profile, {required bool happ}) {
+  if (profile.mode != 'rules' || profile.rules.length > 500) {
+    throw const FormatException(
+      'Экспортируйте активные правила (до 500) или используйте формат Velum.',
+    );
+  }
+  final name = routeProfileName(profile.name);
+  final actions = <String>[];
+  final lists = {for (final field in _lists) field: <String>[]};
+  for (final raw in profile.rules) {
+    final rule = _checkedRule(raw, android: false);
+    final action = rule['action']!;
+    final prefix = _groups[action]!;
+    if (actions.lastOrNull != action) {
+      if (actions.contains(action)) _orderError();
+      actions.add(action);
+    }
+    if (rule['type'] == 'domain') {
+      if (!happ) {
+        throw const FormatException(
+          'Для INCY поддержаны только IPv4 и сети IPv4.',
+        );
+      }
+      // The wire format groups sites before IPs within each action.
+      if (lists['${prefix}Ip']!.isNotEmpty) _orderError();
+      lists['${prefix}Sites']!.add('domain:${rule['value']}');
+    } else {
+      lists['${prefix}Ip']!.add(rule['value']!);
+    }
+  }
+  if (!happ) _independent(profile.rules);
+  actions.addAll(_groups.keys.where((action) => !actions.contains(action)));
+  final payload = jsonEncode({
+    'Name': name,
+    'GlobalProxy': 'true',
+    'DomainStrategy': 'AsIs',
+    'FakeDNS': 'false',
+    'DnsHosts': <String, String>{},
+    if (happ) 'RouteOrder': actions.join('-'),
+    for (final action in actions)
+      for (final suffix in ['Sites', 'Ip'])
+        '${_groups[action]}$suffix': lists['${_groups[action]}$suffix'],
+  });
+  final bytes = utf8.encode(payload);
+  final link = happ
+      ? 'happ://routing/add/${base64Url.encode(bytes).replaceAll('=', '')}'
+      : 'incy://routing/add/${base64.encode(bytes)}';
+  _checkSize(link);
+  return link;
+}
