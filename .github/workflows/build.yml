@@ -48,7 +48,7 @@ jobs:
         run: |
           GOBIN='' GOOS=windows GOARCH=amd64 go install -trimpath \
             -ldflags '-s -w -X github.com/sagernet/sing-box/constant.Version=1.12.12' \
-            -tags with_utls,with_quic,with_clash_api github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
+            -tags with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
           cp "$(go env GOPATH)/bin/windows_amd64/sing-box.exe" bin/sing-box.exe
           make daemon-windows
           python3 scripts/fetch-xray.py --windows

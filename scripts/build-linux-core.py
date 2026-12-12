@@ -33,6 +33,6 @@ with tempfile.TemporaryDirectory(prefix='velum-core-build-') as temporary:
     subprocess.run(['gofmt', '-w', 'option/tun.go', 'protocol/tun/inbound.go'], cwd=checkout, check=True)
     subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-ldflags',
                     '-X github.com/sagernet/sing-box/constant.Version=1.12.12',
-                    '-tags', 'with_utls,with_quic,with_clash_api,with_gvisor', '-o', str(output), './cmd/sing-box'],
+                    '-tags', 'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard', '-o', str(output), './cmd/sing-box'],
                    cwd=checkout, check=True)
 print(f'Built sing-box 1.12.12 + Velum TUN-FD adapter: {output}')
