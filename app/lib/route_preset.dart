@@ -66,15 +66,23 @@ enum RoutePreset {
   }
 }
 
+bool hasBroadDirect(Iterable<dynamic> rows) => rows.any((r) {
+  if (r['action'] != 'direct') return false;
+  final value = r['value'] as String;
+  return switch (r['type']) {
+    'protocol' => ['tcp', 'udp'].contains(value),
+    'cidr' => RegExp(r'/0+$').hasMatch(value),
+    'port' => RegExp(r'^0*1-65535$').hasMatch(value),
+    _ => false,
+  };
+});
+
 String routeImpact(RouteProfile p, String exclusions) {
   final rows = p.mode == 'rules' ? p.rules : <RouteRule>[];
   final direct = rows.where((r) => r['action'] == 'direct');
-  final broad = direct.any(
-    (r) => r['type'] == 'protocol' && ['tcp', 'udp'].contains(r['value']),
-  );
   return [
     'Правил в работе — ${rows.length}.',
-    if (broad) 'Есть прямой выход для целого транспорта. Несовпавшие соединения могут раскрыть ваш IP.',
+    if (hasBroadDirect(rows)) 'Прямое правило охватывает целую сеть, транспорт или все порты. Соединения могут раскрыть ваш IP.',
     if (direct.isNotEmpty) 'Напрямую — ${direct.length}.',
     if (exclusions.trim().isNotEmpty)
       'После правил проверяются общие прямые исключения.',

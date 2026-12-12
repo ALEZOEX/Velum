@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'arena_icons.dart';
 import 'arena_routing.dart';
 import 'client.dart';
+import 'route_preset.dart';
 
 /// Both entry points open the same editor. Only the saved settings are known
 /// here, since an Android tunnel can outlive the UI.
@@ -27,25 +28,17 @@ class MobileRouting extends StatelessWidget {
         .where((entry) => entry.trim().isNotEmpty)
         .length;
     final mode = byRules ? 'По правилам ($rules)' : 'Глобальный режим';
-    final directDefault =
-        byRules &&
-        ['tcp', 'udp'].every(
-          (proto) => (settings['rules'] as List).any(
-            (r) =>
-                r['type'] == 'protocol' &&
-                r['value'] == proto &&
-                r['action'] == 'direct',
-          ),
-        );
+    final directDefault = byRules && hasBroadDirect(settings['rules'] as List);
     final active = client.running || client.connecting || client.disconnecting;
     final saved = [
+      if (client.routeSaveWarning.isNotEmpty) client.routeSaveWarning,
       if (active)
         'Профиль для следующего подключения · $name'
       else
         'Сохранённый профиль · $name',
       if (!byRules && rules > 0) '$mode · правила выключены ($rules)' else mode,
       if (directDefault)
-        'Есть прямые правила для TCP и UDP.'
+        'Есть широкое правило прямого выхода.'
       else
         'По умолчанию трафик VPN идёт через прокси.',
       if (exceptions > 0)
@@ -55,9 +48,10 @@ class MobileRouting extends StatelessWidget {
       if (active) 'Выберите другой профиль для переподключения. Редактирование доступно после отключения.',
     ];
     final summary = [
+      if (client.routeSaveWarning.isNotEmpty) client.routeSaveWarning,
       '$name · ${mode.toLowerCase()}',
       if (directDefault)
-        'Прямой выход для TCP и UDP'
+        'Широкое правило прямого выхода'
       else if (!active && !client.profileSelectionLocked)
         'По умолчанию — через прокси.',
       if (exceptions > 0) 'Прямые исключения · $exceptions',

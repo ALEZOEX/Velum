@@ -283,7 +283,9 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         !await confirmRouteAction(
           context,
           'Удалить профиль «${profile.name}»?',
-          'Будут удалены только правила этого профиля.',
+          client.routeFeeds.containsKey(profile.name)
+              ? 'Удалятся профиль и сохранённая ссылка подписки. Для восстановления понадобится исходная ссылка.'
+              : 'Будут удалены только правила этого профиля.',
           'Удалить',
         )) {
       return;
@@ -321,6 +323,17 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       } finally {
         if (mounted) setState(() => saving = false);
       }
+      return;
+    }
+    if (!remove &&
+        profile.mode == 'rules' &&
+        profile.rules.any((r) => r['action'] == 'direct') &&
+        !await confirmRouteAction(
+          context,
+          'Разрешить прямой выход?',
+          '${routeImpact(profile, client.exclusions)} Проверьте правила до подключения.',
+          'Выбрать профиль',
+        )) {
       return;
     }
     await save(
@@ -641,6 +654,14 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           ],
         ),
         profileCard(),
+        if (client.routeSaveWarning.isNotEmpty)
+          Text(client.routeSaveWarning, style: TextStyle(color: colors.error)),
+        if (profiles.active.mode == 'rules' &&
+            hasBroadDirect(profiles.active.rules))
+          Text(
+            'Есть широкое правило прямого выхода. Проверьте его порядок.',
+            style: TextStyle(color: colors.error),
+          ),
         if (saving) const LinearProgressIndicator(),
         Text(
           'DNS перехватывается до правил. Общие прямые исключения действуют после правил.',

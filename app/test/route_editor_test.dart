@@ -129,6 +129,14 @@ void main() {
       }
       await button(tester, defaultRouteProfile);
       await tap(tester, find.byTooltip('Удалить профиль Provider'));
+      expect(
+        find.textContaining('сохранённая ссылка подписки'),
+        findsOneWidget,
+      );
+      await button(tester, 'Отмена');
+      expect(client.routeFeeds['Provider'], 'https://example.org/private');
+      await button(tester, defaultRouteProfile);
+      await tap(tester, find.byTooltip('Удалить профиль Provider'));
       await button(tester, 'Удалить');
       expect(client.routeFeeds, isEmpty);
     },

@@ -38,6 +38,73 @@ void main() {
     );
   });
   const server = Profile('socks5://example.org:443', 'test', id: 'local');
+  test('broad direct is visible even under a misleading profile name', () {
+    for (final value in [
+      '0.0.0.0/0',
+      '::/0',
+      '0.0.0.0/00',
+      'tcp',
+      'udp',
+      '1-65535',
+    ]) {
+      final row = {
+        'value': value,
+        'type': value.contains('/')
+            ? 'cidr'
+            : value.contains('-')
+            ? 'port'
+            : 'protocol',
+        'action': 'direct',
+      };
+      expect(hasBroadDirect([row]), isTrue);
+      expect(
+        routeImpact(RouteProfile('Все через VPN', 'rules', [row]), ''),
+        contains('раскрыть'),
+      );
+    }
+  });
+
+  test(
+    'confirmed policy survives a failed write in memory until repaired',
+    () async {
+      final parent = await Directory.systemTemp.createTemp('velum-applied');
+      final path = File('${parent.path}/data');
+      await path.create();
+      final client = VelumClient(
+        directory: Directory(path.path),
+        daemonRequest: (_, _) async => {
+          'activeProfile': server.fingerprint,
+          'state': 'running',
+          'mode': 'proxy',
+        },
+      );
+      addTearDown(() async {
+        client.dispose();
+        await parent.delete(recursive: true);
+      });
+      client.profiles.add(server);
+      client.settings['routeProfiles'] = [
+        RouteProfile(
+          'Policy',
+          'rules',
+          RoutePreset.only.expand('192.0.2.2'),
+        ).toJson(),
+      ];
+      await client.refresh();
+      expect(await client.switchRoutingProfile('Policy'), isFalse);
+      await client.refresh();
+      expect(client.routeSaveWarning, contains('Policy'));
+      expect(client.settings['routeProfile'], 'Policy');
+      expect(
+        client.settings['routeProfiles'].single['name'],
+        defaultRouteProfile,
+      );
+      await path.delete();
+      expect(await client.switchRoutingProfile(defaultRouteProfile), isTrue);
+      expect(client.routeSaveWarning, isEmpty);
+      expect(client.settings['routeProfile'], defaultRouteProfile);
+    },
+  );
   for (final android in [true, false]) {
     for (final result in ['ok', 'error', 'stale', 'different', 'missingGeo']) {
       if (android && result == 'stale') continue;

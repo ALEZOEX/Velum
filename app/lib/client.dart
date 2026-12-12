@@ -1139,7 +1139,14 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  Future<void> _mutate(void Function() change, {bool allowRecovery = false}) {
+  String? _unsavedRoute;
+  String routeSaveWarning = '';
+
+  Future<void> _mutate(
+    void Function() change, {
+    bool allowRecovery = false,
+    String? appliedRoute,
+  }) {
     final result = _writes.then((_) async {
       if (_storageError.isNotEmpty && !allowRecovery) {
         throw const FormatException(
@@ -1147,11 +1154,29 @@ class VelumClient extends ChangeNotifier {
         );
       }
       final previous = jsonDecode(jsonEncode(_document()));
+      var changed = false;
       try {
         change();
+        changed = true;
         await _save();
+        if (appliedRoute != null ||
+            !running ||
+            _unsavedRoute == settings['routeProfile']) {
+          routeSaveWarning = '';
+          _unsavedRoute = null;
+        }
       } catch (_) {
-        _applyDocument(_validatedDocument(previous));
+        // A confirmed change of the active network is already effective.
+        // On disk failure keep the current rules in memory, so the former
+        // profile remains selectable and we can persist the new choice again.
+        if (appliedRoute == null || !changed) {
+          _applyDocument(_validatedDocument(previous));
+        }
+        if (appliedRoute != null) {
+          _unsavedRoute = appliedRoute;
+          routeSaveWarning =
+              'Применён «$appliedRoute». Выбор не сохранён. Проверьте правила перед следующим подключением.';
+        }
         rethrow;
       }
       notifyListeners();
@@ -1801,7 +1826,10 @@ class VelumClient extends ChangeNotifier {
     }
     final policy = current.select(target).patch();
     await _connectionCommand(true, policy: policy);
-    return !_closing && running && settings['routeProfile'] == name;
+    return !_closing &&
+        running &&
+        settings['routeProfile'] == name &&
+        routeSaveWarning.isEmpty;
   }
 
   Future<void> _connectionCommand(
@@ -1862,7 +1890,7 @@ class VelumClient extends ChangeNotifier {
                 );
               }
               settings = network;
-            });
+            }, appliedRoute: network['routeProfile'] as String);
           } catch (_) {
             throw const FormatException(
               'Правила применены, но не сохранены. Перед следующим подключением проверьте профиль.',
