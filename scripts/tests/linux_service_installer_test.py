@@ -449,6 +449,15 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), {})
         self.assertTrue(all(call[0] == 'show' for call in self.calls()))
 
+    def test_cache_upgrade_preserves_recovery_and_rejects_foreign_path(self):
+        old = installer.unit_bytes(True, 'lo', cache=False)
+        self.assertIn(b'ExecStopPost=', old)
+        self.assertTrue(installer.owned_unit((old,)))
+        current = installer.unit_bytes(True, 'lo')
+        self.assertIn(b'CacheDirectory=velum-geodata\nCacheDirectoryMode=0700\n', current)
+        self.assertTrue(installer.owned_unit((current,)))
+        self.assertFalse(installer.owned_unit((current.replace(b'velum-geodata', b'other'),)))
+
     def test_legacy_installation_can_be_upgraded_without_manifest(self):
         self.invoke('--no-start')
         UNIT.write_bytes(installer.unit_bytes(True, 'lo', legacy=True))

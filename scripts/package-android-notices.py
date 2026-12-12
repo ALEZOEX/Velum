@@ -16,7 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 MOBILE = ROOT / 'mobile'
 SOURCES = (
-    'LICENSE', 'mobile', 'daemon/go.mod', 'daemon/go.sum', 'daemon/profile',
+    'LICENSE', 'mobile', 'daemon/go.mod', 'daemon/go.sum', 'daemon/profile', 'daemon/geodata',
     'scripts/android-engine-mod.py', 'scripts/android-xray', 'scripts/build-android-core.sh',
     'scripts/package-android-notices.py', 'docs/android-licenses.md',
     'app/assets/fonts/LICENSE', 'app/assets/icons/LICENSE',

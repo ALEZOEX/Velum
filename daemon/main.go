@@ -42,6 +42,7 @@ type ConnectRequest struct {
 	Settings         ConnectionSettings `json:"settings,omitempty"`
 }
 type service struct {
+	geoDir                                               string
 	lifecycleOnce                                        sync.Once
 	lifecycle                                            chan struct{}
 	shutdownComplete                                     bool
@@ -211,6 +212,9 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	opCtx := req.operationContext
 	if opCtx == nil {
 		opCtx = context.Background()
+	}
+	if err := req.Settings.LoadGeo(opCtx, s.geoDir); err != nil {
+		return err
 	}
 	var cfg, companionConfig map[string]any
 	var err error
@@ -862,6 +866,10 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Неверный токен службы"})
 		return
 	}
+	if r.URL.Path == "/v1/geodata" {
+		s.handleGeo(w, r)
+		return
+	}
 	if r.URL.Path == "/v1/logs" && r.Method == "GET" {
 		_ = json.NewEncoder(w).Encode(map[string]any{"entries": s.logs.entries()})
 		return
@@ -1028,7 +1036,7 @@ func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	s := &service{xray: cfg.xray, core: cfg.core, interfaceName: cfg.interfaceName, tun: cfg.tunAllowed, dir: dir, token: token, state: "disconnected", serviceMode: managedBy}
+	s := &service{geoDir: geoDirectory(managedBy, dir), xray: cfg.xray, core: cfg.core, interfaceName: cfg.interfaceName, tun: cfg.tunAllowed, dir: dir, token: token, state: "disconnected", serviceMode: managedBy}
 	listener, err := net.Listen("tcp4", "127.0.0.1:27841")
 	if err != nil {
 		_ = os.RemoveAll(dir)

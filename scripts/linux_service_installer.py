@@ -266,7 +266,8 @@ def layout(script):
     }
 
 
-def unit_bytes(xray, interface, *, legacy=False):
+def unit_bytes(xray, interface, *, legacy=False, cache=True):
+    geo = 'CacheDirectory=velum-geodata\nCacheDirectoryMode=0700\n' if cache and not legacy else ''
     # legacy is for exact comparison with pre-recovery units only.
     hooks = '' if legacy else ('ExecStartPre=/usr/local/lib/velum/velumd --recover-tun\n'
                                'ExecStopPost=/usr/local/lib/velum/velumd --recover-tun\n')
@@ -293,7 +294,7 @@ TimeoutStopSec=12
 KillMode=control-group
 RuntimeDirectory={runtime}
 RuntimeDirectoryMode=0700
-Environment=TMPDIR=/run/velum
+{geo}Environment=TMPDIR=/run/velum
 UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
@@ -323,7 +324,11 @@ def owned_unit(snapshot):
     match = re.search(r'^ExecStart=.* --interface ([a-zA-Z0-9_.:-]{1,64})$', text, re.M)
     interface = match[1] if match else ''
     xray = ' --xray /usr/local/lib/velum/xray' in text
-    return any(snapshot[0] == unit_bytes(xray, interface, legacy=legacy) for legacy in (False, True))
+    return snapshot[0] in (
+        unit_bytes(xray, interface),
+        unit_bytes(xray, interface, cache=False),
+        unit_bytes(xray, interface, legacy=True),
+    )
 
 
 def require_tun_cleanup():

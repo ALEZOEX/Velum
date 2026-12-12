@@ -1,0 +1,59 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"velum/daemon/geodata"
+)
+
+func TestGeoAPIIsAuthenticatedAndPathFree(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "geo")
+	s := service{geoDir: dir, token: "fixture"}
+	for _, c := range []struct {
+		method, body string
+		auth         bool
+		want         int
+	}{
+		{"GET", "", false, 401},
+		{"POST", `{"id":"geosite:steam"}`, false, 401},
+		{"POST", `{"id":"file:///tmp/other"}`, true, 400},
+		{"POST", `{"id":"geoip:../../etc"}`, true, 400},
+		{"POST", `{"id":"geosite:steam","url":"https://invalid.test"}`, true, 400},
+		{"POST", `{}`, true, 400},
+		{"DELETE", "", true, 405},
+		{"GET", "", true, 200},
+	} {
+		r := httptest.NewRequest(c.method, "/v1/geodata", strings.NewReader(c.body))
+		if c.auth {
+			r.Header.Set("Authorization", "Bearer fixture")
+		}
+		w := httptest.NewRecorder()
+		s.handler(w, r)
+		if w.Code != c.want || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), dir) {
+			t.Fatalf("%v: %d %q", c, w.Code, w.Body.String())
+		}
+		if c.want == 200 {
+			var result struct {
+				Entries []struct {
+					geodata.Entry
+					Installed bool
+				} `json:"entries"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Entries) != len(geodata.Catalog()) {
+				t.Fatal(err)
+			}
+			for i, item := range result.Entries {
+				if item.Installed || item.Entry != geodata.Catalog()[i] {
+					t.Fatalf("unverified entry %+v", item)
+				}
+			}
+		} else if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatal("invalid request reached cache")
+		}
+	}
+}
