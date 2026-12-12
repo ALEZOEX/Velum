@@ -21,6 +21,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const power = ValueKey('arena-power');
   final calls = <String>[];
+  final catalogRequests = <Map<String, dynamic>?>[];
   late Completer<Map<String, dynamic>> pending;
 
   setUpAll(() async {
@@ -44,6 +45,7 @@ void main() {
     bool richSubscription = false,
   }) async {
     calls.clear();
+    catalogRequests.clear();
     pending = Completer();
     final directory = Directory.systemTemp.createTempSync('velum-desktop-ux-');
     addTearDown(() => directory.delete(recursive: true));
@@ -51,6 +53,10 @@ void main() {
         _DesktopClient(directory, (method, body) async {
             calls.add(method);
             if (method == 'logs') return {'entries': []};
+            if (method == 'geodata') {
+              catalogRequests.add(body);
+              return {'entries': []};
+            }
             return pending.future;
           })
           ..state = running ? 'running' : 'disconnected'
@@ -299,6 +305,10 @@ void main() {
         expect(find.text('Ссылка'), findsOneWidget);
         await tester.tap(find.byTooltip('Закрыть импорт'));
         await tester.pumpAndSettle();
+        expect(calls, ['geodata', 'logs']);
+        expect(catalogRequests, [
+          null,
+        ], reason: 'Opening routing only lists installed datasets.');
         expect(tester.takeException(), isNull);
       },
     );
