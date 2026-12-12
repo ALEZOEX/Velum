@@ -108,7 +108,7 @@ jobs:
       - name: Verify IPv4 and IPv6 loopback before, during and after owner death
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
-          & $probe -test.v -test.timeout=2m '-test.run=^TestHostedPersistentProbe$' |
+          & $probe '-test.v' '-test.timeout=2m' '-test.run=^TestHostedPersistentProbe$' |
             Tee-Object -Variable events
           if ($LASTEXITCODE -ne 0) { throw 'WFP lifecycle test failed' }
           $stages = @('WFP_BASELINE_OK', 'WFP_OWNER_ALIVE_BLOCKED', 'WFP_OWNER_DEAD_BLOCKED', 'WFP_CONNECTIONS_RESTORED')
@@ -120,7 +120,7 @@ jobs:
         if: always() && steps.build_wfp.outcome == 'success'
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
-          & $probe -test.v -test.timeout=45s '-test.run=^TestHostedCleanup$' |
+          & $probe '-test.v' '-test.timeout=45s' '-test.run=^TestHostedCleanup$' |
             Tee-Object -Variable events
           if ($LASTEXITCODE -ne 0 -or !($events -match 'WFP_CLEAN_VERIFIED')) {
             throw 'WFP cleanup unconfirmed. Discard the VM without deleting other objects.'
