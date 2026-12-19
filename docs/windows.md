@@ -115,6 +115,8 @@ or event source. The test requires the following results.
   files still present, changing only the daemon, sing-box or Xray must fail
   at that file. A package that omits an existing Xray must also be refused
   before registration. Retrying matching binaries must reuse the existing files.
+  After explicit removal the same daemon and sing-box must start without
+  Xray, with no companion image, SCM argument or API availability flag set.
 - The original service can be restored after explicit removal. Both builds
   must authenticate with the original token and reject missing and incorrect
   tokens.

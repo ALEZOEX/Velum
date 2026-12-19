@@ -180,7 +180,7 @@ function Expect-Denied([string]$path, [uint32]$access) {
   if ($code -ne 5) { throw "Expected ERROR_ACCESS_DENIED, got $code for $path access=$access" }
 }
 
-function Assert-IdleService {
+function Assert-IdleService([bool]$withXray = $true) {
   $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
   if (-not $config -or $config.State -ne 'Running' -or $config.StartName -ne 'LocalSystem' -or
       -not $config.PathName.StartsWith($imageArgument + ' ') -or $config.PathName -match '(^|\s)--tun(\s|$)') {
@@ -189,8 +189,9 @@ function Assert-IdleService {
   # Reuse the initial Bearer header after every upgrade and downgrade.
   $response = Invoke-RestMethod -Uri 'http://127.0.0.1:27841/v1/status' -NoProxy -TimeoutSec 10 -Headers $headers
   if ($response.state -ne 'disconnected' -or $response.engineState -ne 'stopped' -or $response.tunAllowed -or
-      $response.serviceMode -ne 'windows-service' -or !$response.xrayAvailable) {
-    throw 'Expected an idle service with the inert Xray companion available and no TUN.'
+      $response.serviceMode -ne 'windows-service' -or $response.xrayAvailable -isnot [bool] -or
+      $response.xrayAvailable -ne $withXray) {
+    throw 'Expected an idle service with the requested companion configuration and no TUN.'
   }
   $denied = Invoke-WebRequest -Uri 'http://127.0.0.1:27841/v1/status' -NoProxy -TimeoutSec 10 -SkipHttpErrorCheck
   if ($denied.StatusCode -ne 401) { throw 'API accepted a missing Bearer token.' }
@@ -232,9 +233,11 @@ function Assert-RetainedToken([long]$lastWrite) {
   }
 }
 
-function Assert-UpgradeTree([string]$daemonHash, [bool]$stopped, [hashtable]$engineHashes = $hashes) {
+function Assert-UpgradeTree([string]$daemonHash, [bool]$stopped, [hashtable]$engineHashes = $hashes,
+                            [bool]$withXray = $true) {
   $binDir = Join-Path $root 'bin'
-  foreach ($path in @($root, $binDir) + $binaries + @($tokenPath)) {
+  $images = if ($withXray) { $binaries } else { $binaries[0..1] }
+  foreach ($path in @($root, $binDir) + $images + @($tokenPath)) {
     $item = Get-Item -LiteralPath $path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected upgrade reparse point.' }
     $directory = $path -eq $root -or $path -eq $binDir
@@ -259,7 +262,7 @@ function Assert-UpgradeTree([string]$daemonHash, [bool]$stopped, [hashtable]$eng
     }
   }
   if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 2 -or
-      @(Get-ChildItem -LiteralPath $binDir -Force).Count -ne 3) {
+      @(Get-ChildItem -LiteralPath $binDir -Force).Count -ne $images.Count) {
     throw 'Unexpected upgrade files or staging remnants.'
   }
   if ($stopped) { Expect-Denied $tokenPath 1 }
@@ -542,6 +545,23 @@ try {
   if (Test-Path -LiteralPath (Join-Path $root 'bin')) { throw 'Upgraded binaries survived uninstall.' }
   Assert-ACL $tokenPath $false $true
   if ((Get-FileHash -LiteralPath $tokenPath).Hash -ne $hashes[$tokenPath]) { throw 'Updated uninstall changed token.' }
+
+  # The same two images must work once explicit removal has cleared the
+  # previous companion. Do not silently drop all companion-free packages.
+  [IO.File]::Copy($core, $coreOnly, $false)
+  try {
+    Invoke-Installer 'install' $true $nextDaemon -corePath $coreOnly -xrayPath ''
+    Assert-IdleService -withXray $false
+    Assert-UpgradeTree $nextHash $false -withXray $false
+    $coreService = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+    if ($coreService.PathName -match '(^|\s)--xray(\s|$)' -or (Test-Path -LiteralPath $binaries[2])) {
+      throw 'Companion-free service kept an unexpected Xray argument or file.'
+    }
+    Invoke-Installer 'uninstall' $true $nextDaemon
+    Assert-ServiceAbsent
+    if (Test-Path -LiteralPath (Join-Path $root 'bin')) { throw 'Companion-free binaries survived removal.' }
+  } finally { Remove-Item -LiteralPath $coreOnly }
+  Pass 'same daemon and core can install without Xray after explicit removal, original token authenticates'
 
   # Each mutation is administrator-created inside this run's fresh tree only.
   # Refusal must preserve the unsafe fixture, not silently repair/remove it.
