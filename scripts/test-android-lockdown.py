@@ -12,6 +12,10 @@ from pathlib import Path
 lab = runpy.run_path(str(Path(__file__).with_name('test-android-vpn.py')))
 require = lab['require']
 shell = lab['shell']
+STOP_COMMANDS = {
+    'stop-app': 'am stop-app --user 0 app.velum',
+    'force-stop': 'am force-stop --user 0 app.velum',
+}
 
 
 def ready():
@@ -112,15 +116,62 @@ def reopen():
     # must also work if the OS has declined to restart the process.
     lab['expect_tunnels'](0)
     require(not shell('pidof app.velum || true').strip(), 'Expected the application to be stopped')
+    open_gui()
+
+
+def open_gui():
     shell('am start -n app.velum/.MainActivity --ez enable-software-rendering true')
     wait_until(lambda: len(lab['tunnels']()) == 1, 45, 'No TUN on reopening Velum')
+    require(shell('pidof app.velum').strip().isdigit(), 'Expected one Velum process after reopening')
     both()
     print('PASS selected profile on reopening with autoConnect enabled', flush=True)
 
 
+def stopped(scenario, exiting=None):
+    # pidof returns 1 for no match. Do not mask command or transport failures.
+    current = shell('pidof app.velum || [ "$?" = 1 ]').strip()
+    require(not current or current.isdigit(), 'Expected at most one Velum process')
+    count = len(lab['tunnels']())
+    require(count <= 1, 'Multiple tunnels during user stop')
+    if not current and not count:
+        return True
+    if exiting and current in (exiting, b''):
+        return False  # The original process or its TUN may still be going away.
+    print(f'OBSERVED {scenario} before GUI process={bool(current)} tunnels={count}', flush=True)
+    raise lab['Failure']('UNVERIFIED user stop: process or TUN returned before reopening. '
+                         'Android Always-on may have started it. Initiator unknown.')
+
+
+def user_stop(scenario, seconds=30):
+    require(shell('am get-current-user').strip() == b'0', 'Expected Android user 0')
+    pid = shell('pidof app.velum').strip()
+    require(pid.isdigit(), 'Expected one active Velum process')
+    shell(STOP_COMMANDS[scenario])
+    wait_until(lambda: stopped(scenario, pid), 15, 'Original process or TUN still present')
+    print(f'OBSERVED {scenario} original process and TUN gone', flush=True)
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        stopped(scenario)
+
+    ready()
+    require(shell('am get-current-user').strip() == b'0', 'Expected Android user 0')
+    stopped(scenario)
+    result = shell("toybox nc -w 3 10.0.2.2 19080 2>&1; printf '\\nNC=%s' \"$?\"",
+                   data=b'\x05\x01\x00')
+    stopped(scenario)
+    output, marker, code = result.rpartition(b'\nNC=')
+    require(marker and code.isdigit() and 0 < int(code) < 126
+            and b'Permission denied' in output and b'\x05' not in output,
+            'Missing explicit Lockdown denial during user stop')
+    print(f'PASS {scenario} no process or TUN observed for {seconds}s, direct TCP denied', flush=True)
+    open_gui()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('scenario', choices=('handover', 'outage', 'crash', 'verify', 'reopen'))
+    parser.add_argument('scenario', choices=('handover', 'outage', 'crash', 'verify', 'reopen',
+                                             *STOP_COMMANDS))
     args = parser.parse_args()
     ready()
     if args.scenario == 'reopen':
@@ -134,6 +185,8 @@ def main():
         outage()
     elif args.scenario == 'crash':
         crash()
+    elif args.scenario in STOP_COMMANDS:
+        user_stop(args.scenario)
     ready()
 
 
