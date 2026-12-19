@@ -206,6 +206,14 @@ def check_query(kind, expected, blocked, answer, seen, before, after):
         assert after['wire'] == before['wire']
 
 
+def no_physical_dns(vm, baseline, phase):
+    observed = counts(vm)
+    outgoing = observed['wire'] - baseline
+    if outgoing != 0:
+        raise RuntimeError(f'Physical DNS counter changed by {outgoing} during {phase}, current counters {observed}')
+    return outgoing
+
+
 def lookup(vm, split, expected, *, blocked=None, kinds=(1, 28)):
     for kind in kinds:
         query = question(secrets.token_hex(16).encode(), split, kind)
@@ -274,16 +282,16 @@ def test_resolved(vm, bundle):
         check_links(vm, link, True)
         lookup(vm, False, WG)
         if (ROOT / 'probe-unguarded-split').is_file():
-            assert counts(vm)['wire'] == wire
+            no_physical_dns(vm, wire, 'unguarded connect and ordinary queries')
             probe_unguarded_split(vm)
             assert api('disconnect', {})['state'] == 'disconnected'
             clean()
-            assert counts(vm)['wire'] == wire
+            no_physical_dns(vm, wire, 'unguarded split queries and disconnect')
             results.extend(['wireguard-default-a-aaaa-without-guard', 'wireguard-split-a-aaaa-without-guard'])
             return {'mode': 'unguarded-split', 'passed': results, 'xray': True}
         assert api('disconnect', {})['state'] == 'disconnected'
         clean()
-        assert counts(vm)['wire'] == wire
+        no_physical_dns(vm, wire, 'unguarded connect, ordinary queries and disconnect')
         results.append('wireguard-default-a-aaaa-without-guard')
 
         assert guard('enable', '--confirm-network-lock', '--interface', link, '--protocol',
@@ -309,7 +317,7 @@ def test_resolved(vm, bundle):
         vm.wait(lambda: carrier.read_text().strip() == '0')
         vm.run(*peer, 'nft', 'delete', 'table', 'inet', 'dns_probe')
         lookup(vm, False, None, blocked='tunnel')
-        assert counts(vm)['wire'] == wire
+        no_physical_dns(vm, wire, 'locked DNS and uplink loss')
         results.append('peer-loss-and-carrier-loss-no-direct-dns')
 
         vm.run(*peer, 'ip', 'link', 'set', 'peer0', 'up')
@@ -335,8 +343,7 @@ def test_resolved(vm, bundle):
         lookup(vm, False, WG)
         assert api('disconnect', {})['state'] == 'disconnected'
         clean()
-        leaked = counts(vm)['wire'] - wire
-        assert leaked == 0
+        leaked = no_physical_dns(vm, wire, 'recovery and disconnect before unlock')
         assert guard('disable')['state'] == 'disabled'
         physical()
         controls = counts(vm)['wire'] - wire

@@ -112,6 +112,12 @@ class RecoveryVMTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.read(self.log, 'resolved-package', True)
 
+    def test_explicit_diagnostic_failure_does_not_copy_guest_details(self):
+        error = dict(success=False, error='Physical DNS egress without guard for ~corp.velum.example.org (A, AAAA)')
+        self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps(error) + '\nGUEST_EXIT:1\n')
+        with self.assertRaisesRegex(SystemExit, 'Physical DNS egress without guard for the split domain'):
+            self.read(self.log, 'unguarded-split', True)
+
 
 class ResolvedWireTest(unittest.TestCase):
     def test_trace_logs_no_arbitrary_query_name_or_optional_payload(self):
@@ -171,6 +177,13 @@ class ResolvedWireTest(unittest.TestCase):
     def test_no_reply_for_other_names_or_short_queries(self):
         for packet in [b'', bytes(8), b'\x12\x34\x01\0\0\1' + bytes(6) + b'\x20' + b'ab' * 16 + b'\x05other\0\0\1\0\1']:
             self.assertIsNone(resolved['dns_reply'](packet, resolved['WG'], self.fail))
+
+    def test_bad_edns_never_produces_a_receipt_or_reply(self):
+        question = resolved['question'](b'ab' * 16, False, 1)
+        query = b'\x12\x34\x01\0\0\1' + bytes(5) + b'\x01' + question
+        opt = b'\0\0\x29\x04\xd0' + bytes(6)
+        for extra in (b'', opt[:-1], opt + b'extra', opt[:6] + b'\x01' + opt[7:]):
+            self.assertIsNone(resolved['dns_reply'](query + extra, resolved['WG'], self.fail))
 
     def test_rejects_mismatched_truncated_or_malformed_answer(self):
         request = b'\x12\x34\x01\0\0\1' + bytes(6) + resolved['question'](b'ab' * 16, True, 28)

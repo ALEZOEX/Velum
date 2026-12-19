@@ -59,6 +59,8 @@ def read_result(log, mode, xray):
     results = [line for line in lines if line.startswith('VELUM_SYSTEMD_RESULT:')]
     exits = [line for line in lines if line.startswith('GUEST_EXIT:')]
     if len(results) != 1 or exits != ['GUEST_EXIT:0']:
+        if mode == 'unguarded-split' and len(results) == 1 and 'Physical DNS egress without guard' in results[0]:
+            raise SystemExit(f'Physical DNS egress without guard for the split domain, inspect {log}')
         raise SystemExit(f'Expected one VM result and successful guest exit, inspect {log}')
     result = json.loads(results[0].split(':', 1)[1])
     if (result.get('success') is not True or result.get('mode') != mode
