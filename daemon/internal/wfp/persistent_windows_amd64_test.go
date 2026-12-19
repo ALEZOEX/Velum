@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/windows"
 )
 
@@ -34,37 +36,108 @@ func TestHostedOwner(t *testing.T) {
 	t.Fatalf("WFP owner unexpectedly returned: %v", err)
 }
 
-func checkLoopback(t *testing.T, denied bool) {
+func checkDatagram(ip netip.Addr, payload []byte, denied bool) error {
+	if !ip.IsLoopback() {
+		return errors.New("hosted datagrams require loopback")
+	}
+	// Fresh, unconnected sockets force a first send to a new loopback peer.
+	// A UDP dial alone cannot demonstrate delivery or an outbound denial.
+	network := "udp6"
+	if ip.Is4() {
+		network = "udp4"
+	}
+	bind := &net.UDPAddr{IP: ip.AsSlice()}
+	receiver, err := net.ListenUDP(network, bind)
+	if err != nil {
+		return err
+	}
+	defer receiver.Close()
+	sender, err := net.ListenUDP(network, bind)
+	if err != nil {
+		return err
+	}
+	defer sender.Close()
+	if err := sender.SetWriteDeadline(time.Now().Add(4 * time.Second)); err != nil {
+		return err
+	}
+	var obs datagramObservation
+	obs.written, obs.writeErr = sender.WriteToUDP(payload, receiver.LocalAddr().(*net.UDPAddr))
+	wait := 4 * time.Second
+	var wantWriteErr error
+	if denied {
+		wantWriteErr = windows.WSAEACCES
+		wait = 250 * time.Millisecond
+	}
+	if err := receiver.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		return err
+	}
+	// One extra byte detects a datagram with the right prefix and a suffix.
+	buf := make([]byte, len(payload)+1)
+	n, from, readErr := receiver.ReadFromUDPAddrPort(buf)
+	obs.packet, obs.from, obs.readErr = buf[:n], from, readErr
+	source := netip.AddrPortFrom(ip, uint16(sender.LocalAddr().(*net.UDPAddr).Port))
+	return obs.check(source, payload, wantWriteErr)
+}
+
+func checkLoopback(t *testing.T, denied bool) string {
 	t.Helper()
-	for _, address := range []string{"127.0.0.1:0", "[::1]:0"} {
-		l, err := net.Listen("tcp", address)
+	var results []string
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		ip := netip.MustParseAddr(host)
+		family, qtype := "6", dnsmessage.TypeAAAA
+		if ip.Is4() {
+			family, qtype = "4", dnsmessage.TypeA
+		}
+		l, err := net.Listen("tcp"+family, net.JoinHostPort(host, "0"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		target := l.Addr().String()
-		c, dialErr := net.DialTimeout("tcp", target, 4*time.Second)
+		c, dialErr := net.DialTimeout("tcp"+family, target, 4*time.Second)
 		if c != nil {
 			c.Close()
 		}
 		if err = l.Close(); err != nil {
 			t.Fatal(err)
 		}
+		tcpResult, udpResult := "connected", "delivered"
 		if denied {
 			if !errors.Is(dialErr, windows.WSAEACCES) {
 				t.Fatalf("expected WSAEACCES for %s, got %v", target, dialErr)
 			}
+			tcpResult, udpResult = "WSAEACCES", "WSAEACCES"
 		} else if dialErr != nil {
-			t.Fatalf("control connection to %s: %v", target, dialErr)
+			t.Fatalf("connection to %s: %v", target, dialErr)
 		}
+		results = append(results, "tcp"+family+"="+tcpResult)
+		if err := checkDatagram(ip, []byte("velum-wfp-udp\n"), denied); err != nil {
+			t.Fatalf("UDP to %s: %v", host, err)
+		}
+		results = append(results, "udp"+family+"="+udpResult)
+		// Encode a question locally. No resolver, DNS service or port 53.
+		query := dnsmessage.Message{
+			Header: dnsmessage.Header{ID: 0x564c, RecursionDesired: true},
+			Questions: []dnsmessage.Question{{
+				Name: dnsmessage.MustNewName("velum.invalid."), Type: qtype, Class: dnsmessage.ClassINET,
+			}},
+		}
+		wire, err := query.Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkDatagram(ip, wire, denied); err != nil {
+			t.Fatalf("DNS question over UDP to %s: %v", host, err)
+		}
+		results = append(results, "dns-udp"+family+"="+udpResult)
 	}
+	return strings.Join(results, " ")
 }
 
 func TestHostedControl(t *testing.T) {
 	if _, err := hostedExecutable(controlName); err != nil {
 		t.Fatal(err)
 	}
-	checkLoopback(t, false)
-	fmt.Println(controlOK)
+	fmt.Println(controlOK, checkLoopback(t, false))
 }
 
 func control(t *testing.T) {
@@ -73,9 +146,23 @@ func control(t *testing.T) {
 	defer cancel()
 	f := filepath.Join(os.Getenv("RUNNER_TEMP"), controlName)
 	out, err := exec.CommandContext(ctx, f, "-test.run=^TestHostedControl$", "-test.v").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), controlOK) {
+	var receipts []string
+	for line := range strings.Lines(string(out)) {
+		if strings.HasPrefix(line, "WFP_") {
+			receipts = append(receipts, strings.TrimRight(line, "\r\n"))
+		}
+	}
+	if err != nil || len(receipts) != 1 || !strings.HasPrefix(receipts[0], controlOK+" ") {
 		t.Fatalf("independent control failed: %v, %s", err, out)
 	}
+	fmt.Println(receipts[0])
+}
+
+func checkHostedStage(t *testing.T, stage string, denied bool) {
+	t.Helper()
+	fmt.Println("WFP_PROBE", checkLoopback(t, denied))
+	control(t)
+	fmt.Println(stage)
 }
 
 func cleanHosted(ctx context.Context, op operation) error {
@@ -90,7 +177,7 @@ func TestHostedCleanup(t *testing.T) {
 	if err := cleanHosted(t.Context(), recoverPolicy); err != nil {
 		t.Fatal(err)
 	}
-	t.Log("WFP_CLEAN_VERIFIED")
+	fmt.Println("WFP_CLEAN_VERIFIED")
 }
 
 func TestHostedPersistentProbe(t *testing.T) {
@@ -101,9 +188,7 @@ func TestHostedPersistentProbe(t *testing.T) {
 	if err = runPersistent(t.Context(), requireClean); err != nil {
 		t.Fatal(err)
 	}
-	checkLoopback(t, false)
-	control(t)
-	t.Log("WFP_BASELINE_OK")
+	checkHostedStage(t, "WFP_BASELINE_OK", false)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -144,9 +229,7 @@ func TestHostedPersistentProbe(t *testing.T) {
 	if err = runPersistent(t.Context(), verify); err != nil {
 		t.Fatal(err)
 	}
-	checkLoopback(t, true)
-	control(t)
-	t.Log("WFP_OWNER_ALIVE_BLOCKED")
+	checkHostedStage(t, "WFP_OWNER_ALIVE_BLOCKED", true)
 	if err = cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -157,13 +240,9 @@ func TestHostedPersistentProbe(t *testing.T) {
 	if err = runPersistent(t.Context(), verify); err != nil {
 		t.Fatal(err)
 	}
-	checkLoopback(t, true)
-	control(t)
-	t.Log("WFP_OWNER_DEAD_BLOCKED")
+	checkHostedStage(t, "WFP_OWNER_DEAD_BLOCKED", true)
 	if err = cleanHosted(t.Context(), removePublished); err != nil {
 		t.Fatal(err)
 	}
-	checkLoopback(t, false)
-	control(t)
-	t.Log("WFP_CONNECTIONS_RESTORED")
+	checkHostedStage(t, "WFP_CONNECTIONS_RESTORED", false)
 }

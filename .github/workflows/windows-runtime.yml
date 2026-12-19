@@ -105,39 +105,50 @@ jobs:
           go test -C daemon -c -tags wfp_lab -o $probe ./internal/wfp
           if ($LASTEXITCODE -ne 0) { throw 'WFP test build failed' }
           Copy-Item -LiteralPath $probe -Destination $control -ErrorAction Stop
-      - name: Verify IPv4 and IPv6 loopback before, during and after owner death
+      - name: Verify TCP, UDP and DNS payloads on both loopbacks across owner death
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
           & $probe '-test.v' '-test.timeout=2m' '-test.run=^TestHostedPersistentProbe$' |
             Tee-Object -Variable events
           if ($LASTEXITCODE -ne 0) { throw 'WFP lifecycle test failed' }
-          $stages = @('WFP_BASELINE_OK', 'WFP_OWNER_ALIVE_BLOCKED', 'WFP_OWNER_DEAD_BLOCKED', 'WFP_CONNECTIONS_RESTORED')
-          foreach ($stage in $stages) {
-            if (!($events -match $stage)) { throw "Missing WFP witness $stage" }
+          $allowed = 'tcp4=connected udp4=delivered dns-udp4=delivered tcp6=connected udp6=delivered dns-udp6=delivered'
+          $blocked = 'tcp4=WSAEACCES udp4=WSAEACCES dns-udp4=WSAEACCES tcp6=WSAEACCES udp6=WSAEACCES dns-udp6=WSAEACCES'
+          $expected = @(
+            "WFP_PROBE $allowed", "WFP_CONTROL_CONNECTED $allowed", 'WFP_BASELINE_OK'
+            "WFP_PROBE $blocked", "WFP_CONTROL_CONNECTED $allowed", 'WFP_OWNER_ALIVE_BLOCKED'
+            "WFP_PROBE $blocked", "WFP_CONTROL_CONNECTED $allowed", 'WFP_OWNER_DEAD_BLOCKED'
+            "WFP_PROBE $allowed", "WFP_CONTROL_CONNECTED $allowed", 'WFP_CONNECTIONS_RESTORED'
+          )
+          $observed = @($events -cmatch '^WFP_')
+          if (($observed -join "`n") -cne ($expected -join "`n")) {
+            throw 'Missing, unexpected or out-of-order WFP lifecycle evidence'
           }
-          $stages | Set-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt"
+          $observed | Set-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt"
       - name: Independently recover the exact owned generation and verify absence
         if: always() && steps.build_wfp.outcome == 'success'
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
           & $probe '-test.v' '-test.timeout=45s' '-test.run=^TestHostedCleanup$' |
             Tee-Object -Variable events
-          if ($LASTEXITCODE -ne 0 -or !($events -match 'WFP_CLEAN_VERIFIED')) {
+          $cleanup = @($events -cmatch '^WFP_')
+          if ($LASTEXITCODE -ne 0 -or $cleanup.Count -ne 1 -or $cleanup[0] -cne 'WFP_CLEAN_VERIFIED') {
             throw 'WFP cleanup unconfirmed. Discard the VM without deleting other objects.'
           }
+          $cleanup | Add-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt"
 
       - name: Record the successful lab run separately from release ZIP evidence
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
-          $stages = @(Get-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt" -ErrorAction Stop)
+          $evidence = @(Get-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt" -ErrorAction Stop)
           [ordered]@{
-            schema = 1
+            schema = 2
             commit = $env:GITHUB_SHA
             run = $env:GITHUB_RUN_ID
             attempt = $env:GITHUB_RUN_ATTEMPT
             probe_sha256 = (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash
-            scope = 'probe executable only, TCP loopback IPv4/IPv6, no BFE restart'
-            stages = $stages + 'WFP_CLEAN_VERIFIED'
+            scope = 'probe executable only, TCP and UDP loopback IPv4/IPv6, synthetic DNS over ephemeral UDP, no system resolver or BFE restart'
+            stages = @($evidence -cmatch '^WFP_[A-Z_]+$')
+            evidence = $evidence
           } | ConvertTo-Json | Set-Content -LiteralPath "$env:RUNNER_TEMP\velum-wfp.json"
       - uses: actions/upload-artifact@v4
         with:
