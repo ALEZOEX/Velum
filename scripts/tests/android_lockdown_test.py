@@ -121,5 +121,47 @@ class UserStopTest(unittest.TestCase):
         self.assertNotIn('stop', self.events)
 
 
+class RevokeTest(unittest.TestCase):
+    def test_tunnel_loss_alone_does_not_count_as_revocation(self):
+        baseline = [b'null', b'0', b'ACTIVATE_VPN: ignore; time=+2s']
+        for tunnel, rows, expected in (
+            ([], baseline, True), ([b'tun0'], baseline, False),
+            ([], [b'app.velum', *baseline[1:]], False),
+            ([], [b'null', b'1', baseline[-1]], False),
+            ([], [*baseline[:2], b'ACTIVATE_VPN: allow;'], False),
+            ([], [*baseline[:2], b'unknown'], False),
+        ):
+            with self.subTest(tunnel=tunnel, rows=rows), \
+                    patch.object(guard, 'shell', side_effect=rows), \
+                    patch.dict(guard.lab, tunnels=lambda: tunnel):
+                self.assertEqual(guard.forgotten(), expected)
+
+    def test_ambiguous_control_or_another_package_cannot_be_tapped(self):
+        gear = '<node package="com.android.settings" resource-id="com.android.settings:id/settings_button"/>'
+        title = '<node package="com.android.settings" text="Velum"/>'
+        ui = guard.lab['wait_ui']
+        for extra in (gear, '<node package="other" resource-id="other:id/settings_button"/>'):
+            data = ('<hierarchy>' + title + gear + extra + '</hierarchy>').encode()
+            with patch.dict(ui.__globals__, shell=lambda _: data):
+                if extra == gear:
+                    with self.assertRaisesRegex(guard.lab['Failure'], 'Ambiguous UI target'):
+                        ui('Velum', resource=':id/settings_button', system=True,
+                           package='com.android.settings', unique=True)
+                else:
+                    node = ui('Velum', resource=':id/settings_button', system=True,
+                              package='com.android.settings', unique=True)
+                    self.assertEqual(node.get('package'), 'com.android.settings')
+
+    def test_unexpected_settings_confirmation_is_not_accepted(self):
+        tap = Mock()
+        with patch.object(guard, 'ready'), \
+                patch.object(guard, 'shell', side_effect=[b'0', b'ACTIVATE_VPN: allow;', b'']), \
+                patch.dict(guard.lab, tap=tap, wait_ui=Mock(side_effect=[
+                    {}, {}, {'text': 'DISMISS'}])):
+            with self.assertRaisesRegex(guard.lab['Failure'], 'Unexpected confirmation button'):
+                guard.revoke()
+            self.assertEqual(tap.call_count, 2)
+
+
 if __name__ == '__main__':
     unittest.main()

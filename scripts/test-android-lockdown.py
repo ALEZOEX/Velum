@@ -168,9 +168,61 @@ def user_stop(scenario, seconds=30):
     open_gui()
 
 
+def forgotten():
+    # Keep permission, Always-on and Lockdown independent. Losing the TUN
+    # alone can also mean a crash with a pending framework restart.
+    return (not lab['tunnels']()
+            and shell('settings get secure always_on_vpn_app').strip() == b'null'
+            and shell('settings get secure always_on_vpn_lockdown').strip() == b'0'
+            and shell('cmd appops get app.velum ACTIVATE_VPN').startswith(b'ACTIVATE_VPN: ignore;'))
+
+
+def revoke():
+    """Destructive to the preconfigured guest only. Use a fresh clone afterwards."""
+    ready()
+    require(shell('am get-current-user').strip() == b'0', 'Expected Android user 0')
+    require(shell('cmd appops get app.velum ACTIVATE_VPN').startswith(b'ACTIVATE_VPN: allow;'),
+            'Expected an existing VPN grant')
+    tap, ui = lab['tap'], lab['wait_ui']
+    settings = dict(system=True, package='com.android.settings', unique=True)
+    consent = dict(system=True, package='com.android.vpndialogs', unique=True)
+    shell('am start -W -a android.settings.VPN_SETTINGS', timeout=30)
+    # Require exactly one settings gear and the expected owner on this AVD.
+    tap(ui('Velum', 'Connected / Always on', resource=':id/settings_button', **settings))
+    tap(ui('Forget VPN', 'Velum', 'Always-on VPN', **settings))
+    confirm = ui('FORGET', 'Velum', 'DISMISS', resource='android:id/button2', **settings)
+    require(lab['label'](confirm) == 'FORGET', 'Unexpected confirmation button')
+    ready()
+    tap(confirm)
+    wait_until(forgotten, 20, 'Android did not revoke VPN and release the TUN')
+    print('PASS Settings revoked VPN, no TUN and both OS switches off', flush=True)
+
+    # A cold start with autoConnect must not silently recover a revoked grant.
+    shell(STOP_COMMANDS['force-stop'])
+    shell('am start -W -n app.velum/.MainActivity', timeout=35)
+    cancel = ui('Connection request', 'CANCEL', resource='android:id/button2', **consent)
+    require(lab['label'](cancel) == 'CANCEL' and forgotten(), 'Unexpected VPN grant')
+    tap(cancel)
+    connect = ui('Подключить VPN', 'VPN выключен', 'Android не разрешил подключение VPN.',
+                 'VelumLab', unique=True)
+    require(forgotten(), 'VPN returned despite permission denial')
+    print('PASS cancel leaves profile saved and tunnel off', flush=True)
+    tap(connect)
+    allow = ui('Connection request', 'OK', resource='android:id/button1', **consent)
+    require(lab['label'](allow) == 'OK' and forgotten(), 'Unexpected consent state')
+    tap(allow)
+    lab['active']('VelumLab')
+    both()
+    require(shell('cmd appops get app.velum ACTIVATE_VPN').startswith(b'ACTIVATE_VPN: allow;')
+            and shell('settings get secure always_on_vpn_app').strip() == b'null'
+            and shell('settings get secure always_on_vpn_lockdown').strip() == b'0',
+            'Unexpected OS policy after new grant')
+    print('PASS manual re-grant restores data without enabling system policies', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('scenario', choices=('handover', 'outage', 'crash', 'verify', 'reopen',
+    parser.add_argument('scenario', choices=('handover', 'outage', 'crash', 'verify', 'reopen', 'revoke',
                                              *STOP_COMMANDS))
     args = parser.parse_args()
     ready()
@@ -179,6 +231,9 @@ def main():
         ready()
         return
     both()
+    if args.scenario == 'revoke':
+        revoke()
+        return
     if args.scenario == 'handover':
         lab['cellular_cycle'](lab['NONCE'])
     elif args.scenario == 'outage':
