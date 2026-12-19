@@ -28,7 +28,7 @@ func TestHostedOwner(t *testing.T) {
 	if os.Getenv("VELUM_WFP_CHILD") != "owner" {
 		t.Fatal("owner requires a supervised launch")
 	}
-	err := policySession(t.Context(), publish, func() {
+	err := policySession(t.Context(), publish, func(*nativePolicy) {
 		fmt.Println(ownerReady)
 		// The parent must kill this process while its BFE session is open.
 		time.Sleep(90 * time.Second)
@@ -36,7 +36,7 @@ func TestHostedOwner(t *testing.T) {
 	t.Fatalf("WFP owner unexpectedly returned: %v", err)
 }
 
-func checkDatagram(ip netip.Addr, payload []byte, denied bool) error {
+func checkDatagram(ip netip.Addr, payload []byte, filters *nativePolicy) error {
 	if !ip.IsLoopback() {
 		return errors.New("hosted datagrams require loopback")
 	}
@@ -61,12 +61,15 @@ func checkDatagram(ip netip.Addr, payload []byte, denied bool) error {
 		return err
 	}
 	var obs datagramObservation
-	obs.written, obs.writeErr = sender.WriteToUDP(payload, receiver.LocalAddr().(*net.UDPAddr))
+	source := netip.AddrPortFrom(ip, uint16(sender.LocalAddr().(*net.UDPAddr).Port))
+	destination := receiver.LocalAddr().(*net.UDPAddr)
+	since := eventStamp()
+	obs.written, obs.writeErr = sender.WriteToUDP(payload, destination)
 	wait := 4 * time.Second
 	var wantWriteErr error
-	if denied {
+	if filters != nil {
 		wantWriteErr = windows.WSAEACCES
-		wait = 250 * time.Millisecond
+		wait = 500 * time.Millisecond
 	}
 	if err := receiver.SetReadDeadline(time.Now().Add(wait)); err != nil {
 		return err
@@ -75,11 +78,23 @@ func checkDatagram(ip netip.Addr, payload []byte, denied bool) error {
 	buf := make([]byte, len(payload)+1)
 	n, from, readErr := receiver.ReadFromUDPAddrPort(buf)
 	obs.packet, obs.from, obs.readErr = buf[:n], from, readErr
-	source := netip.AddrPortFrom(ip, uint16(sender.LocalAddr().(*net.UDPAddr).Port))
+	if filters != nil && obs.writeErr == nil && obs.written == len(payload) &&
+		errors.Is(readErr, os.ErrDeadlineExceeded) {
+		slot := block4
+		if ip.Is6() {
+			slot = block6
+		}
+		key := dropKey{since, filters.ids[slot], ip, source.Port(), uint16(destination.Port)}
+		if err := requireDrop(filters, key); err != nil {
+			return err
+		}
+		obs.classifiedDrop = true
+		fmt.Printf("UDP %s CLASSIFY_DROP matched the verified filter and fresh port pair, no delivery\n", network)
+	}
 	return obs.check(source, payload, wantWriteErr)
 }
 
-func checkLoopback(t *testing.T, denied bool) string {
+func checkLoopback(t *testing.T, filters *nativePolicy) string {
 	t.Helper()
 	var results []string
 	for _, host := range []string{"127.0.0.1", "::1"} {
@@ -101,16 +116,16 @@ func checkLoopback(t *testing.T, denied bool) string {
 			t.Fatal(err)
 		}
 		tcpResult, udpResult := "connected", "delivered"
-		if denied {
+		if filters != nil {
 			if !errors.Is(dialErr, windows.WSAEACCES) {
 				t.Fatalf("expected WSAEACCES for %s, got %v", target, dialErr)
 			}
-			tcpResult, udpResult = "WSAEACCES", "WSAEACCES"
+			tcpResult, udpResult = "WSAEACCES", "blocked"
 		} else if dialErr != nil {
 			t.Fatalf("connection to %s: %v", target, dialErr)
 		}
 		results = append(results, "tcp"+family+"="+tcpResult)
-		if err := checkDatagram(ip, []byte("velum-wfp-udp\n"), denied); err != nil {
+		if err := checkDatagram(ip, []byte("velum-wfp-udp\n"), filters); err != nil {
 			t.Fatalf("UDP to %s: %v", host, err)
 		}
 		results = append(results, "udp"+family+"="+udpResult)
@@ -125,7 +140,7 @@ func checkLoopback(t *testing.T, denied bool) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := checkDatagram(ip, wire, denied); err != nil {
+		if err := checkDatagram(ip, wire, filters); err != nil {
 			t.Fatalf("DNS question over UDP to %s: %v", host, err)
 		}
 		results = append(results, "dns-udp"+family+"="+udpResult)
@@ -137,7 +152,7 @@ func TestHostedControl(t *testing.T) {
 	if _, err := hostedExecutable(controlName); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Println(controlOK, checkLoopback(t, false))
+	fmt.Println(controlOK, checkLoopback(t, nil))
 }
 
 func control(t *testing.T) {
@@ -160,7 +175,16 @@ func control(t *testing.T) {
 
 func checkHostedStage(t *testing.T, stage string, denied bool) {
 	t.Helper()
-	fmt.Println("WFP_PROBE", checkLoopback(t, denied))
+	if denied {
+		err := policySession(t.Context(), verify, func(s *nativePolicy) {
+			fmt.Println("WFP_PROBE", checkLoopback(t, s))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fmt.Println("WFP_PROBE", checkLoopback(t, nil))
+	}
 	control(t)
 	fmt.Println(stage)
 }
@@ -226,9 +250,6 @@ func TestHostedPersistentProbe(t *testing.T) {
 	if !ready {
 		t.Fatalf("WFP owner did not publish: %v", scanner.Err())
 	}
-	if err = runPersistent(t.Context(), verify); err != nil {
-		t.Fatal(err)
-	}
 	checkHostedStage(t, "WFP_OWNER_ALIVE_BLOCKED", true)
 	if err = cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -236,9 +257,6 @@ func TestHostedPersistentProbe(t *testing.T) {
 	var exit *exec.ExitError
 	if err = cmd.Wait(); !errors.As(err, &exit) || ctx.Err() != nil {
 		t.Fatalf("owner termination: %v", err)
-	}
-	if err = runPersistent(t.Context(), verify); err != nil {
-		t.Fatal(err)
 	}
 	checkHostedStage(t, "WFP_OWNER_DEAD_BLOCKED", true)
 	if err = cleanHosted(t.Context(), removePublished); err != nil {

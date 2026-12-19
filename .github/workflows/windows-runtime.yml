@@ -112,7 +112,7 @@ jobs:
             Tee-Object -Variable events
           if ($LASTEXITCODE -ne 0) { throw 'WFP lifecycle test failed' }
           $allowed = 'tcp4=connected udp4=delivered dns-udp4=delivered tcp6=connected udp6=delivered dns-udp6=delivered'
-          $blocked = 'tcp4=WSAEACCES udp4=WSAEACCES dns-udp4=WSAEACCES tcp6=WSAEACCES udp6=WSAEACCES dns-udp6=WSAEACCES'
+          $blocked = 'tcp4=WSAEACCES udp4=blocked dns-udp4=blocked tcp6=WSAEACCES udp6=blocked dns-udp6=blocked'
           $expected = @(
             "WFP_PROBE $allowed", "WFP_CONTROL_CONNECTED $allowed", 'WFP_BASELINE_OK'
             "WFP_PROBE $blocked", "WFP_CONTROL_CONNECTED $allowed", 'WFP_OWNER_ALIVE_BLOCKED'
@@ -141,12 +141,13 @@ jobs:
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
           $evidence = @(Get-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt" -ErrorAction Stop)
           [ordered]@{
-            schema = 2
+            schema = 3
             commit = $env:GITHUB_SHA
             run = $env:GITHUB_RUN_ID
             attempt = $env:GITHUB_RUN_ATTEMPT
             probe_sha256 = (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash
             scope = 'probe executable only, TCP and UDP loopback IPv4/IPv6, synthetic DNS over ephemeral UDP, no system resolver or BFE restart'
+            udp_block = 'No delivery and either WSAEACCES or BFE CLASSIFY_DROP matching the verified filter, time and tuple.'
             stages = @($evidence -cmatch '^WFP_[A-Z_]+$')
             evidence = $evidence
           } | ConvertTo-Json | Set-Content -LiteralPath "$env:RUNNER_TEMP\velum-wfp.json"

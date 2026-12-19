@@ -204,12 +204,12 @@ func TestOfflineControl(t *testing.T) {
 	if _, err := offlineLoopback(); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Println("WFP_OFFLINE_CONTROL", checkLoopback(t, false))
+	fmt.Println("WFP_OFFLINE_CONTROL", checkLoopback(t, nil))
 }
 
-func offlineStage(t *testing.T, witness, stage string, denied bool) {
+func offlineStage(t *testing.T, witness, stage string, filters *nativePolicy) {
 	t.Helper()
-	fmt.Println("WFP_OFFLINE_PROBE", checkLoopback(t, denied))
+	fmt.Println("WFP_OFFLINE_PROBE", checkLoopback(t, filters))
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, witness, "-test.run=^TestOfflineControl$", "-test.v", "-wfp-offline=control")
@@ -278,6 +278,13 @@ func TestOfflineRestart(t *testing.T) {
 			t.Fatal("Windows boot or BFE host changed during the phase")
 		}
 	}
+	blockedStage := func(stage string) {
+		if err := selfPolicySession(t.Context(), verify, run, luid, func(s *nativePolicy) {
+			offlineStage(t, witness, stage, s)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Arm the fallback only around our own publish or after strict re-entry
 	// validation. An early after, stale receipt or foreign object never arms it.
 	fallback := false
@@ -296,7 +303,7 @@ func TestOfflineRestart(t *testing.T) {
 	switch phase {
 	case "before-windows", "before-bfe":
 		must(requireClean)
-		offlineStage(t, witness, "WFP_OFFLINE_BASELINE_OK", false)
+		offlineStage(t, witness, "WFP_OFFLINE_BASELINE_OK", nil)
 		stable()
 		// Record this before publishing so even a hard interruption can be
 		// followed by explicit, generation-checked cleanup without a restart.
@@ -304,7 +311,7 @@ func TestOfflineRestart(t *testing.T) {
 		fallback = true
 		must(publish)
 		must(verify)
-		offlineStage(t, witness, "WFP_OFFLINE_BLOCKED_BEFORE", true)
+		blockedStage("WFP_OFFLINE_BLOCKED_BEFORE")
 		stable()
 		must(verify)
 		fmt.Println("WFP_OFFLINE_READY", phase)
@@ -313,7 +320,7 @@ func TestOfflineRestart(t *testing.T) {
 	case "after-windows", "after-bfe":
 		must(verify)
 		fallback = true
-		offlineStage(t, witness, "WFP_OFFLINE_BLOCKED_AFTER", true)
+		blockedStage("WFP_OFFLINE_BLOCKED_AFTER")
 		stable()
 	case "cleanup":
 		// No restart evidence and no success marker for the restart experiment.
@@ -323,7 +330,7 @@ func TestOfflineRestart(t *testing.T) {
 	must(removePublished)
 	must(requireClean) // New BFE session, fresh read of all three keys.
 	fallback = false
-	offlineStage(t, witness, "WFP_OFFLINE_RESTORED", false)
+	offlineStage(t, witness, "WFP_OFFLINE_RESTORED", nil)
 	must(requireClean)
 	if phase == "cleanup" {
 		fmt.Println("WFP_OFFLINE_EMERGENCY_CLEAN")

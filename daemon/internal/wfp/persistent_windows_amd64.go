@@ -22,6 +22,7 @@ type objectAPI struct {
 
 type nativePolicy struct {
 	*nativeEngine
+	ids     [objectCount]uint64
 	plan    *policy
 	filters interface {
 		filter(int) *filter0
@@ -89,6 +90,8 @@ func (s *nativePolicy) lookup(slot int) (bool, error) {
 		return false, fmt.Errorf("foreign WFP filter: keyMatch=%t layerMatch=%t flags=%#x provider=%t action=%#x weightType=%d conditions=%d dataSize=%d stampMatch=%t",
 			f.key == want.key, f.layer == want.layer && f.subLayer == want.subLayer, f.flags, f.provider != nil,
 			f.action.kind, f.weight.kind, f.count, f.providerData.size, sameBlob(&f.providerData, &want.providerData))
+	} else {
+		s.ids[slot] = f.id
 	}
 	return true, nil
 }
@@ -150,13 +153,13 @@ func runPersistent(ctx context.Context, op operation) error {
 	return policySession(ctx, op, nil)
 }
 
-func policySession(ctx context.Context, op operation, afterCommit func()) error {
+func policySession(ctx context.Context, op operation, afterCommit func(*nativePolicy)) error {
 	return selfPolicySession(ctx, op, "", 0, afterCommit)
 }
 
 // No caller supplies a path or App ID. Every app-only operation still requires
 // the original hosted checks. Offline runs always add the loopback condition.
-func selfPolicySession(ctx context.Context, op operation, run string, loopback uint64, afterCommit func()) (err error) {
+func selfPolicySession(ctx context.Context, op operation, run string, loopback uint64, afterCommit func(*nativePolicy)) (err error) {
 	var path string
 	if loopback == 0 {
 		if run != "" {
@@ -176,7 +179,7 @@ func selfPolicySession(ctx context.Context, op operation, run string, loopback u
 		}
 		path, err = os.Executable()
 		if err != nil || !strings.EqualFold(filepath.Base(path), offlineProbe) ||
-			!windows.GetCurrentProcessToken().IsElevated() || !strings.HasPrefix(run, "offline/v1-") || afterCommit != nil {
+			!windows.GetCurrentProcessToken().IsElevated() || !strings.HasPrefix(run, "offline/v1-") || afterCommit != nil && op != verify {
 			return errors.New("wrong offline WFP probe scope")
 		}
 	}
@@ -253,7 +256,7 @@ func selfPolicySession(ctx context.Context, op operation, run string, loopback u
 	}
 	defer func() { err = errors.Join(err, s.close()); runtime.KeepAlive(s) }()
 	if err = transact(ctx, s, op); err == nil && afterCommit != nil {
-		afterCommit()
+		afterCommit(s)
 	}
 	return err
 }
