@@ -153,6 +153,29 @@ class VelumVpnService : VpnService() {
             }
         }
 
+        fun forgetWireGuard(context: Context, args: Any?, reply: MethodChannel.Result) {
+            val id = generation.current
+            if (pending != null || args !is String || args.length !in 1..10000) {
+                reply.error("unavailable", null, null)
+                return
+            }
+            worker.execute {
+                try {
+                    val array = JSONObject(args).getJSONArray("fingerprints")
+                    require(array.length() in 1..500)
+                    val targets = (0 until array.length()).map { array.get(it) as String }.toSet()
+                    LastSession(context).forgetWireGuard(targets, { JSONObject(it).get("uri") as String }) {
+                        val session = snapshot
+                        generation.current == id &&
+                            canForgetWireGuard(session.state, session.fingerprint, targets)
+                    }
+                    main.post { reply.success("{\"forgotten\":true}") }
+                } catch (_: Exception) {
+                    main.post { reply.error("unavailable", null, null) }
+                }
+            }
+        }
+
         fun connect(context: Context, body: String, reply: MethodChannel.Result) {
             if (pending != null) {
                 reply.error("vpn_error", "Подключение уже выполняется.", null)

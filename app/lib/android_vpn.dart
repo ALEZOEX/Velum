@@ -90,6 +90,8 @@ Future<Map<String, dynamic>> _request(
     if (data is Map<String, dynamic>) {
       if (method == 'wireguard') {
         if (data.length == 1 && data['endpoint'] is String) return data;
+      } else if (method == 'forgetWireGuard') {
+        if (data.length == 1 && data['forgotten'] == true) return data;
       } else if (method == 'logs' ||
           method == 'geodata' ||
           method == 'routes') {

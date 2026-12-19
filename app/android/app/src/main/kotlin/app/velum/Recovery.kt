@@ -149,6 +149,28 @@ internal interface SessionStorage {
     fun clear()
 }
 
+// Run on the same worker as restore and persist. A stopped app can have a
+// private WireGuard request even when it has no service or active tunnel.
+internal fun SessionStorage.forgetWireGuard(
+    fingerprints: Set<String>, uriOf: (String) -> String, idle: () -> Boolean
+) {
+    val pattern = Regex("[0-9a-f]{16}")
+    require(fingerprints.size in 1..500 && fingerprints.all(pattern::matches))
+    check(idle())
+    val body = read() ?: return
+    val uri = uriOf(body)
+    if (!uri.startsWith("wireguard://") || SessionRequest(body, uri).fingerprint !in fingerprints) return
+    // A restore may have been requested while the read was in progress.
+    check(idle())
+    clear()
+    // AtomicFile.delete() has no success result.
+    check(read() == null)
+}
+
+internal fun canForgetWireGuard(state: String, active: String, fingerprints: Set<String>) =
+    state == "disconnected" || state == "error" ||
+        (state == "running" && active.isNotEmpty() && active !in fingerprints)
+
 // The native engine can disappear while the accepted request is still owned
 // by this service. Keep the public fingerprint with that request, never with
 // a rejected candidate. Avoid a data class that would print the private body.

@@ -10,11 +10,12 @@ private val candidate = SessionRequest("new request", "new")
 private class MemorySession(var value: String?) : SessionStorage {
     var beforeRead: () -> Unit = {}
     var write: (String) -> Unit = { value = it }
+    var erase: () -> Unit = { value = null }
     var saves = 0
     var clears = 0
     override fun read(): String? { beforeRead(); return value }
     override fun save(body: String) { saves++; write(body) }
-    override fun clear() { clears++; value = null }
+    override fun clear() { clears++; erase() }
 }
 
 // Run with scripts/test-android-recovery.sh. No real files or Android services.
@@ -30,6 +31,49 @@ fun main() {
     check(empty.value == candidate.body)
     revokeDuringSave()
     disconnectBeforeNewStart()
+    removeStoppedWireGuard()
+}
+
+private fun removeStoppedWireGuard() {
+    val old = "wireguard://192.0.2.1:51820/old"
+    val replacement = "wireguard://192.0.2.1:51820/new"
+    val targets = setOf(SessionRequest(old, old).fingerprint)
+    val other = SessionRequest(replacement, replacement).fingerprint
+    val disk = MemorySession(old)
+    val generation = SessionGeneration()
+    val id = generation.advance()
+    fun remove(state: String = "disconnected", active: String = "") {
+        disk.forgetWireGuard(targets, { it }) {
+            generation.current == id && canForgetWireGuard(state, active, targets)
+        }
+    }
+
+    for (state in listOf("connecting", "reconnecting", "disconnecting", "running", "unknown")) {
+        check(runCatching { remove(state, targets.single()) }.isFailure)
+    }
+    check(disk.clears == 0 && disk.value == old)
+    disk.value = replacement
+    remove("running", other)
+    remove()
+    check(disk.clears == 0 && disk.value == replacement)
+    disk.value = "vless://synthetic"
+    remove()
+    check(disk.clears == 0)
+
+    disk.value = old
+    disk.erase = {}
+    check(runCatching { remove() }.isFailure)
+    check(disk.value == old)
+    disk.erase = { disk.value = null }
+    remove()
+    remove()
+    check(disk.clears == 2 && disk.value == null)
+
+    // Always-on claimed this request between the first check and the read.
+    disk.value = old
+    disk.beforeRead = { generation.advance() }
+    check(runCatching { remove() }.isFailure)
+    check(disk.clears == 2 && disk.value == old)
 }
 
 private fun boundedRead() {
