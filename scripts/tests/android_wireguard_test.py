@@ -4,13 +4,15 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location(
     'probe', Path(__file__).resolve().parents[1] / 'test-android-wireguard.py')
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 Failure = probe.LAB['Failure']
+SILENCE = (b'HTTP4 NO-REPLY closed\nHTTP6 NO-REPLY unreachable\n'
+           b'UDP4 NO-REPLY timeout\nUDP6 NO-REPLY denied\n\nRC=0')
 
 
 class PeerEvidence(unittest.TestCase):
@@ -55,6 +57,118 @@ class PeerEvidence(unittest.TestCase):
                     good.replace(b'DNS6-AAAA PASS', b'DNS6-AAAA FAIL') + b'\nRC=0'):
             with self.assertRaises(Failure):
                 self.check(bad)
+
+    def test_outage_requires_four_observations_and_a_clean_exit(self):
+        self.check(SILENCE, 'outage')
+        self.check(b'HTTP4 PASS\n\nRC=0', 'early-http4')
+        self.check(b'HTTP4 NO-REPLY timeout\n\nRC=0', 'early-http4')
+        for bad in (SILENCE.replace(b'HTTP4 NO-REPLY closed', b'HTTP4 PASS'),
+                    SILENCE.replace(b'NO-REPLY unreachable', b'FAIL http-reply'),
+                    SILENCE.replace(b'NO-REPLY timeout', b'TIMEOUT'),
+                    SILENCE.replace(b'NO-REPLY denied', b'FAIL socket'),
+                    SILENCE.replace(b'UDP4', b'UDP6'), SILENCE.replace(b'RC=0', b'RC=3'),
+                    SILENCE.split(b'UDP6')[0] + b'\nRC=0'):
+            with self.assertRaises(Failure):
+                self.check(bad, 'outage')
+
+
+class Outage(unittest.TestCase):
+    ready = dict(VPN='42', MOBILE='5', WIFI='6', under='[6]')
+    offline = dict(VPN='42', under='Null')
+    mobile = dict(VPN='42', MOBILE='8', under='[8]')
+    restored = dict(VPN='42', MOBILE='8', WIFI='9', under='[9]')
+
+    def exercise(self, *, offline=None, tunnels=None, leak=None, early=b'NO-REPLY timeout',
+                 late_loss=False, restore_error=False, guard_error=False, transition=True):
+        self.log = StringIO()
+        self.events = []
+        samples = [self.ready, self.ready, self.offline, offline or self.offline]
+        if transition:
+            samples.extend([self.mobile, dict(self.restored, under='[8]')])
+        samples.extend([self.restored, self.restored])
+        counts = dict(http4=0, http6=0, udp4=0, udp6=0, dnsA=0, dnsAAAA=0, peerPid=33, rejected=0)
+
+        def guarded():
+            probe.require(not guard_error, 'isolation')
+            self.events.append('guard')
+
+        def fake_shell(command, **kwargs):
+            if command.startswith('svc '):
+                self.assertIn('guard', self.events)
+                self.events.append(command)
+                if restore_error and command == 'svc wifi enable':
+                    raise Failure('Wi-Fi restore failed')
+                return b''
+            self.assertTrue(command.startswith(probe.PROBE + ' '))
+            mode = command.split(';')[0].split()[1:]
+            self.events.append(mode[0] if mode else 'traffic')
+            if mode == ['outage']:
+                if leak:
+                    counts[leak] += 1
+                return SILENCE
+            if mode == ['early-http4']:
+                if early == b'PASS':
+                    counts['http4'] += 1
+                return b'HTTP4 ' + early + b'\n\nRC=0'
+            if mode == ['system-dns']:
+                return b'SYSTEM-DNS PASS\n\nRC=0'
+            self.assertEqual(mode, [])
+            for key in ('http4', 'http6', 'udp4', 'udp6'):
+                if not (late_loss and key == 'http4' and 'early-http4' in self.events):
+                    counts[key] += 1
+            return ''.join(name + ' PASS\n' for name in probe.TRAFFIC).encode() + b'\nRC=0'
+
+        def current_tunnels():
+            return tunnels if tunnels is not None and 'outage' in self.events else [b'tun0']
+
+        def wait(predicate, seconds, message):
+            probe.require(any(predicate() for _ in range(3)), message)
+
+        with patch('subprocess.Popen', side_effect=AssertionError('Offline tests only')), \
+                patch.object(probe, 'guard', side_effect=guarded), \
+                patch.object(probe, 'shell', side_effect=fake_shell), \
+                patch.object(probe, 'counters', side_effect=lambda _: counts.copy()), \
+                patch.dict(probe.LOCK, wait_until=wait), \
+                patch.dict(probe.LAB, uplinks=Mock(side_effect=samples), tunnels=current_tunnels,
+                           expect_tunnels=lambda n: self.assertEqual(n, 1)), redirect_stdout(self.log):
+            probe.outage(None)
+
+    def test_initial_loss_reported_before_fresh_traffic_on_wifi(self):
+        self.exercise()
+        self.assertIn('OBSERVED transition HTTP4 NO-REPLY timeout', self.log.getvalue())
+        self.assertIn('PASS WireGuard outage', self.log.getvalue())
+        self.assertEqual([e for e in self.events if e != 'guard'],
+                         ['traffic', 'system-dns', 'svc data disable', 'svc wifi disable',
+                          'outage', 'svc wifi enable', 'svc data enable', 'early-http4',
+                          'traffic', 'system-dns'])
+
+    def test_early_reply_does_not_count_as_recovered_traffic(self):
+        with self.assertRaisesRegex(Failure, 'No peer traffic for http4'):
+            self.exercise(early=b'PASS', late_loss=True)
+        self.assertNotIn('PASS WireGuard outage', self.log.getvalue())
+
+    def test_fast_transition_is_explicitly_unmeasured(self):
+        self.exercise(transition=False)
+        self.assertIn('UNVERIFIED early HTTP4', self.log.getvalue())
+        self.assertNotIn('early-http4', self.events)
+        self.assertEqual(self.events.count('traffic'), 2)
+
+    def test_offline_delivery_and_changed_networks_fail_and_restore(self):
+        for args in ([dict(leak=k) for k in ('http4', 'http6', 'udp4', 'udp6', 'peerPid', 'rejected')]
+                     + [dict(offline=self.mobile), dict(offline=dict(VPN='43')),
+                        dict(tunnels=[]), dict(tunnels=[b'tun1']), dict(tunnels=[b'tun0', b'tun1'])]):
+            with self.subTest(args=args), self.assertRaises(Failure):
+                self.exercise(**args)
+            self.assertEqual(self.events[-2:], ['svc wifi enable', 'svc data enable'])
+            self.assertNotIn('PASS WireGuard outage', self.log.getvalue())
+
+    def test_guard_and_independent_restore(self):
+        with self.assertRaisesRegex(Failure, 'isolation'):
+            self.exercise(guard_error=True)
+        self.assertEqual(self.events, [])
+        with self.assertRaisesRegex(Failure, 'Wi-Fi restore failed'):
+            self.exercise(restore_error=True)
+        self.assertEqual(self.events[-2:], ['svc wifi enable', 'svc data enable'])
 
 
 if __name__ == '__main__':
