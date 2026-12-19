@@ -17,9 +17,30 @@ import (
 
 func checkTUNReplacement(current, candidate netip.Addr, iface string, appIPv6 bool) error {
 	err := validateEndpointPhysicalRoute(candidate, iface)
-	if err == nil || current == candidate || !candidate.Is6() || appIPv6 ||
-		!(errors.Is(err, unix.ENETUNREACH) || errors.Is(err, unix.EHOSTUNREACH)) {
+	if err != nil && (current == candidate || !candidate.Is6() || appIPv6 ||
+		!(errors.Is(err, unix.ENETUNREACH) || errors.Is(err, unix.EHOSTUNREACH))) {
 		return err
+	}
+	family := int(endpointFamily(candidate))
+	routes, e := tunDump("route", family)
+	if e != nil {
+		return e
+	}
+	rules, e := tunDump("rule", family)
+	if e != nil {
+		return e
+	}
+	active, e := activeTUNJournal()
+	if e != nil {
+		return e
+	}
+	if err == nil {
+		// The existing UID 0 pin and early main lookup can hide a denial
+		// which the supervisor would hit before installing the next pin.
+		if !boundEndpointPolicy(candidate, routes, rules, active) {
+			return fmt.Errorf("Не удалось подтвердить физический маршрут к %s после снятия правил TUN", candidate)
+		}
+		return nil
 	}
 	// With application IPv6 disabled, the current TUN deliberately rejects
 	// every IPv6 destination except its existing transport. A bound lookup
@@ -37,22 +58,53 @@ func checkTUNReplacement(current, candidate netip.Addr, iface string, appIPv6 bo
 	if e != nil {
 		return e
 	}
-	routes, e := tunDump("route", unix.AF_INET6)
-	if e != nil {
-		return e
-	}
-	rules, e := tunDump("rule", unix.AF_INET6)
-	if e != nil {
-		return e
-	}
-	active, e := activeTUNJournal()
-	if e != nil {
-		return e
-	}
 	if !hasMainIPv6Transport(candidate, link.Index, addresses, routes, rules, active) {
 		return err
 	}
 	return nil
+}
+
+func endpointFamily(ip netip.Addr) byte {
+	if ip.Is6() {
+		return unix.AF_INET6
+	}
+	return unix.AF_INET
+}
+
+// RTA_DST and FRA_DST use the same attribute number and prefix length.
+func endpointDestination(ip netip.Addr, wire []byte, attrs map[uint16][]byte) (matches, valid bool) {
+	if wire[0] != endpointFamily(ip) {
+		return false, false
+	}
+	if wire[1] == 0 {
+		return true, true
+	}
+	dst, ok := netip.AddrFromSlice(attrs[unix.RTA_DST])
+	if !ok || dst.BitLen() != ip.BitLen() || int(wire[1]) > ip.BitLen() {
+		return false, false
+	}
+	return netip.PrefixFrom(dst, int(wire[1])).Contains(ip), true
+}
+
+// The bound kernel lookup already selected a physical source. Only table
+// membership is needed here, not a second implementation of route selection.
+func boundEndpointPolicy(ip netip.Addr, routes, rules []tunObject, active *tunJournal) bool {
+	matching := map[uint32]bool{}
+	for _, r := range routes {
+		a, err := tunAttrs(r.Wire)
+		if err != nil || r.Kind != "route" {
+			return false
+		}
+		match, valid := endpointDestination(ip, r.Wire, a)
+		table := endpointTable(r.Wire, a)
+		if !valid || table == unix.RT_TABLE_UNSPEC {
+			return false
+		}
+		if match {
+			matching[table] = true
+		}
+	}
+	return reachesEndpointMain(ip, matching, rules, active, true)
 }
 
 // The replacement will install a UID 0 lookup in main with a terminal
@@ -80,16 +132,14 @@ func hasMainIPv6Transport(ip netip.Addr, index int, addresses []netlink.Addr, ro
 		if err != nil || r.Kind != "route" || r.Wire[0] != unix.AF_INET6 {
 			return false
 		}
-		bits := int(r.Wire[1])
-		if bits != 0 {
-			dst, ok := netip.AddrFromSlice(a[unix.RTA_DST])
-			if !ok || !dst.Is6() || bits > 128 {
-				return false
-			}
-			if !netip.PrefixFrom(dst, bits).Contains(ip) {
-				continue
-			}
+		match, valid := endpointDestination(ip, r.Wire, a)
+		if !valid {
+			return false
 		}
+		if !match {
+			continue
+		}
+		bits := int(r.Wire[1])
 		table := endpointTable(r.Wire, a)
 		if table == unix.RT_TABLE_UNSPEC {
 			return false
@@ -117,13 +167,13 @@ func hasMainIPv6Transport(ip netip.Addr, index int, addresses []netlink.Addr, ro
 		bestBits, bestMetric = bits, metric
 		usable = simpleIPv6Route(r.Wire, a, index, sources)
 	}
-	return usable && reachesIPv6Main(matching, rules, active)
+	return usable && reachesEndpointMain(ip, matching, rules, active, false)
 }
 
 // The supervisor probes after cleanup and before installing its new UID 0
-// exception. Remove exactly the old session's IPv6 rules from the snapshot.
-// A foreign rule at the same priority would remain and block the next lease.
-func reachesIPv6Main(matching map[uint32]bool, rules []tunObject, active *tunJournal) bool {
+// exception. Remove only the old session's exact rules from the snapshot.
+// Without a successful bound probe we also need proof of the IPv6 barrier.
+func reachesEndpointMain(ip netip.Addr, matching map[uint32]bool, rules []tunObject, active *tunJournal, bound bool) bool {
 	if active == nil || active.Attempt != len(active.Objects) {
 		return false
 	}
@@ -132,7 +182,7 @@ func reachesIPv6Main(matching map[uint32]bool, rules []tunObject, active *tunJou
 		if len(o.Wire) < 12 {
 			return false
 		}
-		if o.Kind != "rule" || o.Wire[0] != unix.AF_INET6 {
+		if o.Kind != "rule" || o.Wire[0] != endpointFamily(ip) {
 			continue
 		}
 		key, err := o.canonical()
@@ -141,36 +191,62 @@ func reachesIPv6Main(matching map[uint32]bool, rules []tunObject, active *tunJou
 		}
 		owned[key] = true
 	}
-	barrier, err := tunRule(unix.AF_INET6, linuxTUNRuleStart+1, 0, unix.FR_ACT_UNREACHABLE, active.Mark).canonical()
-	if err != nil || !owned[barrier] {
+	if len(owned) == 0 {
 		return false
 	}
+	if !bound {
+		barrier, err := tunRule(unix.AF_INET6, linuxTUNRuleStart+1, 0, unix.FR_ACT_UNREACHABLE, active.Mark).canonical()
+		if err != nil || !owned[barrier] {
+			return false
+		}
+	}
 
-	// The first potentially effective rule must be an unconditional lookup
-	// in main. Reject ties regardless of the order in which the dump arrived.
 	var first uint32
 	found, main := false, false
 	for _, r := range rules {
 		a, err := tunAttrs(r.Wire)
-		if err != nil || r.Kind != "rule" || r.Wire[0] != unix.AF_INET6 {
+		if err != nil || r.Kind != "rule" {
+			return false
+		}
+		match, valid := endpointDestination(ip, r.Wire, a)
+		if !valid {
 			return false
 		}
 		if raw, ok := a[unix.FRA_PRIORITY]; ok && len(raw) != 4 {
 			return false
 		}
 		priority := tunValue(a, unix.FRA_PRIORITY)
-		if priority >= linuxTUNRuleStart && priority <= linuxTUNRuleEnd {
+		reserved := priority >= linuxTUNRuleStart && priority <= linuxTUNRuleEnd
+		if reserved {
 			key, err := r.canonical()
-			if err != nil || !owned[key] {
+			if err != nil {
 				return false
 			}
-			delete(owned, key)
-			continue
+			if owned[key] {
+				delete(owned, key)
+				continue
+			}
+			if !bound || r.marked(active.Mark) {
+				return false
+			}
+		}
+		uid := a[unix.FRA_UID_RANGE]
+		if tunEndian.Uint32(r.Wire[8:12]) == 0 && (!match || len(uid) == 8 && tunEndian.Uint32(uid[:4]) != 0) {
+			continue // A non-inverted selector for another destination or UID.
 		}
 		table := endpointTable(r.Wire, a)
 		lookup := r.Wire[7] == unix.FR_ACT_TO_TBL && table != unix.RT_TABLE_UNSPEC && a[unix.FRA_L3MDEV] == nil
 		if lookup && !matching[table] {
 			continue // Includes the usual local lookup and unrelated empty tables.
+		}
+		if reserved {
+			return false // A foreign effective rule remains. F2 also checks empty reservations at startup.
+		}
+		permit := lookup && (table == unix.RT_TABLE_MAIN || bound && ip.IsLoopback() && table == unix.RT_TABLE_LOCAL) && endpointLookup(r.Wire, a)
+		if bound && lookup && !permit && (priority < linuxTUNRuleStart || table == unix.RT_TABLE_MAIN) {
+			// Earlier lookups already ran. A conditional or suppressed main
+			// lookup can still fall through to the ordinary one.
+			continue
 		}
 		if found && priority >= first {
 			if priority == first {
@@ -179,18 +255,24 @@ func reachesIPv6Main(matching map[uint32]bool, rules []tunObject, active *tunJou
 			continue
 		}
 		first, found = priority, true
-		main = priority > linuxTUNRuleEnd && lookup && table == unix.RT_TABLE_MAIN && unconditionalLookup(r.Wire, a)
+		main = permit && (bound || priority > linuxTUNRuleEnd)
 	}
 	return main && len(owned) == 0
 }
 
-func unconditionalLookup(wire []byte, attrs map[uint16][]byte) bool {
-	if wire[1] != 0 || wire[2] != 0 || wire[3] != 0 || tunEndian.Uint32(wire[8:12]) != 0 {
+// Destination matching is checked by the caller. The daemon and the
+// replacement supervisor both perform their bound probe as UID 0.
+func endpointLookup(wire []byte, attrs map[uint16][]byte) bool {
+	if wire[2] != 0 || wire[3] != 0 || tunEndian.Uint32(wire[8:12]) != 0 {
 		return false
 	}
 	for key, value := range attrs {
 		switch key {
-		case unix.FRA_TABLE, unix.FRA_PRIORITY, unix.FRA_PAD:
+		case unix.FRA_TABLE, unix.FRA_PRIORITY, unix.FRA_PAD, unix.FRA_DST:
+		case unix.FRA_UID_RANGE:
+			if len(value) != 8 || tunEndian.Uint32(value[:4]) != 0 {
+				return false
+			}
 		case unix.FRA_PROTOCOL:
 			if len(value) != 1 {
 				return false

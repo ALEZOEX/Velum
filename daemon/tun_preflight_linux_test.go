@@ -208,7 +208,7 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 	active.Objects = append(active.Objects, transport...)
 	active.Attempt = len(active.Objects)
 	dump := []tunObject{empty, transport[0], transport[1], barrier, main}
-	if !reachesIPv6Main(map[uint32]bool{unix.RT_TABLE_MAIN: true}, dump, active) {
+	if !reachesEndpointMain(ip, map[uint32]bool{unix.RT_TABLE_MAIN: true}, dump, active, false) {
 		t.Fatal("the current transport's own exception will disappear with it")
 	}
 	for _, tc := range []struct {
@@ -223,10 +223,73 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 		{"same mark different selector", []tunObject{tunSetAttr(transport[0], unix.FRA_IIFNAME, []byte("lo\x00")), transport[1], barrier, main}, active},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if reachesIPv6Main(map[uint32]bool{unix.RT_TABLE_MAIN: true}, tc.rules, tc.plan) {
+			if reachesEndpointMain(ip, map[uint32]bool{unix.RT_TABLE_MAIN: true}, tc.rules, tc.plan, false) {
 				t.Fatal("accepted unconfirmed ownership")
 			}
 		})
+	}
+}
+
+func TestBoundEndpointPolicyAfterTUNRemoval(t *testing.T) {
+	for _, host := range []string{"198.18.0.2", "fd00:18::2"} {
+		ip := netip.MustParseAddr(host)
+		family := byte(unix.AF_INET)
+		if ip.Is6() {
+			family = unix.AF_INET6
+		}
+		route := tunRoute(netip.PrefixFrom(ip, ip.BitLen()), 7, 100)
+		physical := tunSetAttr(route, unix.RTA_TABLE, tunU32(unix.RT_TABLE_MAIN))
+		other := tunSetAttr(route, unix.RTA_TABLE, tunU32(12023))
+		lookup := func(priority uint32) tunObject {
+			header := make([]byte, 12)
+			header[0], header[4], header[7] = family, unix.RT_TABLE_MAIN, unix.FR_ACT_TO_TBL
+			return tunSetAttr(tunObject{"rule", header}, unix.FRA_PRIORITY, tunU32(priority))
+		}
+		to := func(rule tunObject, dst netip.Addr) tunObject {
+			return tunPrefix(rule, netip.PrefixFrom(dst, dst.BitLen()), false)
+		}
+		main := lookup(32766)
+		deny := to(tunRule(int(family), 30000, 0, unix.FR_ACT_UNREACHABLE, 17), ip)
+		permit := to(lookup(29999), ip)
+		nonroot := append(tunU32(1000), tunU32(1000)...)
+		owned := tunEndpointTransportRules(ip, 123456)
+		active := &tunJournal{Mark: 123456, Objects: owned, Attempt: len(owned)}
+		for _, tc := range []struct {
+			name  string
+			rules []tunObject
+			want  bool
+		}{
+			{"ordinary main", []tunObject{main}, true},
+			{"no main", nil, false},
+			{"hidden denial", []tunObject{deny, main}, false},
+			{"hidden denial reversed", []tunObject{main, deny}, false},
+			{"foreign denial at transport priority", []tunObject{tunSetAttr(deny, unix.FRA_PRIORITY, tunU32(linuxTUNRuleStart)), main}, false},
+			{"duplicate transport rule", []tunObject{owned[0], main}, false},
+			{"foreign empty table still checked by F2", []tunObject{tunSetAttr(lookup(linuxTUNRuleStart), unix.FRA_TABLE, tunU32(12024)), main}, true},
+			{"matching destination", []tunObject{deny, main, permit}, true},
+			{"matching early destination", []tunObject{to(lookup(9000), ip), deny, main}, true},
+			{"unrelated destination", []tunObject{to(lookup(29999), ip.Next()), deny, main}, false},
+			{"unrelated denial", []tunObject{to(tunRule(int(family), 30000, 0, unix.FR_ACT_PROHIBIT, 18), ip.Next()), main}, true},
+			{"matching root", []tunObject{tunSetAttr(permit, unix.FRA_UID_RANGE, make([]byte, 8)), deny, main}, true},
+			{"unrelated UID", []tunObject{tunSetAttr(permit, unix.FRA_UID_RANGE, nonroot), deny, main}, false},
+			{"unrelated UID denial", []tunObject{tunSetAttr(deny, unix.FRA_UID_RANGE, nonroot), main}, true},
+			{"inverted permit", []tunObject{tunInvert(to(lookup(29999), ip)), deny, main}, false},
+			{"tied permit", []tunObject{to(lookup(30000), ip), deny, main}, false},
+			{"tied permit reversed", []tunObject{deny, to(lookup(30000), ip), main}, false},
+			{"early populated table", []tunObject{tunSetAttr(lookup(9000), unix.FRA_TABLE, tunU32(12023)), main}, true},
+			{"late populated table", []tunObject{tunSetAttr(lookup(30000), unix.FRA_TABLE, tunU32(12023)), main}, false},
+			{"late empty table", []tunObject{tunSetAttr(lookup(30000), unix.FRA_TABLE, tunU32(12024)), main}, true},
+			{"suppressed lookup then main", []tunObject{tunSetAttr(lookup(30000), unix.FRA_SUPPRESS_PREFIXLEN, tunU32(0)), main}, true},
+			{"suppressed lookup then denial", []tunObject{tunSetAttr(permit, unix.FRA_SUPPRESS_PREFIXLEN, tunU32(0)), deny, main}, false},
+			{"malformed destination", []tunObject{tunSetAttr(permit, unix.FRA_DST, []byte{1}), main}, false},
+		} {
+			t.Run(host+"/"+tc.name, func(t *testing.T) {
+				rules := append(owned[:len(owned):len(owned)], tc.rules...)
+				if got := boundEndpointPolicy(ip, []tunObject{physical, other, route}, rules, active); got != tc.want {
+					t.Fatalf("bound policy after TUN removal = %t, want %t", got, tc.want)
+				}
+			})
+		}
 	}
 }
 
