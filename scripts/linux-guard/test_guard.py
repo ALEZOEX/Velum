@@ -289,6 +289,33 @@ def check_stalled_core(daemon):
     print('PASS client SIGSTOP: direct TCP/8080 and UDP/53 blocked v4/v6, SIGCONT: queued UDP, HTTP4/6, DNS, same TUN', flush=True)
 
 
+def check_reused_tun(index):
+    require_lab()
+    network.require_isolation(is_peer=False)
+    assert index not in dict(socket.if_nameindex())
+    # Linux if_tun.h, generic ioctl ABI. Pin this fixture to its own
+    # nonpersistent, exclusive TUN descriptor. Never delete a link by name.
+    tunsetifindex, tunsetiff = 0x400454DA, 0x400454CA
+    tun_flags = 0x0001 | 0x1000 | 0x8000  # IFF_TUN | IFF_NO_PI | IFF_TUN_EXCL
+    with open('/dev/net/tun', 'r+b', buffering=0) as tun:
+        fcntl.ioctl(tun, tunsetifindex, struct.pack('=I', index))
+        fcntl.ioctl(tun, tunsetiff, struct.pack('=16sH22x', b'velum0', tun_flags))
+        assert socket.if_nametoindex('velum0') == index
+        run('ip', 'link', 'set', 'dev', 'velum0', 'up')
+        run('ip', 'addr', 'add', '172.28.0.1/30', 'dev', 'velum0')
+        run('ip', 'route', 'add', ORIGIN + '/32', 'dev', 'velum0')
+        # No guard command or userspace cleanup between daemon death and
+        # this packet. The old kernel rule must reject the new device.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            expect_drop(lambda: probe.sendto(b'reused-index', (ORIGIN, 8080)), 'tun_')
+        foreign = run('ip', '-j', '-d', 'link', 'show', 'dev', 'velum0')
+        original = table(SYSTEM_TABLE)
+        system_guard('allow-tun', reject=True)
+        assert run('ip', '-j', '-d', 'link', 'show', 'dev', 'velum0') == foreign
+        assert table(SYSTEM_TABLE) == original
+    print('PASS administrator CLI: same-name, same-index replacement TUN blocked before any guard command', flush=True)
+
+
 def check_system_guard(start_daemon, api, established, baseline):
     require_lab()
     require_owner('mnt')
@@ -399,9 +426,13 @@ def check_system_guard(start_daemon, api, established, baseline):
             check_dns()
             if server == ENDPOINT:
                 check_stalled_core(daemon)
+            selected_index = socket.if_nametoindex('velum0')
             daemon.kill()
             assert daemon.wait(timeout=8) == -9
             wait_for(lambda: network.routing_snapshot() == baseline)
+            if server == ENDPOINT:
+                check_reused_tun(selected_index)
+                wait_for(lambda: network.routing_snapshot() == baseline)
             status = ctl('status')
             assert status['state'] == 'locked' and not status['tunPresent']
             blocked_paths(established)
