@@ -173,12 +173,16 @@ runcmd:
         args.log.parent.mkdir(parents=True, exist_ok=True)
         # No TAP, host forwarding, bridge, shared host filesystem, or external NIC.
         with args.log.open('w') as log:
+            # The NIC-less image waits for networking before cloud-init. The
+            # resolver scenario then deliberately waits out negative lookups
+            # across a peer outage, carrier loss and service restart.
+            timeout = 480 if args.resolved_debs else 240
             subprocess.run([
                 'qemu-system-x86_64', '-accel', 'kvm', '-cpu', 'host', '-m', '1024', '-smp', '2',
                 '-display', 'none', '-serial', 'stdio', '-monitor', 'none', '-no-reboot', '-nic', 'none',
                 '-drive', 'file=disk.qcow2,if=virtio,format=qcow2',
                 '-drive', 'file=seed.iso,media=cdrom,readonly=on',
-            ], cwd=work, stdout=log, stderr=subprocess.STDOUT, timeout=240, check=True)
+            ], cwd=work, stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=True)
 
     expected = 'guard-package' if args.guard_package else 'gui-package' if args.gui_package else 'tun-recovery'
     if args.resolved_debs:
