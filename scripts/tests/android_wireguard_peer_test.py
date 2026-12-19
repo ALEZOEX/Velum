@@ -15,8 +15,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'test-android-wireguard-peer.py'
@@ -43,6 +44,48 @@ class FixtureTests(unittest.TestCase):
                 peer.serve(Path('/unused'), Path('/unused'))
             for operation in (bind, generate, create, child):
                 operation.assert_not_called()
+
+    def test_namespace_owners_private_proc_and_exact_loopback(self):
+        user = SimpleNamespace(st_dev=1, st_ino=10)
+        other = SimpleNamespace(st_dev=1, st_ino=11)
+        addresses = [{'local': host, 'prefixlen': bits} for host, bits in
+                     [('127.0.0.1', 8), ('::1', 128), ('2001:db8:aaaa::1', 128)]]
+        platform = SimpleNamespace(platform='linux', flags=SimpleNamespace(isolated=1))
+        with contextlib.ExitStack() as stack:
+            def replace(obj, name, **options):
+                return stack.enter_context(patch.object(obj, name, **options))
+
+            replace(peer, 'sys', new=platform)
+            replace(peer.os, 'geteuid', return_value=0)
+            replace(peer.os, 'stat', return_value=user)
+            replace(Path, 'read_text', return_value='0 1000 1')
+            stack.enter_context(patch('builtins.open', mock_open()))
+            replace(peer.fcntl, 'ioctl', return_value=123)
+            owner = replace(peer.os, 'fstat', return_value=user)
+            close = replace(peer.os, 'close')
+            same = replace(peer.os.path, 'samefile', return_value=True)
+            check = Mock()
+            stack.enter_context(patch.dict(peer.LAB, isolation=check))
+            output = replace(peer.subprocess, 'check_output')
+            for position in range(3):
+                owner.side_effect = [user] * position + [other]
+                close.reset_mock()
+                with self.assertRaises(peer.Failure):
+                    peer.isolation()
+                self.assertEqual(close.call_count, position + 1)
+            owner.side_effect = None
+            same.return_value = False
+            with self.assertRaises(peer.Failure):
+                peer.isolation()
+            check.assert_not_called()
+            output.assert_not_called()
+            same.return_value = True
+            output.return_value = json.dumps([{'addr_info': addresses}])
+            peer.isolation()
+            for bad in [addresses[:2], addresses + [{'local': '10.77.0.1', 'prefixlen': 32}]]:
+                output.return_value = json.dumps([{'addr_info': bad}])
+                with self.assertRaises(peer.Failure):
+                    peer.isolation()
 
     def test_one_peer_profile_and_no_unrestricted_egress(self):
         keys = [base64.b64encode(bytes([i]) * 32).decode() for i in range(1, 5)]
