@@ -7,6 +7,7 @@ import (
 
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -93,6 +94,38 @@ func TestTUNPreflightFreeResources(t *testing.T) {
 			want := []string{"links", "IPv4 rules", "IPv4 routes", "IPv4 addresses", "IPv6 rules", "IPv6 routes", "IPv6 addresses"}
 			if !reflect.DeepEqual(m.calls, want) {
 				t.Fatalf("incomplete checks: %v", m.calls)
+			}
+		})
+	}
+}
+
+func TestPossibleIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
+	const index = 7
+	ip := netip.MustParseAddr("fd00:18::2")
+	source := netlink.Addr{LinkIndex: index, IPNet: ipNet("fd00:18::1/128")}
+	defaultRoute := netlink.Route{LinkIndex: index, Table: unix.RT_TABLE_MAIN, Type: unix.RTN_UNICAST}
+	for _, tc := range []struct {
+		name  string
+		addr  netlink.Addr
+		route netlink.Route
+		want  bool
+	}{
+		{"default", source, defaultRoute, true},
+		{"foreign table", source, netlink.Route{Table: 2022, LinkIndex: index, Type: unix.RTN_UNICAST, Dst: ipNet("fd00:18::/64")}, true},
+		{"multiple nexthops", source, netlink.Route{Table: unix.RT_TABLE_MAIN, Type: unix.RTN_UNICAST, MultiPath: []*netlink.NexthopInfo{{LinkIndex: index}}}, true},
+		{"other uplink", source, netlink.Route{Table: unix.RT_TABLE_MAIN, LinkIndex: index + 1, Type: unix.RTN_UNICAST}, false},
+		{"other subnet", source, netlink.Route{Table: unix.RT_TABLE_MAIN, LinkIndex: index, Type: unix.RTN_UNICAST, Dst: ipNet("fd00:19::/64")}, false},
+		{"only Velum", source, netlink.Route{Table: linuxTUNTable, LinkIndex: index, Type: unix.RTN_UNICAST}, false},
+		{"prohibited", source, netlink.Route{Table: unix.RT_TABLE_MAIN, Type: unix.RTN_PROHIBIT}, false},
+		{"lost address", netlink.Addr{}, defaultRoute, false},
+		{"link-local only", netlink.Addr{LinkIndex: index, IPNet: ipNet("fe80::1/128")}, defaultRoute, false},
+		{"tentative", netlink.Addr{LinkIndex: index, IPNet: source.IPNet, Flags: unix.IFA_F_TENTATIVE}, defaultRoute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := &memoryTUNResources{t: t, addrs: map[int][]netlink.Addr{unix.AF_INET6: {tc.addr}}, routes: map[int][]netlink.Route{unix.AF_INET6: {tc.route}}}
+			got, err := possibleIPv6Transport(reader, ip, index)
+			if err != nil || got != tc.want {
+				t.Fatalf("possible route = %t, %v, want %t", got, err, tc.want)
 			}
 		})
 	}

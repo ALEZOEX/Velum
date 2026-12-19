@@ -161,7 +161,7 @@ func TestEndpointPhysicalRouteLookup(t *testing.T) {
 func TestTUNReplacementChecksPinnedPeerBeforeTeardown(t *testing.T) {
 	for _, host := range []string{"198.18.0.2", "fd00:18::2"} {
 		ip := netip.MustParseAddr(host)
-		if err := checkTUNReplacement(ip, ip, "lo"); err == nil {
+		if err := checkTUNReplacement(ip, ip, "lo", false); err == nil {
 			t.Fatalf("allowed replacement of a live tunnel with a nonphysical route to %s", ip)
 		}
 	}
