@@ -113,6 +113,12 @@ def journal_path():
     return ROOT / f'net-{namespace()}.json'
 
 
+def journal_bytes(record):
+    # Version 2 is shared with velumd. Keys, strings and integers use the
+    # same compact encoding as Go's encoding/json for this ASCII schema.
+    return json.dumps(record, sort_keys=True, separators=(',', ':')).encode()
+
+
 def read_journal():
     try:
         private_dir(ROOT)
@@ -120,8 +126,10 @@ def read_journal():
     except FileNotFoundError:
         return {'active': None}
     checksum = record.pop('checksum')
-    if (record.get('version') != 1 or record.get('boot') != boot()
-            or record.get('namespace') != namespace() or checksum != digest(record)):
+    version = record.get('version')
+    expected = digest(record) if version == 1 else hashlib.sha256(journal_bytes(record)).hexdigest()
+    if (version not in (1, 2) or record.get('boot') != boot()
+            or record.get('namespace') != namespace() or checksum != expected):
         raise RuntimeError('journal identity or checksum mismatch')
     return record
 
@@ -133,9 +141,9 @@ def write_journal(active, **change):
     if active is None and not change:
         path.unlink()
     else:
-        state = dict(version=1, boot=boot(), namespace=namespace(), active=active, **change)
-        state['checksum'] = digest(state)
-        data = json.dumps(state).encode()
+        state = dict(version=2, boot=boot(), namespace=namespace(), active=active, **change)
+        state['checksum'] = hashlib.sha256(journal_bytes(state)).hexdigest()
+        data = journal_bytes(state)
         if len(data) > MAX_STATE:
             raise RuntimeError('journal too large')
         fd, name = tempfile.mkstemp(dir=ROOT, prefix='.pending-')
@@ -194,8 +202,11 @@ def velum_tun():
             pass
         else:
             raise RuntimeError('no active Velum TUN lease')
-    link, = ip('-d', 'link', 'show', 'dev', 'velum0')
+    links = ip('-N', '-d', 'link', 'show')
+    link, = [item for item in links if item['ifname'] == 'velum0']
     info = link.get('linkinfo', {})
+    data = info.get('info_data', {})
+    group = state['Mark']
     # tunPlanHash uses compact Go JSON for Kind and base64 Wire.
     plan = json.dumps(state['Objects'], separators=(',', ':')).encode()
     if (state['Version'] != 1 or state['Boot'] != boot() or state['Namespace'] != namespace()
@@ -203,9 +214,12 @@ def velum_tun():
             or not 1 <= len(state['Objects']) <= 2048 or state['Attempt'] != len(state['Objects'])
             or state['Hash'] != hashlib.sha256(plan).hexdigest()
             or link.get('ifalias') != 'velum:' + state['Session'] or 'UP' not in link['flags']
-            or info.get('info_kind') != 'tun' or info.get('info_data', {}).get('type') != 'tun'):
+            or info.get('info_kind') != 'tun' or data.get('type') != 'tun' or data.get('persist') is not False):
         raise RuntimeError('expected active velum0 with matching Velum session')
-    return {'index': link['ifindex'], 'session': state['Session']}
+    if (type(group) is not int or not 65536 <= group <= 0x7fffffff
+            or [item for item in links if str(item['group']) == str(group)] != [link]):
+        raise RuntimeError('expected a unique device group assigned by a guard-aware Velum daemon')
+    return {'index': link['ifindex'], 'session': state['Session'], 'group': group}
 
 
 def meta(key, value):
@@ -232,9 +246,13 @@ def rules(policy):
         allow(meta('oifname', policy['interface']), meta('oif', policy['index']), meta('skuid', 0),
               payload('ip', 'daddr', policy['endpoint']), payload(policy['protocol'], 'dport', policy['port'])),
     ]
-    if policy['tun'] is not None:
-        objects.append(allow(meta('oifname', 'velum0'), meta('oif', policy['tun']['index']),
-                             meta('oifkind', 'tun')))
+    tun = policy['tun']
+    if tun is not None:
+        selectors = [meta('oifname', 'velum0'), meta('oif', tun['index']), meta('oifkind', 'tun')]
+        # Older tables are matched only for status, recovery and removal.
+        if 'group' in tun:
+            selectors.append(meta('oifgroup', tun['group']))
+        objects.append(allow(*selectors))
     return objects
 
 
@@ -272,6 +290,10 @@ def normalize_ifindices(objects):
             if match.get('left') == {'meta': {'key': 'oif'}}:
                 raw = str(match['right'])
                 match['right'] = int(raw) if raw.isdecimal() else socket.if_nametoindex(raw)
+            elif match.get('left') == {'meta': {'key': 'oifgroup'}}:
+                raw = str(match['right'])
+                if re.fullmatch('(?:[0-9]+|0x[0-9a-fA-F]+)', raw):
+                    match['right'] = int(raw, 16 if raw.startswith('0x') else 10)
     return objects
 
 
@@ -300,13 +322,17 @@ def report(policy):
         return {'state': 'disabled'}
     present = dict(socket.if_nameindex())
     tun = policy['tun']
-    selected = tun is not None and present.get(tun['index']) == 'velum0'
-    if selected and velum_tun() != tun:
-        raise RuntimeError('TUN identity no longer matches the recorded session')
+    legacy = tun is not None and 'group' not in tun
+    selected = tun is not None and not legacy and present.get(tun['index']) == 'velum0'
+    if selected:
+        link, = ip('-N', 'link', 'show', 'dev', 'velum0')
+        selected = str(link['group']) == str(tun['group'])
+        if selected and velum_tun() != tun:
+            raise RuntimeError('TUN identity no longer matches the recorded session, use revoke-tun')
     return {'state': 'locked', 'interface': policy['interface'], 'endpoint': policy['endpoint'],
             'protocol': policy['protocol'], 'port': policy['port'],
             'uplinkPresent': present.get(policy['index']) == policy['interface'],
-            'tunPresent': selected}
+            'tunPresent': selected, 'legacyTunRule': legacy}
 
 
 def reconcile(objects, active, target):
@@ -323,6 +349,8 @@ def reconcile(objects, active, target):
 
 
 def transaction(objects, target):
+    if target and target['tun'] is not None and 'group' not in target['tun']:
+        raise RuntimeError('refusing to install a legacy TUN rule')
     commands = []
     if objects:
         commands.append({'delete': {'table': {'family': 'inet', 'handle': objects[0]['table']['handle']}}})
@@ -343,7 +371,10 @@ def manage(args, lock):
         raise RuntimeError('missing or altered table or ownership journal, refusing operation')
     current = active and active['policy']
     if args.operation in ('status', 'recover'):
-        return report(current)
+        result = report(current)
+        if current and state['version'] == 1:
+            result['upgradeRequired'] = True
+        return result
     if args.operation in ('plan', 'enable', 'set-endpoint'):
         if (args.operation == 'set-endpoint') != bool(active):
             raise RuntimeError('enable requires an empty slot and set-endpoint requires an active guard')
@@ -355,11 +386,19 @@ def manage(args, lock):
     elif args.operation == 'allow-tun':
         if not current:
             raise RuntimeError('enable the guard first')
+        if state['version'] != 2 or current['tun'] and 'group' not in current['tun']:
+            raise RuntimeError('legacy guard, run revoke-tun before connecting')
         if not report(current)['uplinkPresent']:
             raise RuntimeError('uplink identity changed')
         if current['tun'] and current['tun']['index'] in dict(socket.if_nameindex()):
-            raise RuntimeError('previous TUN index is still present')
+            raise RuntimeError('previous TUN index is still present, run revoke-tun first')
         target = dict(current, tun=velum_tun())
+        if current['tun'] and current['tun']['group'] == target['tun']['group']:
+            raise RuntimeError('previous TUN group reused, refusing selection')
+    elif args.operation == 'revoke-tun':
+        if not current or (state['version'] == 2 and current['tun'] is None):
+            return report(current)
+        target = dict(current, tun=None)
     else:
         if args.operation != 'disable':
             raise ValueError('unknown operation')
@@ -394,7 +433,7 @@ def manage(args, lock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest='operation', required=True)
-    for name in ('plan', 'enable', 'set-endpoint', 'allow-tun', 'status', 'recover', 'disable'):
+    for name in ('plan', 'enable', 'set-endpoint', 'allow-tun', 'revoke-tun', 'status', 'recover', 'disable'):
         command = sub.add_parser(name, allow_abbrev=False)
         if name in ('plan', 'enable', 'set-endpoint'):
             command.add_argument('--interface', required=True)

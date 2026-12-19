@@ -29,6 +29,7 @@ type tunJournal struct {
 	Objects   []tunObject
 	Attempt   int
 	Hash      string
+	guarded   bool // Only used during creation. An old F2 journal is never a guard authorization.
 }
 type tunLease struct {
 	dir       *os.File
@@ -329,10 +330,146 @@ func recoverTUN() error {
 	defer l.close()
 	return l.recover()
 }
+
+// The administrator's guard may request a device group for a newly created
+// TUN. Only the CLI verifies and changes nftables. This reader cannot grant
+// network access or adopt a rule, even if the table has since been removed.
+func guardPreviousGroup(data []byte, namespace, boot string) (uint32, error) {
+	type guardState struct {
+		Active    json.RawMessage `json:"active"`
+		Boot      string          `json:"boot"`
+		Namespace string          `json:"namespace"`
+		Version   int             `json:"version"`
+	}
+	var record struct {
+		guardState
+		Checksum string `json:"checksum"`
+	}
+	d := json.NewDecoder(strings.NewReader(string(data)))
+	d.DisallowUnknownFields() // Reject pending transactions, including pending: null.
+	if d.Decode(&record) != nil || d.Decode(new(any)) != io.EOF || record.Version != 2 ||
+		record.Namespace != namespace || record.Boot != boot || boot == "" {
+		return 0, errors.New("guard journal unconfirmed, check status, recover or revoke-tun")
+	}
+	// Version 2 uses compact JSON with sorted keys, including the nested policy.
+	encoded, err := json.Marshal(record.guardState)
+	if err != nil || record.Checksum != fmt.Sprintf("%x", sha256.Sum256(encoded)) {
+		return 0, errors.New("guard journal checksum mismatch")
+	}
+	var active struct {
+		Receipt string
+		Policy  struct {
+			Nonce string
+			Tun   json.RawMessage
+		}
+	}
+	var previous *struct {
+		Group   uint32
+		Index   int
+		Session string
+	}
+	if json.Unmarshal(record.Active, &active) != nil || len(active.Receipt) != 64 || len(active.Policy.Nonce) != 32 ||
+		json.Unmarshal(active.Policy.Tun, &previous) != nil {
+		return 0, errors.New("invalid guard selection")
+	}
+	if previous == nil {
+		return 0, nil
+	}
+	if previous.Index <= 0 || len(previous.Session) != 32 || previous.Group < 65536 || previous.Group > 0x7fffffff {
+		return 0, errors.New("unsafe previous guard selection, use revoke-tun")
+	}
+	return previous.Group, nil
+}
+
+func readTUNGuard(namespace, boot string) (uint32, bool, error) {
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
+	run, err := unix.Open("/run", dirFlags, 0)
+	if err != nil {
+		return 0, false, err
+	}
+	defer unix.Close(run)
+	var parent unix.Stat_t
+	if unix.Fstat(run, &parent) != nil || parent.Uid != 0 || parent.Mode&0022 != 0 {
+		return 0, false, errors.New("unsafe guard runtime directory")
+	}
+	dir, err := unix.Openat(run, "velum-guard", dirFlags, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	defer unix.Close(dir)
+	var s unix.Stat_t
+	if trustedTUNFile(dir, true) != nil || unix.Fstat(dir, &s) != nil || s.Mode&07777 != 0700 || s.Dev != parent.Dev {
+		return 0, false, errors.New("unsafe guard directory")
+	}
+	fd, err := unix.Openat(dir, "net-"+namespace+".json", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	f := os.NewFile(uintptr(fd), "guard-journal")
+	defer f.Close()
+	const limit = 16384
+	if trustedTUNFile(fd, false) != nil || unix.Fstat(fd, &s) != nil || s.Mode&07777 != 0600 || s.Dev != parent.Dev || s.Size > limit {
+		return 0, false, errors.New("unsafe guard journal")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) != s.Size {
+		return 0, false, errors.New("incomplete guard journal")
+	}
+	group, err := guardPreviousGroup(data, namespace, boot)
+	return group, true, err
+}
+
+func reservedTUNGroups(previous uint32, links []netlink.Link, objects []tunObject) (map[uint32]bool, error) {
+	reserved := map[uint32]bool{previous: true}
+	for _, link := range links {
+		reserved[link.Attrs().Group] = true
+	}
+	for _, obj := range objects {
+		if obj.Kind != "rule" {
+			continue
+		}
+		attrs, err := tunAttrs(obj.Wire)
+		if err != nil {
+			return nil, err
+		}
+		if raw, ok := attrs[unix.FRA_SUPPRESS_IFGROUP]; ok {
+			// A rule suppressing the default group would also change meaning
+			// if the new TUN were moved out of it.
+			if len(raw) != 4 || tunEndian.Uint32(raw) == 0 {
+				return nil, errors.New("conflicting suppress_ifgroup policy")
+			}
+			reserved[tunEndian.Uint32(raw)] = true
+		}
+	}
+	return reserved, nil
+}
+
 func newTUNJournal(l *tunLease) (*tunJournal, error) {
 	all, e := tunAllObjects()
 	if e != nil {
 		return nil, e
+	}
+	boot := tunBoot()
+	previous, guarded, e := readTUNGuard(l.namespace, boot)
+	if e != nil {
+		return nil, fmt.Errorf("TUN guard: %w", e)
+	}
+	var reserved map[uint32]bool
+	if guarded {
+		links, err := netlink.LinkList()
+		if err != nil {
+			return nil, err
+		}
+		reserved, e = reservedTUNGroups(previous, links, all)
+		if e != nil {
+			return nil, e
+		}
 	}
 	var id [16]byte
 	var b [4]byte
@@ -344,7 +481,7 @@ func newTUNJournal(l *tunLease) (*tunJournal, error) {
 			return nil, e
 		}
 		mark := tunEndian.Uint32(b[:]) & 0x7fffffff
-		if mark < 65536 {
+		if mark < 65536 || reserved[mark] {
 			continue
 		}
 		used := false
@@ -355,7 +492,7 @@ func newTUNJournal(l *tunLease) (*tunJournal, error) {
 			}
 		}
 		if !used {
-			return &tunJournal{Version: 1, Boot: tunBoot(), Namespace: l.namespace, Session: hex.EncodeToString(id[:]), Mark: mark}, nil
+			return &tunJournal{Version: 1, Boot: boot, Namespace: l.namespace, Session: hex.EncodeToString(id[:]), Mark: mark, guarded: guarded}, nil
 		}
 	}
 	return nil, errors.New("cannot allocate an unused TUN ownership marker")
@@ -389,6 +526,26 @@ func createOwnedTUN(in map[string]any, j *tunJournal) (*os.File, int, error) {
 	}
 	if e = netlink.LinkSetAlias(link, "velum:"+j.Session); e != nil {
 		return nil, 0, e
+	}
+	if j.guarded {
+		// Hold the exclusive, nonpersistent FD. Never assign a group by
+		// name from the separate guard CLI or retag an existing interface.
+		current, err := netlink.LinkByIndex(link.Attrs().Index)
+		if err != nil {
+			return nil, 0, err
+		}
+		tun, owned := current.(*netlink.Tuntap)
+		if !owned || tun.Mode != netlink.TUNTAP_MODE_TUN || !tun.NonPersist || tun.Name != "velum0" ||
+			tun.Alias != "velum:"+j.Session || tun.Attrs().Group != 0 {
+			return nil, 0, errors.New("TUN identity or initial device group changed")
+		}
+		if e = netlink.LinkSetGroup(current, int(j.Mark)); e != nil {
+			return nil, 0, e
+		}
+		confirmed, err := netlink.LinkByIndex(tun.Index)
+		if err != nil || confirmed.Attrs().Alias != tun.Alias || confirmed.Attrs().Group != j.Mark {
+			return nil, 0, errors.New("TUN guard group not confirmed")
+		}
 	}
 	mtu := 1400
 	switch v := in["mtu"].(type) {

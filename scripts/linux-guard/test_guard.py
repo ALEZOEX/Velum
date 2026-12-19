@@ -13,10 +13,12 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 from guard import TABLE, receipt_file, require_lab, require_owner
+import velum_guard
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('network', HERE.parent / 'test-linux-network.py')
@@ -289,6 +291,147 @@ def check_stalled_core(daemon):
     print('PASS client SIGSTOP: direct TCP/8080 and UDP/53 blocked v4/v6, SIGCONT: queued UDP, HTTP4/6, DNS, same TUN', flush=True)
 
 
+def check_reused_tun(index):
+    require_lab()
+    network.require_isolation(is_peer=False)
+    assert index not in dict(socket.if_nameindex())
+    # Linux if_tun.h, generic ioctl ABI. Pin this fixture to its own
+    # nonpersistent, exclusive TUN descriptor. Never delete a link by name.
+    tunsetifindex, tunsetiff = 0x400454DA, 0x400454CA
+    tun_flags = 0x0001 | 0x1000 | 0x8000  # IFF_TUN | IFF_NO_PI | IFF_TUN_EXCL
+    with open('/dev/net/tun', 'r+b', buffering=0) as tun:
+        fcntl.ioctl(tun, tunsetifindex, struct.pack('=I', index))
+        fcntl.ioctl(tun, tunsetiff, struct.pack('=16sH22x', b'velum0', tun_flags))
+        assert socket.if_nametoindex('velum0') == index
+        run('ip', 'link', 'set', 'dev', 'velum0', 'up')
+        run('ip', 'addr', 'add', '172.28.0.1/30', 'dev', 'velum0')
+        run('ip', 'route', 'add', ORIGIN + '/32', 'dev', 'velum0')
+        # No guard command or userspace cleanup between daemon death and
+        # this packet. The old kernel rule must reject the new device.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            expect_drop(lambda: probe.sendto(b'reused-index', (ORIGIN, 8080)), 'tun_')
+        foreign = run('ip', '-j', '-d', 'link', 'show', 'dev', 'velum0')
+        original = table(SYSTEM_TABLE)
+        assert not system_guard('status')['tunPresent']
+        system_guard('allow-tun', reject=True)
+        assert run('ip', '-j', '-d', 'link', 'show', 'dev', 'velum0') == foreign
+        assert table(SYSTEM_TABLE) == original
+    print('PASS administrator CLI: same-name, same-index replacement TUN blocked before any guard command', flush=True)
+
+
+def check_guard_paths(api, journal, request, baseline):
+    require_lab()
+    require_owner('mnt')
+    original = table(SYSTEM_TABLE)
+    saved = journal.read_bytes()
+    # Both symlinks resolve to otherwise-valid, private objects. Neither
+    # the administrator CLI nor the daemon may follow either component.
+    for path in (journal, journal.parent):
+        copy = path.with_suffix('.original')
+        assert not os.path.lexists(copy)
+        path.rename(copy)
+        try:
+            path.symlink_to(copy)
+            system_guard('status', reject=True)
+            try:
+                api('connect', request)
+            except urllib.error.HTTPError as error:
+                assert error.code == 400 and 'guard' in json.load(error)['error'], error
+            else:
+                raise AssertionError('daemon followed a symlink in the guard journal path')
+            assert network.routing_snapshot() == baseline
+            assert 'velum0' not in dict(socket.if_nameindex()).values()
+        finally:
+            if path.is_symlink():
+                path.unlink()
+            copy.rename(path)
+        assert table(SYSTEM_TABLE) == original and journal.read_bytes() == saved
+    print('PASS daemon and CLI reject links to the guard journal and its directory', flush=True)
+
+
+def tun_group():
+    link, = json.loads(run('ip', '-j', '-N', 'link', 'show', 'dev', 'velum0'))
+    group = int(link['group'])
+    assert 65536 <= group <= 0x7fffffff
+    return group
+
+
+def check_group_collision():
+    require_lab()
+    group = tun_group()
+    original = table(SYSTEM_TABLE)
+    run('ip', 'link', 'add', 'guard-other', 'type', 'dummy')
+    try:
+        run('ip', 'link', 'set', 'dev', 'guard-other', 'group', str(group))
+        foreign = run('ip', '-j', '-N', 'link', 'show', 'dev', 'guard-other')
+        system_guard('allow-tun', reject=True)
+        assert tun_group() == group
+        assert run('ip', '-j', '-N', 'link', 'show', 'dev', 'guard-other') == foreign
+        assert table(SYSTEM_TABLE) == original
+    finally:
+        run('ip', 'link', 'del', 'guard-other')
+    print('PASS duplicate device group rejected without retagging either interface', flush=True)
+
+
+def check_legacy_upgrade(journal):
+    require_lab()
+    require_owner('mnt')
+    # Recreate an earlier release's table and private receipt only in this
+    # fixture. Replace the verified test table atomically while its TUN lives.
+    state = json.loads(journal.read_text())
+    active = state['active']
+    objects = velum_guard.normalize_ifindices(json.loads(table(SYSTEM_TABLE))['nftables'][1:])
+    assert state['version'] == 2 and velum_guard.verified(objects, active)
+    assert active['policy']['tun'].pop('group') == tun_group()
+    commands = [{'delete': {'table': {'family': 'inet', 'handle': objects[0]['table']['handle']}}}]
+    for item in velum_guard.rules(active['policy']):
+        commands.append({'create' if 'table' in item else 'add': item})
+    subprocess.run(['nft', '-jan', '-f', '-'], input=json.dumps({'nftables': commands}), text=True, check=True)
+    old = velum_guard.normalize_ifindices(json.loads(table(SYSTEM_TABLE))['nftables'][1:])
+    active['receipt'] = velum_guard.digest(old)
+    state['version'] = 1
+    del state['checksum']
+    state['checksum'] = velum_guard.digest(state)
+    journal.write_text(json.dumps(state))
+    legacy = system_guard('status')
+    assert legacy['upgradeRequired'] and legacy['legacyTunRule']
+    system_guard('allow-tun', reject=True)
+    system_guard('revoke-tun', crash='before')
+    assert system_guard('recover')['legacyTunRule']
+    system_guard('revoke-tun', crash='after')
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        expect_drop(lambda: probe.sendto(b'revoked', (ORIGIN, 8080)), 'tun_')
+    check_forced_uplink()
+    upgraded = system_guard('recover')
+    assert upgraded['state'] == 'locked' and not upgraded['tunPresent'] and not upgraded['legacyTunRule']
+    assert system_guard('revoke-tun') == upgraded
+    assert json.loads(journal.read_text())['version'] == 2
+    assert system_guard('allow-tun')['tunPresent']
+    print('PASS legacy guard migration and interruption on both sides of revoke-tun, uplink remains locked', flush=True)
+
+
+def check_session_change(api):
+    require_lab()
+    previous = tun_group()
+    # Changing just the group must revoke packet flow even on the live TUN.
+    run('ip', 'link', 'set', 'dev', 'velum0', 'group', '0')
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            expect_drop(lambda: probe.sendto(b'group-lost', (ORIGIN, 8080)), 'tun_')
+        assert not system_guard('status')['tunPresent']
+    finally:
+        run('ip', 'link', 'set', 'dev', 'velum0', 'group', str(previous))
+    assert system_guard('status')['tunPresent']
+    assert api('reconnect', {})['state'] == 'running'
+    assert tun_group() != previous
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        expect_drop(lambda: probe.sendto(b'reconnected', (ORIGIN, 8080)), 'tun_')
+    check_forced_uplink()
+    assert not system_guard('status')['tunPresent']
+    assert system_guard('allow-tun')['tunPresent']
+    print('PASS kernel group check and reconnect with fresh authorization', flush=True)
+
+
 def check_system_guard(start_daemon, api, established, baseline):
     require_lab()
     require_owner('mnt')
@@ -378,12 +521,16 @@ def check_system_guard(start_daemon, api, established, baseline):
         daemon = start_daemon()
         try:
             wait_for(lambda: api('status'), daemon)
-            result = api('connect', {'uri': f'hy2://velum-local-test@{server}:8443?sni=localhost'})
+            request = {'uri': f'hy2://velum-local-test@{server}:8443?sni=localhost'}
+            if server == ENDPOINT:
+                check_guard_paths(api, journal, request, baseline)
+            result = api('connect', request)
             assert result['state'] == 'running', result
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
                 expect_drop(lambda: probe.sendto(b'unselected', (ORIGIN, 8080)), 'tun_')
             ctl(*rotate_to, reject=True)
             if server == ENDPOINT:
+                check_group_collision()
                 link, = json.loads(run('ip', '-j', '-d', 'link', 'show', 'dev', 'velum0'))
                 run('ip', 'link', 'set', 'dev', 'velum0', 'alias', 'unrelated-test-tun')
                 try:
@@ -392,16 +539,22 @@ def check_system_guard(start_daemon, api, established, baseline):
                     run('ip', 'link', 'set', 'dev', 'velum0', 'alias', link['ifalias'])
                 ctl('allow-tun', crash='after')
                 assert ctl('recover')['tunPresent']
+                check_legacy_upgrade(journal)
             else:
                 assert ctl('allow-tun')['tunPresent']
+                check_session_change(api)
             assert network.http_proof(ORIGIN, 'locked')['peer'] == ORIGIN
             assert network.http_proof(ORIGIN6, 'locked')['peer'] == ORIGIN6
             check_dns()
             if server == ENDPOINT:
                 check_stalled_core(daemon)
+            selected_index = socket.if_nametoindex('velum0')
             daemon.kill()
             assert daemon.wait(timeout=8) == -9
             wait_for(lambda: network.routing_snapshot() == baseline)
+            if server == ENDPOINT:
+                check_reused_tun(selected_index)
+                wait_for(lambda: network.routing_snapshot() == baseline)
             status = ctl('status')
             assert status['state'] == 'locked' and not status['tunPresent']
             blocked_paths(established)
