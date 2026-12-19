@@ -4,9 +4,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ecdh"
-	"encoding/base64"
-	"fmt"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -16,19 +13,8 @@ import (
 	"velum/daemon/wireguardprofile"
 )
 
-// Synthetic test material. No keepalive, resolvers or TUN inbound: a refused
-// socket must fail the real libbox Start before bind or any peer traffic.
-func wgFixture(t *testing.T, authority string) string {
-	t.Helper()
-	encode := base64.StdEncoding.EncodeToString
-	peer, err := ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{9}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fmt.Sprintf("[Interface]\nPrivateKey=%s\nAddress=10.77.0.2/32\nDNS=10.77.0.1\n[Peer]\nPublicKey=%s\nEndpoint=%s\nAllowedIPs=10.77.0.0/24\n",
-		encode(bytes.Repeat([]byte{7}, 32)), encode(peer.PublicKey().Bytes()), authority)
-}
-
+// No keepalive, resolvers or TUN inbound: a refused socket must fail the real
+// libbox Start before bind or any peer traffic.
 func wgProbeConfig(t *testing.T) string {
 	t.Helper()
 	p, err := wireguardprofile.Import(wgFixture(t, "192.0.2.1:51820"))
