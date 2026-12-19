@@ -277,6 +277,14 @@ def isolated(baseline):
             def route_device(target, uid=0):
                 return json.loads(lab.run('ip', '-j', 'route', 'get', target, 'uid', str(uid)))[0]['dev']
 
+            def external_rules():
+                return [
+                    (family, row)
+                    for family in ('-4', '-6')
+                    for row in json.loads(lab.run('ip', '-j', '-N', family, 'rule', 'show'))
+                    if not 27841 <= row['priority'] <= 27851
+                ]
+
             def late_peer_policy():
                 # The live UID 0 exception and the TUN's early lookup of
                 # connected main routes can both hide a later policy.
@@ -312,16 +320,33 @@ def isolated(baseline):
                             assert json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex'] == index
                             assert lab.routing_snapshot() == protected
                             data(label + '-after')
-                            # A matching main lookup before the denial makes
-                            # the physical route unambiguous during teardown.
-                            permit = ('pref', '29999', 'to', dst, 'lookup', 'main')
-                            lab.run(*rule, 'add', *permit)
-                            restore.callback(lab.run, *rule, 'del', *permit)
-                            assert api('reconnect', {})['endpoint']['ip'] == target
-                            data(label + '-allowed')
-                        assert '30000:' in lab.run(*rule, 'show')
+                            permits = [('target', ('to', dst, 'lookup', 'main'))]
+                            if old == target:
+                                # Suppressing a default does not suppress the
+                                # connected route to this particular peer.
+                                permits.append(('connected', ('lookup', 'main', 'suppress_prefixlength', '0')))
+                            for kind, args in permits:
+                                with ExitStack() as control:
+                                    if kind == 'connected' and family == 4:
+                                        # An IPv4 pin needs no default IPv6 rule.
+                                        v6 = ('ip', '-6', 'rule')
+                                        main = ('pref', '32766', 'table', 'main', 'protocol', 'kernel')
+                                        lab.run(*v6, 'del', *main)
+                                        control.callback(lab.run, *v6, 'add', *main)
+                                    permit = ('pref', '29999', *args)
+                                    lab.run(*rule, 'add', *permit)
+                                    control.callback(lab.run, *rule, 'del', *permit)
+                                    policy = external_rules()
+                                    code, result = api_response('reconnect', {})
+                                    assert external_rules() == policy
+                                    if code != 200 or result['state'] != 'running':
+                                        failures.append((label + '-' + kind, code, result))
+                                        break
+                                    assert result['endpoint']['ip'] == target
+                                    assert result['endpoint']['interface'] == 'lab0'
+                                    data(label + '-' + kind)
                     disconnect()
-                assert not failures, ('Expected refusal with original TUN still running', failures)
+                assert not failures, ('Unexpected outcome while replacing a protected peer', failures)
                 print('PASS IPv4/IPv6 pins survive hidden denials and reconnect with permission', flush=True)
 
             def unavailable_ipv6_peer(old, new):
