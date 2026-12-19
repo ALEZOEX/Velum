@@ -101,7 +101,8 @@ const (
 	requireClean operation = iota
 	publish
 	verify
-	recoverPolicy
+	recoverPolicy   // idempotent fallback, including after a failed publish
+	removePublished // the lifecycle test must actually remove its three objects
 )
 
 type policyStore interface {
@@ -177,7 +178,10 @@ func transact(ctx context.Context, s policyStore, op operation) (err error) {
 		if found != objectCount {
 			return errors.New("WFP journal missing")
 		}
-	case recoverPolicy:
+	case recoverPolicy, removePublished:
+		if op == removePublished && found != objectCount {
+			return errors.New("published WFP journal missing before removal")
+		}
 		for i := found - 1; i >= 0; i-- {
 			if err = ctx.Err(); err != nil {
 				return err

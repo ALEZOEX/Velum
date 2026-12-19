@@ -184,7 +184,10 @@ func (s *simulatedStore) abort() error { return s.call("abort") }
 func TestPersistentRecovery(t *testing.T) {
 	s := &simulatedStore{}
 	ctx := t.Context()
-	for _, op := range []operation{requireClean, publish, verify, recoverPolicy, recoverPolicy, requireClean} {
+	for _, op := range []operation{
+		requireClean, publish, verify, removePublished, recoverPolicy, requireClean,
+		publish, verify, recoverPolicy, recoverPolicy, requireClean,
+	} {
 		s.calls = nil
 		before := s.mask
 		if err := transact(ctx, s, op); err != nil {
@@ -194,7 +197,7 @@ func TestPersistentRecovery(t *testing.T) {
 		if op == publish {
 			want = append(want, "add0", "add1", "add2", "read0", "read1", "read2")
 		}
-		if op == recoverPolicy && before != 0 {
+		if (op == recoverPolicy || op == removePublished) && before != 0 {
 			want = append(want, "remove2", "remove1", "remove0")
 		}
 		want = append(want, "commit")
@@ -205,9 +208,10 @@ func TestPersistentRecovery(t *testing.T) {
 }
 
 func TestPersistentRefusalBeforeMutation(t *testing.T) {
-	for _, op := range []operation{publish, recoverPolicy, verify, requireClean} {
+	for _, op := range []operation{publish, recoverPolicy, removePublished, verify, requireClean} {
 		for mask := 0; mask <= 7; mask++ {
-			if mask == 0 && op != verify || mask == 7 && (op == recoverPolicy || op == verify) {
+			if mask == 0 && (op == requireClean || op == publish || op == recoverPolicy) ||
+				mask == 7 && (op == recoverPolicy || op == removePublished || op == verify) {
 				continue
 			}
 			t.Run(fmt.Sprintf("op%d_mask%d", op, mask), func(t *testing.T) {
@@ -249,6 +253,7 @@ func TestPersistentAtomicFaults(t *testing.T) {
 		writes []string
 	}{
 		{"publish", publish, 0, []string{"add0", "add1", "add2"}},
+		{"remove published", removePublished, 7, []string{"remove2", "remove1", "remove0"}},
 		{"recover", recoverPolicy, 7, []string{"remove2", "remove1", "remove0"}},
 	} {
 		stages := append([]string{"begin", "read0", "read1", "read2"}, tc.writes...)

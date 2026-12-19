@@ -78,8 +78,8 @@ func control(t *testing.T) {
 	}
 }
 
-func recoverHosted(ctx context.Context) error {
-	if err := runPersistent(ctx, recoverPolicy); err != nil {
+func cleanHosted(ctx context.Context, op operation) error {
+	if err := runPersistent(ctx, op); err != nil {
 		return err
 	}
 	// A second independent session must find no objects at any managed key.
@@ -87,7 +87,7 @@ func recoverHosted(ctx context.Context) error {
 }
 
 func TestHostedCleanup(t *testing.T) {
-	if err := recoverHosted(t.Context()); err != nil {
+	if err := cleanHosted(t.Context(), recoverPolicy); err != nil {
 		t.Fatal(err)
 	}
 	t.Log("WFP_CLEAN_VERIFIED")
@@ -107,7 +107,7 @@ func TestHostedPersistentProbe(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if err := recoverHosted(ctx); err != nil {
+		if err := cleanHosted(ctx, recoverPolicy); err != nil {
 			t.Errorf("final WFP recovery: %v", err)
 		}
 	})
@@ -160,7 +160,7 @@ func TestHostedPersistentProbe(t *testing.T) {
 	checkLoopback(t, true)
 	control(t)
 	t.Log("WFP_OWNER_DEAD_BLOCKED")
-	if err = recoverHosted(t.Context()); err != nil {
+	if err = cleanHosted(t.Context(), removePublished); err != nil {
 		t.Fatal(err)
 	}
 	checkLoopback(t, false)
