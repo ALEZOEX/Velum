@@ -28,7 +28,7 @@ RECEIPTS = Path("/run/wg-origin.receipts")
 
 
 def timeout_for(long_outage):
-    return 140 + (OUTAGE_SECONDS + 45 if long_outage else 0)
+    return 180 + (OUTAGE_SECONDS + 45 if long_outage else 0)
 
 
 # All physical routes must stay behind the policy with either outer family.
@@ -313,6 +313,58 @@ def isolated(long_outage):
             raise AssertionError(("unexpected HTTP delivery",
                                   phase, host, selected, nonce, reply))
 
+        def check_bound_path(server, reachable):
+            family = socket.AF_INET6 if ":" in server else socket.AF_INET
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lab0\0")
+                try:
+                    probe.connect((server, 51820))
+                except OSError as error:
+                    assert not reachable and error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH), (
+                        server, reachable, error,
+                    )
+                else:
+                    assert reachable, ("unexpected bound path", server, probe.getsockname())
+                    assert probe.getsockname()[0] in ("198.18.0.1", "fd00:18::1")
+
+        def check_peer_switch(target, settings):
+            lab["require_isolation"](is_peer=False)
+            host = target.rsplit(":", 1)[0].strip("[]")
+            candidate = {"uri": profile_uri(target), "settings": settings}
+            old = api("status")
+            assert old["endpoint"]["ip"] != host
+            index = socket.if_nametoindex("velum0")
+            pid = owned_core_pid()
+            outside = "198.18.0.3" if ":" in host else "fd00:18::3"
+            check_bound_path(host, True)
+            # Only the prospective peer is unreachable. The old core can
+            # still carry HTTP over both inner families throughout the test.
+            route = ("unreachable", host + ("/128" if ":" in host else "/32"))
+            command = ("ip", "-6" if ":" in host else "-4", "route")
+            run(*command, "add", *route)
+            try:
+                check_bound_path(host, False)
+                proof()
+                protected = lab["routing_snapshot"]()
+                refused = api("connect", candidate, 400)
+                http_blocked(outside, f"failed peer switch to {host}")
+                proof()
+                assert refused["state"] == "running"
+                assert refused["activeProfile"] == old["activeProfile"]
+                assert refused["connectedAt"] == old["connectedAt"]
+                assert refused["endpoint"]["ip"] == old["endpoint"]["ip"]
+                assert socket.if_nametoindex("velum0") == index and owned_core_pid() == pid
+                assert lab["routing_snapshot"]() == protected
+            finally:
+                run(*command, "del", *route)
+            check_bound_path(host, True)
+            switched = api("connect", candidate)
+            assert switched["state"] == "running" and switched["endpoint"]["ip"] == host
+            assert switched["activeProfile"] == hashlib.sha256(candidate["uri"].encode()).hexdigest()[:16]
+            proof()
+            http_blocked(outside, f"restored route to {host}")
+            print(f"PASS retained working TUN on refusal, then switched peer to {host}", flush=True)
+
         def check_ipv6_handover(fingerprint):
             lab["require_isolation"](is_peer=False)
             old = api("status")
@@ -332,14 +384,7 @@ def isolated(long_outage):
                 replacement = ("fd00:18::4/128", "dev", "lab0")
                 run("ip", "-6", "addr", "add", *replacement, "nodad")
                 cleanup.callback(run, "ip", "-6", "addr", "del", *replacement)
-                with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as probe:
-                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lab0\0")
-                    try:
-                        probe.connect((server, 51820))
-                    except OSError as error:
-                        assert error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH)
-                    else:
-                        raise AssertionError("IPv6 peer route still available")
+                check_bound_path(server, False)
                 wait(lambda: api("status")["endpoint"]["needsReconnect"], service)
                 http_blocked("198.18.0.3", "no IPv6 peer route")
                 protected = lab["routing_snapshot"]()
@@ -455,25 +500,25 @@ def isolated(long_outage):
             same_session()
             print(f"PASS {elapsed:.1f}s peer outage, {dropped} drops, HTTP4/6 resumed on the same core", flush=True)
 
-        # Keep the plain TUN cases first. A firewall drop would otherwise
-        # mask an AllowedIPs or Linux policy-routing regression.
-        for endpoint, guarded in [
-            ("198.18.0.2:51820", False),
-            ("[fd00:18::2]:51820", False),
-            ("198.18.0.2:51820", True),
-        ]:
-            if guarded:
-                guard = enable_guard(run)
-                check_direct_dns_blocked()
+        def profile_uri(endpoint):
             conf = f"[Interface]\nPrivateKey={ck}\nAddress=10.77.0.2/32,fd20::2/128\nDNS=10.77.0.1\n[Peer]\nPublicKey={sp}\nPresharedKey={psk}\nEndpoint={endpoint}\nAllowedIPs=10.77.0.1/32,fd20::1/128\n"
             ep = api("wireguard", {"config": conf})["endpoint"]
             assert ep == endpoint
-            uri = (
+            return (
                 "wireguard://"
                 + ep
                 + "/"
                 + base64.urlsafe_b64encode(conf.encode()).decode().rstrip("=")
             )
+
+        # Keep the plain TUN cases first. A firewall drop would otherwise
+        # mask an AllowedIPs or Linux policy-routing regression.
+        peer4, peer6 = "198.18.0.2:51820", "[fd00:18::2]:51820"
+        for endpoint, guarded in [(peer4, False), (peer6, False), (peer4, True)]:
+            if guarded:
+                guard = enable_guard(run)
+                check_direct_dns_blocked()
+            uri = profile_uri(endpoint)
             fingerprint = hashlib.sha256(uri.encode()).hexdigest()[:16]
             settings = {"mode": "tun", "ipv6": True, "reconnect": True}
             status = api("connect", {"uri": uri, "settings": settings})
@@ -514,6 +559,9 @@ def isolated(long_outage):
                 and refused["activeProfile"] == fingerprint
             )
             assert socket.if_nametoindex("velum0") == index
+            proof()
+            check_peer_switch(peer4 if endpoint == peer6 else peer6, settings)
+            assert api("connect", {"uri": uri, "settings": settings})["activeProfile"] == fingerprint
             proof()
             if endpoint.startswith("["):
                 if long_outage:
