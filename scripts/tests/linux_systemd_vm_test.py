@@ -6,7 +6,9 @@ import io
 import json
 from pathlib import Path
 import runpy
+from subprocess import CompletedProcess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -126,6 +128,95 @@ class RecoveryVMTest(unittest.TestCase):
 
 
 class ResolvedWireTest(unittest.TestCase):
+    def test_explicit_kernel_denial_requires_the_resolver_uid_and_bound_interface(self):
+        route = resolved['resolver_route']
+        host = resolved['SPLIT']
+        kernel = 'RTNETLINK answers: Network is unreachable\n'
+        with patch('subprocess.run', return_value=CompletedProcess([], 2, '', kernel)) as run:
+            self.assertIsNone(route(host, 992, 'udp', 53, 'f2uplink'))
+            self.assertEqual(run.call_args.args[0],
+                             ['ip', '-j', '-6', 'route', 'get', host, 'uid', '992',
+                              'ipproto', 'udp', 'dport', '53', 'oif', 'f2uplink'])
+            for status, error in [(1, kernel), (2, 'Cannot find device'), (2, 'Permission denied'), (2, '')]:
+                run.return_value = CompletedProcess([], status, '', error)
+                with self.assertRaises(RuntimeError):
+                    route(host, 992, 'udp', 53, 'f2uplink')
+            for uid in (0, 992):
+                reply = json.dumps([dict(dst=host, dev='velum0', uid=uid)])
+                run.return_value = CompletedProcess([], 0, reply, '')
+                if uid:
+                    self.assertEqual(route(host, 992, 'tcp', 853), 'velum0')
+                else:
+                    with self.assertRaises(AssertionError):
+                        route(host, 992, 'tcp', 853)
+
+    def test_both_families_require_a_complete_route_matrix_and_physical_controls(self):
+        routes = resolved['resolver_routes']
+        link = 'f2uplink'
+        expected = {(host, proto, port) for host in (resolved['GLOBAL'], resolved['SPLIT'])
+                    for proto in ('tcp', 'udp') for port in (53, 853)}
+        seen = set()
+
+        def route(host, uid, proto, port, bound=None):
+            self.assertEqual(uid, 992)
+            if not bound:
+                return 'velum0' if case != 'wrong-unbound' else link
+            self.assertEqual(bound, link)
+            if port == 8081:
+                return None if case == 'dead-link' else link
+            seen.add((host, proto, port))
+            if case == 'legacy' or (case == 'partial' and host == resolved['SPLIT'] and port == 853):
+                return link
+            return None
+
+        with patch.dict(routes.__globals__, resolver_route=route), redirect_stdout(io.StringIO()):
+            case = 'denied'
+            self.assertTrue(routes(link, 992, connected=True))
+            self.assertEqual(seen, expected)
+            with self.assertRaises(AssertionError):
+                routes(link, 992, connected=False)
+            case = 'legacy'
+            self.assertFalse(routes(link, 992, connected=True))
+            self.assertFalse(routes(link, 992, connected=False))
+            for case in ('dead-link', 'partial', 'wrong-unbound'):
+                with self.subTest(case=case), self.assertRaises(AssertionError):
+                    routes(link, 992, connected=True)
+
+    def test_only_the_protected_probe_can_credit_a_stable_kernel_denial(self):
+        probe = resolved['protected_split']
+        for paths, evidence in [([True, True], 'rpdb'), ([False, False], 'attempt'), ([True, False], None)]:
+            selected = []
+            with patch.dict(probe.__globals__, resolver_routes=lambda *args, **kwargs: paths.pop(0),
+                            lookup=lambda *args, **kwargs: selected.append(kwargs['blocked']),
+                            check_links=lambda *args: None, require_legacy_rules=lambda vm: None):
+                if evidence:
+                    probe(None, 'f2uplink', 992)
+                    self.assertEqual(selected, [evidence])
+                else:
+                    with self.assertRaises(AssertionError):
+                        probe(None, 'f2uplink', 992)
+
+    def test_existing_but_ineffective_uid_dns_rules_cannot_pass_as_legacy(self):
+        require_legacy = resolved['require_legacy_rules']
+        old = '9000: from all uidrange 0-0 lookup main\n9002: not from all dport 53 lookup main'
+        vm = SimpleNamespace(run=lambda *args: old + (extra if '-6' in args else ''))
+        extra = ''
+        require_legacy(vm)
+        for extra in ('\n9010: from all uidrange 992-992 dport 853 unreachable',
+                      '\n9010: from all dport 53 uidrange 999-999 lookup 2022'):
+            with self.assertRaisesRegex(AssertionError, 'Ineffective resolver rule'):
+                require_legacy(vm)
+
+    def test_rpdb_denial_needs_a_stub_query_no_receipt_and_no_physical_dns(self):
+        before = dict(stub_root=3, attempt=0, wire=0)
+        check = partial(resolved['check_query'], 28, resolved['WG'])
+        check('rpdb', None, set(), before, dict(before, stub_root=4))
+        for proof, seen, changes in [('rpdb', set(), {}), ('rpdb', {resolved['WG']}, dict(stub_root=4)),
+                                     ('rpdb', set(), dict(stub_root=4, wire=1)), ('attempt', set(), dict(stub_root=4)),
+                                     (None, set(), dict(stub_root=4))]:
+            with self.assertRaises(AssertionError):
+                check(proof, None, seen, before, {**before, **changes})
+
     def test_trace_logs_no_arbitrary_query_name_or_optional_payload(self):
         packet = (b'\x12\x34\x01\0\0\1' + bytes(6) + b'\x09sensitive\x06secret\0'
                   + b'\0\1\0\1' + b'private-payload')
