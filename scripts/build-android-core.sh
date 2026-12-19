@@ -10,8 +10,14 @@ python3 -I "$root/scripts/android-engine-mod.py" "$tmp"
 # sing-box 1.12.12 links x/net/http2's original Transport.connPool.
 tags=with_utls,with_gvisor,with_quic,with_clash_api,with_wireguard,http2legacy
 if [[ ${1:-} == --test ]]; then
+  # Test the actual private endpoint and peer state, without exporting them
+  # to the app or modifying the shared module cache.
+  endpoint="$tmp/sing-box/transport/wireguard"
+  chmod u+w "$endpoint"
+  cp testdata/wireguard_endpoint_test.go "$endpoint/velum_test.go"
   go vet -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay" ./...
-  go test -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay" -race -count=1 ./...
+  go test -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay" -race -count=1 \
+    ./... github.com/sagernet/sing-box/transport/wireguard
   exit
 fi
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
