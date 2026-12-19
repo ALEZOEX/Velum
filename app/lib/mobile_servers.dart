@@ -484,12 +484,13 @@ class _MobileServersState extends State<MobileServers> {
                                   value: 'rename',
                                   child: Text('Переименовать'),
                                 ),
-                                PopupMenuItem(
-                                  // Capture the row that opened the menu, even if a
-                                  // subscription refresh rebuilds the list underneath.
-                                  onTap: () => showQr(profile),
-                                  child: const Text('QR-код'),
-                                ),
+                                if (!profile.wireGuard)
+                                  PopupMenuItem(
+                                    // Keep the row even if a subscription refresh
+                                    // rebuilds the list underneath the menu.
+                                    onTap: () => showQr(profile),
+                                    child: const Text('QR-код'),
+                                  ),
                                 PopupMenuItem(
                                   value: 'remove',
                                   enabled:

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'models.dart';
 
 const wireGuardLimit = 64 * 1024;
+const wireGuardFileOnly =
+    'Для WireGuard откройте «Добавить» и выберите локальный файл .conf.';
 const wireGuardHint =
     'WireGuard · один пир с IP-адресом. DNS из файла пойдёт через туннель. '
     'Трафик Velum вне AllowedIPs блокируется. Отключите прямые правила и исключения.';
@@ -17,7 +19,7 @@ bool isWireGuardText(String value) => RegExp(
 ).hasMatch(value);
 
 // Never accept the internal credential envelope as a share link. Only the
-// desktop storage reader and the local validation response call this parser.
+// storage reader and the local validation response call this parser.
 Profile storedWireGuard(String raw) {
   const invalid = FormatException('Повреждён профиль WireGuard.');
   final uri = Uri.tryParse(raw);

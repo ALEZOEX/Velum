@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'wireguard.dart';
 
 /// Describe the supplied settings, not the result of a network handshake.
 String mobileTransport(Profile profile) {
+  if (profile.wireGuard) return 'WireGuard · UDP';
   final uri = Uri.parse(profile.uri);
   final fields = uri.queryParameters;
   final parts = [profile.protocol];
@@ -81,10 +83,11 @@ Future<void> showProfileInfo(BuildContext context, Profile profile) {
                 'Адрес сервера',
                 '${host.contains(":") ? "[$host]" : host}:${profile.port}',
               ),
-              (
-                'SNI из профиля',
-                sni.isEmpty ? 'Отдельное имя не задано или некорректно' : sni,
-              ),
+              if (!profile.wireGuard)
+                (
+                  'SNI из профиля',
+                  sni.isEmpty ? 'Отдельное имя не задано или некорректно' : sni,
+                ),
             ]) ...[
               Text(
                 label,
@@ -94,9 +97,12 @@ Future<void> showProfileInfo(BuildContext context, Profile profile) {
               SelectableText(text),
               const SizedBox(height: 14),
             ],
-            const Text(
-              'Здесь показаны настройки профиля. Успех соединения с сервером проверяется отдельно.',
-            ),
+            if (profile.wireGuard)
+              const Text('$wireGuardHint\n\n$wireGuardSecret')
+            else
+              const Text(
+                'Здесь показаны настройки профиля. Успех соединения с сервером проверяется отдельно.',
+              ),
             const SizedBox(height: 16),
             FilledButton(
               onPressed: () => Navigator.pop(context),

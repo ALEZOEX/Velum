@@ -123,7 +123,10 @@ class _HomeState extends State<_Home> {
     setState(() => page = index);
   }
 
-  void openImport() => showArenaImport(context, client);
+  Future<void> openImport() async {
+    final ready = await showArenaImport(context, client);
+    if (mounted && ready == true) goTo(0);
+  }
 
   Widget header(ColorScheme palette) => Padding(
     padding: const EdgeInsets.fromLTRB(20, 6, 12, 8),

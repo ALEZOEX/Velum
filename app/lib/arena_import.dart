@@ -10,11 +10,11 @@ import 'imports.dart' show maxImportBytes;
 import 'mobile_qr_import.dart';
 import 'wireguard.dart';
 
-Future<void> showArenaImport(
+Future<bool?> showArenaImport(
   BuildContext context,
   VelumClient client, {
   bool scan = false,
-}) => showDialog<void>(
+}) => showDialog<bool>(
   context: context,
   barrierColor: Colors.black.withValues(alpha: .75),
   builder: (_) => ArenaImport(client: client, scan: scan),
@@ -39,9 +39,7 @@ class _ArenaImportState extends State<ArenaImport> {
   void capture(String value) {
     final secret = isWireGuardText(value);
     setState(() {
-      error = secret && mobile
-          ? 'WireGuard доступен только на компьютере.'
-          : null;
+      error = secret && mobile ? wireGuardFileOnly : null;
       wireGuard = secret && !mobile ? value : null;
       input.text = secret ? '' : value;
     });
@@ -51,7 +49,7 @@ class _ArenaImportState extends State<ArenaImport> {
     if (!isWireGuardText(next.text)) return next;
     setState(() {
       if (mobile) {
-        error = 'WireGuard доступен только на компьютере.';
+        error = wireGuardFileOnly;
       } else {
         wireGuard = next.text;
         error = null;
@@ -77,25 +75,82 @@ class _ArenaImportState extends State<ArenaImport> {
     super.dispose();
   }
 
-  Future<void> pickMobileQr({bool camera = false}) async {
+  Future<bool> pickWireGuard() async {
+    final route = ModalRoute.of(context);
+    bool current() => mounted && route?.isCurrent == true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('WireGuard'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'UDP · один пир · IP-адрес',
+              style: Theme.of(context).textTheme.labelLarge
+                  ?.copyWith(color: Theme.of(context).colorScheme.primary),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Выберите локальный .conf в UTF-8 до 64 КиБ. В файле есть закрытый ключ. '
+              'Velum сохранит его в данных приложения. Не передавайте файл другим.',
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Для подключения нужны IPv6 и режим «Все приложения» без прямых правил и исключений. '
+              'DNS берётся из файла. Трафик вне AllowedIPs блокируется.',
+            ),
+          ],
+        ),
+        actions: [
+          FilledButton(
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Выбрать .conf'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отмена'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !current()) return false;
+    return widget.client.importWireGuardFile(current: current);
+  }
+
+  Future<void> pickMobile({bool camera = false, bool wg = false}) async {
+    if (busy) return;
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      final imported = await importMobileQr(
-        context,
-        widget.client,
-        camera: camera,
-      );
+      final imported = wg
+          ? await pickWireGuard()
+          : await importMobileQr(context, widget.client, camera: camera);
       if (imported && mounted && ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.pop(context);
+        final client = widget.client;
+        final ready = wg && !client.running && !client.profileSelectionLocked;
+        if (wg && !ready) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Профиль WireGuard добавлен в «Серверы».'),
+            ),
+          );
+        }
+        Navigator.pop(context, ready);
       }
     } catch (e) {
       if (mounted) {
         setState(
           () => error = e is FormatException
               ? e.message
+              : wg
+              ? 'Не удалось импортировать WireGuard.'
               : 'Не удалось импортировать QR-код.',
         );
       }
@@ -112,7 +167,7 @@ class _ArenaImportState extends State<ArenaImport> {
             label: qr ? 'QR изображение' : 'Конфигурация',
             extensions: qr
                 ? ['png', 'jpg', 'jpeg', 'webp']
-                : ['txt', 'sub', 'conf', 'json'],
+                : ['txt', 'sub', if (!mobile) 'conf', 'json'],
           ),
         ],
       );
@@ -404,7 +459,7 @@ class _ArenaImportState extends State<ArenaImport> {
                                     );
                                     if (mounted) capture(data?.text ?? '');
                                   } else if (mobile && item.$1 == 'ScanLine') {
-                                    await pickMobileQr();
+                                    await pickMobile();
                                   } else {
                                     await pick(qr: item.$1 == 'ScanLine');
                                   }
@@ -434,18 +489,28 @@ class _ArenaImportState extends State<ArenaImport> {
                     ),
                 ],
               ),
-              if (mobile)
+              if (mobile) ...[
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size.fromHeight(48),
                     ),
-                    onPressed: busy ? null : () => pickMobileQr(camera: true),
+                    onPressed: busy ? null : () => pickMobile(camera: true),
                     icon: const Icon(Icons.qr_code_scanner),
                     label: const Text('Сканировать камерой'),
                   ),
                 ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: busy ? null : () => pickMobile(wg: true),
+                  icon: const Icon(Icons.vpn_key_outlined),
+                  label: const Text('WireGuard · .conf'),
+                ),
+              ],
               if (!mobile || isSub) ...[
                 const SizedBox(height: 14),
                 const Text(
