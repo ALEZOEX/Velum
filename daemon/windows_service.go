@@ -120,21 +120,11 @@ func installService(cfg daemonConfig, account string) error {
 		},
 		verify: func() error { return tree.verify() },
 		register: func() error {
-			binDir := filepath.Join(tree.dir, "bin")
-			args := []string{"--service", "run", "--core", filepath.Join(binDir, "sing-box.exe"), "--token-file", cfg.tokenFile}
-			if cfg.tunAllowed {
-				args = append(args, "--tun")
-			}
-			if cfg.xray != "" {
-				args = append(args, "--xray", filepath.Join(binDir, "xray.exe"))
-			}
-			if cfg.interfaceName != "" {
-				args = append(args, "--interface", cfg.interfaceName)
-			}
+			args := serviceCommand(tree.dir, cfg.tunAllowed, cfg.xray != "", cfg.interfaceName)
 			var err error
-			created, err = manager.CreateService(serviceName, filepath.Join(binDir, "velumd.exe"), mgr.Config{
+			created, err = manager.CreateService(serviceName, args[0], mgr.Config{
 				DisplayName: serviceDisplayName, Description: serviceDescription, StartType: mgr.StartAutomatic, DelayedAutoStart: true, ServiceStartName: account,
-			}, args...)
+			}, args[1:]...)
 			if err != nil {
 				return fmt.Errorf("register verified service: %w", err)
 			}
@@ -214,6 +204,10 @@ func uninstallVerifiedService(tree *serviceTree) error {
 	if err != nil {
 		return err
 	}
+	deleteVerified, err := tree.checkedServiceDeletion(service)
+	if err != nil {
+		return err
+	}
 	if status.State != svc.Stopped {
 		if _, err = service.Control(svc.Stop); err != nil {
 			return err
@@ -236,7 +230,7 @@ func uninstallVerifiedService(tree *serviceTree) error {
 	if err = tree.verify(); err != nil {
 		return err
 	}
-	if err = deleteServiceRegistration(service.Delete); err != nil {
+	if err = deleteServiceRegistration(deleteVerified); err != nil {
 		return err
 	}
 	return tree.removeBinaries()

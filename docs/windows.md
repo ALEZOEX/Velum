@@ -76,9 +76,20 @@ In a packaged build:
 ```
 
 The token and user profiles are kept. Uninstall validates the known tree before
-touching SCM, then deletes only verified binary handles and an empty bin
-directory. It does not recursively traverse directories. Unsafe trees are
-preserved and require administrator diagnosis; uninstall refuses them.
+opening SCM. Before stopping the service it checks the own-process service type,
+display name, description, account presence and absence of dependencies or a
+load order group. The command must match the installer format and refer to
+the verified daemon, core, token and optional Xray. Previous installations with
+the same format can be removed even if their selected adapter is gone.
+
+The uninstaller rechecks the configuration on the same SCM handle immediately
+before deletion. A mismatch or failed read preserves the registration, event
+source and files for administrator review. A service already stopped during
+removal stays stopped. After successful SCM deletion only verified binaries
+and an empty bin directory are removed. There is no recursive traversal.
+These checks cannot distinguish an exact copy of a valid registration.
+Avoid concurrent administrative edits because SCM checks and changes are
+separate operations.
 
 ## Application event source
 
@@ -142,6 +153,10 @@ or event source. The test requires the following results.
 - Both running and stopped services reject in-place updates. The script compares
   service state, PID, account, startup mode and command line. It also checks
   NTFS file IDs, last write times, SHA-256 values, owner and protected DACLs.
+- In GitHub Actions a changed display name must prevent uninstall from stopping
+  the running service. Changing the stopped service's image to the protected
+  inert core must prevent deletion. The test restores each field before
+  proceeding and never starts the altered command.
 - After uninstall the test occupies the loopback API port to force startup
   failure. The SCM entry, process and new event source must be absent. With the
   verified files still present, changing only the daemon, sing-box or Xray must fail
