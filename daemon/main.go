@@ -993,6 +993,15 @@ func defaultTokenFile() string {
 }
 
 func resolvePaths(cfg *daemonConfig) error {
+	if cfg.managedBy == "windows-service" {
+		// The installer already resolved and validated the complete command.
+		// An omitted --xray means no companion, even after a later restart.
+		if !filepath.IsAbs(cfg.core) || !filepath.IsAbs(cfg.tokenFile) ||
+			cfg.xray != "" && !filepath.IsAbs(cfg.xray) {
+			return errors.New("SCM requires explicit absolute core, token and optional Xray paths")
+		}
+		return nil
+	}
 	if cfg.core == "" {
 		executable, err := os.Executable()
 		if err != nil {

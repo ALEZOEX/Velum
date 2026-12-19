@@ -49,3 +49,31 @@ func TestServiceRuntimeUsesOnlySCMPaths(t *testing.T) {
 		t.Error("standalone daemon no longer discovers its companion")
 	}
 }
+
+func TestServiceInstallUsesOnlyBundleSources(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	paths := []string{"xray.exe", "sing-box.exe"}
+	for _, name := range paths {
+		if err := os.WriteFile(filepath.Join(other, name), []byte("fixture"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", other)
+	exe := filepath.Join(root, "velumd.exe")
+	cfg := daemonConfig{}
+	if err := resolveInstallSources(&cfg, exe); err != nil || cfg.core != filepath.Join(root, "sing-box.exe") || cfg.xray != "" {
+		t.Fatal("an incomplete bundle must not search PATH", err)
+	}
+	cfg = daemonConfig{core: filepath.Join(other, "sing-box.exe")}
+	if err := resolveInstallSources(&cfg, exe); err != nil || cfg.xray != filepath.Join(other, "xray.exe") {
+		t.Fatal("an explicit absolute core should select its own sibling", err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "xray.exe"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []daemonConfig{{}, {core: "sing-box.exe"}, {xray: "xray.exe"}} {
+		if err := resolveInstallSources(&cfg, exe); err == nil {
+			t.Fatal("accepted a non-regular sibling or relative source")
+		}
+	}
+}
