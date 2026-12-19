@@ -13,6 +13,7 @@ import (
 
 	"github.com/sagernet/sing-box/experimental/clashapi/trafficontrol"
 	"github.com/sagernet/sing-box/experimental/libbox"
+	"velum/daemon/wireguardprofile"
 )
 
 type session struct {
@@ -74,6 +75,16 @@ func velumGeodata(directory, data *C.char, n C.int) *C.char {
 //export velumEndpoint
 func velumEndpoint(data *C.char, n C.int) *C.char {
 	return C.CString(endpoint(C.GoBytes(unsafe.Pointer(data), n)))
+}
+
+//export velumWireGuardEndpoint
+func velumWireGuardEndpoint(data *C.char, n C.int) *C.char {
+	if data == nil || n <= 0 || n > wireguardprofile.MaxBytes {
+		return C.CString("")
+	}
+	// Borrow the Java bytes only for this call. The parser retains no input.
+	config := unsafe.Slice((*byte)(unsafe.Pointer(data)), int(n))
+	return C.CString(wireGuardEndpoint(config))
 }
 
 //export velumPrepare

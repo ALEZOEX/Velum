@@ -272,6 +272,15 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 			tunInbound["iproute2_table_index"] = LinuxTUNTable
 			tunInbound["iproute2_rule_index"] = LinuxTUNRuleStart
 		}
+		if goos == "android" {
+			// VpnService supplies the descriptor and owns all OS routes.
+			// Do not expose the desktop mixed proxy or request a named TUN.
+			inbounds = nil
+			tunInbound["stack"] = "gvisor"
+			tunInbound["auto_route"] = false
+			delete(tunInbound, "strict_route")
+			delete(tunInbound, "interface_name")
+		}
 		inbounds = append(inbounds, tunInbound)
 	}
 	rules := []any{map[string]any{"action": "sniff"}, map[string]any{"protocol": "dns", "action": "hijack-dns"}}

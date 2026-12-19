@@ -8,10 +8,16 @@ tmp=$(mktemp -d)
 trap 'chmod -R u+w "$tmp"; rm -rf -- "$tmp"' EXIT
 python3 -I "$root/scripts/android-engine-mod.py" "$tmp"
 # sing-box 1.12.12 links x/net/http2's original Transport.connPool.
-tags=with_utls,with_gvisor,with_quic,with_clash_api,http2legacy
+tags=with_utls,with_gvisor,with_quic,with_clash_api,with_wireguard,http2legacy
 if [[ ${1:-} == --test ]]; then
+  # Test the actual private endpoint and peer state, without exporting them
+  # to the app or modifying the shared module cache.
+  endpoint="$tmp/sing-box/transport/wireguard"
+  chmod u+w "$endpoint"
+  cp testdata/wireguard_endpoint_test.go "$endpoint/velum_test.go"
   go vet -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay" ./...
-  go test -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay" -race -count=1 ./...
+  go test -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay" -race -count=1 \
+    ./... github.com/sagernet/sing-box/transport/wireguard
   exit
 fi
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
@@ -31,7 +37,9 @@ build() {
     -ldflags '-s -w -checklinkname=0 -X github.com/sagernet/sing-box/constant.Version=1.12.12 -extldflags=-Wl,-z,max-page-size=16384,--no-undefined' \
     -o "$dest/libvelum.so" .
   go version -m "$dest/libvelum.so" | grep -F $'\tdep\tgithub.com/xtls/xray-core\t'
+  go version -m "$dest/libvelum.so" | grep -F $'\tdep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\t'
   "$toolchain/llvm-nm" -D "$dest/libvelum.so" | grep ' T Java_app_velum_VpnEngine_start$'
+  "$toolchain/llvm-nm" -D "$dest/libvelum.so" | grep ' T Java_app_velum_VpnEngine_wireGuardEndpoint$'
 }
 build arm64-v8a arm64 aarch64-linux-android
 build x86_64 amd64 x86_64-linux-android

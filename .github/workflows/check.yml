@@ -81,6 +81,19 @@ jobs:
         run: |
           VELUM_WG_CORE="$PWD/bin/sing-box" GOFLAGS=-race bash scripts/test-linux-wireguard.sh
           python3 -I scripts/test-linux-wireguard-tun.py
+      - name: Test the disposable Android WireGuard peer and its packet counters on Linux
+        run: |
+          export host_net="$(readlink /proc/self/ns/net)"
+          unshare --user --map-root-user --mount --net --pid --fork --mount-proc --kill-child=KILL bash -euo pipefail -c '
+            test "$$" = 1
+            test "$host_net" != "$(readlink /proc/self/ns/net)"
+            test "$(ip -o link show | wc -l)" = 1
+            mount --make-rprivate /
+            mount -t tmpfs -o size=32m,mode=0700 tmpfs /run
+            ip link set lo up
+            ip -6 addr add 2001:db8:aaaa::1/128 dev lo
+            HOME=/run TMPDIR=/run python3 -IB scripts/tests/android_wireguard_peer_test.py --core "$PWD/bin/sing-box"
+          '
       - name: Validate switch measurements and isolation guards
         run: |
           python3 -I scripts/tests/linux_switch_metrics_test.py

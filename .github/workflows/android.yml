@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
-      CORE_TAGS: with_utls,with_gvisor,with_quic,with_clash_api
+      CORE_TAGS: with_utls,with_gvisor,with_quic,with_clash_api,with_wireguard
       NDK_VERSION: '28.2.13676358'
       BUILD_TOOLS: '36.0.0'
     steps:
@@ -32,6 +32,8 @@ jobs:
             daemon/go.sum
       - name: Verify the Android crash recovery probe without ADB
         run: python3 -I scripts/tests/android_lockdown_test.py
+      - name: Verify the WireGuard packet checks without ADB
+        run: python3 -I scripts/tests/android_wireguard_test.py
       - name: Check isolated Hysteria2 fixtures and CA separation
         run: python3 -I scripts/tests/android_hy2_lab_test.py
       - name: Check XHTTP fixture and connection leak detection
@@ -66,6 +68,13 @@ jobs:
           packages: platform-tools
       - name: Install Android SDK 36 and the pinned NDK
         run: sdkmanager --install 'platforms;android-36' "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+      - name: Compile the guest-only WireGuard packet checker (not included in the APK)
+        run: |
+          cc="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang"
+          "$cc" -std=c17 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow \
+            -Wstrict-prototypes -Wformat=2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+            -fPIE -pie -Wl,-z,relro,-z,now scripts/testdata/android-wireguard-client.c \
+            -o "$RUNNER_TEMP/velum-android-wireguard-client"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.9'

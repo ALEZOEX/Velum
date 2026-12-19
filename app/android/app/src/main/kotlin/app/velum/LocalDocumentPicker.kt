@@ -8,46 +8,53 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.system.Os
+import android.system.OsConstants
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executors
 
-/** One user-selected document, no durable URI grant or private image copy. */
-internal class QrPicker(private val resolver: ContentResolver) {
+/** One local document at a time. Never persist URI grants or cache private files. */
+internal class LocalDocumentPicker(private val resolver: ContentResolver) {
+    enum class Kind(val request: Int, val code: String) {
+        QR(103, "qr_invalid"), WIREGUARD(105, "wireguard_invalid")
+    }
+
     companion object {
-        const val REQUEST = 103
         private val formats = arrayOf("image/png", "image/jpeg", "image/webp")
     }
 
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private var pending: MethodChannel.Result? = null
+    private class Pending(val kind: Kind, val reply: MethodChannel.Result)
+    private var pending: Pending? = null
     private var reading: CancellationSignal? = null
 
-    fun open(activity: Activity, reply: MethodChannel.Result) {
+    fun open(activity: Activity, kind: Kind, reply: MethodChannel.Result) {
         if (pending != null || reading != null || worker.isShutdown) {
-            reply.error("qr_busy", null, null)
+            reply.error(if (kind == Kind.QR) "qr_busy" else "wireguard_busy", null, null)
             return
         }
-        pending = reply
+        pending = Pending(kind, reply)
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, formats)
+            // Providers often use application/octet-stream for .conf.
+            type = if (kind == Kind.QR) "image/*" else "*/*"
+            if (kind == Kind.QR) putExtra(Intent.EXTRA_MIME_TYPES, formats)
             putExtra(Intent.EXTRA_LOCAL_ONLY, true)
         }
         try {
-            activity.startActivityForResult(pick, REQUEST)
+            activity.startActivityForResult(pick, kind.request)
         } catch (_: Exception) {
             fail()
         }
     }
 
-    fun selected(resultCode: Int, data: Intent?) {
-        val reply = pending ?: return
-        if (reading != null) return
+    fun selected(requestCode: Int, resultCode: Int, data: Intent?) {
+        val request = pending ?: return
+        if (reading != null || request.kind.request != requestCode) return
         if (resultCode == Activity.RESULT_CANCELED) {
             pending = null
-            reply.success(null)
+            request.reply.success(null)
             return
         }
         val uri = data?.data
@@ -65,20 +72,35 @@ internal class QrPicker(private val resolver: ContentResolver) {
         }
         main.postDelayed(timeout, 15_000)
         worker.execute {
-            val text = runCatching { decode(uri, signal) }.getOrNull()
+            val text = runCatching {
+                when (request.kind) {
+                    Kind.QR -> decode(uri, signal)
+                    Kind.WIREGUARD -> readConfig(uri, signal)
+                }
+            }.getOrNull()
             main.post {
                 main.removeCallbacks(timeout)
                 reading = null
+                if (pending !== request) return@post
                 if (text == null) {
                     fail()
                 } else {
-                    val current = pending
                     pending = null
-                    current?.success(text)
+                    request.reply.success(text)
                 }
             }
         }
     }
+
+    private fun readConfig(uri: Uri, signal: CancellationSignal): String =
+        requireNotNull(resolver.openAssetFileDescriptor(uri, "r", signal)).use { file ->
+            val info = Os.fstat(file.fileDescriptor)
+            // A pipe can keep a worker blocked indefinitely. Reject streams
+            // and slices, and verify the actual size before any allocation.
+            require(OsConstants.S_ISREG(info.st_mode) && file.startOffset == 0L && file.length == info.st_size)
+            file.createInputStream().use { WireGuardImport.read(it, info.st_size) }
+                .also { signal.throwIfCanceled() }
+        }
 
     private fun decode(uri: Uri, signal: CancellationSignal): String {
         val buffer = requireNotNull(resolver.openAssetFileDescriptor(uri, "r", signal)).use { file ->
@@ -107,16 +129,16 @@ internal class QrPicker(private val resolver: ContentResolver) {
     }
 
     private fun fail() {
-        val reply = pending
+        val request = pending ?: return
         pending = null
-        reply?.error("qr_invalid", null, null)
+        request.reply.error(request.kind.code, null, null)
     }
 
     fun close() {
         reading?.cancel()
         worker.shutdownNow()
-        val reply = pending
+        val request = pending
         pending = null
-        reply?.success(null)
+        request?.reply?.success(null)
     }
 }

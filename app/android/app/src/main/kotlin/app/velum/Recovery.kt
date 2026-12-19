@@ -149,6 +149,28 @@ internal interface SessionStorage {
     fun clear()
 }
 
+// Run on the same worker as restore and persist. A stopped app can have a
+// private WireGuard request even when it has no service or active tunnel.
+internal fun SessionStorage.forgetWireGuard(
+    fingerprints: Set<String>, uriOf: (String) -> String, idle: () -> Boolean
+) {
+    val pattern = Regex("[0-9a-f]{16}")
+    require(fingerprints.size in 1..500 && fingerprints.all(pattern::matches))
+    check(idle())
+    val body = read() ?: return
+    val uri = uriOf(body)
+    if (!uri.startsWith("wireguard://") || SessionRequest(body, uri).fingerprint !in fingerprints) return
+    // A restore may have been requested while the read was in progress.
+    check(idle())
+    clear()
+    // AtomicFile.delete() has no success result.
+    check(read() == null)
+}
+
+internal fun canForgetWireGuard(state: String, active: String, fingerprints: Set<String>) =
+    state == "disconnected" || state == "error" ||
+        (state == "running" && active.isNotEmpty() && active !in fingerprints)
+
 // The native engine can disappear while the accepted request is still owned
 // by this service. Keep the public fingerprint with that request, never with
 // a rejected candidate. Avoid a data class that would print the private body.
@@ -157,13 +179,13 @@ internal class SessionRequest(val body: String, uri: String) {
         .digest(uri.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
     fun persist(
-        previous: SessionRequest?, disk: SessionStorage,
+        disk: SessionStorage,
         forget: () -> Boolean = { false }, current: () -> Boolean
     ): Boolean {
         if (!current() || forget()) return false
-        if (previous?.body == body) return true
-        // A cold manual start can still have a good file. An I/O error
-        // reading that file must abort the replacement before the first write.
+        // Even a retry of the accepted request must inspect the file. A
+        // failed rollback may have removed it to discard a rejected request.
+        // An I/O error must abort replacement before the first write.
         val before = disk.read()
         if (!current() || forget()) return false
         if (before == body) return true
