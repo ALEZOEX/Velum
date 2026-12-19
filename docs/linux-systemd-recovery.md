@@ -144,6 +144,72 @@ foreign nftables table, routes and policy rules are compared with the
 baseline. The guest does not test a reboot, desktop DNS integration or
 persistence of ephemeral firewall objects across a reboot.
 
+## Optional systemd-resolved and split DNS test
+
+Add `--resolved-debs` to select a separate run. Keep the six pinned nftables
+packages and the trusted Linux archive above. This run also requires the
+amd64 `systemd-resolved` package matching the guest's `systemd` and
+`libsystemd-shared` version, 257.13-1~deb13u1. The wrapper verifies the
+additional SHA-256 pin against the bytes copied onto the read-only ISO.
+Use the corresponding Debian snapshot if the mirror has rotated the file.
+Never install these packages on the host.
+
+```sh
+set -eu
+mkdir "$work/resolved-debs"
+curl -fsS --proto '=https' --max-filesize 2000000 \
+  https://deb.debian.org/debian/pool/main/s/systemd/systemd-resolved_257.13-1~deb13u1_amd64.deb \
+  -o "$work/resolved-debs/systemd-resolved.deb"
+python3 -I scripts/test-linux-systemd-vm.py --image "$work/$image" \
+  --guard-package dist/velum-linux-x64.tar.gz --nft-debs "$work/nft-debs" \
+  --resolved-debs "$work/resolved-debs" --log "$work/velum-resolved.log"
+```
+
+In the disposable guest the fixture extracts the package, creates the
+service user with `systemd-sysusers`, reloads D-Bus policy and starts the
+real resolver. It leaves `/etc/resolv.conf` alone. Each probe sends a new
+random name directly to the UDP stub at `127.0.0.53:53`. The two record
+types, A and AAAA, are checked independently. The peer records each
+question and returns distinct answers on three listeners.
+
+| Resolver path | Test address | Expected use |
+|---|---|---|
+| Global DNS | `198.18.0.2` | Ordinary names before connection and after unlock |
+| Physical link DNS | `fd00:18::2` | Only `~corp.velum.example.org` before connection and after unlock |
+| WireGuard | `10.77.0.1` mapped to peer loopback | Ordinary names with `~.` on `velum0` |
+
+The first connection checks ordinary names without the guard. On the next
+connection with the guard locked, the physical route-only domain still has
+a more specific match than `~.`. A split query must either reach the
+WireGuard responder or produce a blocked physical attempt. A timeout alone
+fails. The guest compares nftables counters before and after the guard,
+and checks each fresh answer against the peer's receipt. A physical DNS
+packet fails the run even if a tunnel answer also arrived.
+
+The peer first drops UDP 51820 while the physical DNS servers remain
+reachable. Then its veth goes down and the guest verifies loss of carrier.
+Fresh queries must fail while outbound DNS attempts are visible on the TUN.
+When carrier returns, fresh answers must arrive through the same TUN index
+and service invocation. Killing the Velum cgroup must remove the tunnel's
+resolver settings while the guard continues to block physical DNS. The
+guest reconnects, disconnects, explicitly unlocks and repeats both physical
+controls. It also checks the physical link's DNS settings and compares
+routes and policy rules to the original snapshot.
+
+A passing `resolved-package` result includes seven scenarios and three
+packet counts. `wgDrops` must be positive, `directDNS` must stay zero from
+the first connect through the final disconnect, and `restoredDNS` must be
+at least four after unlock. The separate `--guard-package` run still covers
+uninstall, HTTP, UDP and endpoint changes.
+
+The physical monitor covers TCP and UDP destination ports 53 and 853 on
+the guest veth. DNS-over-HTTPS, nonstandard ports, libc/NSS selection,
+NetworkManager, a resolver restart, multiple physical uplinks and an
+unguarded physical split domain are outside this test. The WireGuard
+profile uses IPv4 for its endpoint and upstream DNS. AAAA checks the
+answer content. IPv6 DNS transport is exercised by the physical split
+control. The outage is short and keeps the original interface identity.
+
 ## Verification record
 
 The tested `debian-13-genericcloud-amd64.qcow2` matched Debian's SHA-512 entry.
