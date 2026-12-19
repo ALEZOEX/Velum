@@ -1,0 +1,117 @@
+package app.velum
+
+import java.io.EOFException
+import java.io.IOException
+import java.util.concurrent.Executor
+
+private val accepted = SessionRequest("old request", "old")
+private val candidate = SessionRequest("new request", "new")
+
+private class MemorySession(var value: String?) : SessionStorage {
+    var beforeRead: () -> Unit = {}
+    var write: (String) -> Unit = { value = it }
+    var saves = 0
+    var clears = 0
+    override fun read(): String? { beforeRead(); return value }
+    override fun save(body: String) { saves++; write(body) }
+    override fun clear() { clears++; value = null }
+}
+
+// Run with scripts/test-android-recovery.sh. No real files or Android services.
+fun main() {
+    boundedRead()
+    // Both an established service and a cold manual start can have a good file.
+    for (previous in listOf(accepted, null)) {
+        failedReplacement(previous)
+        interveningClear(previous)
+    }
+    val empty = MemorySession(null)
+    check(!candidate.persist(null, empty) { empty.value != candidate.body })
+    check(empty.value == null)
+    check(candidate.persist(null, empty) { true })
+    check(empty.value == candidate.body)
+    revokeDuringSave()
+    disconnectBeforeNewStart()
+}
+
+private fun boundedRead() {
+    val text = "профиль"
+    val bytes = text.toByteArray()
+    check(readSessionBody(bytes.inputStream(), bytes.size.toLong()) == text)
+    check(readSessionBody(bytes.inputStream(), 0) == null)
+    check(readSessionBody(bytes.inputStream(), Long.MAX_VALUE) == null)
+    check(readSessionBody(byteArrayOf(-1).inputStream(), 1) == null)
+    val truncated = runCatching { readSessionBody(bytes.inputStream(), bytes.size + 1L) }
+    check(truncated.exceptionOrNull() is EOFException)
+}
+
+private fun failedReplacement(previous: SessionRequest?) {
+    val disk = MemorySession(accepted.body)
+    disk.beforeRead = { throw IOException() }
+    check(runCatching { candidate.persist(previous, disk) { true } }.isFailure)
+    check(disk.saves == 0 && disk.clears == 0 && disk.value == accepted.body)
+    disk.beforeRead = {}
+    disk.write = { throw IOException() }
+    check(runCatching { candidate.persist(previous, disk) { true } }.isFailure)
+    disk.write = {} // AtomicFile.finishWrite() can silently retain the original.
+    check(runCatching { candidate.persist(previous, disk) { true } }.isFailure)
+    check(disk.clears == 0 && disk.value == accepted.body)
+    // Both the attempted commit and the rollback may report a late error.
+    disk.write = { disk.value = it; throw IOException() }
+    check(runCatching { candidate.persist(previous, disk) { true } }.isFailure)
+    check(disk.clears == 0 && disk.value == accepted.body)
+    disk.write = { disk.value = it }
+    check(!candidate.persist(previous, disk) { disk.value != candidate.body })
+    check(disk.value == accepted.body)
+    // If even rollback fails, never leave the cancelled candidate as a restore.
+    disk.write = { if (it == candidate.body) disk.value = it }
+    check(!candidate.persist(previous, disk) { disk.value != candidate.body })
+    check(disk.value == null)
+}
+
+private fun interveningClear(previous: SessionRequest?) {
+    val disk = MemorySession(accepted.body)
+    check(!candidate.persist(previous, disk) {
+        if (disk.value == candidate.body) disk.clear()
+        disk.value != null
+    })
+    check(disk.value == null && disk.saves == 1)
+}
+
+private fun revokeDuringSave() {
+    val disk = MemorySession(accepted.body)
+    var revoked = false
+    // The binder can report revocation before the main thread advances the token.
+    disk.write = { disk.value = it; revoked = true }
+    check(!candidate.persist(null, disk, { revoked }) { true })
+    check(disk.value == null && disk.saves == 1)
+}
+
+private fun disconnectBeforeNewStart() {
+    val pending = ArrayDeque<Runnable>()
+    val worker = Executor { pending.addLast(it) }
+    val generation = SessionGeneration()
+    val disk = MemorySession(accepted.body)
+    val old = generation.advance()
+    var tunnel = true
+    var stopped = false
+    disk.write = {
+        disk.value = it
+        generation.forget(worker, disk::clear, { tunnel = false }) { stopped = generation.current == it }
+    }
+    check(!candidate.persist(accepted, disk, { generation.forgotten(old) }) { generation.current == old })
+    check(disk.value == null && disk.saves == 1)
+    val next = generation.advance()
+    worker.execute {
+        check(!tunnel && disk.value == null && !stopped)
+        check(generation.current == next && !generation.forgotten(next))
+        // A bad new request has neither an engine nor an old TUN to retry.
+        check(Recovery.decide(false, tunnel, false, false, false, false) == Recovery.STOP)
+    }
+    while (pending.isNotEmpty()) pending.removeFirst().run()
+    check(!tunnel && !stopped && generation.current == next)
+    disk.write = { disk.value = it }
+    val valid = generation.advance()
+    check(candidate.persist(null, disk, { generation.forgotten(valid) }) { generation.current == valid })
+    check(disk.value == candidate.body)
+}

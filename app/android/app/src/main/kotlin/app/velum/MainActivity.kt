@@ -81,7 +81,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "connect" -> {
                         val body = call.arguments as? String
-                        if (body.isNullOrBlank() || body.length > 1048576 || pending != null) {
+                        if (body.isNullOrBlank() || body.length > MAX_SESSION_CHARS || pending != null) {
                             result.error("vpn_error", "Проверьте профиль или дождитесь ответа Android.", null)
                         } else try {
                             val consent = VpnService.prepare(this@MainActivity)
