@@ -218,6 +218,23 @@ It requires answers via WireGuard and fails on physical DNS egress. The
 diagnostic has a separate `unguarded-split` result. A successful locked
 run alone gives no assurance about this case.
 
+The stock Debian guest also runs `systemd-timesyncd`. In an initial run
+its configured NTP pool name `2.debian.pool.ntp.org` appeared in A and AAAA
+questions at the physical resolver while the first unguarded TUN was being
+created. The physical counter advanced from four to six before the first
+ordinary WireGuard query. This fails the test even though subsequent
+queries took the tunnel. A resolver's forwarding UID alone cannot identify
+the application that requested a lookup.
+
+For a separate comparison add `--isolate-guest-time` to either resolver
+command. The fixture checks that the guest time service was running and
+stops it for the unguarded stage. The full scenario starts it again under
+the lock before connecting. The shorter split diagnostic powers off after
+the unguarded stage. This switch keeps the same traffic checks. The host
+requires the matching `isolatedGuestTime` value in the guest report.
+Success with that control does not establish leak-free startup with active
+background applications. The ordinary run leaves the service untouched.
+
 ## Verification record
 
 The tested `debian-13-genericcloud-amd64.qcow2` matched Debian's SHA-512 entry.
