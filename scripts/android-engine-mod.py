@@ -87,17 +87,27 @@ def android_wireguard(source):
     # Hold the validated options until Start. Only the userspace device is
     # supported: its Start just queues EventUp, which ignores Up's bind error.
     # Call Up synchronously instead so a refused Android protect aborts Start.
-    # See TestWireGuardCandidateLifetime and TestWireGuardProtectRefusal.
+    # Keep one device per endpoint and pin its configured IP and port before
+    # IpcSet creates peers. Authenticated roaming cannot change the destination.
+    # A peer address change requires importing its updated .conf.
+    # See TestWireGuardCandidateLifetime, TestWireGuardProtectRefusal and
+    # TestWireGuardPinnedPeerAndSingleDevice.
     if hashlib.sha256(source).hexdigest() != 'd561007a77d5029c26c644c85318504c7c45ac1da09041525db8c3689834c5f6':
         raise SystemExit('Review Android WireGuard lifecycle against the pinned source')
     data = source.decode()
     for before, after in (
-        ('\ttunDevice      Device', '\tdeviceOptions  DeviceOptions\n\ttunDevice      Device'),
+        ('\t"strings"\n', '\t"strings"\n\t"sync"\n'),
+        ('\ttunDevice      Device', '\tdeviceOptions  DeviceOptions\n\ttunDevice      Device\n'
+         '\tstartOnce      sync.Once\n\tstartErr       error'),
         ('\ttunDevice, err := NewDevice(deviceOptions)\n\tif err != nil {\n'
          '\t\treturn nil, E.Cause(err, "create WireGuard device")\n\t}',
          '\tif options.System {\n\t\treturn nil, E.New("Android requires userspace WireGuard")\n\t}'),
         ('\t\ttunDevice:      tunDevice,', '\t\tdeviceOptions:  deviceOptions,'),
+        ('\tvar bind conn.Bind', '\te.startOnce.Do(func() { e.startErr = e.startDevice() })\n'
+         '\treturn e.startErr\n}\n\nfunc (e *Endpoint) startDevice() error {\n\tvar bind conn.Bind'),
         ('\terr := e.tunDevice.Start()', '\tvar err error\n\te.tunDevice, err = NewDevice(e.deviceOptions)'),
+        ('\terr = wgDevice.IpcSet(ipcConf)', '\twgDevice.DisableSomeRoamingForBrokenMobileSemantics()\n'
+         '\terr = wgDevice.IpcSet(ipcConf)'),
         ('\t\treturn E.Cause(err, "setup wireguard: \\n", ipcConf)',
          '\t\twgDevice.Close()\n\t\treturn E.New("invalid WireGuard configuration")\n\t}\n'
          '\tif err = wgDevice.Up(); err != nil {\n\t\twgDevice.Close()\n'
