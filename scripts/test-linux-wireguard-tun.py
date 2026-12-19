@@ -175,12 +175,14 @@ def isolated(long_outage):
             "-6 addr add fd00:18::2/64 dev lab1 nodad",
             "addr add 198.18.0.3/24 dev lab1",
             "-6 addr add fd00:18::3/64 dev lab1 nodad",
+            "-6 route add fd00:18::1/128 dev lab1 src fd00:18::2",
             "addr add 198.19.0.2/32 dev lo",
             "-6 addr add fd00:19::2/128 dev lo nodad",
             "addr add 198.19.0.3/32 dev lo",
             "-6 addr add fd00:19::3/128 dev lo nodad",
         ]:
             run(*net, "ip", *cmd.split())
+        assert "src fd00:18::2" in run(*net, "ip", "-6", "route", "get", "fd00:18::1")
         wait(lambda: "tentative" not in run("ip", "-6", "addr", "show", "dev", "lab0"))
         baseline = lab["routing_snapshot"]()
 
@@ -464,8 +466,6 @@ def isolated(long_outage):
             index = socket.if_nametoindex("velum0")
             pid = owned_core_pid()
             routes = lab["routing_snapshot"]()
-            before = RECEIPTS.read_bytes()
-            assert before
 
             def same_session():
                 assert all(child.poll() is None for child in children)
@@ -477,32 +477,49 @@ def isolated(long_outage):
                 assert socket.if_nametoindex("velum0") == index and owned_core_pid() == pid
                 assert lab["routing_snapshot"]() == routes
 
-            def dropped_packets():
+            def peer_counts():
                 table = json.loads(run(*net, "nft", "-j", "list", "table", "inet", "wg_outage"))
-                counts = [
-                    expr["counter"]["packets"]
-                    for entry in table["nftables"] if "rule" in entry
-                    for expr in entry["rule"]["expr"] if "counter" in expr
-                ]
-                assert len(counts) == 1
-                return counts[0]
+                counts = {"requests": [], "replies": [], "outage": []}
+                for entry in table["nftables"]:
+                    if "rule" in entry:
+                        rule = entry["rule"]
+                        for expr in rule["expr"]:
+                            if "counter" in expr:
+                                counts[rule["chain"]].append(expr["counter"]["packets"])
+                for chain in ("requests", "replies"):
+                    expected, other = counts[chain]
+                    assert expected > 0 and other == 0, ("unexpected outer path", counts)
+                return counts["requests"][0], counts["replies"][0], counts["outage"]
 
-            # Only the peer's WireGuard input disappears. Both physical
-            # HTTP listeners and both client address families remain up.
+            # At each hook count the expected address pair first and any
+            # other WireGuard path separately. A later input chain drops
+            # all WireGuard requests during the outage, including roaming.
             same_session()
             subprocess.run(
                 [*net, "nft", "-f", "-"], text=True, check=True,
                 input=(
                     "create table inet wg_outage\n"
-                    "add chain inet wg_outage in_wg { type filter hook input priority 0; }\n"
-                    'add rule inet wg_outage in_wg iifname "lab1" ip6 daddr fd00:18::2 '
-                    "udp dport 51820 counter drop\n"
+                    "add chain inet wg_outage requests { type filter hook input priority -10; }\n"
+                    "add chain inet wg_outage replies { type filter hook output priority -10; }\n"
+                    "add chain inet wg_outage outage { type filter hook input priority 0; }\n"
+                    'add rule inet wg_outage requests iifname "lab1" ip6 saddr fd00:18::1 '
+                    "ip6 daddr fd00:18::2 udp dport 51820 counter accept\n"
+                    "add rule inet wg_outage requests udp dport 51820 counter\n"
+                    'add rule inet wg_outage replies oifname "lab1" ip6 saddr fd00:18::2 '
+                    "ip6 daddr fd00:18::1 udp sport 51820 counter accept\n"
+                    "add rule inet wg_outage replies udp sport 51820 counter\n"
                 ),
             )
             try:
+                proof()
+                peer_counts()
+                before = RECEIPTS.read_bytes()
+                assert before
+                run(*net, "nft", "add", "rule", "inet", "wg_outage", "outage",
+                    "udp", "dport", "51820", "counter", "drop")
                 start = time.monotonic()
                 deadline = start + OUTAGE_SECONDS
-                initial = dropped_packets()
+                _, _, (initial,) = peer_counts()
                 first_drop = None
                 print(f"Testing peer outage for at least {OUTAGE_SECONDS}s", flush=True)
                 while True:
@@ -511,7 +528,7 @@ def isolated(long_outage):
                         http_blocked(host, "peer outage")
                     same_session()
                     assert RECEIPTS.read_bytes() == before, "HTTP reached the peer during outage"
-                    dropped = dropped_packets()
+                    requests, replies, (dropped,) = peer_counts()
                     assert dropped > initial, "WireGuard traffic did not reach the drop rule"
                     if first_drop is None:
                         first_drop = dropped
@@ -520,13 +537,16 @@ def isolated(long_outage):
                         break
                     time.sleep(max(0, min(20, deadline - time.monotonic())))
                 elapsed = time.monotonic() - start
+                run(*net, "nft", "flush", "chain", "inet", "wg_outage", "outage")
+                proof()
+                resumed_requests, resumed_replies, drop_rules = peer_counts()
+                assert not drop_rules and resumed_requests > requests and resumed_replies > replies
+                assert len(RECEIPTS.read_bytes().splitlines()) >= len(before.splitlines()) + 2
+                same_session()
             finally:
                 assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
                 run(*net, "nft", "delete", "table", "inet", "wg_outage")
 
-            proof()
-            assert len(RECEIPTS.read_bytes().splitlines()) >= len(before.splitlines()) + 2
-            same_session()
             print(f"PASS {elapsed:.1f}s peer outage, {dropped} drops, HTTP4/6 resumed on the same core", flush=True)
 
         def profile_uri(endpoint):
