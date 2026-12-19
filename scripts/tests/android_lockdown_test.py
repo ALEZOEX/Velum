@@ -1,8 +1,10 @@
 """Offline recovery observer checks. No system settings or emulator access."""
 import importlib.util
+import sys
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
+from itertools import count
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -35,6 +37,88 @@ class RecoveryTest(unittest.TestCase):
     def test_no_second_tunnel(self):
         with self.assertRaisesRegex(guard.lab['Failure'], 'Multiple tunnels'):
             self.observe([b'456'], [2])
+
+
+class UserStopTest(unittest.TestCase):
+    def exercise(self, scenario='stop-app', processes=(), tunnels=(), user=b'0',
+                 probe=b'nc: connect: Permission denied\nNC=1', restart_during_probe=False):
+        pids, links = iter(processes), iter(tunnels)
+        self.events = []
+        self.log = StringIO()
+
+        def fake_shell(command, **kwargs):
+            if command == 'am get-current-user':
+                return user
+            if command == 'pidof app.velum':
+                return b'456' if 'open' in self.events else b'123'
+            if command.startswith('pidof app.velum ||'):
+                if restart_during_probe and 'probe' in self.events:
+                    return b'456'
+                return next(pids, b'')
+            if command == f'am {scenario} --user 0 app.velum':
+                self.events.append('stop')
+            elif command.startswith('toybox nc -w 3 10.0.2.2 19080 '):
+                self.assertEqual(kwargs, {'data': b'\x05\x01\x00'})
+                self.events.append('probe')
+                return probe
+            elif command.startswith('am start -n app.velum/.MainActivity '):
+                self.events.append('open')
+            else:
+                self.fail('Unexpected shell command')
+            return b''
+
+        def interfaces():
+            return range(1 if 'open' in self.events else next(links, 0))
+
+        with patch('subprocess.Popen', side_effect=AssertionError('Offline tests only')), \
+                patch.object(sys, 'argv', ['lockdown', scenario]), \
+                patch.object(guard, 'shell', side_effect=fake_shell), \
+                patch.object(guard, 'ready', side_effect=lambda: self.events.append('ready')), \
+                patch.dict(guard.lab, tunnels=interfaces, http=self.events.append,
+                           expect_tunnels=lambda n: self.assertEqual(n, 1)), \
+                patch.object(guard.time, 'monotonic', side_effect=count()), \
+                patch.object(guard.time, 'sleep'), redirect_stdout(self.log):
+            guard.main()
+
+    def test_explicit_stop_then_gui(self):
+        http = [guard.lab['IPV4'], guard.lab['IPV6']]
+        for scenario in ('stop-app', 'force-stop'):
+            with self.subTest(scenario=scenario):
+                self.exercise(scenario, processes=[b'123', b''], tunnels=[1, 1, 0])
+                self.assertEqual(self.events, ['ready', *http, 'stop', 'ready', 'probe',
+                                               'open', *http, 'ready'])
+
+    def test_early_or_late_return_never_counts_as_manual_reopen(self):
+        for processes, tunnels in [([b'456'], []), ([b''] * 20 + [b'456'], []), ([], [0, 1])]:
+            with self.assertRaisesRegex(guard.lab['Failure'], 'Initiator unknown'):
+                self.exercise(processes=processes, tunnels=tunnels)
+            self.assertIn('OBSERVED stop-app before GUI', self.log.getvalue())
+            self.assertNotIn('open', self.events)
+
+    def test_incomplete_stop(self):
+        for processes, tunnels in [([b'123'] * 20, []), ([], [1] * 20)]:
+            with self.assertRaisesRegex(guard.lab['Failure'], 'still present'):
+                self.exercise(processes=processes, tunnels=tunnels)
+            self.assertNotIn('probe', self.events)
+
+    def test_return_during_tcp_probe(self):
+        with self.assertRaisesRegex(guard.lab['Failure'], 'Initiator unknown'):
+            self.exercise('force-stop', restart_during_probe=True)
+        self.assertIn('probe', self.events)
+        self.assertNotIn('open', self.events)
+        self.assertNotIn('PASS', self.log.getvalue())
+
+    def test_no_false_lockdown_pass(self):
+        for probe in (b'timeout\nNC=1', b'Permission denied', b'Permission denied\nNC=0',
+                      b'Permission denied\nNC=126', b'\x05\x00\nNC=0', b'\x05\x00Permission denied\nNC=1'):
+            with self.assertRaisesRegex(guard.lab['Failure'], 'Missing explicit'):
+                self.exercise(probe=probe)
+            self.assertNotIn('open', self.events)
+
+    def test_no_stop_for_other_user(self):
+        with self.assertRaisesRegex(guard.lab['Failure'], 'Expected Android user 0'):
+            self.exercise('force-stop', user=b'10')
+        self.assertNotIn('stop', self.events)
 
 
 if __name__ == '__main__':

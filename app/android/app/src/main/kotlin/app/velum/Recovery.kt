@@ -5,6 +5,32 @@ import java.io.InputStream
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.Executor
 
+/** One non-creating registration per TUN, owned by the service worker. */
+internal class TunnelBinding(private val bind: (Int) -> Boolean, private val unbind: () -> Unit) {
+    private var registered = false
+
+    fun attach(): Boolean {
+        if (registered) return true
+        registered = try { bind(0) } catch (_: RuntimeException) { false }
+        // Context may allocate a dispatcher even if the request was rejected.
+        if (!registered) unregister()
+        return registered
+    }
+
+    fun detach(): Boolean {
+        if (!registered) return true
+        registered = false
+        return unregister()
+    }
+
+    private fun unregister(): Boolean = try {
+        unbind()
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
+}
+
 /** A queued notification action can outlive the tunnel and even its service. */
 internal enum class NotificationStop {
     END_SESSION, KEEP_STICKY, STOP_IDLE;

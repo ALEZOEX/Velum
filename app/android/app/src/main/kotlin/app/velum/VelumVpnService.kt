@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -15,6 +17,7 @@ import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -220,6 +223,19 @@ class VelumVpnService : VpnService() {
     private data class Tunnel(val descriptor: ParcelFileDescriptor, val mtu: Int, val ipv6: Boolean, val apps: AppScope.Policy)
     // The main looper only checks presence. The worker alone owns and closes the FD.
     @Volatile private var tunnel: Tunnel? = null
+    // On API 34 TUN removal can precede AMS processing the app's death.
+    // A failed scheduleUnbindService on the dead binder then drops this service
+    // from the process's running list before AMS can schedule a sticky restart.
+    // Match Vpn.establish()'s intent so a local client remains during that window.
+    // Only Android decides when to restart. The callbacks take no action.
+    private val localConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, service: IBinder) = Unit
+        override fun onServiceDisconnected(name: ComponentName) = Unit
+    }
+    private val localBinding = TunnelBinding(bind = { flags ->
+        val intent = Intent(VpnService.SERVICE_INTERFACE).setClass(this, VelumVpnService::class.java)
+        applicationContext.bindService(intent, localConnection, flags)
+    }, unbind = { applicationContext.unbindService(localConnection) })
     private var active: Active? = null // worker only
     private var observed: ScheduledFuture<*>? = null
     private var desired: SessionRequest? = null
@@ -450,6 +466,9 @@ class VelumVpnService : VpnService() {
                 // From establish() onward recovery owns the original FD.
                 // Keep it paused if a package changed during establishment.
                 tunnel = Tunnel(fd, mtu, ipv6, apps)
+                if (Build.VERSION.SDK_INT == 34 && !localBinding.attach()) {
+                    record("Android отклонил локальную привязку службы VPN.", true)
+                }
                 checkingApps = true
                 scope.validate(apps)
                 checkingApps = false
@@ -549,6 +568,8 @@ class VelumVpnService : VpnService() {
             old?.descriptor?.close()
         } catch (_: java.io.IOException) {
             record("Android сообщил об ошибке закрытия VPN-интерфейса.", true)
+        } finally {
+            if (!localBinding.detach()) record("Не удалось снять локальную привязку службы VPN.", true)
         }
     }
 
