@@ -20,6 +20,7 @@ SPLIT = 'fd00:18::2'
 WG = '127.0.0.1'
 CORP = 'corp.velum.example.org'
 TUN_DNS = ['172.28.0.2', 'fdfe:7665:6c75::2']
+CLOCK = 'systemd-timesyncd.service'
 ANSWERS = {
     GLOBAL: {1: '192.0.2.11', 28: '2001:db8::11'},
     SPLIT: {1: '192.0.2.22', 28: '2001:db8::22'},
@@ -170,10 +171,11 @@ def monitors(vm, link):
               ('wire_resolved', link, 50, ['meta', 'skuid', resolver, *both]),
               ('wire_tcp', link, 50, ['tcp']), ('stub', 'lo', 50, both),
               ('stub_root', 'lo', 50, ['meta', 'skuid', '0', *both])]
-    if vm.run('systemctl', 'is-active', 'systemd-timesyncd.service', check=False) == 'active':
-        user = vm.run('systemctl', 'show', '-p', 'User', '--value', 'systemd-timesyncd.service')
+    user = vm.run('systemctl', 'show', '-p', 'User', '--value', CLOCK, check=False)
+    if user:
         uid = str(pwd.getpwnam(user).pw_uid)
         chains.append(('stub_time', 'lo', 50, ['meta', 'skuid', uid, *both]))
+    if vm.run('systemctl', 'is-active', CLOCK, check=False) == 'active':
         for field in ('FallbackNTPServers', 'SystemNTPServers', 'ServerName'):
             servers = vm.run('timedatectl', 'show-timesync', '-p', field, '--value', check=False)
             print('DNS timesync', field, [fingerprint(s.encode()) for s in servers.split()], flush=True)
@@ -254,6 +256,13 @@ def test_resolved(vm, bundle):
     lab = SimpleNamespace(**runpy.run_path(str(ROOT / 'guard-qa.py')))
     link = lab.UPLINK
     peer = ('ip', 'netns', 'exec', lab.PEER)
+    isolate_time = (ROOT / 'isolate-guest-time').is_file()
+    if isolate_time:
+        # A separate diagnostic control. The default run observes every
+        # background lookup from the stock guest throughout connection.
+        assert vm.run('systemctl', 'is-active', CLOCK) == 'active'
+        vm.run('systemctl', 'stop', CLOCK)
+        assert vm.run('systemctl', 'is-active', CLOCK, check=False) == 'inactive'
     lab.setup(vm)
     configure(vm, link)
     monitors(vm, link)
@@ -279,6 +288,8 @@ def test_resolved(vm, bundle):
         wire = counts(vm)['wire']
         lab.connect(api, profile, GLOBAL)
         print('DNS just connected', counts(vm), flush=True)
+        if isolate_time:
+            assert vm.run('systemctl', 'is-active', CLOCK, check=False) == 'inactive'
         check_links(vm, link, True)
         lookup(vm, False, WG)
         if (ROOT / 'probe-unguarded-split').is_file():
@@ -288,7 +299,7 @@ def test_resolved(vm, bundle):
             clean()
             no_physical_dns(vm, wire, 'unguarded split queries and disconnect')
             results.extend(['wireguard-default-a-aaaa-without-guard', 'wireguard-split-a-aaaa-without-guard'])
-            return {'mode': 'unguarded-split', 'passed': results, 'xray': True}
+            return {'mode': 'unguarded-split', 'passed': results, 'xray': True, 'isolatedGuestTime': isolate_time}
         assert api('disconnect', {})['state'] == 'disconnected'
         clean()
         no_physical_dns(vm, wire, 'unguarded connect, ordinary queries and disconnect')
@@ -296,6 +307,9 @@ def test_resolved(vm, bundle):
 
         assert guard('enable', '--confirm-network-lock', '--interface', link, '--protocol',
                      'udp', '--endpoint', GLOBAL, '--port', '51820')['state'] == 'locked'
+        if isolate_time:
+            vm.run('systemctl', 'start', CLOCK)
+            assert vm.run('systemctl', 'is-active', CLOCK) == 'active'
         lab.connect(api, profile, GLOBAL)
         assert guard('allow-tun')['tunPresent']
         check_links(vm, link, True)
@@ -349,5 +363,5 @@ def test_resolved(vm, bundle):
         controls = counts(vm)['wire'] - wire
         assert controls >= 4
         results.append('reconnect-disconnect-unlock-restores-split-a-aaaa')
-    return {'mode': 'resolved-package', 'passed': results, 'xray': True,
+    return {'mode': 'resolved-package', 'passed': results, 'xray': True, 'isolatedGuestTime': isolate_time,
             'wgDrops': lost, 'directDNS': leaked, 'restoredDNS': controls}

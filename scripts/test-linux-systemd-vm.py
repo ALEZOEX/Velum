@@ -54,7 +54,7 @@ def stage_debs(source, destination, pins):
         (destination / name).write_bytes(data)
 
 
-def read_result(log, mode, xray):
+def read_result(log, mode, xray, isolate_time=False):
     lines = log.read_text(errors='replace').splitlines()
     results = [line for line in lines if line.startswith('VELUM_SYSTEMD_RESULT:')]
     exits = [line for line in lines if line.startswith('GUEST_EXIT:')]
@@ -65,6 +65,7 @@ def read_result(log, mode, xray):
     result = json.loads(results[0].split(':', 1)[1])
     if (result.get('success') is not True or result.get('mode') != mode
             or result.get('xray') is not xray
+            or mode in ('resolved-package', 'unguarded-split') and result.get('isolatedGuestTime') is not isolate_time
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
             or mode == 'unguarded-split' and result.get('passed') != SPLIT_PROBE_SCENARIOS
             or mode == 'resolved-package' and (
@@ -86,6 +87,8 @@ def main():
     parser.add_argument('--resolved-debs', type=Path, help='Run the separate systemd-resolved scenario with --guard-package')
     parser.add_argument('--probe-unguarded-split', action='store_true',
                         help='Diagnose physical split DNS without the guard, requires --resolved-debs')
+    parser.add_argument('--isolate-guest-time', action='store_true',
+                        help='Stop guest timesyncd only for the unguarded stage, requires --resolved-debs')
     parser.add_argument('--daemon', type=Path, help='Statically built Linux daemon, required with --core')
     parser.add_argument('--xray', type=Path, help='Exercise the XHTTP companion on profile switch')
     parser.add_argument('--log', required=True, type=Path)
@@ -101,8 +104,8 @@ def main():
         parser.error('Use --guard-package and --nft-debs together')
     if args.resolved_debs and not args.guard_package:
         parser.error('--resolved-debs requires --guard-package and --nft-debs')
-    if args.probe_unguarded_split and not args.resolved_debs:
-        parser.error('--probe-unguarded-split requires --resolved-debs')
+    if (args.probe_unguarded_split or args.isolate_guest_time) and not args.resolved_debs:
+        parser.error('DNS diagnostics require --resolved-debs')
 
     image = args.image.resolve(strict=True)
     probe = ROOT / 'scripts/testdata/linux_gui_vm.dart'
@@ -148,6 +151,8 @@ def main():
             shutil.copyfile(resolved_fixture, seed / 'resolved-qa.py')
             if args.probe_unguarded_split:
                 (seed / 'probe-unguarded-split').touch()
+            if args.isolate_guest_time:
+                (seed / 'isolate-guest-time').touch()
         shutil.copyfile(fixture, seed / 'recovery.py')
         (seed / 'meta-data').write_text('instance-id: velum-f2-systemd\nlocal-hostname: velum-f2-disposable\n')
         (seed / 'network-config').write_text('version: 2\nethernets: {}\n')
@@ -178,7 +183,7 @@ runcmd:
     expected = 'guard-package' if args.guard_package else 'gui-package' if args.gui_package else 'tun-recovery'
     if args.resolved_debs:
         expected = 'unguarded-split' if args.probe_unguarded_split else 'resolved-package'
-    result = read_result(args.log, expected, bool(package or args.xray))
+    result = read_result(args.log, expected, bool(package or args.xray), args.isolate_guest_time)
     print(json.dumps(result, indent=2))
 
 

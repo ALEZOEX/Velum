@@ -71,9 +71,10 @@ class RecoveryVMTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             wrapper['stage_debs'](self.root, self.packages, wrapper['RESOLVED_DEBS'])
         proof = dict(success=True, mode='resolved-package', xray=True, passed=wrapper['RESOLVED_SCENARIOS'],
-                     wgDrops=1, directDNS=0, restoredDNS=4)
+                     wgDrops=1, directDNS=0, restoredDNS=4, isolatedGuestTime=False)
         for update in [{}, dict(passed=proof['passed'][:-1]), dict(passed=wrapper['GUARD_SCENARIOS']),
-                       dict(wgDrops=0), dict(wgDrops=True), dict(directDNS=1), dict(restoredDNS=3)]:
+                       dict(wgDrops=0), dict(wgDrops=True), dict(directDNS=1), dict(restoredDNS=3),
+                       dict(isolatedGuestTime=True)]:
             self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **update}) + '\nGUEST_EXIT:0\n')
             if not update:
                 self.assertEqual(self.read(self.log, 'resolved-package', True), proof)
@@ -88,13 +89,16 @@ class RecoveryVMTest(unittest.TestCase):
             path.write_bytes(b'local-fixture')
         digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
         args = ['wrapper', '--image', str(image), '--guard-package', str(bundle), '--log', str(self.log),
-                '--nft-debs', str(self.root), '--resolved-debs', str(self.root), '--probe-unguarded-split']
-        proof = dict(success=True, mode='unguarded-split', xray=True, passed=wrapper['SPLIT_PROBE_SCENARIOS'])
+                '--nft-debs', str(self.root), '--resolved-debs', str(self.root), '--probe-unguarded-split',
+                '--isolate-guest-time']
+        proof = dict(success=True, mode='unguarded-split', xray=True, passed=wrapper['SPLIT_PROBE_SCENARIOS'],
+                     isolatedGuestTime=True)
 
         def fake_process(command, **options):
             if command[0] == 'genisoimage':
                 seed = Path(command[-1])
                 self.assertTrue((seed / 'probe-unguarded-split').is_file())
+                self.assertTrue((seed / 'isolate-guest-time').is_file())
                 for name in ('resolved-qa.py', 'guard-qa.py', 'nft-debs/nftables.deb', 'resolved-debs/systemd-resolved.deb'):
                     self.assertTrue((seed / name).is_file(), name)
             elif command[0] == 'qemu-system-x86_64':
@@ -111,6 +115,8 @@ class RecoveryVMTest(unittest.TestCase):
             self.assertEqual(fake.call_count, 3)
         with self.assertRaises(SystemExit):
             self.read(self.log, 'resolved-package', True)
+        with self.assertRaises(SystemExit):
+            self.read(self.log, 'unguarded-split', True)
 
     def test_explicit_diagnostic_failure_does_not_copy_guest_details(self):
         error = dict(success=False, error='Physical DNS egress without guard for ~corp.velum.example.org (A, AAAA)')
