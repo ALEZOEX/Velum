@@ -320,12 +320,30 @@ def isolated(long_outage):
                 try:
                     probe.connect((server, 51820))
                 except OSError as error:
-                    assert not reachable and error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH), (
+                    assert not reachable and error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL), (
                         server, reachable, error,
                     )
                 else:
                     assert reachable, ("unexpected bound path", server, probe.getsockname())
                     assert probe.getsockname()[0] in ("198.18.0.1", "fd00:18::1")
+
+        @contextlib.contextmanager
+        def without_peer_subnet(host):
+            lab["require_isolation"](is_peer=False)
+            ip = ("ip", "-6" if ":" in host else "-4")
+            fixture = {
+                "fd00:18::2": ("fd00:19::2/128", "fd00:18::1/64", ("nodad",)),
+                "198.18.0.2": ("198.19.0.2/32", "198.18.0.1/24", ()),
+            }
+            remote, address, flags = fixture[host]
+            with contextlib.ExitStack() as cleanup:
+                for dst in ("default", remote):
+                    route = (dst, "via", host, "dev", "lab0")
+                    run(*ip, "route", "del", *route)
+                    cleanup.callback(run, *ip, "route", "add", *route)
+                run(*ip, "addr", "del", address, "dev", "lab0")
+                cleanup.callback(run, *ip, "addr", "add", address, "dev", "lab0", *flags)
+                yield cleanup
 
         def check_peer_switch(target, settings):
             lab["require_isolation"](is_peer=False)
@@ -339,10 +357,7 @@ def isolated(long_outage):
             check_bound_path(host, True)
             # Only the prospective peer is unreachable. The old core can
             # still carry HTTP over both inner families throughout the test.
-            route = ("unreachable", host + ("/128" if ":" in host else "/32"))
-            command = ("ip", "-6" if ":" in host else "-4", "route")
-            run(*command, "add", *route)
-            try:
+            with without_peer_subnet(host):
                 check_bound_path(host, False)
                 proof()
                 protected = lab["routing_snapshot"]()
@@ -355,8 +370,6 @@ def isolated(long_outage):
                 assert refused["endpoint"]["ip"] == old["endpoint"]["ip"]
                 assert socket.if_nametoindex("velum0") == index and owned_core_pid() == pid
                 assert lab["routing_snapshot"]() == protected
-            finally:
-                run(*command, "del", *route)
             check_bound_path(host, True)
             switched = api("connect", candidate)
             assert switched["state"] == "running" and switched["endpoint"]["ip"] == host
@@ -373,14 +386,7 @@ def isolated(long_outage):
             index = socket.if_nametoindex("velum0")
             # Keep lab0 UP and IPv4 fully reachable. Replace only this
             # fixture's IPv6 address, with no route to the peer at first.
-            with contextlib.ExitStack() as cleanup:
-                for dst in ("default", "fd00:19::2/128"):
-                    route = (dst, "via", server, "dev", "lab0")
-                    run("ip", "-6", "route", "del", *route)
-                    cleanup.callback(run, "ip", "-6", "route", "add", *route)
-                before = ("fd00:18::1/64", "dev", "lab0")
-                run("ip", "-6", "addr", "del", *before)
-                cleanup.callback(run, "ip", "-6", "addr", "add", *before, "nodad")
+            with without_peer_subnet(server) as cleanup:
                 replacement = ("fd00:18::4/128", "dev", "lab0")
                 run("ip", "-6", "addr", "add", *replacement, "nodad")
                 cleanup.callback(run, "ip", "-6", "addr", "del", *replacement)
