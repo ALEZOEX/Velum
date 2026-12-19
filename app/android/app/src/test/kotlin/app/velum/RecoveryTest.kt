@@ -3,6 +3,7 @@ package app.velum
 // No Android SDK stubs. Run with scripts/test-android-recovery.sh.
 fun main() {
     rejectedStartKeepsRetry()
+    bindingFollowsTunnel()
 
     val accepted = SessionRequest("old request", "vless://synthetic")
     val candidate = SessionRequest("new request", "vless://candidate")
@@ -45,6 +46,35 @@ fun main() {
     repeat(10000) { check(retry.nextSeconds() == 300L) }
     retry.resetBackoff()
     check(retry.nextSeconds() == 5L)
+}
+
+private fun bindingFollowsTunnel() {
+    val flags = mutableListOf<Int>()
+    var releases = 0
+    val binding = TunnelBinding({ flags.add(it) }, { releases++ })
+    check(binding.detach() && releases == 0)
+    repeat(2) { index ->
+        repeat(5) { check(binding.attach()) } // Same descriptor across retries and handover.
+        check(flags.size == index + 1 && flags.last() == 0)
+        check(binding.detach() && binding.detach())
+        check(releases == index + 1)
+    }
+
+    // Rejected registration, lost dispatcher, then a fresh successful tunnel.
+    var attempts = 0
+    var cleanups = 0
+    val retry = TunnelBinding({
+        when (++attempts) {
+            1 -> false
+            2 -> throw SecurityException()
+            else -> true
+        }
+    }, {
+        if (++cleanups == 2) throw IllegalArgumentException()
+    })
+    repeat(2) { check(!retry.attach() && retry.detach()) }
+    check(retry.attach() && retry.detach())
+    check(attempts == 3 && cleanups == 3)
 }
 
 private fun rejectedStartKeepsRetry() {
