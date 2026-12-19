@@ -24,6 +24,14 @@ Local NTFS is required. Reparse points, unsafe ancestors, unexpected children,
 hard-linked files and pre-existing objects outside the controlled owner/DACL
 policy cause refusal without automatic ACL repair or overwrite.
 
+The elevated installer looks for the default core next to the installer and
+the optional Xray next to that core. It does not search PATH. Explicit
+`--core` and `--xray` sources must be absolute. If the previous attempt left
+a verified Xray in ProgramData, a package without that companion cannot
+complete the retry. Use the same complete package for recovery. The running
+service uses the paths registered with SCM and never discovers an omitted
+companion or token in the environment.
+
 **F1 has partial native Windows validation; it is not marked fully closed.**
 Hosted Windows Server 2025 passed NTFS, real SCM lifecycle and standard-user
 access checks with version-only inert core fixtures, without VPN/TUN. The full

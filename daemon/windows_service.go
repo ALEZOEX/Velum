@@ -69,7 +69,12 @@ func installService(cfg daemonConfig, account string) error {
 	return runServiceInstall(serviceInstallPlan{
 		elevate: requireElevation,
 		prepare: func() error {
-			if err := resolvePaths(&cfg); err != nil {
+			var err error
+			currentExe, err = os.Executable()
+			if err != nil {
+				return err
+			}
+			if err := resolveInstallSources(&cfg, currentExe); err != nil {
 				return err
 			}
 			dataDir, err := serviceDataDir()
@@ -81,10 +86,6 @@ func installService(cfg daemonConfig, account string) error {
 				return errors.New("service token must be the canonical ProgramData/Velum/token; external token paths are refused")
 			}
 			cfg.tokenFile = tokenPath
-			currentExe, err = os.Executable()
-			if err != nil {
-				return err
-			}
 			manager, err = mgr.Connect()
 			if err != nil {
 				return err
@@ -98,7 +99,13 @@ func installService(cfg daemonConfig, account string) error {
 				return fmt.Errorf("cannot establish service absence: %w", err)
 			}
 			tree, err = openServiceTree(true)
-			return err
+			if err != nil {
+				return err
+			}
+			if _, existing := tree.files["xray.exe"]; existing && cfg.xray == "" {
+				return errors.New("trusted existing xray.exe is absent from source; retry with the matching package")
+			}
+			return nil
 		},
 		files: []func() error{
 			func() error { return tree.ensureToken() },

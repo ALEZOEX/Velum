@@ -3,7 +3,32 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 )
+
+// Service installation resolves only the selected bundle, never PATH. The
+// handle-based copy step still checks the actual source objects and bytes.
+func resolveInstallSources(cfg *daemonConfig, executable string) error {
+	if cfg.core == "" {
+		cfg.core = filepath.Join(filepath.Dir(executable), "sing-box.exe")
+	}
+	if !filepath.IsAbs(cfg.core) || cfg.xray != "" && !filepath.IsAbs(cfg.xray) {
+		return errors.New("service install sources must have absolute paths")
+	}
+	if cfg.xray == "" {
+		next := filepath.Join(filepath.Dir(cfg.core), "xray.exe")
+		if info, err := os.Lstat(next); err == nil {
+			if !info.Mode().IsRegular() {
+				return errors.New("expected a regular Xray companion in the source package")
+			}
+			cfg.xray = next
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect Xray companion in the source package: %w", err)
+		}
+	}
+	return nil
+}
 
 const (
 	serviceSystemSID                  = "S-1-5-18"
