@@ -77,6 +77,10 @@ preserved and require administrator diagnosis; uninstall refuses them.
 Use the same Windows account and a trusted, complete package. Disconnect
 Velum and quit the GUI. Keep the previous matching package until verification
 succeeds. The installer refuses an existing service even if it is stopped.
+Record the intended installation options before removal. Uninstall deletes
+the SCM registration, so the new installation needs the intended options
+again, including `--interface` if you selected a specific adapter. The
+retained token authenticates the GUI. It does not store service settings.
 
 1. Uninstall using the previous package. If the operation fails, stop and
    investigate. The protected token and profile data should be retained.
@@ -97,8 +101,8 @@ succeeds. The installer refuses an existing service even if it is stopped.
    preserve the directory for investigation. Do not loosen permissions or
    force replacement.
 
-The [disposable SCM test](../scripts/test-windows-service-scm.ps1) builds a
-second daemon and a second version-only engine from the same commit using
+The [disposable SCM test](../scripts/test-windows-service-scm.ps1) builds
+distinct daemon and version-only engine images from the same commit using
 different linker build IDs. In GitHub Actions it runs in the hosted x64
 Windows security job. It refuses an existing service, installation directory
 or event source. The test requires the following results.
@@ -109,14 +113,23 @@ or event source. The test requires the following results.
 - After uninstall the test occupies the loopback API port to force startup
   failure. SCM registration and the process must disappear. With the verified
   files still present, changing only the daemon, sing-box or Xray must fail
-  at that file. Retrying matching binaries must reuse the existing files.
+  at that file. A package that omits an existing Xray must also be refused
+  before registration. Retrying matching binaries must reuse the existing files.
 - The original service can be restored after explicit removal. Both builds
-  must authenticate with the original token and reject a missing token.
-  The token file must retain its identity across the update.
+  must authenticate with the original token and reject missing and incorrect
+  tokens.
+- A separate update replaces all three binaries together. The installer
+  discovers both engines beside `velumd.exe` in a staged package. The test
+  explicitly supplies the same loopback interface to both installations.
+  It compares the full command line, service account, delayed automatic
+  startup and SCM recovery settings before and after the update and after
+  a normal restart. It also checks the token file's identity, modification
+  time, contents and security descriptor through final removal.
 
 The `windows-service-scm-results` artifact records successful checks for the
-tested commit. This script sends only idle status requests. Migration between
-released versions, interactive UAC, TUN and a live VPN remain separate tests.
+tested commit. This script omits `--tun` and sends only idle status requests.
+It does not test migration between released versions, GUI profile data,
+interactive UAC, timed crash recovery, TUN or a live VPN.
 
 ## Service account and token
 
