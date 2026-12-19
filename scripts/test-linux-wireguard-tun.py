@@ -388,8 +388,9 @@ def isolated(long_outage):
             # fixture's IPv6 address, with no route to the peer at first.
             with without_peer_subnet(server) as cleanup:
                 replacement = ("fd00:18::4/128", "dev", "lab0")
+                temporary = cleanup.enter_context(contextlib.ExitStack())
                 run("ip", "-6", "addr", "add", *replacement, "nodad")
-                cleanup.callback(run, "ip", "-6", "addr", "del", *replacement)
+                temporary.callback(run, "ip", "-6", "addr", "del", *replacement)
                 check_bound_path(server, False)
                 wait(lambda: api("status")["endpoint"]["needsReconnect"], service)
                 http_blocked("198.18.0.3", "no IPv6 peer route")
@@ -404,14 +405,23 @@ def isolated(long_outage):
                 assert socket.if_nametoindex("velum0") == index
                 assert lab["routing_snapshot"]() == protected
 
-                route = (server + "/128", "dev", "lab0", "src", "fd00:18::4")
+                temporary.close()
+                restored_address = ("fd00:18::4/64", "dev", "lab0")
+                run("ip", "-6", "addr", "add", *restored_address, "nodad")
+                cleanup.callback(run, "ip", "-6", "addr", "del", *restored_address)
+                route = ("default", "via", server, "dev", "lab0")
                 run("ip", "-6", "route", "add", *route)
                 cleanup.callback(run, "ip", "-6", "route", "del", *route)
                 restored = api("reconnect", {})
                 assert restored["state"] == "running" and restored["activeProfile"] == fingerprint
                 assert not restored["endpoint"]["needsReconnect"]
                 assert "src fd00:18::4" in run("ip", "-6", "route", "get", server)
-                proof()
+                try:
+                    proof()
+                except Exception:
+                    for prefix in ([], net):
+                        print("DIAG", prefix, run(*prefix, "ip", "-6", "neigh", "show"), flush=True)
+                    raise
                 http_blocked("198.18.0.3", "restored IPv6 peer route")
             print("PASS failed IPv6 reconnect retained TUN and blocked IPv4, new source restored HTTP4/6", flush=True)
 
