@@ -37,13 +37,15 @@ The check looks for a `main` lookup that applies to the destination and
 UID 0. An earlier denial or a conflicting rule at the same priority
 prevents replacement. A matching destination-specific lookup before a
 denial can allow replacement. Lookups in tables with no matching route
-do not establish or block a path. After a successful bound probe, earlier
-policy lookups can remain in place and a suppressed `main` lookup can
-fall through to the ordinary one. F2 still checks for conflicts with
-reserved priorities after teardown, including references to empty tables.
+do not establish or block a path. A `suppress_prefixlength 0` rule
+can select a confirmed connected route while suppressing the default
+route. The daemon checks the candidate's address family, so an IPv4
+reconnect does not require the standard IPv6 lookup in `main`. F2 still
+checks both families for resource conflicts after teardown, including
+references to empty tables in reserved priorities.
 
-When the current TUN disables application
-IPv6, its own policy can make a new IPv6 peer appear unreachable. For
+When the current TUN disables application IPv6, its own policy can
+make a new IPv6 peer appear unreachable. For
 that error only, the daemon checks the existing IPv6 prohibition, the
 uplink's source addresses and the route in `main` required by the new
 transport rule. A route in an unrelated table cannot satisfy that rule.
@@ -122,7 +124,9 @@ stale work.
   checks. With either address family, a denial at priority 30000 must
   leave the current TUN and HTTP path in place for the same address
   and a new on-link peer. Adding a matching lookup at priority 29999
-  must allow reconnection without removing the denial.
+  must allow reconnection without changing external rules. With
+  `suppress_prefixlength 0`, the connected routes must still work
+  even when the IPv4 test omits the standard IPv6 lookup in `main`.
   With application IPv6 disabled it tests a new AAAA reachable
   only via an unrelated table, a host prohibition over a connected subnet
   and default route, a denial at priority 30000 and a missing default
