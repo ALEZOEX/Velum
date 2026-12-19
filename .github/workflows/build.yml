@@ -163,7 +163,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [proxy, wintun, xhttp]
+        case: [proxy, wintun, xhttp, wireguard]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -171,6 +171,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check the WireGuard fixture and host refusal offline
+        if: matrix.case == 'wireguard'
+        run: python scripts/tests/windows_runtime_test.py
       - uses: actions/download-artifact@v4
         with:
           name: desktop-windows
@@ -269,8 +272,8 @@ jobs:
           echo "Checking desktop artifacts from main run $run_id"
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --dir tested \
             -n desktop-linux -n desktop-windows \
-            -n windows-zip-proxy -n windows-zip-wintun -n windows-zip-xhttp
-      - name: Require matching desktop hashes and three passing ZIP probes
+            -n windows-zip-proxy -n windows-zip-wintun -n windows-zip-xhttp -n windows-zip-wireguard
+      - name: Require matching desktop hashes and four passing ZIP probes
         run: bash scripts/stage-desktop-release.sh tested dist "$GITHUB_SHA"
       - name: Verify the tested tag and publish only the two desktop packages
         env:
