@@ -20,17 +20,29 @@ NFT_DEBS = {
     'libnftables1': 'c7cbee3dce8452ae5c3c4269f6f52e96b896d36a46ea3c490e0e11e8ff359896',
     'nftables': '2ddfa61baaf3a76e2c499db9e521ba6affb226f85af0b6fef739f346ac5f0c39',
 }
+RESOLVED_DEBS = {
+    'systemd-resolved': 'cd8c1bf424def250b2c289859ee4513ddbe8b103b4fa0211dec21fe0d97e5f69',
+}
 GUARD_SCENARIOS = [
     'wireguard-enable-http-udp-ipv4-ipv6-dns',
     'lock-survived-cgroup-sigkill-and-restart',
     'wireguard-set-endpoint-http-udp-ipv4-ipv6-dns',
     'lock-survived-uninstall-explicit-unlock-and-foreign-resources',
 ]
+RESOLVED_SCENARIOS = [
+    'split-and-default-physical-a-aaaa',
+    'wireguard-default-a-aaaa-without-guard',
+    'locked-wireguard-default-and-split-no-direct-dns',
+    'peer-loss-and-carrier-loss-no-direct-dns',
+    'wireguard-dns-restored-on-same-tun',
+    'cgroup-restart-removes-tun-dns-lock-survives',
+    'reconnect-disconnect-unlock-restores-split-a-aaaa',
+]
 
 
-def stage_nft(source, destination):
+def stage_debs(source, destination, pins):
     destination.mkdir()
-    for package, digest in NFT_DEBS.items():
+    for package, digest in pins.items():
         name = package + '.deb'
         path = source / name
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
@@ -50,7 +62,8 @@ def read_result(log, mode, xray):
     result = json.loads(results[0].split(':', 1)[1])
     if (result.get('success') is not True or result.get('mode') != mode
             or result.get('xray') is not xray
-            or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS):
+            or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
+            or mode == 'resolved-package' and result.get('passed') != RESOLVED_SCENARIOS):
         raise SystemExit(f'VM fixture failed, inspect {log}')
     return result
 
@@ -63,6 +76,7 @@ def main():
     mode.add_argument('--gui-package', type=Path, help='Test the GUI controller with a trusted Linux tar.gz and mocked pkexec')
     mode.add_argument('--guard-package', type=Path, help='Exercise the packaged guard and WireGuard with real systemd')
     parser.add_argument('--nft-debs', type=Path, help='Directory with verified Debian nftables packages for --guard-package')
+    parser.add_argument('--resolved-debs', type=Path, help='Run the separate systemd-resolved scenario with --guard-package')
     parser.add_argument('--daemon', type=Path, help='Statically built Linux daemon, required with --core')
     parser.add_argument('--xray', type=Path, help='Exercise the XHTTP companion on profile switch')
     parser.add_argument('--log', required=True, type=Path)
@@ -76,6 +90,8 @@ def main():
         parser.error('Package checks use only binaries from the archive')
     if bool(args.nft_debs) != bool(args.guard_package):
         parser.error('Use --guard-package and --nft-debs together')
+    if args.resolved_debs and not args.guard_package:
+        parser.error('--resolved-debs requires --guard-package and --nft-debs')
 
     image = args.image.resolve(strict=True)
     probe = ROOT / 'scripts/testdata/linux_gui_vm.dart'
@@ -98,6 +114,9 @@ def main():
     if args.guard_package:
         guard_fixture = ROOT / 'scripts/testdata/linux-guard-recovery.py'
         inputs.extend([guard_fixture, *(args.nft_debs / (key + '.deb') for key in NFT_DEBS)])
+    if args.resolved_debs:
+        resolved_fixture = ROOT / 'scripts/testdata/linux-resolved-recovery.py'
+        inputs.extend([resolved_fixture, *(args.resolved_debs / (key + '.deb') for key in RESOLVED_DEBS)])
     if args.log.exists() and any(args.log.samefile(path) for path in inputs):
         parser.error('The diagnostic log must not overwrite an input file')
 
@@ -111,8 +130,11 @@ def main():
         if args.gui_package:
             subprocess.run(['dart', 'compile', 'exe', str(probe), '-o', str(seed / 'bundle/gui-qa')], check=True)
         if args.guard_package:
-            stage_nft(args.nft_debs, seed / 'nft-debs')
+            stage_debs(args.nft_debs, seed / 'nft-debs', NFT_DEBS)
             shutil.copyfile(guard_fixture, seed / 'guard-qa.py')
+        if args.resolved_debs:
+            stage_debs(args.resolved_debs, seed / 'resolved-debs', RESOLVED_DEBS)
+            shutil.copyfile(resolved_fixture, seed / 'resolved-qa.py')
         shutil.copyfile(fixture, seed / 'recovery.py')
         (seed / 'meta-data').write_text('instance-id: velum-f2-systemd\nlocal-hostname: velum-f2-disposable\n')
         (seed / 'network-config').write_text('version: 2\nethernets: {}\n')
@@ -141,6 +163,8 @@ runcmd:
             ], cwd=work, stdout=log, stderr=subprocess.STDOUT, timeout=240, check=True)
 
     expected = 'guard-package' if args.guard_package else 'gui-package' if args.gui_package else 'tun-recovery'
+    if args.resolved_debs:
+        expected = 'resolved-package'
     result = read_result(args.log, expected, bool(package or args.xray))
     print(json.dumps(result, indent=2))
 

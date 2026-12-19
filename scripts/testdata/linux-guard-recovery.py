@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import runpy
 import secrets
 import selectors
 import socket
@@ -29,6 +30,8 @@ def exchange():
             or os.path.samefile('/proc/self/ns/net', '/proc/1/ns/net')
             or {n for _, n in socket.if_nameindex()} != {'lo', 'peer0'}):
         raise SystemExit('Expected the disposable peer')
+    resolved = ROOT / 'resolved-qa.py'
+    dns_reply = runpy.run_path(str(resolved))['dns_reply'] if resolved.is_file() else None
     with selectors.DefaultSelector() as selector, contextlib.ExitStack() as stack:
         for host in ('127.0.0.1', '::1', *ENDPOINTS, 'fd00:18::2'):
             for kind, port in ((socket.SOCK_DGRAM, 53), (socket.SOCK_DGRAM, 8081), (socket.SOCK_STREAM, 8080)):
@@ -54,7 +57,11 @@ def exchange():
                         conn.sendall(b'HTTP/1.0 200 OK\r\n\r\n' + answer)
                     continue
                 request, source = sock.recvfrom(1024)
-                if port == 53:
+                if port == 53 and dns_reply:
+                    reply = dns_reply(request, sock.getsockname()[0])
+                    if reply is None:
+                        continue
+                elif port == 53:
                     if request[12:-4] != DNS_NAME:
                         continue
                     size = 4 if request[-4:-2] == b'\0\1' else 16
@@ -172,10 +179,7 @@ def wg_peer(core, stack, wait):
     return profile
 
 
-def test_guard(vm, bundle):
-    vm.require_disposable_vm()
-    assert Path(__file__).resolve().parent == ROOT and (bundle / 'bin/xray').is_file()
-    setup(vm)
+def install_service(vm, bundle):
     user, original = vm.gui_token()
     vm.POLICY.parent.mkdir(parents=True, exist_ok=True)
     vm.run(bundle / 'scripts/install-linux-service.sh', '--interface', UPLINK,
@@ -197,11 +201,31 @@ def test_guard(vm, bundle):
         status = api('status')
         return status['state'] == 'disconnected' and status['serviceMode'] == 'systemd' and status['tunAllowed']
 
+    vm.wait(ready)
+    return api, guard, ready
+
+
+def connect(api, profile, ip):
+    authority = ip + ':51820'
+    conf = profile(ip)
+    assert api('wireguard', {'config': conf}) == {'endpoint': authority}
+    encoded = base64.urlsafe_b64encode(conf.encode()).decode().rstrip('=')
+    uri = 'wireguard://' + authority + '/' + encoded
+    active = hashlib.sha256(uri.encode()).hexdigest()[:16]
+    status = api('connect', {'uri': uri, 'settings': {'mode': 'tun', 'ipv6': True}})
+    assert status['activeProfile'] == active and status['state'] == 'running'
+
+
+def test_guard(vm, bundle):
+    vm.require_disposable_vm()
+    assert Path(__file__).resolve().parent == ROOT and (bundle / 'bin/xray').is_file()
+    setup(vm)
+    api, guard, ready = install_service(vm, bundle)
+
     def foreign():
         return vm.run('nft', '-jan', 'list', 'table', 'inet', 'other_vpn')
 
     results = []
-    vm.wait(ready)
     with contextlib.ExitStack() as stack:
         profile = wg_peer(bundle / 'bin/sing-box', stack, vm.wait)
         proof(ENDPOINTS[0], ENDPOINTS[0])
@@ -218,14 +242,7 @@ def test_guard(vm, bundle):
             assert state['state'] == 'locked' and state['endpoint'] == ip and not state['tunPresent']
             retired = ENDPOINTS[0] if ip != ENDPOINTS[0] else None
             blocked(retired)
-            authority = ip + ':51820'
-            conf = profile(ip)
-            assert api('wireguard', {'config': conf}) == {'endpoint': authority}
-            encoded = base64.urlsafe_b64encode(conf.encode()).decode().rstrip('=')
-            uri = 'wireguard://' + authority + '/' + encoded
-            active = hashlib.sha256(uri.encode()).hexdigest()[:16]
-            status = api('connect', {'uri': uri, 'settings': {'mode': 'tun', 'ipv6': True}})
-            assert status['activeProfile'] == active and status['state'] == 'running'
+            connect(api, profile, ip)
             assert guard('allow-tun')['tunPresent']
             tunnel_proof()
             blocked(retired)

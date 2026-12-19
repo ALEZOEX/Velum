@@ -1,6 +1,7 @@
 """Offline checks for the QEMU wrapper. Never execute the guest or nft."""
 import hashlib
 import json
+from functools import partial
 from pathlib import Path
 import runpy
 import tempfile
@@ -8,7 +9,9 @@ import unittest
 from unittest.mock import patch
 
 
-wrapper = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'test-linux-systemd-vm.py'))
+scripts = Path(__file__).resolve().parents[1]
+wrapper = runpy.run_path(str(scripts / 'test-linux-systemd-vm.py'))
+resolved = runpy.run_path(str(scripts / 'testdata/linux-resolved-recovery.py'))
 
 
 class RecoveryVMTest(unittest.TestCase):
@@ -19,7 +22,7 @@ class RecoveryVMTest(unittest.TestCase):
         self.log = self.root / 'serial'
         self.packages = self.root / 'nft-debs'
         self.read = wrapper['read_result']
-        self.stage = wrapper['stage_nft']
+        self.stage = partial(wrapper['stage_debs'], pins=wrapper['NFT_DEBS'])
 
     def test_only_pinned_bytes_enter_seed(self):
         data = b'fixture'
@@ -60,6 +63,47 @@ class RecoveryVMTest(unittest.TestCase):
                 self.log.write_text(bad)
                 self.read(self.log, 'guard-package', True)
 
+    def test_resolved_requires_its_own_pins_and_all_scenarios(self):
+        source = self.root / 'systemd-resolved.deb'
+        source.write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            wrapper['stage_debs'](self.root, self.packages, wrapper['RESOLVED_DEBS'])
+        proof = dict(success=True, mode='resolved-package', xray=True, passed=wrapper['RESOLVED_SCENARIOS'], wgDrops=1)
+        for scenarios in [proof['passed'], proof['passed'][:-1], wrapper['GUARD_SCENARIOS']]:
+            self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps(dict(proof, passed=scenarios)) + '\nGUEST_EXIT:0\n')
+            if scenarios == proof['passed']:
+                self.assertEqual(self.read(self.log, 'resolved-package', True), proof)
+            else:
+                with self.assertRaises(SystemExit):
+                    self.read(self.log, 'resolved-package', True)
+
+
+class ResolvedWireTest(unittest.TestCase):
+    def test_edns_questions_have_distinct_answers_and_receipts(self):
+        for kind in (1, 28):
+            for split in (False, True):
+                query = resolved['question'](b'ab' * 16, split, kind)
+                request = b'\x12\x34\x01\0\0\1' + bytes(6) + query
+                edns = request[:11] + b'\x01' + query + b'\0\0\x29\x04\xd0' + bytes(6)
+                answers = set()
+                for host in resolved['ANSWERS']:
+                    saved = []
+                    packet = resolved['dns_reply'](edns, host, saved.append)
+                    self.assertEqual(saved, [host + ' ' + query.hex()])
+                    answers.add(resolved['parse_response'](request, packet))
+                self.assertEqual(len(answers), 3)
+
+    def test_no_reply_for_other_names_or_short_queries(self):
+        for packet in [b'', bytes(8), b'\x12\x34\x01\0\0\1' + bytes(6) + b'\x20' + b'ab' * 16 + b'\x05other\0\0\1\0\1']:
+            self.assertIsNone(resolved['dns_reply'](packet, resolved['WG'], self.fail))
+
+    def test_rejects_mismatched_truncated_or_malformed_answer(self):
+        request = b'\x12\x34\x01\0\0\1' + bytes(6) + resolved['question'](b'ab' * 16, True, 28)
+        reply = resolved['dns_reply'](request, resolved['WG'], lambda receipt: None)
+        for packet in (reply[:-1], b'\x00' + reply[1:], reply[:2] + b'\x83' + reply[3:],
+                       reply.replace(b'corp', b'fake'), reply[:len(request)] + b'\xc0\x10' + reply[len(request) + 2:]):
+            with self.assertRaises(AssertionError):
+                resolved['parse_response'](request, packet)
 
 if __name__ == '__main__':
     unittest.main()
