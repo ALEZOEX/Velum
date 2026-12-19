@@ -324,8 +324,19 @@ def isolated(long_outage):
                         server, reachable, error,
                     )
                 else:
-                    assert reachable, ("unexpected bound path", server, probe.getsockname())
-                    assert probe.getsockname()[0] in ("198.18.0.1", "fd00:18::1")
+                    source = probe.getsockname()[0]
+                    if not reachable and family == socket.AF_INET:
+                        # Linux can select the TUN's IPv4 address even for
+                        # a socket bound to an uplink with no IPv4 address.
+                        assert source == "172.28.0.1", (server, source)
+                        owners = {
+                            link["ifname"] for link in json.loads(run("ip", "-j", "-4", "addr", "show"))
+                            if any(a["local"] == source for a in link.get("addr_info", []))
+                        }
+                        assert owners == {"velum0"}, (server, source, owners)
+                        return
+                    assert reachable, ("unexpected bound path", server, source)
+                    assert source == ("198.18.0.1" if family == socket.AF_INET else "fd00:18::1")
 
         @contextlib.contextmanager
         def without_peer_subnet(host):
