@@ -117,6 +117,9 @@ if __name__ == '__main__':
     shutil.copyfile('xray.mod', modfile)
     shutil.copyfile('xray.sum', folder / 'mobile.sum')
     prepare_xray()
+    # Match the sing-box v1.12.12 endpoint implementation used on desktop.
+    checked_source('github.com/sagernet/wireguard-go', 'v0.0.1-beta.7',
+                   'h1:ltgBwYHfr+9Wz1eG59NiWnHrYEkDKHG7otNZvu85DXI=')
     patch('sing-tun', 'v0.7.3', 'h1:MFnAir+l24ElEyxdfwtY8mqvUUL9nPnL9TDYLkOmVes=',
           'stack_gvisor_filter.go', '9fc5164671a89a8aec5c2d9929af360e774a2a74f38364ac512d268ad23ede4b',
           b'\tw.LinkEndpoint.Attach(&networkDispatcherFilter',
