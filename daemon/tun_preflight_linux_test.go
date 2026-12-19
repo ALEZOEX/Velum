@@ -208,7 +208,7 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 	active.Objects = append(active.Objects, transport...)
 	active.Attempt = len(active.Objects)
 	dump := []tunObject{empty, transport[0], transport[1], barrier, main}
-	if !reachesEndpointMain(ip, map[uint32]bool{unix.RT_TABLE_MAIN: true}, dump, active, false) {
+	if !reachesEndpointMain(ip, map[uint32]int{unix.RT_TABLE_MAIN: 0}, dump, active, false) {
 		t.Fatal("the current transport's own exception will disappear with it")
 	}
 	for _, tc := range []struct {
@@ -223,7 +223,7 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 		{"same mark different selector", []tunObject{tunSetAttr(transport[0], unix.FRA_IIFNAME, []byte("lo\x00")), transport[1], barrier, main}, active},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if reachesEndpointMain(ip, map[uint32]bool{unix.RT_TABLE_MAIN: true}, tc.rules, tc.plan, false) {
+			if reachesEndpointMain(ip, map[uint32]int{unix.RT_TABLE_MAIN: 0}, tc.rules, tc.plan, false) {
 				t.Fatal("accepted unconfirmed ownership")
 			}
 		})
@@ -280,13 +280,43 @@ func TestBoundEndpointPolicyAfterTUNRemoval(t *testing.T) {
 			{"late populated table", []tunObject{tunSetAttr(lookup(30000), unix.FRA_TABLE, tunU32(12023)), main}, false},
 			{"late empty table", []tunObject{tunSetAttr(lookup(30000), unix.FRA_TABLE, tunU32(12024)), main}, true},
 			{"suppressed lookup then main", []tunObject{tunSetAttr(lookup(30000), unix.FRA_SUPPRESS_PREFIXLEN, tunU32(0)), main}, true},
-			{"suppressed lookup then denial", []tunObject{tunSetAttr(permit, unix.FRA_SUPPRESS_PREFIXLEN, tunU32(0)), deny, main}, false},
+			{"specific route despite suppressed default", []tunObject{tunSetAttr(permit, unix.FRA_SUPPRESS_PREFIXLEN, tunU32(0)), deny, main}, true},
+			{"specific route itself suppressed", []tunObject{tunSetAttr(permit, unix.FRA_SUPPRESS_PREFIXLEN, tunU32(uint32(ip.BitLen()))), deny, main}, false},
 			{"malformed destination", []tunObject{tunSetAttr(permit, unix.FRA_DST, []byte{1}), main}, false},
 		} {
 			t.Run(host+"/"+tc.name, func(t *testing.T) {
 				rules := append(owned[:len(owned):len(owned)], tc.rules...)
-				if got := boundEndpointPolicy(ip, []tunObject{physical, other, route}, rules, active); got != tc.want {
+				if got := endpointPolicy(ip, 7, nil, []tunObject{physical, other, route}, rules, active); got != tc.want {
 					t.Fatalf("bound policy after TUN removal = %t, want %t", got, tc.want)
+				}
+			})
+		}
+		// NetworkManager-style suppression can keep connected routes in
+		// main while sending default traffic to a later policy table.
+		suppress := tunSetAttr(lookup(29999), unix.FRA_SUPPRESS_PREFIXLEN, tunU32(0))
+		rules := []tunObject{owned[0], owned[1], suppress, deny, main}
+		subnet := 24
+		if ip.Is6() {
+			subnet = 64
+		}
+		connected := tunSetAttr(tunRoute(netip.PrefixFrom(ip, subnet).Masked(), 7, 100), unix.RTA_TABLE, tunU32(unix.RT_TABLE_MAIN))
+		gateway := tunSetAttr(tunRoute(netip.PrefixFrom(ip, 0).Masked(), 7, 100), unix.RTA_TABLE, tunU32(unix.RT_TABLE_MAIN))
+		for _, tc := range []struct {
+			name   string
+			routes []tunObject
+			want   bool
+		}{
+			{"connected", []tunObject{gateway, connected}, true},
+			{"connected without default", []tunObject{connected}, true},
+			{"only suppressed default", []tunObject{gateway}, false},
+			{"no family routes", nil, false},
+			{"ambiguous route", []tunObject{connected, connected}, false},
+			{"other uplink", []tunObject{tunSetAttr(connected, unix.RTA_OIF, tunU32(8))}, false},
+			{"source-specific route", []tunObject{tunSetAttr(connected, unix.RTA_SRC, ip.AsSlice())}, false},
+		} {
+			t.Run(host+"/suppress/"+tc.name, func(t *testing.T) {
+				if got := endpointPolicy(ip, 7, nil, tc.routes, rules, active); got != tc.want {
+					t.Fatalf("main suppress_prefixlength 0 = %t, want %t", got, tc.want)
 				}
 			})
 		}
