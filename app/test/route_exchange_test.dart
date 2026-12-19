@@ -572,6 +572,78 @@ void main() {
     }
   });
 
+  test('Legacy INCY links reject ambiguous private bypass priorities', () {
+    for (final field in ['BlockIp', 'ProxyIp']) {
+      for (final address in ['10.0.0.1', '192.168.9.0/24', '8.0.0.0/6']) {
+        final data = {
+          ..._empty(),
+          field: [address],
+        };
+        final clipboard = jsonEncode({
+          ...incyClipboardFixture,
+          field: [address],
+        });
+        expect(
+          () => previewRoutingImport(clipboard, android: false),
+          throwsFormatException,
+        );
+        for (final scheme in ['incy', '']) {
+          for (final method in ['add', 'onadd']) {
+            final link = _link(scheme, jsonEncode(data), method: method);
+            for (final input in [link, 'routing: $link']) {
+              expect(() => _read(input), throwsFormatException);
+              expect(
+                () => previewRoutingImport(input, android: false),
+                throwsFormatException,
+              );
+            }
+          }
+        }
+        final explicit = jsonEncode({
+          ...data,
+          'bypassPrivateIPs': false,
+          'bypassLocalDNS': false,
+        });
+        final rule = _read(_link('incy', explicit)).rules.single;
+        expect(rule['value'], address);
+        expect(rule['action'], field == 'BlockIp' ? 'block' : 'proxy');
+        expect(_read(_link('happ', jsonEncode(data))).rules, [rule]);
+      }
+    }
+    final compatible = _link(
+      'incy',
+      jsonEncode({
+        ..._empty(),
+        'DirectIp': ['10.0.0.1'],
+        'BlockIp': ['192.0.2.1'],
+      }),
+    );
+    expect(_read(compatible).rules, [
+      _rule('direct', 'ip', '10.0.0.1'),
+      _rule('block', 'ip', '192.0.2.1'),
+    ]);
+  });
+
+  test('INCY review rejects inconsistent DoH endpoints', () {
+    for (final android in [false, true]) {
+      for (final remote in [
+        'https://remote.invalid/different-path',
+        'https://remote.invalid:8443/dns-query',
+        'https://198.51.100.10/dns-query',
+      ]) {
+        final raw = jsonEncode({
+          ...incyClipboardFixture,
+          'RemoteDNSDomain': remote,
+        });
+        expect(
+          () => previewRoutingImport(raw, android: android),
+          throwsFormatException,
+          reason: remote,
+        );
+      }
+    }
+  });
+
   test('INCY review requires the complete local JSON shape', () {
     final json = jsonEncode(incyClipboardFixture);
     for (final input in [
