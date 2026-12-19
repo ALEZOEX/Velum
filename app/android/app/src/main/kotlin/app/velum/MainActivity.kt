@@ -14,23 +14,31 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var pending: Pair<String, MethodChannel.Result>? = null
     private var scan: MethodChannel.Result? = null
-    private var qrPicker: QrPicker? = null
-    private var geoRequests: GeoRequests? = null
+    private var picker: LocalDocumentPicker? = null
+    private var geoRequests: NativeRequests? = null
+    private var configRequests: NativeRequests? = null
     private var apps: MethodChannel? = null
     private var channel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        val qr = QrPicker(applicationContext.contentResolver)
-        qrPicker = qr
-        val geo = GeoRequests(noBackupFilesDir.absolutePath)
+        val documents = LocalDocumentPicker(applicationContext.contentResolver)
+        picker = documents
+        val geo = NativeRequests.geodata(noBackupFilesDir.absolutePath)
         geoRequests = geo
+        val wireGuard = NativeRequests.wireGuard()
+        configRequests = wireGuard
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         val context = applicationContext
         apps = MethodChannel(messenger, "app.velum/apps",
             io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue()).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "mode" -> try {
+                        result.success(AppScope(context).read().mode)
+                    } catch (_: Exception) {
+                        result.error("unavailable", null, null)
+                    }
                     "list" -> try {
                         result.success(AppScope(context).inventory())
                     } catch (_: Exception) {
@@ -54,9 +62,14 @@ class MainActivity : FlutterActivity() {
                             result.error("camera_unavailable", null, null)
                         }
                     } else result.error("qr_busy", null, null)
-                    "pickQr" -> if (call.arguments == null) {
-                        qr.open(this@MainActivity, result)
-                    } else result.error("qr_invalid", null, null)
+                    "pickQr", "pickWireGuard" -> {
+                        val kind = if (call.method == "pickQr") LocalDocumentPicker.Kind.QR
+                        else LocalDocumentPicker.Kind.WIREGUARD
+                        if (call.arguments == null && scan == null) {
+                            documents.open(this@MainActivity, kind, result)
+                        } else result.error(kind.code, null, null)
+                    }
+                    "wireguard" -> wireGuard.request(call.arguments, result)
                     "geodata" -> geo.request(call.arguments, result)
                     "status" -> result.success(VelumVpnService.status())
                     "logs" -> result.success(VelumVpnService.logs())
@@ -129,8 +142,8 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        if (requestCode == QrPicker.REQUEST) {
-            qrPicker?.selected(resultCode, data)
+        if (LocalDocumentPicker.Kind.entries.any { it.request == requestCode }) {
+            picker?.selected(requestCode, resultCode, data)
             return
         }
         if (requestCode != 101) {
@@ -148,8 +161,10 @@ class MainActivity : FlutterActivity() {
         cancelPermission()
         scan?.success(null)
         scan = null
-        qrPicker?.close()
-        qrPicker = null
+        picker?.close()
+        picker = null
+        configRequests?.close()
+        configRequests = null
         geoRequests?.close()
         geoRequests = null
         apps?.setMethodCallHandler(null)

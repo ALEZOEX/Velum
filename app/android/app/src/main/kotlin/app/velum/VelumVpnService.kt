@@ -395,7 +395,8 @@ class VelumVpnService : VpnService() {
             require(host.isNotBlank())
             val request = JSONObject(body)
             val settings = request.getJSONObject("settings")
-            val candidate = SessionRequest(body, request.getString("uri"))
+            val uri = request.getString("uri")
+            val candidate = SessionRequest(body, uri)
             if (reply == null && desired == null) desired = candidate
             message = "Проверьте список приложений VPN. Пакет мог измениться или быть удалён."
             checkingApps = true
@@ -403,6 +404,12 @@ class VelumVpnService : VpnService() {
             val apps = scope.read()
             requireSameScope(tunnel?.apps, apps)
             checkingApps = false
+            // A valid but split app policy is incompatible with the new
+            // candidate. Preserve the running tunnel on a manual rejection.
+            if (!WireGuardImport.permitsScope(uri, apps.mode, apps.identities.size)) {
+                message = "Для WireGuard выберите все приложения в настройках VPN."
+                error("incompatible app policy")
+            }
             message = "Нет доступной сети. Проверьте Wi-Fi или мобильные данные."
             retryable = true
             val network = physicalNetwork() ?: error("offline")
