@@ -564,9 +564,8 @@ class VelumClient extends ChangeNotifier {
       final candidate = title == null
           ? profile
           : profile.copyWith(name: _cleanTitle(title), customName: true);
-      final selectNew = androidVpn &&
-          !busy &&
-          (state == 'disconnected' || state == 'error');
+      final selectNew =
+          androidVpn && !busy && (state == 'disconnected' || state == 'error');
       // The dialog may close during the private temporary write. Keep the
       // candidate out of the live list until its final rename is authorized.
       final next = _document();
