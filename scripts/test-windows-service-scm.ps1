@@ -89,12 +89,13 @@ function Assert-ServiceAbsent {
   if (Get-Service Velum -ErrorAction SilentlyContinue) { throw 'Unexpected SCM registration after refused installation.' }
 }
 function Invoke-Installer([string]$action, [bool]$success, [string]$binary = $daemon, [string]$failurePattern = '',
-                          [string]$corePath = $core, [string]$xrayPath = $xray) {
+                          [string]$corePath = $core, [string]$xrayPath = $xray, [string]$interfaceName = '') {
   $arguments = @('--service', $action)
   $gui = $action.StartsWith('gui-install:')
   if ($action -eq 'install' -or $gui) {
-    $arguments += @('--core', $corePath)
+    if ($corePath) { $arguments += @('--core', $corePath) }
     if ($xrayPath) { $arguments += @('--xray', $xrayPath) }
+    if ($interfaceName) { $arguments += @('--interface', $interfaceName) }
   }
   $output = & $binary @arguments 2>&1
   $code = $LASTEXITCODE
@@ -187,14 +188,51 @@ function Assert-IdleService {
   }
   # Reuse the initial Bearer header after every upgrade and downgrade.
   $response = Invoke-RestMethod -Uri 'http://127.0.0.1:27841/v1/status' -NoProxy -TimeoutSec 10 -Headers $headers
-  if ($response.state -ne 'disconnected' -or $response.engineState -ne 'stopped' -or $response.tunAllowed -or $response.serviceMode -ne 'windows-service') {
-    throw 'Service must be idle with no TUN/engine.'
+  if ($response.state -ne 'disconnected' -or $response.engineState -ne 'stopped' -or $response.tunAllowed -or
+      $response.serviceMode -ne 'windows-service' -or !$response.xrayAvailable) {
+    throw 'Expected an idle service with the inert Xray companion available and no TUN.'
   }
   $denied = Invoke-WebRequest -Uri 'http://127.0.0.1:27841/v1/status' -NoProxy -TimeoutSec 10 -SkipHttpErrorCheck
   if ($denied.StatusCode -ne 401) { throw 'API accepted a missing Bearer token.' }
+  $wrong = @{ Authorization = 'Bearer ' + ([Guid]::NewGuid().ToString('N') * 2) }
+  $denied = Invoke-WebRequest -Uri 'http://127.0.0.1:27841/v1/status' -NoProxy -TimeoutSec 10 -SkipHttpErrorCheck -Headers $wrong
+  if ($denied.StatusCode -ne 401) { throw 'API accepted an unrelated Bearer token.' }
 }
 
-function Assert-UpgradeTree([string]$daemonHash, [bool]$stopped) {
+function Get-ConfiguredService([string]$interfaceName) {
+  Assert-IdleService
+  $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+  $arguments = @($installed, '--service', 'run', '--core', $binaries[1], '--token-file', $tokenPath,
+                 '--xray', $binaries[2], '--interface', $interfaceName)
+  $expected = ($arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+  if ($config.PathName -cne $expected -or $config.StartMode -ne 'Auto' -or
+      (Get-ItemPropertyValue -LiteralPath $serviceKey -Name DelayedAutoStart) -ne 1 -or
+      !(Test-Path -LiteralPath $eventSource)) {
+    throw 'Unexpected service arguments, automatic startup setting or event source.'
+  }
+  # Compare the native SCM readback on the same VM without parsing localized labels.
+  $controller = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
+  $recovery = foreach ($query in 'qfailure', 'qfailureflag') {
+    $result = & $controller $query Velum
+    if ($LASTEXITCODE -ne 0 -or !$result) { throw "Cannot query SCM $query." }
+    $result
+  }
+  ConvertTo-Json -InputObject ([ordered]@{
+    command = $config.PathName; account = $config.StartName; display = $config.DisplayName
+    description = $config.Description; recovery = $recovery
+  }) -Compress
+}
+
+function Assert-RetainedToken([long]$lastWrite) {
+  if ([VelumF1Access]::FileId($tokenPath) -cne $tokenId -or
+      (Get-Item -LiteralPath $tokenPath -Force).LastWriteTimeUtc.Ticks -ne $lastWrite -or
+      (Get-FileHash -LiteralPath $tokenPath -Algorithm SHA256).Hash -cne $hashes[$tokenPath] -or
+      (Get-Acl -LiteralPath $tokenPath).Sddl -cne $descriptors[$tokenPath]) {
+    throw 'The retained service token was replaced, rewritten or given a different descriptor.'
+  }
+}
+
+function Assert-UpgradeTree([string]$daemonHash, [bool]$stopped, [hashtable]$engineHashes = $hashes) {
   $binDir = Join-Path $root 'bin'
   foreach ($path in @($root, $binDir) + $binaries + @($tokenPath)) {
     $item = Get-Item -LiteralPath $path -Force
@@ -204,7 +242,13 @@ function Assert-UpgradeTree([string]$daemonHash, [bool]$stopped) {
     Assert-ACL $path $directory ($path -eq $tokenPath)
     if ((Get-Acl -LiteralPath $path).Sddl -cne $descriptors[$path]) { throw "Descriptor changed during upgrade: $path" }
     if (!$directory) {
-      $expected = if ($path -eq $installed) { $daemonHash } else { $hashes[$path] }
+      $expected = if ($path -eq $installed) {
+        $daemonHash
+      } elseif ($path -eq $tokenPath) {
+        $hashes[$path]
+      } else {
+        $engineHashes[$path]
+      }
       if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $expected) {
         throw "Unexpected file content after upgrade: $path"
       }
@@ -233,6 +277,71 @@ function Assert-RolledBack {
     Start-Sleep -Milliseconds 250
   } while ([DateTime]::UtcNow -lt $deadline)
   throw 'SCM registration or service process survived a failed start.'
+}
+
+function Test-ConfiguredUpgrade {
+  # A real, stable interface exercises an explicit operator setting, including
+  # SCM quoting. The fixture never connects or changes an adapter.
+  $loopback = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+    Where-Object { $_.NetworkInterfaceType -eq [Net.NetworkInformation.NetworkInterfaceType]::Loopback } |
+    Select-Object -First 1
+  if (!$loopback.Name) { throw 'The SCM test requires a loopback interface.' }
+  $interfaceName = $loopback.Name
+  $lastWrite = (Get-Item -LiteralPath $tokenPath -Force).LastWriteTimeUtc.Ticks
+  $package = Join-Path $workspace 'Updated package'
+  $packageBin = Join-Path $package 'bin'
+  $updatedDaemon = Join-Path $packageBin 'velumd.exe'
+  $updatedCore = Join-Path $packageBin 'sing-box.exe'
+  $updatedXray = Join-Path $packageBin 'xray.exe'
+  New-Item -ItemType Directory -Path $package | Out-Null
+  try {
+    New-Item -ItemType Directory -Path $packageBin | Out-Null
+    [IO.File]::Copy($nextDaemon, $updatedDaemon, $false)
+    [IO.File]::Copy($nextCore, $updatedCore, $false)
+    go build -C $source -mod=readonly -buildvcs=false '-ldflags=-buildid=velum-f1-next-xray' -o $updatedXray ./testdata/f1-core
+    if ($LASTEXITCODE -ne 0) { throw 'Inert Xray fixture build failed.' }
+    $xrayHash = (Get-FileHash -LiteralPath $updatedXray -Algorithm SHA256).Hash
+    if ($xrayHash -in @($nextCoreHash, $hashes[$binaries[2]])) { throw 'Expected a distinct updated Xray image.' }
+    $updatedHashes = @{}
+    $updatedHashes[$binaries[1]] = $nextCoreHash
+    $updatedHashes[$binaries[2]] = $xrayHash
+
+    Invoke-Installer 'install' $true -interfaceName $interfaceName
+    $previous = Get-ConfiguredService $interfaceName
+    Assert-UpgradeTree ($hashes[$installed]) $false
+    # An attempted in-place update omits --interface. It must not reset it.
+    Assert-InstallRefused 'install' $updatedDaemon $alreadyInstalled $updatedCore $updatedXray
+    if ((Get-ConfiguredService $interfaceName) -cne $previous) { throw 'Refusal changed the configured service.' }
+    Invoke-Installer 'uninstall' $true
+    Assert-ServiceAbsent
+    if (Test-Path -LiteralPath $bin) { throw 'Previous package binaries survived removal.' }
+    Assert-RetainedToken $lastWrite
+
+    # Exercise sibling discovery from a complete package, as in a ZIP update.
+    # The operator must supply the intended interface again after uninstall.
+    Invoke-Installer 'install' $true $updatedDaemon -corePath '' -xrayPath '' -interfaceName $interfaceName
+    if ((Get-ConfiguredService $interfaceName) -cne $previous) { throw 'Upgrade changed the service configuration.' }
+    Assert-UpgradeTree $nextHash $false $updatedHashes
+    Assert-RetainedToken $lastWrite
+    Pass 'complete package upgrade refreshed all three images and retained explicit interface, SCM recovery settings and token'
+    Stop-Service Velum
+    (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+    Assert-UpgradeTree $nextHash $true $updatedHashes
+    Start-Service Velum
+    (Get-Service Velum).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+    if ((Get-ConfiguredService $interfaceName) -cne $previous) { throw 'SCM restart changed the service configuration.' }
+    Assert-RetainedToken $lastWrite
+    Invoke-Installer 'uninstall' $true $updatedDaemon
+    Assert-ServiceAbsent
+    if ((Test-Path -LiteralPath $bin) -or (Test-Path -LiteralPath $eventSource)) { throw 'Package or event source survived removal.' }
+    Assert-RetainedToken $lastWrite
+    Expect-Denied $tokenPath 1
+    Pass 'updated service restarted with original token, refused missing and wrong tokens, and uninstalled without granting access'
+  } finally {
+    foreach ($path in @($updatedDaemon, $updatedCore, $updatedXray, $packageBin, $package)) {
+      if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    }
+  }
 }
 
 $userName = 'VF1' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -494,6 +603,7 @@ try {
   Pass 'same-SID GUI action restored original build after explicit uninstall, original token file still authenticates'
   Invoke-Installer 'uninstall' $true
   Assert-ServiceAbsent
+  Test-ConfiguredUpgrade
   Assert-OutsideUnchanged
 } finally {
   # Only this clean VM's newly created service/tree/account may be cleaned.
