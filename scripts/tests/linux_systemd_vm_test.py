@@ -68,10 +68,12 @@ class RecoveryVMTest(unittest.TestCase):
         source.write_bytes(b'changed')
         with self.assertRaises(ValueError):
             wrapper['stage_debs'](self.root, self.packages, wrapper['RESOLVED_DEBS'])
-        proof = dict(success=True, mode='resolved-package', xray=True, passed=wrapper['RESOLVED_SCENARIOS'], wgDrops=1)
-        for scenarios in [proof['passed'], proof['passed'][:-1], wrapper['GUARD_SCENARIOS']]:
-            self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps(dict(proof, passed=scenarios)) + '\nGUEST_EXIT:0\n')
-            if scenarios == proof['passed']:
+        proof = dict(success=True, mode='resolved-package', xray=True, passed=wrapper['RESOLVED_SCENARIOS'],
+                     wgDrops=1, directDNS=0, restoredDNS=4)
+        for update in [{}, dict(passed=proof['passed'][:-1]), dict(passed=wrapper['GUARD_SCENARIOS']),
+                       dict(wgDrops=0), dict(wgDrops=True), dict(directDNS=1), dict(restoredDNS=3)]:
+            self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **update}) + '\nGUEST_EXIT:0\n')
+            if not update:
                 self.assertEqual(self.read(self.log, 'resolved-package', True), proof)
             else:
                 with self.assertRaises(SystemExit):
@@ -79,6 +81,24 @@ class RecoveryVMTest(unittest.TestCase):
 
 
 class ResolvedWireTest(unittest.TestCase):
+    def test_timeout_needs_evidence_and_no_direct_egress(self):
+        before = dict(wire=5, attempt=5, tunnel=0)
+        check = partial(resolved['check_query'], 28, None, 'tunnel', None)
+        check(set(), before, dict(before, tunnel=1))
+        for seen, changes in [(set(), {}), (set(), dict(tunnel=1, wire=6)),
+                              ({resolved['WG']}, dict(tunnel=1)), (set(), dict(attempt=6))]:
+            with self.assertRaises(AssertionError):
+                check(seen, before, {**before, **changes})
+
+    def test_tunnel_reply_cannot_mask_a_parallel_physical_query(self):
+        wg, split = resolved['WG'], resolved['SPLIT']
+        before = dict(wire=5, attempt=5, tunnel=0)
+        check = partial(resolved['check_query'], 1, wg, 'attempt', resolved['ANSWERS'][wg][1])
+        check({wg}, before, dict(before, tunnel=1))
+        for seen, changes in [({wg}, {}), ({wg, split}, dict(tunnel=1)), ({wg}, dict(tunnel=1, wire=6))]:
+            with self.assertRaises(AssertionError):
+                check(seen, before, {**before, **changes})
+
     def test_edns_questions_have_distinct_answers_and_receipts(self):
         for kind in (1, 28):
             for split in (False, True):

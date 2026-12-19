@@ -133,6 +133,17 @@ def counts(vm, *prefix):
     return result
 
 
+def check_query(kind, expected, blocked, answer, seen, before, after):
+    if answer is None:
+        assert blocked and after[blocked] > before[blocked] and not seen
+    else:
+        assert expected and answer == ANSWERS[expected][kind] and seen == {expected}
+        channel = 'tunnel' if expected == WG else 'wire'
+        assert after[channel] > before[channel]
+    if expected in (None, WG):
+        assert after['wire'] == before['wire']
+
+
 def lookup(vm, split, expected, *, blocked=None):
     for kind in (1, 28):
         query = question(secrets.token_hex(16).encode(), split, kind)
@@ -149,14 +160,7 @@ def lookup(vm, split, expected, *, blocked=None):
         after = counts(vm)
         seen = {line.split()[0] for line in RECEIPTS.read_text().splitlines() if line.endswith(' ' + query.hex())}
         print('DNS', 'split' if split else 'default', kind, answer, seen, before, after, flush=True)
-        if answer is None:
-            assert blocked and after[blocked] > before[blocked] and not seen
-        else:
-            assert expected and answer == ANSWERS[expected][kind] and seen == {expected}
-            channel = 'tunnel' if expected == WG else 'wire'
-            assert after[channel] > before[channel]
-        if expected in (None, WG):
-            assert after['wire'] == before['wire']
+        check_query(kind, expected, blocked, answer, seen, before, after)
 
 
 def test_resolved(vm, bundle):
@@ -246,8 +250,12 @@ def test_resolved(vm, bundle):
         lookup(vm, False, WG)
         assert api('disconnect', {})['state'] == 'disconnected'
         clean()
-        assert counts(vm)['wire'] == wire
+        leaked = counts(vm)['wire'] - wire
+        assert leaked == 0
         assert guard('disable')['state'] == 'disabled'
         physical()
+        controls = counts(vm)['wire'] - wire
+        assert controls >= 4
         results.append('reconnect-disconnect-unlock-restores-split-a-aaaa')
-    return {'mode': 'resolved-package', 'passed': results, 'xray': True, 'wgDrops': lost}
+    return {'mode': 'resolved-package', 'passed': results, 'xray': True,
+            'wgDrops': lost, 'directDNS': leaked, 'restoredDNS': controls}

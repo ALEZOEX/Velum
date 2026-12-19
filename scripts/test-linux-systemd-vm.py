@@ -63,7 +63,10 @@ def read_result(log, mode, xray):
     if (result.get('success') is not True or result.get('mode') != mode
             or result.get('xray') is not xray
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
-            or mode == 'resolved-package' and result.get('passed') != RESOLVED_SCENARIOS):
+            or mode == 'resolved-package' and (
+                result.get('passed') != RESOLVED_SCENARIOS
+                or any(type(result.get(key)) is not int for key in ('wgDrops', 'directDNS', 'restoredDNS'))
+                or result['wgDrops'] < 1 or result['directDNS'] != 0 or result['restoredDNS'] < 4)):
         raise SystemExit(f'VM fixture failed, inspect {log}')
     return result
 
