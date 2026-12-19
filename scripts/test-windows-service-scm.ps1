@@ -155,13 +155,29 @@ function Get-TreeSnapshot {
   # Never print the snapshot. It includes a digest of the API token.
   ConvertTo-Json -InputObject ([ordered]@{ objects = $objects }) -Depth 4 -Compress
 }
+function Get-EventSourceSnapshot {
+  if (!(Test-Path -LiteralPath $eventSource)) { return 'absent' }
+  $key = Get-Item -LiteralPath $eventSource
+  try {
+    $values = foreach ($name in ($key.GetValueNames() | Sort-Object)) {
+      [ordered]@{
+        name = $name; kind = $key.GetValueKind($name).ToString()
+        data = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+      }
+    }
+    ConvertTo-Json -InputObject ([ordered]@{
+      values = @($values); children = @($key.GetSubKeyNames() | Sort-Object)
+      acl = (Get-Acl -LiteralPath $eventSource).Sddl
+    }) -Depth 5 -Compress
+  } finally { $key.Dispose() }
+}
 function Get-RegistrationSnapshot {
   $registration = @(Get-CimInstance Win32_Service -Filter "Name='Velum'" -ErrorAction Stop |
     Select-Object Name, DisplayName, ProcessId, State, StartName, StartMode, PathName)
   $state = [ordered]@{
     service = $registration
     serviceKey = (Test-Path -LiteralPath $serviceKey)
-    eventSource = (Test-Path -LiteralPath $eventSource)
+    eventSource = (Get-EventSourceSnapshot)
   }
   ConvertTo-Json -InputObject $state -Depth 4 -Compress
 }
@@ -347,6 +363,51 @@ function Test-ConfiguredUpgrade {
   }
 }
 
+function Remove-EventSourceFixture([string]$expected) {
+  Assert-ServiceAbsent
+  if ($expected -eq 'absent' -or (Get-EventSourceSnapshot) -cne $expected) {
+    throw 'The event source changed. Preserve the disposable VM fixture.'
+  }
+  # This is the exact key created in the clean CI fixture below. DeleteSubKey
+  # refuses a subtree. Never use a recursive registry removal here.
+  [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey('SYSTEM\CurrentControlSet\Services\EventLog\Application\Velum', $true)
+  if (Test-Path -LiteralPath $eventSource) { throw 'Event fixture cleanup failed.' }
+}
+
+function Test-EventSourceOwnership {
+  if ($env:GITHUB_ACTIONS -cne 'true') { return }
+  Assert-ServiceAbsent
+  if (Test-Path -LiteralPath $eventSource) { throw 'Previous uninstall left a fresh event source.' }
+  # Same standard fields as an older alpha or another application. No installer
+  # may infer ownership from the name or those three fields.
+  New-Item -Path $eventSource | Out-Null
+  New-ItemProperty -LiteralPath $eventSource -Name CustomSource -PropertyType DWord -Value 1 | Out-Null
+  New-ItemProperty -LiteralPath $eventSource -Name EventMessageFile -PropertyType ExpandString -Value '%SystemRoot%\System32\EventCreate.exe' | Out-Null
+  New-ItemProperty -LiteralPath $eventSource -Name TypesSupported -PropertyType DWord -Value 7 | Out-Null
+  $legacy = Get-EventSourceSnapshot
+  Invoke-Installer 'install' $true
+  Assert-IdleService
+  if ((Get-EventSourceSnapshot) -cne $legacy) { throw 'Installer adopted an unmarked event source.' }
+  Invoke-Installer 'uninstall' $true
+  Remove-EventSourceFixture $legacy
+  Pass 'install and uninstall preserved a pre-existing, unmarked event source with identical standard values'
+
+  Invoke-Installer 'install' $true
+  Assert-IdleService
+  [byte[]]$generation = Get-ItemPropertyValue -LiteralPath $eventSource -Name VelumEventSourceV1
+  [byte[]]$proof = Get-ItemPropertyValue -LiteralPath $serviceKey -Name VelumEventSourceV1
+  if ($generation.Length -ne 16 -or $proof.Length -ne 56 -or
+      [Convert]::ToBase64String($generation) -cne [Convert]::ToBase64String($proof, 0, 16)) {
+    throw 'Event source is not tied to this service installation.'
+  }
+  # Keep both markers intact and change just one field after publication.
+  Set-ItemProperty -LiteralPath $eventSource -Name TypesSupported -Value 3
+  $edited = Get-EventSourceSnapshot
+  Invoke-Installer 'uninstall' $true
+  Remove-EventSourceFixture $edited
+  Pass 'uninstall preserved an event source modified after installation despite matching owner markers'
+}
+
 $userName = 'VF1' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
 $password = 'F1!aA9' + [Guid]::NewGuid().ToString('N')
 $userCreated = $false
@@ -504,6 +565,7 @@ try {
     $busy.Start()
     Invoke-Installer 'install' $false $nextDaemon 'service did not reach running state|start verified service'
     Assert-RolledBack
+    if (Test-Path -LiteralPath $eventSource) { throw 'Failed startup left an event source behind.' }
     Assert-UpgradeTree $nextHash $true
   } finally { $busy.Stop() }
   Pass 'failed upgrade start removed SCM registration and process, retained protected new files and original token'
@@ -624,6 +686,7 @@ try {
   Invoke-Installer 'uninstall' $true
   Assert-ServiceAbsent
   Test-ConfiguredUpgrade
+  Test-EventSourceOwnership
   Assert-OutsideUnchanged
 } finally {
   # Only this clean VM's newly created service/tree/account may be cleaned.
