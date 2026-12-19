@@ -572,6 +572,26 @@ void main() {
     }
   });
 
+  test('INCY review rejects inconsistent DoH endpoints', () {
+    for (final android in [false, true]) {
+      for (final remote in [
+        'https://remote.invalid/different-path',
+        'https://remote.invalid:8443/dns-query',
+        'https://198.51.100.10/dns-query',
+      ]) {
+        final raw = jsonEncode({
+          ...incyClipboardFixture,
+          'RemoteDNSDomain': remote,
+        });
+        expect(
+          () => previewRoutingImport(raw, android: android),
+          throwsFormatException,
+          reason: remote,
+        );
+      }
+    }
+  });
+
   test('INCY review requires the complete local JSON shape', () {
     final json = jsonEncode(incyClipboardFixture);
     for (final input in [
