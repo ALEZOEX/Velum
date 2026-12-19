@@ -458,7 +458,7 @@ func newTUNJournal(l *tunLease) (*tunJournal, error) {
 	boot := tunBoot()
 	previous, guarded, e := readTUNGuard(l.namespace, boot)
 	if e != nil {
-		return nil, e
+		return nil, fmt.Errorf("TUN guard: %w", e)
 	}
 	var reserved map[uint32]bool
 	if guarded {
