@@ -109,9 +109,8 @@ class VelumClient extends ChangeNotifier {
   VelumClient.android({
     required this.directory,
     required DaemonRequest request,
-    Future<String?> Function()? pickWireGuard,
+    this._pickWireGuard,
   }) : androidVpn = true,
-       _pickWireGuard = pickWireGuard,
        daemonRequest = request,
        proxyListenerProbe = null,
        apiBase = Uri(),
