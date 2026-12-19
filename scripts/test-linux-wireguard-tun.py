@@ -412,16 +412,18 @@ def isolated(long_outage):
                 route = ("default", "via", server, "dev", "lab0")
                 run("ip", "-6", "route", "add", *route)
                 cleanup.callback(run, "ip", "-6", "route", "del", *route)
+                # lab1 also owns ::3 for the direct-traffic probe. The peer
+                # must answer the new client from its configured address ::2.
+                assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
+                reply_route = ("fd00:18::4/128", "dev", "lab1", "src", server)
+                run(*net, "ip", "-6", "route", "add", *reply_route)
+                cleanup.callback(run, *net, "ip", "-6", "route", "del", *reply_route)
+                assert f"src {server}" in run(*net, "ip", "-6", "route", "get", "fd00:18::4")
                 restored = api("reconnect", {})
                 assert restored["state"] == "running" and restored["activeProfile"] == fingerprint
                 assert not restored["endpoint"]["needsReconnect"]
                 assert "src fd00:18::4" in run("ip", "-6", "route", "get", server)
-                try:
-                    proof()
-                except Exception:
-                    for prefix in ([], net):
-                        print("DIAG", prefix, run(*prefix, "ip", "-6", "neigh", "show"), flush=True)
-                    raise
+                proof()
                 http_blocked("198.18.0.3", "restored IPv6 peer route")
             print("PASS failed IPv6 reconnect retained TUN and blocked IPv4, new source restored HTTP4/6", flush=True)
 
