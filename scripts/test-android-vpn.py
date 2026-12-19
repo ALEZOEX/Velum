@@ -201,24 +201,25 @@ def label(node):
     return lines[0] if lines else ''
 
 
-def wait_ui(*labels, resource=None, system=False, timeout=30):
+def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, unique=False):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         # A window transition can make the hierarchy temporarily unavailable.
-        xml = shell(f'uiautomator dump {UI_FILE} >/dev/null && cat {UI_FILE} || true')
+        xml = shell(f'uiautomator dump {UI_FILE} >/dev/null && cat {UI_FILE}; rm -f {UI_FILE}')
         try:
             root = ET.fromstring(xml)
         except ET.ParseError:
             time.sleep(.3)
             continue
         nodes = [node for node in root.iter('node')
-                 if (node.get('package') != PACKAGE) == system]
+                 if (node.get('package') != PACKAGE) == system
+                 and (package is None or node.get('package') == package)]
         if all(any(label(node) == name for node in nodes) for name in labels):
-            for node in nodes:
-                if resource and node.get('resource-id', '').endswith(resource):
-                    return node
-                if not resource and label(node) == labels[0]:
-                    return node
+            matches = [node for node in nodes if (
+                node.get('resource-id', '').endswith(resource) if resource else label(node) == labels[0])]
+            if matches:
+                require(not unique or len(matches) == 1, 'Ambiguous UI target')
+                return matches[0]
         time.sleep(.3)
     raise Failure('Timed out waiting for ' + (resource or ', '.join(labels)))
 
