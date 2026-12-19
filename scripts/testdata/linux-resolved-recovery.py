@@ -1,5 +1,6 @@
 """Split DNS on an actual resolved stub. Only for the offline, disposable guest."""
 import contextlib
+import hashlib
 import ipaddress
 import json
 import os
@@ -36,6 +37,10 @@ def record(receipt):
         output.write(receipt + '\n')
 
 
+def fingerprint(name):
+    return hashlib.sha256(name.lower()).hexdigest()[:16]
+
+
 def trace_query(packet, host):
     # Attribute background lookups without logging arbitrary names or data.
     labels = []
@@ -54,10 +59,12 @@ def trace_query(packet, host):
     name = b'.'.join(labels)
     if name in (b'', b'_dns.resolver.arpa', b'velum-f2-disposable'):
         scope = name.decode() or '.'
+    elif re.fullmatch(rb'[0-3]\.debian\.pool\.ntp\.org', name):
+        scope = name.decode()
     elif re.fullmatch(rb'[a-f0-9]{32}\.(corp\.)?velum\.example\.org', name):
         scope = 'split' if len(labels) == 5 else 'default'
     else:
-        scope = 'other'
+        scope = 'other-' + fingerprint(name)
     print('DNS peer', host, scope, 'type', int.from_bytes(packet[offset:offset + 2], 'big'),
           'id', packet[:2].hex(), 'additional', int.from_bytes(packet[10:12], 'big'), flush=True)
 
@@ -76,10 +83,23 @@ def dns_reply(packet, host, save=record):
             query = question(nonce, split, kind)
             original = packet[12:12 + len(query)]
             if original.lower() == query:
+                # resolved learns an upstream's EDNS support from its first
+                # answer. Return a fresh empty OPT record for EDNS(0) so
+                # the resolver can finish without a downgraded retry.
+                extra = packet[12 + len(query):]
+                if packet[10:12] == b'\0\1':
+                    if (len(extra) < 11 or extra[:3] != b'\0\0\x29' or extra[6] != 0
+                            or len(extra) != 11 + int.from_bytes(extra[9:11], 'big')):
+                        return None
+                    opt = b'\0\0\x29\x04\xd0' + bytes(6)
+                elif packet[10:12] == bytes(2) and not extra:
+                    opt = b''
+                else:
+                    return None
                 data = ipaddress.ip_address(address).packed
                 save(host + ' ' + query.hex())
-                return (packet[:2] + b'\x81\x80\0\1\0\1\0\0\0\0' + original
-                        + b'\xc0\x0c' + original[-4:] + struct.pack('!IH', 0, len(data)) + data)
+                return (packet[:2] + b'\x81\x80\0\1\0\1\0\0' + packet[10:12] + original
+                        + b'\xc0\x0c' + original[-4:] + struct.pack('!IH', 0, len(data)) + data + opt)
 
 
 def parse_response(request, packet):
@@ -146,10 +166,18 @@ def monitors(vm, link):
     vm.run('nft', 'add', 'table', 'inet', 'dns_probe')
     resolver = str(pwd.getpwnam('systemd-resolve').pw_uid)
     both = ['meta', 'l4proto', '{ tcp, udp }', 'th']
-    for chain, interface, priority, match in [
-            ('attempt', link, -10, both), ('wire', link, 50, both), ('tunnel', 'velum0', 50, both),
-            ('wire_resolved', link, 50, ['meta', 'skuid', resolver, *both]),
-            ('wire_tcp', link, 50, ['tcp'])]:
+    chains = [('attempt', link, -10, both), ('wire', link, 50, both), ('tunnel', 'velum0', 50, both),
+              ('wire_resolved', link, 50, ['meta', 'skuid', resolver, *both]),
+              ('wire_tcp', link, 50, ['tcp']), ('stub', 'lo', 50, both),
+              ('stub_root', 'lo', 50, ['meta', 'skuid', '0', *both])]
+    if vm.run('systemctl', 'is-active', 'systemd-timesyncd.service', check=False) == 'active':
+        user = vm.run('systemctl', 'show', '-p', 'User', '--value', 'systemd-timesyncd.service')
+        uid = str(pwd.getpwnam(user).pw_uid)
+        chains.append(('stub_time', 'lo', 50, ['meta', 'skuid', uid, *both]))
+        for field in ('FallbackNTPServers', 'SystemNTPServers', 'ServerName'):
+            servers = vm.run('timedatectl', 'show-timesync', '-p', field, '--value', check=False)
+            print('DNS timesync', field, [fingerprint(s.encode()) for s in servers.split()], flush=True)
+    for chain, interface, priority, match in chains:
         vm.run('nft', 'add', 'chain', 'inet', 'dns_probe', chain,
                f'{{ type filter hook output priority {priority}; }}')
         vm.run('nft', 'add', 'rule', 'inet', 'dns_probe', chain, 'oifname', interface,
@@ -242,6 +270,7 @@ def test_resolved(vm, bundle):
         results.append('split-and-default-physical-a-aaaa')
         wire = counts(vm)['wire']
         lab.connect(api, profile, GLOBAL)
+        print('DNS just connected', counts(vm), flush=True)
         check_links(vm, link, True)
         lookup(vm, False, WG)
         if (ROOT / 'probe-unguarded-split').is_file():

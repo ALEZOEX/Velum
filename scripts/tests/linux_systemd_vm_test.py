@@ -114,6 +114,15 @@ class RecoveryVMTest(unittest.TestCase):
 
 
 class ResolvedWireTest(unittest.TestCase):
+    def test_trace_logs_no_arbitrary_query_name_or_optional_payload(self):
+        packet = (b'\x12\x34\x01\0\0\1' + bytes(6) + b'\x09sensitive\x06secret\0'
+                  + b'\0\1\0\1' + b'private-payload')
+        with redirect_stdout(io.StringIO()) as trace:
+            resolved['trace_query'](packet, resolved['SPLIT'])
+        self.assertIn('other-' + resolved['fingerprint'](b'sensitive.secret') + ' type 1', trace.getvalue())
+        for value in ('sensitive', 'secret', 'private-payload'):
+            self.assertNotIn(value, trace.getvalue())
+
     def test_unguarded_probe_reports_both_physical_record_types(self):
         probe = resolved['probe_unguarded_split']
         with patch.dict(probe.__globals__, counts=lambda vm: {'wire': next(values)},
@@ -153,6 +162,8 @@ class ResolvedWireTest(unittest.TestCase):
                 for host in resolved['ANSWERS']:
                     saved = []
                     packet = resolved['dns_reply'](edns, host, saved.append)
+                    self.assertEqual(packet[10:12], b'\0\1')
+                    self.assertTrue(packet.endswith(b'\0\0\x29\x04\xd0' + bytes(6)))
                     self.assertEqual(saved, [host + ' ' + query.hex()])
                     answers.add(resolved['parse_response'](request, packet))
                 self.assertEqual(len(answers), 3)
