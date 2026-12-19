@@ -453,7 +453,10 @@ if __name__ == '__main__':
     try:
         archive = BUNDLE / 'velum-linux-x64.tar.gz'
         guard = BUNDLE.parent / 'guard-qa.py'
-        if guard.is_file():
+        resolved = BUNDLE.parent / 'resolved-qa.py'
+        if resolved.is_file():
+            result = runpy.run_path(str(resolved))['test_resolved'](sys.modules[__name__], unpack_package(archive))
+        elif guard.is_file():
             result = runpy.run_path(str(guard))['test_guard'](sys.modules[__name__], unpack_package(archive))
         else:
             result = test_gui_package(archive) if archive.is_file() else test()

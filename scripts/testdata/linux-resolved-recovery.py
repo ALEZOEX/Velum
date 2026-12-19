@@ -1,0 +1,367 @@
+"""Split DNS on an actual resolved stub. Only for the offline, disposable guest."""
+import contextlib
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import runpy
+import secrets
+import socket
+import struct
+from types import SimpleNamespace
+
+ROOT = Path('/mnt/velum-f2')
+RECEIPTS = Path('/run/velum-dns-receipts')
+GLOBAL = '198.18.0.2'
+SPLIT = 'fd00:18::2'
+WG = '127.0.0.1'
+CORP = 'corp.velum.example.org'
+TUN_DNS = ['172.28.0.2', 'fdfe:7665:6c75::2']
+CLOCK = 'systemd-timesyncd.service'
+ANSWERS = {
+    GLOBAL: {1: '192.0.2.11', 28: '2001:db8::11'},
+    SPLIT: {1: '192.0.2.22', 28: '2001:db8::22'},
+    WG: {1: '192.0.2.33', 28: '2001:db8::33'},
+}
+
+
+def question(nonce, split, kind):
+    domain = b'\x04corp' if split else b''
+    return b'\x20' + nonce + domain + b'\x05velum\x07example\x03org\0' + struct.pack('!HH', kind, 1)
+
+
+def record(receipt):
+    with RECEIPTS.open('a') as output:
+        output.write(receipt + '\n')
+
+
+def fingerprint(name):
+    return hashlib.sha256(name.lower()).hexdigest()[:16]
+
+
+def trace_query(packet, host):
+    # Attribute background lookups without logging arbitrary names or data.
+    labels = []
+    offset = 12
+    while offset < len(packet):
+        size = packet[offset]
+        offset += 1
+        if not size:
+            break
+        if size > 63 or offset + size >= len(packet):
+            return
+        labels.append(packet[offset:offset + size].lower())
+        offset += size
+    if offset + 4 > len(packet):
+        return
+    name = b'.'.join(labels)
+    if name in (b'', b'_dns.resolver.arpa', b'velum-f2-disposable'):
+        scope = name.decode() or '.'
+    elif re.fullmatch(rb'[0-3]\.debian\.pool\.ntp\.org', name):
+        scope = name.decode()
+    elif re.fullmatch(rb'[a-f0-9]{32}\.(corp\.)?velum\.example\.org', name):
+        scope = 'split' if len(labels) == 5 else 'default'
+    else:
+        scope = 'other-' + fingerprint(name)
+    print('DNS peer', host, scope, 'type', int.from_bytes(packet[offset:offset + 2], 'big'),
+          'id', packet[:2].hex(), 'additional', int.from_bytes(packet[10:12], 'big'), flush=True)
+
+
+def dns_reply(packet, host, save=record):
+    # Accept a single, fresh lab question, even with an EDNS additional
+    # section. Do not copy optional data, unrelated names or credentials.
+    if save is record:
+        trace_query(packet, host)
+    nonce = packet[13:45].lower()
+    if (host not in ANSWERS or len(packet) < 45 or packet[2] & 0xf8
+            or packet[4:10] != b'\0\1' + bytes(4) or not re.fullmatch(b'[0-9a-f]{32}', nonce)):
+        return None
+    for split in (False, True):
+        for kind, address in ANSWERS[host].items():
+            query = question(nonce, split, kind)
+            original = packet[12:12 + len(query)]
+            if original.lower() == query:
+                # resolved learns an upstream's EDNS support from its first
+                # answer. Return a fresh empty OPT record for EDNS(0) so
+                # the resolver can finish without a downgraded retry.
+                extra = packet[12 + len(query):]
+                if packet[10:12] == b'\0\1':
+                    if (len(extra) < 11 or extra[:3] != b'\0\0\x29' or extra[6] != 0
+                            or len(extra) != 11 + int.from_bytes(extra[9:11], 'big')):
+                        return None
+                    opt = b'\0\0\x29\x04\xd0' + bytes(6)
+                elif packet[10:12] == bytes(2) and not extra:
+                    opt = b''
+                else:
+                    return None
+                data = ipaddress.ip_address(address).packed
+                save(host + ' ' + query.hex())
+                return (packet[:2] + b'\x81\x80\0\1\0\1\0\0' + packet[10:12] + original
+                        + b'\xc0\x0c' + original[-4:] + struct.pack('!IH', 0, len(data)) + data + opt)
+
+
+def parse_response(request, packet):
+    # Expect exactly one IN A or AAAA for our question (or a real SERVFAIL).
+    txid, flags, questions, answers, _, _ = struct.unpack_from('!6H', packet)
+    assert txid == int.from_bytes(request[:2], 'big') and flags & 0xfa00 == 0x8000
+    assert questions == 1 and packet[12:len(request)] == request[12:]
+    if flags & 15 == 2 and answers == 0:
+        return None
+    assert flags & 15 == 0 and answers == 1
+    rr = packet[len(request):]
+    owner = b'\xc0\x0c' if rr.startswith(b'\xc0\x0c') else request[12:-4]
+    assert rr.startswith(owner + request[-4:])
+    length = struct.unpack_from('!H', rr, len(owner) + 8)[0]
+    data = rr[len(owner) + 10:len(owner) + 10 + length]
+    assert len(data) == length
+    return str(ipaddress.ip_address(data))
+
+
+def configure(vm, link):
+    deb = ROOT / 'resolved-debs/systemd-resolved.deb'
+    version = vm.run('dpkg-deb', '-f', deb, 'Version')
+    for package in ('systemd', 'libsystemd-shared'):
+        assert vm.run('dpkg-query', '-W', '-f=${Version}', package) == version
+    vm.run('dpkg-deb', '-x', deb, '/')
+    vm.run('systemd-sysusers', 'systemd-resolve.conf')
+    dropin = Path('/run/systemd/resolved.conf.d/99-velum-lab.conf')
+    dropin.parent.mkdir(parents=True, exist_ok=True)
+    dropin.write_text(f'[Resolve]\nDNS={GLOBAL}\nFallbackDNS=\nLLMNR=no\nMulticastDNS=no\n'
+                      'DNSSEC=no\nDNSOverTLS=no\nCache=no\nDNSStubListener=yes\n')
+    vm.run('systemctl', 'daemon-reload')
+    vm.run('systemctl', 'reload', 'dbus.service')
+    vm.run('systemctl', 'restart', 'systemd-resolved.service')
+    vm.run('resolvectl', 'dns', link, SPLIT)
+    vm.run('resolvectl', 'domain', link, '~' + CORP)
+    vm.run('resolvectl', 'default-route', link, 'no')
+
+
+def check_links(vm, link, tun):
+    def values(command, device):
+        line = vm.run('resolvectl', command, device)
+        name, sep, value = line.partition(':')
+        assert sep and name == f'Link {socket.if_nametoindex(device)} ({device})', line
+        return value.split()
+
+    assert vm.run('systemctl', 'is-active', 'systemd-resolved.service') == 'active'
+    assert values('dns', link) == [SPLIT]
+    assert values('domain', link) == ['~' + CORP]
+    assert values('default-route', link) == ['no']
+    if tun:
+        assert values('dns', 'velum0') == TUN_DNS
+        assert values('domain', 'velum0') == ['~.']
+        assert values('default-route', 'velum0') == ['yes']
+    else:
+        assert not vm.TUN.exists()
+        for command in ('dns', 'domain', 'default-route'):
+            status = vm.run('resolvectl', command)
+            assert all(value not in status for value in ('velum0', *TUN_DNS)), status
+
+
+def monitors(vm, link):
+    # Guard runs at priority 10. Separate a blocked physical attempt from
+    # any successful egress and count both IP families, UDP and TCP.
+    vm.run('nft', 'add', 'table', 'inet', 'dns_probe')
+    resolver = str(pwd.getpwnam('systemd-resolve').pw_uid)
+    both = ['meta', 'l4proto', '{ tcp, udp }', 'th']
+    chains = [('attempt', link, -10, both), ('wire', link, 50, both), ('tunnel', 'velum0', 50, both),
+              ('wire_resolved', link, 50, ['meta', 'skuid', resolver, *both]),
+              ('wire_tcp', link, 50, ['tcp']), ('stub', 'lo', 50, both),
+              ('stub_root', 'lo', 50, ['meta', 'skuid', '0', *both])]
+    user = vm.run('systemctl', 'show', '-p', 'User', '--value', CLOCK, check=False)
+    if user:
+        uid = str(pwd.getpwnam(user).pw_uid)
+        chains.append(('stub_time', 'lo', 50, ['meta', 'skuid', uid, *both]))
+    if vm.run('systemctl', 'is-active', CLOCK, check=False) == 'active':
+        for field in ('FallbackNTPServers', 'SystemNTPServers', 'ServerName'):
+            servers = vm.run('timedatectl', 'show-timesync', '-p', field, '--value', check=False)
+            print('DNS timesync', field, [fingerprint(s.encode()) for s in servers.split()], flush=True)
+    for chain, interface, priority, match in chains:
+        vm.run('nft', 'add', 'chain', 'inet', 'dns_probe', chain,
+               f'{{ type filter hook output priority {priority}; }}')
+        vm.run('nft', 'add', 'rule', 'inet', 'dns_probe', chain, 'oifname', interface,
+               *match, 'dport', '{ 53, 853 }', 'counter')
+
+
+def counts(vm, *prefix):
+    table = json.loads(vm.run(*prefix, 'nft', '-j', 'list', 'table', 'inet', 'dns_probe'))
+    result = {}
+    for entry in table['nftables']:
+        if 'rule' in entry:
+            chain = entry['rule']['chain']
+            assert chain not in result
+            result[chain], = [expr['counter']['packets'] for expr in entry['rule']['expr'] if 'counter' in expr]
+    return result
+
+
+def check_query(kind, expected, blocked, answer, seen, before, after):
+    if answer is None:
+        assert blocked and after[blocked] > before[blocked] and not seen
+    else:
+        assert expected and answer == ANSWERS[expected][kind] and seen == {expected}
+        channel = 'tunnel' if expected == WG else 'wire'
+        assert after[channel] > before[channel]
+    if expected in (None, WG):
+        assert after['wire'] == before['wire']
+
+
+def no_physical_dns(vm, baseline, phase):
+    observed = counts(vm)
+    outgoing = observed['wire'] - baseline
+    if outgoing != 0:
+        raise RuntimeError(f'Physical DNS counter changed by {outgoing} during {phase}, current counters {observed}')
+    return outgoing
+
+
+def lookup(vm, split, expected, *, blocked=None, kinds=(1, 28)):
+    for kind in kinds:
+        query = question(secrets.token_hex(16).encode(), split, kind)
+        request = secrets.token_bytes(2) + b'\x01\0\0\1' + bytes(6) + query
+        before = counts(vm)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(4 if blocked else 10)
+            sock.connect(('127.0.0.53', 53))
+            sock.send(request)
+            try:
+                answer = parse_response(request, sock.recv(4096))
+            except TimeoutError:
+                answer = None
+        after = counts(vm)
+        seen = {line.split()[0] for line in RECEIPTS.read_text().splitlines() if line.endswith(' ' + query.hex())}
+        print('DNS', 'split' if split else 'default', kind, answer, seen, before, after, flush=True)
+        check_query(kind, expected, blocked, answer, seen, before, after)
+
+
+def probe_unguarded_split(vm):
+    leaks = []
+    for kind, label in ((1, 'A'), (28, 'AAAA')):
+        wire = counts(vm)['wire']
+        try:
+            lookup(vm, True, WG, kinds=(kind,))
+        except AssertionError:
+            if counts(vm)['wire'] <= wire:
+                raise
+            leaks.append(label)
+    if leaks:
+        raise RuntimeError(f'Physical DNS egress without guard for ~{CORP} ({", ".join(leaks)})')
+
+
+def test_resolved(vm, bundle):
+    vm.require_disposable_vm()
+    assert Path(__file__).resolve().parent == ROOT and (bundle / 'bin/xray').is_file()
+    os.environ.update(LC_ALL='C', SYSTEMD_COLORS='0')
+    lab = SimpleNamespace(**runpy.run_path(str(ROOT / 'guard-qa.py')))
+    link = lab.UPLINK
+    peer = ('ip', 'netns', 'exec', lab.PEER)
+    isolate_time = (ROOT / 'isolate-guest-time').is_file()
+    if isolate_time:
+        # A separate diagnostic control. The default run observes every
+        # background lookup from the stock guest throughout connection.
+        assert vm.run('systemctl', 'is-active', CLOCK) == 'active'
+        vm.run('systemctl', 'stop', CLOCK)
+        assert vm.run('systemctl', 'is-active', CLOCK, check=False) == 'inactive'
+    lab.setup(vm)
+    configure(vm, link)
+    monitors(vm, link)
+    RECEIPTS.touch(mode=0o600, exist_ok=False)
+    api, guard, ready = lab.install_service(vm, bundle)
+    results = []
+
+    def physical():
+        check_links(vm, link, False)
+        lookup(vm, False, GLOBAL)
+        lookup(vm, True, SPLIT)
+
+    def clean():
+        vm.wait(lambda: not vm.TUN.exists() and ready())
+        check_links(vm, link, False)
+        assert vm.snapshot() == baseline
+
+    with contextlib.ExitStack() as stack:
+        profile = lab.wg_peer(bundle / 'bin/sing-box', stack, vm.wait)
+        physical()
+        baseline = vm.snapshot()
+        results.append('split-and-default-physical-a-aaaa')
+        wire = counts(vm)['wire']
+        lab.connect(api, profile, GLOBAL)
+        print('DNS just connected', counts(vm), flush=True)
+        if isolate_time:
+            assert vm.run('systemctl', 'is-active', CLOCK, check=False) == 'inactive'
+        check_links(vm, link, True)
+        lookup(vm, False, WG)
+        if (ROOT / 'probe-unguarded-split').is_file():
+            no_physical_dns(vm, wire, 'unguarded connect and ordinary queries')
+            probe_unguarded_split(vm)
+            assert api('disconnect', {})['state'] == 'disconnected'
+            clean()
+            no_physical_dns(vm, wire, 'unguarded split queries and disconnect')
+            results.extend(['wireguard-default-a-aaaa-without-guard', 'wireguard-split-a-aaaa-without-guard'])
+            return {'mode': 'unguarded-split', 'passed': results, 'xray': True, 'isolatedGuestTime': isolate_time}
+        assert api('disconnect', {})['state'] == 'disconnected'
+        clean()
+        no_physical_dns(vm, wire, 'unguarded connect, ordinary queries and disconnect')
+        results.append('wireguard-default-a-aaaa-without-guard')
+
+        assert guard('enable', '--confirm-network-lock', '--interface', link, '--protocol',
+                     'udp', '--endpoint', GLOBAL, '--port', '51820')['state'] == 'locked'
+        if isolate_time:
+            vm.run('systemctl', 'start', CLOCK)
+            assert vm.run('systemctl', 'is-active', CLOCK) == 'active'
+        lab.connect(api, profile, GLOBAL)
+        assert guard('allow-tun')['tunPresent']
+        check_links(vm, link, True)
+        lookup(vm, False, WG)
+        # A more specific physical scope can be attempted by resolved.
+        # It must hit the guard or be intercepted and answered through WG.
+        lookup(vm, True, WG, blocked='attempt')
+        results.append('locked-wireguard-default-and-split-no-direct-dns')
+
+        original = vm.invocation(), socket.if_nametoindex('velum0')
+        vm.run(*peer, 'nft', 'add', 'table', 'inet', 'dns_probe')
+        vm.run(*peer, 'nft', 'add', 'chain', 'inet', 'dns_probe', 'loss', '{ type filter hook input priority 0; }')
+        vm.run(*peer, 'nft', 'add', 'rule', 'inet', 'dns_probe', 'loss', 'udp', 'dport', '51820', 'counter', 'drop')
+        lookup(vm, False, None, blocked='tunnel')
+        lost = counts(vm, *peer)['loss']
+        assert lost > 0
+        vm.run(*peer, 'ip', 'link', 'set', 'peer0', 'down')
+        carrier = Path('/sys/class/net') / link / 'carrier'
+        vm.wait(lambda: carrier.read_text().strip() == '0')
+        vm.run(*peer, 'nft', 'delete', 'table', 'inet', 'dns_probe')
+        lookup(vm, False, None, blocked='tunnel')
+        no_physical_dns(vm, wire, 'locked DNS and uplink loss')
+        results.append('peer-loss-and-carrier-loss-no-direct-dns')
+
+        vm.run(*peer, 'ip', 'link', 'set', 'peer0', 'up')
+        vm.run(*peer, 'ip', '-6', 'addr', 'replace', SPLIT + '/64', 'dev', 'peer0', 'nodad')
+        vm.wait(lambda: carrier.read_text().strip() == '1')
+        check_links(vm, link, True)
+        lookup(vm, False, WG)
+        assert original == (vm.invocation(), socket.if_nametoindex('velum0'))
+        assert api('status')['state'] == 'running' and guard('status')['tunPresent']
+        results.append('wireguard-dns-restored-on-same-tun')
+
+        vm.kill_cgroup()
+        vm.wait(lambda: not vm.TUN.exists() and vm.invocation() != original[0] and ready())
+        clean()
+        assert guard('recover')['state'] == 'locked'
+        lookup(vm, False, None, blocked='attempt')
+        lookup(vm, True, None, blocked='attempt')
+        results.append('cgroup-restart-removes-tun-dns-lock-survives')
+
+        lab.connect(api, profile, GLOBAL)
+        assert guard('allow-tun')['tunPresent']
+        check_links(vm, link, True)
+        lookup(vm, False, WG)
+        assert api('disconnect', {})['state'] == 'disconnected'
+        clean()
+        leaked = no_physical_dns(vm, wire, 'recovery and disconnect before unlock')
+        assert guard('disable')['state'] == 'disabled'
+        physical()
+        controls = counts(vm)['wire'] - wire
+        assert controls >= 4
+        results.append('reconnect-disconnect-unlock-restores-split-a-aaaa')
+    return {'mode': 'resolved-package', 'passed': results, 'xray': True, 'isolatedGuestTime': isolate_time,
+            'wgDrops': lost, 'directDNS': leaked, 'restoredDNS': controls}
