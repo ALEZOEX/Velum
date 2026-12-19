@@ -7,6 +7,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (-not $DisposableVM) { throw 'Explicit -DisposableVM authorization required; never run on a physical host.' }
+if ($env:GITHUB_ACTIONS -eq 'true' -and ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_JOB -cne 'daemon-windows-unit')) {
+  throw 'SCM tests in Actions require the disposable hosted Windows security job.'
+}
 $model = (Get-CimInstance Win32_ComputerSystem).Model
 if ($model -notmatch 'Virtual Machine|VMware|VirtualBox|KVM|QEMU|Virtual Platform|HVM domU') {
   throw "Refusing SCM/ACL experiments on an unrecognized VM model: $model"
@@ -15,8 +19,11 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'An elevated disposable VM is required.' }
 $root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Velum'
-if ((Get-Service Velum -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $root)) {
-  throw 'Use a clean disposable VM: existing Velum service/tree must not be touched.'
+$serviceKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\Velum'
+$eventSource = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\Velum'
+if ((Get-Service Velum -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $root) -or
+    (Test-Path -LiteralPath $serviceKey) -or (Test-Path -LiteralPath $eventSource)) {
+  throw 'Use a clean disposable VM: existing Velum service, event source or tree must not be touched.'
 }
 $daemon = (Resolve-Path -LiteralPath $DaemonBinary).Path
 $core = (Resolve-Path -LiteralPath $CoreFixture).Path
@@ -39,6 +46,24 @@ public static class VelumF1Access {
     static extern bool LogonUser(string user, string domain, string password, int type, int provider, out SafeAccessTokenHandle token);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr attrs, uint disposition, uint flags, IntPtr template);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FileInfo {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Modified;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+    public static string FileId(string path) {
+        // Read attributes only, share read/write/delete. Release the handle
+        // before invoking the installer so a sharing violation cannot help it.
+        using (var file = CreateFile(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            FileInfo info;
+            if (file.IsInvalid || !GetFileInformationByHandle(file, out info))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return info.Volume.ToString("X8") + info.IndexHigh.ToString("X8") + info.IndexLow.ToString("X8");
+        }
+    }
     public static int Probe(string user, string password, string sid, string path, uint access) {
         SafeAccessTokenHandle token;
         if (!LogonUser(user, ".", password, 2, 0, out token)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -63,11 +88,16 @@ function Pass([string]$name) { $checks.Add($name); Write-Host "PASS: $name" }
 function Assert-ServiceAbsent {
   if (Get-Service Velum -ErrorAction SilentlyContinue) { throw 'Unexpected SCM registration after refused installation.' }
 }
-function Invoke-Installer([string]$action, [bool]$success, [string]$binary = $daemon, [string]$failurePattern = '') {
+function Invoke-Installer([string]$action, [bool]$success, [string]$binary = $daemon, [string]$failurePattern = '',
+                          [string]$corePath = $core, [string]$xrayPath = $xray) {
   $arguments = @('--service', $action)
-  if ($action -eq 'install') { $arguments += @('--core', $core, '--xray', $xray) }
+  $gui = $action.StartsWith('gui-install:')
+  if ($action -eq 'install' -or $gui) { $arguments += @('--core', $corePath, '--xray', $xrayPath) }
   $output = & $binary @arguments 2>&1
   $code = $LASTEXITCODE
+  if ($gui -and !$success -and ($code -ne 1 -or ($output -join ' ') -match 'S-1-[0-9]+-')) {
+    throw 'Unexpected GUI refusal exit code or disclosure of a SID.'
+  }
   if (($code -eq 0) -ne $success) { throw "Installer $action exit=$code : $output" }
   if ($failurePattern -and (($output -join ' ') -notmatch $failurePattern)) {
     throw "Wrong refusal during $action : $output"
@@ -102,6 +132,43 @@ function Assert-OutsideUnchanged {
   if ((Get-FileHash -LiteralPath $outside).Hash -ne $outsideHash -or (Get-Acl -LiteralPath $outside).Sddl -ne $outsideSddl) {
     throw 'Foreign sentinel was modified.'
   }
+}
+function Get-TreeSnapshot {
+  $objects = @(foreach ($path in @($root, (Join-Path $root 'bin')) + $binaries + @($tokenPath)) {
+    if (!(Test-Path -LiteralPath $path)) { continue }
+    $item = Get-Item -LiteralPath $path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point during comparison.' }
+    $contents = if ($item.PSIsContainer) {
+      Get-ChildItem -LiteralPath $path -Force -Name | Sort-Object
+    } else {
+      (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    }
+    [ordered]@{
+      path = $path; id = [VelumF1Access]::FileId($path); modified = $item.LastWriteTimeUtc.Ticks
+      acl = (Get-Acl -LiteralPath $path).Sddl; contents = $contents
+    }
+  })
+  # Never print the snapshot. It includes a digest of the API token.
+  ConvertTo-Json -InputObject ([ordered]@{ objects = $objects }) -Depth 4 -Compress
+}
+function Get-RegistrationSnapshot {
+  $registration = @(Get-CimInstance Win32_Service -Filter "Name='Velum'" -ErrorAction Stop |
+    Select-Object Name, DisplayName, ProcessId, State, StartName, StartMode, PathName)
+  $state = [ordered]@{
+    service = $registration
+    serviceKey = (Test-Path -LiteralPath $serviceKey)
+    eventSource = (Test-Path -LiteralPath $eventSource)
+  }
+  ConvertTo-Json -InputObject $state -Depth 4 -Compress
+}
+function Assert-InstallRefused([string]$action, [string]$binary, [string]$failurePattern,
+                               [string]$corePath = $core, [string]$xrayPath = $xray) {
+  $tree = Get-TreeSnapshot
+  $registration = Get-RegistrationSnapshot
+  Invoke-Installer $action $false $binary $failurePattern $corePath $xrayPath
+  if ((Get-TreeSnapshot) -cne $tree) { throw 'Refusal changed the protected service tree.' }
+  if ((Get-RegistrationSnapshot) -cne $registration) { throw 'Refusal changed the service or event source.' }
+  Assert-OutsideUnchanged
 }
 function Expect-Denied([string]$path, [uint32]$access) {
   $code = [VelumF1Access]::Probe($userName, $password, $userSid, $path, $access)
@@ -199,27 +266,43 @@ try {
   [IO.File]::Copy($core, $xray, $false)
   $xrayCreated = $true
   $ownsRoot = $true
+  $installed = Join-Path $root 'bin\velumd.exe'
+  $tokenPath = Join-Path $root 'token'
+  $binaries = @('velumd.exe', 'sing-box.exe', 'xray.exe') | ForEach-Object { Join-Path $root "bin\$_" }
+  $foreignGUI = 'gui-install:' + $userSid
+  $ownGUI = 'gui-install:' + $identity.User.Value
+  $wrongIdentity = 'GUI service installation requires elevation of the same Windows account'
+  $alreadyInstalled = 'service is already installed'
+  if ($foreignGUI -ceq $ownGUI) { throw 'Expected two distinct Windows identities.' }
+  # Call the daemon directly under the actual runner identity. No RunAs,
+  # simulated UAC prompt, TUN capability or service account switch.
+  Assert-InstallRefused $foreignGUI $daemon $wrongIdentity
+  Assert-ServiceAbsent
+  if (Test-Path -LiteralPath $root) { throw 'Foreign SID created an installation tree.' }
+  Pass 'foreign GUI SID refused on clean VM before tree, token, SCM or event-source publication'
+
   Invoke-Installer 'install' $true
   $service = Get-Service Velum
   $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
   $service.Dispose()
-  $installed = Join-Path $root 'bin\velumd.exe'
   $imageArgument = $(if ($installed.Contains(' ')) { '"' + $installed + '"' } else { $installed })
-  $tokenPath = Join-Path $root 'token'
   $token = (Get-Content -LiteralPath $tokenPath -Raw).Trim()
+  $tokenId = [VelumF1Access]::FileId($tokenPath)
   $headers = @{ Authorization = "Bearer $token" }
   Assert-IdleService
   $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
   Pass 'real SCM install/start under LocalSystem; canonical path; authenticated idle API; no TUN'
 
-  Invoke-Installer 'install' $false
+  Assert-InstallRefused 'install' $daemon $alreadyInstalled
+  Assert-InstallRefused $foreignGUI $daemon $wrongIdentity
+  Assert-InstallRefused $ownGUI $daemon $alreadyInstalled
   if ((Get-CimInstance Win32_Service -Filter "Name='Velum'").ProcessId -ne $config.ProcessId) { throw 'Repeat install restarted an existing service.' }
-  Pass 'repeat installation refuses unchanged running service'
+  Assert-IdleService
+  Pass 'running service preserved on repeat install, foreign GUI SID veto precedes existing-service check'
   Stop-Service Velum
   (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
   # Test ACLs with service stopped and installer handles released, so image
   # locking/sharing restrictions cannot masquerade as access denial.
-  $binaries = @('velumd.exe', 'sing-box.exe', 'xray.exe') | ForEach-Object { Join-Path $root "bin\$_" }
   $hashes = @{}
   $descriptors = @{}
   foreach ($path in @($root, (Join-Path $root 'bin')) + $binaries + @($tokenPath)) {
@@ -261,9 +344,14 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Second daemon build failed.' }
   $nextHash = (Get-FileHash -LiteralPath $nextDaemon -Algorithm SHA256).Hash
   if ($nextHash -eq $hashes[$installed]) { throw 'Upgrade requires a distinct daemon image.' }
+  $nextCore = Join-Path $workspace 'velum-f1-next-core.exe'
+  go build -C $source -mod=readonly -buildvcs=false '-ldflags=-buildid=velum-f1-next-core' -o $nextCore ./testdata/f1-core
+  if ($LASTEXITCODE -ne 0) { throw 'Second inert fixture build failed.' }
+  $nextCoreHash = (Get-FileHash -LiteralPath $nextCore -Algorithm SHA256).Hash
+  if ($nextCoreHash -in @($hashes[$binaries[1]], $hashes[$binaries[2]])) { throw 'Expected distinct inert engine images.' }
   Pass "distinct daemon builds verified by SHA-256, initial=$($hashes[$installed]) next=$nextHash"
   $beforeUpgrade = Get-CimInstance Win32_Service -Filter "Name='Velum'"
-  Invoke-Installer 'install' $false $nextDaemon 'service is already installed'
+  Assert-InstallRefused 'install' $nextDaemon $alreadyInstalled
   if ((Get-CimInstance Win32_Service -Filter "Name='Velum'").ProcessId -ne $beforeUpgrade.ProcessId) {
     throw 'In-place upgrade replaced the running service.'
   }
@@ -271,6 +359,16 @@ try {
   Assert-IdleService
   Pass 'changed build refused in place with unchanged PID, binary hashes, token and ACLs'
 
+  Stop-Service Velum
+  (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+  Assert-InstallRefused 'install' $nextDaemon $alreadyInstalled
+  Assert-InstallRefused $ownGUI $nextDaemon $alreadyInstalled
+  Assert-InstallRefused $foreignGUI $nextDaemon $wrongIdentity
+  Assert-UpgradeTree ($hashes[$installed]) $true
+  Pass 'stopped service, NTFS identities, contents and DACLs unchanged after rejected CLI and GUI upgrades'
+  Start-Service Velum
+  (Get-Service Velum).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+  Assert-IdleService
   Invoke-Installer 'uninstall' $true
   Assert-ServiceAbsent
   if (Test-Path -LiteralPath (Join-Path $root 'bin')) { throw 'Uninstall left binary directory.' }
@@ -278,6 +376,10 @@ try {
   Assert-ACL $tokenPath $false $true
   if ((Get-FileHash -LiteralPath $tokenPath).Hash -ne $hashes[$tokenPath]) { throw 'Uninstall changed recovery token.' }
   Pass 'real SCM uninstall removes binaries and retains protected recovery token/root'
+  Assert-InstallRefused $foreignGUI $nextDaemon $wrongIdentity
+  Assert-ServiceAbsent
+  Expect-Denied $tokenPath 1
+  Pass 'foreign GUI SID cannot republish binaries or acquire access to the retained token'
 
   # Hold the daemon's exact API endpoint. The SCM must create the service
   # and attempt startup before this failure occurs. Never send a connect.
@@ -291,12 +393,16 @@ try {
   } finally { $busy.Stop() }
   Pass 'failed upgrade start removed SCM registration and process, retained protected new files and original token'
 
-  Invoke-Installer 'install' $false $daemon 'trusted existing velumd\.exe differs from source'
+  $rollbackTree = Get-TreeSnapshot
+  Assert-InstallRefused 'install' $daemon 'trusted existing velumd\.exe differs from source'
+  Assert-InstallRefused 'install' $nextDaemon 'trusted existing sing-box\.exe differs from source' $nextCore $xray
+  Assert-InstallRefused 'install' $nextDaemon 'trusted existing xray\.exe differs from source' $core $nextCore
   Assert-ServiceAbsent
   Assert-UpgradeTree $nextHash $true
-  Pass 'old build cannot silently replace a verified different image after rollback'
+  Pass 'individual daemon, sing-box and Xray mismatches after rollback leave all verified files in place'
 
   Invoke-Installer 'install' $true $nextDaemon
+  if ((Get-TreeSnapshot) -cne $rollbackTree) { throw 'Matching retry rewrote verified installation objects.' }
   Assert-IdleService
   Assert-UpgradeTree $nextHash $false
   Stop-Service Velum
@@ -361,11 +467,12 @@ try {
   } finally {
     if (Test-Path -LiteralPath $bin) { [IO.Directory]::Delete($bin) }
   }
-  Invoke-Installer 'install' $true
+  Invoke-Installer $ownGUI $true
   (Get-Service Velum).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
   Assert-IdleService
   Assert-UpgradeTree ($hashes[$installed]) $false
-  Pass 'original build restored after explicit uninstall and fixture correction, original token still authenticates'
+  if ([VelumF1Access]::FileId($tokenPath) -cne $tokenId) { throw 'Service upgrade replaced the retained token file.' }
+  Pass 'same-SID GUI action restored original build after explicit uninstall, original token file still authenticates'
   Invoke-Installer 'uninstall' $true
   Assert-ServiceAbsent
   Assert-OutsideUnchanged
@@ -389,7 +496,7 @@ try {
   if ($userCreated) { Remove-LocalUser -Name $userName }
   $password = $null
   if (Test-Path -LiteralPath $workspace) {
-    foreach ($name in @('sentinel.txt', 'access-control.txt', 'velum-f1-next.exe')) {
+    foreach ($name in @('sentinel.txt', 'access-control.txt', 'velum-f1-next.exe', 'velum-f1-next-core.exe')) {
       $path = Join-Path $workspace $name
       if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
