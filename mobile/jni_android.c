@@ -62,6 +62,18 @@ JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_geodata(JNIEnv *env, jobject 
     return result;
 }
 
+JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_wireGuardEndpoint(JNIEnv *env, jobject self, jbyteArray body) {
+    jsize n = body ? (*env)->GetArrayLength(env, body) : 0;
+    if (n <= 0 || n > (64 << 10)) return (*env)->NewStringUTF(env, "");
+    jbyte *data = (*env)->GetByteArrayElements(env, body, NULL);
+    if (!data) return NULL;
+    char *authority = velumWireGuardEndpoint((char *)data, n);
+    (*env)->ReleaseByteArrayElements(env, body, data, JNI_ABORT);
+    jstring result = (*env)->NewStringUTF(env, authority);
+    free(authority);
+    return result;
+}
+
 JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_endpoint(JNIEnv *env, jobject self, jbyteArray body) {
     jsize n = (*env)->GetArrayLength(env, body);
     jbyte *data = (*env)->GetByteArrayElements(env, body, NULL);

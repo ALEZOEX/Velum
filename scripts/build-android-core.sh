@@ -33,6 +33,7 @@ build() {
   go version -m "$dest/libvelum.so" | grep -F $'\tdep\tgithub.com/xtls/xray-core\t'
   go version -m "$dest/libvelum.so" | grep -F $'\tdep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\t'
   "$toolchain/llvm-nm" -D "$dest/libvelum.so" | grep ' T Java_app_velum_VpnEngine_start$'
+  "$toolchain/llvm-nm" -D "$dest/libvelum.so" | grep ' T Java_app_velum_VpnEngine_wireGuardEndpoint$'
 }
 build arm64-v8a arm64 aarch64-linux-android
 build x86_64 amd64 x86_64-linux-android
