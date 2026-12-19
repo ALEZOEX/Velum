@@ -3,10 +3,12 @@ import hashlib
 import json
 import os
 import pwd
+import runpy
 import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import time
 import urllib.error
@@ -133,8 +135,7 @@ def kill_cgroup():
     run('systemctl', 'kill', '--kill-whom=all', '--signal=SIGKILL', 'velum.service')
 
 
-def test_gui_package(archive):
-    """Run the packaged service scripts only after matching the controller's exact request."""
+def unpack_package(archive):
     directory = Path('/opt/Velum QA')
     directory.mkdir(mode=0o755)
     with tarfile.open(archive, 'r:gz') as package:
@@ -144,6 +145,12 @@ def test_gui_package(archive):
         package.extractall(directory, filter='data')
     bundle = directory / 'bundle'
     assert (bundle / 'velum').is_file()
+    return bundle
+
+
+def test_gui_package(archive):
+    """Run the packaged service scripts only after matching the controller's exact request."""
+    bundle = unpack_package(archive)
     probe = bundle / 'gui-qa'
     assert not probe.exists()
     shutil.copy(BUNDLE / 'gui-qa', probe)
@@ -445,11 +452,16 @@ if __name__ == '__main__':
     require_disposable_vm()
     try:
         archive = BUNDLE / 'velum-linux-x64.tar.gz'
-        result = test_gui_package(archive) if archive.is_file() else test()
+        guard = BUNDLE.parent / 'guard-qa.py'
+        if guard.is_file():
+            result = runpy.run_path(str(guard))['test_guard'](sys.modules[__name__], unpack_package(archive))
+        else:
+            result = test_gui_package(archive) if archive.is_file() else test()
         result.update(systemd=run('systemctl', '--version').splitlines()[0],
                       kernel=run('uname', '-r'), os=Path('/etc/os-release').read_text())
         print('VELUM_SYSTEMD_RESULT:' + json.dumps({'success': True, **result}), flush=True)
     except BaseException as e:
-        print(run('journalctl', '-u', 'velum.service', '--no-pager', '-n', '100', check=False), flush=True)
+        if not (BUNDLE.parent / 'guard-qa.py').exists():
+            print(run('journalctl', '-u', 'velum.service', '--no-pager', '-n', '100', check=False), flush=True)
         print('VELUM_SYSTEMD_RESULT:' + json.dumps({'success': False, 'error': repr(e)}), flush=True)
         raise

@@ -1,0 +1,259 @@
+"""WireGuard + nftables exercise for test-linux-systemd-vm.py, never the host."""
+import base64
+import contextlib
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import selectors
+import socket
+import struct
+import subprocess
+import sys
+import urllib.request
+
+ROOT = Path('/mnt/velum-f2')
+PEER = 'velum-lab'
+UPLINK = 'f2uplink'
+ENDPOINTS = ('198.18.0.2', '198.18.0.3')
+DNS_NAME = b'\x05velum\x07invalid\0'
+
+
+def exchange():
+    # Only the second network namespace of this disposable, NIC-less guest.
+    if (not __debug__ or os.geteuid() != 0 or Path(__file__).parent != ROOT
+            or not os.statvfs(ROOT).f_flag & os.ST_RDONLY
+            or Path('/run/velum-f2-disposable').read_text().strip() != 'no-host-network'
+            or os.path.samefile('/proc/self/ns/net', '/proc/1/ns/net')
+            or {n for _, n in socket.if_nameindex()} != {'lo', 'peer0'}):
+        raise SystemExit('Expected the disposable peer')
+    with selectors.DefaultSelector() as selector, contextlib.ExitStack() as stack:
+        for host in ('127.0.0.1', '::1', *ENDPOINTS, 'fd00:18::2'):
+            for kind, port in ((socket.SOCK_DGRAM, 53), (socket.SOCK_DGRAM, 8081), (socket.SOCK_STREAM, 8080)):
+                family = socket.AF_INET6 if ':' in host else socket.AF_INET
+                sock = stack.enter_context(socket.socket(family, kind))
+                sock.bind((host, port))
+                if kind == socket.SOCK_STREAM:
+                    sock.listen()
+                selector.register(sock, selectors.EVENT_READ, port)
+        Path('/run/velum-peer-ready').touch(exist_ok=False)
+        while True:
+            for key, _ in selector.select():
+                sock, port = key.fileobj, key.data
+                if port == 8080:
+                    conn, _ = sock.accept()
+                    with conn:
+                        conn.settimeout(4)
+                        with conn.makefile('rb') as request:
+                            path = request.readline(200).split()[1]
+                            while request.readline(2048).strip():
+                                pass
+                        answer = sock.getsockname()[0].encode() + path
+                        conn.sendall(b'HTTP/1.0 200 OK\r\n\r\n' + answer)
+                    continue
+                request, source = sock.recvfrom(1024)
+                if port == 53:
+                    if request[12:-4] != DNS_NAME:
+                        continue
+                    size = 4 if request[-4:-2] == b'\0\1' else 16
+                    reply = (request[:2] + b'\x81\x80\0\1\0\1\0\0\0\0' + request[12:]
+                             + b'\xc0\x0c' + request[-4:] + struct.pack('!IH', 0, size) + b'\x77' * size)
+                else:
+                    reply = sock.getsockname()[0].encode() + request
+                sock.sendto(reply, source)
+
+
+def proof(target, receiver):
+    nonce = secrets.token_hex(16).encode()
+    expected = receiver.encode() + b'/' + nonce
+    client = http.client.HTTPConnection(target, 8080, timeout=12)
+    try:
+        client.request('GET', '/' + nonce.decode())
+        response = client.getresponse()
+        assert response.status == 200 and response.read(200) == expected
+    finally:
+        client.close()
+    family = socket.AF_INET6 if ':' in target else socket.AF_INET
+    with socket.socket(family, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(8)
+        sock.connect((target, 8081))
+        sock.send(b'/' + nonce)
+        assert sock.recv(200) == expected
+
+
+def tunnel_proof():
+    for ip, origin in [('10.77.0.1', '127.0.0.1'), ('fd20::1', '::1')]:
+        proof(ip, origin)
+    # This resolver is outside AllowedIPs. The DNS policy has to intercept
+    # the request and route it to 10.77.0.1 through WireGuard.
+    for qtype, length in [(1, 4), (28, 16)]:
+        question = (secrets.token_bytes(2) + b'\x01\0\0\1' + bytes(6)
+                    + DNS_NAME + struct.pack('!HH', qtype, 1))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(6)
+            sock.connect(('203.0.113.53', 53))
+            sock.send(question)
+            answer = sock.recv(2048)
+            assert answer[:2] == question[:2] and answer[2] & 128 and answer[3] & 15 == 0
+            assert answer[6:8] == b'\0\1' and b'\x77' * length in answer[12:]
+
+
+def blocked(retired=None):
+    # A refused/absent origin or an unanswered ARP request is insufficient.
+    for family, host in [(socket.AF_INET, ENDPOINTS[0]), (socket.AF_INET6, 'fd00:18::2')]:
+        for port in (53, 8081, *([51820] if host == retired else [])):
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, UPLINK.encode() + b'\0')
+                try:
+                    sock.sendto(b'direct', (host, port))
+                except PermissionError:
+                    continue
+                raise AssertionError('Physical datagram escaped guard')
+
+
+def setup(vm):
+    # Extract the pinned binaries only. Do not start nftables.service or
+    # run package maintainer scripts. The entire disk overlay is disposable.
+    for path in sorted((ROOT / 'nft-debs').glob('*.deb')):
+        vm.run('dpkg-deb', '-x', path, '/')
+    vm.run('nft', '--version')
+    vm.run('ip', 'netns', 'add', PEER)
+    vm.run('ip', 'link', 'add', UPLINK, 'type', 'veth', 'peer', 'name', 'peer0', 'netns', PEER)
+    for peer, device, suffix in [(False, UPLINK, '1'), (True, 'peer0', '2')]:
+        cmd = ['ip', '-n', PEER] if peer else ['ip']
+        vm.run(*cmd, 'link', 'set', device, 'up')
+        vm.run(*cmd, 'addr', 'add', '198.18.0.' + suffix + '/24', 'dev', device)
+        vm.run(*cmd, '-6', 'addr', 'add', 'fd00:18::' + suffix + '/64', 'dev', device, 'nodad')
+    vm.run('ip', '-n', PEER, 'addr', 'add', ENDPOINTS[1] + '/24', 'dev', 'peer0')
+    vm.run('ip', '-n', PEER, 'link', 'set', 'lo', 'up')
+    for family, gateway in [('-4', ENDPOINTS[0]), ('-6', 'fd00:18::2')]:
+        vm.run('ip', family, 'route', 'add', 'default', 'via', gateway)
+        vm.run('ip', family, 'rule', 'add', 'pref', '9000', 'table', '2022')
+    vm.wait(lambda: 'tentative' not in vm.run('ip', '-6', 'addr', 'show', 'dev', UPLINK))
+    vm.run('nft', 'add', 'table', 'inet', 'other_vpn')
+    vm.run('nft', 'add', 'chain', 'inet', 'other_vpn', 'user_rules')
+
+
+def wg_peer(core, stack, wait):
+    def generate():
+        output = subprocess.check_output([core, 'generate', 'wg-keypair'], text=True, timeout=5)
+        return [line.split(': ', 1)[1] for line in output.splitlines()]
+
+    server, public = generate()
+    client, allowed = generate()
+    psk = base64.b64encode(secrets.token_bytes(32)).decode()
+    config = {
+        'log': {'disabled': True},
+        'endpoints': [{
+            'type': 'wireguard', 'tag': 'peer', 'system': False, 'listen_port': 51820,
+            'address': ['10.77.0.1/32', 'fd20::1/128'], 'private_key': server,
+            'peers': [{'public_key': allowed, 'pre_shared_key': psk,
+                       'allowed_ips': ['10.77.0.2/32', 'fd20::2/128']}],
+        }],
+        'outbounds': [{'type': 'direct', 'tag': 'local'}], 'route': {'final': 'local'},
+    }
+    prefix = ['ip', 'netns', 'exec', PEER]
+    for args, content in [([sys.executable, '-I', __file__, '--peer'], None),
+                          ([core, 'run', '-c', 'stdin'], json.dumps(config).encode())]:
+        child = stack.enter_context(subprocess.Popen([*prefix, *args], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL))
+        stack.callback(child.kill)
+        with child.stdin:
+            if content:
+                child.stdin.write(content)
+    wait(lambda: Path('/run/velum-peer-ready').exists() and
+         ':51820 ' in subprocess.check_output([*prefix, 'ss', '-unl'], text=True))
+
+    def profile(ip):
+        return (f'[Interface]\nPrivateKey={client}\nAddress=10.77.0.2/32,fd20::2/128\nDNS=10.77.0.1\n'
+                f'[Peer]\nPublicKey={public}\nPresharedKey={psk}\nEndpoint={ip}:51820\n'
+                'AllowedIPs=10.77.0.1/32,fd20::1/128\n')
+    return profile
+
+
+def test_guard(vm, bundle):
+    vm.require_disposable_vm()
+    assert Path(__file__).resolve().parent == ROOT and (bundle / 'bin/xray').is_file()
+    setup(vm)
+    user, original = vm.gui_token()
+    vm.POLICY.parent.mkdir(parents=True, exist_ok=True)
+    vm.run(bundle / 'scripts/install-linux-service.sh', '--interface', UPLINK,
+           '--user', user.pw_name, '--token-file', original)
+    assert (vm.CONFIG / 'token').read_bytes() == original.read_bytes()
+    auth = {'Authorization': 'Bearer ' + original.read_text().strip(), 'Content-Type': 'application/json'}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def api(path, body=None):
+        request = urllib.request.Request('http://127.0.0.1:27841/v1/' + path,
+                                         None if body is None else json.dumps(body).encode(), auth)
+        with opener.open(request, timeout=20) as response:
+            return json.load(response)
+
+    def guard(*args):
+        return json.loads(vm.run(sys.executable, '-I', '-S', bundle / 'scripts/linux-guard/velum_guard.py', *args))
+
+    def ready():
+        status = api('status')
+        return status['state'] == 'disconnected' and status['serviceMode'] == 'systemd' and status['tunAllowed']
+
+    def foreign():
+        return vm.run('nft', '-jan', 'list', 'table', 'inet', 'other_vpn')
+
+    results = []
+    vm.wait(ready)
+    with contextlib.ExitStack() as stack:
+        profile = wg_peer(bundle / 'bin/sing-box', stack, vm.wait)
+        proof(ENDPOINTS[0], ENDPOINTS[0])
+        proof('fd00:18::2', 'fd00:18::2')
+        baseline, nft = vm.snapshot(), foreign()
+        for ip in ENDPOINTS:
+            # A wildcard peer socket can otherwise respond from the first
+            # address, which is deliberately no longer the permitted endpoint.
+            vm.run('ip', '-n', PEER, 'route', 'replace', '198.18.0.1/32', 'dev', 'peer0', 'src', ip)
+            route = vm.run('ip', '-n', PEER, 'route', 'get', '198.18.0.1')
+            assert 'src ' + ip in route
+            cmd = ['enable', '--confirm-network-lock'] if ip == ENDPOINTS[0] else ['set-endpoint']
+            state = guard(*cmd, '--interface', UPLINK, '--protocol', 'udp', '--endpoint', ip, '--port', '51820')
+            assert state['state'] == 'locked' and state['endpoint'] == ip and not state['tunPresent']
+            retired = ENDPOINTS[0] if ip != ENDPOINTS[0] else None
+            blocked(retired)
+            authority = ip + ':51820'
+            conf = profile(ip)
+            assert api('wireguard', {'config': conf}) == {'endpoint': authority}
+            encoded = base64.urlsafe_b64encode(conf.encode()).decode().rstrip('=')
+            uri = 'wireguard://' + authority + '/' + encoded
+            active = hashlib.sha256(uri.encode()).hexdigest()[:16]
+            status = api('connect', {'uri': uri, 'settings': {'mode': 'tun', 'ipv6': True}})
+            assert status['activeProfile'] == active and status['state'] == 'running'
+            assert guard('allow-tun')['tunPresent']
+            tunnel_proof()
+            blocked(retired)
+            results.append('wireguard-' + cmd[0] + '-http-udp-ipv4-ipv6-dns')
+            if ip == ENDPOINTS[0]:
+                previous = vm.invocation()
+                vm.kill_cgroup()
+                vm.wait(lambda: not vm.TUN.exists())
+                blocked()
+                vm.wait(lambda: vm.invocation() != previous and ready())
+                assert guard('recover')['state'] == 'locked'
+                blocked()
+                results.append('lock-survived-cgroup-sigkill-and-restart')
+            else:
+                assert api('disconnect', {})['state'] == 'disconnected'
+                vm.wait(ready)
+                vm.run(vm.BASE / 'uninstall-service.sh')
+                assert not any(path.exists() for path in (vm.BASE, vm.CONFIG, vm.UNIT, vm.POLICY))
+                blocked()
+            assert vm.snapshot() == baseline and foreign() == nft
+        assert guard('disable')['state'] == 'disabled'
+        assert guard('status')['state'] == 'disabled'
+        proof(ENDPOINTS[0], ENDPOINTS[0])
+        proof('fd00:18::2', 'fd00:18::2')
+        assert vm.snapshot() == baseline and foreign() == nft
+        results.append('lock-survived-uninstall-explicit-unlock-and-foreign-resources')
+    return {'mode': 'guard-package', 'passed': results, 'xray': True}
+
+
+if __name__ == '__main__' and sys.argv[1:] == ['--peer']:
+    exchange()

@@ -93,11 +93,56 @@ Serial getty is masked only in the guest so it cannot interrupt the serial
 test output. Network wait-online can time out during boot because the VM has
 no external interface.
 
-These checks cover the authenticated daemon API, local process lifecycle and
+The `--core` checks cover the authenticated daemon API, local process lifecycle and
 kernel network state. The example endpoints have no remote VPN servers.
 For actual traffic through local test servers use `make test-network` in its
 separate network namespaces. This VM also leaves GUI interaction, interactive
 Polkit authorization, desktop DNS and other operating systems untested.
+
+## Packaged WireGuard, nftables and systemd
+
+The separate `--guard-package` mode boots the same offline guest. Prepare a
+trusted Linux package with the [desktop build procedure](packaging.md) and
+verify its SHA-256. Use the same `work` and `image` variables as above.
+Download the following amd64 files as an ordinary user. Do not install
+these packages on the host.
+
+```sh
+set -eu
+mkdir "$work/nft-debs"
+while read -r name path; do
+  curl -fsS --proto '=https' --max-filesize 2000000 \
+    "https://deb.debian.org/debian/pool/main/$path" -o "$work/nft-debs/$name.deb"
+done <<'PACKAGES'
+libbsd0 libb/libbsd/libbsd0_0.12.2-2_amd64.deb
+libedit2 libe/libedit/libedit2_3.1-20250104-1_amd64.deb
+libjansson4 j/jansson/libjansson4_2.14-2+b3_amd64.deb
+libmd0 libm/libmd/libmd0_1.1.0-2+b1_amd64.deb
+libnftables1 n/nftables/libnftables1_1.1.3-1_amd64.deb
+nftables n/nftables/nftables_1.1.3-1_amd64.deb
+PACKAGES
+python3 -I scripts/test-linux-systemd-vm.py --image "$work/$image" \
+  --guard-package dist/velum-linux-x64.tar.gz --nft-debs "$work/nft-debs" \
+  --log "$work/velum-guard.log"
+```
+
+The wrapper checks all six packages against SHA-256 values from the signed
+Debian trixie index of 2026-11-21. If mirrors rotate the files, use a Debian
+snapshot with matching hashes. Review new pins against signed metadata
+before upgrading. The guest extracts the packages without running their
+installer scripts or starting nftables.service.
+
+The installed systemd service opens a real TUN. A second network namespace
+in the VM hosts the WireGuard peer and answers only local test traffic.
+The guest checks new HTTP and UDP payloads over both address families,
+DNS A and AAAA interception, and explicit refusal of physical UDP sends
+to the test origins and DNS port. It kills the entire service cgroup, waits
+for an automatic restart, recovers the lock and switches to another peer IP.
+The retired peer must lose its UDP exception. Uninstall must leave the guard
+in place until explicit administrative unlock. The final physical probes,
+foreign nftables table, routes and policy rules are compared with the
+baseline. The guest does not test a reboot, desktop DNS integration or
+persistence of ephemeral firewall objects across a reboot.
 
 ## Verification record
 

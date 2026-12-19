@@ -1,5 +1,6 @@
 """Run installer and TUN recovery tests in a disposable, NIC-less QEMU VM."""
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -9,6 +10,50 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Exact Debian 13.8 packages for the NIC-less guest. SHA256 from the signed
+# trixie/main amd64 package index, 2026-11-21. Never install on the host.
+NFT_DEBS = {
+    'libbsd0': 'e5a85986fa6bec3307ab1bc860736b478b331882bc45e17675a7bdf88eecb43a',
+    'libedit2': 'b002ea172b9c1e34a67bc497c523c67bb74c3f0a4e98113cb083990a1f1d3bfe',
+    'libjansson4': '60707a62fe6c1228c3389b12a13ca4efd76defc5532473e547a29e99cf7d2a6e',
+    'libmd0': '7244ec3839b61fac0c1884fe08aaa040f26e8f1f35f1f5d3482eacefd30d1b44',
+    'libnftables1': 'c7cbee3dce8452ae5c3c4269f6f52e96b896d36a46ea3c490e0e11e8ff359896',
+    'nftables': '2ddfa61baaf3a76e2c499db9e521ba6affb226f85af0b6fef739f346ac5f0c39',
+}
+GUARD_SCENARIOS = [
+    'wireguard-enable-http-udp-ipv4-ipv6-dns',
+    'lock-survived-cgroup-sigkill-and-restart',
+    'wireguard-set-endpoint-http-udp-ipv4-ipv6-dns',
+    'lock-survived-uninstall-explicit-unlock-and-foreign-resources',
+]
+
+
+def stage_nft(source, destination):
+    destination.mkdir()
+    for package, digest in NFT_DEBS.items():
+        name = package + '.deb'
+        path = source / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+            raise ValueError(f'Expected a regular Debian package {name}')
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f'Unexpected SHA-256 for {name}')
+        (destination / name).write_bytes(data)
+
+
+def read_result(log, mode, xray):
+    lines = log.read_text(errors='replace').splitlines()
+    results = [line for line in lines if line.startswith('VELUM_SYSTEMD_RESULT:')]
+    exits = [line for line in lines if line.startswith('GUEST_EXIT:')]
+    if len(results) != 1 or exits != ['GUEST_EXIT:0']:
+        raise SystemExit(f'Expected one VM result and successful guest exit, inspect {log}')
+    result = json.loads(results[0].split(':', 1)[1])
+    if (result.get('success') is not True or result.get('mode') != mode
+            or result.get('xray') is not xray
+            or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS):
+        raise SystemExit(f'VM fixture failed, inspect {log}')
+    return result
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -16,6 +61,8 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--core', type=Path, help='Statically built pinned FD core for TUN recovery')
     mode.add_argument('--gui-package', type=Path, help='Test the GUI controller with a trusted Linux tar.gz and mocked pkexec')
+    mode.add_argument('--guard-package', type=Path, help='Exercise the packaged guard and WireGuard with real systemd')
+    parser.add_argument('--nft-debs', type=Path, help='Directory with verified Debian nftables packages for --guard-package')
     parser.add_argument('--daemon', type=Path, help='Statically built Linux daemon, required with --core')
     parser.add_argument('--xray', type=Path, help='Exercise the XHTTP companion on profile switch')
     parser.add_argument('--log', required=True, type=Path)
@@ -25,12 +72,15 @@ def main():
 
     if args.core and not args.daemon:
         parser.error('--core requires --daemon')
-    if args.gui_package and (args.daemon or args.xray):
-        parser.error('--gui-package uses only binaries from the archive')
+    if not args.core and (args.daemon or args.xray):
+        parser.error('Package checks use only binaries from the archive')
+    if bool(args.nft_debs) != bool(args.guard_package):
+        parser.error('Use --guard-package and --nft-debs together')
 
     image = args.image.resolve(strict=True)
     probe = ROOT / 'scripts/testdata/linux_gui_vm.dart'
-    bundle = {'velum-linux-x64.tar.gz': args.gui_package} if args.gui_package else {
+    package = args.gui_package or args.guard_package
+    bundle = {'velum-linux-x64.tar.gz': package} if package else {
         'bin/sing-box': args.core,
         'bin/velumd': args.daemon,
         'scripts/install-linux-service.sh': ROOT / 'scripts/install-linux-service.sh',
@@ -45,6 +95,9 @@ def main():
     inputs = [image, fixture, *bundle.values()]
     if args.gui_package:
         inputs.append(probe)
+    if args.guard_package:
+        guard_fixture = ROOT / 'scripts/testdata/linux-guard-recovery.py'
+        inputs.extend([guard_fixture, *(args.nft_debs / (key + '.deb') for key in NFT_DEBS)])
     if args.log.exists() and any(args.log.samefile(path) for path in inputs):
         parser.error('The diagnostic log must not overwrite an input file')
 
@@ -57,6 +110,9 @@ def main():
             shutil.copy(source.resolve(strict=True), dest)
         if args.gui_package:
             subprocess.run(['dart', 'compile', 'exe', str(probe), '-o', str(seed / 'bundle/gui-qa')], check=True)
+        if args.guard_package:
+            stage_nft(args.nft_debs, seed / 'nft-debs')
+            shutil.copyfile(guard_fixture, seed / 'guard-qa.py')
         shutil.copyfile(fixture, seed / 'recovery.py')
         (seed / 'meta-data').write_text('instance-id: velum-f2-systemd\nlocal-hostname: velum-f2-disposable\n')
         (seed / 'network-config').write_text('version: 2\nethernets: {}\n')
@@ -84,16 +140,9 @@ runcmd:
                 '-drive', 'file=seed.iso,media=cdrom,readonly=on',
             ], cwd=work, stdout=log, stderr=subprocess.STDOUT, timeout=240, check=True)
 
-    lines = args.log.read_text(errors='replace').splitlines()
-    results = [line for line in lines if line.startswith('VELUM_SYSTEMD_RESULT:')]
-    if len(results) != 1:
-        raise SystemExit(f'Expected one VM test result, inspect {args.log}')
-    result = json.loads(results[0].split(':', 1)[1])
+    expected = 'guard-package' if args.guard_package else 'gui-package' if args.gui_package else 'tun-recovery'
+    result = read_result(args.log, expected, bool(package or args.xray))
     print(json.dumps(result, indent=2))
-    expected = 'gui-package' if args.gui_package else 'tun-recovery'
-    if (result['success'] is not True or 'GUEST_EXIT:0' not in lines or result.get('mode') != expected
-            or result.get('xray') != bool(args.gui_package or args.xray)):
-        raise SystemExit(f'VM fixture failed, inspect {args.log}')
 
 
 if __name__ == '__main__':
