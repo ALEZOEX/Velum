@@ -462,7 +462,8 @@ class VelumVpnService : VpnService() {
             if (!current(id)) return
             val state = Snapshot("running", "", candidate.fingerprint, SystemClock.elapsedRealtime(), startTraffic())
             message = "Не удалось сохранить параметры восстановления."
-            if (!candidate.persist(desired, saved) { current(id) }) return
+            val forget = { revokePending || generation.forgotten(id) }
+            if (!candidate.persist(desired, saved, forget) { current(id) }) return
             active = Active(body, network, ip, index, state)
             desired = candidate
             retry.resetBackoff()
@@ -552,15 +553,11 @@ class VelumVpnService : VpnService() {
     }
 
     private fun finishSession(reply: MethodChannel.Result?, revoked: Boolean) {
-        val id = generation.advance()
-        worker.execute {
-            // Revocation must also invalidate the sticky request if Android
-            // destroys this instance before the worker gets to run.
-            if (revoked) saved.clear()
+        generation.forget(worker, clear = { saved.clear() }, release = {
+            desired = null
+            release()
+        }) { id ->
             if (current(id)) {
-                desired = null
-                release()
-                if (!revoked) saved.clear()
                 snapshot = if (revoked) Snapshot("error", "Разрешение VPN отозвано.") else Snapshot()
                 record(if (revoked) "Разрешение VPN отозвано" else "VPN отключён")
             }
@@ -579,10 +576,10 @@ class VelumVpnService : VpnService() {
         revokePending = true
         main.post {
             if (owner !== this) return@post
-            revokePending = false
             pending?.reply?.error("permission_denied", "Разрешение VPN отозвано.", null)
             pending = null
             finishSession(null, true)
+            revokePending = false
         }
     }
 

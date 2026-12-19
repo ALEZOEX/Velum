@@ -12,8 +12,8 @@ trap 'rm -rf -- "$out"' EXIT
 java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     -no-stdlib -no-reflect -cp "${stdlib[0]}" -d "$out" \
     app/src/main/kotlin/app/velum/{SessionTraffic,Recovery}.kt \
-    app/src/test/kotlin/app/velum/{SessionTraffic,Recovery,NotificationStop}Test.kt
-for test in SessionTraffic Recovery NotificationStop; do
+    app/src/test/kotlin/app/velum/{SessionTraffic,Recovery,NotificationStop,SessionStorage}Test.kt
+for test in SessionTraffic Recovery NotificationStop SessionStorage; do
     java -cp "$out:${stdlib[0]}" "app.velum.${test}TestKt"
     echo "PASS: $test"
 done

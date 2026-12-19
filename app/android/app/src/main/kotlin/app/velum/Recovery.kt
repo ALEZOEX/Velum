@@ -1,5 +1,10 @@
 package app.velum
 
+import java.io.DataInputStream
+import java.io.InputStream
+import java.nio.charset.CharacterCodingException
+import java.util.concurrent.Executor
+
 /** A queued notification action can outlive the tunnel and even its service. */
 internal enum class NotificationStop {
     END_SESSION, KEEP_STICKY, STOP_IDLE;
@@ -41,8 +46,28 @@ internal enum class Recovery {
 /** Only the main looper advances the generation. The worker reads it during retries and handoffs. */
 internal class SessionGeneration {
     private var sequence = 0L
+    @Volatile private var forgottenThrough = -1L
     @Volatile var current = 0L
         private set
+
+    // Unlike another connection attempt, disconnect/revoke forbids restoring
+    // the previous request if it interrupts an in-flight write.
+    fun forget(worker: Executor, clear: () -> Unit, release: () -> Unit, done: (Long) -> Unit) {
+        forgottenThrough = current
+        val id = advance()
+        // The same serial worker owns every start. Even if a new start is
+        // accepted now, both cleanup steps must precede its first attempt.
+        worker.execute {
+            try {
+                clear()
+            } finally {
+                release()
+            }
+            done(id)
+        }
+    }
+
+    fun forgotten(id: Long) = id <= forgottenThrough
 
     fun advance(dispatch: (Long) -> Boolean = { true }): Long {
         // Never reuse an operation ID, even if Android rejected the start.
@@ -76,8 +101,24 @@ internal class RetrySchedule {
     }
 }
 
+internal const val MAX_SESSION_CHARS = 1_048_576
+
+internal fun readSessionBody(input: InputStream, size: Long): String? {
+    // UTF-8 needs at most three bytes per UTF-16 code unit. Bound the
+    // allocation before decoding even if the private file was damaged.
+    if (size !in 1L..(3L * MAX_SESSION_CHARS)) return null
+    val bytes = ByteArray(size.toInt())
+    DataInputStream(input).readFully(bytes)
+    return try {
+        bytes.decodeToString(throwOnInvalidSequence = true).takeIf { it.length <= MAX_SESSION_CHARS }
+    } catch (_: CharacterCodingException) {
+        null
+    }
+}
+
 internal interface SessionStorage {
-    fun read(): String
+    // Missing or malformed data is replaceable. I/O failures must propagate.
+    fun read(): String?
     fun save(body: String)
     fun clear()
 }
@@ -89,26 +130,49 @@ internal class SessionRequest(val body: String, uri: String) {
     val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
         .digest(uri.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
-    fun persist(previous: SessionRequest?, disk: SessionStorage, current: () -> Boolean): Boolean {
-        if (!current()) return false
+    fun persist(
+        previous: SessionRequest?, disk: SessionStorage,
+        forget: () -> Boolean = { false }, current: () -> Boolean
+    ): Boolean {
+        if (!current() || forget()) return false
         if (previous?.body == body) return true
+        // A cold manual start can still have a good file. An I/O error
+        // reading that file must abort the replacement before the first write.
+        val before = disk.read()
+        if (!current() || forget()) return false
+        if (before == body) return true
+        var written = false
         var committed = false
         try {
             disk.save(body)
+            written = true
             check(disk.read() == body)
-            committed = current()
+            committed = current() && !forget()
             return committed
         } finally {
-            // Cancellation can race the filesystem commit. Never leave the
-            // rejected candidate as the next Always-on restore on that path.
-            if (!committed) {
-                val restored = previous != null && runCatching {
-                    if (runCatching { disk.read() }.getOrNull() != previous.body) disk.save(previous.body)
-                    disk.read() == previous.body
-                }.getOrDefault(false)
-                if (!restored) disk.clear()
-            }
+            if (!committed) rollback(disk, before, written, forget)
         }
+    }
+
+    private fun rollback(disk: SessionStorage, before: String?, written: Boolean, forget: () -> Boolean) {
+        // An atomic save can silently leave the original in place. Never
+        // overwrite an intervening clear or a different request.
+        val candidate = try { disk.read() == body } catch (_: Exception) { written }
+        if (forget()) {
+            disk.clear()
+            return
+        }
+        if (!candidate) return
+        if (before != null) {
+            try {
+                disk.save(before)
+            } catch (_: Exception) {
+                // The write may have taken effect. Verify before deleting anything.
+            }
+            val restored = try { disk.read() == before } catch (_: Exception) { false }
+            if (restored && !forget()) return
+        }
+        disk.clear()
     }
 }
 

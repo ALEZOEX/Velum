@@ -15,27 +15,6 @@ fun main() {
     check(runCatching { requireSameScope(scope, emptyMap()) }.isFailure)
     check(runCatching { requireSameScope(scope, mapOf("chosen" to "UID2:signer")) }.isFailure)
 
-    val disk = object : SessionStorage {
-        var value: String? = accepted.body
-        var silentlyFail = false
-        override fun read(): String = checkNotNull(value)
-        override fun save(body: String) { if (!silentlyFail) value = body }
-        override fun clear() { value = null }
-    }
-    // A failed AtomicFile commit or cancellation during save cannot leave
-    // a candidate in storage, including on the very first connection.
-    disk.silentlyFail = true
-    check(runCatching { candidate.persist(accepted, disk) { true } }.isFailure)
-    check(disk.value == accepted.body)
-    disk.silentlyFail = false
-    check(!candidate.persist(accepted, disk) { disk.value != candidate.body })
-    check(disk.value == accepted.body)
-    disk.clear()
-    check(!candidate.persist(null, disk) { disk.value != candidate.body })
-    check(disk.value == null)
-    check(candidate.persist(null, disk) { true })
-    check(disk.value == candidate.body)
-
     // Invalid package selection from either a manual or system start must
     // never fall back to a different per-app policy.
     for (automatic in listOf(false, true)) {
