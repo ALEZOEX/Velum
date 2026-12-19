@@ -70,6 +70,9 @@ class MainActivity : FlutterActivity() {
                         } else result.error(kind.code, null, null)
                     }
                     "wireguard" -> wireGuard.request(call.arguments, result)
+                    "forgetWireGuard" -> if (pending == null) {
+                        VelumVpnService.forgetWireGuard(context, call.arguments, result)
+                    } else result.error("unavailable", null, null)
                     "geodata" -> geo.request(call.arguments, result)
                     "status" -> result.success(VelumVpnService.status())
                     "logs" -> result.success(VelumVpnService.logs())

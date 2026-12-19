@@ -298,6 +298,7 @@ class VelumClient extends ChangeNotifier {
   bool _disposed = false;
   bool _polling = false;
   bool _closing = false;
+  bool _forgettingWireGuard = false;
   Future<void>? _initialization;
   Future<void>? _shutdownFuture;
   _ExitSnapshot? _exitSnapshot;
@@ -542,30 +543,41 @@ class VelumClient extends ChangeNotifier {
     if (_closing || !current() || source == null) return false;
     final profile = await _checkedWireGuard(source);
     if (_closing || !current()) return false;
-    await _storeWireGuard(profile);
-    return true;
+    return _storeWireGuard(profile, current: current);
   }
 
-  Future<void> _storeWireGuard(Profile profile, {String? title}) async {
+  Future<bool> _storeWireGuard(
+    Profile profile, {
+    String? title,
+    bool Function()? current,
+  }) async {
     lastImportSummary = '';
-    if (_closing) return;
-    await _mutate(() {
+    if (_closing) return false;
+    return _queueWrite(() async {
+      if (_closing || current?.call() == false) return false;
       if (profiles.any((p) => p.id == profile.id || p.uri == profile.uri)) {
         throw const FormatException('Этот профиль WireGuard уже добавлен.');
       }
       if (profiles.length >= maxProfiles) {
         throw const FormatException('Лимит — 500 профилей.');
       }
-      profiles.add(
-        title == null
-            ? profile
-            : profile.copyWith(name: _cleanTitle(title), customName: true),
-      );
-      if (androidVpn &&
+      final candidate = title == null
+          ? profile
+          : profile.copyWith(name: _cleanTitle(title), customName: true);
+      final selectNew = androidVpn &&
           !busy &&
-          (state == 'disconnected' || state == 'error')) {
-        selected = profiles.length - 1;
-      }
+          (state == 'disconnected' || state == 'error');
+      // The dialog may close during the private temporary write. Keep the
+      // candidate out of the live list until its final rename is authorized.
+      final next = _document();
+      (next['profiles'] as List).add(candidate.toJson());
+      if (selectNew) next['selected'] = profiles.length;
+      if (!await _save(document: next, current: current)) return false;
+      profiles.add(candidate);
+      if (selectNew) selected = profiles.length - 1;
+      _afterSave();
+      notifyListeners();
+      return true;
     });
   }
 
@@ -949,13 +961,21 @@ class VelumClient extends ChangeNotifier {
 
   Future<void> remove(int index) async {
     RangeError.checkValidIndex(index, profiles);
-    final id = profiles[index].id;
-    await _mutate(() {
-      final chosen = profiles[selected].id;
-      profiles.removeAt(_existingProfile(id));
-      final nextIndex = profiles.indexWhere((p) => p.id == chosen);
-      selected = nextIndex < 0 ? 0 : nextIndex;
-    });
+    final target = profiles[index];
+    await _mutate(
+      () {
+        final chosen = profiles[selected].id;
+        profiles.removeAt(_existingProfile(target.id));
+        final nextIndex = profiles.indexWhere((p) => p.id == chosen);
+        selected = nextIndex < 0 ? 0 : nextIndex;
+      },
+      removing: () {
+        if (profiles[_existingProfile(target.id)].uri != target.uri) {
+          throw const FormatException('Профиль изменился. Выберите заново.');
+        }
+        return [target];
+      },
+    );
   }
 
   Future<void> toggleFavorite(int index) async {
@@ -1171,9 +1191,12 @@ class VelumClient extends ChangeNotifier {
         }
       }
     }
-    await _mutate(() {
-      _applyDocument(document);
-    }, allowRecovery: true);
+    await _mutate(
+      () => _applyDocument(document),
+      allowRecovery: true,
+      // Android backups cannot contain WireGuard profiles.
+      removing: () => profiles,
+    );
     _storageError = '';
   }
 
@@ -1213,18 +1236,23 @@ class VelumClient extends ChangeNotifier {
     'exclusions': exclusions,
     'settings': settings,
   };
-  Future<void> _save() async {
+  Future<bool> _save({
+    Map<String, dynamic>? document,
+    bool Function()? current,
+  }) async {
     await _prepareDirectory();
     final tmp = File('${_file.path}.${Random.secure().nextInt(1 << 32)}.tmp');
     try {
-      final bytes = utf8.encode(jsonEncode(_document()));
+      final bytes = utf8.encode(jsonEncode(document ?? _document()));
       if (bytes.length > 4 * maxImportBytes) {
         throw const FormatException(
           'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.',
         );
       }
       await _privateWrite(tmp, bytes);
+      if (current != null && (_closing || !current())) return false;
       await tmp.rename(_file.path);
+      return true;
     } finally {
       if (await tmp.exists()) {
         await tmp.delete();
@@ -1235,16 +1263,63 @@ class VelumClient extends ChangeNotifier {
   String? _unsavedRoute;
   String routeSaveWarning = '';
 
-  Future<void> _mutate(
-    void Function() change, {
+  void _afterSave([String? appliedRoute]) {
+    if (appliedRoute != null ||
+        !running ||
+        _unsavedRoute == settings['routeProfile']) {
+      routeSaveWarning = '';
+      _unsavedRoute = null;
+    }
+  }
+
+  Future<T> _queueWrite<T>(
+    Future<T> Function() action, {
     bool allowRecovery = false,
-    String? appliedRoute,
   }) {
-    final result = _writes.then((_) async {
+    final result = _writes.then<T>((_) {
       if (_storageError.isNotEmpty && !allowRecovery) {
         throw const FormatException(
           'Исходный файл профилей не загружен. Восстановите проверенную резервную копию перед изменениями.',
         );
+      }
+      return action();
+    });
+    _writes = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<void> _mutate(
+    void Function() change, {
+    bool allowRecovery = false,
+    String? appliedRoute,
+    Iterable<Profile> Function()? removing,
+  }) {
+    return _queueWrite(() async {
+      // Serialize with edits and wait for confirmation before removing a
+      // private profile from either the UI or profiles.json.
+      if (androidVpn && removing != null) {
+        final targets = [
+          for (final p in removing())
+            if (p.wireGuard) p.fingerprint,
+        ];
+        if (targets.isNotEmpty) {
+          if (profileSelectionLocked || targets.contains(activeProfile)) {
+            throw const FormatException('Сначала отключите VPN.');
+          }
+          _forgettingWireGuard = true;
+          try {
+            final reply = await _request('forgetWireGuard', {
+              'fingerprints': targets,
+            });
+            if (reply['forgotten'] != true) throw const FormatException();
+          } catch (_) {
+            throw const FormatException(
+              'Не удалось очистить данные восстановления. Профиль сохранён.',
+            );
+          } finally {
+            _forgettingWireGuard = false;
+          }
+        }
       }
       final previous = jsonDecode(jsonEncode(_document()));
       var changed = false;
@@ -1252,12 +1327,7 @@ class VelumClient extends ChangeNotifier {
         change();
         changed = true;
         await _save();
-        if (appliedRoute != null ||
-            !running ||
-            _unsavedRoute == settings['routeProfile']) {
-          routeSaveWarning = '';
-          _unsavedRoute = null;
-        }
+        _afterSave(appliedRoute);
       } catch (_) {
         // A confirmed change of the active network is already effective.
         // On disk failure keep the current rules in memory, so the former
@@ -1273,9 +1343,7 @@ class VelumClient extends ChangeNotifier {
         rethrow;
       }
       notifyListeners();
-    });
-    _writes = result.catchError((Object _) {});
-    return result;
+    }, allowRecovery: allowRecovery);
   }
 
   String _cleanTitle(String value) {
@@ -2075,6 +2143,9 @@ class VelumClient extends ChangeNotifier {
         .where((v) => v.isNotEmpty)
         .toList();
     if (androidVpn && profile.wireGuard) {
+      if (_forgettingWireGuard || !profiles.any((p) => p.uri == profile.uri)) {
+        throw const FormatException('Профиль удаляется или уже удалён.');
+      }
       if (network['ipv6'] != true) {
         throw const FormatException(
           'Для WireGuard включите IPv6 в настройках VPN.',

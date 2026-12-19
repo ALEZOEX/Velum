@@ -36,6 +36,7 @@ void main() {
   late String source;
   late Future<String?> Function() pick;
   late String Function() validate;
+  late Future<String> Function(List<String>) forget;
   late String? scope;
 
   setUp(() {
@@ -44,6 +45,7 @@ void main() {
     source = config;
     pick = () async => source;
     validate = () => '{"endpoint":"[2001:db8::1]:51820"}';
+    forget = (_) async => throw StateError('unexpected cleanup');
     scope = 'all';
     messenger.setMockMethodCallHandler(apps, (call) async {
       calls.add(call.method);
@@ -67,6 +69,9 @@ void main() {
           expect(body.keys, ['config']);
           expect(body['config'] == source, isTrue);
           return validate();
+        case 'forgetWireGuard':
+          expect(body.keys, ['fingerprints']);
+          return forget(List<String>.from(body['fingerprints'] as List));
         case 'connect':
           final profile = client.profiles.singleWhere(
             (p) => p.uri == body['uri'],
@@ -104,6 +109,178 @@ void main() {
   });
 
   Future<bool> importFile() => client.importWireGuardFile(current: () => true);
+
+  test('dismissal while queued discards an already validated file', () async {
+    await prepareClient();
+    await importFile();
+    final started = Completer<void>();
+    final done = Completer<String>();
+    forget = (_) {
+      started.complete();
+      return done.future;
+    };
+    final removal = client.remove(0);
+    await started.future;
+    source = config.replaceFirst('synthetic-secret', 'synthetic-replacement');
+    var validated = false;
+    validate = () {
+      validated = true;
+      return '{"endpoint":"[2001:db8::1]:51820"}';
+    };
+    var open = true;
+    final pending = client.importWireGuardFile(
+      current: () {
+        // Dismiss after validation and before the queued writes can resume.
+        if (validated && open) {
+          validated = false;
+          scheduleMicrotask(() {
+            open = false;
+            done.complete('{"forgotten":true}');
+          });
+        }
+        return open;
+      },
+    );
+    await removal;
+    expect(await pending, isFalse);
+    expect(client.profiles, isEmpty);
+    final file = File('${directory.path}/profiles.json');
+    expect(jsonDecode(await file.readAsString())['profiles'], isEmpty);
+  });
+
+  test('dismissal during save rolls back selection and staged data', () async {
+    await prepareClient();
+    await client.importText('trojan://fake@192.0.2.1:443#Previous');
+    final file = File('${directory.path}/profiles.json');
+    final original = await file.readAsBytes();
+    bool staged() => directory.listSync().any((f) => f.path.endsWith('.tmp'));
+    final imported = await client.importWireGuardFile(
+      current: () {
+        if (!staged()) return true;
+        expect(client.profiles.single.name, 'Previous');
+        expect(client.selected, 0);
+        return false;
+      },
+    );
+    expect(imported, isFalse);
+    expect(client.profiles.single.name, 'Previous');
+    expect(client.selected, 0);
+    expect(staged(), isFalse);
+    expect(await file.readAsBytes(), orderedEquals(original));
+  });
+
+  test('failed cleanup preserves the profile and redacts errors', () async {
+    await prepareClient();
+    final backup = client.exportBackup();
+    await importFile();
+    final profile = client.profiles.single;
+    final file = File('${directory.path}/profiles.json');
+    final original = await file.readAsBytes();
+    forget = (targets) async {
+      expect(targets, [profile.fingerprint]);
+      throw PlatformException(code: 'vpn_error', message: config);
+    };
+    await expectLater(
+      client.remove(0),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          isNot(contains('synthetic')),
+        ),
+      ),
+    );
+    forget = (_) async => '{"forgotten":false}';
+    await expectLater(client.restoreBackup(backup), throwsFormatException);
+    expect(identical(client.profiles.single, profile), isTrue);
+    expect(client.selected, 0);
+    expect(await file.readAsBytes(), orderedEquals(original));
+    expect(calls, [
+      'pickWireGuard',
+      'wireguard',
+      'forgetWireGuard',
+      'forgetWireGuard',
+    ]);
+  });
+
+  test('wait for cleanup before removing a stopped profile', () async {
+    await prepareClient();
+    await importFile();
+    final profile = client.profiles.single;
+    final started = Completer<List<String>>();
+    final done = Completer<String>();
+    forget = (targets) {
+      started.complete(targets);
+      return done.future;
+    };
+    final removal = client.remove(0);
+    expect(await started.future, [profile.fingerprint]);
+    expect(identical(client.profiles.single, profile), isTrue);
+    await client.reconnect();
+    expect(calls, isNot(contains('connect')));
+    done.complete('{"forgotten":true}');
+    await removal;
+    expect(client.profiles, isEmpty);
+    final file = File('${directory.path}/profiles.json');
+    expect(jsonDecode(await file.readAsString())['profiles'], isEmpty);
+  });
+
+  test('refuse removal during restore or while active', () async {
+    await prepareClient();
+    await importFile();
+    for (final state in ['connecting', 'reconnecting', 'running']) {
+      status = {
+        'state': state,
+        'activeProfile': client.profiles.single.fingerprint,
+      };
+      await client.refresh();
+      await expectLater(client.remove(0), throwsFormatException);
+      expect(client.profiles, hasLength(1));
+    }
+    expect(calls, isNot(contains('forgetWireGuard')));
+  });
+
+  test('removing the old file keeps a new session on the same peer', () async {
+    await prepareClient();
+    await importFile();
+    final old = client.profiles.single;
+    source = config.replaceFirst('synthetic-secret', 'synthetic-replacement');
+    await importFile();
+    final next = client.profiles.last;
+    await client.reconnect();
+    forget = (targets) async {
+      expect(targets, [old.fingerprint]);
+      return '{"forgotten":true}';
+    };
+    await client.remove(0);
+    expect(client.running, isTrue);
+    expect(client.activeProfile, next.fingerprint);
+    expect(client.profiles.single.fingerprint, next.fingerprint);
+    expect(client.selected, 0);
+  });
+
+  test('queued removal cannot delete a replacement with the same id', () async {
+    await prepareClient();
+    await importFile();
+    final profile = client.profiles.single;
+    final backup = jsonEncode({
+      'format': 'velum-backup',
+      'version': 2,
+      'profiles': [
+        {'id': profile.id, 'uri': 'trojan://fake@192.0.2.1:443#Replacement'},
+      ],
+    });
+    forget = (targets) async {
+      expect(targets, [profile.fingerprint]);
+      return '{"forgotten":true}';
+    };
+    final replacement = client.restoreBackup(backup);
+    final stale = expectLater(client.remove(0), throwsFormatException);
+    await replacement;
+    await stale;
+    expect(client.profiles.single.name, 'Replacement');
+    expect(calls, ['pickWireGuard', 'wireguard', 'forgetWireGuard']);
+  });
 
   test(
     'private file survives restart and cannot be shared or probed',
