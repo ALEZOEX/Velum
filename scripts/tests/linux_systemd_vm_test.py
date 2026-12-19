@@ -1,7 +1,9 @@
 """Offline checks for the QEMU wrapper. Never execute the guest or nft."""
-import hashlib
-import json
+from contextlib import redirect_stdout
 from functools import partial
+import hashlib
+import io
+import json
 from pathlib import Path
 import runpy
 import tempfile
@@ -78,6 +80,37 @@ class RecoveryVMTest(unittest.TestCase):
             else:
                 with self.assertRaises(SystemExit):
                     self.read(self.log, 'resolved-package', True)
+
+    def test_separate_unguarded_probe_only_stages_the_selected_inputs(self):
+        image = self.root / 'disk.qcow2'
+        bundle = self.root / 'bundle.tar.gz'
+        for path in (image, bundle, self.root / 'nftables.deb', self.root / 'systemd-resolved.deb'):
+            path.write_bytes(b'local-fixture')
+        digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+        args = ['wrapper', '--image', str(image), '--guard-package', str(bundle), '--log', str(self.log),
+                '--nft-debs', str(self.root), '--resolved-debs', str(self.root), '--probe-unguarded-split']
+        proof = dict(success=True, mode='unguarded-split', xray=True, passed=wrapper['SPLIT_PROBE_SCENARIOS'])
+
+        def fake_process(command, **options):
+            if command[0] == 'genisoimage':
+                seed = Path(command[-1])
+                self.assertTrue((seed / 'probe-unguarded-split').is_file())
+                for name in ('resolved-qa.py', 'guard-qa.py', 'nft-debs/nftables.deb', 'resolved-debs/systemd-resolved.deb'):
+                    self.assertTrue((seed / name).is_file(), name)
+            elif command[0] == 'qemu-system-x86_64':
+                self.assertEqual(command[command.index('-nic') + 1], 'none')
+                options['stdout'].write('VELUM_SYSTEMD_RESULT:' + json.dumps(proof) + '\nGUEST_EXIT:0\n')
+            else:
+                self.assertEqual(command[0], 'qemu-img')
+
+        with (patch('os.geteuid', return_value=1000), patch('sys.argv', args),
+              patch.dict(wrapper['NFT_DEBS'], {'nftables': digest}, clear=True),
+              patch.dict(wrapper['RESOLVED_DEBS'], {'systemd-resolved': digest}, clear=True),
+              patch('subprocess.run', side_effect=fake_process) as fake, redirect_stdout(io.StringIO())):
+            wrapper['main']()
+            self.assertEqual(fake.call_count, 3)
+        with self.assertRaises(SystemExit):
+            self.read(self.log, 'resolved-package', True)
 
 
 class ResolvedWireTest(unittest.TestCase):

@@ -205,10 +205,18 @@ uninstall, HTTP, UDP and endpoint changes.
 The physical monitor covers TCP and UDP destination ports 53 and 853 on
 the guest veth. DNS-over-HTTPS, nonstandard ports, libc/NSS selection,
 NetworkManager, a resolver restart, multiple physical uplinks and an
-unguarded physical split domain are outside this test. The WireGuard
+unguarded physical split domain are outside the seven scenarios. The WireGuard
 profile uses IPv4 for its endpoint and upstream DNS. AAAA checks the
 answer content. IPv6 DNS transport is exercised by the physical split
 control. The outage is short and keeps the original interface identity.
+
+To test the more specific route-only domain **without** the guard, add
+`--probe-unguarded-split` to the resolver command and choose a new log path.
+This shorter diagnostic repeats the physical controls and the ordinary
+WireGuard lookup, then queries both A and AAAA under `~corp.velum.example.org`.
+It requires answers via WireGuard and fails on physical DNS egress. The
+diagnostic has a separate `unguarded-split` result. A successful locked
+run alone gives no assurance about this case.
 
 ## Verification record
 
