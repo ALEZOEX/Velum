@@ -238,10 +238,19 @@ func reachesEndpointMain(ip netip.Addr, matching map[uint32]int, rules []tunObje
 			return false // A foreign effective rule remains. F2 also checks empty reservations at startup.
 		}
 		physical := table == unix.RT_TABLE_MAIN || bound && ip.IsLoopback() && table == unix.RT_TABLE_LOCAL
-		permit := lookup && physical && endpointLookup(r.Wire, a, prefix)
+		if raw, ok := a[unix.FRA_SUPPRESS_PREFIXLEN]; ok && lookup && physical {
+			if len(raw) != 4 {
+				return false
+			}
+			n := tunEndian.Uint32(raw)
+			if n != ^uint32(0) && n >= uint32(prefix) {
+				continue // A suppressed result falls through even behind the IPv6 barrier.
+			}
+		}
+		permit := lookup && physical && endpointLookup(r.Wire, a)
 		if bound && lookup && !permit && (priority < linuxTUNRuleStart || table == unix.RT_TABLE_MAIN) {
-			// Earlier lookups already ran. A conditional or suppressed main
-			// lookup can still fall through to the ordinary one.
+			// Earlier lookups already ran. A conditional main lookup can
+			// still fall through to the ordinary one.
 			continue
 		}
 		if found && priority >= first {
@@ -256,26 +265,21 @@ func reachesEndpointMain(ip netip.Addr, matching map[uint32]int, rules []tunObje
 	return main && len(owned) == 0
 }
 
-// Destination matching is checked by the caller. The daemon and the
+// Destination and prefix suppression are checked by the caller. The daemon and the
 // replacement supervisor both perform their bound probe as UID 0.
-func endpointLookup(wire []byte, attrs map[uint16][]byte, prefix int) bool {
+func endpointLookup(wire []byte, attrs map[uint16][]byte) bool {
 	if wire[2] != 0 || wire[3] != 0 || tunEndian.Uint32(wire[8:12]) != 0 {
 		return false
 	}
 	for key, value := range attrs {
 		switch key {
-		case unix.FRA_TABLE, unix.FRA_PRIORITY, unix.FRA_PAD, unix.FRA_DST:
+		case unix.FRA_TABLE, unix.FRA_PRIORITY, unix.FRA_PAD, unix.FRA_DST, unix.FRA_SUPPRESS_PREFIXLEN:
 		case unix.FRA_UID_RANGE:
 			if len(value) != 8 || tunEndian.Uint32(value[:4]) != 0 {
 				return false
 			}
 		case unix.FRA_PROTOCOL:
 			if len(value) != 1 {
-				return false
-			}
-		case unix.FRA_SUPPRESS_PREFIXLEN:
-			n := tunValue(attrs, key)
-			if len(value) != 4 || n != ^uint32(0) && n >= uint32(prefix) {
 				return false
 			}
 		case unix.FRA_SUPPRESS_IFGROUP:
