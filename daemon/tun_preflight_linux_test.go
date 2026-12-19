@@ -99,35 +99,74 @@ func TestTUNPreflightFreeResources(t *testing.T) {
 	}
 }
 
-func TestPossibleIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
+func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 	const index = 7
 	ip := netip.MustParseAddr("fd00:18::2")
 	source := netlink.Addr{LinkIndex: index, IPNet: ipNet("fd00:18::1/128")}
-	defaultRoute := netlink.Route{LinkIndex: index, Table: unix.RT_TABLE_MAIN, Type: unix.RTN_UNICAST}
+	route := func(subnet string, metric uint32, kind byte) tunObject {
+		r := tunRoute(netip.MustParsePrefix(subnet), index, metric)
+		r.Wire[7] = kind
+		return tunSetAttr(r, unix.RTA_TABLE, tunU32(unix.RT_TABLE_MAIN))
+	}
+	base := route("::/0", 10, unix.RTN_UNICAST)
+	local := route("fd00:18::/64", 256, unix.RTN_UNICAST)
+	deny := route("fd00:18::2/128", 500, unix.RTN_PROHIBIT)
+	foreign := tunSetAttr(local, unix.RTA_TABLE, tunU32(12023))
+	barrier := tunRule(unix.AF_INET6, linuxTUNRuleStart+1, 0, unix.FR_ACT_UNREACHABLE, 1234)
+	empty := tunRule(unix.AF_INET6, 9000, 2022, unix.FR_ACT_TO_TBL, 1234)
+	if hasMainIPv6Transport(ip, index, []netlink.Addr{source}, []tunObject{base}, []tunObject{empty}) {
+		t.Fatal("an unexplained IPv6 denial cannot be attributed to Velum")
+	}
 	for _, tc := range []struct {
-		name  string
-		addr  netlink.Addr
-		route netlink.Route
-		want  bool
+		name   string
+		routes []tunObject
+		want   bool
 	}{
-		{"default", source, defaultRoute, true},
-		{"foreign table", source, netlink.Route{Table: 2022, LinkIndex: index, Type: unix.RTN_UNICAST, Dst: ipNet("fd00:18::/64")}, true},
-		{"multiple nexthops", source, netlink.Route{Table: unix.RT_TABLE_MAIN, Type: unix.RTN_UNICAST, MultiPath: []*netlink.NexthopInfo{{LinkIndex: index}}}, true},
-		{"other uplink", source, netlink.Route{Table: unix.RT_TABLE_MAIN, LinkIndex: index + 1, Type: unix.RTN_UNICAST}, false},
-		{"other subnet", source, netlink.Route{Table: unix.RT_TABLE_MAIN, LinkIndex: index, Type: unix.RTN_UNICAST, Dst: ipNet("fd00:19::/64")}, false},
-		{"only Velum", source, netlink.Route{Table: linuxTUNTable, LinkIndex: index, Type: unix.RTN_UNICAST}, false},
-		{"prohibited", source, netlink.Route{Table: unix.RT_TABLE_MAIN, Type: unix.RTN_PROHIBIT}, false},
-		{"lost address", netlink.Addr{}, defaultRoute, false},
-		{"link-local only", netlink.Addr{LinkIndex: index, IPNet: ipNet("fe80::1/128")}, defaultRoute, false},
-		{"tentative", netlink.Addr{LinkIndex: index, IPNet: source.IPNet, Flags: unix.IFA_F_TENTATIVE}, defaultRoute, false},
+		{"default", []tunObject{base}, true},
+		{"connected", []tunObject{base, local}, true},
+		{"unreferenced table only", []tunObject{foreign}, false},
+		{"unreferenced table beside main", []tunObject{foreign, local}, true},
+		{"nonmatching", []tunObject{route("fd00:19::/64", 1, unix.RTN_UNICAST)}, false},
+		{"prohibit ahead of default", []tunObject{deny, base, local}, false},
+		{"same routes in reverse order", []tunObject{local, base, deny}, false},
+		{"unreachable", []tunObject{base, route("fd00:18::/64", 100, unix.RTN_UNREACHABLE)}, false},
+		{"blackhole", []tunObject{base, route("fd00:18::/64", 100, unix.RTN_BLACKHOLE)}, false},
+		{"throw", []tunObject{base, route("fd00:18::/64", 100, unix.RTN_THROW)}, false},
+		{"more specific allowed", []tunObject{route("::/0", 1, unix.RTN_UNREACHABLE), local}, true},
+		{"preferred denial", []tunObject{local, route("fd00:18::/64", 1, unix.RTN_UNREACHABLE)}, false},
+		{"lower priority denial", []tunObject{route("fd00:18::/64", 900, unix.RTN_UNREACHABLE), local}, true},
+		{"tie", []tunObject{local, route("fd00:18::/64", 256, unix.RTN_UNREACHABLE)}, false},
+		{"unknown output", []tunObject{tunSetAttr(local, unix.RTA_OIF, tunU32(0))}, false},
+		{"wrong output", []tunObject{base, tunSetAttr(local, unix.RTA_OIF, tunU32(index+1))}, false},
+		{"multipath", []tunObject{tunSetAttr(local, unix.RTA_MULTIPATH, tunU32(1))}, false},
+		{"unknown nexthop", []tunObject{tunSetAttr(local, 30, tunU32(1))}, false},
+		{"source-specific", []tunObject{tunSetAttr(local, unix.RTA_SRC, ip.AsSlice())}, false},
+		{"unassigned preferred source", []tunObject{tunSetAttr(local, unix.RTA_PREFSRC, ip.AsSlice())}, false},
+		{"assigned preferred source", []tunObject{tunSetAttr(local, unix.RTA_PREFSRC, source.IP)}, true},
+		{"short metric", []tunObject{tunSetAttr(local, unix.RTA_PRIORITY, []byte{1})}, false},
+		{"malformed route", []tunObject{local, {Kind: "route", Wire: []byte{unix.AF_INET6}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reader := &memoryTUNResources{t: t, addrs: map[int][]netlink.Addr{unix.AF_INET6: {tc.addr}}, routes: map[int][]netlink.Route{unix.AF_INET6: {tc.route}}}
-			got, err := possibleIPv6Transport(reader, ip, index)
-			if err != nil || got != tc.want {
-				t.Fatalf("possible route = %t, %v, want %t", got, err, tc.want)
+			got := hasMainIPv6Transport(ip, index, []netlink.Addr{source}, tc.routes, []tunObject{empty, barrier})
+			if got != tc.want {
+				t.Fatalf("main IPv6 path = %t, want %t", got, tc.want)
 			}
 		})
+	}
+	for _, addr := range []netlink.Addr{
+		{}, {LinkIndex: index, IPNet: ipNet("fe80::1/128")}, {LinkIndex: index, IPNet: source.IPNet, Flags: unix.IFA_F_TENTATIVE},
+	} {
+		if hasMainIPv6Transport(ip, index, []netlink.Addr{addr}, []tunObject{base}, []tunObject{barrier}) {
+			t.Fatal("accepted unusable source address")
+		}
+	}
+	for _, policy := range []tunObject{
+		tunRule(unix.AF_INET6, 9000, 12023, unix.FR_ACT_TO_TBL, 1234),
+		tunRule(unix.AF_INET6, 9000, 0, unix.FR_ACT_UNREACHABLE, 1234),
+	} {
+		if hasMainIPv6Transport(ip, index, []netlink.Addr{source}, []tunObject{foreign, base}, []tunObject{policy, barrier}) {
+			t.Fatal("ignored a conflicting policy ahead of Velum")
+		}
 	}
 }
 
