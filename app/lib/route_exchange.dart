@@ -85,7 +85,7 @@ Map<String, dynamic> _readObject(String text) {
   return decoded;
 }
 
-String? _httpsHost(Object? value) {
+Uri? _httpsUrl(Object? value) {
   if (value is! String || !value.startsWith('https://')) return null;
   final uri = Uri.tryParse(value);
   if (uri == null ||
@@ -96,7 +96,7 @@ String? _httpsHost(Object? value) {
       uri.path.isEmpty) {
     return null;
   }
-  return uri.host;
+  return uri;
 }
 
 // Happ 4.3.0 (318) fills in two DoH resolvers, their host overrides and two
@@ -120,7 +120,7 @@ bool _happClipboardSettings(Map<String, dynamic> data) {
   }
   final names = <String>{};
   for (final prefix in ['Remote', 'Domestic']) {
-    final name = _httpsHost(data['${prefix}DNSDomain']);
+    final name = _httpsUrl(data['${prefix}DNSDomain'])?.host;
     final ip = data['${prefix}DNSIP'];
     if (data['${prefix}DNSType'] != 'DoH' ||
         name == null ||
@@ -131,7 +131,7 @@ bool _happClipboardSettings(Map<String, dynamic> data) {
       return false;
     }
   }
-  return _geoFields.every((key) => _httpsHost(data[key]) != null);
+  return _geoFields.every((key) => _httpsUrl(data[key]) != null);
 }
 
 const _incyBypass = {'bypassPrivateIPs', 'bypassLocalDNS'};
@@ -171,6 +171,7 @@ bool _incyClipboardSettings(Map<String, dynamic> data) {
   final created = data['createdAt'];
   final updated = data['updatedAt'];
   final remote = data['RemoteDNSIP'];
+  final resolver = _httpsUrl(data['RemoteDNSDomain']);
   final domestic = data['DomesticDNSIP'];
   bool ipv4(Object? ip) =>
       ip is String &&
@@ -193,10 +194,14 @@ bool _incyClipboardSettings(Map<String, dynamic> data) {
       ].every((key) => data[key] is Map && (data[key] as Map).isEmpty) &&
       ipv4(remote) &&
       ipv4(domestic) &&
-      _httpsHost(data['RemoteDNSDomain']) != null &&
+      // Both forms of the DoH endpoint use the same path and HTTPS port.
+      resolver != null &&
+      InternetAddress.tryParse(resolver.host) == null &&
+      resolver.port == 443 &&
+      resolver.path == '/dns-query' &&
       data['RemoteDns'] == 'https://$remote/dns-query' &&
       data['DomesticDns'] == domestic &&
-      _geoFields.every((key) => _httpsHost(data[key]) != null);
+      _geoFields.every((key) => _httpsUrl(data[key]) != null);
 }
 
 enum RoutingReview { happ, incy, incyWithPrivateBypass }
@@ -430,14 +435,19 @@ RoutingImportPreview previewRoutingImport(
     }
   }
   if (!ordered || incyClipboard) _independent(rules);
-  if (review == RoutingReview.incyWithPrivateBypass) _checkPrivateBypass(rules);
+  // INCY Linux 3.9.10 enabled private bypass on links without either
+  // flag. Apply the same conflict check as for its full clipboard JSON.
+  if (review == RoutingReview.incyWithPrivateBypass ||
+      scheme == 'incy' && !data.containsKey('bypassPrivateIPs')) {
+    _checkPrivateBypass(rules);
+  }
   return (profile: RouteProfile(name, 'rules', rules), review: review);
 }
 
 // Check both narrower and wider CIDRs. These guards never become saved rules.
 void _checkPrivateBypass(List<RouteRule> rules) {
   Never conflict() => throw const FormatException(
-    'В INCY включён обход частных адресов. Правило прокси или блокировки пересекается с локальной сетью.',
+    'Правило прокси или блокировки пересекается с частной сетью, которую INCY может направить напрямую. Явно отключите обход частных адресов.',
   );
   for (final rule in rules) {
     if (rule['action'] == 'direct') continue;
