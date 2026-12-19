@@ -280,7 +280,7 @@ def isolated(baseline):
             def late_peer_policy():
                 # The live UID 0 exception and the TUN's early lookup of
                 # connected main routes can both hide a later policy.
-                lost = []
+                failures = []
                 for family, old, target in [
                     (4, '198.18.0.2', '198.18.0.2'),
                     (6, 'fd00:18::2', 'fd00:18::2'),
@@ -302,15 +302,15 @@ def isolated(baseline):
                         protected = lab.routing_snapshot()
                         dns.set([target])
                         code, result = api_response('reconnect', {})
-                        assert code == 400 or (old == target and code == 200), (code, result)
-                        if result['state'] != 'running':
-                            lost.append((target, code, result))
+                        # A device-bound IPv4 socket can succeed even with an
+                        # unreachable rule. Check the policy, not just connect(2).
+                        if code != 400 or result['state'] != 'running':
+                            failures.append((label, code, result))
                         else:
                             assert result['endpoint']['ip'] == old and result['activeProfile'] == active['activeProfile']
-                            if code == 400:
-                                assert result['error'] and result['connectedAt'] == active['connectedAt']
-                                assert json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex'] == index
-                                assert lab.routing_snapshot() == protected
+                            assert result['error'] and result['connectedAt'] == active['connectedAt']
+                            assert json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex'] == index
+                            assert lab.routing_snapshot() == protected
                             data(label + '-after')
                             # A matching main lookup before the denial makes
                             # the physical route unambiguous during teardown.
@@ -321,7 +321,7 @@ def isolated(baseline):
                             data(label + '-allowed')
                         assert '30000:' in lab.run(*rule, 'show')
                     disconnect()
-                assert not lost, ('Lost active TUN while replacing a protected peer', lost)
+                assert not failures, ('Expected refusal with original TUN still running', failures)
                 print('PASS IPv4/IPv6 pins survive hidden denials and reconnect with permission', flush=True)
 
             def unavailable_ipv6_peer(old, new):
