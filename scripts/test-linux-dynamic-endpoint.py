@@ -273,6 +273,39 @@ def isolated(baseline):
             def route_device(target, uid=0):
                 return json.loads(lab.run('ip', '-j', 'route', 'get', target, 'uid', str(uid)))[0]['dev']
 
+            def unavailable_ipv6_peer(old, new):
+                # The current TUN prohibits application IPv6. Its existing
+                # peer stays on-link while a different AAAA loses its path.
+                active = api('status')
+                index = json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex']
+                route = ('ip', '-6', 'route')
+                for reason, target in [('other-table-only', 'fd00:88::3'), ('prohibited', new)]:
+                    with ExitStack() as restore:
+                        dns.set([target])
+                        restore.callback(dns.set, [new])
+                        # No rule refers to this table. It cannot provide
+                        # the physical exception for the new transport.
+                        other = (target + '/128', 'dev', 'lab0', 'table', '12023')
+                        lab.run(*route, 'add', *other)
+                        restore.callback(lab.run, *route, 'del', *other)
+                        if reason == 'other-table-only':
+                            default = ('default', 'via', old, 'dev', 'lab0')
+                            lab.run(*route, 'del', *default)
+                            restore.callback(lab.run, *route, 'add', *default)
+                        else:
+                            deny = ('prohibit', target + '/128', 'metric', '1')
+                            lab.run(*route, 'add', *deny)
+                            restore.callback(lab.run, *route, 'del', *deny)
+                        protected = lab.routing_snapshot()
+                        refused = api('reconnect', {}, expected=400)
+                        assert refused['state'] == 'running' and refused['endpoint']['ip'] == old, refused
+                        assert refused['connectedAt'] == active['connectedAt']
+                        assert refused['activeProfile'] == active['activeProfile']
+                        assert json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex'] == index
+                        assert lab.routing_snapshot() == protected
+                        data('retained-ipv6-peer-' + reason)
+                    print('PASS retained IPv6 transport with application IPv6 disabled', reason, flush=True)
+
             daemon = start_daemon()
             for family, ipv6 in [(4, True)] if baseline else [(4, True), (6, True), (6, False)]:
                 old, new = ('198.18.0.2', '198.18.0.3') if family == 4 else ('fd00:18::2', 'fd00:18::3')
@@ -296,6 +329,9 @@ def isolated(baseline):
                         assert state['ip'] == old and state['answers'] == [new], state
                         assert lab.routing_snapshot() == before, 'DNS refresh mutated live routes'
                         data(label + '-protected')
+                        if family == 6 and not ipv6:
+                            unavailable_ipv6_peer(old, new)
+                            assert lab.routing_snapshot() == before
                         remote('ip', 'addr', 'del', old_cidr, 'dev', 'lab1')
                         try:
                             switched = api('reconnect', {})
