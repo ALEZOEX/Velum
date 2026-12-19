@@ -44,9 +44,11 @@ In a packaged build the same action is available directly:
 .\bin\velumd.exe --service install --tun
 ```
 
-Or from the GUI: open the connection mode help and press `Установить службу`.
-The GUI starts `velumd.exe --service install --tun` through
-`Start-Process -Verb RunAs`, so Windows shows a single UAC prompt.
+In the GUI, open the connection mode help and press `Установить службу`.
+The helper reads the current user's SID before requesting elevation with
+`Start-Process -Verb RunAs`. It passes `--service gui-install:<SID> --tun`
+to `velumd.exe`. Use the same Windows account for consent. See the
+[identity check and remaining UAC tests](#gui-elevation-and-token-ownership-f12).
 
 The service is registered as `Velum`, starts automatically with a delayed start,
 and accepts Stop and Shutdown from the Service Control Manager. Recovery actions
@@ -95,18 +97,26 @@ succeeds. The installer refuses an existing service even if it is stopped.
    preserve the directory for investigation. Do not loosen permissions or
    force replacement.
 
-The disposable VM test in [test-windows-service-scm.ps1](../scripts/test-windows-service-scm.ps1)
-builds a second daemon from the same commit using a different linker build ID.
-It requires distinct SHA-256 values, refusal of in-place replacement, and an
-unchanged running PID. After uninstall it occupies the loopback API port to
-exercise startup failure. It checks SCM and process removal, retained files,
-token integrity, owner and protected DACLs, and standard-user denial while
-stopped. It then checks refusal of the mismatched old build, a matching retry,
-and explicit removal and restoration of the original build. Both builds must
-accept the original token and reject unauthenticated requests. The existing
-`windows-service-scm-results` artifact records successful checks.
-The fixture uses version-only engines and sends only idle status requests.
-It does not cover migration between released versions, UAC, TUN or a live VPN.
+The [disposable SCM test](../scripts/test-windows-service-scm.ps1) builds a
+second daemon and a second version-only engine from the same commit using
+different linker build IDs. In GitHub Actions it runs in the hosted x64
+Windows security job. It refuses an existing service, installation directory
+or event source. The test requires the following results.
+
+- Both running and stopped services reject in-place updates. The script compares
+  service state, PID, account, startup mode and command line. It also checks
+  NTFS file IDs, last write times, SHA-256 values, owner and protected DACLs.
+- After uninstall the test occupies the loopback API port to force startup
+  failure. SCM registration and the process must disappear. With the verified
+  files still present, changing only the daemon, sing-box or Xray must fail
+  at that file. Retrying matching binaries must reuse the existing files.
+- The original service can be restored after explicit removal. Both builds
+  must authenticate with the original token and reject a missing token.
+  The token file must retain its identity across the update.
+
+The `windows-service-scm-results` artifact records successful checks for the
+tested commit. This script sends only idle status requests. Migration between
+released versions, interactive UAC, TUN and a live VPN remain separate tests.
 
 ## Service account and token
 
@@ -262,6 +272,15 @@ the updated GUI. It cannot authenticate a GUI to a malicious administrator,
 secure the distribution directory, delegate to a standard user or protect the
 old GUI and explicit administrative `--service install` command. Use a matched,
 trusted package. F12 remains open pending interactive evidence.
+
+The SCM test calls `gui-install:<SID>` directly under the elevated runner's
+process token. It supplies the SID of a temporary standard account on a
+clean VM, with an existing service running and stopped, and after uninstall
+with the recovery token retained. Each case must return the identity error
+without changing the installation tree or SCM state. The same-account
+request must reach the existing-service check and later succeed after
+explicit removal. These calls use inert engines and omit `--tun`. They
+exercise daemon dispatch and the installer without invoking the GUI or UAC.
 
 On a clean disposable Windows 11 snapshot, record service absence and the
 initial state of ProgramData/Velum without reading token contents. Test UAC
