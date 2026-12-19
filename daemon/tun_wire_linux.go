@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"syscall"
+	"time"
 
 	"github.com/sagernet/netlink/nl"
 	"golang.org/x/sys/unix"
@@ -142,9 +144,101 @@ func tunExecute(req *nl.NetlinkRequest, response uint16) ([][]byte, error) {
 	if e = socket.SetReceiveTimeout(&timeout); e != nil {
 		return nil, e
 	}
+	if response != 0 && req.Flags&unix.NLM_F_DUMP == unix.NLM_F_DUMP {
+		return tunReadDump(socket, req, response, time.Duration(timeout.Nano()))
+	}
 	req.Sockets = map[int]*nl.SocketHandle{unix.NETLINK_ROUTE: {Socket: socket}}
 	return req.Execute(unix.NETLINK_ROUTE, response)
 }
+
+// The pinned nl.Execute discards NLM_F_DUMP_INTR and nl.Receive cannot
+// report MSG_TRUNC. Use the same private socket and request, but require a
+// complete multipart reply before exposing any records to the caller.
+func tunReadDump(socket *nl.NetlinkSocket, req *nl.NetlinkRequest, response uint16, timeout time.Duration) ([][]byte, error) {
+	pid, err := socket.GetPid()
+	if err != nil {
+		return nil, err
+	}
+	if err := socket.Send(req); err != nil {
+		return nil, err
+	}
+	fd := socket.GetFd()
+	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	buf := make([]byte, nl.RECEIVE_BUFFER_SIZE)
+	deadline := time.Now().Add(timeout)
+	var records [][]byte
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, unix.ETIMEDOUT
+		}
+		n, err := unix.Poll(poll, int((remaining+time.Millisecond-1)/time.Millisecond))
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return nil, unix.ETIMEDOUT
+		}
+		size, _, flags, from, err := unix.Recvmsg(fd, buf, nil, unix.MSG_DONTWAIT)
+		if err == unix.EINTR || err == unix.EAGAIN {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		batch, done, err := tunDumpBatch(buf[:size], flags, from, req.Seq, pid, response)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, batch...)
+		if done {
+			return records, nil
+		}
+	}
+}
+
+func tunDumpBatch(buf []byte, flags int, from unix.Sockaddr, seq, pid uint32, response uint16) ([][]byte, bool, error) {
+	sender, ok := from.(*unix.SockaddrNetlink)
+	if !ok || sender == nil || sender.Pid != nl.PidKernel || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+		return nil, false, errors.New("invalid or truncated netlink dump")
+	}
+	msgs, err := syscall.ParseNetlinkMessage(buf)
+	if err != nil || len(msgs) == 0 {
+		return nil, false, errors.New("malformed netlink dump")
+	}
+	var records [][]byte
+	size := 0
+	for i, m := range msgs {
+		h := m.Header
+		size += (int(h.Len) + 3) &^ 3
+		if h.Seq != seq || h.Pid != pid || h.Flags&unix.NLM_F_DUMP_INTR != 0 {
+			return nil, false, errors.New("unexpected or interrupted netlink dump")
+		}
+		if h.Type == unix.NLMSG_DONE || h.Type == unix.NLMSG_ERROR {
+			if len(m.Data) < 4 || i != len(msgs)-1 || size != len(buf) {
+				return nil, false, errors.New("invalid netlink dump terminator")
+			}
+			if status := int32(tunEndian.Uint32(m.Data)); status < 0 {
+				return nil, false, syscall.Errno(-status)
+			} else if status != 0 || h.Type != unix.NLMSG_DONE {
+				return nil, false, errors.New("missing successful netlink dump terminator")
+			}
+			return records, true, nil
+		}
+		if h.Type != response || h.Flags&unix.NLM_F_MULTI == 0 || len(m.Data) < 12 {
+			return nil, false, errors.New("unexpected netlink dump record")
+		}
+		records = append(records, bytes.Clone(m.Data))
+	}
+	if size != len(buf) {
+		return nil, false, errors.New("incomplete netlink dump record")
+	}
+	return records, false, nil
+}
+
 func tunDump(kind string, family int) ([]tunObject, error) {
 	typ, response := unix.RTM_GETRULE, uint16(unix.RTM_NEWRULE)
 	if kind == "route" {

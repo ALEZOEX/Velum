@@ -3,6 +3,7 @@
 
 import base64
 import contextlib
+import errno
 import hashlib
 import http.client
 import http.server
@@ -15,12 +16,19 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 src = Path(__file__).resolve().parents[1]
 lab = runpy.run_path(str(src / "scripts/test-linux-network.py"))
+OUTAGE_SECONDS = 190
+RECEIPTS = Path("/run/wg-origin.receipts")
+
+
+def timeout_for(long_outage):
+    return 180 + (OUTAGE_SECONDS + 45 if long_outage else 0)
 
 
 # All physical routes must stay behind the policy with either outer family.
@@ -42,6 +50,7 @@ def origin():
         for host in ("::1", "127.0.0.1", *OUTSIDE):
             server_type = IPv6Server if ":" in host else http.server.ThreadingHTTPServer
             server = stack.enter_context(server_type((host, 8080), lab["Origin"]))
+            server.receipts = RECEIPTS
             threading.Thread(target=server.serve_forever, daemon=True).start()
         threading.Event().wait()
 
@@ -83,7 +92,7 @@ def check_direct_dns_blocked():
             raise AssertionError(("direct UDP/53 accepted", host))
 
 
-def frontend():
+def frontend(long_outage):
     if not __debug__ or os.geteuid() == 0 or sys.platform != "linux":
         raise SystemExit("Run as an ordinary Linux user with Python assertions enabled")
     env = dict(
@@ -106,14 +115,15 @@ def frontend():
             sys.executable,
             __file__,
             "isolated",
+            *(["--long-outage"] if long_outage else []),
         ],
         env=env,
         check=True,
-        timeout=110,  # Six HTTP proof rounds plus guard verification and cleanup.
+        timeout=timeout_for(long_outage),
     )
 
 
-def isolated():
+def isolated(long_outage):
     lab["require_isolation"](is_peer=False)
     mapping = Path("/proc/self/uid_map").read_text().split()
     assert (
@@ -133,7 +143,7 @@ def isolated():
     os.environ.update(
         TMPDIR="/run", DBUS_SYSTEM_BUS_ADDRESS="unix:path=/missing-velum-bus"
     )
-    peer = subprocess.Popen(["unshare", "--net", "sleep", "115"])
+    peer = subprocess.Popen(["unshare", "--net", "sleep", str(timeout_for(long_outage) + 5)])
     children = [peer]
     try:
         wait(
@@ -144,6 +154,7 @@ def isolated():
             peer,
         )
         net = ["nsenter", "-t", str(peer.pid), "-n", "--"]
+        peer_netns = os.readlink(f"/proc/{peer.pid}/ns/net")
         for cmd in [
             "link set lo up",
             "link add lab0 type veth peer name lab1",
@@ -164,12 +175,14 @@ def isolated():
             "-6 addr add fd00:18::2/64 dev lab1 nodad",
             "addr add 198.18.0.3/24 dev lab1",
             "-6 addr add fd00:18::3/64 dev lab1 nodad",
+            "-6 route add fd00:18::1/128 dev lab1 src fd00:18::2",
             "addr add 198.19.0.2/32 dev lo",
             "-6 addr add fd00:19::2/128 dev lo nodad",
             "addr add 198.19.0.3/32 dev lo",
             "-6 addr add fd00:19::3/128 dev lo nodad",
         ]:
             run(*net, "ip", *cmd.split())
+        assert "src fd00:18::2" in run(*net, "ip", "-6", "route", "get", "fd00:18::1")
         wait(lambda: "tentative" not in run("ip", "-6", "addr", "show", "dev", "lab0"))
         baseline = lab["routing_snapshot"]()
 
@@ -214,6 +227,7 @@ def isolated():
         box.stdin.write(json.dumps(srv).encode())
         box.stdin.close()
         wait(lambda: "51820" in run(*net, "ss", "-unl"), box)
+        RECEIPTS.touch(mode=0o600, exist_ok=False)
         http_peer = subprocess.Popen(
             [*net, sys.executable, str(Path(__file__).resolve()), "--origin"]
         )
@@ -282,7 +296,151 @@ def isolated():
                 result = lab["http_proof"](ip, nonce, timeout=12)
                 assert result == {"path": "/" + nonce, "peer": source}
 
-        def crash_owned_core():
+        def http_blocked(host, phase):
+            selected = run("ip", "-6" if ":" in host else "-4", "route", "get", host)
+            nonce = secrets.token_hex(12)
+            try:
+                reply = lab["http_proof"](host, nonce, timeout=2)
+            except urllib.error.HTTPError as error:
+                raise AssertionError(("unexpected HTTP status", phase, host, error.code)) from error
+            except (
+                ConnectionError,
+                TimeoutError,
+                urllib.error.URLError,
+                http.client.RemoteDisconnected,
+            ):
+                assert "velum0" in selected, (phase, host, selected)
+                assert "/" + nonce not in RECEIPTS.read_text().splitlines(), (phase, host, nonce)
+                return
+            raise AssertionError(("unexpected HTTP delivery",
+                                  phase, host, selected, nonce, reply))
+
+        def check_bound_path(server, reachable):
+            family = socket.AF_INET6 if ":" in server else socket.AF_INET
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lab0\0")
+                try:
+                    probe.connect((server, 51820))
+                except OSError as error:
+                    assert not reachable and error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL), (
+                        server, reachable, error,
+                    )
+                else:
+                    source = probe.getsockname()[0]
+                    if not reachable and family == socket.AF_INET:
+                        # Linux can select the TUN's IPv4 address even for
+                        # a socket bound to an uplink with no IPv4 address.
+                        assert source == "172.28.0.1", (server, source)
+                        owners = {
+                            link["ifname"] for link in json.loads(run("ip", "-j", "-4", "addr", "show"))
+                            if any(a["local"] == source for a in link.get("addr_info", []))
+                        }
+                        assert owners == {"velum0"}, (server, source, owners)
+                        return
+                    assert reachable, ("unexpected bound path", server, source)
+                    assert source == ("198.18.0.1" if family == socket.AF_INET else "fd00:18::1")
+
+        @contextlib.contextmanager
+        def without_peer_subnet(host):
+            lab["require_isolation"](is_peer=False)
+            ip = ("ip", "-6" if ":" in host else "-4")
+            fixture = {
+                "fd00:18::2": ("fd00:19::2/128", "fd00:18::1/64", ("nodad",)),
+                "198.18.0.2": ("198.19.0.2/32", "198.18.0.1/24", ()),
+            }
+            remote, address, flags = fixture[host]
+            with contextlib.ExitStack() as cleanup:
+                for dst in ("default", remote):
+                    route = (dst, "via", host, "dev", "lab0")
+                    run(*ip, "route", "del", *route)
+                    cleanup.callback(run, *ip, "route", "add", *route)
+                run(*ip, "addr", "del", address, "dev", "lab0")
+                cleanup.callback(run, *ip, "addr", "add", address, "dev", "lab0", *flags)
+                yield cleanup
+
+        def check_peer_switch(target, settings):
+            lab["require_isolation"](is_peer=False)
+            host = target.rsplit(":", 1)[0].strip("[]")
+            candidate = {"uri": profile_uri(target), "settings": settings}
+            old = api("status")
+            assert old["endpoint"]["ip"] != host
+            index = socket.if_nametoindex("velum0")
+            pid = owned_core_pid()
+            outside = "198.18.0.3" if ":" in host else "fd00:18::3"
+            check_bound_path(host, True)
+            # Only the prospective peer is unreachable. The old core can
+            # still carry HTTP over both inner families throughout the test.
+            with without_peer_subnet(host):
+                check_bound_path(host, False)
+                proof()
+                protected = lab["routing_snapshot"]()
+                refused = api("connect", candidate, 400)
+                http_blocked(outside, f"failed peer switch to {host}")
+                proof()
+                assert refused["state"] == "running"
+                assert refused["activeProfile"] == old["activeProfile"]
+                assert refused["connectedAt"] == old["connectedAt"]
+                assert refused["endpoint"]["ip"] == old["endpoint"]["ip"]
+                assert socket.if_nametoindex("velum0") == index and owned_core_pid() == pid
+                assert lab["routing_snapshot"]() == protected
+            check_bound_path(host, True)
+            switched = api("connect", candidate)
+            assert switched["state"] == "running" and switched["endpoint"]["ip"] == host
+            assert switched["activeProfile"] == hashlib.sha256(candidate["uri"].encode()).hexdigest()[:16]
+            proof()
+            http_blocked(outside, f"restored route to {host}")
+            print(f"PASS retained working TUN on refusal, then switched peer to {host}", flush=True)
+
+        def check_ipv6_handover(fingerprint):
+            lab["require_isolation"](is_peer=False)
+            old = api("status")
+            server = "fd00:18::2"
+            assert old["endpoint"]["ip"] == server
+            index = socket.if_nametoindex("velum0")
+            # Keep lab0 UP and IPv4 fully reachable. Replace only this
+            # fixture's IPv6 address, with no route to the peer at first.
+            with without_peer_subnet(server) as cleanup:
+                replacement = ("fd00:18::4/128", "dev", "lab0")
+                temporary = cleanup.enter_context(contextlib.ExitStack())
+                run("ip", "-6", "addr", "add", *replacement, "nodad")
+                temporary.callback(run, "ip", "-6", "addr", "del", *replacement)
+                check_bound_path(server, False)
+                wait(lambda: api("status")["endpoint"]["needsReconnect"], service)
+                http_blocked("198.18.0.3", "no IPv6 peer route")
+                protected = lab["routing_snapshot"]()
+                refused = api("reconnect", {}, 400)
+                # Check the data plane before trusting a retained status or
+                # profile. A failed replacement must not open IPv4 egress.
+                http_blocked("198.18.0.3", "failed IPv6 reconnect")
+                assert refused["state"] == "running" and not refused["verified"]
+                assert refused["activeProfile"] == fingerprint
+                assert refused["connectedAt"] == old["connectedAt"]
+                assert socket.if_nametoindex("velum0") == index
+                assert lab["routing_snapshot"]() == protected
+
+                temporary.close()
+                restored_address = ("fd00:18::4/64", "dev", "lab0")
+                run("ip", "-6", "addr", "add", *restored_address, "nodad")
+                cleanup.callback(run, "ip", "-6", "addr", "del", *restored_address)
+                route = ("default", "via", server, "dev", "lab0")
+                run("ip", "-6", "route", "add", *route)
+                cleanup.callback(run, "ip", "-6", "route", "del", *route)
+                # lab1 also owns ::3 for the direct-traffic probe. The peer
+                # must answer the new client from its configured address ::2.
+                assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
+                reply_route = ("fd00:18::4/128", "dev", "lab1", "src", server)
+                run(*net, "ip", "-6", "route", "add", *reply_route)
+                cleanup.callback(run, *net, "ip", "-6", "route", "del", *reply_route)
+                assert f"src {server}" in run(*net, "ip", "-6", "route", "get", "fd00:18::4")
+                restored = api("reconnect", {})
+                assert restored["state"] == "running" and restored["activeProfile"] == fingerprint
+                assert not restored["endpoint"]["needsReconnect"]
+                assert "src fd00:18::4" in run("ip", "-6", "route", "get", server)
+                proof()
+                http_blocked("198.18.0.3", "restored IPv6 peer route")
+            print("PASS failed IPv6 reconnect retained TUN and blocked IPv4, new source restored HTTP4/6", flush=True)
+
+        def owned_core_pid():
             # The daemon owns the guardian, which owns the only client-side
             # sing-box. Never signal the peer, an unrelated command or a host PID.
             matches = []
@@ -299,27 +457,117 @@ def isolated():
                     continue
             if len(matches) != 1:
                 raise RuntimeError("No unique managed WireGuard core")
-            os.kill(matches[0], signal.SIGKILL)
+            return matches[0]
 
-        # Keep the plain TUN cases first. A firewall drop would otherwise
-        # mask an AllowedIPs or Linux policy-routing regression.
-        for endpoint, guarded in [
-            ("198.18.0.2:51820", False),
-            ("[fd00:18::2]:51820", False),
-            ("198.18.0.2:51820", True),
-        ]:
-            if guarded:
-                guard = enable_guard(run)
-                check_direct_dns_blocked()
+        def check_long_outage():
+            lab["require_isolation"](is_peer=False)
+            old = api("status")
+            assert old["endpoint"]["ip"] == "fd00:18::2"
+            index = socket.if_nametoindex("velum0")
+            pid = owned_core_pid()
+            routes = lab["routing_snapshot"]()
+
+            def same_session():
+                assert all(child.poll() is None for child in children)
+                assert os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
+                current = api("status")
+                assert current["state"] == "running"
+                for key in ("activeProfile", "connectedAt", "reconnectAttempts"):
+                    assert current[key] == old[key], key
+                assert socket.if_nametoindex("velum0") == index and owned_core_pid() == pid
+                assert lab["routing_snapshot"]() == routes
+
+            def peer_counts():
+                table = json.loads(run(*net, "nft", "-j", "list", "table", "inet", "wg_outage"))
+                counts = {"requests": [], "replies": [], "outage": []}
+                for entry in table["nftables"]:
+                    if "rule" in entry:
+                        rule = entry["rule"]
+                        for expr in rule["expr"]:
+                            if "counter" in expr:
+                                counts[rule["chain"]].append(expr["counter"]["packets"])
+                for chain in ("requests", "replies"):
+                    expected, other = counts[chain]
+                    assert expected > 0 and other == 0, ("unexpected outer path", counts)
+                return counts["requests"][0], counts["replies"][0], counts["outage"]
+
+            # At each hook count the expected address pair first and any
+            # other WireGuard path separately. A later input chain drops
+            # all WireGuard requests during the outage, including roaming.
+            same_session()
+            subprocess.run(
+                [*net, "nft", "-f", "-"], text=True, check=True,
+                input=(
+                    "create table inet wg_outage\n"
+                    "add chain inet wg_outage requests { type filter hook input priority -10; }\n"
+                    "add chain inet wg_outage replies { type filter hook output priority -10; }\n"
+                    "add chain inet wg_outage outage { type filter hook input priority 0; }\n"
+                    'add rule inet wg_outage requests iifname "lab1" ip6 saddr fd00:18::1 '
+                    "ip6 daddr fd00:18::2 udp dport 51820 counter accept\n"
+                    "add rule inet wg_outage requests udp dport 51820 counter\n"
+                    'add rule inet wg_outage replies oifname "lab1" ip6 saddr fd00:18::2 '
+                    "ip6 daddr fd00:18::1 udp sport 51820 counter accept\n"
+                    "add rule inet wg_outage replies udp sport 51820 counter\n"
+                ),
+            )
+            try:
+                proof()
+                peer_counts()
+                before = RECEIPTS.read_bytes()
+                assert before
+                run(*net, "nft", "add", "rule", "inet", "wg_outage", "outage",
+                    "udp", "dport", "51820", "counter", "drop")
+                start = time.monotonic()
+                deadline = start + OUTAGE_SECONDS
+                _, _, (initial,) = peer_counts()
+                first_drop = None
+                print(f"Testing peer outage for at least {OUTAGE_SECONDS}s", flush=True)
+                while True:
+                    now = time.monotonic()
+                    for host in ("10.77.0.1", "fd20::1", "198.18.0.3", "fd00:18::3"):
+                        http_blocked(host, "peer outage")
+                    same_session()
+                    assert RECEIPTS.read_bytes() == before, "HTTP reached the peer during outage"
+                    requests, replies, (dropped,) = peer_counts()
+                    assert dropped > initial, "WireGuard traffic did not reach the drop rule"
+                    if first_drop is None:
+                        first_drop = dropped
+                    if now >= deadline:
+                        assert dropped > first_drop, "No retries during sustained outage"
+                        break
+                    time.sleep(max(0, min(20, deadline - time.monotonic())))
+                elapsed = time.monotonic() - start
+                run(*net, "nft", "flush", "chain", "inet", "wg_outage", "outage")
+                proof()
+                resumed_requests, resumed_replies, drop_rules = peer_counts()
+                assert not drop_rules and resumed_requests > requests and resumed_replies > replies
+                assert len(RECEIPTS.read_bytes().splitlines()) >= len(before.splitlines()) + 2
+                same_session()
+            finally:
+                assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
+                run(*net, "nft", "delete", "table", "inet", "wg_outage")
+
+            print(f"PASS {elapsed:.1f}s peer outage, {dropped} drops, HTTP4/6 resumed on the same core", flush=True)
+
+        def profile_uri(endpoint):
             conf = f"[Interface]\nPrivateKey={ck}\nAddress=10.77.0.2/32,fd20::2/128\nDNS=10.77.0.1\n[Peer]\nPublicKey={sp}\nPresharedKey={psk}\nEndpoint={endpoint}\nAllowedIPs=10.77.0.1/32,fd20::1/128\n"
             ep = api("wireguard", {"config": conf})["endpoint"]
             assert ep == endpoint
-            uri = (
+            return (
                 "wireguard://"
                 + ep
                 + "/"
                 + base64.urlsafe_b64encode(conf.encode()).decode().rstrip("=")
             )
+
+        # Keep the plain TUN cases first. A firewall drop would otherwise
+        # mask an AllowedIPs or Linux policy-routing regression.
+        peer4, peer6 = "198.18.0.2:51820", "[fd00:18::2]:51820"
+        for endpoint, guarded in [(peer4, False), (peer6, False), (peer4, True)]:
+            if guarded:
+                guard = enable_guard(run)
+                check_direct_dns_blocked()
+            uri = profile_uri(endpoint)
             fingerprint = hashlib.sha256(uri.encode()).hexdigest()[:16]
             settings = {"mode": "tun", "ipv6": True, "reconnect": True}
             status = api("connect", {"uri": uri, "settings": settings})
@@ -347,19 +595,7 @@ def isolated():
                 continue
             proof()
             for host in OUTSIDE:
-                selected = run("ip", "-6" if ":" in host else "-4", "route", "get", host)
-                try:
-                    lab["http_proof"](host, secrets.token_hex(12), timeout=2)
-                except (
-                    ConnectionError,
-                    TimeoutError,
-                    urllib.error.URLError,
-                    http.client.RemoteDisconnected,
-                ):
-                    assert "velum0" in selected, (endpoint, host, selected)
-                    continue
-                raise AssertionError(("physical origin reachable outside AllowedIPs",
-                                      endpoint, host, selected))
+                http_blocked(host, endpoint)
             index = socket.if_nametoindex("velum0")
             unsafe = {
                 **settings,
@@ -373,8 +609,13 @@ def isolated():
             )
             assert socket.if_nametoindex("velum0") == index
             proof()
+            check_peer_switch(peer4 if endpoint == peer6 else peer6, settings)
+            assert api("connect", {"uri": uri, "settings": settings})["activeProfile"] == fingerprint
+            proof()
             if endpoint.startswith("["):
-                crash_owned_core()
+                if long_outage:
+                    check_long_outage()
+                os.kill(owned_core_pid(), signal.SIGKILL)
 
                 def restored(expected=fingerprint):
                     current = api("status")
@@ -390,6 +631,7 @@ def isolated():
                     "PASS automatic recovery after the isolated client core stopped",
                     flush=True,
                 )
+                check_ipv6_handover(fingerprint)
             else:
                 assert api("reconnect", {})["activeProfile"] == fingerprint
                 proof()
@@ -410,11 +652,11 @@ def isolated():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1:
-        frontend()
+    if sys.argv[1:] in ([], ["--long-outage"]):
+        frontend("--long-outage" in sys.argv)
     elif sys.argv[1:] == ["--origin"]:
         origin()
-    elif sys.argv[1:] == ["isolated"]:
-        isolated()
+    elif sys.argv[1:] in (["isolated"], ["isolated", "--long-outage"]):
+        isolated("--long-outage" in sys.argv)
     else:
-        raise SystemExit("Run without arguments")
+        raise SystemExit("Usage: test-linux-wireguard-tun.py [--long-outage]")
