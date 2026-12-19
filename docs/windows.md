@@ -80,6 +80,30 @@ touching SCM, then deletes only verified binary handles and an empty bin
 directory. It does not recursively traverse directories. Unsafe trees are
 preserved and require administrator diagnosis; uninstall refuses them.
 
+## Application event source
+
+The installer creates `EventLog\Application\Velum` only after SCM reports
+`Running`. A failed startup leaves no new source to roll back. Very early
+events may lack a message description. Event source setup is optional.
+Failure is logged and a running service stays installed.
+
+Existing sources, including unmarked sources from older alphas, are left
+alone. A new source gets the three standard EventCreate values and a random
+16-byte `VelumEventSourceV1` value. The installer stores the same identifier,
+the source's last write time and a digest of its owner, group and DACL in
+the corresponding service registry entry. It does not change registry ACLs.
+
+Uninstall reads that record before requesting SCM deletion. After SCM accepts
+the request, it checks the source again and deletes only a matching key with
+the expected value types, exact contents and no subkeys. Missing evidence,
+changed metadata or a failed check produces a warning and leaves the source
+alone. Partial setup can also leave a key for administrator inspection.
+Avoid concurrent registry edits during removal. The final check and deletion
+are separate operations and assume trusted administrators and SYSTEM.
+Older uninstallers may remove a same-named source without checking ownership.
+If another application uses it, have an administrator review the source before
+running an older uninstaller.
+
 ## Updating an installed service
 
 Use the same Windows account and a trusted, complete package. Disconnect
@@ -119,8 +143,8 @@ or event source. The test requires the following results.
   service state, PID, account, startup mode and command line. It also checks
   NTFS file IDs, last write times, SHA-256 values, owner and protected DACLs.
 - After uninstall the test occupies the loopback API port to force startup
-  failure. SCM registration and the process must disappear. With the verified
-  files still present, changing only the daemon, sing-box or Xray must fail
+  failure. The SCM entry, process and new event source must be absent. With the
+  verified files still present, changing only the daemon, sing-box or Xray must fail
   at that file. A package that omits an existing Xray must also be refused
   before registration. Retrying matching binaries must reuse the existing files.
   After explicit removal the same daemon and sing-box must start without
@@ -135,6 +159,10 @@ or event source. The test requires the following results.
   startup and SCM recovery settings before and after the update and after
   a normal restart. It also checks the token file's identity, modification
   time, contents and security descriptor through final removal.
+- Normal removal must delete the fresh event source. In GitHub Actions the
+  script also supplies an unmarked source with identical EventCreate values
+  and separately edits a marked source after installation. Both must survive
+  uninstall unchanged before the script removes its own test fixtures.
 
 The `windows-service-scm-results` artifact records successful checks for the
 tested commit. This script omits `--tun` and sends only idle status requests.
