@@ -190,6 +190,40 @@ function Assert-InstallRefused([string]$action, [string]$binary, [string]$failur
   if ((Get-RegistrationSnapshot) -cne $registration) { throw 'Refusal changed the service or event source.' }
   Assert-OutsideUnchanged
 }
+function Test-UninstallMismatch([bool]$running) {
+  if ($env:GITHUB_ACTIONS -cne 'true') { return }
+  $original = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+  $before = Get-RegistrationSnapshot
+  # Never redirect a running service. Change only its display name to prove
+  # refusal before Stop. While stopped, point at the inert, protected fixture.
+  if ($running) {
+    if ($original.State -ne 'Running') { throw 'Expected a running service.' }
+    $field = 'DisplayName'
+    $alternate = 'Velum disposable SCM identity check'
+  } else {
+    if ($original.State -ne 'Stopped') { throw 'Expected a stopped service.' }
+    $field = 'PathName'
+    $alternate = $original.PathName.Replace($installed, $binaries[1])
+  }
+  if ($alternate -ceq $original.$field) { throw 'Missing SCM test mutation.' }
+  try {
+    $change = Invoke-CimMethod -InputObject $original -MethodName Change -Arguments @{ $field = $alternate }
+    $changed = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+    if ($change.ReturnValue -ne 0 -or $changed.$field -cne $alternate -or
+        $changed.State -ne $original.State -or $changed.ProcessId -ne $original.ProcessId) {
+      throw "Cannot prepare SCM mismatch for $field."
+    }
+    Assert-InstallRefused 'uninstall' $daemon 'service registration does not match'
+  } finally {
+    $current = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+    if ($current -and $current.$field -ceq $alternate -and $current.State -eq $original.State) {
+      $restore = Invoke-CimMethod -InputObject $current -MethodName Change -Arguments @{ $field = $original.$field }
+      if ($restore.ReturnValue -ne 0) { throw "Cannot restore SCM fixture field $field." }
+    }
+  }
+  if ((Get-RegistrationSnapshot) -cne $before) { throw "SCM fixture did not recover after $field mismatch." }
+  Pass "uninstall refused mismatched $field with service, PID, files, token and event source preserved"
+}
 function Expect-Denied([string]$path, [uint32]$access) {
   $code = [VelumF1Access]::Probe($userName, $password, $userSid, $path, $access)
   # ERROR_SHARING_VIOLATION is NOT evidence of ACL protection.
@@ -475,8 +509,10 @@ try {
   if ((Get-CimInstance Win32_Service -Filter "Name='Velum'").ProcessId -ne $config.ProcessId) { throw 'Repeat install restarted an existing service.' }
   Assert-IdleService
   Pass 'running service preserved on repeat install, foreign GUI SID veto precedes existing-service check'
+  Test-UninstallMismatch $true
   Stop-Service Velum
   (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+  Test-UninstallMismatch $false
   # Test ACLs with service stopped and installer handles released, so image
   # locking/sharing restrictions cannot masquerade as access denial.
   $hashes = @{}
