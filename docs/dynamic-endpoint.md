@@ -25,26 +25,34 @@ to the selected uplink without sending a datagram and checks that the
 kernel chose a source address on that link. A failed preflight leaves
 the current TUN and its rules in place. The old peer can still be offline.
 
-One case needs an extra check. When the current TUN disables application
+The supervisor also needs a path to the peer between removal of the old
+rules and installation of the new endpoint exception. A successful bound
+probe can hide a later denial. The current UID 0 rule reaches the old
+peer through `main`, and another early lookup can reach a new on-link
+address. For both IPv4 and IPv6, Velum compares the active supervisor's
+journal with the kernel rule dump. It excludes only the exact recorded
+rules for the candidate's address family from the policy check.
+
+The check looks for a `main` lookup that applies to the destination and
+UID 0. An earlier denial or a conflicting rule at the same priority
+prevents replacement. A matching destination-specific lookup before a
+denial can allow replacement. Lookups in tables with no matching route
+do not establish or block a path. After a successful bound probe, earlier
+policy lookups can remain in place and a suppressed `main` lookup can
+fall through to the ordinary one. F2 still checks for conflicts with
+reserved priorities after teardown, including references to empty tables.
+
+When the current TUN disables application
 IPv6, its own policy can make a new IPv6 peer appear unreachable. For
 that error only, the daemon checks the existing IPv6 prohibition, the
 uplink's source addresses and the route in `main` required by the new
 transport rule. A route in an unrelated table cannot satisfy that rule.
 The longest matching prefix wins, followed by the lowest metric. The
 selected route must be unicast and name the physical interface.
-
-The supervisor also needs a path to the peer between removal of the old
-rules and installation of the new endpoint exception. For this IPv6 check
-Velum compares the active supervisor's journal with the rule dump and
-excludes exactly its recorded IPv6 rules from the analysis. It rejects
-missing, duplicate or unrecognized rules in Velum's priority range.
-Among the remaining rules the first effective lookup must reach `main`
-unconditionally. Lookups in tables with no matching route are harmless.
-An earlier denial or a competing rule at the same priority prevents
-replacement, even when the current TUN masks that rule. Ambiguous routes,
-multipath, unsupported nexthop objects and incomplete route or rule dumps
-also prevent replacement. This conservative check can refuse a working
-custom routing setup.
+In this case ambiguous routes, multipath, unsupported nexthop objects
+and any foreign rule in the reserved range prevent replacement. Incomplete
+route or rule dumps also prevent replacement in either family. These
+conservative checks can refuse a working custom routing setup.
 
 Before stopping a running core for a Linux TUN request, the daemon checks
 the [guard](linux-guard.md) journal if present. An unfinished transaction,
@@ -111,7 +119,11 @@ stale work.
   connections retain their platform resolver and do not run this observer.
 - `scripts/test-linux-dynamic-endpoint.py` uses a private resolver, peer,
   mount and network namespaces, real cores, HTTP payloads and kernel route
-  checks. With application IPv6 disabled it tests a new AAAA reachable
+  checks. With either address family, a denial at priority 30000 must
+  leave the current TUN and HTTP path in place for the same address
+  and a new on-link peer. Adding a matching lookup at priority 29999
+  must allow reconnection without removing the denial.
+  With application IPv6 disabled it tests a new AAAA reachable
   only via an unrelated table, a host prohibition over a connected subnet
   and default route, a denial at priority 30000 and a missing default
   lookup in `main`. The existing peer must still deliver HTTP.
