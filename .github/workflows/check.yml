@@ -26,6 +26,9 @@ jobs:
         run: make test
       - name: Race detector
         run: cd daemon && go test -race ./...
+      - name: Check Windows filter ownership and offline restart decisions on Linux
+        working-directory: daemon
+        run: go test -race -tags wfp_lab ./internal/wfp
       - name: Windows vet (cross)
         run: cd daemon && GOOS=windows GOARCH=amd64 go vet ./...
       - name: Compile Windows tests (cross)
