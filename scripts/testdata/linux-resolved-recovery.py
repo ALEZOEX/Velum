@@ -11,6 +11,7 @@ import runpy
 import secrets
 import socket
 import struct
+import subprocess
 from types import SimpleNamespace
 
 ROOT = Path('/mnt/velum-f2')
@@ -197,9 +198,54 @@ def counts(vm, *prefix):
     return result
 
 
+def resolver_route(host, uid, protocol, port, link=None):
+    # RTM_GETROUTE uses the resolver's UID, independent of the test process
+    # running as root. No packet is sent and the nft output hook is not run.
+    args = ['ip', '-j', '-6' if ':' in host else '-4', 'route', 'get', host,
+            'uid', str(uid), 'ipproto', protocol, 'dport', str(port)]
+    if link:
+        args += ['oif', link]
+    reply = subprocess.run(args, text=True, capture_output=True, timeout=3)
+    if (reply.returncode == 2 and reply.stderr.strip() == 'RTNETLINK answers: Network is unreachable'
+            and reply.stdout.strip() in ('', '[]')):
+        return None
+    if reply.returncode or reply.stderr.strip():
+        raise RuntimeError(f'{args} failed: {reply.returncode} {reply.stderr.strip()}')
+    route, = json.loads(reply.stdout)
+    assert route['dst'] == host and route.get('uid', uid) == uid and not route.get('error'), route
+    return route['dev']
+
+
+def resolver_routes(link, uid, *, connected):
+    # A missing interface or a broken family cannot count as a DNS denial.
+    # Check the same physical path on another port, and require a working
+    # unbound TUN lookup for every denied combination.
+    denied = []
+    for host in (GLOBAL, SPLIT):
+        for protocol in ('udp', 'tcp'):
+            assert resolver_route(host, uid, protocol, 8081, link) == link
+            for port in (53, 853):
+                bound = resolver_route(host, uid, protocol, port, link)
+                if connected:
+                    assert resolver_route(host, uid, protocol, port) == 'velum0'
+                    if bound is None:
+                        denied.append((host, protocol, port))
+                        continue
+                assert bound == link, (host, protocol, port, bound)
+    print('DNS bound route denials', link, uid, denied, flush=True)
+    assert len(denied) in (0, 8), 'Incomplete resolver UID restriction'
+    return bool(denied)
+
+
 def check_query(kind, expected, blocked, answer, seen, before, after):
     if answer is None:
-        assert blocked and after[blocked] > before[blocked] and not seen
+        assert not seen
+        if blocked == 'rpdb':
+            # Only selected between two successful resolver_routes checks.
+            # The root test client must still have reached the local stub.
+            assert expected == WG and after['stub_root'] > before['stub_root']
+        else:
+            assert blocked and after[blocked] > before[blocked]
     else:
         assert expected and answer == ANSWERS[expected][kind] and seen == {expected}
         channel = 'tunnel' if expected == WG else 'wire'
@@ -247,6 +293,15 @@ def probe_unguarded_split(vm):
             leaks.append(label)
     if leaks:
         raise RuntimeError(f'Physical DNS egress without guard for ~{CORP} ({", ".join(leaks)})')
+
+
+def protected_split(vm, link, uid):
+    denied = resolver_routes(link, uid, connected=True)
+    # Older packages only block at the guard's output hook. Keep their
+    # physical attempt counter mandatory whenever RPDB permits that route.
+    lookup(vm, True, WG, blocked='rpdb' if denied else 'attempt')
+    assert resolver_routes(link, uid, connected=True) == denied
+    check_links(vm, link, True)
 
 
 def test_resolved(vm, bundle):
@@ -305,6 +360,9 @@ def test_resolved(vm, bundle):
         no_physical_dns(vm, wire, 'unguarded connect, ordinary queries and disconnect')
         results.append('wireguard-default-a-aaaa-without-guard')
 
+        resolver_uid = Path('/run/systemd/resolve').stat().st_uid
+        assert resolver_uid != 0 and resolver_uid == pwd.getpwnam('systemd-resolve').pw_uid
+        resolver_routes(link, resolver_uid, connected=False)
         assert guard('enable', '--confirm-network-lock', '--interface', link, '--protocol',
                      'udp', '--endpoint', GLOBAL, '--port', '51820')['state'] == 'locked'
         if isolate_time:
@@ -314,9 +372,7 @@ def test_resolved(vm, bundle):
         assert guard('allow-tun')['tunPresent']
         check_links(vm, link, True)
         lookup(vm, False, WG)
-        # A more specific physical scope can be attempted by resolved.
-        # It must hit the guard or be intercepted and answered through WG.
-        lookup(vm, True, WG, blocked='attempt')
+        protected_split(vm, link, resolver_uid)
         results.append('locked-wireguard-default-and-split-no-direct-dns')
 
         original = vm.invocation(), socket.if_nametoindex('velum0')
@@ -357,6 +413,7 @@ def test_resolved(vm, bundle):
         lookup(vm, False, WG)
         assert api('disconnect', {})['state'] == 'disconnected'
         clean()
+        resolver_routes(link, resolver_uid, connected=False)
         leaked = no_physical_dns(vm, wire, 'recovery and disconnect before unlock')
         assert guard('disable')['state'] == 'disabled'
         physical()
