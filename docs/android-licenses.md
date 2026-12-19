@@ -12,6 +12,11 @@
 - [sing-box v1.12.12](https://github.com/SagerNet/sing-box/tree/v1.12.12)
   включает условие об использовании названия и упоминании связи с проектом.
   Полный текст находится в `licenses/github.com/sagernet/sing-box@v1.12.12/LICENSE`.
+- Для [wireguard-go v0.0.1-beta.7](https://github.com/SagerNet/wireguard-go/tree/v0.0.1-beta.7)
+  в архиве есть `licenses/github.com/sagernet/wireguard-go@v0.0.1-beta.7/LICENSE`.
+  Изменённый адаптер лежит в `modified/github.com/sagernet/sing-box@v1.12.12/transport/wireguard/endpoint.go`.
+  Временная копия sing-box откладывает создание сетевого стека до запуска
+  и проверяет результат открытия защищённых сокетов до подтверждения сеанса.
 - [Xray-core v26.10.31](https://github.com/XTLS/Xray-core/tree/a4a3dff5b20c2faae567b742c172c7b95e75c083)
   поставляется под MPL 2.0. В Android-копии срок жизни пулов XHTTP, соединений
   и входящих SOCKS-сокетов привязан к сеансу VPN. Дополнение к Xray лежит
@@ -26,7 +31,8 @@
 В `modified/` лежат изменённые и добавленные файлы Go из временных копий
 модулей. Их можно сравнить с оригиналами по путям из `NOTICE`. В архив
 также входят код JNI и подготовка конфигурации из `mobile/`, общий пакет
-`daemon/profile/`, скрипты подготовки и сборки. Ссылка на коммит Velum
+`daemon/profile/`, пакеты `daemon/wireguardprofile/` и `daemon/geodata/`,
+скрипты подготовки и сборки. Ссылка на коммит Velum
 указана в `NOTICE`. При передаче APK нужно отдельно
 проверить доступность исходников и условия распространения всех компонентов.
 Архив охватывает модули Go и перечисленные ресурсы приложения.

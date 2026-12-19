@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MOBILE = ROOT / 'mobile'
 SOURCES = (
     'LICENSE', 'mobile', 'daemon/go.mod', 'daemon/go.sum', 'daemon/profile', 'daemon/geodata',
+    'daemon/wireguardprofile',
     'scripts/android-engine-mod.py', 'scripts/android-xray', 'scripts/build-android-core.sh',
     'scripts/package-android-notices.py', 'docs/android-licenses.md',
     'app/android/app/src/main/assets/licenses/zxing-core',
@@ -103,7 +104,7 @@ def collect(files, folder):
     sources = []
     for req in mod['Require']:
         if req['Path'] == 'velum/daemon':
-            continue  # Local profile package included above.
+            continue  # Local packages are tracked by project_files().
         dep = replacements.get(req['Path'], req)
         patched = None
         if 'Version' not in dep:
@@ -113,12 +114,22 @@ def collect(files, folder):
             dep = req
         module, version = dep['Path'], dep['Version']
         sources.append(module_files(files, cache, module, version, sums[module, version], patched))
+    required = {
+        'licenses/github.com/sagernet/wireguard-go@v0.0.1-beta.7/LICENSE',
+        'modified/github.com/sagernet/sing-box@v1.12.12/transport/wireguard/endpoint.go',
+        'daemon/wireguardprofile/profile.go',
+        'daemon/wireguardprofile/desktop.go',
+    }
+    if not required.issubset(files):
+        raise ValueError('Missing WireGuard license or Android engine sources: '
+                         + ', '.join(sorted(required.difference(files))))
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     notice = f"""Velum Android — GPL-3.0-or-later. See LICENSE.
 https://github.com/ALEZOEX/Velum/tree/{revision}
 Go runtime {tooling['GOVERSION']}. See licenses/go/LICENSE.
 
-The Android library embeds sing-box v1.12.12 and Xray-core v26.10.31.
+The Android library embeds sing-box v1.12.12, SagerNet wireguard-go
+v0.0.1-beta.7 and Xray-core v26.10.31.
 Velum is independent of SagerNet and XTLS. See the sing-box LICENSE for
 the additional condition on names and association. Xray-core uses MPL 2.0.
 See docs/android-licenses.md for the pinned upstream links and local changes.
