@@ -27,17 +27,21 @@ the current TUN and its rules in place. The old peer can still be offline.
 
 One case needs an extra check. When the current TUN disables application
 IPv6, its own policy can make a new IPv6 peer appear unreachable. For
-that error only, the daemon checks for a usable IPv6 source on the uplink
-and a possible route outside Velum's table. It considers all tables because
-custom policy rules can select a table other than `main`. A matching route
-is only a candidate. Policy priorities, nexthop objects or a subsequent
-interface change can still prevent the connection.
+that error only, the daemon checks the existing IPv6 prohibition, the
+uplink's source addresses and the route in `main` required by the new
+transport rule. A route in an unrelated table cannot satisfy that rule.
+The longest matching prefix wins, followed by the lowest metric. The
+selected route must be unicast and name the physical interface. Velum
+keeps the previous TUN if it finds an explicit denial, competing policy,
+ambiguous routes, multipath, unsupported nexthop objects or incomplete
+route or rule dumps. This conservative check can refuse a working custom
+routing setup.
 
 Immediately before creating the replacement TUN, the supervisor checks
 the bound kernel route and source address again, with the old rules removed.
-It installs the journaled rules before starting sing-box. Xray starts after the Linux
-supervisor reports readiness. A successful route check confirms a local
-source selection. A transport handshake and a data transfer test reachability.
+It installs the journaled rules before starting sing-box. Xray starts after
+the Linux supervisor reports readiness. A successful route check confirms
+the local source selection. A handshake and data transfer test reachability.
 
 While the connection runs, the daemon checks the interface and the route to
 the pin. Domain profiles are queried again after the minimum relevant DNS
@@ -62,8 +66,9 @@ keeps the previous session. A failure after teardown is reported, with
 the supervisor performing exact journal-based cleanup. Replacement can
 interrupt application traffic. TUN management alone does not block physical
 traffic between sessions. The optional [Linux guard](linux-guard.md)
-has a separate lifecycle and an IPv4 transport constraint. Core-crash reconnect remains bounded by
-the daemon's retry budget. Manual disconnect supersedes stale work.
+has a separate lifecycle and an IPv4 transport constraint. The daemon
+limits reconnect attempts after a core crash. Manual disconnect supersedes
+stale work.
 
 ## Why reconnect
 
@@ -89,7 +94,10 @@ the daemon's retry budget. Manual disconnect supersedes stale work.
   connections retain their platform resolver and do not run this observer.
 - `scripts/test-linux-dynamic-endpoint.py` uses a private resolver, peer,
   mount and network namespaces, real cores, HTTP payloads and kernel route
-  checks. It refuses host root or a shared namespace. Use the same pinned
+  checks. With application IPv6 disabled it tests a new AAAA reachable
+  only via an unrelated table, then a host prohibition over a connected
+  subnet and default route. The existing peer must still deliver HTTP.
+  It refuses host root or a shared namespace. Use the same pinned
   binaries as [the F2 tests](linux-tun-ownership.md). Optional binary
   overrides are `VELUM_TEST_CORE` and `VELUM_TEST_DAEMON`.
 - [WireGuard TUN tests](wireguard.md) remove the prospective peer's
