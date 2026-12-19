@@ -228,7 +228,7 @@ def isolated(baseline):
                     lab.stop(process)
                     raise
 
-            def api(path, body=None, expected=200):
+            def api_response(path, body=None):
                 request = urllib.request.Request(
                     'http://127.0.0.1:27841/v1/' + path,
                     data=None if body is None else json.dumps(body).encode(),
@@ -239,6 +239,10 @@ def isolated(baseline):
                         code, payload = response.status, json.load(response)
                 except urllib.error.HTTPError as e:
                     code, payload = e.code, json.load(e)
+                return code, payload
+
+            def api(path, body=None, expected=200):
+                code, payload = api_response(path, body)
                 assert code == expected, (path, code, payload)
                 return payload
 
@@ -272,6 +276,78 @@ def isolated(baseline):
 
             def route_device(target, uid=0):
                 return json.loads(lab.run('ip', '-j', 'route', 'get', target, 'uid', str(uid)))[0]['dev']
+
+            def external_rules():
+                return [
+                    (family, row)
+                    for family in ('-4', '-6')
+                    for row in json.loads(lab.run('ip', '-j', '-N', family, 'rule', 'show'))
+                    if not 27841 <= row['priority'] <= 27851
+                ]
+
+            def late_peer_policy():
+                # The live UID 0 exception and the TUN's early lookup of
+                # connected main routes can both hide a later policy.
+                failures = []
+                for family, old, target in [
+                    (4, '198.18.0.2', '198.18.0.2'),
+                    (6, 'fd00:18::2', 'fd00:18::2'),
+                    (4, '198.18.0.2', '198.18.0.3'),
+                    (6, 'fd00:18::2', 'fd00:18::3'),
+                ]:
+                    label = ('same' if old == target else 'new') + f'-v{family}'
+                    dns.set([old])
+                    active = connect(ipv6=True)
+                    rule = ('ip', f'-{family}', 'rule')
+                    dst = target + ('/32' if family == 4 else '/128')
+                    with ExitStack() as restore:
+                        deny = ('pref', '30000', 'to', dst, 'unreachable')
+                        lab.run(*rule, 'add', *deny)
+                        restore.callback(lab.run, *rule, 'del', *deny)
+                        assert route_device(old) == 'lab0'
+                        data(label + '-before')
+                        index = json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex']
+                        protected = lab.routing_snapshot()
+                        dns.set([target])
+                        code, result = api_response('reconnect', {})
+                        # A device-bound IPv4 socket can succeed even with an
+                        # unreachable rule. Check the policy, not just connect(2).
+                        if code != 400 or result['state'] != 'running':
+                            failures.append((label, code, result))
+                        else:
+                            assert result['endpoint']['ip'] == old and result['activeProfile'] == active['activeProfile']
+                            assert result['error'] and result['connectedAt'] == active['connectedAt']
+                            assert json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex'] == index
+                            assert lab.routing_snapshot() == protected
+                            data(label + '-after')
+                            permits = [('target', ('to', dst, 'lookup', 'main'))]
+                            if old == target:
+                                # Suppressing a default does not suppress the
+                                # connected route to this particular peer.
+                                permits.append(('connected', ('lookup', 'main', 'suppress_prefixlength', '0')))
+                            for kind, args in permits:
+                                with ExitStack() as control:
+                                    if kind == 'connected' and family == 4:
+                                        # An IPv4 pin needs no default IPv6 rule.
+                                        v6 = ('ip', '-6', 'rule')
+                                        main = ('pref', '32766', 'table', 'main', 'protocol', 'kernel')
+                                        lab.run(*v6, 'del', *main)
+                                        control.callback(lab.run, *v6, 'add', *main)
+                                    permit = ('pref', '29999', *args)
+                                    lab.run(*rule, 'add', *permit)
+                                    control.callback(lab.run, *rule, 'del', *permit)
+                                    policy = external_rules()
+                                    code, result = api_response('reconnect', {})
+                                    assert external_rules() == policy
+                                    if code != 200 or result['state'] != 'running':
+                                        failures.append((label + '-' + kind, code, result))
+                                        break
+                                    assert result['endpoint']['ip'] == target
+                                    assert result['endpoint']['interface'] == 'lab0'
+                                    data(label + '-' + kind)
+                    disconnect()
+                assert not failures, ('Unexpected outcome while replacing a protected peer', failures)
+                print('PASS IPv4/IPv6 pins survive hidden denials and reconnect with permission', flush=True)
 
             def unavailable_ipv6_peer(old, new):
                 # The current TUN prohibits application IPv6. Its existing
@@ -321,6 +397,8 @@ def isolated(baseline):
                     print('PASS retained IPv6 transport with application IPv6 disabled', reason, flush=True)
 
             daemon = start_daemon()
+            if not baseline:
+                late_peer_policy()
             for family, ipv6 in [(4, True)] if baseline else [(4, True), (6, True), (6, False)]:
                 old, new = ('198.18.0.2', '198.18.0.3') if family == 4 else ('fd00:18::2', 'fd00:18::3')
                 old_cidr = old + ('/24' if family == 4 else '/64')
