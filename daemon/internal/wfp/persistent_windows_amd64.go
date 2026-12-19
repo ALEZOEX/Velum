@@ -22,7 +22,11 @@ type objectAPI struct {
 
 type nativePolicy struct {
 	*nativeEngine
-	plan                *policy
+	plan    *policy
+	filters interface {
+		filter(int) *filter0
+		matchesFilter(int, *filter0) bool
+	}
 	sid                 *windows.SID
 	sd                  *windows.SECURITY_DESCRIPTOR
 	free                *windows.LazyProc
@@ -80,8 +84,8 @@ func (s *nativePolicy) lookup(slot int) (bool, error) {
 				l.key == want.key, l.flags, l.provider != nil, l.provider != nil && *l.provider == (guid{}), l.weight,
 				l.providerData.size, sameBlob(&l.providerData, &want.providerData))
 		}
-	} else if f := (*filter0)(object); !s.plan.matchesFilter(slot, f) {
-		want := s.plan.filter(slot)
+	} else if f := (*filter0)(object); !s.filters.matchesFilter(slot, f) {
+		want := s.filters.filter(slot)
 		return false, fmt.Errorf("foreign WFP filter: keyMatch=%t layerMatch=%t flags=%#x provider=%t action=%#x weightType=%d conditions=%d dataSize=%d stampMatch=%t",
 			f.key == want.key, f.layer == want.layer && f.subLayer == want.subLayer, f.flags, f.provider != nil,
 			f.action.kind, f.weight.kind, f.count, f.providerData.size, sameBlob(&f.providerData, &want.providerData))
@@ -97,7 +101,7 @@ func (s *nativePolicy) add(slot int) error {
 		rc, _, _ = p.Call(s.handle, uintptr(unsafe.Pointer(l)), uintptr(unsafe.Pointer(s.sd)))
 		runtime.KeepAlive(l)
 	} else {
-		f := s.plan.filter(slot)
+		f := s.filters.filter(slot)
 		rc, _, _ = p.Call(s.handle, uintptr(unsafe.Pointer(f)), uintptr(unsafe.Pointer(s.sd)), 0)
 		runtime.KeepAlive(f)
 	}
@@ -146,14 +150,35 @@ func runPersistent(ctx context.Context, op operation) error {
 	return policySession(ctx, op, nil)
 }
 
-func policySession(ctx context.Context, op operation, afterCommit func()) (err error) {
-	run, err := hostedRun(os.Getenv)
-	if err != nil {
-		return err
-	}
-	path, err := hostedExecutable(probeName)
-	if err != nil {
-		return err
+func policySession(ctx context.Context, op operation, afterCommit func()) error {
+	return selfPolicySession(ctx, op, "", 0, afterCommit)
+}
+
+// No caller supplies a path or App ID. Every app-only operation still requires
+// the original hosted checks. Offline runs always add the loopback condition.
+func selfPolicySession(ctx context.Context, op operation, run string, loopback uint64, afterCommit func()) (err error) {
+	var path string
+	if loopback == 0 {
+		if run != "" {
+			return errors.New("only hosted CI can install the app-only WFP probe")
+		}
+		run, err = hostedRun(os.Getenv)
+		if err != nil {
+			return err
+		}
+		path, err = hostedExecutable(probeName)
+		if err != nil {
+			return err
+		}
+	} else {
+		if err = offlineEnvironment(os.Environ()); err != nil {
+			return err
+		}
+		path, err = os.Executable()
+		if err != nil || !strings.EqualFold(filepath.Base(path), offlineProbe) ||
+			!windows.GetCurrentProcessToken().IsElevated() || !strings.HasPrefix(run, "offline/v1-") || afterCommit != nil {
+			return errors.New("wrong offline WFP probe scope")
+		}
 	}
 	exe, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -172,7 +197,11 @@ func policySession(ctx context.Context, op operation, afterCommit func()) (err e
 	if err != nil {
 		return err
 	}
-	label, err := windows.UTF16PtrFromString("Velum hosted application-only block probe v1")
+	title := "Velum hosted application-only block probe v1"
+	if loopback != 0 {
+		title = "Velum offline loopback restart probe v1"
+	}
+	label, err := windows.UTF16PtrFromString(title)
 	if err != nil {
 		return err
 	}
@@ -211,6 +240,10 @@ func policySession(ctx context.Context, op operation, afterCommit func()) (err e
 	s.plan, err = newPolicy(app, label, owner, run)
 	if err != nil {
 		return err
+	}
+	s.filters = s.plan
+	if loopback != 0 {
+		s.filters = loopbackPolicy{s.plan, loopback}
 	}
 	session := session0{display: displayData{name: label}, waitMS: 3000} // non-dynamic
 	const rpcAuthnWinNT = 10
