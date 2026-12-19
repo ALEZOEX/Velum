@@ -371,6 +371,13 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 			return err
 		}
 	}
+	// The lifecycle owner keeps both pins stable without holding the status
+	// mutex during the route lookup. Leave the old TUN intact on failure.
+	if tun && s.tunActive && s.endpoint != nil && req.endpoint != nil {
+		if err = checkTUNReplacement(s.endpoint.IP, req.endpoint.IP, activeInterface); err != nil {
+			return err
+		}
+	}
 	if err := opCtx.Err(); err != nil {
 		return err
 	}

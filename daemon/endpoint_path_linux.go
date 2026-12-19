@@ -14,8 +14,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// UDP connect performs a routing lookup, not a transport probe: no datagram is
-// sent. Run after old ownership has been cleaned and before starting the core.
+func checkTUNReplacement(current, candidate netip.Addr, iface string) error {
+	// Only the current pin has a UID 0 lookup in main followed by an
+	// unreachable rule. Old application policy can mask a different peer.
+	if current != candidate {
+		return nil
+	}
+	return validateEndpointPhysicalRoute(candidate, iface)
+}
+
+// UDP connect performs a local routing lookup without sending a datagram.
+// The supervisor always repeats it after teardown and before starting a core.
 func validateEndpointPhysicalRoute(ip netip.Addr, iface string) error {
 	if !ip.IsValid() || iface == "" || iface == "velum0" {
 		return fmt.Errorf("invalid physical endpoint path: %v via %q", ip, iface)
