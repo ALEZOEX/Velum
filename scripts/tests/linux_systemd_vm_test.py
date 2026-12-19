@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 from subprocess import CompletedProcess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -187,13 +188,24 @@ class ResolvedWireTest(unittest.TestCase):
             selected = []
             with patch.dict(probe.__globals__, resolver_routes=lambda *args, **kwargs: paths.pop(0),
                             lookup=lambda *args, **kwargs: selected.append(kwargs['blocked']),
-                            check_links=lambda *args: None):
+                            check_links=lambda *args: None, require_legacy_rules=lambda vm: None):
                 if evidence:
                     probe(None, 'f2uplink', 992)
                     self.assertEqual(selected, [evidence])
                 else:
                     with self.assertRaises(AssertionError):
                         probe(None, 'f2uplink', 992)
+
+    def test_existing_but_ineffective_uid_dns_rules_cannot_pass_as_legacy(self):
+        require_legacy = resolved['require_legacy_rules']
+        old = '9000: from all uidrange 0-0 lookup main\n9002: not from all dport 53 lookup main'
+        vm = SimpleNamespace(run=lambda *args: old + (extra if '-6' in args else ''))
+        extra = ''
+        require_legacy(vm)
+        for extra in ('\n9010: from all uidrange 992-992 dport 853 unreachable',
+                      '\n9010: from all dport 53 uidrange 999-999 lookup 2022'):
+            with self.assertRaisesRegex(AssertionError, 'Ineffective resolver rule'):
+                require_legacy(vm)
 
     def test_rpdb_denial_needs_a_stub_query_no_receipt_and_no_physical_dns(self):
         before = dict(stub_root=3, attempt=0, wire=0)

@@ -295,10 +295,26 @@ def probe_unguarded_split(vm):
         raise RuntimeError(f'Physical DNS egress without guard for ~{CORP} ({", ".join(leaks)})')
 
 
+def require_legacy_rules(vm):
+    # Older plans have a standalone inverted dport 53 rule and a separate
+    # endpoint UID selector. A UID + DNS port selector in this isolated lab
+    # must work, even if a later nft drop would hide a bad priority or UID.
+    for family in ('-4', '-6'):
+        rules = vm.run('ip', '-N', family, 'rule', 'show').splitlines()
+        assert rules
+        for line in rules:
+            fields = line.split()
+            if 'uidrange' in fields and 'dport' in fields:
+                port = fields[fields.index('dport') + 1]
+                assert port not in ('53', '53-53', '853', '853-853'), f'Ineffective resolver rule: {line}'
+
+
 def protected_split(vm, link, uid):
     denied = resolver_routes(link, uid, connected=True)
     # Older packages only block at the guard's output hook. Keep their
     # physical attempt counter mandatory whenever RPDB permits that route.
+    if not denied:
+        require_legacy_rules(vm)
     lookup(vm, True, WG, blocked='rpdb' if denied else 'attempt')
     assert resolver_routes(link, uid, connected=True) == denied
     check_links(vm, link, True)
