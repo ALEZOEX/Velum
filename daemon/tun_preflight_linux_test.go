@@ -179,6 +179,7 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 	block := func(priority int) tunObject {
 		return tunRule(unix.AF_INET6, priority, 0, unix.FR_ACT_UNREACHABLE, 789012)
 	}
+	suppressed := tunSetAttr(tunSetAttr(main, unix.FRA_PRIORITY, tunU32(29999)), unix.FRA_SUPPRESS_PREFIXLEN, tunU32(0))
 	for _, tc := range []struct {
 		name  string
 		rules []tunObject
@@ -187,6 +188,8 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 		{"missing main", []tunObject{barrier, empty}, false},
 		{"only conditional main", []tunObject{barrier, tunSetAttr(main, unix.FRA_IIFNAME, []byte("lo\x00"))}, false},
 		{"suppressed main", []tunObject{barrier, tunSetAttr(main, unix.FRA_SUPPRESS_PREFIXLEN, tunU32(0))}, false},
+		{"suppressed default then main", []tunObject{barrier, suppressed, main}, true},
+		{"suppressed default then denial", []tunObject{barrier, suppressed, block(30000), main}, false},
 		{"denial behind barrier", []tunObject{barrier, block(30000), main}, false},
 		{"denial behind barrier reversed", []tunObject{main, block(30000), barrier}, false},
 		{"foreign rule at transport priority", []tunObject{block(linuxTUNRuleStart), barrier, main}, false},
