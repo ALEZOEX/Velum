@@ -10,6 +10,7 @@ import (
 
 	"github.com/sagernet/sing-box/experimental/libbox"
 	"velum/daemon/profile"
+	"velum/daemon/wireguardprofile"
 )
 
 type request struct {
@@ -21,7 +22,7 @@ type request struct {
 func parseRequest(body []byte) (request, error) {
 	var r request
 	if len(body) > 1<<20 || json.Unmarshal(body, &r) != nil ||
-		r.Settings.Mode != "tun" || r.Settings.Interface != "" || r.Settings.Validate(true) != nil {
+		r.Settings.Mode != "tun" || r.Settings.Interface != "" || r.Settings.Validate(true) != nil || !validWireGuardRequest(body) {
 		return request{}, errors.New("invalid VPN settings")
 	}
 	for _, rule := range r.Settings.Rules {
@@ -46,6 +47,13 @@ func prepare(body []byte, address string) (string, error) {
 }
 
 func prepareNative(r request, address string) (string, error) {
+	if strings.HasPrefix(r.URI, wireguardprofile.Scheme) {
+		cfg, err := wireguardprofile.BuildAndroidConfig(r.URI, address, r.Settings, r.Exclusions)
+		if err != nil {
+			return "", err
+		}
+		return checkMobileConfig(cfg)
+	}
 	out, err := profile.Outbound(r.URI)
 	if err != nil {
 		return "", err
@@ -75,24 +83,31 @@ func mobileConfig(r request, out map[string]any) (string, error) {
 	if err = profile.ApplyExclusions(cfg, r.Exclusions); err != nil {
 		return "", err
 	}
-	// Android supplies a TUN descriptor using VpnService.Builder and libbox.
-	// Exposing the desktop mixed proxy would open an unprotected local listener.
-	tun := cfg["inbounds"].([]any)[1].(map[string]any)
-	tun["stack"] = "gvisor"
-	tun["auto_route"] = false
-	delete(tun, "strict_route")
-	delete(tun, "interface_name")
-	cfg["inbounds"] = []any{tun}
+	return checkMobileConfig(cfg)
+}
+
+func checkMobileConfig(cfg map[string]any) (string, error) {
 	cfg["log"] = map[string]any{"disabled": true}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		return "", err
 	}
 	config := string(data)
+	clear(data)
 	if err = libbox.CheckConfig(config); err != nil {
 		return "", err
 	}
 	return config, nil
+}
+
+// Only the canonical numeric authority crosses JNI during a .conf import.
+// The stored URI is independently checked again on every connect and restore.
+func wireGuardEndpoint(config []byte) string {
+	p, err := wireguardprofile.ImportBytes(config)
+	if err != nil {
+		return ""
+	}
+	return p.Authority()
 }
 
 func endpoint(body []byte) string {
@@ -101,7 +116,13 @@ func endpoint(body []byte) string {
 		return ""
 	}
 	var host string
-	if profile.IsXHTTP(r.URI) {
+	if strings.HasPrefix(r.URI, wireguardprofile.Scheme) {
+		p, err := wireguardprofile.Decode(r.URI)
+		if err != nil {
+			return ""
+		}
+		host = p.Server()
+	} else if profile.IsXHTTP(r.URI) {
 		parsed, err := profile.ParseXHTTP(r.URI)
 		if err != nil {
 			return ""

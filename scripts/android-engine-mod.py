@@ -81,6 +81,34 @@ def scope_xhttp(metadata):
                       '\n\tdefer context.AfterFunc(w.ctx, func() { _ = original.Close() })()'))
 
 
+def android_wireguard(source):
+    # In v1.12.12 NewEndpoint allocates a gVisor stack, but the endpoint
+    # manager skips Close before Start (CheckConfig and abandoned candidates).
+    # Hold the validated options until Start. Only the userspace device is
+    # supported: its Start just queues EventUp, which ignores Up's bind error.
+    # Call Up synchronously instead so a refused Android protect aborts Start.
+    # See TestWireGuardCandidateLifetime and TestWireGuardProtectRefusal.
+    if hashlib.sha256(source).hexdigest() != 'd561007a77d5029c26c644c85318504c7c45ac1da09041525db8c3689834c5f6':
+        raise SystemExit('Review Android WireGuard lifecycle against the pinned source')
+    data = source.decode()
+    for before, after in (
+        ('\ttunDevice      Device', '\tdeviceOptions  DeviceOptions\n\ttunDevice      Device'),
+        ('\ttunDevice, err := NewDevice(deviceOptions)\n\tif err != nil {\n'
+         '\t\treturn nil, E.Cause(err, "create WireGuard device")\n\t}',
+         '\tif options.System {\n\t\treturn nil, E.New("Android requires userspace WireGuard")\n\t}'),
+        ('\t\ttunDevice:      tunDevice,', '\t\tdeviceOptions:  deviceOptions,'),
+        ('\terr := e.tunDevice.Start()', '\tvar err error\n\te.tunDevice, err = NewDevice(e.deviceOptions)'),
+        ('\t\treturn E.Cause(err, "setup wireguard: \\n", ipcConf)',
+         '\t\twgDevice.Close()\n\t\treturn E.New("invalid WireGuard configuration")\n\t}\n'
+         '\tif err = wgDevice.Up(); err != nil {\n\t\twgDevice.Close()\n'
+         '\t\treturn E.Cause(err, "open WireGuard sockets")'),
+    ):
+        if data.count(before) != 1:
+            raise SystemExit('Unexpected Android WireGuard endpoint source')
+        data = data.replace(before, after)
+    return data.encode()
+
+
 def prepare_xray():
     # The v26.10.31 tag is not a valid Go version for this module path.
     xray = checked_source('github.com/xtls/xray-core', 'v1.260327.1-0.20261031132019-a4a3dff5b20c',
@@ -89,8 +117,6 @@ def prepare_xray():
     if origin.get('Hash') != 'a4a3dff5b20c2faae567b742c172c7b95e75c083':
         raise SystemExit('Unexpected Xray v26.10.31 commit')
     scope_xhttp(xray)
-    checked_source('github.com/sagernet/sing-box', 'v1.12.12',
-                   'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
     checked_source('golang.org/x/net', 'v0.61.0',
                    'h1:RR+6j/BTBCrggOLugxa+66R8FvoN6MHlzDlZIbN9YFw=')
     checked_source('github.com/quic-go/qpack', 'v0.6.0',
@@ -117,6 +143,12 @@ if __name__ == '__main__':
     shutil.copyfile('xray.mod', modfile)
     shutil.copyfile('xray.sum', folder / 'mobile.sum')
     prepare_xray()
+    # Match the sing-box v1.12.12 endpoint implementation used on desktop.
+    checked_source('github.com/sagernet/wireguard-go', 'v0.0.1-beta.7',
+                   'h1:ltgBwYHfr+9Wz1eG59NiWnHrYEkDKHG7otNZvu85DXI=')
+    box = private_copy('sing-box', 'v1.12.12', 'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
+    endpoint = box / 'transport/wireguard/endpoint.go'
+    endpoint.write_bytes(android_wireguard(endpoint.read_bytes()))
     patch('sing-tun', 'v0.7.3', 'h1:MFnAir+l24ElEyxdfwtY8mqvUUL9nPnL9TDYLkOmVes=',
           'stack_gvisor_filter.go', '9fc5164671a89a8aec5c2d9929af360e774a2a74f38364ac512d268ad23ede4b',
           b'\tw.LinkEndpoint.Attach(&networkDispatcherFilter',

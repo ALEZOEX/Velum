@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,15 +14,20 @@ import (
 	"velum/daemon/profile"
 )
 
-// Scheme is private to the desktop settings file and the authenticated local
-// control API. It is not a share link. Only Import accepts raw wg-quick text.
+// Scheme is private to Velum settings and its local control API.
+// It is not a share link.
 const Scheme = "wireguard://"
 
-// Import validates the subset the desktop can apply without insecure
+// Import validates the subset Velum can apply without insecure
 // fallbacks. Unlike generic wg-quick, the peer never bootstraps through
 // system DNS, and the DNS server itself must be reached through this peer.
 func Import(text string) (*Profile, error) {
-	p, err := Parse([]byte(text))
+	return ImportBytes([]byte(text))
+}
+
+// ImportBytes accepts raw UTF-8 from Android without a lossy string conversion.
+func ImportBytes(data []byte) (*Profile, error) {
+	p, err := Parse(data)
 	if err != nil {
 		return nil, errors.New("Проверьте WireGuard .conf: один Interface и один Peer, ключи, Address и AllowedIPs. Команды и дополнительные параметры запрещены")
 	}
@@ -52,11 +58,11 @@ func Decode(raw string) (*Profile, error) {
 		return nil, invalid
 	}
 	data, err := base64.RawURLEncoding.Strict().DecodeString(payload)
+	defer clear(data)
 	if err != nil || base64.RawURLEncoding.EncodeToString(data) != payload {
 		return nil, invalid
 	}
-	p, err := Import(string(data))
-	clear(data)
+	p, err := ImportBytes(data)
 	if err != nil || p.Authority() != authority {
 		return nil, invalid
 	}
@@ -71,6 +77,29 @@ func BuildDesktopConfig(raw string, tun bool, iface string, s profile.Connection
 	if err != nil {
 		return nil, err
 	}
+	return p.buildConfig(tun, iface, s, exclusions, runtime.GOOS)
+}
+
+// BuildAndroidConfig requires the physical address to match the verified
+// peer. Android can expand IPv6 literals, but zones and mapped aliases are
+// never equivalent to the original address.
+func BuildAndroidConfig(raw, pinned string, s profile.ConnectionSettings, exclusions []string) (map[string]any, error) {
+	p, err := Decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	ip, err := netip.ParseAddr(pinned)
+	if err != nil || ip.String() != p.Server() {
+		return nil, errors.New("WireGuard peer address mismatch")
+	}
+	if s.Mode != "tun" || s.Interface != "" || s.Validate(true) != nil ||
+		slices.ContainsFunc(s.Rules, func(r profile.RouteRule) bool { return r.Type == "process" }) {
+		return nil, errors.New("unsupported Android WireGuard settings")
+	}
+	return p.buildConfig(true, "", s, exclusions, "android")
+}
+
+func (p Profile) buildConfig(tun bool, iface string, s profile.ConnectionSettings, exclusions []string, goos string) (map[string]any, error) {
 	if tun && s.IPv6 != nil && !*s.IPv6 {
 		return nil, errors.New("Включите IPv6 для перехвата обоих семейств адресов в TUN WireGuard")
 	}
@@ -78,7 +107,7 @@ func BuildDesktopConfig(raw string, tun bool, iface string, s profile.Connection
 		return nil, errors.New("WireGuard не допускает прямой выход. Уберите прямые исключения и выберите профиль без правил direct")
 	}
 	s.DNS, s.DirectDNS = p.dns[0].String(), ""
-	cfg, err := profile.BuildConfigWithOutbound(nil, tun, iface, s)
+	cfg, err := profile.BuildConfigForOS(nil, tun, iface, s, goos)
 	if err != nil {
 		return nil, err
 	}
@@ -87,16 +116,18 @@ func BuildDesktopConfig(raw string, tun bool, iface string, s profile.Connection
 		return nil, err
 	}
 	// Keep the ordinary map shape so daemon log redaction visits every key.
+	defer clear(encoded)
 	var endpoint map[string]any
 	if err := json.Unmarshal(encoded, &endpoint); err != nil {
 		return nil, errors.New("Не удалось подготовить WireGuard")
 	}
-	clear(encoded)
 	delete(cfg, "outbounds")
 	cfg["endpoints"] = []any{endpoint}
 	dns := cfg["dns"].(map[string]any)
 	dns["servers"] = dns["servers"].([]any)[:1:1]
-	profile.ProtectMixedNames(cfg)
+	if goos != "android" {
+		profile.ProtectMixedNames(cfg)
+	}
 	route := cfg["route"].(map[string]any)
 	rules := route["rules"].([]any)
 	// Reject new connections from the peer, including those aimed at our

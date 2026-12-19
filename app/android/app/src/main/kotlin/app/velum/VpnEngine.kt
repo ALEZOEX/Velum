@@ -18,6 +18,8 @@ internal object VpnEngine {
 
     external fun setup(directory: String): Boolean
     external fun geodata(directory: String, request: ByteArray): String?
+    /** Raw UTF-8 wg-quick bytes in, canonical numeric host:port or an empty string out. */
+    external fun wireGuardEndpoint(config: ByteArray): String
     external fun endpoint(request: ByteArray): String
     external fun prepare(request: ByteArray, ip: String, link: String, index: Int, mtu: Int): Boolean
     external fun start(fd: Int): Boolean
