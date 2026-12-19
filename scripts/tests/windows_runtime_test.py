@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Offline tests for Windows VM gates, route scopes and fixture configuration."""
+import base64
+from contextlib import nullcontext
 from copy import deepcopy
 import hashlib
+import json
 import os
 from pathlib import Path
 import tempfile
 import warnings
 import zipfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import windows_runtime as runtime
+import wireguard_runtime as wg
 
 
 class WindowsRuntimeTest(unittest.TestCase):
@@ -122,6 +126,151 @@ class WindowsRuntimeTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, 'Missing or duplicate'):
                         runtime.stage_packaged_engines(temp, include_xray=True)
                     self.assertFalse(dest.exists())
+
+    def test_wireguard_requires_the_packaged_job_before_windows_calls(self):
+        with patch.object(runtime, 'check_vm') as check, patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'packaged'):
+                runtime.run('wireguard')
+            with self.assertRaisesRegex(RuntimeError, 'ZIP runtime'):
+                runtime.run('wireguard', from_package=True)
+            check.assert_not_called()
+        self.assertEqual(runtime.wireguard_helper().HOSTS, wg.HOSTS)
+
+    def test_wireguard_endpoint_requires_local_unicast_evidence(self):
+        row = dict(ip='10.0.0.4', index=3, bits=24, type='Unicast', state='Preferred', skip=False)
+        routes = self.before['routes'] + ['3|10.0.0.4/32|0.0.0.0|256|10']
+        self.assertEqual(wg.local_address([row], routes), row['ip'])
+        for update in (dict(index=5), dict(type='Anycast'), dict(state='Duplicate'),
+                       dict(skip=True), dict(bits=0)):
+            with self.subTest(update=update), self.assertRaises(RuntimeError):
+                wg.local_address([{**row, **update}], routes)
+        for host in ('10.0.0.0', '10.0.0.255', '172.28.0.1', '127.0.0.1', '169.254.1.1',
+                     '100.64.0.1', '192.0.2.1', '203.0.113.1', '224.0.0.1', '::1'):
+            with self.subTest(host=host), self.assertRaises(RuntimeError):
+                wg.local_address([dict(row, ip=host)], routes + [f'3|{host}/32|0.0.0.0|256|10'])
+        for candidates, state in (([row, row], routes), ([row], routes[:-1]), ([row], routes[1:])):
+            with self.assertRaises(RuntimeError):
+                wg.local_address(candidates, state)
+
+    def test_wireguard_one_userspace_peer_and_exact_loopback_origins(self):
+        ports = [(31001, 31002), (31003, 31004)]
+        config = wg.peer_config(31000, 'server', 'client', ports)
+        endpoint, = config['endpoints']
+        self.assertIs(endpoint['system'], False)
+        self.assertEqual(endpoint['listen_port'], 31000)
+        self.assertEqual(endpoint['peers'], [
+            {'public_key': 'client', 'allowed_ips': ['192.0.2.2/32', '2001:db8:18::2/128']}])
+        self.assertEqual(endpoint['address'], ['192.0.2.1/32', '2001:db8:18::1/128'])
+        self.assertNotIn('inbounds', config)
+        self.assertEqual(config['outbounds'], [{'type': 'direct', 'tag': 'fixture'}])
+        rules = config['route']['rules']
+        self.assertEqual(len(rules), 5)
+        self.assertEqual(rules[-1], {'action': 'reject'})
+        for i, rule in enumerate(rules[:-1]):
+            host = '127.0.0.1' if i < 2 else '::1'
+            self.assertEqual(rule['source_ip_cidr'], [endpoint['peers'][0]['allowed_ips'][i // 2]])
+            self.assertEqual(rule['ip_cidr'], [endpoint['address'][i // 2], host + ('/32' if i < 2 else '/128')])
+            self.assertEqual((rule['inbound'], rule['network'], rule['action'], rule['outbound']),
+                             ('peer', ('tcp', 'udp')[i % 2], 'route', 'fixture'))
+            self.assertEqual((rule['port'], rule['override_address'], rule['override_port'], rule['udp_connect']),
+                             (31001 + i, host, 31001 + i, bool(i % 2)))
+        text = wg.client_config('10.0.0.4:31000', 'client', 'server')
+        self.assertIn('DNS=192.0.2.1\n', text)
+        self.assertIn('AllowedIPs=192.0.2.1/32,2001:db8:18::1/128\n', text)
+
+    def test_wireguard_key_generation_never_logs_output_or_places_keys_in_arguments(self):
+        keys = [base64.b64encode(bytes([i]) * 32) for i in (1, 2)]
+        valid = b'PrivateKey: ' + keys[0] + b'\r\nPublicKey: ' + keys[1] + b'\r\n'
+        with patch.object(wg.subprocess, 'run', return_value=Mock(returncode=0, stdout=valid)) as run:
+            self.assertEqual(wg.keypair('core'), tuple(x.decode() for x in keys))
+            run.assert_called_once_with(['core', 'generate', 'wg-keypair'], stdout=wg.subprocess.PIPE,
+                                        stderr=wg.subprocess.DEVNULL, timeout=10)
+            for code, output in [(1, valid), (0, valid + b'junk'), (0, valid.splitlines()[0])]:
+                run.return_value = Mock(returncode=code, stdout=output)
+                with self.assertRaisesRegex(RuntimeError, '^WireGuard key generation failed$'):
+                    wg.keypair('core')
+
+    def test_wireguard_udp_association_refuses_remote_or_truncated_replies(self):
+        stream = Mock()
+        request = wg.socks_address('127.0.0.1', 30000)
+        stream.recv.side_effect = [b'\x05', b'\x00', b'\x05\x00\x00\x01', b'\x7f\x00\x00\x01', b'\x80\x00']
+        self.assertEqual(wg.socks_request(stream, 3, request), ('127.0.0.1', 32768))
+        for response in ([b'\x05\x00', b'\x05\x00\x00\x01', b'\xc0\x00\x02\x01', b'\x80\x00'],
+                         [b'\x05\x00', b'\x05\x00\x00\x01', b'\x7f\x00\x00\x01', b'\x00\x35'],
+                         [b'\x05\x00', b'\x05\x00\x00\x03'], [b'\x05\x00', b'\x05\x01\x00\x01'],
+                         [b'\x05\x00', b'\x05', b''], [b'\x05\xff']):
+            stream.recv.side_effect = response
+            with self.subTest(response=response), self.assertRaises(RuntimeError):
+                wg.socks_request(stream, 3, request)
+
+    def test_wireguard_each_flow_requires_both_directions_on_the_outer_socket(self):
+        front = Mock(getsockname=lambda: ('10.0.0.4', 34000))
+        back = Mock(getpeername=lambda: ('127.0.0.1', 34001))
+        lab = wg.Fixture(front, back, Mock(poll=lambda: None), [(1, 2), (3, 4)], ('private', 'public'))
+
+        def traffic(stream, peer, origin):
+            lab.sent += 1
+            if origin != missing:
+                lab.received += 1
+
+        with patch.object(wg, 'http_probe', traffic), patch.object(wg, 'udp_probe', traffic), \
+                patch.object(wg.socket, 'create_connection'):
+            missing = None
+            self.assertEqual(lab.probe(32000), ['http4', 'udp4', 'http6', 'udp6'])
+            for missing in range(1, 5):
+                with self.subTest(origin=missing), self.assertRaisesRegex(RuntimeError, 'outer'):
+                    lab.probe(32000)
+
+    def test_wireguard_teardown_and_evidence_with_pinned_child(self):
+        private, uri = 'sensitive-test-profile', 'wireguard://private'
+        owner = Mock(poll=lambda: None, wait=Mock(return_value=1))
+        traffic = ['http4', 'udp4', 'http6', 'udp6']
+        lab = Mock(config=private, uri=uri, authority='10.0.0.4:32000',
+                   sent=12, received=11, probe=Mock(return_value=traffic))
+        lab.server.poll.return_value = None
+        lab.front.getpeername.return_value = ('10.0.0.4', 33000)
+        sock = MagicMock()
+        sock.__enter__.return_value.getsockname.return_value = ('127.0.0.1', 30000)
+
+        def api(token, endpoint, payload):
+            if endpoint == 'wireguard':
+                self.assertEqual(payload, {'config': private})
+                return {'endpoint': lab.authority}
+            if endpoint == 'connect':
+                self.assertEqual(payload, {'uri': uri, 'settings': {'mode': 'proxy', 'proxyPort': 30000}})
+                return dict(state='running', mode='proxy', tunAllowed=False, engine='sing-box',
+                            proxy='127.0.0.1:30000', activeProfile=hashlib.sha256(uri.encode()).hexdigest()[:16])
+            self.assertEqual(endpoint, 'disconnect')
+            return {'state': 'disconnected'}
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(runtime, 'wireguard_helper', return_value=wg), \
+                patch.object(runtime, 'proxy_daemon', return_value=nullcontext(('token', owner, {}))) as daemon, \
+                patch.object(runtime, 'wireguard_address', return_value='10.0.0.4'), \
+                patch.object(wg, 'fixture', side_effect=lambda *args: nullcontext(lab)) as fixture, \
+                patch.object(runtime, 'wait_wireguard_peer'), patch.object(runtime, 'api', side_effect=api), \
+                patch.object(runtime.socket, 'socket', return_value=sock), \
+                patch.object(runtime, 'proxy_process', side_effect=lambda *args: nullcontext(lambda: 42)), \
+                patch.object(runtime, 'snapshot', return_value=self.before), \
+                patch.object(runtime, 'powershell', return_value=[42, 42]) as pids:
+            directory = Path(folder)
+            private_dir = directory / 'velum-core-offline'
+            private_dir.mkdir()
+            checks = []
+            sessions = runtime.test_wireguard('core', 'daemon', directory, self.before, checks)
+            daemon.assert_called_once_with('core', 'daemon', directory, quiet=True)
+            self.assertEqual(fixture.call_count, 2)
+            owner.kill.assert_called_once()
+            self.assertEqual(sessions, [dict(shutdown=case, traffic=traffic, child_stopped=True,
+                                             outer_sent=12, outer_received=11) for case in ('disconnect', 'kill')])
+            for secret in (private, uri, lab.authority):
+                self.assertNotIn(secret, json.dumps([checks, sessions]))
+            pids.return_value = [43]
+            with self.assertRaisesRegex(RuntimeError, 'packaged child'):
+                runtime.test_wireguard('core', 'daemon', directory, self.before, [])
+            (private_dir / 'config.json').touch()
+            with self.assertRaisesRegex(RuntimeError, 'startup files'):
+                runtime.test_wireguard('core', 'daemon', directory, self.before, [])
 
     def test_xhttp_server_only_forwards_to_the_loopback_origin(self):
         config = runtime.xhttp_config(45133, 45134, 'user')

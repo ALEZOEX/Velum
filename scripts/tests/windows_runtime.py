@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import http.client
 import http.server
+import importlib.util
 import ipaddress
 import json
 import os
@@ -133,12 +134,14 @@ def wait_for_adapter(child, before):
 
 
 @contextmanager
-def process(args, directory):
+def process(args, directory, *, quiet=False):
     # A private process group lets CTRL_BREAK reach exactly this console child.
     kernel = ctypes.windll.kernel32
     if not kernel.GetConsoleCP():
         require(kernel.AllocConsole(), 'Cannot allocate a console for targeted CTRL_BREAK')
+    output = subprocess.DEVNULL if quiet else None
     child = subprocess.Popen(args, cwd=directory, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                             stdout=output, stderr=output,
                              env={**os.environ, 'TEMP': str(directory), 'TMP': str(directory)})
     try:
         yield child
@@ -372,6 +375,7 @@ def proxy_process(daemon, core, port, xray=None):
         def check_alive():
             for name, handle in handles.items():
                 require(kernel.WaitForSingleObject(handle, 0) == 258, f'{name} already stopped')
+            return next(child['pid'] for child in records if child['name'] == 'sing-box.exe')
 
         check_alive()
         yield check_alive
@@ -379,15 +383,14 @@ def proxy_process(daemon, core, port, xray=None):
             require(kernel.WaitForSingleObject(handle, 8000) == 0, f'{name} survived shutdown')
 
 
-def test_proxy(core, daemon, directory, checks, xray=None):
+@contextmanager
+def proxy_daemon(core, daemon, directory, *, quiet=False):
     token = secrets.token_hex(32)
     token_file = directory / 'token'
     token_file.write_text(token, encoding='ascii')
     with socket.socket() as available:
         available.bind((LOOPBACK, API_PORT))
-    with proxy_target(xray, directory) as target, process(
-            [daemon, '--core', core, '--token-file', token_file], directory) as owner:
-        uri, destination, path, nonce = target
+    with process([daemon, '--core', core, '--token-file', token_file], directory, quiet=quiet) as owner:
         deadline = time.monotonic() + 20
         while True:
             require(owner.poll() is None, 'Daemon exited before readiness')
@@ -398,6 +401,13 @@ def test_proxy(core, daemon, directory, checks, xray=None):
                 require(time.monotonic() < deadline, 'Daemon API did not become ready')
                 time.sleep(0.1)
         require(initial['state'] == 'disconnected' and not initial['tunAllowed'], 'Expected proxy-only daemon')
+        yield token, owner, initial
+
+
+def test_proxy(core, daemon, directory, checks, xray=None):
+    with proxy_target(xray, directory) as target, proxy_daemon(core, daemon, directory) as session:
+        token, owner, initial = session
+        uri, destination, path, nonce = target
         if xray:
             require(initial['xrayAvailable'], 'Packaged Xray was not discovered')
         for crash in (False, True):
@@ -430,6 +440,90 @@ def test_proxy(core, daemon, directory, checks, xray=None):
             checks.append(children + ' and ' + ('job cleanup after daemon kill' if crash else 'normal disconnect'))
 
 
+def wireguard_address(wg, before):
+    addresses = powershell("""
+        ConvertTo-Json -InputObject @(Get-NetIPAddress -AddressFamily IPv4 -PolicyStore ActiveStore |
+          ForEach-Object {
+            @{ ip = $_.IPAddress; index = [int]$_.InterfaceIndex; bits = [int]$_.PrefixLength;
+               state = [string]$_.AddressState; type = [string]$_.Type; skip = $_.SkipAsSource }
+          })
+    """)
+    return wg.local_address(addresses, before['routes'])
+
+
+def wait_wireguard_peer(lab):
+    deadline = time.monotonic() + 20
+    while True:
+        require(lab.server.poll() is None, 'WireGuard peer exited before readiness')
+        ports = powershell(f"""
+            ConvertTo-Json -InputObject @(Get-NetUDPEndpoint |
+              Where-Object OwningProcess -eq {lab.server.pid} |
+              ForEach-Object {{ [int]$_.LocalPort }})
+        """)
+        if ports:
+            require(set(ports) == {lab.server_port}, 'Unexpected WireGuard peer listener')
+            return
+        require(time.monotonic() < deadline, 'WireGuard peer did not become ready')
+        time.sleep(0.1)
+
+
+def wireguard_helper():
+    # -I excludes the source directory from sys.path. Load only this sibling.
+    spec = importlib.util.spec_from_file_location('wireguard_runtime', Path(__file__).with_name('wireguard_runtime.py'))
+    wg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wg)
+    return wg
+
+
+def test_wireguard(core, daemon, directory, before, checks):
+    wg = wireguard_helper()
+    sessions = []
+    with proxy_daemon(core, daemon, directory, quiet=True) as (token, owner, _):
+        for shutdown in ('disconnect', 'kill'):
+            local = wireguard_address(wg, before)
+            with wg.fixture(core, directory, local) as lab:
+                wait_wireguard_peer(lab)
+                require(api(token, 'wireguard', {'config': lab.config}) == {'endpoint': lab.authority},
+                        'WireGuard import returned an unexpected endpoint')
+                with socket.socket() as available:
+                    available.bind((LOOPBACK, 0))
+                    port = available.getsockname()[1]
+                status = api(token, 'connect', {
+                    'uri': lab.uri, 'settings': {'mode': 'proxy', 'proxyPort': port},
+                })
+                require(status['state'] == 'running' and status['mode'] == 'proxy' and not status['tunAllowed']
+                        and status['proxy'] == f'{LOOPBACK}:{port}' and status['engine'] == 'sing-box'
+                        and status['activeProfile'] == hashlib.sha256(lab.uri.encode()).hexdigest()[:16],
+                        'Unexpected WireGuard engine, mode or profile')
+                core_dirs = list(directory.glob('velum-core-*'))
+                require(len(core_dirs) == 1 and not any((core_dirs[0] / name).exists()
+                        for name in ('candidate.json', 'config.json')),
+                        'Expected WireGuard startup files to be gone after readiness')
+                with proxy_process(owner, core, port) as check_alive:
+                    require(snapshot() == before and wireguard_address(wg, before) == local,
+                            'Network settings changed before WireGuard traffic')
+                    traffic = lab.probe(port)
+                    require(traffic == ['http4', 'udp4', 'http6', 'udp6'], 'Incomplete WireGuard traffic test')
+                    client_port = lab.front.getpeername()[1]
+                    pids = powershell(f"""
+                        ConvertTo-Json -InputObject @(Get-NetUDPEndpoint -LocalPort {client_port} |
+                          ForEach-Object {{ [int]$_.OwningProcess }})
+                    """)
+                    require(set(pids) == {check_alive()} and lab.server.poll() is None,
+                            'WireGuard packets did not come from the packaged child')
+                    require(snapshot() == before, 'Routes, DNS or adapter changed during WireGuard traffic')
+                    require(owner.poll() is None, 'Daemon exited before WireGuard teardown')
+                    if shutdown == 'kill':
+                        owner.kill()
+                        require(owner.wait(timeout=10) != 0, 'Expected forced daemon exit')
+                    else:
+                        require(api(token, 'disconnect', {})['state'] == 'disconnected', 'Disconnect failed')
+            sessions.append({'shutdown': shutdown, 'traffic': traffic, 'child_stopped': True,
+                             'outer_sent': lab.sent, 'outer_received': lab.received})
+            checks.append(f'WireGuard proxy-only HTTP and UDP nonces via SOCKS5 IPv4/IPv6, child exited on {shutdown}')
+    return sessions
+
+
 def stage_packaged_engines(temp, include_xray=False):
     archive = temp / 'velum-package/velum-windows-x64.zip'
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -451,8 +545,10 @@ def stage_packaged_engines(temp, include_xray=False):
 
 
 def run(case, from_package=False):
-    require(case in ('proxy', 'wintun') or (case == 'xhttp' and from_package),
-            'XHTTP requires the packaged Windows executables')
+    require(case in ('proxy', 'wintun') or (case in ('xhttp', 'wireguard') and from_package),
+            'XHTTP and WireGuard require the packaged Windows executables')
+    if case == 'wireguard':
+        require(os.getenv('GITHUB_JOB') == 'windows-package-runtime', 'Expected the Windows ZIP runtime job')
     check_vm(from_package)
     temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
     core = temp / 'velum-windows-runtime/sing-box.exe'
@@ -475,6 +571,8 @@ def run(case, from_package=False):
             with tempfile.TemporaryDirectory(dir=temp) as private:
                 if case in ('proxy', 'xhttp'):
                     test_proxy(core, daemon, Path(private), checks, xray)
+                elif case == 'wireguard':
+                    evidence['sessions'] = test_wireguard(core, daemon, Path(private), before, checks)
                 else:
                     test_wintun(core, Path(private), before, checks)
         finally:
@@ -493,7 +591,7 @@ def run(case, from_package=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--disposable-ci', required=True, action='store_true')
-    parser.add_argument('case', choices=('proxy', 'wintun', 'xhttp'))
+    parser.add_argument('case', choices=('proxy', 'wintun', 'xhttp', 'wireguard'))
     parser.add_argument('--from-package', action='store_true')
     args = parser.parse_args()
     run(args.case, args.from_package)
