@@ -215,9 +215,11 @@ class VelumVpnService : VpnService() {
     }
 
     private val saved by lazy { LastSession(this) }
+    private var latestStartId = 0 // main looper only
     @Volatile private var revokePending = false
     private data class Tunnel(val descriptor: ParcelFileDescriptor, val mtu: Int, val ipv6: Boolean, val apps: AppScope.Policy)
-    private var tunnel: Tunnel? = null // worker owns the original FD until disconnect
+    // The main looper only checks presence. The worker alone owns and closes the FD.
+    @Volatile private var tunnel: Tunnel? = null
     private var active: Active? = null // worker only
     private var observed: ScheduledFuture<*>? = null
     private var desired: SessionRequest? = null
@@ -247,23 +249,35 @@ class VelumVpnService : VpnService() {
         registered = true
     }
 
+    private fun notificationStop(hasPending: Boolean) =
+        NotificationStop.decide(snapshot.state, hasPending, tunnel != null) {
+            if (Build.VERSION.SDK_INT >= 29) isAlwaysOn else null
+        }
+
     private fun notification(message: String): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
-        val stop = PendingIntent.getService(this, 1, Intent(this, VelumVpnService::class.java)
-            .setAction(STOP), flags)
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_velum)
             .setContentTitle("Velum").setContentText(message).setOngoing(true)
             .setContentIntent(open).apply {
-                if (Build.VERSION.SDK_INT < 29 || !isAlwaysOn) {
+                if (notificationStop(hasPending = false) == NotificationStop.END_SESSION) {
+                    val stop = PendingIntent.getService(this@VelumVpnService, 1,
+                        Intent(this@VelumVpnService, VelumVpnService::class.java).setAction(STOP), flags)
                     addAction(Notification.Action.Builder(null, "Отключить", stop).build())
                 }
             }.build()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         if (intent?.action == STOP) {
-            disconnect(null)
+            // Recheck on delivery. A rejected STOP must not change Android's
+            // restart policy, and a cold stale STOP must not clear LastSession.
+            when (notificationStop(hasPending = pending != null)) {
+                NotificationStop.KEEP_STICKY -> return START_STICKY
+                NotificationStop.STOP_IDLE -> stopSelfResult(startId)
+                NotificationStop.END_SESSION -> finishSession(null, false)
+            }
             return START_NOT_STICKY
         }
         val command = if (intent?.action == CONNECT) {
@@ -303,7 +317,7 @@ class VelumVpnService : VpnService() {
             if (body == null) {
                 if (current(id)) {
                     snapshot = Snapshot("error", "Откройте Velum и выберите профиль.")
-                    stopSelfResult(startId)
+                    stopFailedRequest(id)
                 }
             } else {
                 applyRequest(body, id, command?.reply)
@@ -313,6 +327,12 @@ class VelumVpnService : VpnService() {
     }
 
     private fun current(id: Long) = owner === this && id == generation.current
+
+    private fun stopFailedRequest(id: Long) {
+        // An ignored STOP or duplicate Always-on start can advance Android's
+        // startId without replacing the request that just failed.
+        main.post { if (current(id)) stopSelfResult(latestStartId) }
+    }
 
     private fun schedule(seconds: Long) {
         val id = generation.current
@@ -484,7 +504,7 @@ class VelumVpnService : VpnService() {
                     desired = null
                     release()
                     snapshot = Snapshot("error", message, scopeInvalid = checkingApps)
-                    main.post { if (current(id)) stopSelf() }
+                    stopFailedRequest(id)
                 }
             }
         } finally {

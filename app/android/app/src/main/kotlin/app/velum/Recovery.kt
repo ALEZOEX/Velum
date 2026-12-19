@@ -1,5 +1,23 @@
 package app.velum
 
+/** A queued notification action can outlive the tunnel and even its service. */
+internal enum class NotificationStop {
+    END_SESSION, KEEP_STICKY, STOP_IDLE;
+
+    companion object {
+        fun decide(
+            state: String, hasPending: Boolean, hasTunnel: Boolean, alwaysOn: () -> Boolean?
+        ): NotificationStop {
+            if (hasPending) return KEEP_STICKY
+            if (state == "disconnected" || state == "error") return STOP_IDLE
+            // Android can report false before establish(), including for Always-on.
+            if (!hasTunnel || (state != "running" && state != "reconnecting")) return KEEP_STICKY
+            val enabled = try { alwaysOn() } catch (_: RuntimeException) { null }
+            return if (enabled == false) END_SESSION else KEEP_STICKY
+        }
+    }
+}
+
 /** Decisions only. The service worker owns the saved request and the TUN. */
 internal enum class Recovery {
     HOLD_SCOPE, RETRY_ACCEPTED, KEEP_ACTIVE, STOP;
