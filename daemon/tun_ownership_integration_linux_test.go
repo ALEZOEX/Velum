@@ -23,6 +23,49 @@ import (
 )
 
 func runF2Cases(t *testing.T, core, daemon string, uplink *netlink.Dummy, baseline []string, newService func() *service, request func(bool) ConnectRequest) {
+	t.Run("resolver_before_tun", func(t *testing.T) {
+		lease, err := acquireTUNLease()
+		mustF2(t, err)
+		defer lease.close()
+		mustF2(t, lease.recover())
+		for _, stage := range []string{"before-link", "lost-ack", "complete"} {
+			j, err := newTUNJournal(lease)
+			mustF2(t, err)
+			j.Objects = tunResolverRules(989, j.Mark)
+			// Only UID 0 is mapped in this unprivileged user namespace.
+			// The separate systemd VM uses the real non-root resolved UID.
+			for i, r := range j.Objects {
+				j.Objects[i] = tunSetAttr(r, unix.FRA_UID_RANGE, make([]byte, 8))
+			}
+			mustF2(t, lease.install(j, tunMutate))
+			if stage != "before-link" {
+				in, _ := linuxTUNInbound(tunTestConfig(t, true))
+				tun, index, err := createOwnedTUN(in, j)
+				mustF2(t, err)
+				plan, err := tunPlan(in, index, j.Mark)
+				mustF2(t, err)
+				n := 0
+				err = lease.extend(j, plan, func(o tunObject, add bool) error {
+					if e := tunMutate(o, add); e != nil {
+						return e
+					}
+					n++
+					if stage == "lost-ack" && n == 4 {
+						return unix.EIO
+					}
+					return nil
+				})
+				mustF2(t, tun.Close())
+				if stage == "complete" && (err != nil || n != len(plan)) ||
+					stage == "lost-ack" && (n != 4 || !errors.Is(err, unix.EIO)) {
+					t.Fatalf("%s changed %d objects: %v", stage, n, err)
+				}
+			}
+			mustF2(t, lease.recover())
+			mustF2(t, lease.recover())
+			assertF2Snapshot(t, baseline)
+		}
+	})
 	t.Run("wire_roundtrip", func(t *testing.T) {
 		objects, e := tunPlan(tunTestConfig(t, true)["inbounds"].([]any)[1].(map[string]any), uplink.Index, 1234567)
 		mustF2(t, e)

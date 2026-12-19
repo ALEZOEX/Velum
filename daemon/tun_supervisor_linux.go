@@ -147,10 +147,11 @@ func superviseTUN(core, path string) (result error) {
 	if e != nil {
 		return e
 	}
-	tun, index, e := createOwnedTUN(in, journal)
+	resolverUID, e := tunResolverUID()
 	if e != nil {
 		return e
 	}
+	var tun *os.File
 	var cmd *exec.Cmd
 	var done chan struct{}
 	defer func() {
@@ -161,12 +162,30 @@ func superviseTUN(core, path string) (result error) {
 			result = errors.Join(result, stopErr)
 			return
 		}
-		tun.Close() // Kernel removes only the nonpersistent interface held by this FD.
+		if tun != nil {
+			tun.Close() // Kernel removes only the nonpersistent interface held by this FD.
+		}
 		if cleanup := lease.recover(); cleanup != nil {
 			result = errors.Join(result, fmt.Errorf("TUN cleanup incomplete: %w", cleanup))
 		}
 	}()
-	journal.Objects, e = tunPlan(in, index, journal.Mark)
+	// Link creation can wake timesyncd and other clients of resolved. The
+	// DNS rules must precede that notification and be recovered last.
+	if resolverUID != 0 {
+		journal.Objects = tunResolverRules(resolverUID, journal.Mark)
+		if e = lease.install(journal, tunMutate); e != nil {
+			return fmt.Errorf("TUN resolver policy: %w", e)
+		}
+	}
+	if e = ctx.Err(); e != nil {
+		return e
+	}
+	var index int
+	tun, index, e = createOwnedTUN(in, journal)
+	if e != nil {
+		return e
+	}
+	plan, e := tunPlan(in, index, journal.Mark)
 	if e != nil {
 		return e
 	}
@@ -185,8 +204,14 @@ func superviseTUN(core, path string) (result error) {
 	directRules = append(directRules, flowRules...)
 	// Transport and direct-return rules precede ordinary application policy.
 	transportRules := tunEndpointTransportRules(endpoint, journal.Mark)
-	journal.Objects = append(append(transportRules, directRules...), journal.Objects...)
-	if e = lease.install(journal, tunMutate); e != nil {
+	plan = append(append(transportRules, directRules...), plan...)
+	if resolverUID != 0 {
+		e = lease.extend(journal, plan, tunMutate)
+	} else {
+		journal.Objects = plan
+		e = lease.install(journal, tunMutate)
+	}
+	if e != nil {
 		return e
 	}
 	if e = ctx.Err(); e != nil {
@@ -208,7 +233,7 @@ func superviseTUN(core, path string) (result error) {
 	if e = awaitCoreAPI(ctx, api["external_controller"].(string), api["secret"].(string), done, nil); e != nil {
 		return e
 	}
-	if e = configureTUNDNS(index, in); e != nil {
+	if e = configureTUNDNS(index, in, resolverUID); e != nil {
 		return e
 	}
 	report.Interface = iface

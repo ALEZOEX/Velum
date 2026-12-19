@@ -484,6 +484,9 @@ func reservedTUNGroups(previous uint32, links []netlink.Link, objects []tunObjec
 // A read-only preflight can run while the old supervisor holds its lease.
 // The new supervisor repeats this check with its own complete snapshot.
 func checkTUNGuardBeforeTeardown() error {
+	if _, err := tunResolverUID(); err != nil {
+		return err
+	}
 	ns, err := tunNamespace()
 	if err != nil {
 		return err
@@ -635,6 +638,23 @@ func createOwnedTUN(in map[string]any, j *tunJournal) (*os.File, int, error) {
 	return f, link.Attrs().Index, nil
 }
 func (l *tunLease) install(j *tunJournal, mutate func(tunObject, bool) error) error {
+	if j.Attempt != 0 {
+		return errors.New("cannot restart a partially installed TUN plan")
+	}
+	return l.installFrom(j, 0, mutate)
+}
+
+// Extend a fully acknowledged live plan only. Replaying a prefix would
+// collide with our own rules and lose their ownership on EEXIST.
+func (l *tunLease) extend(j *tunJournal, suffix []tunObject, mutate func(tunObject, bool) error) error {
+	if j.Attempt != len(j.Objects) || j.Hash != tunPlanHash(j.Objects) {
+		return errors.New("cannot extend an incomplete TUN plan")
+	}
+	j.Objects = append(j.Objects, suffix...)
+	return l.installFrom(j, j.Attempt, mutate)
+}
+
+func (l *tunLease) installFrom(j *tunJournal, start int, mutate func(tunObject, bool) error) error {
 	if len(j.Objects) > tunMaxObjects {
 		return errors.New("TUN plan too large")
 	}
@@ -642,7 +662,8 @@ func (l *tunLease) install(j *tunJournal, mutate func(tunObject, bool) error) er
 	if e := l.write(j); e != nil {
 		return e
 	}
-	for i, o := range j.Objects {
+	for i := start; i < len(j.Objects); i++ {
+		o := j.Objects[i]
 		j.Attempt = i + 1
 		if e := l.write(j); e != nil {
 			return e
@@ -681,11 +702,16 @@ func (l *tunLease) install(j *tunJournal, mutate func(tunObject, bool) error) er
 
 // A numeric index is used only while the creating process holds the original
 // nonpersistent TUN FD; no global resolver files or foreign link settings change.
-func configureTUNDNS(index int, in map[string]any) error {
-	if _, e := os.Stat("/run/systemd/resolve"); errors.Is(e, os.ErrNotExist) {
-		return nil
-	} else if e != nil {
+func configureTUNDNS(index int, in map[string]any, expectedUID uint32) error {
+	uid, e := tunResolverUID()
+	if e != nil {
 		return e
+	}
+	if uid != expectedUID {
+		return errors.New("TUN: systemd-resolved changed during startup")
+	}
+	if uid == 0 {
+		return nil
 	}
 	addresses, e := tunAddresses(in, "address")
 	if e != nil {
