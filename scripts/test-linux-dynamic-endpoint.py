@@ -277,12 +277,18 @@ def isolated(baseline):
             def route_device(target, uid=0):
                 return json.loads(lab.run('ip', '-j', 'route', 'get', target, 'uid', str(uid)))[0]['dev']
 
-            def same_peer_policy():
-                # The live UID 0 exception reaches main before the extra rule.
-                # Replacing the same pin must not strand the original session.
+            def late_peer_policy():
+                # The live UID 0 exception and the TUN's early lookup of
+                # connected main routes can both hide a later policy.
                 lost = []
-                for family, target in [(4, '198.18.0.2'), (6, 'fd00:18::2')]:
-                    dns.set([target])
+                for family, old, target in [
+                    (4, '198.18.0.2', '198.18.0.2'),
+                    (6, 'fd00:18::2', 'fd00:18::2'),
+                    (4, '198.18.0.2', '198.18.0.3'),
+                    (6, 'fd00:18::2', 'fd00:18::3'),
+                ]:
+                    label = ('same' if old == target else 'new') + f'-v{family}'
+                    dns.set([old])
                     active = connect(ipv6=True)
                     rule = ('ip', f'-{family}', 'rule')
                     dst = target + ('/32' if family == 4 else '/128')
@@ -290,32 +296,33 @@ def isolated(baseline):
                         deny = ('pref', '30000', 'to', dst, 'unreachable')
                         lab.run(*rule, 'add', *deny)
                         restore.callback(lab.run, *rule, 'del', *deny)
-                        assert route_device(target) == 'lab0'
-                        data(f'same-v{family}-before')
+                        assert route_device(old) == 'lab0'
+                        data(label + '-before')
                         index = json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex']
                         protected = lab.routing_snapshot()
+                        dns.set([target])
                         code, result = api_response('reconnect', {})
-                        assert code in (200, 400), (code, result)
+                        assert code == 400 or (old == target and code == 200), (code, result)
                         if result['state'] != 'running':
                             lost.append((target, code, result))
                         else:
-                            assert result['endpoint']['ip'] == target and result['activeProfile'] == active['activeProfile']
+                            assert result['endpoint']['ip'] == old and result['activeProfile'] == active['activeProfile']
                             if code == 400:
                                 assert result['error'] and result['connectedAt'] == active['connectedAt']
                                 assert json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex'] == index
                                 assert lab.routing_snapshot() == protected
-                            data(f'same-v{family}-after')
+                            data(label + '-after')
                             # A matching main lookup before the denial makes
                             # the physical route unambiguous during teardown.
                             permit = ('pref', '29999', 'to', dst, 'lookup', 'main')
                             lab.run(*rule, 'add', *permit)
                             restore.callback(lab.run, *rule, 'del', *permit)
                             assert api('reconnect', {})['endpoint']['ip'] == target
-                            data(f'same-v{family}-allowed')
+                            data(label + '-allowed')
                         assert '30000:' in lab.run(*rule, 'show')
                     disconnect()
-                assert not lost, ('Lost active TUN while replacing the same peer', lost)
-                print('PASS same IPv4/IPv6 pin survives a hidden denial and reconnects with permission', flush=True)
+                assert not lost, ('Lost active TUN while replacing a protected peer', lost)
+                print('PASS IPv4/IPv6 pins survive hidden denials and reconnect with permission', flush=True)
 
             def unavailable_ipv6_peer(old, new):
                 # The current TUN prohibits application IPv6. Its existing
@@ -366,7 +373,7 @@ def isolated(baseline):
 
             daemon = start_daemon()
             if not baseline:
-                same_peer_policy()
+                late_peer_policy()
             for family, ipv6 in [(4, True)] if baseline else [(4, True), (6, True), (6, False)]:
                 old, new = ('198.18.0.2', '198.18.0.3') if family == 4 else ('fd00:18::2', 'fd00:18::3')
                 old_cidr = old + ('/24' if family == 4 else '/64')
