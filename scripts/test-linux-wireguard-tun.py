@@ -3,6 +3,7 @@
 
 import base64
 import contextlib
+import errno
 import hashlib
 import http.client
 import http.server
@@ -109,7 +110,7 @@ def frontend():
         ],
         env=env,
         check=True,
-        timeout=110,  # Six HTTP proof rounds plus guard verification and cleanup.
+        timeout=140,  # Includes the failed handover and a fresh handshake.
     )
 
 
@@ -133,7 +134,7 @@ def isolated():
     os.environ.update(
         TMPDIR="/run", DBUS_SYSTEM_BUS_ADDRESS="unix:path=/missing-velum-bus"
     )
-    peer = subprocess.Popen(["unshare", "--net", "sleep", "115"])
+    peer = subprocess.Popen(["unshare", "--net", "sleep", "145"])
     children = [peer]
     try:
         wait(
@@ -282,6 +283,73 @@ def isolated():
                 result = lab["http_proof"](ip, nonce, timeout=12)
                 assert result == {"path": "/" + nonce, "peer": source}
 
+        def outside_blocked(host, phase):
+            selected = run("ip", "-6" if ":" in host else "-4", "route", "get", host)
+            nonce = secrets.token_hex(12)
+            try:
+                reply = lab["http_proof"](host, nonce, timeout=2)
+            except (
+                ConnectionError,
+                TimeoutError,
+                urllib.error.URLError,
+                http.client.RemoteDisconnected,
+            ):
+                assert "velum0" in selected, (phase, host, selected)
+                return
+            raise AssertionError(("physical origin reachable outside AllowedIPs",
+                                  phase, host, selected, nonce, reply))
+
+        def check_ipv6_handover(fingerprint):
+            lab["require_isolation"](is_peer=False)
+            old = api("status")
+            server = "fd00:18::2"
+            assert old["endpoint"]["ip"] == server
+            index = socket.if_nametoindex("velum0")
+            # Keep lab0 UP and IPv4 fully reachable. Replace only this
+            # fixture's IPv6 address, with no route to the peer at first.
+            with contextlib.ExitStack() as cleanup:
+                for dst in ("default", "fd00:19::2/128"):
+                    route = (dst, "via", server, "dev", "lab0")
+                    run("ip", "-6", "route", "del", *route)
+                    cleanup.callback(run, "ip", "-6", "route", "add", *route)
+                before = ("fd00:18::1/64", "dev", "lab0")
+                run("ip", "-6", "addr", "del", *before)
+                cleanup.callback(run, "ip", "-6", "addr", "add", *before, "nodad")
+                replacement = ("fd00:18::4/128", "dev", "lab0")
+                run("ip", "-6", "addr", "add", *replacement, "nodad")
+                cleanup.callback(run, "ip", "-6", "addr", "del", *replacement)
+                with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as probe:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lab0\0")
+                    try:
+                        probe.connect((server, 51820))
+                    except OSError as error:
+                        assert error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH)
+                    else:
+                        raise AssertionError("IPv6 peer route still available")
+                wait(lambda: api("status")["endpoint"]["needsReconnect"], service)
+                outside_blocked("198.18.0.3", "no IPv6 peer route")
+                protected = lab["routing_snapshot"]()
+                refused = api("reconnect", {}, 400)
+                # Check the data plane before trusting a retained status or
+                # profile. A failed replacement must not open IPv4 egress.
+                outside_blocked("198.18.0.3", "failed IPv6 reconnect")
+                assert refused["state"] == "running" and not refused["verified"]
+                assert refused["activeProfile"] == fingerprint
+                assert refused["connectedAt"] == old["connectedAt"]
+                assert socket.if_nametoindex("velum0") == index
+                assert lab["routing_snapshot"]() == protected
+
+                route = (server + "/128", "dev", "lab0", "src", "fd00:18::4")
+                run("ip", "-6", "route", "add", *route)
+                cleanup.callback(run, "ip", "-6", "route", "del", *route)
+                restored = api("reconnect", {})
+                assert restored["state"] == "running" and restored["activeProfile"] == fingerprint
+                assert not restored["endpoint"]["needsReconnect"]
+                assert "src fd00:18::4" in run("ip", "-6", "route", "get", server)
+                proof()
+                outside_blocked("198.18.0.3", "restored IPv6 peer route")
+            print("PASS failed IPv6 reconnect retained TUN and blocked IPv4, new source restored HTTP4/6", flush=True)
+
         def crash_owned_core():
             # The daemon owns the guardian, which owns the only client-side
             # sing-box. Never signal the peer, an unrelated command or a host PID.
@@ -347,19 +415,7 @@ def isolated():
                 continue
             proof()
             for host in OUTSIDE:
-                selected = run("ip", "-6" if ":" in host else "-4", "route", "get", host)
-                try:
-                    lab["http_proof"](host, secrets.token_hex(12), timeout=2)
-                except (
-                    ConnectionError,
-                    TimeoutError,
-                    urllib.error.URLError,
-                    http.client.RemoteDisconnected,
-                ):
-                    assert "velum0" in selected, (endpoint, host, selected)
-                    continue
-                raise AssertionError(("physical origin reachable outside AllowedIPs",
-                                      endpoint, host, selected))
+                outside_blocked(host, endpoint)
             index = socket.if_nametoindex("velum0")
             unsafe = {
                 **settings,
@@ -390,6 +446,7 @@ def isolated():
                     "PASS automatic recovery after the isolated client core stopped",
                     flush=True,
                 )
+                check_ipv6_handover(fingerprint)
             else:
                 assert api("reconnect", {})["activeProfile"] == fingerprint
                 proof()
