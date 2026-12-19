@@ -38,6 +38,7 @@ RESOLVED_SCENARIOS = [
     'cgroup-restart-removes-tun-dns-lock-survives',
     'reconnect-disconnect-unlock-restores-split-a-aaaa',
 ]
+SPLIT_PROBE_SCENARIOS = RESOLVED_SCENARIOS[:2] + ['wireguard-split-a-aaaa-without-guard']
 
 
 def stage_debs(source, destination, pins):
@@ -63,6 +64,7 @@ def read_result(log, mode, xray):
     if (result.get('success') is not True or result.get('mode') != mode
             or result.get('xray') is not xray
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
+            or mode == 'unguarded-split' and result.get('passed') != SPLIT_PROBE_SCENARIOS
             or mode == 'resolved-package' and (
                 result.get('passed') != RESOLVED_SCENARIOS
                 or any(type(result.get(key)) is not int for key in ('wgDrops', 'directDNS', 'restoredDNS'))
@@ -80,6 +82,8 @@ def main():
     mode.add_argument('--guard-package', type=Path, help='Exercise the packaged guard and WireGuard with real systemd')
     parser.add_argument('--nft-debs', type=Path, help='Directory with verified Debian nftables packages for --guard-package')
     parser.add_argument('--resolved-debs', type=Path, help='Run the separate systemd-resolved scenario with --guard-package')
+    parser.add_argument('--probe-unguarded-split', action='store_true',
+                        help='Diagnose physical split DNS without the guard, requires --resolved-debs')
     parser.add_argument('--daemon', type=Path, help='Statically built Linux daemon, required with --core')
     parser.add_argument('--xray', type=Path, help='Exercise the XHTTP companion on profile switch')
     parser.add_argument('--log', required=True, type=Path)
@@ -95,6 +99,8 @@ def main():
         parser.error('Use --guard-package and --nft-debs together')
     if args.resolved_debs and not args.guard_package:
         parser.error('--resolved-debs requires --guard-package and --nft-debs')
+    if args.probe_unguarded_split and not args.resolved_debs:
+        parser.error('--probe-unguarded-split requires --resolved-debs')
 
     image = args.image.resolve(strict=True)
     probe = ROOT / 'scripts/testdata/linux_gui_vm.dart'
@@ -138,6 +144,8 @@ def main():
         if args.resolved_debs:
             stage_debs(args.resolved_debs, seed / 'resolved-debs', RESOLVED_DEBS)
             shutil.copyfile(resolved_fixture, seed / 'resolved-qa.py')
+            if args.probe_unguarded_split:
+                (seed / 'probe-unguarded-split').touch()
         shutil.copyfile(fixture, seed / 'recovery.py')
         (seed / 'meta-data').write_text('instance-id: velum-f2-systemd\nlocal-hostname: velum-f2-disposable\n')
         (seed / 'network-config').write_text('version: 2\nethernets: {}\n')
@@ -167,7 +175,7 @@ runcmd:
 
     expected = 'guard-package' if args.guard_package else 'gui-package' if args.gui_package else 'tun-recovery'
     if args.resolved_debs:
-        expected = 'resolved-package'
+        expected = 'unguarded-split' if args.probe_unguarded_split else 'resolved-package'
     result = read_result(args.log, expected, bool(package or args.xray))
     print(json.dumps(result, indent=2))
 

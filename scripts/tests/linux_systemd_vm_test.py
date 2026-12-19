@@ -81,6 +81,17 @@ class RecoveryVMTest(unittest.TestCase):
 
 
 class ResolvedWireTest(unittest.TestCase):
+    def test_unguarded_probe_reports_both_physical_record_types(self):
+        probe = resolved['probe_unguarded_split']
+        with patch.dict(probe.__globals__, counts=lambda vm: {'wire': next(values)},
+                        lookup=lambda *args, **kwargs: self.fail('unexpected DNS path')):
+            values = iter([4, 5, 5, 6])
+            with self.assertRaisesRegex(RuntimeError, r'Physical DNS egress without guard.*\(A, AAAA\)'):
+                probe(None)
+            values = iter([4, 4])
+            with self.assertRaisesRegex(AssertionError, 'unexpected DNS path'):
+                probe(None)
+
     def test_timeout_needs_evidence_and_no_direct_egress(self):
         before = dict(wire=5, attempt=5, tunnel=0)
         check = partial(resolved['check_query'], 28, None, 'tunnel', None)

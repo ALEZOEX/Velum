@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import runpy
 import secrets
@@ -35,9 +36,37 @@ def record(receipt):
         output.write(receipt + '\n')
 
 
+def trace_query(packet, host):
+    # Attribute background lookups without logging arbitrary names or data.
+    labels = []
+    offset = 12
+    while offset < len(packet):
+        size = packet[offset]
+        offset += 1
+        if not size:
+            break
+        if size > 63 or offset + size >= len(packet):
+            return
+        labels.append(packet[offset:offset + size].lower())
+        offset += size
+    if offset + 4 > len(packet):
+        return
+    name = b'.'.join(labels)
+    if name in (b'', b'_dns.resolver.arpa', b'velum-f2-disposable'):
+        scope = name.decode() or '.'
+    elif re.fullmatch(rb'[a-f0-9]{32}\.(corp\.)?velum\.example\.org', name):
+        scope = 'split' if len(labels) == 5 else 'default'
+    else:
+        scope = 'other'
+    print('DNS peer', host, scope, 'type', int.from_bytes(packet[offset:offset + 2], 'big'),
+          'id', packet[:2].hex(), 'additional', int.from_bytes(packet[10:12], 'big'), flush=True)
+
+
 def dns_reply(packet, host, save=record):
     # Accept a single, fresh lab question, even with an EDNS additional
     # section. Do not copy optional data, unrelated names or credentials.
+    if save is record:
+        trace_query(packet, host)
     nonce = packet[13:45].lower()
     if (host not in ANSWERS or len(packet) < 45 or packet[2] & 0xf8
             or packet[4:10] != b'\0\1' + bytes(4) or not re.fullmatch(b'[0-9a-f]{32}', nonce)):
@@ -115,11 +144,16 @@ def monitors(vm, link):
     # Guard runs at priority 10. Separate a blocked physical attempt from
     # any successful egress and count both IP families, UDP and TCP.
     vm.run('nft', 'add', 'table', 'inet', 'dns_probe')
-    for chain, interface, priority in [('attempt', link, -10), ('wire', link, 50), ('tunnel', 'velum0', 50)]:
+    resolver = str(pwd.getpwnam('systemd-resolve').pw_uid)
+    both = ['meta', 'l4proto', '{ tcp, udp }', 'th']
+    for chain, interface, priority, match in [
+            ('attempt', link, -10, both), ('wire', link, 50, both), ('tunnel', 'velum0', 50, both),
+            ('wire_resolved', link, 50, ['meta', 'skuid', resolver, *both]),
+            ('wire_tcp', link, 50, ['tcp'])]:
         vm.run('nft', 'add', 'chain', 'inet', 'dns_probe', chain,
                f'{{ type filter hook output priority {priority}; }}')
         vm.run('nft', 'add', 'rule', 'inet', 'dns_probe', chain, 'oifname', interface,
-               'meta', 'l4proto', '{ tcp, udp }', 'th', 'dport', '{ 53, 853 }', 'counter')
+               *match, 'dport', '{ 53, 853 }', 'counter')
 
 
 def counts(vm, *prefix):
@@ -144,8 +178,8 @@ def check_query(kind, expected, blocked, answer, seen, before, after):
         assert after['wire'] == before['wire']
 
 
-def lookup(vm, split, expected, *, blocked=None):
-    for kind in (1, 28):
+def lookup(vm, split, expected, *, blocked=None, kinds=(1, 28)):
+    for kind in kinds:
         query = question(secrets.token_hex(16).encode(), split, kind)
         request = secrets.token_bytes(2) + b'\x01\0\0\1' + bytes(6) + query
         before = counts(vm)
@@ -161,6 +195,20 @@ def lookup(vm, split, expected, *, blocked=None):
         seen = {line.split()[0] for line in RECEIPTS.read_text().splitlines() if line.endswith(' ' + query.hex())}
         print('DNS', 'split' if split else 'default', kind, answer, seen, before, after, flush=True)
         check_query(kind, expected, blocked, answer, seen, before, after)
+
+
+def probe_unguarded_split(vm):
+    leaks = []
+    for kind, label in ((1, 'A'), (28, 'AAAA')):
+        wire = counts(vm)['wire']
+        try:
+            lookup(vm, True, WG, kinds=(kind,))
+        except AssertionError:
+            if counts(vm)['wire'] <= wire:
+                raise
+            leaks.append(label)
+    if leaks:
+        raise RuntimeError(f'Physical DNS egress without guard for ~{CORP} ({", ".join(leaks)})')
 
 
 def test_resolved(vm, bundle):
@@ -196,6 +244,14 @@ def test_resolved(vm, bundle):
         lab.connect(api, profile, GLOBAL)
         check_links(vm, link, True)
         lookup(vm, False, WG)
+        if (ROOT / 'probe-unguarded-split').is_file():
+            assert counts(vm)['wire'] == wire
+            probe_unguarded_split(vm)
+            assert api('disconnect', {})['state'] == 'disconnected'
+            clean()
+            assert counts(vm)['wire'] == wire
+            results.extend(['wireguard-default-a-aaaa-without-guard', 'wireguard-split-a-aaaa-without-guard'])
+            return {'mode': 'unguarded-split', 'passed': results, 'xray': True}
         assert api('disconnect', {})['state'] == 'disconnected'
         clean()
         assert counts(vm)['wire'] == wire
