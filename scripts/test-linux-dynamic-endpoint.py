@@ -279,7 +279,9 @@ def isolated(baseline):
                 active = api('status')
                 index = json.loads(lab.run('ip', '-j', 'link', 'show', 'velum0'))[0]['ifindex']
                 route = ('ip', '-6', 'route')
-                for reason, target in [('other-table-only', 'fd00:88::3'), ('prohibited', new)]:
+                rule = ('ip', '-6', 'rule')
+                for reason, target in [('other-table-only', 'fd00:88::3'), ('prohibited', new),
+                                       ('late-denial', new), ('missing-main', new)]:
                     with ExitStack() as restore:
                         dns.set([target])
                         restore.callback(dns.set, [new])
@@ -292,10 +294,22 @@ def isolated(baseline):
                             default = ('default', 'via', old, 'dev', 'lab0')
                             lab.run(*route, 'del', *default)
                             restore.callback(lab.run, *route, 'add', *default)
-                        else:
+                        elif reason == 'prohibited':
                             deny = ('prohibit', target + '/128', 'metric', '1')
                             lab.run(*route, 'add', *deny)
                             restore.callback(lab.run, *route, 'del', *deny)
+                        elif reason == 'late-denial':
+                            # Invisible behind the current unreachable rule,
+                            # but evaluated before main during replacement.
+                            deny = ('pref', '30000', 'to', target + '/128', 'unreachable')
+                            lab.run(*rule, 'add', *deny)
+                            restore.callback(lab.run, *rule, 'del', *deny)
+                        else:
+                            # In this private netns the existing peer keeps
+                            # its own UID 0 lookup in main at priority 27841.
+                            main = ('pref', '32766', 'table', 'main', 'protocol', 'kernel')
+                            lab.run(*rule, 'del', *main)
+                            restore.callback(lab.run, *rule, 'add', *main)
                         protected = lab.routing_snapshot()
                         refused = api('reconnect', {}, expected=400)
                         assert refused['state'] == 'running' and refused['endpoint']['ip'] == old, refused

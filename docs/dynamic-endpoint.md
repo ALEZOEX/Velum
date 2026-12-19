@@ -31,11 +31,28 @@ that error only, the daemon checks the existing IPv6 prohibition, the
 uplink's source addresses and the route in `main` required by the new
 transport rule. A route in an unrelated table cannot satisfy that rule.
 The longest matching prefix wins, followed by the lowest metric. The
-selected route must be unicast and name the physical interface. Velum
-keeps the previous TUN if it finds an explicit denial, competing policy,
-ambiguous routes, multipath, unsupported nexthop objects or incomplete
-route or rule dumps. This conservative check can refuse a working custom
-routing setup.
+selected route must be unicast and name the physical interface.
+
+The supervisor also needs a path to the peer between removal of the old
+rules and installation of the new endpoint exception. For this IPv6 check
+Velum compares the active supervisor's journal with the rule dump and
+excludes exactly its recorded IPv6 rules from the analysis. It rejects
+missing, duplicate or unrecognized rules in Velum's priority range.
+Among the remaining rules the first effective lookup must reach `main`
+unconditionally. Lookups in tables with no matching route are harmless.
+An earlier denial or a competing rule at the same priority prevents
+replacement, even when the current TUN masks that rule. Ambiguous routes,
+multipath, unsupported nexthop objects and incomplete route or rule dumps
+also prevent replacement. This conservative check can refuse a working
+custom routing setup.
+
+Before stopping a running core for a Linux TUN request, the daemon checks
+the [guard](linux-guard.md) journal if present. An unfinished transaction,
+an unsupported or damaged journal or a conflicting `suppress_ifgroup 0`
+rule prevents replacement. The supervisor repeats the check when choosing
+a new device group. The daemon neither finalizes pending transactions nor
+changes nftables. An administrator can use the guard's `recover` command
+to reconcile an interrupted operation.
 
 Immediately before creating the replacement TUN, the supervisor checks
 the bound kernel route and source address again, with the old rules removed.
@@ -95,11 +112,15 @@ stale work.
 - `scripts/test-linux-dynamic-endpoint.py` uses a private resolver, peer,
   mount and network namespaces, real cores, HTTP payloads and kernel route
   checks. With application IPv6 disabled it tests a new AAAA reachable
-  only via an unrelated table, then a host prohibition over a connected
-  subnet and default route. The existing peer must still deliver HTTP.
+  only via an unrelated table, a host prohibition over a connected subnet
+  and default route, a denial at priority 30000 and a missing default
+  lookup in `main`. The existing peer must still deliver HTTP.
   It refuses host root or a shared namespace. Use the same pinned
   binaries as [the F2 tests](linux-tun-ownership.md). Optional binary
   overrides are `VELUM_TEST_CORE` and `VELUM_TEST_DAEMON`.
+- `scripts/linux-guard/test_guard.py` interrupts `allow-tun` after the
+  kernel accepts the batch. Before recovery a rejected reconnect must
+  preserve the original core, TUN index, policy, journal and HTTP traffic.
 - [WireGuard TUN tests](wireguard.md) remove the prospective peer's
   address family from the uplink while the old peer is still working.
   They also remove the route to the current IPv6 peer, check that a failed

@@ -112,9 +112,15 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 	local := route("fd00:18::/64", 256, unix.RTN_UNICAST)
 	deny := route("fd00:18::2/128", 500, unix.RTN_PROHIBIT)
 	foreign := tunSetAttr(local, unix.RTA_TABLE, tunU32(12023))
-	barrier := tunRule(unix.AF_INET6, linuxTUNRuleStart+1, 0, unix.FR_ACT_UNREACHABLE, 1234)
+	barrier := tunRule(unix.AF_INET6, linuxTUNRuleStart+1, 0, unix.FR_ACT_UNREACHABLE, 123456)
+	active := &tunJournal{Mark: 123456, Objects: []tunObject{barrier}, Attempt: 1}
 	empty := tunRule(unix.AF_INET6, 9000, 2022, unix.FR_ACT_TO_TBL, 1234)
-	if hasMainIPv6Transport(ip, index, []netlink.Addr{source}, []tunObject{base}, []tunObject{empty}) {
+	// The kernel's default IPv6 lookup has no selectors or Velum marker.
+	header := make([]byte, 12)
+	header[0], header[4], header[7] = unix.AF_INET6, unix.RT_TABLE_MAIN, unix.FR_ACT_TO_TBL
+	main := tunSetAttr(tunObject{"rule", header}, unix.FRA_PRIORITY, tunU32(32766))
+	main = tunSetAttr(main, unix.FRA_PROTOCOL, []byte{unix.RTPROT_KERNEL})
+	if hasMainIPv6Transport(ip, index, []netlink.Addr{source}, []tunObject{base}, []tunObject{empty, main}, active) {
 		t.Fatal("an unexplained IPv6 denial cannot be attributed to Velum")
 	}
 	for _, tc := range []struct {
@@ -147,7 +153,7 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 		{"malformed route", []tunObject{local, {Kind: "route", Wire: []byte{unix.AF_INET6}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := hasMainIPv6Transport(ip, index, []netlink.Addr{source}, tc.routes, []tunObject{empty, barrier})
+			got := hasMainIPv6Transport(ip, index, []netlink.Addr{source}, tc.routes, []tunObject{empty, barrier, main}, active)
 			if got != tc.want {
 				t.Fatalf("main IPv6 path = %t, want %t", got, tc.want)
 			}
@@ -156,7 +162,7 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 	for _, addr := range []netlink.Addr{
 		{}, {LinkIndex: index, IPNet: ipNet("fe80::1/128")}, {LinkIndex: index, IPNet: source.IPNet, Flags: unix.IFA_F_TENTATIVE},
 	} {
-		if hasMainIPv6Transport(ip, index, []netlink.Addr{addr}, []tunObject{base}, []tunObject{barrier}) {
+		if hasMainIPv6Transport(ip, index, []netlink.Addr{addr}, []tunObject{base}, []tunObject{barrier, main}, active) {
 			t.Fatal("accepted unusable source address")
 		}
 	}
@@ -164,9 +170,63 @@ func TestMainIPv6TransportWhileApplicationIPv6IsBlocked(t *testing.T) {
 		tunRule(unix.AF_INET6, 9000, 12023, unix.FR_ACT_TO_TBL, 1234),
 		tunRule(unix.AF_INET6, 9000, 0, unix.FR_ACT_UNREACHABLE, 1234),
 	} {
-		if hasMainIPv6Transport(ip, index, []netlink.Addr{source}, []tunObject{foreign, base}, []tunObject{policy, barrier}) {
+		if hasMainIPv6Transport(ip, index, []netlink.Addr{source}, []tunObject{foreign, base}, []tunObject{policy, barrier, main}, active) {
 			t.Fatal("ignored a conflicting policy ahead of Velum")
 		}
+	}
+	// After the old rules disappear, the supervisor probes before the new
+	// endpoint exception exists. The remaining RPDB must still reach main.
+	block := func(priority int) tunObject {
+		return tunRule(unix.AF_INET6, priority, 0, unix.FR_ACT_UNREACHABLE, 789012)
+	}
+	for _, tc := range []struct {
+		name  string
+		rules []tunObject
+		want  bool
+	}{
+		{"missing main", []tunObject{barrier, empty}, false},
+		{"only conditional main", []tunObject{barrier, tunSetAttr(main, unix.FRA_IIFNAME, []byte("lo\x00"))}, false},
+		{"suppressed main", []tunObject{barrier, tunSetAttr(main, unix.FRA_SUPPRESS_PREFIXLEN, tunU32(0))}, false},
+		{"denial behind barrier", []tunObject{barrier, block(30000), main}, false},
+		{"denial behind barrier reversed", []tunObject{main, block(30000), barrier}, false},
+		{"foreign rule at transport priority", []tunObject{block(linuxTUNRuleStart), barrier, main}, false},
+		{"duplicate barrier", []tunObject{barrier, block(linuxTUNRuleStart + 1), main}, false},
+		{"foreign policy at main priority", []tunObject{barrier, main, block(32766)}, false},
+		{"conditional barrier", []tunObject{tunSetAttr(barrier, unix.FRA_UID_RANGE, make([]byte, 8)), main}, false},
+		{"other populated table", []tunObject{barrier, tunSetAttr(empty, unix.FRA_TABLE, tunU32(12023)), main}, false},
+		{"empty table after barrier", []tunObject{barrier, tunSetAttr(empty, unix.FRA_PRIORITY, tunU32(30000)), main}, true},
+		{"denial after main", []tunObject{barrier, main, block(40000)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := hasMainIPv6Transport(ip, index, []netlink.Addr{source}, []tunObject{base, foreign}, tc.rules, active)
+			if got != tc.want {
+				t.Fatalf("main IPv6 policy = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	transport := tunEndpointTransportRules(netip.MustParseAddr("fd00:18::3"), active.Mark)
+	active.Objects = append(active.Objects, transport...)
+	active.Attempt = len(active.Objects)
+	dump := []tunObject{empty, transport[0], transport[1], barrier, main}
+	if !reachesIPv6Main(map[uint32]bool{unix.RT_TABLE_MAIN: true}, dump, active) {
+		t.Fatal("the current transport's own exception will disappear with it")
+	}
+	for _, tc := range []struct {
+		name  string
+		rules []tunObject
+		plan  *tunJournal
+	}{
+		{"missing journal", dump, nil},
+		{"incomplete journal", dump, &tunJournal{Mark: active.Mark, Objects: active.Objects, Attempt: 1}},
+		{"missing old exception", []tunObject{transport[0], barrier, main}, active},
+		{"duplicate old exception", append(dump, transport[0]), active},
+		{"same mark different selector", []tunObject{tunSetAttr(transport[0], unix.FRA_IIFNAME, []byte("lo\x00")), transport[1], barrier, main}, active},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if reachesIPv6Main(map[uint32]bool{unix.RT_TABLE_MAIN: true}, tc.rules, tc.plan) {
+				t.Fatal("accepted unconfirmed ownership")
+			}
+		})
 	}
 }
 

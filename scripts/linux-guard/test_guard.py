@@ -410,6 +410,34 @@ def check_legacy_upgrade(journal):
     print('PASS legacy guard migration and interruption on both sides of revoke-tun, uplink remains locked', flush=True)
 
 
+def check_pending_reconnect(api, daemon, journal):
+    # allow-tun reached the kernel, but the administrator's journal still
+    # needs recovery. Reject a replacement without discarding the live TUN.
+    core = client_core(daemon)
+    index = socket.if_nametoindex('velum0')
+    current = api('status')
+    pending = journal.read_bytes()
+    assert 'pending' in json.loads(pending)
+    policy = table(SYSTEM_TABLE)
+    routes = network.routing_snapshot()
+    assert network.http_proof(ORIGIN, 'pending-before')['peer'] == ORIGIN
+    try:
+        api('reconnect', {})
+    except urllib.error.HTTPError as error:
+        refused = json.load(error)
+        assert error.code == 400 and 'guard' in refused['error'], refused
+    else:
+        raise AssertionError('daemon replaced a live TUN during an unfinished guard transaction')
+    assert refused['state'] == 'running', refused
+    for key in ('activeProfile', 'connectedAt'):
+        assert refused[key] == current[key], key
+    assert socket.if_nametoindex('velum0') == index and client_core(daemon) == core
+    assert journal.read_bytes() == pending and table(SYSTEM_TABLE) == policy
+    assert network.routing_snapshot() == routes
+    assert network.http_proof(ORIGIN, 'pending-after')['peer'] == ORIGIN
+    print('PASS pending guard transaction preserves live TUN and HTTP on rejected reconnect', flush=True)
+
+
 def check_session_change(api):
     require_lab()
     previous = tun_group()
@@ -538,6 +566,7 @@ def check_system_guard(start_daemon, api, established, baseline):
                 finally:
                     run('ip', 'link', 'set', 'dev', 'velum0', 'alias', link['ifalias'])
                 ctl('allow-tun', crash='after')
+                check_pending_reconnect(api, daemon, journal)
                 assert ctl('recover')['tunPresent']
                 check_legacy_upgrade(journal)
             else:
