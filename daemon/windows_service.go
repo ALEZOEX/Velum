@@ -131,9 +131,6 @@ func installService(cfg daemonConfig, account string) error {
 			if err != nil {
 				return fmt.Errorf("register verified service: %w", err)
 			}
-			if err = eventlog.InstallAsEventCreate(serviceName, eventlog.Info|eventlog.Warning|eventlog.Error); err != nil {
-				log.Printf("event log source was not installed: %v", err)
-			}
 			return nil
 		},
 		start: func() error {
@@ -158,6 +155,9 @@ func installService(cfg daemonConfig, account string) error {
 					return err
 				}
 				if status.State == svc.Running {
+					if err := installServiceEventSource(); err != nil {
+						log.Printf("event log source was not installed: %v", err)
+					}
 					return nil
 				}
 				time.Sleep(250 * time.Millisecond)
@@ -229,10 +229,9 @@ func uninstallVerifiedService(tree *serviceTree) error {
 	if err = tree.verify(); err != nil {
 		return err
 	}
-	if err = service.Delete(); err != nil {
+	if err = deleteServiceRegistration(service.Delete); err != nil {
 		return err
 	}
-	_ = eventlog.Remove(serviceName)
 	return tree.removeBinaries()
 }
 
