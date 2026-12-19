@@ -67,11 +67,7 @@ func trustedTUNFile(fd int, directory bool) error {
 	}
 	return nil
 }
-func acquireTUNLease() (*tunLease, error) {
-	ns, e := tunNamespace()
-	if e != nil {
-		return nil, e
-	}
+func openTUNDirectory(ns string, create bool) (*os.File, error) {
 	run, e := unix.Open("/run", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if e != nil {
 		return nil, e
@@ -84,8 +80,10 @@ func acquireTUNLease() (*tunLease, error) {
 	if rs.Uid != 0 || rs.Mode&0022 != 0 {
 		return nil, errors.New("/run must be root-owned and not writable by other users")
 	}
-	if e = unix.Mkdirat(run, "velum-tun", 0700); e != nil && !errors.Is(e, unix.EEXIST) {
-		return nil, e
+	if create {
+		if e = unix.Mkdirat(run, "velum-tun", 0700); e != nil && !errors.Is(e, unix.EEXIST) {
+			return nil, e
+		}
 	}
 	base, e := unix.Openat(run, "velum-tun", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if e != nil {
@@ -96,8 +94,10 @@ func acquireTUNLease() (*tunLease, error) {
 		return nil, e
 	}
 	name := "net-" + ns
-	if e = unix.Mkdirat(base, name, 0700); e != nil && !errors.Is(e, unix.EEXIST) {
-		return nil, e
+	if create {
+		if e = unix.Mkdirat(base, name, 0700); e != nil && !errors.Is(e, unix.EEXIST) {
+			return nil, e
+		}
 	}
 	dir, e := unix.Openat(base, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if e != nil {
@@ -107,9 +107,21 @@ func acquireTUNLease() (*tunLease, error) {
 		unix.Close(dir)
 		return nil, e
 	}
-	lock, e := unix.Openat(dir, "lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	return os.NewFile(uintptr(dir), name), nil
+}
+
+func acquireTUNLease() (*tunLease, error) {
+	ns, e := tunNamespace()
 	if e != nil {
-		unix.Close(dir)
+		return nil, e
+	}
+	dir, e := openTUNDirectory(ns, true)
+	if e != nil {
+		return nil, e
+	}
+	lock, e := unix.Openat(int(dir.Fd()), "lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	if e != nil {
+		dir.Close()
 		return nil, e
 	}
 	if e = trustedTUNFile(lock, false); e == nil {
@@ -117,10 +129,10 @@ func acquireTUNLease() (*tunLease, error) {
 	}
 	if e != nil {
 		unix.Close(lock)
-		unix.Close(dir)
+		dir.Close()
 		return nil, fmt.Errorf("TUN занят другим экземпляром Velum либо журнал недоверенный: %w", e)
 	}
-	return &tunLease{os.NewFile(uintptr(dir), name), os.NewFile(uintptr(lock), "tun-lock"), ns}, nil
+	return &tunLease{dir, os.NewFile(uintptr(lock), "tun-lock"), ns}, nil
 }
 func (l *tunLease) close() { l.lock.Close(); l.dir.Close() }
 func tunBoot() string {
@@ -165,7 +177,26 @@ func (l *tunLease) write(j *tunJournal) error {
 	return l.dir.Sync()
 }
 func (l *tunLease) read() (*tunJournal, error) {
-	fd, e := unix.Openat(int(l.dir.Fd()), "journal.json", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	return readTUNJournal(l.dir, l.namespace)
+}
+
+// The running supervisor still holds the lease. A handover may compare
+// the published plan to a dump, without creating, locking or mutating state.
+func activeTUNJournal() (*tunJournal, error) {
+	ns, err := tunNamespace()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := openTUNDirectory(ns, false)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return readTUNJournal(dir, ns)
+}
+
+func readTUNJournal(dir *os.File, namespace string) (*tunJournal, error) {
+	fd, e := unix.Openat(int(dir.Fd()), "journal.json", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(e, unix.ENOENT) {
 		return nil, nil
 	}
@@ -184,7 +215,7 @@ func (l *tunLease) read() (*tunJournal, error) {
 	if len(data) > 1024*1024 {
 		return nil, errors.New("TUN journal too large")
 	}
-	return decodeTUNJournal(data, l.namespace, tunBoot())
+	return decodeTUNJournal(data, namespace, tunBoot())
 }
 
 func decodeTUNJournal(data []byte, namespace, boot string) (*tunJournal, error) {

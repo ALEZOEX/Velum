@@ -45,7 +45,11 @@ func checkTUNReplacement(current, candidate netip.Addr, iface string, appIPv6 bo
 	if e != nil {
 		return e
 	}
-	if !hasMainIPv6Transport(candidate, link.Index, addresses, routes, rules) {
+	active, e := activeTUNJournal()
+	if e != nil {
+		return e
+	}
+	if !hasMainIPv6Transport(candidate, link.Index, addresses, routes, rules, active) {
 		return err
 	}
 	return nil
@@ -54,7 +58,7 @@ func checkTUNReplacement(current, candidate netip.Addr, iface string, appIPv6 bo
 // The replacement will install a UID 0 lookup in main with a terminal
 // unreachable rule. Only infer a path for a simple, unambiguous IPv6
 // route. The supervisor still repeats the actual bound kernel lookup.
-func hasMainIPv6Transport(ip netip.Addr, index int, addresses []netlink.Addr, routes, rules []tunObject) bool {
+func hasMainIPv6Transport(ip netip.Addr, index int, addresses []netlink.Addr, routes, rules []tunObject, active *tunJournal) bool {
 	sources := map[netip.Addr]bool{}
 	for _, a := range addresses {
 		if a.LinkIndex != index || a.IPNet == nil || a.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED) != 0 {
@@ -113,13 +117,39 @@ func hasMainIPv6Transport(ip netip.Addr, index int, addresses []netlink.Addr, ro
 		bestBits, bestMetric = bits, metric
 		usable = simpleIPv6Route(r.Wire, a, index, sources)
 	}
-	if !usable {
+	return usable && reachesIPv6Main(matching, rules, active)
+}
+
+// The supervisor probes after cleanup and before installing its new UID 0
+// exception. Remove exactly the old session's IPv6 rules from the snapshot.
+// A foreign rule at the same priority would remain and block the next lease.
+func reachesIPv6Main(matching map[uint32]bool, rules []tunObject, active *tunJournal) bool {
+	if active == nil || active.Attempt != len(active.Objects) {
+		return false
+	}
+	owned := map[string]bool{}
+	for _, o := range active.Objects {
+		if len(o.Wire) < 12 {
+			return false
+		}
+		if o.Kind != "rule" || o.Wire[0] != unix.AF_INET6 {
+			continue
+		}
+		key, err := o.canonical()
+		if err != nil || owned[key] {
+			return false
+		}
+		owned[key] = true
+	}
+	barrier, err := tunRule(unix.AF_INET6, linuxTUNRuleStart+1, 0, unix.FR_ACT_UNREACHABLE, active.Mark).canonical()
+	if err != nil || !owned[barrier] {
 		return false
 	}
 
-	// Do not attribute a denial to Velum if an earlier policy can select
-	// a matching route or terminate the lookup. Empty tables are harmless.
-	barrier := false
+	// The first potentially effective rule must be an unconditional lookup
+	// in main. Reject ties regardless of the order in which the dump arrived.
+	var first uint32
+	found, main := false, false
 	for _, r := range rules {
 		a, err := tunAttrs(r.Wire)
 		if err != nil || r.Kind != "rule" || r.Wire[0] != unix.AF_INET6 {
@@ -129,23 +159,51 @@ func hasMainIPv6Transport(ip netip.Addr, index int, addresses []netlink.Addr, ro
 			return false
 		}
 		priority := tunValue(a, unix.FRA_PRIORITY)
-		if priority == linuxTUNRuleStart+1 {
-			mark := tunValue(a, unix.FRA_FWMARK)
-			if barrier || mark == 0 || !r.marked(mark) || r.Wire[7] != unix.FR_ACT_UNREACHABLE ||
-				r.Wire[1] != 0 || r.Wire[2] != 0 {
+		if priority >= linuxTUNRuleStart && priority <= linuxTUNRuleEnd {
+			key, err := r.canonical()
+			if err != nil || !owned[key] {
 				return false
 			}
-			barrier = true
-		}
-		if priority >= linuxTUNRuleStart {
+			delete(owned, key)
 			continue
 		}
 		table := endpointTable(r.Wire, a)
-		if r.Wire[7] != unix.FR_ACT_TO_TBL || table == unix.RT_TABLE_UNSPEC || matching[table] {
+		lookup := r.Wire[7] == unix.FR_ACT_TO_TBL && table != unix.RT_TABLE_UNSPEC && a[unix.FRA_L3MDEV] == nil
+		if lookup && !matching[table] {
+			continue // Includes the usual local lookup and unrelated empty tables.
+		}
+		if found && priority >= first {
+			if priority == first {
+				main = false
+			}
+			continue
+		}
+		first, found = priority, true
+		main = priority > linuxTUNRuleEnd && lookup && table == unix.RT_TABLE_MAIN && unconditionalLookup(r.Wire, a)
+	}
+	return main && len(owned) == 0
+}
+
+func unconditionalLookup(wire []byte, attrs map[uint16][]byte) bool {
+	if wire[1] != 0 || wire[2] != 0 || wire[3] != 0 || tunEndian.Uint32(wire[8:12]) != 0 {
+		return false
+	}
+	for key, value := range attrs {
+		switch key {
+		case unix.FRA_TABLE, unix.FRA_PRIORITY, unix.FRA_PAD:
+		case unix.FRA_PROTOCOL:
+			if len(value) != 1 {
+				return false
+			}
+		case unix.FRA_SUPPRESS_PREFIXLEN, unix.FRA_SUPPRESS_IFGROUP:
+			if tunValue(attrs, key) != ^uint32(0) {
+				return false
+			}
+		default:
 			return false
 		}
 	}
-	return barrier
+	return true
 }
 
 // RTA_TABLE and FRA_TABLE share an ID and override the one-byte header.
