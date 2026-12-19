@@ -92,7 +92,10 @@ function Invoke-Installer([string]$action, [bool]$success, [string]$binary = $da
                           [string]$corePath = $core, [string]$xrayPath = $xray) {
   $arguments = @('--service', $action)
   $gui = $action.StartsWith('gui-install:')
-  if ($action -eq 'install' -or $gui) { $arguments += @('--core', $corePath, '--xray', $xrayPath) }
+  if ($action -eq 'install' -or $gui) {
+    $arguments += @('--core', $corePath)
+    if ($xrayPath) { $arguments += @('--xray', $xrayPath) }
+  }
   $output = & $binary @arguments 2>&1
   $code = $LASTEXITCODE
   if ($gui -and !$success -and ($code -ne 1 -or ($output -join ' ') -match 'S-1-[0-9]+-')) {
@@ -400,6 +403,22 @@ try {
   Assert-ServiceAbsent
   Assert-UpgradeTree $nextHash $true
   Pass 'individual daemon, sing-box and Xray mismatches after rollback leave all verified files in place'
+
+  # With --xray omitted, the daemon looks for xray.exe beside sing-box.
+  # Keep both other images identical and provide no companion in the source.
+  # A retry must not silently activate the leftover ProgramData copy.
+  $coreOnly = Join-Path $workspace 'sing-box.exe'
+  [IO.File]::Copy($core, $coreOnly, $false)
+  try {
+    if ((Test-Path -LiteralPath (Join-Path $workspace 'xray.exe')) -or
+        (Get-FileHash -LiteralPath $coreOnly -Algorithm SHA256).Hash -cne $hashes[$binaries[1]]) {
+      throw 'Expected an unchanged sing-box fixture without an adjacent Xray.'
+    }
+    Assert-InstallRefused 'install' $nextDaemon 'trusted existing xray\.exe is absent from source' -corePath $coreOnly -xrayPath ''
+    Assert-ServiceAbsent
+    Assert-UpgradeTree $nextHash $true
+  } finally { Remove-Item -LiteralPath $coreOnly }
+  Pass 'retry without Xray refused before registration, verified companion and original token preserved'
 
   Invoke-Installer 'install' $true $nextDaemon
   if ((Get-TreeSnapshot) -cne $rollbackTree) { throw 'Matching retry rewrote verified installation objects.' }
