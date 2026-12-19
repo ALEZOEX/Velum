@@ -110,6 +110,65 @@ void main() {
 
   Future<bool> importFile() => client.importWireGuardFile(current: () => true);
 
+  test('dismissal while queued discards an already validated file', () async {
+    await prepareClient();
+    await importFile();
+    final started = Completer<void>();
+    final done = Completer<String>();
+    forget = (_) {
+      started.complete();
+      return done.future;
+    };
+    final removal = client.remove(0);
+    await started.future;
+    source = config.replaceFirst('synthetic-secret', 'synthetic-replacement');
+    var validated = false;
+    validate = () {
+      validated = true;
+      return '{"endpoint":"[2001:db8::1]:51820"}';
+    };
+    var open = true;
+    final pending = client.importWireGuardFile(
+      current: () {
+        // Dismiss after validation and before the queued writes can resume.
+        if (validated && open) {
+          validated = false;
+          scheduleMicrotask(() {
+            open = false;
+            done.complete('{"forgotten":true}');
+          });
+        }
+        return open;
+      },
+    );
+    await removal;
+    expect(await pending, isFalse);
+    expect(client.profiles, isEmpty);
+    final file = File('${directory.path}/profiles.json');
+    expect(jsonDecode(await file.readAsString())['profiles'], isEmpty);
+  });
+
+  test('dismissal during save rolls back selection and staged data', () async {
+    await prepareClient();
+    await client.importText('trojan://fake@192.0.2.1:443#Previous');
+    final file = File('${directory.path}/profiles.json');
+    final original = await file.readAsBytes();
+    bool staged() => directory.listSync().any((f) => f.path.endsWith('.tmp'));
+    final imported = await client.importWireGuardFile(
+      current: () {
+        if (!staged()) return true;
+        expect(client.profiles.single.name, 'Previous');
+        expect(client.selected, 0);
+        return false;
+      },
+    );
+    expect(imported, isFalse);
+    expect(client.profiles.single.name, 'Previous');
+    expect(client.selected, 0);
+    expect(staged(), isFalse);
+    expect(await file.readAsBytes(), orderedEquals(original));
+  });
+
   test('failed cleanup preserves the profile and redacts errors', () async {
     await prepareClient();
     final backup = client.exportBackup();
