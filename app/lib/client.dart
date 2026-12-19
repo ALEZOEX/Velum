@@ -93,6 +93,7 @@ class VelumClient extends ChangeNotifier {
     this.proxyListenerProbe,
     LinuxServiceController? linuxServiceController,
   }) : androidVpn = false,
+       _pickWireGuard = null,
        directory =
            directory ??
            Directory(
@@ -105,12 +106,16 @@ class VelumClient extends ChangeNotifier {
 
   /// Android owns the tunnel and provides app-private storage. There is no
   /// loopback service, bearer token, or desktop proxy to manage.
-  VelumClient.android({required this.directory, required DaemonRequest request})
-    : androidVpn = true,
-      daemonRequest = request,
-      proxyListenerProbe = null,
-      apiBase = Uri(),
-      _linuxServiceController = LinuxServiceController() {
+  VelumClient.android({
+    required this.directory,
+    required DaemonRequest request,
+    Future<String?> Function()? pickWireGuard,
+  }) : androidVpn = true,
+       _pickWireGuard = pickWireGuard,
+       daemonRequest = request,
+       proxyListenerProbe = null,
+       apiBase = Uri(),
+       _linuxServiceController = LinuxServiceController() {
     settings.addAll(_androidSettings);
   }
 
@@ -121,6 +126,7 @@ class VelumClient extends ChangeNotifier {
     'autostart': false,
   };
   final bool androidVpn;
+  final Future<String?> Function()? _pickWireGuard;
 
   List<RouteDataset> _datasets = const [];
   List<RouteDataset> get datasets => _datasets;
@@ -499,18 +505,19 @@ class VelumClient extends ChangeNotifier {
     return result;
   }
 
-  // The daemon owns wg-quick parsing and X25519 validation. It returns
+  // The local core owns wg-quick parsing and X25519 validation. It returns
   // only the numeric endpoint. Never send these credentials to a provider.
   Future<Profile> _checkedWireGuard(String source) async {
-    if (androidVpn ||
-        !isWireGuardText(source) ||
-        InternetAddress.tryParse(apiBase.host)?.isLoopback != true) {
-      throw const FormatException(
-        'Для WireGuard нужен локальный .conf на компьютере.',
-      );
+    if (source.length > wireGuardLimit ||
+        utf8.encode(source).length > wireGuardLimit) {
+      throw const FormatException('Файл WireGuard больше 64 КиБ.');
     }
-    if (utf8.encode(source).length > wireGuardLimit) {
-      throw const FormatException('Файл WireGuard больше 64 КБ.');
+    if (!isWireGuardText(source) ||
+        source.trimLeft().toLowerCase().startsWith('wireguard://') ||
+        (androidVpn
+            ? daemonRequest == null
+            : InternetAddress.tryParse(apiBase.host)?.isLoopback != true)) {
+      throw const FormatException('Для WireGuard нужен локальный файл .conf.');
     }
     final result = await _request('wireguard', {'config': source});
     final endpoint = result['endpoint'];
@@ -523,8 +530,25 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> importWireGuard(String source, {String? title}) async {
-    lastImportSummary = '';
+    if (androidVpn) throw const FormatException(wireGuardFileOnly);
+    await _storeWireGuard(await _checkedWireGuard(source), title: title);
+  }
+
+  // Only the Android document picker can supply a private configuration.
+  // Discard late results if the user closed the import dialog.
+  Future<bool> importWireGuardFile({required bool Function() current}) async {
+    final pick = _pickWireGuard;
+    if (pick == null) throw const FormatException(wireGuardFileOnly);
+    final source = await pick();
+    if (_closing || !current() || source == null) return false;
     final profile = await _checkedWireGuard(source);
+    if (_closing || !current()) return false;
+    await _storeWireGuard(profile);
+    return true;
+  }
+
+  Future<void> _storeWireGuard(Profile profile, {String? title}) async {
+    lastImportSummary = '';
     if (_closing) return;
     await _mutate(() {
       if (profiles.any((p) => p.id == profile.id || p.uri == profile.uri)) {
@@ -538,6 +562,11 @@ class VelumClient extends ChangeNotifier {
             ? profile
             : profile.copyWith(name: _cleanTitle(title), customName: true),
       );
+      if (androidVpn &&
+          !busy &&
+          (state == 'disconnected' || state == 'error')) {
+        selected = profiles.length - 1;
+      }
     });
   }
 
@@ -547,9 +576,7 @@ class VelumClient extends ChangeNotifier {
       throw const FormatException('Данные больше 1 МБ.');
     }
     if (isWireGuardText(text)) {
-      throw const FormatException(
-        'Для WireGuard откройте «Добавить» и выберите .conf на компьютере.',
-      );
+      throw const FormatException(wireGuardFileOnly);
     }
     final payload = unwrapImport(text);
     final source = Uri.tryParse(payload);
@@ -1117,9 +1144,14 @@ class VelumClient extends ChangeNotifier {
     });
   }
 
-  String exportBackup() =>
-      const JsonEncoder.withIndent('  ')
-          .convert({'format': 'velum-backup', ..._document()});
+  String exportBackup() {
+    if (androidVpn && profiles.any((profile) => profile.wireGuard)) {
+      throw const FormatException(wireGuardSecret);
+    }
+    return const JsonEncoder.withIndent('  ')
+        .convert({'format': 'velum-backup', ..._document()});
+  }
+
   Future<void> restoreBackup(String source) async {
     if (utf8.encode(source).length > 4 * maxImportBytes) {
       throw const FormatException('Резервная копия больше 4 МБ.');
@@ -1131,6 +1163,7 @@ class VelumClient extends ChangeNotifier {
     final document = _validatedDocument(decoded, retainLegacy: false);
     for (final profile in document['profiles'] as List<Profile>) {
       if (profile.wireGuard) {
+        if (androidVpn) throw const FormatException(wireGuardFileOnly);
         final checked = await _checkedWireGuard(wireGuardConfig(profile.uri));
         if (checked.uri != profile.uri) {
           throw const FormatException(
@@ -1382,7 +1415,9 @@ class VelumClient extends ChangeNotifier {
       }
       final raw = row['uri'] as String;
       var profile =
-          !androidVpn && subId == null && raw.startsWith('wireguard://')
+          (!androidVpn || version == 2) &&
+              subId == null &&
+              raw.startsWith('wireguard://')
           ? storedWireGuard(raw)
           : parseProfile(raw, subscriptionId: subId as String?);
       var id = row['id'] is String && (row['id'] as String).isNotEmpty
@@ -2028,16 +2063,34 @@ class VelumClient extends ChangeNotifier {
     Profile profile,
     Map<String, dynamic> network,
   ) {
-    if (network['routeMode'] == 'rules') {
-      routeRules(network['rules'], android: androidVpn, catalog: routeCatalog);
+    final rules = network['routeMode'] == 'rules'
+        ? routeRules(
+            network['rules'],
+            android: androidVpn,
+            catalog: routeCatalog,
+          )
+        : const <RouteRule>[];
+    final direct = exclusions
+        .split(RegExp(r'[,\n]'))
+        .map((v) => v.trim())
+        .where((v) => v.isNotEmpty)
+        .toList();
+    if (androidVpn && profile.wireGuard) {
+      if (network['ipv6'] != true) {
+        throw const FormatException(
+          'Для WireGuard включите IPv6 в настройках VPN.',
+        );
+      }
+      if (direct.isNotEmpty ||
+          rules.any((rule) => rule['action'] == 'direct')) {
+        throw const FormatException(
+          'Для WireGuard уберите исключения и правила «Напрямую».',
+        );
+      }
     }
     return {
       'uri': profile.uri,
-      'exclusions': exclusions
-          .split(RegExp(r'[,\n]'))
-          .map((v) => v.trim())
-          .where((v) => v.isNotEmpty)
-          .toList(),
+      'exclusions': direct,
       'settings': {
         for (final key in _networkKeys) key: network[key],
         if (network['routeMode'] == 'global') 'rules': const [],

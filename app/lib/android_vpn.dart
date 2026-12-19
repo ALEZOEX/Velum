@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'client.dart';
 
 const _vpn = MethodChannel('app.velum/vpn');
+const _apps = MethodChannel('app.velum/apps');
 const _states = {
   'disconnected',
   'connecting',
@@ -20,19 +21,63 @@ Future<VelumClient> createAndroidClient() async {
   if (path == null || !Directory(path).isAbsolute) {
     throw const FileSystemException('Каталог Velum недоступен.');
   }
-  return VelumClient.android(directory: Directory(path), request: _request);
+  return VelumClient.android(
+    directory: Directory(path),
+    request: _request,
+    pickWireGuard: _pickWireGuard,
+  );
+}
+
+Future<String?> _pickWireGuard() async {
+  try {
+    return await _vpn.invokeMethod<String>('pickWireGuard');
+  } catch (_) {
+    throw const FormatException(
+      'Не удалось прочитать файл. Выберите локальный .conf в UTF-8 до 64 КиБ.',
+    );
+  }
 }
 
 Future<Map<String, dynamic>> _request(
   String method,
   Map<String, dynamic>? body,
 ) async {
+  final wireGuardConnect =
+      method == 'connect' &&
+      (body?['uri'] as String?)?.startsWith('wireguard://') == true;
+  if (wireGuardConnect) {
+    // Check before Android asks for VPN consent. The service checks the
+    // policy again when establishing or replacing the tunnel.
+    final String? mode;
+    try {
+      mode = await _apps.invokeMethod<String>('mode');
+    } catch (_) {
+      throw const FormatException(
+        'Не удалось проверить режим приложений VPN. Повторите попытку.',
+      );
+    }
+    if (mode != 'all') {
+      throw const FormatException(
+        'Для WireGuard выберите «Все приложения» в настройках VPN.',
+      );
+    }
+  }
   final String? response;
   try {
     response = await _vpn.invokeMethod<String>(method, jsonEncode(body ?? {}));
   } on PlatformException catch (error) {
     if (error.code == 'permission_denied') {
       throw const FormatException('Android не разрешил подключение VPN.');
+    }
+    if (wireGuardConnect) {
+      throw const FormatException(
+        'Не удалось подключить WireGuard. Проверьте профиль и настройки VPN.',
+      );
+    }
+    if (method == 'wireguard') {
+      throw const FormatException(
+        'Проверьте .conf WireGuard. Нужен один пир с IP-адресом и один DNS внутри AllowedIPs.',
+      );
     }
     if (error.code == 'vpn_error' && error.message?.isNotEmpty == true) {
       throw FormatException(error.message!);
@@ -43,7 +88,11 @@ Future<Map<String, dynamic>> _request(
   try {
     final data = jsonDecode(response ?? '');
     if (data is Map<String, dynamic>) {
-      if (method == 'logs' || method == 'geodata' || method == 'routes') {
+      if (method == 'wireguard') {
+        if (data.length == 1 && data['endpoint'] is String) return data;
+      } else if (method == 'logs' ||
+          method == 'geodata' ||
+          method == 'routes') {
         if (data['entries'] is List) return data;
       } else if (_states.contains(data['state']) &&
           data['mode'] is String? &&
