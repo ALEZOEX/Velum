@@ -38,7 +38,7 @@ void main() {
   late String Function() validate;
   late String? scope;
 
-  setUp(() async {
+  setUp(() {
     directory = Directory.systemTemp.createTempSync('velum-android-wg-');
     status = {'state': 'disconnected'};
     source = config;
@@ -86,10 +86,15 @@ void main() {
           throw MissingPluginException();
       }
     });
+  });
+
+  // Create the connection queue in the zone driving this test. A future
+  // created by setUp runs outside the fake clock used by widget taps.
+  Future<void> prepareClient() async {
     client = await createAndroidClient();
     client.state = 'disconnected';
     calls.clear();
-  });
+  }
 
   tearDown(() {
     client.dispose();
@@ -103,6 +108,7 @@ void main() {
   test(
     'private file survives restart and cannot be shared or probed',
     () async {
+      await prepareClient();
       await client.importText('trojan://fake@192.0.2.1:443#Previous');
       expect(await importFile(), isTrue);
       final profile = client.profiles.last;
@@ -151,6 +157,7 @@ void main() {
   test(
     'cancel, non-file payloads and UTF-8 byte limit precede local validation',
     () async {
+      await prepareClient();
       pick = () async => null;
       expect(await importFile(), isFalse);
       pick = () async => source;
@@ -177,6 +184,7 @@ void main() {
   test(
     'platform failures and invalid validation results never echo file contents',
     () async {
+      await prepareClient();
       final rejected = throwsA(
         isA<FormatException>().having(
           (error) => error.toString(),
@@ -208,6 +216,7 @@ void main() {
   test(
     'unsafe settings reject a handover before VPN consent or teardown',
     () async {
+      await prepareClient();
       await client.importText('trojan://fake@192.0.2.1:443#Active');
       await client.reconnect();
       await importFile();
@@ -262,6 +271,7 @@ void main() {
   }
 
   Future<void> openImport(WidgetTester tester) async {
+    await prepareClient();
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -295,6 +305,12 @@ void main() {
       expect(calls, ['pickWireGuard', 'wireguard']);
       expect(find.byType(ArenaImport), findsNothing);
       expect(find.text('WireGuard · UDP'), findsOneWidget);
+      expect(client.busy, isFalse);
+      expect(client.state, 'disconnected');
+      expect(
+        tester.widget<InkWell>(find.byKey(const ValueKey('arena-power'))).onTap,
+        isNotNull,
+      );
       await tap(tester, find.byKey(const ValueKey('arena-power')));
       expect(calls, ['pickWireGuard', 'wireguard', 'mode', 'connect']);
       expect(find.text('Туннель запущен'), findsOneWidget);
