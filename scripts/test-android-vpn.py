@@ -281,7 +281,7 @@ def counters():
     return {row[0].rstrip(':'): (int(row[1]), int(row[9])) for row in rows}
 
 
-def cellular_cycle(nonce):
+def cellular_cycle(nonce, *, traffic=None):
     emulator()
     original = uplinks()
     require(all(key in original for key in ('VPN', 'MOBILE', 'WIFI')),
@@ -301,8 +301,11 @@ def cellular_cycle(nonce):
         require(status['VPN'] == original['VPN'], 'VPN network changed during handover')
         expect_tunnels(1)
         before = counters()
-        for address in (IPV4, IPV6):
-            http(address, nonce)
+        if traffic is None:
+            for address in (IPV4, IPV6):
+                http(address, nonce)
+        else:
+            traffic()
         after = counters()
         for name in (interface, tunnel):
             require(all(a > b for a, b in zip(after[name], before[name])),
