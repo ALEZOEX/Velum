@@ -5,10 +5,56 @@ package main
 import (
 	"encoding/json"
 	"net/netip"
+	"strings"
 	"testing"
 
+	"github.com/sagernet/netlink"
 	"golang.org/x/sys/unix"
 )
+
+func TestTUNGuardJournal(t *testing.T) {
+	// Written with velum_guard.py's compact, sorted version-2 encoding.
+	const selected = `{"active":{"policy":{"endpoint":"198.18.0.2","index":2,"interface":"lab0","nonce":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","port":8443,"protocol":"udp",` +
+		`"tun":{"group":129046,"index":7,"session":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}},"receipt":"abababababababababababababababababababababababababababababababab"},` +
+		`"boot":"boot","checksum":"7d50b40e4a46a6f2c8e5eb635b13bed1de318f16b44a0943a723aa5a690b8312","namespace":"ns","version":2}`
+	if group, err := guardPreviousGroup([]byte(selected), "ns", "boot"); err != nil || group != 129046 {
+		t.Fatalf("previous group = %d, err = %v", group, err)
+	}
+	for _, trial := range []struct{ data, ns, boot string }{
+		{selected, "other", "boot"},
+		{selected, "ns", "other"},
+		{strings.Replace(selected, "129046", "129047", 1), "ns", "boot"},
+		{strings.Replace(selected, `"version":2`, `"version":1`, 1), "ns", "boot"},
+		{strings.Replace(selected, `"version":2`, `"version":2,"pending":null`, 1), "ns", "boot"},
+		{selected + " {}", "ns", "boot"},
+	} {
+		if _, err := guardPreviousGroup([]byte(trial.data), trial.ns, trial.boot); err == nil {
+			t.Fatal("unconfirmed guard journal accepted")
+		}
+	}
+}
+
+func TestTUNGuardGroupConflicts(t *testing.T) {
+	links := []netlink.Link{&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Group: 100001}}}
+	suppress := func(family int, group uint32) tunObject {
+		base := tunRule(family, 1111, linuxTUNTable, unix.FR_ACT_TO_TBL, 123456)
+		return tunSetAttr(base, unix.FRA_SUPPRESS_IFGROUP, tunU32(group))
+	}
+	rules := []tunObject{suppress(unix.AF_INET, 100002), suppress(unix.AF_INET6, 100003)}
+	reserved, err := reservedTUNGroups(100000, links, rules)
+	mustF2(t, err)
+	for id := uint32(100000); id <= 100003; id++ {
+		if !reserved[id] {
+			t.Fatalf("group %d is already in use", id)
+		}
+	}
+	if reserved[100004] {
+		t.Fatal("free group reserved")
+	}
+	if _, err := reservedTUNGroups(0, nil, []tunObject{suppress(unix.AF_INET6, 0)}); err == nil {
+		t.Fatal("moving out of a suppressed default group would alter routing")
+	}
+}
 
 func TestTUNOwnershipPreservesSelectors(t *testing.T) {
 	base := tunRule(unix.AF_INET6, linuxTUNRuleStart, linuxTUNTable, unix.FR_ACT_TO_TBL, 123456)
