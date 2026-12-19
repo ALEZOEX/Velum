@@ -489,7 +489,7 @@ class VelumVpnService : VpnService() {
             val state = Snapshot("running", "", candidate.fingerprint, SystemClock.elapsedRealtime(), startTraffic())
             message = "Не удалось сохранить параметры восстановления."
             val forget = { revokePending || generation.forgotten(id) }
-            if (!candidate.persist(desired, saved, forget) { current(id) }) return
+            if (!candidate.persist(saved, forget) { current(id) }) return
             active = Active(body, network, ip, index, state)
             desired = candidate
             retry.resetBackoff()

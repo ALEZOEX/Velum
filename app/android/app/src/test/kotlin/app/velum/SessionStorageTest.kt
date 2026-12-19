@@ -20,15 +20,13 @@ private class MemorySession(var value: String?) : SessionStorage {
 // Run with scripts/test-android-recovery.sh. No real files or Android services.
 fun main() {
     boundedRead()
-    // Both an established service and a cold manual start can have a good file.
-    for (previous in listOf(accepted, null)) {
-        failedReplacement(previous)
-        interveningClear(previous)
-    }
+    failedReplacement()
+    retryAfterFailedRollback()
+    interveningClear()
     val empty = MemorySession(null)
-    check(!candidate.persist(null, empty) { empty.value != candidate.body })
+    check(!candidate.persist(empty) { empty.value != candidate.body })
     check(empty.value == null)
-    check(candidate.persist(null, empty) { true })
+    check(candidate.persist(empty) { true })
     check(empty.value == candidate.body)
     revokeDuringSave()
     disconnectBeforeNewStart()
@@ -45,33 +43,57 @@ private fun boundedRead() {
     check(truncated.exceptionOrNull() is EOFException)
 }
 
-private fun failedReplacement(previous: SessionRequest?) {
+private fun failedReplacement() {
     val disk = MemorySession(accepted.body)
     disk.beforeRead = { throw IOException() }
-    check(runCatching { candidate.persist(previous, disk) { true } }.isFailure)
+    check(runCatching { candidate.persist(disk) { true } }.isFailure)
     check(disk.saves == 0 && disk.clears == 0 && disk.value == accepted.body)
     disk.beforeRead = {}
     disk.write = { throw IOException() }
-    check(runCatching { candidate.persist(previous, disk) { true } }.isFailure)
+    check(runCatching { candidate.persist(disk) { true } }.isFailure)
     disk.write = {} // AtomicFile.finishWrite() can silently retain the original.
-    check(runCatching { candidate.persist(previous, disk) { true } }.isFailure)
+    check(runCatching { candidate.persist(disk) { true } }.isFailure)
     check(disk.clears == 0 && disk.value == accepted.body)
     // Both the attempted commit and the rollback may report a late error.
     disk.write = { disk.value = it; throw IOException() }
-    check(runCatching { candidate.persist(previous, disk) { true } }.isFailure)
+    check(runCatching { candidate.persist(disk) { true } }.isFailure)
     check(disk.clears == 0 && disk.value == accepted.body)
     disk.write = { disk.value = it }
-    check(!candidate.persist(previous, disk) { disk.value != candidate.body })
+    check(!candidate.persist(disk) { disk.value != candidate.body })
     check(disk.value == accepted.body)
     // If even rollback fails, never leave the cancelled candidate as a restore.
     disk.write = { if (it == candidate.body) disk.value = it }
-    check(!candidate.persist(previous, disk) { disk.value != candidate.body })
+    check(!candidate.persist(disk) { disk.value != candidate.body })
     check(disk.value == null)
 }
 
-private fun interveningClear(previous: SessionRequest?) {
+private fun retryAfterFailedRollback() {
     val disk = MemorySession(accepted.body)
-    check(!candidate.persist(previous, disk) {
+    // The candidate was written, verification failed, and the old file
+    // could not be restored. Recovery will retry the accepted profile.
+    var failedRead = false
+    disk.beforeRead = {
+        if (disk.value == candidate.body && !failedRead) {
+            failedRead = true
+            throw IOException()
+        }
+    }
+    disk.write = { if (it == candidate.body) disk.value = it }
+    check(runCatching { candidate.persist(disk) { true } }.exceptionOrNull() is IOException)
+    check(disk.value == null)
+    check(runCatching { accepted.persist(disk) { true } }.isFailure)
+    disk.write = { disk.value = it }
+    check(!accepted.persist(disk, { true }) { true })
+    check(!accepted.persist(disk) { false })
+    check(disk.value == null)
+    val saves = disk.saves
+    repeat(2) { check(accepted.persist(disk) { true }) }
+    check(disk.value == accepted.body && disk.saves == saves + 1)
+}
+
+private fun interveningClear() {
+    val disk = MemorySession(accepted.body)
+    check(!candidate.persist(disk) {
         if (disk.value == candidate.body) disk.clear()
         disk.value != null
     })
@@ -83,7 +105,7 @@ private fun revokeDuringSave() {
     var revoked = false
     // The binder can report revocation before the main thread advances the token.
     disk.write = { disk.value = it; revoked = true }
-    check(!candidate.persist(null, disk, { revoked }) { true })
+    check(!candidate.persist(disk, { revoked }) { true })
     check(disk.value == null && disk.saves == 1)
 }
 
@@ -99,7 +121,7 @@ private fun disconnectBeforeNewStart() {
         disk.value = it
         generation.forget(worker, disk::clear, { tunnel = false }) { stopped = generation.current == it }
     }
-    check(!candidate.persist(accepted, disk, { generation.forgotten(old) }) { generation.current == old })
+    check(!candidate.persist(disk, { generation.forgotten(old) }) { generation.current == old })
     check(disk.value == null && disk.saves == 1)
     val next = generation.advance()
     worker.execute {
@@ -112,6 +134,6 @@ private fun disconnectBeforeNewStart() {
     check(!tunnel && !stopped && generation.current == next)
     disk.write = { disk.value = it }
     val valid = generation.advance()
-    check(candidate.persist(null, disk, { generation.forgotten(valid) }) { generation.current == valid })
+    check(candidate.persist(disk, { generation.forgotten(valid) }) { generation.current == valid })
     check(disk.value == candidate.body)
 }

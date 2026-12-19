@@ -157,13 +157,13 @@ internal class SessionRequest(val body: String, uri: String) {
         .digest(uri.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
     fun persist(
-        previous: SessionRequest?, disk: SessionStorage,
+        disk: SessionStorage,
         forget: () -> Boolean = { false }, current: () -> Boolean
     ): Boolean {
         if (!current() || forget()) return false
-        if (previous?.body == body) return true
-        // A cold manual start can still have a good file. An I/O error
-        // reading that file must abort the replacement before the first write.
+        // Even a retry of the accepted request must inspect the file. A
+        // failed rollback may have removed it to discard a rejected request.
+        // An I/O error must abort replacement before the first write.
         val before = disk.read()
         if (!current() || forget()) return false
         if (before == body) return true
