@@ -379,6 +379,11 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 			return err
 		}
 	}
+	if tun && s.cmd != nil {
+		if err = checkTUNGuardBeforeTeardown(); err != nil {
+			return fmt.Errorf("TUN guard: %w", err)
+		}
+	}
 	if err := opCtx.Err(); err != nil {
 		return err
 	}

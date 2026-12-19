@@ -481,26 +481,52 @@ func reservedTUNGroups(previous uint32, links []netlink.Link, objects []tunObjec
 	return reserved, nil
 }
 
+// A read-only preflight can run while the old supervisor holds its lease.
+// The new supervisor repeats this check with its own complete snapshot.
+func checkTUNGuardBeforeTeardown() error {
+	ns, err := tunNamespace()
+	if err != nil {
+		return err
+	}
+	_, err = tunGuardGroups(ns, tunBoot(), nil)
+	return err
+}
+
+func tunGuardGroups(namespace, boot string, objects []tunObject) (map[uint32]bool, error) {
+	previous, guarded, err := readTUNGuard(namespace, boot)
+	if err != nil || !guarded {
+		return nil, err
+	}
+	if objects == nil {
+		for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
+			rules, err := tunDump("rule", family)
+			if err != nil {
+				return nil, err
+			}
+			objects = append(objects, rules...)
+		}
+	}
+	reader, err := newTUNReader()
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	links, err := reader.LinkList()
+	if err != nil {
+		return nil, err
+	}
+	return reservedTUNGroups(previous, links, objects)
+}
+
 func newTUNJournal(l *tunLease) (*tunJournal, error) {
 	all, e := tunAllObjects()
 	if e != nil {
 		return nil, e
 	}
 	boot := tunBoot()
-	previous, guarded, e := readTUNGuard(l.namespace, boot)
+	reserved, e := tunGuardGroups(l.namespace, boot, all)
 	if e != nil {
 		return nil, fmt.Errorf("TUN guard: %w", e)
-	}
-	var reserved map[uint32]bool
-	if guarded {
-		links, err := netlink.LinkList()
-		if err != nil {
-			return nil, err
-		}
-		reserved, e = reservedTUNGroups(previous, links, all)
-		if e != nil {
-			return nil, e
-		}
 	}
 	var id [16]byte
 	var b [4]byte
@@ -523,7 +549,7 @@ func newTUNJournal(l *tunLease) (*tunJournal, error) {
 			}
 		}
 		if !used {
-			return &tunJournal{Version: 1, Boot: boot, Namespace: l.namespace, Session: hex.EncodeToString(id[:]), Mark: mark, guarded: guarded}, nil
+			return &tunJournal{Version: 1, Boot: boot, Namespace: l.namespace, Session: hex.EncodeToString(id[:]), Mark: mark, guarded: reserved != nil}, nil
 		}
 	}
 	return nil, errors.New("cannot allocate an unused TUN ownership marker")
