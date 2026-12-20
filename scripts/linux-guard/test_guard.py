@@ -819,6 +819,8 @@ def isolated(bindir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--bin-dir', type=Path, default=network.ROOT / 'bin')
+    parser.add_argument('--slow-host', action='store_true',
+                        help='Allow 300s instead of 75s for the whole suite on CPU-limited hosts. Individual deadlines stay unchanged.')
     parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--peer', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -840,7 +842,7 @@ def main():
         env[f'VELUM_NETWORK_HOST_{name.upper()}NS'] = os.readlink('/proc/self/ns/' + name)
     subprocess.run(['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork',
                     '--mount-proc', '--kill-child=KILL', sys.executable, '-B', str(Path(__file__).resolve()),
-                    '--bin-dir', str(bindir), '--isolated'], check=True, timeout=75, env=env)
+                    '--bin-dir', str(bindir), '--isolated'], check=True, timeout=300 if args.slow_host else 75, env=env)
 
 
 if __name__ == '__main__':
