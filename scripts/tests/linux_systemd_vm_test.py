@@ -260,7 +260,7 @@ class ResolvedWireTest(unittest.TestCase):
         matcher = resolved['matches_tcp_drop']
         ip = bytes.fromhex('450000280000400040060000c6120001c6120002')
         syn = struct.pack('!HH', 30102, 53) + bytes(8) + b'\x50\x02' + bytes(6)
-        fields = {1: b'velum_guard\0', 2: b'output\0', 4: struct.pack('!I', 1), 8: ip, 9: syn,
+        fields = {1: b'velum_guard\0', 2: b'output\0', 4: struct.pack('!I', 1), 6: b'abcd', 8: ip, 9: syn,
                   12: struct.pack('!I', 14), 16: bytes(4)}
 
         def packet(items, kind=0x0a11):
@@ -268,11 +268,27 @@ class ResolvedWireTest(unittest.TestCase):
                                for key, value in items)
             return struct.pack('=IH', len(payload) + 20, kind) + bytes(14) + payload
 
-        def check(data):
-            return matcher(data, 14, '198.18.0.2', 30102, 53)
+        def check(data, pending=None):
+            return matcher(data, 14, '198.18.0.2', 30102, 53, set() if pending is None else pending)
 
         data = packet(fields.items())
         self.assertTrue(check(data))
+        rule = {k: v for k, v in fields.items() if k != 16}
+        rule[4] = struct.pack('!I', 3)
+        policy = {k: v for k, v in fields.items() if k not in (8, 9, 12)}
+        pending = set()
+        self.assertFalse(check(packet(policy.items()), pending))
+        self.assertFalse(check(packet(rule.items()), pending))
+        self.assertFalse(check(packet({**policy, 6: b'xyz1'}.items()), pending))
+        self.assertFalse(check(packet({**policy, 1: b'other\0'}.items()), pending))
+        self.assertTrue(check(packet(policy.items()), pending))
+        self.assertFalse(check(packet(policy.items()), pending))
+        self.assertFalse(check(packet(rule.items()), pending))
+        self.assertFalse(check(packet({**policy, 16: struct.pack('!I', 1)}.items()), pending))
+        self.assertFalse(check(packet(policy.items()), pending))
+        self.assertFalse(check(packet(rule.items()), pending))
+        self.assertFalse(check(packet({**rule, 9: bytes(20)}.items()), pending))
+        self.assertFalse(check(packet(policy.items()), pending))
         for size in range(len(data)):
             self.assertFalse(check(data[:size]))
         for key in fields:

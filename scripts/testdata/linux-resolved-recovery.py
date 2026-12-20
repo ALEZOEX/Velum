@@ -300,10 +300,11 @@ def probe_result(link, uid, index):
 # disposable guest, for a single source-port-scoped SYN test at a time.
 NETLINK_NETFILTER, NFNLGRP_NFTRACE = 12, 9
 NFT_MSG_TRACE = (10 << 8) | 17
-TRACE_TABLE, TRACE_CHAIN, TRACE_TYPE, TRACE_IP, TRACE_TCP, TRACE_OIF, TRACE_POLICY = 1, 2, 4, 8, 9, 12, 16
+TRACE_TABLE, TRACE_CHAIN, TRACE_TYPE, TRACE_ID = 1, 2, 4, 6
+TRACE_IP, TRACE_TCP, TRACE_OIF, TRACE_POLICY = 8, 9, 12, 16
 
 
-def matches_tcp_drop(data, ifindex, host, sport, dport):
+def matches_tcp_drop(data, ifindex, host, sport, dport, pending):
     # nf_tables emits one nlmsghdr + nfgenmsg + attributes per trace
     # datagram. Reject partial messages, duplicate fields and other tables.
     if len(data) < 20 or struct.unpack_from('=IH', data) != (len(data), NFT_MSG_TRACE):
@@ -318,19 +319,33 @@ def matches_tcp_drop(data, ifindex, host, sport, dport):
             return False
         attrs[key] = data[offset + 4:offset + length]
         offset += (length + 3) & ~3
+    identity = attrs.get(TRACE_ID, b'')
+    if (offset != len(data) or len(identity) != 4 or attrs.get(TRACE_TABLE) != b'velum_guard\0'
+            or attrs.get(TRACE_CHAIN) != b'output\0'):
+        return False
+    # Linux dumps the packet only once per base chain. A prior rule trace
+    # can carry the tuple while the subsequent policy has just the trace
+    # ID. Consume it once, in order, within this one probe's subscription.
+    policy = attrs.get(TRACE_TYPE) == struct.pack('!I', 1)
+    if not any(key in attrs for key in (TRACE_IP, TRACE_TCP, TRACE_OIF)):
+        if not policy:
+            return False
+        matched = identity in pending
+        pending.discard(identity)
+        return matched and attrs.get(TRACE_POLICY) == bytes(4)
+    pending.discard(identity)
     ip, tcp = attrs.get(TRACE_IP, b''), attrs.get(TRACE_TCP, b'')
     dst = ipaddress.ip_address(host)
     if dst.version == 4:
         address = len(ip) >= 20 and ip[0] >> 4 == 4 and ip[9] == 6 and ip[16:20] == dst.packed
     else:
         address = len(ip) >= 40 and ip[0] >> 4 == 6 and ip[6] == 6 and ip[24:40] == dst.packed
-    return (offset == len(data) and attrs.get(TRACE_TABLE) == b'velum_guard\0'
-            and attrs.get(TRACE_CHAIN) == b'output\0'
-            and attrs.get(TRACE_TYPE) == struct.pack('!I', 1)  # NFT_TRACETYPE_POLICY
-            and attrs.get(TRACE_POLICY) == struct.pack('!I', 0)  # NF_DROP
-            and attrs.get(TRACE_OIF) == struct.pack('!I', ifindex)
-            and address and len(tcp) >= 14 and tcp[:4] == struct.pack('!HH', sport, dport)
-            and tcp[13] & 0x17 == 0x02)  # SYN without FIN, RST or ACK
+    if (not address or attrs.get(TRACE_OIF) != struct.pack('!I', ifindex) or len(tcp) < 14
+            or tcp[:4] != struct.pack('!HH', sport, dport) or tcp[13] & 0x17 != 0x02):
+        return False
+    if attrs.get(TRACE_TYPE) == struct.pack('!I', 3) and TRACE_POLICY not in attrs:
+        pending.add(identity)
+    return policy and attrs.get(TRACE_POLICY) == bytes(4)  # NF_DROP
 
 
 def observe_probe(link, uid, index):
@@ -343,6 +358,7 @@ def observe_probe(link, uid, index):
         ifindex = socket.if_nametoindex(link)
         error = probe_result(link, uid, index)
         drops = 0
+        pending = set()
         while True:
             try:
                 data, _, flags, sender = events.recvmsg(65536)
@@ -350,7 +366,7 @@ def observe_probe(link, uid, index):
                 return error, drops
             if sender[0] != 0 or flags & socket.MSG_TRUNC:
                 raise RuntimeError('Invalid netfilter trace sender or truncated message')
-            drops += matches_tcp_drop(data, ifindex, host, PORT_BASE + index, port)
+            drops += matches_tcp_drop(data, ifindex, host, PORT_BASE + index, port, pending)
 
 
 def probe_sockets(vm, link, uid):
