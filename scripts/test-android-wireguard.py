@@ -231,12 +231,14 @@ def select_download():
 
 def import_from_downloads():
     tap, ui = LAB['tap'], LAB['wait_ui']
+    print('Opening Velum after confirming the original SOCKS5 path', flush=True)
     shell('am start -W -n app.velum/.MainActivity', timeout=40)
     LAB['active']('VelumLab')
     original = LAB['uplinks']()['VPN']
     tap(ui('Добавить сервер или подписку', unique=True))
     tap(ui('WireGuard · .conf', unique=True))
     tap(ui('Выбрать .conf', 'WireGuard', unique=True))
+    print('Selecting the single Downloads fixture in DocumentsUI', flush=True)
     select_download()
     LAB['active']('VelumLab')
     require(LAB['uplinks']().get('VPN') == original, 'Import restarted the active profile')
@@ -277,6 +279,7 @@ def force_stop(folder):
             'No explicit TCP denial')
     stopped('force-stop')
     guard()
+    print('Reopening the saved WireGuard profile after force-stop', flush=True)
     shell('am start -W -n app.velum/.MainActivity', timeout=40)
     LAB['active'](NAME)
     transmit(folder, require_dns=True)
@@ -315,6 +318,7 @@ def main():
             else:
                 shell('am start -W -n app.velum/.MainActivity', timeout=40)
                 LAB['active'](NAME)
+            print('Returning to the original SOCKS5 fixture', flush=True)
             LAB['switch']('VelumLab')
             LAB['active']('VelumLab')
             LOCK['both']()

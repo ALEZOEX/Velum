@@ -38,6 +38,27 @@ class RecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(guard.lab['Failure'], 'Multiple tunnels'):
             self.observe([b'456'], [2])
 
+    def test_guest_observation_refuses_unreadable_interface_list(self):
+        tunnels = guard.lab['tunnels']
+        with patch.dict(tunnels.__globals__, shell=lambda _: b'request send failed: Permission denied'):
+            with self.assertRaisesRegex(guard.lab['Failure'], 'Cannot read Android interfaces'):
+                tunnels()
+
+    def test_reboot_needs_process_interface_policy_and_http_in_both_families(self):
+        net = dict(WIFI='2', MOBILE='3', VPN='4', under='[2]')
+        links = Mock(side_effect=[{}, net])
+        http = Mock()
+        with patch.object(guard, 'shell', return_value=b'234') as shell, \
+                patch.object(guard, 'ready') as ready, patch.object(guard.time, 'sleep'), \
+                patch.dict(guard.lab, tunnels=lambda: [b'tun0'], uplinks=links, http=http), \
+                patch.dict(guard.lab['expect_tunnels'].__globals__, tunnels=lambda: [b'tun0']), \
+                redirect_stdout(StringIO()):
+            guard.after_reboot()
+        shell.assert_called_once_with('pidof app.velum || true')
+        ready.assert_called_once_with()
+        self.assertEqual(links.call_count, 2)
+        self.assertEqual([x.args[0] for x in http.call_args_list], [guard.lab['IPV4'], guard.lab['IPV6']])
+
 
 class UserStopTest(unittest.TestCase):
     def exercise(self, scenario='stop-app', processes=(), tunnels=(), user=b'0',

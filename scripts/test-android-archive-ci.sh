@@ -91,12 +91,7 @@ while :; do
     sleep 1
 done
 boot
-limit=$((SECONDS + 90))
-until device shell 'ip -o link show | grep -q tun'; do
-    ((SECONDS < limit)) || { echo 'Missing TUN after guest reboot'; exit 1; }
-    sleep 1
-done
-python3 -uIB scripts/test-android-lockdown.py verify
+python3 -uIB scripts/test-android-lockdown.py after-reboot
 echo 'PASS new boot ID and post-reboot HTTP4/6 before opening the app'
 python3 -uIB scripts/test-android-wireguard.py --core bin/sing-box \
     --ndk "$ANDROID_HOME/ndk/28.2.13676358" --handover --outage --crash --force-stop

@@ -69,6 +69,8 @@ def outage():
 
 def wait_restart(old_pid, seconds=90):
     # A lingering TUN alone does not prove that the restarted service owns it.
+    # The CI driver checks that the boot ID changed before passing None.
+    event = 'reboot' if old_pid is None else 'crash'
     started = time.monotonic()
     previous = None
     saw_process = False
@@ -80,15 +82,28 @@ def wait_restart(old_pid, seconds=90):
         count = len(lab['tunnels']())
         elapsed = time.monotonic() - started
         if previous != (current, count):
-            print(f'crash +{elapsed:.1f}s newProcess={alive} tunnels={count}', flush=True)
+            print(f'{event} +{elapsed:.1f}s newProcess={alive} tunnels={count}', flush=True)
             previous = (current, count)
         require(count <= 1, 'Multiple tunnels during recovery')
-        reason = ('Process seen but no automatic TUN recovery after crash' if saw_process
-                  else 'No replacement Velum process observed after crash')
+        reason = (f'Process seen but no automatic TUN recovery after {event}' if saw_process
+                  else f'No replacement Velum process observed after {event}')
         require(elapsed <= seconds, reason)
         if alive and count == 1:
             return
         time.sleep(1)
+
+
+def after_reboot():
+    # The Android shell can read /proc/net/dev even on images that deny
+    # route netlink dumps. An unreadable list is an error, never zero TUNs.
+    wait_restart(None)
+    def online():
+        links = lab['uplinks']()
+        return ({'WIFI', 'MOBILE', 'VPN'} <= links.keys() and links.get('under') == '[' + links['WIFI'] + ']')
+    wait_until(online, 60, 'Missing VPN on Wi-Fi with emulated mobile after reboot')
+    ready()
+    both()
+    lab['expect_tunnels'](1)
 
 
 def crash():
@@ -222,10 +237,13 @@ def revoke():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('scenario', choices=('handover', 'outage', 'crash', 'verify', 'reopen', 'revoke',
+    parser.add_argument('scenario', choices=('handover', 'outage', 'crash', 'verify', 'after-reboot', 'reopen', 'revoke',
                                              *STOP_COMMANDS))
     args = parser.parse_args()
     ready()
+    if args.scenario == 'after-reboot':
+        after_reboot()
+        return
     if args.scenario == 'reopen':
         reopen()
         ready()
