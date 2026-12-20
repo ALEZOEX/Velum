@@ -1,5 +1,6 @@
 """Offline checks for the QEMU wrapper. Never execute the guest or nft."""
 from contextlib import redirect_stdout
+import errno
 from functools import partial
 import hashlib
 import io
@@ -165,7 +166,7 @@ class ResolvedWireTest(unittest.TestCase):
             if port == 8081:
                 return None if case == 'dead-link' else link
             seen.add((host, proto, port))
-            if case == 'legacy' or (case == 'partial' and host == resolved['SPLIT'] and port == 853):
+            if case == 'legacy' or (case == 'partial' and host == resolved['GLOBAL']):
                 return link
             return None
 
@@ -178,34 +179,95 @@ class ResolvedWireTest(unittest.TestCase):
             case = 'legacy'
             self.assertFalse(routes(link, 992, connected=True))
             self.assertFalse(routes(link, 992, connected=False))
-            for case in ('dead-link', 'partial', 'wrong-unbound'):
+            case = 'partial'
+            with redirect_stdout(io.StringIO()) as trace:
+                denials = routes(link, 992, connected=True)
+            self.assertEqual(len(denials), 4)
+            self.assertIn('ENETUNREACH FAIL 4/8', trace.getvalue())
+            for case in ('dead-link', 'wrong-unbound'):
                 with self.subTest(case=case), self.assertRaises(AssertionError):
                     routes(link, 992, connected=True)
 
     def test_only_the_protected_probe_can_credit_a_stable_kernel_denial(self):
         probe = resolved['protected_split']
-        for paths, evidence in [([True, True], 'rpdb'), ([False, False], 'attempt'), ([True, False], None)]:
+        v6 = {entry for entry in resolved['PROBES'] if entry[0] == resolved['SPLIT']}
+        blocked = {entry: 'ENETUNREACH' if entry in v6 else 'EPERM' for entry in resolved['PROBES']}
+        for paths, evidence in [([v6, v6], 'rpdb'), ([set(), set()], 'attempt'), ([v6, set()], None)]:
             selected = []
             with patch.dict(probe.__globals__, resolver_routes=lambda *args, **kwargs: paths.pop(0),
                             lookup=lambda *args, **kwargs: selected.append(kwargs['blocked']),
-                            check_links=lambda *args: None, require_legacy_rules=lambda vm: None):
+                            probe_sockets=lambda *args: blocked, check_resolver_rules=lambda *args: None,
+                            check_links=lambda *args: None):
                 if evidence:
-                    probe(None, 'f2uplink', 992)
+                    result = probe(None, 'f2uplink', 992)
+                    self.assertEqual(result['boundRouteCheck'], 'FAIL')
+                    self.assertEqual(result['boundSocketRefusals'], 8)
                     self.assertEqual(selected, [evidence])
                 else:
                     with self.assertRaises(AssertionError):
                         probe(None, 'f2uplink', 992)
 
-    def test_existing_but_ineffective_uid_dns_rules_cannot_pass_as_legacy(self):
-        require_legacy = resolved['require_legacy_rules']
-        old = '9000: from all uidrange 0-0 lookup main\n9002: not from all dport 53 lookup main'
-        vm = SimpleNamespace(run=lambda *args: old + (extra if '-6' in args else ''))
-        extra = ''
-        require_legacy(vm)
-        for extra in ('\n9010: from all uidrange 992-992 dport 853 unreachable',
-                      '\n9010: from all dport 53 uidrange 999-999 lookup 2022'):
-            with self.assertRaisesRegex(AssertionError, 'Ineffective resolver rule'):
-                require_legacy(vm)
+    def test_requires_two_ordered_rules_per_family_and_resolver_port(self):
+        check = resolved['check_resolver_rules']
+        good = '\n'.join(f'27841: from all fwmark 0x432/0x0 uidrange 992-992 dport {port} {action} proto 251'
+                         for port in (53, 853) for action in ('lookup 27841', 'unreachable'))
+        vm = SimpleNamespace(run=lambda *args: other if '-6' in args else good)
+        with redirect_stdout(io.StringIO()):
+            other = good.replace('unreachable', '7').replace('lookup', 'table')
+            check(vm, 992)
+            for other in ('', good + '\n' + good, '\n'.join(reversed(good.splitlines())),
+                          good.replace('992-992', '991-991'), good.replace('27841:', '27840:'),
+                          good.replace('lookup 27841', 'lookup 254'), good.replace('853', '54'),
+                          good.replace('unreachable', 'prohibit'), good.replace('0x0', '0x1'),
+                          good.replace('from all', 'not from all'), good.replace('dport', 'ipproto udp dport')):
+                with self.subTest(other=other), self.assertRaises(AssertionError):
+                    check(vm, 992)
+
+    def test_bound_socket_refusal_must_happen_after_successful_setup(self):
+        probe = resolved['bound_socket']
+        with patch('socket.socket') as create:
+            sock = create.return_value.__enter__.return_value
+            sock.getsockopt.return_value = b'f2uplink\0'
+            sock.setsockopt.side_effect = PermissionError(errno.EPERM, 'setup')
+            with self.assertRaises(PermissionError):
+                probe('f2uplink', 0)
+            sock.setsockopt.side_effect = None
+            sock.sendto.side_effect = PermissionError(errno.EPERM, 'guard')
+            self.assertEqual(probe('f2uplink', 0), errno.EPERM)
+            sock.connect.side_effect = OSError(errno.ENETUNREACH, 'policy')
+            self.assertEqual(probe('f2uplink', 2), errno.ENETUNREACH)
+            sock.connect.side_effect = TimeoutError()
+            self.assertEqual(probe('f2uplink', 2), errno.ETIMEDOUT)
+
+    def test_socket_probe_runs_without_privileges_or_supplementary_groups(self):
+        with (patch('pwd.getpwnam', return_value=SimpleNamespace(pw_uid=992, pw_gid=993)),
+              patch('subprocess.run', return_value=CompletedProcess([], 0, '1\n', '')) as run):
+            self.assertEqual(resolved['probe_result']('f2uplink', 992, 0), errno.EPERM)
+            options = run.call_args.kwargs
+            self.assertEqual((options['user'], options['group'], options['extra_groups']), (992, 993, ()))
+
+    def test_each_of_eight_refusals_needs_matching_counters(self):
+        probe = resolved['probe_sockets']
+        vm = SimpleNamespace(run=lambda *args: None)
+        probes = resolved['PROBES']
+
+        def verify(error, attempts, wire=0, cases=probes):
+            counters = iter(dict(wire=wire if after else 0, **{'bound_' + str(i): attempts if after else 0})
+                            for i in range(len(cases)) for after in (False, True))
+            with patch.dict(probe.__globals__, probe_result=lambda *args: error, counts=lambda vm: next(counters),
+                            PROBES=cases), redirect_stdout(io.StringIO()):
+                return probe(vm, 'f2uplink', 992)
+
+        for error, attempts in [(errno.EPERM, 1), (errno.ENETUNREACH, 0)]:
+            self.assertEqual(set(verify(error, attempts)), set(probes))
+        for error, attempts in [(0, 0), (errno.EPERM, 0), (errno.EPERM, 2), (errno.ENETUNREACH, 1),
+                                (errno.ETIMEDOUT, 1), (errno.EACCES, 1), (errno.ECONNREFUSED, 1)]:
+            with self.subTest(error=error, attempts=attempts), self.assertRaises(AssertionError):
+                verify(error, attempts)
+        with self.assertRaises(AssertionError):
+            verify(errno.EPERM, 1, cases=probes[:-1])
+        with self.assertRaises(RuntimeError):
+            verify(errno.EPERM, 1, wire=1)
 
     def test_rpdb_denial_needs_a_stub_query_no_receipt_and_no_physical_dns(self):
         before = dict(stub_root=3, attempt=0, wire=0)
