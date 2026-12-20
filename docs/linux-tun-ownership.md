@@ -137,7 +137,10 @@ other entries have been removed. The root transport is a different UID.
 
 The [resolver's longest matching domain](https://man7.org/linux/man-pages/man8/systemd-resolved.service.8.html)
 may still name a physical resolver. A query bound to a physical device
-can fail instead of falling back to that device. Earlier policy rules,
+can fail instead of falling back to that device. For IPv4,
+[Linux 6.12 may produce an on-link route even on a failed lookup](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/route.c#L2562-L2592).
+Route selection alone cannot contain interface-bound DNS. Use the independent
+OUTPUT guard to block that egress. Earlier policy rules,
 custom resolver UIDs, applications using their own DNS and the interval
 between sessions require separate consideration. Only the independent
 [guard](linux-guard.md) is intended to outlive a session. The namespace
