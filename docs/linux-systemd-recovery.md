@@ -210,8 +210,13 @@ the socket explicitly selects a physical device.
 The guest then runs eight unprivileged socket probes as `systemd-resolve`.
 Each uses `SO_BINDTODEVICE` and a distinct source port. An early
 `ENETUNREACH` requires zero attempts at the nft output hook. An `EPERM`
-requires one matching attempt before the guard. Either way, no packet may
-pass the guard. A socket setup failure or a timeout fails the probe.
+requires one matching attempt before the guard. No packet may pass the guard.
+TCP may retransmit SYNs even when local policy discarded the first one.
+For each SYN counted before the guard the guest requires a matching kernel
+[trace policy drop](https://github.com/torvalds/linux/blob/v6.12/net/netfilter/nf_tables_trace.c)
+in `inet velum_guard output`, with the same interface, destination and
+port pair. Only those verified TCP drops may explain a connect timeout.
+Socket setup failure, any missing trace or a timeout alone fails the test.
 For a split stub query refused before the hook, the guest also requires a
 fresh stub request, proof of the specific route and socket failure and no
 peer receipt. Otherwise the firewall attempt counter must increase.
@@ -229,9 +234,10 @@ guest reconnects, disconnects, explicitly unlocks and repeats both physical
 controls. It also checks the physical link's DNS settings and compares
 routes and policy rules to the original snapshot.
 
-A passing `resolved-package` result includes seven scenarios, eight
-`boundSocketRefusals`, the separate route verdict with its count, and three
-packet counts. `wgDrops` must be positive, `directDNS` must stay zero from
+A passing `resolved-package` result includes seven scenarios, eight proven
+blocks (`boundSocketRefusals` plus `boundTCPTraceDrops`), a separate route
+verdict with its count, and three packet counts. `wgDrops` must be positive,
+`directDNS` must stay zero from
 the first connect through the final disconnect, and `restoredDNS` must be
 at least four after unlock. The separate `--guard-package` run still covers
 uninstall, HTTP, UDP and endpoint changes.

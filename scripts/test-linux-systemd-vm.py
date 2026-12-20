@@ -56,13 +56,15 @@ def stage_debs(source, destination, pins):
 
 def resolver_evidence(result):
     """Keep the route-only finding visible independently of firewall enforcement."""
-    numbers = ('wgDrops', 'directDNS', 'restoredDNS', 'boundRouteENETUNREACH', 'boundSocketRefusals')
+    numbers = ('wgDrops', 'directDNS', 'restoredDNS', 'boundRouteENETUNREACH', 'boundSocketRefusals',
+               'boundTCPTraceDrops')
     if any(type(result.get(key)) is not int for key in numbers):
         return False
     denied = result['boundRouteENETUNREACH']
     return (result.get('passed') == RESOLVED_SCENARIOS
             and result['wgDrops'] >= 1 and result['directDNS'] == 0 and result['restoredDNS'] >= 4
-            and result['boundSocketRefusals'] == 8 and 0 <= denied <= 8
+            and 0 <= result['boundTCPTraceDrops'] <= 4
+            and result['boundSocketRefusals'] + result['boundTCPTraceDrops'] == 8 and 0 <= denied <= 8
             and result.get('boundRouteCheck') == ('PASS' if denied == 8 else 'FAIL'))
 
 

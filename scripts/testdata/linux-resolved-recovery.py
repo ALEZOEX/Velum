@@ -296,6 +296,63 @@ def probe_result(link, uid, index):
     return int(result.stdout.strip())
 
 
+# Linux UAPI netfilter/{nfnetlink,nf_tables}.h. Listen only in the
+# disposable guest, for a single source-port-scoped SYN test at a time.
+NETLINK_NETFILTER, NFNLGRP_NFTRACE = 12, 9
+NFT_MSG_TRACE = (10 << 8) | 17
+TRACE_TABLE, TRACE_CHAIN, TRACE_TYPE, TRACE_IP, TRACE_TCP, TRACE_OIF, TRACE_POLICY = 1, 2, 4, 8, 9, 12, 16
+
+
+def matches_tcp_drop(data, ifindex, host, sport, dport):
+    # nf_tables emits one nlmsghdr + nfgenmsg + attributes per trace
+    # datagram. Reject partial messages, duplicate fields and other tables.
+    if len(data) < 20 or struct.unpack_from('=IH', data) != (len(data), NFT_MSG_TRACE):
+        return False
+    attrs = {}
+    offset = 20
+    while offset < len(data):
+        if offset + 4 > len(data):
+            return False
+        length, key = struct.unpack_from('=HH', data, offset)
+        if length < 4 or offset + length > len(data) or key in attrs:
+            return False
+        attrs[key] = data[offset + 4:offset + length]
+        offset += (length + 3) & ~3
+    ip, tcp = attrs.get(TRACE_IP, b''), attrs.get(TRACE_TCP, b'')
+    dst = ipaddress.ip_address(host)
+    if dst.version == 4:
+        address = len(ip) >= 20 and ip[0] >> 4 == 4 and ip[9] == 6 and ip[16:20] == dst.packed
+    else:
+        address = len(ip) >= 40 and ip[0] >> 4 == 6 and ip[6] == 6 and ip[24:40] == dst.packed
+    return (offset == len(data) and attrs.get(TRACE_TABLE) == b'velum_guard\0'
+            and attrs.get(TRACE_CHAIN) == b'output\0'
+            and attrs.get(TRACE_TYPE) == struct.pack('!I', 1)  # NFT_TRACETYPE_POLICY
+            and attrs.get(TRACE_POLICY) == struct.pack('!I', 0)  # NF_DROP
+            and attrs.get(TRACE_OIF) == struct.pack('!I', ifindex)
+            and address and len(tcp) >= 14 and tcp[:4] == struct.pack('!HH', sport, dport)
+            and tcp[13] & 0x17 == 0x02)  # SYN without FIN, RST or ACK
+
+
+def observe_probe(link, uid, index):
+    host, proto, port = PROBES[index]
+    if proto != 'tcp':
+        return probe_result(link, uid, index), 0
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER) as events:
+        events.bind((0, 1 << (NFNLGRP_NFTRACE - 1)))
+        events.setblocking(False)
+        ifindex = socket.if_nametoindex(link)
+        error = probe_result(link, uid, index)
+        drops = 0
+        while True:
+            try:
+                data, _, flags, sender = events.recvmsg(65536)
+            except BlockingIOError:
+                return error, drops
+            if sender[0] != 0 or flags & socket.MSG_TRUNC:
+                raise RuntimeError('Invalid netfilter trace sender or truncated message')
+            drops += matches_tcp_drop(data, ifindex, host, PORT_BASE + index, port)
+
+
 def probe_sockets(vm, link, uid):
     failures = []
     blocked = {}
@@ -304,20 +361,27 @@ def probe_sockets(vm, link, uid):
         vm.run('nft', 'add', 'chain', 'inet', 'dns_probe', chain, '{ type filter hook output priority -10; }')
         vm.run('nft', 'add', 'rule', 'inet', 'dns_probe', chain, 'oifname', link, 'meta', 'skuid', str(uid),
                'ip6' if ':' in host else 'ip', 'daddr', host, proto, 'sport', str(PORT_BASE + index),
-               proto, 'dport', str(port), 'counter')
+               proto, 'dport', str(port), 'counter', *(['meta', 'nftrace', 'set', '1'] if proto == 'tcp' else []))
         before = counts(vm)
-        error = probe_result(link, uid, index)
+        error, drops = observe_probe(link, uid, index)
         after = counts(vm)
         attempted = after[chain] - before[chain]
         sent = after['wire'] - before['wire']
         label = errno.errorcode.get(error, str(error))
-        print('DNS bound socket', host, proto, port, label, 'before guard', attempted, 'wire', sent, flush=True)
+        print('DNS bound socket', host, proto, port, label, 'before guard', attempted,
+              'matched SYN drops', drops, 'wire', sent, flush=True)
         if sent != 0:
             raise RuntimeError(f'Physical DNS egress from resolver probe {PROBES[index]}')
-        if (error, attempted) in ((errno.EPERM, 1), (errno.ENETUNREACH, 0)):
+        if (error, attempted, drops) == (errno.ENETUNREACH, 0, 0):
             blocked[PROBES[index]] = label
+        elif error == errno.EPERM and attempted == 1 and drops == int(proto == 'tcp'):
+            blocked[PROBES[index]] = label
+        elif proto == 'tcp' and error == errno.ETIMEDOUT and attempted == drops and drops > 0:
+            # An unanswered TCP connect is not proof of enforcement. Require
+            # the real guard's DROP for every SYN, including retransmissions.
+            blocked[PROBES[index]] = 'TRACE_DROP'
         else:
-            failures.append((PROBES[index], label, attempted))
+            failures.append((PROBES[index], label, attempted, drops))
     assert not failures and len(blocked) == 8, f'Unconfirmed bound DNS refusal: {failures}'
     return blocked
 
@@ -428,8 +492,9 @@ def protected_split(vm, link, uid):
     assert resolver_routes(link, uid, connected=True) == denied
     check_resolver_rules(vm, uid)
     check_links(vm, link, True)
+    traced = sum(value == 'TRACE_DROP' for value in blocked.values())
     return {'boundRouteENETUNREACH': len(denied), 'boundRouteCheck': 'PASS' if len(denied) == 8 else 'FAIL',
-            'boundSocketRefusals': len(blocked)}
+            'boundSocketRefusals': len(blocked) - traced, 'boundTCPTraceDrops': traced}
 
 
 def test_resolved(vm, bundle):

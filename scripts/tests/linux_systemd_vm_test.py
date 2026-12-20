@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import struct
 from subprocess import CompletedProcess
 import tempfile
 from types import SimpleNamespace
@@ -75,11 +76,12 @@ class RecoveryVMTest(unittest.TestCase):
             wrapper['stage_debs'](self.root, self.packages, wrapper['RESOLVED_DEBS'])
         proof = dict(success=True, mode='resolved-package', xray=True, passed=wrapper['RESOLVED_SCENARIOS'],
                      wgDrops=1, directDNS=0, restoredDNS=4, isolatedGuestTime=False,
-                     boundSocketRefusals=8, boundRouteCheck='FAIL', boundRouteENETUNREACH=4)
+                     boundSocketRefusals=8, boundTCPTraceDrops=0, boundRouteCheck='FAIL', boundRouteENETUNREACH=4)
         def verify(data):
             self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps(data) + '\nGUEST_EXIT:0\n')
             return self.read(self.log, 'resolved-package', True)
-        for data in [proof, dict(proof, boundRouteCheck='PASS', boundRouteENETUNREACH=8)]:
+        for data in [proof, dict(proof, boundRouteCheck='PASS', boundRouteENETUNREACH=8),
+                     dict(proof, boundSocketRefusals=6, boundTCPTraceDrops=2)]:
             self.assertEqual(verify(data), data)
         for key in proof:
             with self.subTest(missing=key), self.assertRaises(SystemExit):
@@ -87,6 +89,7 @@ class RecoveryVMTest(unittest.TestCase):
         for update in [dict(passed=proof['passed'][:-1]), dict(passed=wrapper['GUARD_SCENARIOS']),
                        dict(wgDrops=0), dict(wgDrops=True), dict(directDNS=1), dict(restoredDNS=3),
                        dict(isolatedGuestTime=True), dict(boundSocketRefusals=7), dict(boundSocketRefusals=9),
+                       dict(boundTCPTraceDrops=1), dict(boundSocketRefusals=3, boundTCPTraceDrops=5),
                        dict(boundRouteCheck='PASS'), dict(boundRouteENETUNREACH=8),
                        dict(boundRouteENETUNREACH=-1), dict(boundRouteENETUNREACH=True)]:
             with self.subTest(update=update), self.assertRaises(SystemExit):
@@ -253,20 +256,63 @@ class ResolvedWireTest(unittest.TestCase):
             options = run.call_args.kwargs
             self.assertEqual((options['user'], options['group'], options['extra_groups']), (992, 993, ()))
 
+    def test_tcp_trace_requires_this_guard_network_packet_and_drop(self):
+        matcher = resolved['matches_tcp_drop']
+        ip = bytes.fromhex('450000280000400040060000c6120001c6120002')
+        syn = struct.pack('!HH', 30102, 53) + bytes(8) + b'\x50\x02' + bytes(6)
+        fields = {1: b'velum_guard\0', 2: b'output\0', 4: struct.pack('!I', 1), 8: ip, 9: syn,
+                  12: struct.pack('!I', 14), 16: bytes(4)}
+
+        def packet(items, kind=0x0a11):
+            payload = b''.join(struct.pack('=HH', len(value) + 4, key) + value + bytes(-len(value) % 4)
+                               for key, value in items)
+            return struct.pack('=IH', len(payload) + 20, kind) + bytes(14) + payload
+
+        def check(data):
+            return matcher(data, 14, '198.18.0.2', 30102, 53)
+
+        data = packet(fields.items())
+        self.assertTrue(check(data))
+        for size in range(len(data)):
+            self.assertFalse(check(data[:size]))
+        for key in fields:
+            self.assertFalse(check(packet([(k, v) for k, v in fields.items() if k != key])))
+        self.assertFalse(check(packet(fields.items(), 0x0a10)))
+        self.assertFalse(check(packet([*fields.items(), (1, b'velum_guard\0')])))
+        for key, bad in [(1, b'other\0'), (2, b'other\0'), (4, struct.pack('!I', 3)),
+                         (8, ip[:-1] + b'\3'), (8, ip[:9] + b'\x11' + ip[10:]), (9, b'xx' + syn[2:]),
+                         (9, syn[:2] + b'xx' + syn[4:]), (9, syn[:13] + b'\x12' + syn[14:]),
+                         (12, bytes(4)), (16, struct.pack('!I', 1))]:
+            with self.subTest(field=key):
+                self.assertFalse(check(packet({**fields, key: bad}.items())))
+
     def test_each_of_eight_refusals_needs_matching_counters(self):
         probe = resolved['probe_sockets']
         vm = SimpleNamespace(run=lambda *args: None)
         probes = resolved['PROBES']
 
-        def verify(error, attempts, wire=0, cases=probes):
-            counters = iter(dict(wire=wire if after else 0, **{'bound_' + str(i): attempts if after else 0})
+        def verify(error, attempts, wire=0, cases=probes, tcp=None):
+            def observed(link, uid, i):
+                if cases[i][1] == 'tcp':
+                    return (error, int(error == errno.EPERM)) if tcp is None else (tcp[0], tcp[2])
+                return error, 0
+
+            def count(i):
+                return tcp[1] if tcp and cases[i][1] == 'tcp' else attempts
+
+            counters = iter(dict(wire=wire if after else 0, **{'bound_' + str(i): count(i) if after else 0})
                             for i in range(len(cases)) for after in (False, True))
-            with patch.dict(probe.__globals__, probe_result=lambda *args: error, counts=lambda vm: next(counters),
+            with patch.dict(probe.__globals__, observe_probe=observed, counts=lambda vm: next(counters),
                             PROBES=cases), redirect_stdout(io.StringIO()):
                 return probe(vm, 'f2uplink', 992)
 
         for error, attempts in [(errno.EPERM, 1), (errno.ENETUNREACH, 0)]:
             self.assertEqual(set(verify(error, attempts)), set(probes))
+        self.assertEqual(list(verify(errno.EPERM, 1, tcp=(errno.ETIMEDOUT, 2, 2)).values()).count('TRACE_DROP'), 4)
+        for tcp in [(errno.ETIMEDOUT, 2, 1), (errno.ETIMEDOUT, 0, 0), (errno.ETIMEDOUT, 1, 0),
+                    (errno.EPERM, 1, 0), (0, 2, 2), (errno.ECONNREFUSED, 2, 2)]:
+            with self.subTest(tcp=tcp), self.assertRaises(AssertionError):
+                verify(errno.EPERM, 1, tcp=tcp)
         for error, attempts in [(0, 0), (errno.EPERM, 0), (errno.EPERM, 2), (errno.ENETUNREACH, 1),
                                 (errno.ETIMEDOUT, 1), (errno.EACCES, 1), (errno.ECONNREFUSED, 1)]:
             with self.subTest(error=error, attempts=attempts), self.assertRaises(AssertionError):
