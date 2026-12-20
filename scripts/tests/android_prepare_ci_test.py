@@ -1,0 +1,112 @@
+"""Offline guard and UI checks for the hosted AOSP fixture. No ADB."""
+import importlib.util
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+import zipfile
+
+
+spec = importlib.util.spec_from_file_location(
+    'prepare', Path(__file__).resolve().parents[1] / 'test-android-prepare-ci.py')
+ci = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci)
+Failure = ci.LAB['Failure']
+
+
+class PrepareTests(unittest.TestCase):
+    def setUp(self):
+        deny = patch('subprocess.Popen', side_effect=AssertionError('Offline tests only'))
+        deny.start()
+        self.addCleanup(deny.stop)
+
+    def test_only_hosted_velum_dispatch_can_reach_isolation(self):
+        with patch.dict(ci.PEER, isolation=self.fail):
+            for key in ci.HOSTED:
+                with self.subTest(key=key), patch.dict(os.environ, {**ci.HOSTED, key: 'other'},
+                                                       clear=True), self.assertRaises(Failure):
+                    ci.guard()
+
+    def test_no_adb_before_strict_namespace_guard(self):
+        with patch.dict(os.environ, ci.HOSTED, clear=True), patch.dict(ci.LAB, adb=self.fail), \
+                patch.dict(ci.PEER, isolation=Mock(side_effect=ci.PEER['Failure']('isolation'))), \
+                self.assertRaisesRegex(ci.PEER['Failure'], 'isolation'):
+            ci.guard()
+
+    def test_only_empty_api34_avd(self):
+        answers = {
+            'id -u': b'2000', 'am get-current-user': b'0', 'getprop sys.boot_completed': b'1',
+            'getprop ro.build.version.sdk': b'34', 'getprop ro.product.cpu.abi': b'x86_64',
+            'pm list packages -u': b'package:android\npackage:com.android.settings\n'
+                                  b'package:com.android.vpndialogs\npackage:com.android.documentsui\n'
+                                  b'package:com.android.permissioncontroller\n',
+            'pm list packages -3 -u': b'', 'settings get secure always_on_vpn_app': b'null',
+            'settings get secure always_on_vpn_lockdown': b'null',
+        }
+        adb = Mock(return_value=b'List of devices attached\nemulator-5560\tdevice\n\n')
+        with patch.dict(os.environ, ci.HOSTED, clear=True), patch.dict(ci.PEER, isolation=Mock()), \
+                patch.object(ci, 'shell', side_effect=answers.__getitem__), \
+                patch.dict(ci.LAB, adb=adb, emulator=Mock(), tunnels=list, uplinks=dict):
+            ci.guard()
+            for key, bad in [
+                ('id -u', b'0'), ('am get-current-user', b'10'),
+                ('getprop ro.build.version.sdk', b'35'), ('getprop ro.product.cpu.abi', b'arm64-v8a'),
+                ('pm list packages -u', answers['pm list packages -u'] + b'package:app.velum'),
+                ('pm list packages -3 -u', b'package:other'),
+                ('settings get secure always_on_vpn_app', b'app.velum'),
+                ('settings get secure always_on_vpn_lockdown', b'1'),
+            ]:
+                with self.subTest(key=key), patch.dict(answers, {key: bad}), self.assertRaises(Failure):
+                    ci.guard()
+            with patch.dict(ci.LAB, tunnels=lambda: [b'tun0']), self.assertRaises(Failure):
+                ci.guard()
+            adb.return_value += b'emulator-5562\tdevice\n'
+            with self.assertRaises(Failure):
+                ci.guard()
+
+    def test_release_and_other_packages_cannot_reach_install(self):
+        for manifest, debug in [(b'app.velum.MainActivity .VelumVpnService', False),
+                                (b'app.other.MainActivity .VelumVpnService', True)]:
+            apk = BytesIO()
+            with zipfile.ZipFile(apk, 'w') as archive:
+                archive.writestr('AndroidManifest.xml', manifest)
+                for name in ('libvelum.so', 'libflutter.so'):
+                    archive.writestr('lib/x86_64/' + name, b'fixture')
+                if debug:
+                    archive.writestr('assets/flutter_assets/kernel_blob.bin', b'fixture')
+            with patch.dict(ci.LAB, adb=self.fail), self.assertRaisesRegex(Failure, 'debug APK'):
+                ci.install(apk)
+
+    def test_only_autoconnect_added_to_synthetic_profiles(self):
+        expected = json.loads(ci.LAB['profiles'](None)[0])
+        actual = json.loads(ci.fixture())
+        self.assertIs(actual['settings'].pop('autoConnect'), True)
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual['profiles'][actual['selected']]['name'], 'VelumLab')
+
+    def test_never_replace_another_vpn_or_accept_wrong_action(self):
+        initial, owner = (b'null', b'null'), (b'app.velum', b'0')
+        for policy, action in [((b'other', b'0'), 'TURN ON'), (owner, 'REPLACE')]:
+            taps = []
+            with self.subTest(policy=policy, action=action), patch.object(ci, 'shell'), \
+                    patch.object(ci, 'policy', side_effect=[initial, owner, policy]), \
+                    patch.object(ci, 'system_ui', side_effect=['gear', 'always', 'block', {'text': action}]), \
+                    patch.dict(ci.LAB, tap=taps.append), self.assertRaises(Failure):
+                ci.enable_lockdown()
+            self.assertEqual(taps, ['gear', 'always', 'block'])
+
+    def test_only_wifi_underlying_with_mobile_available(self):
+        networks = dict(VPN='7', WIFI='5', MOBILE='6', under='[5]')
+        with patch.dict(ci.LAB, uplinks=networks.copy):
+            self.assertTrue(ci.ready_networks())
+            networks['under'] = '[6]'
+            self.assertFalse(ci.ready_networks())
+            networks['under'] = '[5]'
+            del networks['MOBILE']
+            self.assertFalse(ci.ready_networks())
+
+
+if __name__ == '__main__':
+    unittest.main()

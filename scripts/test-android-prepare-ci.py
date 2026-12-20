@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Prepare an empty, disposable AOSP 34 VelumLab for the hosted reboot and WG tests.
+
+Run with python3 -IB inside the same private namespaces as the emulator and
+test-android-peer.py. The enclosing job discards the entire AVD on any exit.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import zipfile
+
+
+HERE = Path(__file__).resolve().parent
+LOCK = runpy.run_path(str(HERE / 'test-android-lockdown.py'))
+PEER = runpy.run_path(str(HERE / 'test-android-wireguard-peer.py'))
+LAB = LOCK['lab']
+require, shell = LAB['require'], LAB['shell']
+HOSTED = {
+    'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
+    'GITHUB_REPOSITORY': 'ALEZOEX/Velum', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+    'RUNNER_OS': 'Linux', 'RUNNER_ARCH': 'X64',
+}
+SETTINGS = 'com.android.settings'
+START = 'am start -n app.velum/.MainActivity'
+
+
+def policy():
+    return (shell('settings get secure always_on_vpn_app').strip(),
+            shell('settings get secure always_on_vpn_lockdown').strip())
+
+
+def no_policy():
+    return policy() in ((b'null', b'null'), (b'null', b'0'))
+
+
+def guard():
+    require(all(os.environ.get(key) == value for key, value in HOSTED.items()),
+            'Requires the hosted Velum Android dispatch job')
+    PEER['isolation']()  # Includes private PID, mount, user, network and ADB guards.
+    require(LAB['adb']('devices').strip().splitlines() ==
+            [b'List of devices attached', b'emulator-5560\tdevice'],
+            'Expected one online VelumLab emulator')
+    LAB['emulator']()
+    require(shell('id -u').strip() == b'2000' and shell('am get-current-user').strip() == b'0'
+            and shell('getprop sys.boot_completed').strip() == b'1'
+            and shell('getprop ro.build.version.sdk').strip() == b'34'
+            and shell('getprop ro.product.cpu.abi').strip() == b'x86_64',
+            'Expected Android shell on a booted API 34 x86_64 AVD with user 0')
+    packages = set(shell('pm list packages -u').splitlines())
+    require({b'package:android', b'package:com.android.settings', b'package:com.android.vpndialogs',
+             b'package:com.android.permissioncontroller', b'package:com.android.documentsui'} <= packages
+            and not packages.intersection({b'package:app.velum', b'package:com.google.android.gms'})
+            and not shell('pm list packages -3 -u').strip(), 'Expected an empty AOSP image')
+    require(no_policy() and not LAB['tunnels']() and 'VPN' not in LAB['uplinks'](),
+            'Refusing to replace an existing VPN or policy')
+
+
+def fixture():
+    data = json.loads(LAB['profiles'](None)[0])
+    data['settings']['autoConnect'] = True
+    return json.dumps(data).encode()
+
+
+def install(apk):
+    with zipfile.ZipFile(apk) as archive:
+        manifest = archive.read('AndroidManifest.xml')
+        require({'assets/flutter_assets/kernel_blob.bin', 'lib/x86_64/libvelum.so',
+                 'lib/x86_64/libflutter.so'} <= set(archive.namelist())
+                and any(all(name.encode(codec) in manifest for name in
+                            ('app.velum', '.MainActivity', '.VelumVpnService'))
+                        for codec in ('utf-8', 'utf-16le')), 'Expected a Velum x86_64 debug APK')
+    result = LAB['adb']('install', '-t', str(apk.resolve(strict=True)), timeout=120)
+    require(b'Success' in result.splitlines()
+            and shell('pm list packages -3 -u').splitlines() == [b'package:app.velum'],
+            'Could not confirm a fresh Velum installation')
+    shell("run-as app.velum sh -c 'umask 077; mkdir -p no_backup && "
+          "test ! -e no_backup/profiles.json && test ! -e no_backup/vpn-session.json && "
+          "cat >no_backup/profiles.json'", data=fixture())
+
+
+def system_ui(package, *labels, resource=None, timeout=30):
+    return LAB['wait_ui'](*labels, package=package, system=True, unique=True,
+                          resource=resource, timeout=timeout)
+
+
+def confirm(button, expected):
+    require(LAB['label'](button).casefold() == expected.casefold(), 'Unexpected system action')
+    LAB['tap'](button)
+
+
+def consent():
+    # autoConnect requests consent on the very first launch.
+    shell(START)
+    confirm(system_ui('com.android.vpndialogs', 'Connection request', 'CANCEL',
+                      resource='android:id/button1', timeout=90), 'OK')
+    confirm(system_ui('com.android.permissioncontroller', 'Allow Velum to send you notifications?',
+                      resource=':id/permission_allow_button'), 'Allow')
+    LAB['active']('VelumLab')
+    require(shell('cmd appops get app.velum ACTIVATE_VPN').startswith(b'ACTIVATE_VPN: allow;')
+            and b'android.permission.POST_NOTIFICATIONS: granted=true' in
+            shell('dumpsys package app.velum'), 'Missing VPN or notification permission')
+    LOCK['both']()
+
+
+def enable_lockdown():
+    shell('am start -W -a android.settings.VPN_SETTINGS', timeout=30)
+    gear = system_ui(SETTINGS, 'Velum', 'Connected', resource=':id/settings_button')
+    require(no_policy(), 'VPN policy changed during setup')
+    LAB['tap'](gear)
+    LAB['tap'](system_ui(SETTINGS, 'Always-on VPN', 'Velum', 'Block connections without VPN'))
+    LOCK['wait_until'](lambda: policy() == (b'app.velum', b'0'), 20, 'Always-on was not enabled')
+    LAB['tap'](system_ui(SETTINGS, 'Block connections without VPN', 'Velum', 'Always-on VPN'))
+    # AOSP 34 ConfirmLockdownFragment. Never approve replacing a different VPN.
+    action = system_ui(SETTINGS, 'Require VPN connection?', resource='android:id/button1')
+    require(policy() == (b'app.velum', b'0'), 'Unexpected VPN owner or Lockdown state')
+    confirm(action, 'Turn on')
+    LOCK['wait_until'](lambda: policy() == (b'app.velum', b'1'), 20, 'Lockdown was not enabled')
+
+
+def ready_networks():
+    networks = LAB['uplinks']()
+    return ({'WIFI', 'MOBILE', 'VPN'} <= networks.keys()
+            and networks.get('under') == '[' + networks['WIFI'] + ']')
+
+
+def run(apk):
+    guard()
+    print('Preparing empty hosted VelumLab', flush=True)
+    install(apk)
+    consent()
+    enable_lockdown()
+    shell(START)
+    LAB['active']('VelumLab')
+    LOCK['wait_until'](ready_networks, 60, 'Expected Wi-Fi VPN with mobile data available')
+    LOCK['both']()
+    LOCK['ready']()
+    shell("run-as app.velum sh -c 'test -s no_backup/vpn-session.json'")
+    print('PASS VelumLab VPN consent, notifications, Always-on, Lockdown and dual-stack HTTP', flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--apk', type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        run(args.apk)
+    except (LAB['Failure'], PEER['Failure'], PEER['LAB']['Failure']) as error:
+        parser.exit(1, f'FAIL {error}\n')
+    except Exception as error:
+        parser.exit(1, f'FAIL Android CI setup ({type(error).__name__})\n')
