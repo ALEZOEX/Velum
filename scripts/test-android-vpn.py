@@ -201,7 +201,10 @@ def label(node):
     return lines[0] if lines else ''
 
 
-def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, unique=False):
+def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, unique=False,
+            alternative_targets=()):
+    require(not alternative_targets or (len(labels) == 1 and resource is None),
+            'Alternative UI targets require a single primary label')
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         # A window transition can make the hierarchy temporarily unavailable.
@@ -214,9 +217,10 @@ def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, uniq
         nodes = [node for node in root.iter('node')
                  if (node.get('package') != PACKAGE) == system
                  and (package is None or node.get('package') == package)]
-        if all(any(label(node) == name for node in nodes) for name in labels):
+        if alternative_targets or all(any(label(node) == name for node in nodes) for name in labels):
             matches = [node for node in nodes if (
-                node.get('resource-id', '').endswith(resource) if resource else label(node) == labels[0])]
+                node.get('resource-id', '').endswith(resource) if resource
+                else label(node) in (labels[0], *alternative_targets))]
             if matches:
                 require(not unique or len(matches) == 1, 'Ambiguous UI target')
                 return matches[0]

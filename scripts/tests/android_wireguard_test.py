@@ -15,6 +15,41 @@ SILENCE = (b'HTTP4 NO-REPLY closed\nHTTP6 NO-REPLY unreachable\n'
            b'UDP4 NO-REPLY timeout\nUDP6 NO-REPLY denied\n\nRC=0')
 
 
+class DownloadsTest(unittest.TestCase):
+    def test_alternative_root_requires_the_expected_system_picker(self):
+        wait = probe.LAB['wait_ui']
+        xml = b'''<hierarchy>
+            <node package="app.velum" text="Downloads"/>
+            <node package="other.picker" text="Downloads"/>
+            <node package="com.android.documentsui" text="Recent"/>
+        </hierarchy>'''
+        with patch.dict(wait.__globals__, shell=lambda *args: xml):
+            root = wait('Downloads', alternative_targets=('Recent',), package='com.android.documentsui',
+                        system=True, unique=True)
+            self.assertEqual(root.get('text'), 'Recent')
+            with self.assertRaises(Failure):
+                wait('Downloads', 'another requirement', alternative_targets=('Recent',))
+
+    def test_selects_only_the_file_title_in_downloads(self):
+        item = {'resource-id': 'android:id/title'}
+        for root in ('Recent', 'Downloads'):
+            drawer = [{'text': 'Show roots'}, {'text': 'Downloads'}] if root == 'Recent' else []
+            ui = Mock(side_effect=[{'text': root}, *drawer, item])
+            tap = Mock()
+            with self.subTest(root=root), patch.dict(probe.LAB, wait_ui=ui, tap=tap):
+                probe.select_download()
+                self.assertEqual([call.args[0] for call in tap.call_args_list], [*drawer, item])
+                self.assertEqual(ui.call_args.args, ('Velum-Test.conf', 'Downloads', 'Files in Downloads'))
+                self.assertTrue(all(call.kwargs['system'] and call.kwargs['package'] == 'com.android.documentsui'
+                                    for call in ui.call_args_list))
+                self.assertTrue(ui.call_args.kwargs['unique'])
+
+    def test_refuses_a_preview_control(self):
+        ui = Mock(side_effect=[{'text': 'Downloads'}, {'resource-id': 'android:id/preview_icon'}])
+        with patch.dict(probe.LAB, wait_ui=ui, tap=self.fail), self.assertRaises(Failure):
+            probe.select_download()
+
+
 class PeerEvidence(unittest.TestCase):
     def setUp(self):
         self.before = dict(http4=5, http6=5, udp4=5, udp6=5, dnsA=5, dnsAAAA=5, peerPid=33, rejected=0)

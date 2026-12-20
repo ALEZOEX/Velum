@@ -215,6 +215,20 @@ def remove_fixture(path):
     shell(f'rm -f {path} && test ! -e {path}')
 
 
+def select_download():
+    # A clean Android 14 DocumentsUI can open Recent. Never select the
+    # fixture there. Require the exact Downloads window and a single title.
+    ui, tap = LAB['wait_ui'], LAB['tap']
+    picker = dict(system=True, package='com.android.documentsui')
+    root = ui('Downloads', alternative_targets=('Recent',), **picker)
+    if LAB['label'](root) == 'Recent':
+        tap(ui('Show roots', 'Recent', unique=True, **picker))
+        tap(ui('Downloads', unique=True, **picker))
+    target = ui('Velum-Test.conf', 'Downloads', 'Files in Downloads', unique=True, timeout=45, **picker)
+    require(target.get('resource-id', '').endswith(':id/title'), 'Not a Downloads file')
+    tap(target)
+
+
 def import_from_downloads():
     tap, ui = LAB['tap'], LAB['wait_ui']
     shell('am start -W -n app.velum/.MainActivity', timeout=40)
@@ -223,10 +237,7 @@ def import_from_downloads():
     tap(ui('Добавить сервер или подписку', unique=True))
     tap(ui('WireGuard · .conf', unique=True))
     tap(ui('Выбрать .conf', 'WireGuard', unique=True))
-    target = ui('Velum-Test.conf', 'Downloads', system=True, package='com.android.documentsui',
-                unique=True, timeout=45)
-    require(target.get('resource-id', '').endswith(':id/title'), 'Not a Downloads file')
-    tap(target)
+    select_download()
     LAB['active']('VelumLab')
     require(LAB['uplinks']().get('VPN') == original, 'Import restarted the active profile')
     LOCK['both']()
