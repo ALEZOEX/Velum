@@ -285,7 +285,7 @@ def isolated(long_outage):
 
         check_physical()
 
-        def proof():
+        def proof(*, switched_to=None):
             # WireGuard retries an unanswered handshake after 5 s plus jitter.
             # Allow two tries, but never retry HTTP with a different nonce.
             for ip, source in [("10.77.0.1", "127.0.0.1"), ("fd20::1", "::1")]:
@@ -293,7 +293,21 @@ def isolated(long_outage):
                     "ip", "-6" if ":" in ip else "-4", "route", "get", ip
                 )
                 nonce = secrets.token_hex(12)
-                result = lab["http_proof"](ip, nonce, timeout=12)
+                try:
+                    result = lab["http_proof"](ip, nonce, timeout=12)
+                except (OSError, http.client.HTTPException):
+                    # Preserve the first failure. A new request could succeed
+                    # after a late handshake and hide the original outage.
+                    print("DIAG WireGuard HTTP", {
+                        "afterSwitchTo": switched_to,
+                        "innerFamily": 6 if ":" in ip else 4,
+                        "originReceived": "/" + nonce in RECEIPTS.read_text().splitlines(),
+                        "daemonAlive": service.poll() is None,
+                        "peerAlive": box.poll() is None,
+                        "originAlive": http_peer.poll() is None,
+                        "tunPresent": "velum0" in dict(socket.if_nameindex()).values(),
+                    }, flush=True)
+                    raise
                 assert result == {"path": "/" + nonce, "peer": source}
 
         def http_blocked(host, phase):
@@ -387,7 +401,7 @@ def isolated(long_outage):
             switched = api("connect", candidate)
             assert switched["state"] == "running" and switched["endpoint"]["ip"] == host
             assert switched["activeProfile"] == hashlib.sha256(candidate["uri"].encode()).hexdigest()[:16]
-            proof()
+            proof(switched_to=6 if ":" in host else 4)
             http_blocked(outside, f"restored route to {host}")
             print(f"PASS retained working TUN on refusal, then switched peer to {host}", flush=True)
 
