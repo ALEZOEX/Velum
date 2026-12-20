@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# No fallback to a local ADB server or to a physical device.
+set -euo pipefail
+umask 077
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+   ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
+   ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REPOSITORY:-} == ALEZOEX/Velum &&
+   $EUID -ne 0 && -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || {
+    echo 'Requires the hosted, non-root Velum Android job with KVM.' >&2
+    exit 2
+}
+if compgen -e | grep -E '^(ADB|ANDROID_(SERIAL|ADB))' >/dev/null; then
+    echo 'Refusing ADB environment overrides.' >&2
+    exit 2
+fi
+cd "${GITHUB_WORKSPACE:?}"
+(cd dist && sha256sum --strict -c velum-android-debug.apk.sha256)
+lab=$(mktemp -d "${RUNNER_TEMP:?}/velum-avd.XXXXXXXX")
+mkdir "$lab/home" "$lab/run"
+test -f "$RUNNER_TEMP/avd/VelumLab.ini"
+test -x "$ANDROID_HOME/emulator/emulator"
+test -x "$ANDROID_HOME/platform-tools/adb"
+test -x bin/sing-box
+# The PID namespace owns the emulator, ADB, and peers. If its init exits,
+# the kernel destroys all remaining tasks in this namespace.
+timeout --kill-after=15s 18m unshare --user --map-root-user --mount --net --pid \
+    --fork --mount-proc --kill-child=KILL env -i \
+    GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+    GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+    RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" \
+    LAB="$lab" HOME="$lab/home" TMPDIR="$lab" XDG_RUNTIME_DIR="$lab/run" \
+    LANG=C.UTF-8 ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
+    ANDROID_AVD_HOME="$RUNNER_TEMP/avd" ANDROID_EMULATOR_HOME="$lab/home" \
+    ANDROID_USER_HOME="$lab/home" LP_NUM_THREADS=2 \
+    HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
+    PATH="$ANDROID_HOME/platform-tools:/usr/bin:/bin:/usr/sbin:/sbin" bash -seu <<'NAMESPACE'
+{
+set -o pipefail
+test "$$" = 1
+test "$HOST_NET" != "$(readlink /proc/self/ns/net)"
+test "$HOST_MNT" != "$(readlink /proc/self/ns/mnt)"
+test "$(ip -o link show | wc -l)" = 1
+mount --make-rprivate /
+if [[ -d /dev/bus/usb ]]; then
+    mount -t tmpfs -o size=32k tmpfs /dev/bus/usb
+    test -z "$(ls -A /dev/bus/usb)"
+fi
+mount -t tmpfs -o size=32m,mode=0700 tmpfs /run
+ip link set lo up
+ip -6 addr add 2001:db8:aaaa::1/128 dev lo
+python3 -IB -c 'import runpy; runpy.run_path("scripts/test-android-wireguard-peer.py")["isolation"]()'
+python3 -IB scripts/test-android-peer.py --nonce velum-android-test >"$LAB/peer.log" 2>&1 &
+peer=$!
+adb start-server >"$LAB/start-adb.log" 2>&1
+device() { timeout 45 adb -s emulator-5560 "$@"; }
+finish() {
+    set +e
+    timeout 6 adb -s emulator-5560 emu kill >/dev/null 2>&1
+    timeout 6 adb kill-server >/dev/null 2>&1
+}
+trap finish EXIT
+"$ANDROID_HOME/emulator/emulator" -avd VelumLab -accel on -port 5560 \
+    -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
+    -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2048 >"$LAB/emu.log" 2>&1 &
+engine=$!
+boot() {
+    local limit=$((SECONDS + 210))
+    until [[ $(device shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; do
+        if ! kill -0 "$engine" "$peer" || ((SECONDS > limit)); then
+            echo 'Emulator boot failed or a fixture exited.'
+            grep -aE '^ERROR|^FATAL' "$LAB/emu.log" | cut -c1-160 | tail -6 || true
+            return 1
+        fi
+        sleep 1
+    done
+    python3 -IB -c 'import runpy; lab=runpy.run_path("scripts/test-android-vpn.py"); lab["isolation"](); lab["emulator"]()'
+    test "$(device shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+    device shell input keyevent 82
+}
+boot
+echo 'Ready: fresh offline AOSP API 34'
+python3 -uIB scripts/test-android-prepare-ci.py --apk dist/velum-android-debug.apk
+old_boot=$(device shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
+[[ $old_boot =~ ^[0-9a-f-]{36}$ ]]
+device reboot
+limit=$((SECONDS + 160))
+while :; do
+    new_boot=$(device shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r' || true)
+    if [[ $new_boot =~ ^[0-9a-f-]{36}$ && $new_boot != "$old_boot" ]]; then break; fi
+    ((SECONDS < limit)) || { echo 'Missing distinct boot ID'; exit 1; }
+    sleep 1
+done
+boot
+limit=$((SECONDS + 90))
+until device shell 'ip -o link show | grep -q tun'; do
+    ((SECONDS < limit)) || { echo 'Missing TUN after guest reboot'; exit 1; }
+    sleep 1
+done
+python3 -uIB scripts/test-android-lockdown.py verify
+echo 'PASS new boot ID and post-reboot HTTP4/6 before opening the app'
+python3 -uIB scripts/test-android-wireguard.py --core bin/sing-box \
+    --ndk "$ANDROID_HOME/ndk/28.2.13676358" --handover --outage --crash --force-stop
+python3 -uIB scripts/test-android-lockdown.py revoke
+} </dev/null
+NAMESPACE
