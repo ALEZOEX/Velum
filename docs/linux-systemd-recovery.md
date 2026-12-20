@@ -284,6 +284,26 @@ background applications. The ordinary run leaves the service untouched.
 
 ## Verification record
 
+On 2026-12-20, two hosted guests tested the same archive from `fdb9af6`
+on Debian image `20261217-2695`, kernel 6.12.122 and systemd 257.13.
+All four [guard scenarios](https://github.com/ALEZOEX/Velum/actions/runs/50629743841/job/156229226007)
+and seven [resolver scenarios](https://github.com/ALEZOEX/Velum/actions/runs/50629743841/job/156229225996)
+passed with the stock time service. The route-only verdict was **FAIL (4/8)**.
+All eight device-bound probes used the resolver UID and ports 53 and 853.
+
+| Transport | Evidence in this run |
+|---|---|
+| IPv6 TCP and UDP | All four route lookups and sockets failed with `ENETUNREACH` before OUTPUT. |
+| IPv4 UDP | Both lookups selected the uplink. Both sends returned `EPERM` at the guard. |
+| IPv4 TCP | Both lookups selected the uplink. Both connects timed out. The kernel traced a policy drop for all four SYNs including retransmissions. |
+
+No monitored DNS packets crossed the physical output hook while locked.
+The split name received no answer under the lock. After unlock all four
+physical control queries succeeded. This does not resolve the separate
+unguarded split-name failure described above.
+
+### Earlier installation and TUN tests
+
 The tested `debian-13-genericcloud-amd64.qcow2` matched Debian's SHA-512 entry.
 
 ```text
