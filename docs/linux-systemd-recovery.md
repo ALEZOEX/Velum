@@ -6,6 +6,22 @@ or shared host filesystem is configured. The installer, systemd operations,
 signals and all network changes run inside the guest. The wrapper never invokes
 sudo or falls back to the host if isolation fails.
 
+## Run on a hosted builder
+
+Select **Build** in GitHub Actions, choose the test branch and leave
+`publish` unchecked. With `linux_vm=guarded`, two separate Ubuntu runners
+verify the same packaged tarball and boot one guest each. The `guard` case
+tests firewall recovery. The `resolved` case tests the resolver and forced
+sockets described below. Select `split-diagnostic` for the separate, strict
+unguarded lookup. The default `off` runs no guests. These modes do not
+publish releases. Missing KVM access fails the selected job.
+
+The [CI helper](../scripts/test-linux-archive-ci.sh) pins Debian image
+`20261217-2695` by SHA-512. The runner grants only its own account access
+to the KVM device. Each package for the guest is pinned in the VM wrapper.
+The serial console stays on the disposable runner. CI prints a limited
+set of DNS counters, stack locations and the test result.
+
 ## Run locally
 
 Use an x86-64 Linux host with KVM access, `qemu-system-x86_64`, `qemu-img`,

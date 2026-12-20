@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      linux_vm:
+        description: 'Validate this build in a NIC-less Debian guest (without publishing)'
+        type: choice
+        options: ['off', guarded, split-diagnostic]
+        default: 'off'
       publish:
         description: 'Publish an existing vX.Y.Z-alpha or vX.Y.Z-alpha.N tag as a prerelease'
         type: boolean
@@ -151,6 +156,37 @@ jobs:
           path: |
             dist/${{ matrix.archive }}
             dist/${{ matrix.archive }}.sha256
+
+  linux-package-runtime:
+    name: Linux archive / ${{ matrix.case }}
+    needs: desktop
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish && (inputs.linux_vm == 'guarded' || inputs.linux_vm == 'split-diagnostic')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(inputs.linux_vm == 'split-diagnostic' && '["unguarded-split"]' || '["guard", "resolved"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-linux
+          path: dist
+      - name: Check archive and require a hosted KVM runner
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --strict -c velum-linux-x64.tar.gz.sha256)
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/kvm
+          sudo apt-get -qy update
+          sudo apt-get -qy --no-install-recommends install qemu-system-x86 qemu-utils genisoimage acl
+          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Exercise the exact packaged service and WireGuard in an offline guest
+        run: bash scripts/test-linux-archive-ci.sh "${{ matrix.case }}"
 
   # The native Windows build and the cross-build are not byte-identical.
   # Probe the exact release archive on a new VM per case, without rebuilding.
