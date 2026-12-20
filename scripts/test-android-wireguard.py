@@ -229,6 +229,22 @@ def select_download():
     tap(target)
 
 
+def select_profile(target):
+    # The AOSP fixture also contains Rejected and VelumBackup. The new
+    # WireGuard row sorts last and can be below the 360 x 640 dp viewport.
+    # Swipe from a known row and require both names in the resulting
+    # hierarchy. Never use a coordinate as a substitute for the target.
+    require(target in (NAME, 'VelumLab'), 'Unexpected fixture selection')
+    tap, ui = LAB['tap'], LAB['wait_ui']
+    tap(ui('Серверы', unique=True))
+    anchor = ui('VelumLab', unique=True)
+    x, y = LAB['control_center'](anchor)
+    shell(f'input swipe {x} {y} {x} {y // 2} 400')
+    other = 'VelumLab' if target == NAME else NAME
+    tap(ui(target, other, unique=True))
+    LAB['active'](target)
+
+
 def import_from_downloads():
     tap, ui = LAB['tap'], LAB['wait_ui']
     print('Opening Velum after confirming the original SOCKS5 path', flush=True)
@@ -244,9 +260,7 @@ def import_from_downloads():
     require(LAB['uplinks']().get('VPN') == original, 'Import restarted the active profile')
     LOCK['both']()
     print('PASS SAF import preserved the original tunnel and data', flush=True)
-    tap(ui('Серверы', unique=True))
-    tap(ui(NAME, 'VelumLab', unique=True))
-    LAB['active'](NAME)
+    select_profile(NAME)
 
 
 def crash(folder):
@@ -319,8 +333,7 @@ def main():
                 shell('am start -W -n app.velum/.MainActivity', timeout=40)
                 LAB['active'](NAME)
             print('Returning to the original SOCKS5 fixture', flush=True)
-            LAB['switch']('VelumLab')
-            LAB['active']('VelumLab')
+            select_profile('VelumLab')
             LOCK['both']()
             guard()
     print('PASS WireGuard to SOCKS switch and fixture cleanup', flush=True)

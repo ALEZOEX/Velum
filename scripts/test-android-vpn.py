@@ -233,12 +233,17 @@ def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, uniq
     raise Failure('Timed out waiting for ' + (resource or ', '.join(labels)) + ' ' + observation)
 
 
-def tap(node):
+def control_center(node):
     bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
     require(bounds and node.get('enabled') == 'true', 'Expected an enabled UI control')
     left, top, right, bottom = map(int, bounds.groups())
     require(right > left and bottom > top, 'Empty tap target')
-    shell(f'input tap {(left + right) // 2} {(top + bottom) // 2}')
+    return (left + right) // 2, (top + bottom) // 2
+
+
+def tap(node):
+    x, y = control_center(node)
+    shell(f'input tap {x} {y}')
 
 
 def active(name, *extra):

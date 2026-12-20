@@ -16,6 +16,26 @@ SILENCE = (b'HTTP4 NO-REPLY closed\nHTTP6 NO-REPLY unreachable\n'
 
 
 class DownloadsTest(unittest.TestCase):
+    def test_scrolled_server_selection_matches_both_rows_in_both_directions(self):
+        anchor = {'bounds': '[40,682][680,902]', 'enabled': 'true'}
+        for selected, other in [(probe.NAME, 'VelumLab'), ('VelumLab', probe.NAME)]:
+            ui, tap, active = Mock(side_effect=['tab', anchor, 'row']), Mock(), Mock()
+            with patch.dict(probe.LAB, wait_ui=ui, tap=tap, active=active), patch.object(probe, 'shell') as shell:
+                probe.select_profile(selected)
+            shell.assert_called_once_with('input swipe 360 792 360 396 400')
+            self.assertEqual(ui.call_args.args, (selected, other))
+            self.assertTrue(ui.call_args.kwargs['unique'])
+            self.assertEqual([call.args[0] for call in tap.call_args_list], ['tab', 'row'])
+            active.assert_called_once_with(selected)
+
+    def test_missing_import_never_taps_a_neighbour(self):
+        anchor = {'bounds': '[80,600][640,800]', 'enabled': 'true'}
+        ui, tap = Mock(side_effect=['tab', anchor, Failure('missing')]), Mock()
+        with patch.dict(probe.LAB, wait_ui=ui, tap=tap, active=self.fail), \
+                patch.object(probe, 'shell'), self.assertRaisesRegex(Failure, 'missing'):
+            probe.select_profile(probe.NAME)
+        tap.assert_called_once_with('tab')
+
     def test_timeout_does_not_log_untrusted_ui_text(self):
         wait = probe.LAB['wait_ui']
         xml = b'<hierarchy><node package="app.velum" text="private"/><node package="app.velum" text="Ready"/></hierarchy>'
