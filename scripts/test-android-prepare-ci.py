@@ -147,16 +147,23 @@ def prepare_uplinks():
     shell('settings put global mobile_data_always_on 1')
     require(shell('settings get global mobile_data_always_on').strip() == b'1',
             'Could not request an always-on emulated modem')
-    shell('svc data enable')
-    shell('svc wifi enable')
 
-    def online():
+    def online(*, wifi):
         links = LAB['uplinks']()
         require('VPN' not in links, 'Unexpected VPN before installation')
-        return {'MOBILE', 'WIFI'} <= links.keys()
+        return 'MOBILE' in links and ('WIFI' in links) == wifi
 
+    # A ready SIM and eth0 do not imply a connected cellular network.
+    # Establish it as the sole uplink of the empty guest first. Do not
+    # reset radios or retry a handover once Velum owns the VPN.
     try:
-        LOCK['wait_until'](online, 60, 'Missing guest Wi-Fi or mobile data before APK installation')
+        try:
+            shell('svc wifi disable')
+            shell('svc data enable')
+            LOCK['wait_until'](lambda: online(wifi=False), 60, 'Missing mobile-only guest network')
+        finally:
+            shell('svc wifi enable')
+        LOCK['wait_until'](lambda: online(wifi=True), 60, 'Missing guest Wi-Fi or mobile data before APK installation')
     finally:
         print('OBSERVED modem before APK', radio_state(), flush=True)
     guard()

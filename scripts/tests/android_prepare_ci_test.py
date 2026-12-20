@@ -105,16 +105,28 @@ class PrepareTests(unittest.TestCase):
 
     def test_both_networks_required_before_installing_and_guest_rechecked(self):
         modem = Mock(return_value=b'OK\r\n')
+        both = {'WIFI': '1', 'MOBILE': '2'}
+        uplinks = Mock(side_effect=[both, {'MOBILE': '2'}, {'WIFI': '1'}, both])
         with patch.object(ci, 'guard') as guard, patch.object(ci, 'shell', return_value=b'1') as shell, \
                 patch.object(ci, 'radio_state', return_value='fixture'), \
-                patch.dict(ci.LAB, adb=modem, uplinks=Mock(side_effect=[{'WIFI': '1'}, {'WIFI': '1', 'MOBILE': '2'}])), \
+                patch.dict(ci.LAB, adb=modem, uplinks=uplinks), \
                 patch('time.sleep'):
             ci.prepare_uplinks()
         self.assertEqual(guard.call_count, 2)
+        self.assertEqual(uplinks.call_count, 4)
         self.assertEqual(modem.call_args_list, [call('emu', 'gsm', 'voice', 'home'), call('emu', 'gsm', 'data', 'home')])
         self.assertEqual(shell.call_args_list, [call('settings put global mobile_data_always_on 1'),
-                         call('settings get global mobile_data_always_on'), call('svc data enable'),
-                         call('svc wifi enable')])
+                         call('settings get global mobile_data_always_on'), call('svc wifi disable'),
+                         call('svc data enable'), call('svc wifi enable')])
+
+    def test_mobile_only_timeout_restores_wifi_and_skips_install(self):
+        with patch.object(ci, 'guard'), patch.object(ci, 'shell', return_value=b'1') as shell, \
+                patch.object(ci, 'radio_state', return_value='fixture'), \
+                patch.dict(ci.LAB, adb=Mock(return_value=b'OK'), uplinks=dict), \
+                patch.object(ci, 'install', self.fail), patch('time.monotonic', side_effect=[0, 61]), \
+                self.assertRaisesRegex(Failure, 'mobile-only'):
+            ci.run(None)
+        shell.assert_called_with('svc wifi enable')
 
     def test_missing_modem_or_foreign_vpn_cannot_reach_install(self):
         for links in ({'WIFI': '1'}, {'VPN': '7', 'WIFI': '1', 'MOBILE': '2'}):
