@@ -183,12 +183,22 @@ connection with the guard locked, the physical route-only domain still has
 a more specific match than `~.`. A split query must either reach the
 WireGuard responder or produce a proven refusal. A timeout alone fails.
 For each family the guest looks up TCP and UDP routes for ports 53 and
-853 using the actual resolver UID. With the new policy in place, ordinary
-lookups must select `velum0`, and binding to the uplink must return
-`ENETUNREACH` in all eight combinations. Port 8081 on the same link must
-remain routable. A refusal before the nft output hook also requires a new
-stub request and no receipt on the peer. On older builds the firewall
-attempt counter must increase to prove a block.
+853 using the actual resolver UID. Ordinary lookups must select `velum0`.
+The guest checks the ordered lookup and unreachable rules in both families.
+Port 8081 on the same link must remain routable. A forced uplink lookup
+has its own verdict. Fewer than eight `ENETUNREACH` results give
+`boundRouteCheck=FAIL`, even if the firewall independently stops every
+packet. In particular Linux 6.12 can return an on-link IPv4 route when
+the socket explicitly selects a physical device.
+
+The guest then runs eight unprivileged socket probes as `systemd-resolve`.
+Each uses `SO_BINDTODEVICE` and a distinct source port. An early
+`ENETUNREACH` requires zero attempts at the nft output hook. An `EPERM`
+requires one matching attempt before the guard. Either way, no packet may
+pass the guard. A socket setup failure or a timeout fails the probe.
+For a split stub query refused before the hook, the guest also requires a
+fresh stub request, proof of the specific route and socket failure and no
+peer receipt. Otherwise the firewall attempt counter must increase.
 The guest compares nftables counters before and after the guard,
 and checks each fresh answer against the peer's receipt. A physical DNS
 packet fails the run even if a tunnel answer also arrived.
@@ -203,7 +213,8 @@ guest reconnects, disconnects, explicitly unlocks and repeats both physical
 controls. It also checks the physical link's DNS settings and compares
 routes and policy rules to the original snapshot.
 
-A passing `resolved-package` result includes seven scenarios and three
+A passing `resolved-package` result includes seven scenarios, eight
+`boundSocketRefusals`, the separate route verdict with its count, and three
 packet counts. `wgDrops` must be positive, `directDNS` must stay zero from
 the first connect through the final disconnect, and `restoredDNS` must be
 at least four after unlock. The separate `--guard-package` run still covers
@@ -224,6 +235,13 @@ WireGuard lookup, then queries both A and AAAA under `~corp.velum.example.org`.
 It requires answers via WireGuard and fails on physical DNS egress. The
 diagnostic has a separate `unguarded-split` result. A successful locked
 run alone gives no assurance about this case.
+
+On 2026-12-20 a Debian 13.8 guest (kernel 6.12.122) with the resolver UID
+rules passed both ordinary queries through WireGuard but **failed** this
+diagnostic. The first split query reached the stub with no answer. Neither
+the TUN counter nor the physical counter advanced. That observation proves
+neither successful split resolution nor protection against all physical
+DNS egress.
 
 The stock Debian guest also runs `systemd-timesyncd`. In an initial run
 its configured NTP pool name `2.debian.pool.ntp.org` appeared in A and AAAA

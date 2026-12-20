@@ -54,6 +54,18 @@ def stage_debs(source, destination, pins):
         (destination / name).write_bytes(data)
 
 
+def resolver_evidence(result):
+    """Keep the route-only finding visible independently of firewall enforcement."""
+    numbers = ('wgDrops', 'directDNS', 'restoredDNS', 'boundRouteENETUNREACH', 'boundSocketRefusals')
+    if any(type(result.get(key)) is not int for key in numbers):
+        return False
+    denied = result['boundRouteENETUNREACH']
+    return (result.get('passed') == RESOLVED_SCENARIOS
+            and result['wgDrops'] >= 1 and result['directDNS'] == 0 and result['restoredDNS'] >= 4
+            and result['boundSocketRefusals'] == 8 and 0 <= denied <= 8
+            and result.get('boundRouteCheck') == ('PASS' if denied == 8 else 'FAIL'))
+
+
 def read_result(log, mode, xray, isolate_time=False):
     lines = log.read_text(errors='replace').splitlines()
     results = [line for line in lines if line.startswith('VELUM_SYSTEMD_RESULT:')]
@@ -68,10 +80,7 @@ def read_result(log, mode, xray, isolate_time=False):
             or mode in ('resolved-package', 'unguarded-split') and result.get('isolatedGuestTime') is not isolate_time
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
             or mode == 'unguarded-split' and result.get('passed') != SPLIT_PROBE_SCENARIOS
-            or mode == 'resolved-package' and (
-                result.get('passed') != RESOLVED_SCENARIOS
-                or any(type(result.get(key)) is not int for key in ('wgDrops', 'directDNS', 'restoredDNS'))
-                or result['wgDrops'] < 1 or result['directDNS'] != 0 or result['restoredDNS'] < 4)):
+            or mode == 'resolved-package' and not resolver_evidence(result)):
         raise SystemExit(f'VM fixture failed, inspect {log}')
     return result
 

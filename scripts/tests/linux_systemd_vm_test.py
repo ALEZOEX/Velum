@@ -74,16 +74,23 @@ class RecoveryVMTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             wrapper['stage_debs'](self.root, self.packages, wrapper['RESOLVED_DEBS'])
         proof = dict(success=True, mode='resolved-package', xray=True, passed=wrapper['RESOLVED_SCENARIOS'],
-                     wgDrops=1, directDNS=0, restoredDNS=4, isolatedGuestTime=False)
-        for update in [{}, dict(passed=proof['passed'][:-1]), dict(passed=wrapper['GUARD_SCENARIOS']),
+                     wgDrops=1, directDNS=0, restoredDNS=4, isolatedGuestTime=False,
+                     boundSocketRefusals=8, boundRouteCheck='FAIL', boundRouteENETUNREACH=4)
+        def verify(data):
+            self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps(data) + '\nGUEST_EXIT:0\n')
+            return self.read(self.log, 'resolved-package', True)
+        for data in [proof, dict(proof, boundRouteCheck='PASS', boundRouteENETUNREACH=8)]:
+            self.assertEqual(verify(data), data)
+        for key in proof:
+            with self.subTest(missing=key), self.assertRaises(SystemExit):
+                verify({k: v for k, v in proof.items() if k != key})
+        for update in [dict(passed=proof['passed'][:-1]), dict(passed=wrapper['GUARD_SCENARIOS']),
                        dict(wgDrops=0), dict(wgDrops=True), dict(directDNS=1), dict(restoredDNS=3),
-                       dict(isolatedGuestTime=True)]:
-            self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **update}) + '\nGUEST_EXIT:0\n')
-            if not update:
-                self.assertEqual(self.read(self.log, 'resolved-package', True), proof)
-            else:
-                with self.assertRaises(SystemExit):
-                    self.read(self.log, 'resolved-package', True)
+                       dict(isolatedGuestTime=True), dict(boundSocketRefusals=7), dict(boundSocketRefusals=9),
+                       dict(boundRouteCheck='PASS'), dict(boundRouteENETUNREACH=8),
+                       dict(boundRouteENETUNREACH=-1), dict(boundRouteENETUNREACH=True)]:
+            with self.subTest(update=update), self.assertRaises(SystemExit):
+                verify({**proof, **update})
 
     def test_separate_unguarded_probe_only_stages_the_selected_inputs(self):
         image = self.root / 'disk.qcow2'
