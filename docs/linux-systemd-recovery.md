@@ -181,8 +181,15 @@ question and returns distinct answers on three listeners.
 The first connection checks ordinary names without the guard. On the next
 connection with the guard locked, the physical route-only domain still has
 a more specific match than `~.`. A split query must either reach the
-WireGuard responder or produce a blocked physical attempt. A timeout alone
-fails. The guest compares nftables counters before and after the guard,
+WireGuard responder or produce a proven refusal. A timeout alone fails.
+For each family the guest looks up TCP and UDP routes for ports 53 and
+853 using the actual resolver UID. With the new policy in place, ordinary
+lookups must select `velum0`, and binding to the uplink must return
+`ENETUNREACH` in all eight combinations. Port 8081 on the same link must
+remain routable. A refusal before the nft output hook also requires a new
+stub request and no receipt on the peer. On older builds the firewall
+attempt counter must increase to prove a block.
+The guest compares nftables counters before and after the guard,
 and checks each fresh answer against the peer's receipt. A physical DNS
 packet fails the run even if a tunnel answer also arrived.
 
