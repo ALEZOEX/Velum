@@ -48,13 +48,38 @@ fi
 mount -t tmpfs -o size=32m,mode=0700 tmpfs /run
 ip link set lo up
 ip -6 addr add 2001:db8:aaaa::1/128 dev lo
+# The emulator modem connects to ::1 with AI_ADDRCONFIG. Check this
+# before booting the AVD and keep the only interface in the lab as lo.
+python3 -IB -c 'import socket as s; assert s.getaddrinfo("::1", 0, s.AF_INET6, s.SOCK_STREAM, 0, s.AI_ADDRCONFIG)'
 python3 -IB -c 'import runpy; runpy.run_path("scripts/test-android-wireguard-peer.py")["isolation"]()'
 python3 -IB scripts/test-android-peer.py --nonce velum-android-test >"$LAB/peer.log" 2>&1 &
 peer=$!
 adb start-server >"$LAB/start-adb.log" 2>&1
 device() { timeout 45 adb -s emulator-5560 "$@"; }
 finish() {
+    local rc=$?
     set +e
+    if (( rc != 0 )) && kill -0 "$engine" 2>/dev/null; then
+        # Report only a fixed category, never an arbitrary window title.
+        device shell dumpsys window 2>/dev/null | awk '
+            /mCurrentFocus=/ {
+                category = "other"
+                if (/Application Not Responding/) category = "ANR"
+                else if (/Application Error/) category = "crash"
+                else if (/app\.velum/) category = "Velum"
+                else if (/com\.android\.systemui/) category = "system-ui"
+                else if (/com\.android\.launcher/) category = "launcher"
+                else if (/com\.android\.documentsui/) category = "picker"
+                else if (/com\.android\.settings/) category = "settings"
+                print "OBSERVED foreground", category
+            }
+            /mShowingLockscreen=true|isStatusBarKeyguard=true/ {locked = 1}
+            END {print "OBSERVED lock screen marker", locked ? "present" : "not seen"}
+        '
+    fi
+    if grep -aq 'Unable to connect character device modem' "$LAB/emu.log"; then
+        echo 'OBSERVED emulator modem character device failure'
+    fi
     timeout 6 adb -s emulator-5560 emu kill >/dev/null 2>&1
     timeout 6 adb kill-server >/dev/null 2>&1
 }
@@ -75,7 +100,8 @@ boot() {
     done
     python3 -IB -c 'import runpy; lab=runpy.run_path("scripts/test-android-vpn.py"); lab["isolation"](); lab["emulator"]()'
     test "$(device shell getprop ro.build.version.sdk | tr -d '\r')" = 34
-    device shell input keyevent 82
+    device shell input keyevent KEYCODE_WAKEUP
+    device shell wm dismiss-keyguard
 }
 boot
 echo 'Ready: fresh offline AOSP API 34'
@@ -93,6 +119,11 @@ done
 boot
 python3 -uIB scripts/test-android-lockdown.py after-reboot
 echo 'PASS new boot ID and post-reboot HTTP4/6 before opening the app'
+# The reboot assertion runs independently of the foreground activity.
+# Return to the home screen of this blank AVD before the first UI tap.
+device shell input keyevent KEYCODE_WAKEUP
+device shell wm dismiss-keyguard
+device shell input keyevent KEYCODE_HOME
 python3 -uIB scripts/test-android-wireguard.py --core bin/sing-box \
     --ndk "$ANDROID_HOME/ndk/28.2.13676358" --handover --outage --crash --force-stop
 python3 -uIB scripts/test-android-lockdown.py revoke

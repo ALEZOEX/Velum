@@ -211,5 +211,12 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -m700 "$ANDROID_AVD_HOME"
           avdmanager create avd --package "$image" --name VelumLab --device pixel_6 <<<no
+          # Match the 360 x 640 dp local fixture and reduce software rendering on hosted KVM.
+          display="$ANDROID_AVD_HOME/VelumLab.avd/config.ini"
+          sed -i -E '/^[[:space:]]*hw\.lcd\.(height|width|density)[[:space:]]*=/d' "$display"
+          printf '\nhw.lcd.height=1280\nhw.lcd.width=720\nhw.lcd.density=320\n' >> "$display"
+          for setting in hw.lcd.height=1280 hw.lcd.width=720 hw.lcd.density=320; do
+            grep -Fxq "$setting" "$display"
+          done
       - name: Verify consent, Always-on, Lockdown and dual-stack traffic offline
         run: bash scripts/test-android-archive-ci.sh

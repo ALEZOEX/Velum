@@ -119,10 +119,31 @@ def enable_lockdown():
     LOCK['wait_until'](lambda: policy() == (b'app.velum', b'1'), 20, 'Lockdown was not enabled')
 
 
+def radio_state():
+    # Keep SIM identifiers, phone numbers and operator details out of CI.
+    def prop(name):
+        return shell('getprop ' + name).strip()
+
+    sim_ready = prop('gsm.sim.state') in (b'READY', b'LOADED')
+    service = prop('gsm.network.type') not in (b'', b'Unknown', b'UNKNOWN')
+    devices = shell('cat /proc/net/dev')
+    return f"simReady={sim_ready} hasRadio={service} ethernet={b'eth0:' in devices}"
+
+
+def register_modem():
+    # Request a home network on the disposable emulator console. A console
+    # acknowledgement alone never counts as a working Android uplink.
+    for kind in ('voice', 'data'):
+        status = LAB['adb']('emu', 'gsm', kind, 'home').splitlines()
+        require(status and status[-1].strip() == b'OK', 'Guest modem could not register ' + kind)
+
+
 def prepare_uplinks():
     # Only the empty hosted AVD. A Wi-Fi connection may otherwise tear
     # down the idle cellular request before the handover test starts.
     guard()
+    print('OBSERVED modem at boot', radio_state(), flush=True)
+    register_modem()
     shell('settings put global mobile_data_always_on 1')
     require(shell('settings get global mobile_data_always_on').strip() == b'1',
             'Could not request an always-on emulated modem')
@@ -134,7 +155,10 @@ def prepare_uplinks():
         require('VPN' not in links, 'Unexpected VPN before installation')
         return {'MOBILE', 'WIFI'} <= links.keys()
 
-    LOCK['wait_until'](online, 60, 'Missing guest Wi-Fi or mobile data before APK installation')
+    try:
+        LOCK['wait_until'](online, 60, 'Missing guest Wi-Fi or mobile data before APK installation')
+    finally:
+        print('OBSERVED modem before APK', radio_state(), flush=True)
     guard()
     print('PASS both emulated uplinks before APK installation', flush=True)
 
