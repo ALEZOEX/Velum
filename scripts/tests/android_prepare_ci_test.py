@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 import zipfile
 
 
@@ -97,15 +97,43 @@ class PrepareTests(unittest.TestCase):
                 ci.enable_lockdown()
             self.assertEqual(taps, ['gear', 'always', 'block'])
 
+    def test_no_radio_changes_without_hosted_isolation_and_empty_guest(self):
+        with patch.object(ci, 'guard', side_effect=Failure('guard')), patch.object(ci, 'shell') as shell:
+            with self.assertRaisesRegex(Failure, 'guard'):
+                ci.prepare_uplinks()
+            shell.assert_not_called()
+
+    def test_both_networks_required_before_installing_and_guest_rechecked(self):
+        with patch.object(ci, 'guard') as guard, patch.object(ci, 'shell', return_value=b'1') as shell, \
+                patch.dict(ci.LAB, uplinks=Mock(side_effect=[{'WIFI': '1'}, {'WIFI': '1', 'MOBILE': '2'}])), \
+                patch('time.sleep'):
+            ci.prepare_uplinks()
+        self.assertEqual(guard.call_count, 2)
+        self.assertEqual(shell.call_args_list, [call('settings put global mobile_data_always_on 1'),
+                         call('settings get global mobile_data_always_on'), call('svc data enable'),
+                         call('svc wifi enable')])
+
+    def test_missing_modem_or_foreign_vpn_cannot_reach_install(self):
+        for links in ({'WIFI': '1'}, {'VPN': '7', 'WIFI': '1', 'MOBILE': '2'}):
+            with patch.object(ci, 'guard'), patch.object(ci, 'shell', return_value=b'1'), \
+                    patch.dict(ci.LAB, uplinks=links.copy), patch.object(ci, 'install', self.fail), \
+                    patch('time.monotonic', side_effect=[0, 61]), self.assertRaises(Failure):
+                ci.run(None)
+
+    def test_transport_diagnostics_do_not_include_network_details(self):
+        state = ci.LAB['uplink_state'](dict(VPN='7', WIFI='5', SSID='secret', under='[5]'))
+        self.assertEqual(state, 'WIFI=True MOBILE=False VPN=True via=WIFI')
+
     def test_only_wifi_underlying_with_mobile_available(self):
         networks = dict(VPN='7', WIFI='5', MOBILE='6', under='[5]')
+        ready = ci.LOCK['ready_networks']
         with patch.dict(ci.LAB, uplinks=networks.copy):
-            self.assertTrue(ci.ready_networks())
+            self.assertTrue(ready())
             networks['under'] = '[6]'
-            self.assertFalse(ci.ready_networks())
+            self.assertFalse(ready())
             networks['under'] = '[5]'
             del networks['MOBILE']
-            self.assertFalse(ci.ready_networks())
+            self.assertFalse(ready())
 
 
 if __name__ == '__main__':

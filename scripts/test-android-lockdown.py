@@ -93,14 +93,16 @@ def wait_restart(old_pid, seconds=90):
         time.sleep(1)
 
 
+def ready_networks():
+    links = lab['uplinks']()
+    return ({'WIFI', 'MOBILE', 'VPN'} <= links.keys() and links.get('under') == '[' + links['WIFI'] + ']')
+
+
 def after_reboot():
     # The Android shell can read /proc/net/dev even on images that deny
     # route netlink dumps. An unreadable list is an error, never zero TUNs.
     wait_restart(None)
-    def online():
-        links = lab['uplinks']()
-        return ({'WIFI', 'MOBILE', 'VPN'} <= links.keys() and links.get('under') == '[' + links['WIFI'] + ']')
-    wait_until(online, 60, 'Missing VPN on Wi-Fi with emulated mobile after reboot')
+    wait_until(ready_networks, 60, 'Missing VPN on Wi-Fi with emulated mobile after reboot')
     ready()
     both()
     lab['expect_tunnels'](1)

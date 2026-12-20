@@ -16,6 +16,16 @@ SILENCE = (b'HTTP4 NO-REPLY closed\nHTTP6 NO-REPLY unreachable\n'
 
 
 class DownloadsTest(unittest.TestCase):
+    def test_timeout_does_not_log_untrusted_ui_text(self):
+        wait = probe.LAB['wait_ui']
+        xml = b'<hierarchy><node package="app.velum" text="private"/><node package="app.velum" text="Ready"/></hierarchy>'
+        with patch.dict(wait.__globals__, shell=lambda *args: xml), \
+                patch('time.monotonic', side_effect=[0, 1, 31]), patch('time.sleep'), \
+                self.assertRaises(Failure) as failure:
+            wait('Ready', 'Connected')
+        self.assertIn('inScope=True expected=[True, False]', str(failure.exception))
+        self.assertNotIn('private', str(failure.exception))
+
     def test_alternative_root_requires_the_expected_system_picker(self):
         wait = probe.LAB['wait_ui']
         xml = b'''<hierarchy>

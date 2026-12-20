@@ -206,6 +206,7 @@ def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, uniq
     require(not alternative_targets or (len(labels) == 1 and resource is None),
             'Alternative UI targets require a single primary label')
     deadline = time.monotonic() + timeout
+    observation = 'no readable hierarchy'
     while time.monotonic() < deadline:
         # A window transition can make the hierarchy temporarily unavailable.
         xml = shell(f'uiautomator dump {UI_FILE} >/dev/null && cat {UI_FILE}; rm -f {UI_FILE}')
@@ -217,7 +218,11 @@ def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, uniq
         nodes = [node for node in root.iter('node')
                  if (node.get('package') != PACKAGE) == system
                  and (package is None or node.get('package') == package)]
-        if alternative_targets or all(any(label(node) == name for node in nodes) for name in labels):
+        # Report only the presence of the requested fixture labels. An
+        # arbitrary visible value may be a profile or credential.
+        found = [any(label(node) == name for node in nodes) for name in labels]
+        observation = f'inScope={bool(nodes)} expected={found}'
+        if alternative_targets or all(found):
             matches = [node for node in nodes if (
                 node.get('resource-id', '').endswith(resource) if resource
                 else label(node) in (labels[0], *alternative_targets))]
@@ -225,7 +230,7 @@ def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, uniq
                 require(not unique or len(matches) == 1, 'Ambiguous UI target')
                 return matches[0]
         time.sleep(.3)
-    raise Failure('Timed out waiting for ' + (resource or ', '.join(labels)))
+    raise Failure('Timed out waiting for ' + (resource or ', '.join(labels)) + ' ' + observation)
 
 
 def tap(node):
@@ -265,6 +270,14 @@ def restore_wifi():
     print('PASS Wi-Fi outage and recovery', flush=True)
 
 
+def uplink_state(links):
+    # Only booleans and known transport names. Never print dumpsys, an
+    # interface identifier, a network name or an arbitrary Android string.
+    via = next((name for name in ('WIFI', 'MOBILE') if name in links
+                and links.get('under') == '[' + links[name] + ']'), 'unknown')
+    return ' '.join(f'{name}={name in links}' for name in ('WIFI', 'MOBILE', 'VPN')) + ' via=' + via
+
+
 def uplinks():
     # API 34 AOSP. Never log dumpsys output (SSIDs and other private data).
     result = {}
@@ -277,6 +290,10 @@ def uplinks():
             result[transport] = number
             if transport == 'VPN':
                 result['under'] = underlying
+    state = uplink_state(result)
+    if state != getattr(uplinks, 'previous', None):
+        print('OBSERVED Android networks', state, flush=True)
+        uplinks.previous = state
     return result
 
 

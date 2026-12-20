@@ -119,21 +119,35 @@ def enable_lockdown():
     LOCK['wait_until'](lambda: policy() == (b'app.velum', b'1'), 20, 'Lockdown was not enabled')
 
 
-def ready_networks():
-    networks = LAB['uplinks']()
-    return ({'WIFI', 'MOBILE', 'VPN'} <= networks.keys()
-            and networks.get('under') == '[' + networks['WIFI'] + ']')
+def prepare_uplinks():
+    # Only the empty hosted AVD. A Wi-Fi connection may otherwise tear
+    # down the idle cellular request before the handover test starts.
+    guard()
+    shell('settings put global mobile_data_always_on 1')
+    require(shell('settings get global mobile_data_always_on').strip() == b'1',
+            'Could not request an always-on emulated modem')
+    shell('svc data enable')
+    shell('svc wifi enable')
+
+    def online():
+        links = LAB['uplinks']()
+        require('VPN' not in links, 'Unexpected VPN before installation')
+        return {'MOBILE', 'WIFI'} <= links.keys()
+
+    LOCK['wait_until'](online, 60, 'Missing guest Wi-Fi or mobile data before APK installation')
+    guard()
+    print('PASS both emulated uplinks before APK installation', flush=True)
 
 
 def run(apk):
-    guard()
+    prepare_uplinks()
     print('Preparing empty hosted VelumLab', flush=True)
     install(apk)
     consent()
     enable_lockdown()
     shell(START)
     LAB['active']('VelumLab')
-    LOCK['wait_until'](ready_networks, 60, 'Expected Wi-Fi VPN with mobile data available')
+    LOCK['wait_until'](LOCK['ready_networks'], 60, 'Expected Wi-Fi VPN with mobile data available')
     LOCK['both']()
     LOCK['ready']()
     shell("run-as app.velum sh -c 'test -s no_backup/vpn-session.json'")
