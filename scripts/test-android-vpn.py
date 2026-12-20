@@ -280,6 +280,8 @@ def uplink_state(links):
     # interface identifier, a network name or an arbitrary Android string.
     via = next((name for name in ('WIFI', 'MOBILE') if name in links
                 and links.get('under') == '[' + links[name] + ']'), 'unknown')
+    if links.get('under') == '[]':
+        via = 'empty'
     return ' '.join(f'{name}={name in links}' for name in ('WIFI', 'MOBILE', 'VPN')) + ' via=' + via
 
 
@@ -287,8 +289,12 @@ def uplinks():
     # API 34 AOSP. Never log dumpsys output (SSIDs and other private data).
     result = {}
     for line in shell('dumpsys connectivity').decode().splitlines():
+        # A registered, CONNECTED VPN can have an empty underlying list
+        # while the old network is gone and the new one is not ready yet.
+        # [] proves neither Wi-Fi nor mobile. Keep the actual network ID
+        # so the outage check can still reject a missing or replaced VPN.
         match = re.search(r'NetworkAgentInfo\{network\{(\d+)\}.*?ni\{(MOBILE|WIFI|VPN)'
-                          r'.*? CONNECTED .*?UnderlyingNetworks: (Null|\[\d+\])', line)
+                          r'.*? CONNECTED .*?UnderlyingNetworks: (Null|\[\d*\])', line)
         if match:
             number, transport, underlying = match.groups()
             require(transport not in result, 'Ambiguous Android network selection')

@@ -137,6 +137,32 @@ class PeerEvidence(unittest.TestCase):
                 self.check(bad, 'outage')
 
 
+class AndroidNetworkIdentity(unittest.TestCase):
+    def observe(self, rows):
+        uplinks = probe.LAB['uplinks']
+        data = '\n'.join('NetworkAgentInfo{network{%s} handle{0} ni{%s[] %s extra: private} '
+                         'nc{[ Transports: VPN UnderlyingNetworks: %s]}}' % row for row in rows)
+        output = StringIO()
+        with patch.dict(uplinks.__globals__, shell=lambda _: data.encode()), redirect_stdout(output):
+            result = uplinks()
+        self.assertNotIn('private', output.getvalue())
+        return result
+
+    def test_empty_underlying_list_preserves_vpn_identity_but_has_no_uplink(self):
+        links = self.observe([('42', 'VPN', 'CONNECTED', '[]')])
+        self.assertEqual(links, {'VPN': '42', 'under': '[]'})
+        self.assertIn('via=empty', probe.LAB['uplink_state'](links))
+        with patch.dict(probe.LAB, uplinks=lambda: dict(links, MOBILE='3', WIFI='2')):
+            self.assertFalse(probe.LOCK['ready_networks']())
+
+    def test_only_a_live_and_unambiguous_network_is_accepted(self):
+        self.assertEqual(self.observe([('42', 'VPN', 'DISCONNECTED', '[]')]), {})
+        self.assertEqual(self.observe([('42', 'VPN', 'CONNECTED', '[1, 2]')]), {})
+        self.assertEqual(self.observe([('42', 'VPN', 'CONNECTED', '[2]')])['under'], '[2]')
+        with self.assertRaisesRegex(Failure, 'Ambiguous'):
+            self.observe([('42', 'VPN', 'CONNECTED', '[]'), ('43', 'VPN', 'CONNECTED', '[2]')])
+
+
 class Outage(unittest.TestCase):
     ready = dict(VPN='42', MOBILE='5', WIFI='6', under='[6]')
     offline = dict(VPN='42', under='Null')
@@ -206,6 +232,13 @@ class Outage(unittest.TestCase):
                          ['traffic', 'system-dns', 'svc data disable', 'svc wifi disable',
                           'outage', 'svc wifi enable', 'svc data enable', 'early-http4',
                           'traffic', 'system-dns'])
+
+    def test_empty_uplink_requires_original_vpn_and_fresh_packets(self):
+        self.exercise(offline=dict(VPN='42', under='[]'))
+        self.assertEqual(self.events.count('traffic'), 2)
+        for offline in (dict(under='[]'), dict(VPN='43', under='[]')):
+            with self.assertRaisesRegex(Failure, 'number or TUN'):
+                self.exercise(offline=offline)
 
     def test_early_reply_does_not_count_as_recovered_traffic(self):
         with self.assertRaisesRegex(Failure, 'No peer traffic for http4'):
