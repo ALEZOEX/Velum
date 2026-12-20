@@ -1,5 +1,6 @@
 """Split DNS on an actual resolved stub. Only for the offline, disposable guest."""
 import contextlib
+import errno
 import hashlib
 import ipaddress
 import json
@@ -12,6 +13,7 @@ import secrets
 import socket
 import struct
 import subprocess
+import sys
 from types import SimpleNamespace
 
 ROOT = Path('/mnt/velum-f2')
@@ -22,6 +24,9 @@ WG = '127.0.0.1'
 CORP = 'corp.velum.example.org'
 TUN_DNS = ['172.28.0.2', 'fdfe:7665:6c75::2']
 CLOCK = 'systemd-timesyncd.service'
+PORT_BASE = 30100
+PROBES = tuple((host, proto, port) for host in (GLOBAL, SPLIT)
+               for proto in ('udp', 'tcp') for port in (53, 853))
 ANSWERS = {
     GLOBAL: {1: '192.0.2.11', 28: '2001:db8::11'},
     SPLIT: {1: '192.0.2.22', 28: '2001:db8::22'},
@@ -232,16 +237,96 @@ def resolver_routes(link, uid, *, connected):
                         denied.append((host, protocol, port))
                         continue
                 assert bound == link, (host, protocol, port, bound)
-    print('DNS bound route denials', link, uid, denied, flush=True)
-    assert len(denied) in (0, 8), 'Incomplete resolver UID restriction'
-    return bool(denied)
+    if connected:
+        # A forced IPv4 oif can select the physical device even after an
+        # unreachable policy rule. Keep the route-only verdict independent
+        # of actual socket delivery with the firewall enabled.
+        verdict = 'PASS' if set(denied) == set(PROBES) else 'FAIL'
+        print(f'DNS bound route ENETUNREACH {verdict} {len(denied)}/8', link, uid, denied, flush=True)
+    return set(denied)
+
+
+def bound_socket(link, index):
+    # This function is called only by the unprivileged guest subprocess.
+    host, proto, port = PROBES[index]
+    family = socket.AF_INET6 if ':' in host else socket.AF_INET
+    kind = socket.SOCK_DGRAM if proto == 'udp' else socket.SOCK_STREAM
+    with socket.socket(family, kind) as sock:
+        # Setup errors (including an EPERM setting SO_BINDTODEVICE) cannot
+        # serve as proof of a blocked connect or send.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, link.encode() + b'\0')
+        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, 16).rstrip(b'\0') == link.encode()
+        sock.bind(('::' if family == socket.AF_INET6 else '0.0.0.0', PORT_BASE + index))
+        sock.settimeout(2)
+        try:
+            if proto == 'udp':
+                sock.sendto(b'velum-dns-probe', (host, port))
+            else:
+                sock.connect((host, port))
+        except TimeoutError:
+            return errno.ETIMEDOUT
+        except OSError as error:
+            return error.errno
+        return 0
+
+
+def probe_child(link, index):
+    if (not __debug__ or Path(__file__).resolve().parent != ROOT
+            or os.environ.get('VELUM_DISPOSABLE_VM') != '1' or not ROOT.is_mount()
+            or not os.statvfs(ROOT).f_flag & os.ST_RDONLY
+            or Path('/run/velum-f2-disposable').read_text().strip() != 'no-host-network'
+            or {n for _, n in socket.if_nameindex()} != {'lo', 'velum0', link}
+            or link != 'f2uplink' or not 0 <= index < len(PROBES)):
+        raise SystemExit('Expected the disposable DNS guest')
+    user = pwd.getpwnam('systemd-resolve')
+    assert 0 < user.pw_uid == os.getuid() == os.geteuid() == Path('/run/systemd/resolve').stat().st_uid
+    assert os.getgid() == user.pw_gid and not os.getgroups()
+    print(bound_socket(link, index))
+
+
+def probe_result(link, uid, index):
+    user = pwd.getpwnam('systemd-resolve')
+    assert user.pw_uid == uid and uid > 0
+    result = subprocess.run([sys.executable, '-IBS', __file__, '--resolver-probe', link, str(index)],
+                            user=uid, group=user.pw_gid, extra_groups=(), cwd='/',
+                            env={'VELUM_DISPOSABLE_VM': '1', 'LC_ALL': 'C'}, timeout=5,
+                            text=True, capture_output=True)
+    if result.returncode or result.stderr.strip():
+        raise RuntimeError(f'Resolver probe setup failed for {PROBES[index]}: {result.stderr.strip()}')
+    return int(result.stdout.strip())
+
+
+def probe_sockets(vm, link, uid):
+    failures = []
+    blocked = {}
+    for index, (host, proto, port) in enumerate(PROBES):
+        chain = 'bound_' + str(index)
+        vm.run('nft', 'add', 'chain', 'inet', 'dns_probe', chain, '{ type filter hook output priority -10; }')
+        vm.run('nft', 'add', 'rule', 'inet', 'dns_probe', chain, 'oifname', link, 'meta', 'skuid', str(uid),
+               'ip6' if ':' in host else 'ip', 'daddr', host, proto, 'sport', str(PORT_BASE + index),
+               proto, 'dport', str(port), 'counter')
+        before = counts(vm)
+        error = probe_result(link, uid, index)
+        after = counts(vm)
+        attempted = after[chain] - before[chain]
+        sent = after['wire'] - before['wire']
+        label = errno.errorcode.get(error, str(error))
+        print('DNS bound socket', host, proto, port, label, 'before guard', attempted, 'wire', sent, flush=True)
+        if sent != 0:
+            raise RuntimeError(f'Physical DNS egress from resolver probe {PROBES[index]}')
+        if (error, attempted) in ((errno.EPERM, 1), (errno.ENETUNREACH, 0)):
+            blocked[PROBES[index]] = label
+        else:
+            failures.append((PROBES[index], label, attempted))
+    assert not failures and len(blocked) == 8, f'Unconfirmed bound DNS refusal: {failures}'
+    return blocked
 
 
 def check_query(kind, expected, blocked, answer, seen, before, after):
     if answer is None:
         assert not seen
         if blocked == 'rpdb':
-            # Only selected between two successful resolver_routes checks.
+            # Only for a proven split-server route and socket rejection.
             # The root test client must still have reached the local stub.
             assert expected == WG and after['stub_root'] > before['stub_root']
         else:
@@ -295,29 +380,56 @@ def probe_unguarded_split(vm):
         raise RuntimeError(f'Physical DNS egress without guard for ~{CORP} ({", ".join(leaks)})')
 
 
-def require_legacy_rules(vm):
-    # Older plans have a standalone inverted dport 53 rule and a separate
-    # endpoint UID selector. A UID + DNS port selector in this isolated lab
-    # must work, even if a later nft drop would hide a bad priority or UID.
+def check_resolver_rules(vm, uid):
+    # Check each family separately. At equal priorities lookup must come
+    # before the terminal action. ip -N can print RTN_UNREACHABLE as 7.
     for family in ('-4', '-6'):
         rules = vm.run('ip', '-N', family, 'rule', 'show').splitlines()
-        assert rules
+        observed = {53: [], 853: []}
         for line in rules:
             fields = line.split()
-            if 'uidrange' in fields and 'dport' in fields:
-                port = fields[fields.index('dport') + 1]
-                assert port not in ('53', '53-53', '853', '853-853'), f'Ineffective resolver rule: {line}'
+            if 'uidrange' not in fields or 'dport' not in fields:
+                continue
+            print('DNS rule', family, line, flush=True)
+            assert fields[:3] == ['27841:', 'from', 'all'], line
+            options = {}
+            selectors = iter(fields[3:])
+            for key in selectors:
+                if key in ('unreachable', '7'):
+                    key, value = 'action', 'unreachable'
+                elif key in ('lookup', 'table', '1'):
+                    assert next(selectors, None) == '27841', line
+                    key, value = 'action', 'lookup'
+                else:
+                    assert key in ('fwmark', 'uidrange', 'dport', 'proto', 'protocol'), line
+                    value = next(selectors, None)
+                    assert value is not None, line
+                    if key == 'fwmark':
+                        mark, _, mask = value.partition('/')
+                        assert int(mark, 0) > 0 and int(mask, 0) == 0, line
+                    if key in ('proto', 'protocol'):
+                        assert value == '251', line
+                assert key not in options, line
+                options[key] = value
+            assert options['uidrange'] == f'{uid}-{uid}', line
+            raw_port = options['dport']
+            assert raw_port in ('53', '53-53', '853', '853-853'), line
+            observed[int(raw_port.split('-')[0])].append(options['action'])
+        assert observed == {53: ['lookup', 'unreachable'], 853: ['lookup', 'unreachable']}, (family, observed)
 
 
 def protected_split(vm, link, uid):
+    check_resolver_rules(vm, uid)
     denied = resolver_routes(link, uid, connected=True)
-    # Older packages only block at the guard's output hook. Keep their
-    # physical attempt counter mandatory whenever RPDB permits that route.
-    if not denied:
-        require_legacy_rules(vm)
-    lookup(vm, True, WG, blocked='rpdb' if denied else 'attempt')
+    blocked = probe_sockets(vm, link, uid)
+    split = (SPLIT, 'udp', 53)
+    early = split in denied and blocked[split] == 'ENETUNREACH'
+    lookup(vm, True, WG, blocked='rpdb' if early else 'attempt')
     assert resolver_routes(link, uid, connected=True) == denied
+    check_resolver_rules(vm, uid)
     check_links(vm, link, True)
+    return {'boundRouteENETUNREACH': len(denied), 'boundRouteCheck': 'PASS' if len(denied) == 8 else 'FAIL',
+            'boundSocketRefusals': len(blocked)}
 
 
 def test_resolved(vm, bundle):
@@ -388,7 +500,7 @@ def test_resolved(vm, bundle):
         assert guard('allow-tun')['tunPresent']
         check_links(vm, link, True)
         lookup(vm, False, WG)
-        protected_split(vm, link, resolver_uid)
+        evidence = protected_split(vm, link, resolver_uid)
         results.append('locked-wireguard-default-and-split-no-direct-dns')
 
         original = vm.invocation(), socket.if_nametoindex('velum0')
@@ -437,4 +549,8 @@ def test_resolved(vm, bundle):
         assert controls >= 4
         results.append('reconnect-disconnect-unlock-restores-split-a-aaaa')
     return {'mode': 'resolved-package', 'passed': results, 'xray': True, 'isolatedGuestTime': isolate_time,
-            'wgDrops': lost, 'directDNS': leaked, 'restoredDNS': controls}
+            'wgDrops': lost, 'directDNS': leaked, 'restoredDNS': controls, **evidence}
+
+
+if __name__ == '__main__' and sys.argv[1:2] == ['--resolver-probe']:
+    probe_child(sys.argv[2], int(sys.argv[3]))
