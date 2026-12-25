@@ -106,10 +106,10 @@ class Directory:
     def close(self):
         os.close(self.fd)
 
-    def exists(self, name):
+    def exists(self, name, *, directory=None):
         try:
-            os.stat(name, dir_fd=self.fd, follow_symlinks=False)
-            return True
+            info = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+            return directory is None or os.path.samestat(info, os.fstat(directory.fd))
         except FileNotFoundError:
             return False
 
@@ -384,10 +384,10 @@ def transact(args, script):
     try:
         parent, units, policies = pin(BASE.parent), pin(UNIT.parent), pin(POLICY.parent)
         config_parent = pin(CONFIG.parent)
-        old_tree = None
+        old_directory = old_tree = None
         if parent.exists(BASE.name):
-            handle, old_tree = tree(BASE)
-            handles.append(handle)
+            old_directory, old_tree = tree(BASE)
+            handles.append(old_directory)
         config = pin(CONFIG) if config_parent.exists(CONFIG.name) else None
         old_unit, old_policy = units.snapshot(UNIT.name), policies.snapshot(POLICY.name)
         old_token = config.snapshot('token') if config else None
@@ -509,7 +509,7 @@ def transact(args, script):
         saved_name = '.velum-backup-' + secrets.token_hex(12)
         os.mkdir(stage_name, 0o700, dir_fd=parent.fd)
         stage = pin(parent.path / stage_name)
-        moved_old = published = config_created = touched = False
+        config_created = touched = False
         recovery = None
         try:
             hashes = {}
@@ -525,14 +525,14 @@ def transact(args, script):
                                        'binary_backup': str(parent.path / saved_name)})
             handles.append(recovery.directory)
             if old_unit is not None:
+                # An interruption during stop may already have taken the service down.
+                touched = was_active
                 systemctl('stop', 'velum.service')
             require_tun_cleanup()
             touched = True
             if old_tree is not None:
                 os.rename(BASE.name, saved_name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
-                moved_old = True
             os.rename(stage_name, BASE.name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
-            published = True
             if config is None:
                 os.mkdir(CONFIG.name, 0o700, dir_fd=config_parent.fd)
                 config_created = True
@@ -557,9 +557,11 @@ def transact(args, script):
                     # disabling after deleting a first-install unit may fail.
                     if not was_enabled and units.exists(UNIT.name):
                         systemctl('disable', 'velum.service')
-                    if published:
+                    # SIGTERM can interrupt either rename after the kernel completed it.
+                    # Identify the pinned directories by inode before removing or moving them.
+                    if parent.exists(BASE.name, directory=stage):
                         remove_tree(parent, BASE.name)
-                    if moved_old:
+                    if old_directory is not None and parent.exists(saved_name, directory=old_directory):
                         os.rename(saved_name, BASE.name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
                     units.restore(UNIT.name, old_unit)
                     policies.restore(POLICY.name, old_policy)
@@ -585,7 +587,7 @@ def transact(args, script):
             clear_recovery(recovery)
             raise
         clear_recovery(recovery)
-        if moved_old:
+        if old_tree is not None:
             try:
                 remove_tree(parent, saved_name)
             except (OSError, InstallError) as error:
