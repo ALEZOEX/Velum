@@ -1,20 +1,60 @@
 #!/usr/bin/env bash
-# Verify each variant independently and reject stale/incorrect version codes.
+# The four-argument check also runs on unsigned CI artifacts. After signing,
+# supply trusted prior releases with --previous to check upgrade continuity.
 set -euo pipefail
-if [[ $# != 4 || ! $1 =~ ^[1-9][0-9]{0,8}$ ]]; then
-  echo "usage: $0 base-code version-name arm64.apk x86_64.apk" >&2
+if [[ ($# != 4 && ($# != 7 || $5 != --previous || -z $6 || -z $7)) ||
+      ! $1 =~ ^[1-9][0-9]{0,8}$ ]]; then
+  echo "usage: $0 base-code version-name arm64.apk x86_64.apk [--previous old-arm64.apk old-x86_64.apk]" >&2
   exit 2
 fi
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tools="${ANDROID_HOME:?}/build-tools/${BUILD_TOOLS:-36.0.0}"
-check() {
-  local abi=$1 offset=$2 apk=$3 expected=$4 version=$5 info
-  python3 -I "$root/scripts/check-android-apk.py" --release --abi "$abi" --dexdump "$tools/dexdump" "$apk"
-  info=$("$tools/aapt" dump badging "$apk")
-  grep -Fq "package: name='app.velum' versionCode='$((expected+offset))' versionName='$version' " <<<"$info"
-  grep -Fxq "native-code: '$abi'" <<<"$info"
-  if grep -q '^application-debuggable' <<<"$info"; then exit 1; fi
-  printf '%s versionCode=%d\n' "$abi" "$((expected+offset))"
+
+fail() {
+  echo "$1" >&2
+  exit 1
 }
-check arm64-v8a 2000 "$3" "$1" "$2"
-check x86_64 4000 "$4" "$1" "$2"
+
+version_code() {
+  local abi=$1 apk=$2 info
+  local package="^package: name='app[.]velum' versionCode='([1-9][0-9]{0,9})' versionName='([^']*)'([[:space:]]|$)"
+  info=$("$tools/aapt" dump badging "$apk") || fail "$apk: cannot read package metadata"
+  [[ ${info%%$'\n'*} =~ $package ]] || fail "$apk: expected app.velum with a numeric versionCode"
+  local code=${BASH_REMATCH[1]} version=${BASH_REMATCH[2]}
+  [[ $# == 2 || $version == "$3" ]] || fail "$apk: unexpected versionName"
+  [[ $(grep '^native-code:' <<<"$info") == "native-code: '$abi'" ]] || fail "$apk: expected only $abi"
+  if grep -q '^application-debuggable' <<<"$info"; then fail "$apk: debuggable package"; fi
+  printf '%s\n' "$code"
+}
+
+# Pin all four APKs to one verified signing certificate, including across ABIs.
+certificate=''
+check_signer() {
+  local apk=$1 report digests
+  local pattern='^Signer #1 certificate SHA-256 digest: ([[:xdigit:]]{64})$'
+  report=$("$tools/apksigner" verify --print-certs "$apk") || fail "$apk: signature verification failed"
+  digests=$(grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' <<<"$report") || fail "$apk: missing certificate digest"
+  [[ $digests =~ $pattern ]] || fail "$apk: expected exactly one SHA-256 signing certificate digest"
+  local digest=${BASH_REMATCH[1],,}
+  [[ -z $certificate || $certificate == "$digest" ]] || fail "$apk: signing certificate mismatch"
+  certificate=$digest
+}
+
+check() {
+  local abi=$1 apk=$2 expected=$3 version=$4 previous=$5 code old
+  python3 -I "$root/scripts/check-android-apk.py" --release --abi "$abi" --dexdump "$tools/dexdump" "$apk"
+  code=$(version_code "$abi" "$apk" "$version")
+  [[ $code == "$expected" ]] || fail "$apk: expected versionCode=$expected"
+  if [[ -n $previous ]]; then
+    old=$(version_code "$abi" "$previous")
+    (( code > old )) || fail "$apk: versionCode=$code must exceed $old for $abi"
+    check_signer "$previous"
+    check_signer "$apk"
+  fi
+  printf '%s versionCode=%d\n' "$abi" "$code"
+}
+check arm64-v8a "$3" "$(($1+2000))" "$2" "${6:-}"
+check x86_64 "$4" "$(($1+4000))" "$2" "${7:-}"
+if [[ $# == 7 ]]; then
+  echo "Verified matching signing certificates and increasing version codes for both ABIs"
+fi
