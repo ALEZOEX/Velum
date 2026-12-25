@@ -227,6 +227,68 @@ func TestEndpointExplicitInterfaceLosesRoute(t *testing.T) {
 	}
 }
 
+func TestEndpointLossDuringHealthCheckDiscardsResult(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		recover bool
+	}{
+		{"unusable route", false},
+		{"uplink recovered before reply", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, pin := observedEndpoint(t)
+			pin.NextDNS = time.Time{}
+			if !tc.recover {
+				pin.IP = netip.MustParseAddr("2001:db8::1") // Cannot use lo.
+				pin.Host, pin.Answers = pin.IP.String(), []netip.Addr{pin.IP}
+			}
+			started, release := make(chan struct{}, 1), make(chan struct{})
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				started <- struct{}{}
+				select {
+				case <-release:
+				case <-t.Context().Done():
+					return
+				}
+				_, _ = w.Write([]byte(`{"delay":7}`))
+			}))
+			t.Cleanup(api.Close)
+			s.apiAddress, s.apiSecret = strings.TrimPrefix(api.URL, "http://"), "session"
+			reply := make(chan *httptest.ResponseRecorder, 1)
+			go func() { reply <- endpointRequest(s, "/v1/check", map[string]any{}) }()
+			awaitF11(t, started, "core health request")
+			signature := pin.InterfaceSignature
+			if tc.recover {
+				pin.InterfaceSignature = "previous-link"
+			}
+			s.observeEndpoint(t.Context())
+			if !pin.NeedsReconnect {
+				t.Error("observer missed the uplink failure")
+			}
+			if tc.recover {
+				pin.InterfaceSignature = signature
+				s.observeEndpoint(t.Context())
+				if pin.NeedsReconnect {
+					t.Error("observer missed uplink recovery")
+				}
+			}
+			close(release)
+			result := awaitF11(t, reply, "health response")
+			if result.Code != http.StatusConflict || s.verified || s.latencyMs != nil || s.state != "running" || s.endpoint != pin {
+				t.Fatalf("stale health result accepted: %d %s", result.Code, result.Body)
+			}
+			next := endpointRequest(s, "/v1/check", map[string]any{})
+			if tc.recover {
+				if next.Code != http.StatusOK || !s.verified || s.latencyMs == nil || *s.latencyMs != 7 {
+					t.Fatalf("fresh check after recovery failed: %d %s", next.Code, next.Body)
+				}
+			} else if next.Code != http.StatusBadRequest || !strings.Contains(next.Body.String(), pin.Message) || len(started) != 0 || s.verified || s.latencyMs != nil {
+				t.Fatalf("check ignored a known route failure: %d %s", next.Code, next.Body)
+			}
+		})
+	}
+}
+
 func TestEndpointLateObservationCannotAffectNewSession(t *testing.T) {
 	s, pin := observedEndpoint(t)
 	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})

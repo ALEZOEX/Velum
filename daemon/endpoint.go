@@ -26,6 +26,7 @@ type endpointPin struct {
 	NextDNS, Expires              time.Time
 	TTL                           time.Duration
 	NeedsReconnect                bool
+	healthEpoch                   uint64
 	Message                       string
 	DNSErrors                     int
 	dnsFailure                    string
@@ -269,7 +270,12 @@ func (s *service) observeEndpoint(ctx context.Context) {
 	if message == "" && !slices.Contains(pin.Answers, pin.IP) {
 		message = "IP endpoint изменился; требуется переподключение. Прежний TUN сохранён, новые IP не используются"
 	}
-	pin.NeedsReconnect = message != ""
+	// A check started before a loss must stay stale even if the same
+	// interface and route have recovered by the time the core replies.
+	if reconnect := message != ""; pin.NeedsReconnect != reconnect {
+		pin.NeedsReconnect = reconnect
+		pin.healthEpoch++
+	}
 	pin.Message = strings.TrimSpace(message + " " + pin.dnsFailure)
 	if pin.NeedsReconnect {
 		s.verified, s.latencyMs = false, nil

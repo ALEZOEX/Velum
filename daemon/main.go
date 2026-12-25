@@ -667,6 +667,15 @@ func (s *service) checkContext(ctx context.Context) error {
 		s.mu.Unlock()
 		return errors.New(failure)
 	}
+	var healthEpoch uint64
+	if pin := s.endpoint; pin != nil {
+		if pin.NeedsReconnect {
+			err := errors.New(pin.Message)
+			s.mu.Unlock()
+			return err
+		}
+		healthEpoch = pin.healthEpoch
+	}
 	s.verified = false
 	s.latencyMs = nil
 	address, secret := s.apiAddress, s.apiSecret
@@ -700,6 +709,9 @@ func (s *service) checkContext(ctx context.Context) error {
 		s.verified, s.latencyMs = false, nil
 		s.publishStatusLocked()
 		return errors.New(failure)
+	}
+	if pin := s.endpoint; pin != nil && pin.healthEpoch != healthEpoch {
+		return context.Canceled
 	}
 	defer s.publishStatusLocked()
 	if err != nil {
