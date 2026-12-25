@@ -66,7 +66,16 @@ class _MobileServersState extends State<MobileServers> {
     }
   }
 
-  void update() => setState(() {});
+  void update() {
+    // The TCP order stays frozen until the batch ends. Rebuild the filtered
+    // list at start and finish, leaving intermediate results to visible rows.
+    if (!probes.running || probes.completed == 0) setState(() {});
+  }
+
+  Widget probeProgress(Widget Function() build) {
+    if (!probes.running) return build();
+    return ListenableBuilder(listenable: probes, builder: (_, _) => build());
+  }
 
   void changeView(VoidCallback change) {
     setState(change);
@@ -132,11 +141,13 @@ class _MobileServersState extends State<MobileServers> {
                         ? null
                         : () => probes.start(profiles),
                     icon: Icon(running ? Icons.stop : Icons.speed),
-                    label: Text(
-                      running
-                          ? 'Стоп · ${probes.completed}/${probes.total}'
-                          : 'Пинг TCP',
-                    ),
+                    label: running
+                        ? probeProgress(
+                            () => Text(
+                              'Стоп · ${probes.completed}/${probes.total}',
+                            ),
+                          )
+                        : const Text('Пинг TCP'),
                   ),
                 ),
                 IconButton(
@@ -210,7 +221,11 @@ class _MobileServersState extends State<MobileServers> {
               ),
             ),
           if (running)
-            LinearProgressIndicator(value: probes.completed / probes.total)
+            probeProgress(
+              () => LinearProgressIndicator(
+                value: probes.completed / probes.total,
+              ),
+            )
           else if (!widget.quickPick && !probes.allowed && stats.total > 0)
             Text(
               client.state == 'offline'
@@ -548,15 +563,18 @@ class _MobileServersState extends State<MobileServers> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           MobileProfileInfo(profile: profile),
-                          if (probes.label(profile) case final label?)
-                            Text(
+                          probeProgress(() {
+                            final label = probes.label(profile);
+                            if (label == null) return const SizedBox.shrink();
+                            return Text(
                               label,
                               style: TextStyle(
                                 color: probes.failed(profile)
                                     ? colors.error
                                     : colors.primary,
                               ),
-                            ),
+                            );
+                          }),
                         ],
                       ),
                       trailing: widget.quickPick

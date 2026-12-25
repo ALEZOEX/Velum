@@ -97,7 +97,10 @@ void main() {
 
   Future<void> byLatency(WidgetTester t) async {
     await tap(t, find.byTooltip('Сортировка'));
-    await tap(t, find.text('По задержке TCP'));
+    await tap(
+      t,
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'По задержке TCP'),
+    );
   }
 
   testWidgets(

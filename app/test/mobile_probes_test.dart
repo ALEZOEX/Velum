@@ -7,6 +7,7 @@ import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/mobile_probes.dart';
+import 'package:velum/mobile_profile_info.dart';
 import 'package:velum/mobile_servers.dart';
 
 class _Socket extends Fake implements Socket {
@@ -100,6 +101,86 @@ void main() {
       await tap(tester, find.text('Стоп · 0/2'));
     },
   );
+
+  for (final (count, byLatency) in [(188, false), (500, true)]) {
+    testWidgets('TCP progress keeps $count filtered rows lazy and selected', (
+      tester,
+    ) async {
+      client.profiles
+        ..clear()
+        ..addAll(
+          List.generate(count, (i) {
+            final id = (count - i).toString().padLeft(3, '0');
+            return parseProfile('socks5://node$id.invalid:1080#Node$id');
+          }),
+        );
+      client.selected = count - 1;
+      await mount(tester);
+      await tester.enterText(find.byType(TextField), 'NODE 1080');
+      await tester.pumpAndSettle();
+      if (byLatency) {
+        await tap(tester, find.byTooltip('Сортировка'));
+        await tap(
+          tester,
+          find.widgetWithText(CheckedPopupMenuItem<String>, 'По задержке TCP'),
+        );
+      }
+      final tiles = find.byType(ListTile);
+      expect(tiles.evaluate().length, inExclusiveRange(0, count));
+      await tap(tester, find.text('Пинг TCP'));
+      expect(network.calls.first, ('node001.invalid', 1080));
+      expect(find.text('Проверка TCP…'), findsWidgets);
+
+      var listBuilds = 0;
+      var detailBuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        if (element.widget is MobileServers) listBuilds++;
+        if (element.widget is MobileProfileInfo) detailBuilds++;
+        previous?.call(element, builtOnce);
+      };
+      try {
+        for (var i = 0; i < 12; i++) {
+          if (i == 1) {
+            network.tasks[i].complete(_Socket());
+          } else {
+            network.tasks[i].completeError(const SocketException('synthetic'));
+          }
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(find.text('Стоп · ${i + 1}/$count'), findsOneWidget);
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      expect((listBuilds, detailBuilds), (0, 0));
+      expect(find.textContaining(' мс'), findsOneWidget);
+      final selected = find.widgetWithText(ListTile, 'Node001');
+      expect(tester.widget<ListTile>(selected).selected, isTrue);
+      expect(tester.widget<ListTile>(tiles.first).selected, isTrue);
+
+      // Changing the filter must still rebuild the list mid-batch.
+      await tester.enterText(find.byType(TextField), 'Node001');
+      await tester.pump();
+      expect(tiles, findsOneWidget);
+      expect(tester.widget<ListTile>(selected).selected, isTrue);
+      expect(find.text('TCP · нет соединения'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump();
+      await tap(tester, find.text('Стоп · 12/$count'));
+      expect(tester.widget<ListTile>(selected).selected, isTrue);
+      expect(client.selected, count - 1);
+      expect(
+        find.textContaining('Ответили 1  ·  Без ответа 11'),
+        findsOneWidget,
+      );
+      if (byLatency) {
+        expect(
+          (tester.widget<ListTile>(tiles.first).title! as Text).data,
+          'Node002',
+        );
+      }
+    });
+  }
 
   testWidgets('TCP action, progress, failure, sorting and UDP exclusion', (
     tester,
