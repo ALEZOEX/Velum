@@ -4,9 +4,9 @@ import 'dart:io';
 import 'route_profiles.dart';
 import 'route_rules.dart';
 
-/// Presets expand into ordinary, ordered rules. No hidden defaults or new
-/// wire fields. A final transport pair takes precedence over legacy direct
-/// exclusions, which remain intact when the user goes back to another profile.
+/// The list preset leaves unmatched traffic to the user's exclusions and
+/// default route. The other presets end in two explicit transport rules
+/// that take precedence over exclusions without changing them.
 enum RoutePreset {
   tunnel(
     'Весь трафик через VPN',
@@ -19,13 +19,18 @@ enum RoutePreset {
   only(
     'Только выбранные через VPN',
     'Укажите IP или CIDR. Остальной TCP и UDP пойдёт напрямую. DNS остаётся через VPN.',
+  ),
+  list(
+    'Правила из списка',
+    'Домены и сети CIDR. Выберите прокси, прямой выход или блокировку.',
   );
 
   const RoutePreset(this.title, this.hint);
   final String title;
   final String hint;
 
-  List<RouteRule> expand(String input) {
+  List<RouteRule> expand(String input, {String listAction = 'proxy'}) {
+    if (this == list) return parseRouteList(input, listAction).rules;
     final values = input
         .split(RegExp(r'[,\s]+'))
         .where((s) => s.isNotEmpty)
