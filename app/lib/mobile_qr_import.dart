@@ -7,12 +7,20 @@ import 'client.dart';
 import 'imports.dart' show parseProfile;
 
 const _channel = MethodChannel('app.velum/vpn');
+// Camera and file selection have separate Android callbacks. A second
+// import dialog can also open while the first is still saving.
+final _qrInProgress = Expando<bool>();
 const _invalid = FormatException(
   'Нужен один QR-код сервера или HTTPS-подписки.',
 );
 final _unsafeDisplay = RegExp(
   r'[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff\ufffd]',
 );
+
+bool get _inBackground {
+  final state = WidgetsBinding.instance.lifecycleState;
+  return state != null && state != AppLifecycleState.resumed;
+}
 
 void _finishConfirmation(BuildContext context, bool accepted) {
   // A second tap can arrive while the confirmation is animating out.
@@ -27,6 +35,22 @@ Future<bool> importMobileQr(
   VelumClient client, {
   bool camera = false,
 }) async {
+  if (!context.mounted || _inBackground || _qrInProgress[client] == true) {
+    return false;
+  }
+  _qrInProgress[client] = true;
+  try {
+    return await _readMobileQr(context, client, camera);
+  } finally {
+    _qrInProgress[client] = null;
+  }
+}
+
+Future<bool> _readMobileQr(
+  BuildContext context,
+  VelumClient client,
+  bool camera,
+) async {
   final route = ModalRoute.of(context);
   if (route?.isCurrent != true) return false;
   final String? text;
@@ -77,11 +101,10 @@ Future<bool> importMobileQr(
   );
   // Android may return the picker result before the app resumes. Check
   // activity at confirmation time, before starting any subscription request.
-  final state = WidgetsBinding.instance.lifecycleState;
   if (confirmed != true ||
       !context.mounted ||
       route?.isCurrent != true ||
-      (state != null && state != AppLifecycleState.resumed)) {
+      _inBackground) {
     return false;
   }
   try {
