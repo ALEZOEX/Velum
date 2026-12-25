@@ -359,14 +359,70 @@ class ResolvedWireTest(unittest.TestCase):
 
     def test_unguarded_probe_reports_both_physical_record_types(self):
         probe = resolved['probe_unguarded_split']
-        with patch.dict(probe.__globals__, counts=lambda vm: {'wire': next(values)},
-                        lookup=lambda *args, **kwargs: self.fail('unexpected DNS path')):
-            values = iter([4, 5, 5, 6])
-            with self.assertRaisesRegex(RuntimeError, r'Physical DNS egress without guard.*\(A, AAAA\)'):
-                probe(None)
-            values = iter([4, 4])
-            with self.assertRaisesRegex(AssertionError, 'unexpected DNS path'):
-                probe(None)
+        with (patch.dict(probe.__globals__, counts=lambda vm: {'wire': next(values)},
+                         resolver_routes=lambda *args, **kwargs: set(),
+                         lookup=lambda *args, **kwargs: self.fail('unexpected DNS path')),
+              redirect_stdout(io.StringIO()) as trace):
+            for counters, labels in [([4, 5, 5, 6], 'A, AAAA'), ([4, 4, 4, 5], 'AAAA'), ([4, 5, 5, 5], 'A')]:
+                values = iter(counters)
+                with self.assertRaisesRegex(RuntimeError, rf'Physical DNS egress without guard.*\({labels}\)'):
+                    probe(None, 'f2uplink', 992)
+        self.assertIn('UDP/53 unbound velum0 bound f2uplink', trace.getvalue())
+
+    def test_unguarded_split_diagnoses_both_stub_failures_even_when_bound_route_denied(self):
+        probe = resolved['probe_unguarded_split']
+        receipts = SimpleNamespace(read_text=lambda: '')
+        calls = []
+
+        def route(host, uid, proto, port, bound=None):
+            calls.append((host, uid, proto, port, bound))
+            if not bound:
+                return 'velum0'
+            return bound if port == 8081 else None
+
+        def receive(size):
+            request = sock.send.call_args.args[0]
+            if request[-4:] == struct.pack('!HH', 1, 1):
+                return request[:2] + bytes.fromhex('8182') + request[4:]
+            raise TimeoutError()
+
+        with (patch.dict(probe.__globals__, resolver_route=route, RECEIPTS=receipts,
+                         counts=lambda vm: dict(wire=4, tunnel=0)),
+              patch('socket.socket') as create, redirect_stdout(io.StringIO()) as trace):
+            sock = create.return_value.__enter__.return_value
+            sock.recv.side_effect = receive
+            with self.assertRaisesRegex(RuntimeError, r'No verified WireGuard answer.*\(A, AAAA\)'):
+                probe(None, 'f2uplink', 992)
+        for port, bound in [(53, None), (53, 'f2uplink'), (8081, 'f2uplink')]:
+            self.assertIn((resolved['SPLIT'], 992, 'udp', port, bound), calls)
+        self.assertIn('UDP/53 unbound velum0 bound ENETUNREACH bound UDP/8081 f2uplink', trace.getvalue())
+        self.assertIn('DNS split 1 SERVFAIL', trace.getvalue())
+        self.assertIn('DNS split 28 timeout', trace.getvalue())
+        self.assertEqual(sock.send.call_count, 2)
+        sock.setsockopt.assert_not_called()
+        sock.connect.assert_called_with(('127.0.0.53', 53))
+
+    def test_unguarded_split_accepts_only_two_verified_answers(self):
+        probe = resolved['probe_unguarded_split']
+
+        def lookup(vm, split, expected, *, kinds):
+            self.assertTrue(split)
+            self.assertEqual(expected, resolved['WG'])
+            checked.extend(kinds)
+            if kinds == (missing,):
+                raise AssertionError()
+
+        with (patch.dict(probe.__globals__, counts=lambda vm: dict(wire=4), lookup=lookup,
+                         resolver_routes=lambda *args, **kwargs: {(resolved['SPLIT'], 'udp', 53)}),
+              redirect_stdout(io.StringIO())):
+            for missing, label in [(1, 'A'), (28, 'AAAA'), (None, None)]:
+                checked = []
+                if missing:
+                    with self.assertRaisesRegex(RuntimeError, rf'No verified WireGuard answer.*\({label}\)'):
+                        probe(None, 'f2uplink', 992)
+                else:
+                    probe(None, 'f2uplink', 992)
+                self.assertEqual(checked, [1, 28])
 
     def test_timeout_needs_evidence_and_no_direct_egress(self):
         before = dict(wire=5, attempt=5, tunnel=0)

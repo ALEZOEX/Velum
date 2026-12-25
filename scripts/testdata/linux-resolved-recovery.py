@@ -438,26 +438,36 @@ def lookup(vm, split, expected, *, blocked=None, kinds=(1, 28)):
             sock.send(request)
             try:
                 answer = parse_response(request, sock.recv(4096))
+                outcome = 'SERVFAIL' if answer is None else answer
             except TimeoutError:
                 answer = None
+                outcome = 'timeout'
         after = counts(vm)
         seen = {line.split()[0] for line in RECEIPTS.read_text().splitlines() if line.endswith(' ' + query.hex())}
-        print('DNS', 'split' if split else 'default', kind, answer, seen, before, after, flush=True)
+        print('DNS', 'split' if split else 'default', kind, outcome, seen, before, after, flush=True)
         check_query(kind, expected, blocked, answer, seen, before, after)
 
 
-def probe_unguarded_split(vm):
+def probe_unguarded_split(vm, link, uid):
+    # Route lookups only. Never send a device-bound test packet without
+    # the guard, and never count a denied route as a successful answer.
+    denied = resolver_routes(link, uid, connected=True)
+    bound = 'ENETUNREACH' if (SPLIT, 'udp', 53) in denied else link
+    print('DNS split UDP/53 unbound velum0 bound', bound, 'bound UDP/8081', link, flush=True)
     leaks = []
+    failed = []
     for kind, label in ((1, 'A'), (28, 'AAAA')):
         wire = counts(vm)['wire']
         try:
             lookup(vm, True, WG, kinds=(kind,))
         except AssertionError:
-            if counts(vm)['wire'] <= wire:
-                raise
+            failed.append(label)
+        if counts(vm)['wire'] > wire:
             leaks.append(label)
     if leaks:
         raise RuntimeError(f'Physical DNS egress without guard for ~{CORP} ({", ".join(leaks)})')
+    if failed:
+        raise RuntimeError(f'No verified WireGuard answer without guard for ~{CORP} ({", ".join(failed)})')
 
 
 def check_resolver_rules(vm, uid):
@@ -534,6 +544,11 @@ def test_resolved(vm, bundle):
     api, guard, ready = lab.install_service(vm, bundle)
     results = []
 
+    def verified_uid():
+        uid = Path('/run/systemd/resolve').stat().st_uid
+        assert uid != 0 and uid == pwd.getpwnam('systemd-resolve').pw_uid
+        return uid
+
     def physical():
         check_links(vm, link, False)
         lookup(vm, False, GLOBAL)
@@ -558,7 +573,7 @@ def test_resolved(vm, bundle):
         lookup(vm, False, WG)
         if (ROOT / 'probe-unguarded-split').is_file():
             no_physical_dns(vm, wire, 'unguarded connect and ordinary queries')
-            probe_unguarded_split(vm)
+            probe_unguarded_split(vm, link, verified_uid())
             assert api('disconnect', {})['state'] == 'disconnected'
             clean()
             no_physical_dns(vm, wire, 'unguarded split queries and disconnect')
@@ -569,8 +584,7 @@ def test_resolved(vm, bundle):
         no_physical_dns(vm, wire, 'unguarded connect, ordinary queries and disconnect')
         results.append('wireguard-default-a-aaaa-without-guard')
 
-        resolver_uid = Path('/run/systemd/resolve').stat().st_uid
-        assert resolver_uid != 0 and resolver_uid == pwd.getpwnam('systemd-resolve').pw_uid
+        resolver_uid = verified_uid()
         resolver_routes(link, resolver_uid, connected=False)
         assert guard('enable', '--confirm-network-lock', '--interface', link, '--protocol',
                      'udp', '--endpoint', GLOBAL, '--port', '51820')['state'] == 'locked'
