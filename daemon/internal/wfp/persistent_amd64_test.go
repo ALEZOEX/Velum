@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"unsafe"
 )
@@ -79,17 +80,17 @@ func TestPersistentApplicationJournal(t *testing.T) {
 	for _, slot := range []int{block4, block6} {
 		f := p.filter(slot)
 		if f.layer != []guid{{}, connect4, connect6}[slot] || f.action.kind != actionBlock ||
-			f.flags != 1 || f.count != 1 || f.conditions.field != appID || !p.matchesFilter(slot, f) {
+			f.flags != 1 || f.count != 1 || f.conditions.field != appID || p.checkFilter(slot, f) != nil {
 			t.Fatalf("unsafe persistent filter in slot %d", slot)
 		}
 		// Native BFE readback on the hosted Windows VM.
 		f.flags = 0x41
-		if !p.matchesFilter(slot, f) {
+		if p.checkFilter(slot, f) != nil {
 			t.Fatal("indexed persistent filter rejected")
 		}
 		for _, flags := range []uint32{0x40, 0x61, 0x43, 0x45, 0x49, 0x80000041} {
 			f.flags = flags
-			if p.matchesFilter(slot, f) {
+			if p.checkFilter(slot, f) == nil {
 				t.Fatalf("accepted unsafe flags %#x", flags)
 			}
 		}
@@ -108,7 +109,7 @@ func TestPersistentApplicationJournal(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if p.matchesLayer(q.layer()) || p.matchesFilter(block4, q.filter(block4)) || p.tag == q.tag {
+			if p.matchesLayer(q.layer()) || p.checkFilter(block4, q.filter(block4)) == nil || p.tag == q.tag {
 				t.Fatal("foreign journal accepted")
 			}
 			if (p.keys == q.keys) != (tc.app == &fixture) {
@@ -137,10 +138,38 @@ func TestPersistentApplicationJournal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := p.filter(block4)
 			tc.change(f)
-			if p.matchesFilter(block4, f) {
+			if p.checkFilter(block4, f) == nil {
 				t.Fatal("altered filter accepted")
 			}
 		})
+	}
+}
+
+func TestFilterReadbackMetadata(t *testing.T) {
+	p, err := newPolicy(&fixture, &label, "S-1-5-21-1", "17/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slot := range []int{block4, block6} {
+		f := p.filter(slot)
+		// Readback adds runtime metadata. Only the first half of the context
+		// union is part of rawContext. Neither field identifies the owner.
+		weight := uint64(1)
+		f.flags |= filterIndexed
+		f.id = 1<<32 + uint64(slot)
+		f.effectiveWeight = value0{fwpUint64, unsafe.Pointer(&weight)}
+		f.context[1] = ^uint64(0)
+		if err := p.checkFilter(slot, f); err != nil {
+			t.Fatalf("rejected readback in slot %d: %v", slot, err)
+		}
+	}
+	for _, ids := range [][objectCount]uint64{{0, 0, 2}, {0, 1, 0}, {0, 1, 1}} {
+		if checkDropIDs(ids) == nil {
+			t.Fatalf("ambiguous drop attribution for %v", ids)
+		}
+	}
+	if err := checkDropIDs([objectCount]uint64{0, 1, 1<<32 + 1}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -187,7 +216,7 @@ type journalPolicy interface {
 	layer() *subLayer0
 	filter(int) *filter0
 	matchesLayer(*subLayer0) bool
-	matchesFilter(int, *filter0) bool
+	checkFilter(int, *filter0) error
 }
 
 type journalStore struct {
@@ -200,8 +229,11 @@ func (s *journalStore) lookup(slot int) (bool, error) {
 	if err != nil || !ok {
 		return ok, err
 	}
-	if slot == subLayer && !s.expected.matchesLayer(s.installed.layer()) ||
-		slot != subLayer && !s.expected.matchesFilter(slot, s.installed.filter(slot)) {
+	if slot != subLayer {
+		if err := s.expected.checkFilter(slot, s.installed.filter(slot)); err != nil {
+			return false, err
+		}
+	} else if !s.expected.matchesLayer(s.installed.layer()) {
 		return false, errors.New("generation mismatch")
 	}
 	return true, nil
@@ -226,9 +258,12 @@ func TestPersistentRefusesAlteredLastFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, alter := range map[string]func(*filter0){
-		"filter type":     func(f *filter0) { f.action.filterType = testKey },
-		"raw context":     func(f *filter0) { f.context[0] = 1 },
-		"missing journal": func(f *filter0) { f.providerData = byteBlob{} },
+		"action.filterType": func(f *filter0) { f.action.filterType = testKey },
+		"rawContext":        func(f *filter0) { f.context[0] = 1 },
+		"providerData":      func(f *filter0) { f.providerData = byteBlob{} },
+		"weight value":      func(f *filter0) { *(*uint64)(f.weight.data) = 2 },
+		"App ID fieldKey":   func(f *filter0) { f.conditions.field = localInterface },
+		"App ID value":      func(f *filter0) { f.conditions.value.data = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, op := range []operation{verify, removePublished, recoverPolicy, publish} {
@@ -239,7 +274,7 @@ func TestPersistentRefusesAlteredLastFilter(t *testing.T) {
 					want = append(want, "add0", "add1", "add2", "read0", "read1", "read2")
 				}
 				s := &journalStore{simulatedStore{mask: mask}, alteredLastFilter{p, alter}, p}
-				if err := transact(t.Context(), s, op); err == nil || s.mask != mask ||
+				if err := transact(t.Context(), s, op); err == nil || !strings.Contains(err.Error(), name) || s.mask != mask ||
 					!reflect.DeepEqual(s.calls, append(want, "abort")) {
 					t.Errorf("operation %d failed to reject altered IPv6 filter: %v (%v)", op, s.calls, err)
 				}
@@ -272,7 +307,7 @@ func TestHostedRecoveryRequiresPublishingImage(t *testing.T) {
 				t.Fatal("changing the image or attempt hid the old objects")
 			}
 			for _, slot := range []int{block4, block6} {
-				if expected.matchesFilter(slot, installed.filter(slot)) {
+				if expected.checkFilter(slot, installed.filter(slot)) == nil {
 					t.Fatalf("filter %d accepted a different generation", slot)
 				}
 			}

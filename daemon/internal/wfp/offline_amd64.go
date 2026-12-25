@@ -34,9 +34,9 @@ func (p loopbackPolicy) filter(slot int) *filter0 {
 	return f
 }
 
-func (p loopbackPolicy) matchesFilter(slot int, f *filter0) bool {
+func (p loopbackPolicy) checkFilter(slot int, f *filter0) error {
 	if p.luid == 0 || f == nil || f.conditions == nil || f.count != 2 {
-		return false
+		return errors.New("expected both App ID and loopback conditions")
 	}
 	conditions := unsafe.Slice(f.conditions, f.count)
 	app, link := &conditions[0], &conditions[1]
@@ -45,12 +45,12 @@ func (p loopbackPolicy) matchesFilter(slot int, f *filter0) bool {
 	}
 	if link.field != localInterface || link.match != matchEqual || link.value.kind != fwpUint64 ||
 		link.value.data == nil || *(*uint64)(link.value.data) != p.luid {
-		return false
+		return fmt.Errorf("loopback condition mismatch (fieldMatch=%t matchType=%d valueType=%d)", link.field == localInterface, link.match, link.value.kind)
 	}
 	// Reuse the full original ownership, action, weight and App ID checks.
 	single := *f
 	single.count, single.conditions = 1, app
-	return p.policy.matchesFilter(slot, &single)
+	return p.policy.checkFilter(slot, &single)
 }
 
 // No CI aliases, implicit fallback or hosted context are accepted here.

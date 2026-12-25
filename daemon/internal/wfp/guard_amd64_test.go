@@ -185,6 +185,8 @@ func TestWindowsX64Layout(t *testing.T) {
 		"condition":         {unsafe.Sizeof(condition0{}), 40},
 		"condition.match":   {unsafe.Offsetof(condition0{}.match), 16},
 		"condition.value":   {unsafe.Offsetof(condition0{}.value), 24},
+		"action":            {unsafe.Sizeof(action0{}), 20},
+		"action.filterType": {unsafe.Offsetof(action0{}.filterType), 4},
 		"filter":            {unsafe.Sizeof(filter0{}), 200},
 		"filter.layer":      {unsafe.Offsetof(filter0{}.layer), 64},
 		"filter.subLayer":   {unsafe.Offsetof(filter0{}.subLayer), 80},

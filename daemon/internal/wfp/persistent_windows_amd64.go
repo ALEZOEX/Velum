@@ -28,7 +28,7 @@ type nativePolicy struct {
 	plan    *policy
 	filters interface {
 		filter(int) *filter0
-		matchesFilter(int, *filter0) bool
+		checkFilter(int, *filter0) error
 	}
 	sid                 *windows.SID
 	sd                  *windows.SECURITY_DESCRIPTOR
@@ -87,12 +87,15 @@ func (s *nativePolicy) lookup(slot int) (bool, error) {
 				l.key == want.key, l.flags, l.provider != nil, l.provider != nil && *l.provider == (guid{}), l.weight,
 				l.providerData.size, sameBlob(&l.providerData, &want.providerData))
 		}
-	} else if f := (*filter0)(object); !s.filters.matchesFilter(slot, f) {
-		want := s.filters.filter(slot)
-		return false, fmt.Errorf("foreign WFP filter: keyMatch=%t layerMatch=%t flags=%#x provider=%t action=%#x weightType=%d conditions=%d dataSize=%d stampMatch=%t",
-			f.key == want.key, f.layer == want.layer && f.subLayer == want.subLayer, f.flags, f.provider != nil,
-			f.action.kind, f.weight.kind, f.count, f.providerData.size, sameBlob(&f.providerData, &want.providerData))
 	} else {
+		f := (*filter0)(object)
+		if err := s.filters.checkFilter(slot, f); err != nil {
+			family := "IPv4"
+			if slot == block6 {
+				family = "IPv6"
+			}
+			return false, fmt.Errorf("WFP %s filter readback: %w", family, err)
+		}
 		s.ids[slot] = f.id
 	}
 	return true, nil
@@ -296,6 +299,11 @@ func selfPolicySession(ctx context.Context, op operation, run string, loopback u
 	}
 	defer func() { err = errors.Join(err, s.close()); runtime.KeepAlive(s) }()
 	if err = transact(ctx, s, op); err == nil && afterCommit != nil {
+		if op == verify {
+			if err = checkDropIDs(s.ids); err != nil {
+				return err
+			}
+		}
 		afterCommit(s)
 	}
 	return err

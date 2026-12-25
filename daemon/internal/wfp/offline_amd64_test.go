@@ -78,8 +78,8 @@ func TestOfflineLoopbackOnly(t *testing.T) {
 	p := offlineFixture(t, "ticket", [32]byte{1}, testLUID)
 	for _, slot := range []int{block4, block6} {
 		f := p.filter(slot)
-		if f.count != 2 || !p.matchesFilter(slot, f) || p.policy.matchesFilter(slot, f) ||
-			p.matchesFilter(slot, p.policy.filter(slot)) {
+		if f.count != 2 || p.checkFilter(slot, f) != nil || p.policy.checkFilter(slot, f) == nil ||
+			p.checkFilter(slot, p.policy.filter(slot)) == nil {
 			t.Fatal("hosted and offline policy scopes were interchangeable")
 		}
 		conditions := unsafe.Slice(f.conditions, f.count)
@@ -89,7 +89,7 @@ func TestOfflineLoopbackOnly(t *testing.T) {
 			t.Fatal("missing exact loopback LUID")
 		}
 		conditions[0], conditions[1] = conditions[1], conditions[0]
-		if !p.matchesFilter(slot, f) {
+		if p.checkFilter(slot, f) != nil {
 			t.Fatal("refused identical conditions returned in another order")
 		}
 		other := testLUID + 1
@@ -98,7 +98,7 @@ func TestOfflineLoopbackOnly(t *testing.T) {
 			{localInterface, matchEqual, value0{fwpUint64, unsafe.Pointer(&other)}},
 		} {
 			conditions[0] = invalid
-			if p.matchesFilter(slot, f) {
+			if p.checkFilter(slot, f) == nil {
 				t.Fatal("accepted a missing, repeated or altered interface condition")
 			}
 		}

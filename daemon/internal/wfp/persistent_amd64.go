@@ -80,20 +80,66 @@ func (p *policy) matchesLayer(l *subLayer0) bool {
 		l.weight == want.weight && sameBlob(&l.providerData, &want.providerData)
 }
 
-func (p *policy) matchesFilter(slot int, f *filter0) bool {
-	// BFE returned PERSISTENT | INDEXED on the hosted VM. Only
-	// indexing may differ. Without HAS_PROVIDER_CONTEXT only the first
-	// uint64 of the context union is defined (rawContext).
+// Diagnose readback at the check that rejected it. Never print the App ID,
+// provider data, context contents or GUIDs from an unrecognized object.
+func (p *policy) checkFilter(slot int, f *filter0) error {
 	want := p.filter(slot)
-	if f == nil || f.key != want.key || f.layer != want.layer || f.subLayer != want.subLayer ||
-		(f.flags&^filterIndexed) != persistent || f.provider != nil || !sameBlob(&f.providerData, &want.providerData) ||
-		f.action != (action0{kind: actionBlock}) || f.context[0] != 0 || f.count != 1 || f.conditions == nil ||
-		f.weight.kind != fwpUint64 || f.weight.data == nil || *(*uint64)(f.weight.data) != 1 {
-		return false
+	switch {
+	case f == nil:
+		return errors.New("missing filter")
+	case f.key != want.key:
+		return errors.New("filterKey mismatch")
+	case f.layer != want.layer:
+		return errors.New("layerKey mismatch")
+	case f.subLayer != want.subLayer:
+		return errors.New("subLayerKey mismatch")
+	case f.flags&^filterIndexed != persistent:
+		// Hosted BFE returned PERSISTENT | INDEXED. Only indexing may differ.
+		return fmt.Errorf("unexpected flags %#x", f.flags)
+	case f.provider != nil:
+		return errors.New("unexpected providerKey")
+	case !sameBlob(&f.providerData, &want.providerData):
+		return fmt.Errorf("providerData mismatch (size %d)", f.providerData.size)
+	case f.action.kind != actionBlock:
+		return fmt.Errorf("unexpected action.type %#x", f.action.kind)
+	case f.action.filterType != (guid{}):
+		return errors.New("action.filterType mismatch")
+	case f.context[0] != 0:
+		// Only rawContext is defined without HAS_PROVIDER_CONTEXT.
+		return errors.New("unexpected rawContext")
+	case f.count != 1 || f.conditions == nil:
+		return fmt.Errorf("expected one App ID condition (count %d, present %t)", f.count, f.conditions != nil)
+	case f.weight.kind != fwpUint64 || f.weight.data == nil:
+		return fmt.Errorf("invalid weight (type %d, present %t)", f.weight.kind, f.weight.data != nil)
+	case *(*uint64)(f.weight.data) != 1:
+		return errors.New("weight value mismatch")
 	}
 	c := f.conditions
-	return c.match == matchEqual && c.field == appID && c.value.kind == fwpByteBlob &&
-		sameBlob((*byteBlob)(c.value.data), p.app)
+	switch {
+	case c.field != appID:
+		return errors.New("App ID fieldKey mismatch")
+	case c.match != matchEqual:
+		return fmt.Errorf("unexpected App ID matchType %d", c.match)
+	case c.value.kind != fwpByteBlob:
+		return fmt.Errorf("unexpected App ID value type %d", c.value.kind)
+	case !sameBlob((*byteBlob)(c.value.data), p.app):
+		return errors.New("App ID value mismatch")
+	}
+	return nil
+}
+
+// BFE supplies filterId on readback. Only use fresh, unambiguous IDs to
+// attribute drop events. They are not ownership keys for recovery.
+func checkDropIDs(ids [objectCount]uint64) error {
+	switch {
+	case ids[block4] == 0:
+		return errors.New("missing IPv4 WFP filterId")
+	case ids[block6] == 0:
+		return errors.New("missing IPv6 WFP filterId")
+	case ids[block4] == ids[block6]:
+		return errors.New("duplicate IPv4 and IPv6 WFP filterId")
+	}
+	return nil
 }
 
 type operation int
