@@ -86,6 +86,16 @@ func decodeTUNConfig(path string) (map[string]any, error) {
 	}
 	return cfg, nil
 }
+
+// The daemon closes the lifeline and then sends SIGINT. EOF must cancel
+// work without restoring default signal handling while the supervisor is
+// still waiting for the core and recovering its TUN journal.
+func tunSupervisorContext() (ctx context.Context, parentGone, stopSignals context.CancelFunc) {
+	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, parentGone = context.WithCancel(signals)
+	return ctx, parentGone, stopSignals
+}
+
 func superviseTUN(core, path string) (result error) {
 	// Pdeathsig is tied to the spawning OS thread. Keep that thread alive for
 	// the complete core lifetime; the supervisor itself has no Pdeathsig.
@@ -101,9 +111,9 @@ func superviseTUN(core, path string) (result error) {
 			_ = json.NewEncoder(ready).Encode(report)
 		}
 	}()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	go func() { _, _ = io.Copy(io.Discard, os.Stdin); cancel() }() // EOF also detects SIGKILL of velumd.
+	ctx, parentGone, stopSignals := tunSupervisorContext()
+	defer stopSignals()
+	go func() { _, _ = io.Copy(io.Discard, os.Stdin); parentGone() }() // EOF also detects SIGKILL of velumd.
 	lease, e := acquireTUNLease()
 	if e != nil {
 		return e
