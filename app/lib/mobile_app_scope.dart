@@ -269,60 +269,91 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     ),
   );
 
-  Widget appFilters(int hidden, bool empty) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 16),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          children: [
-            Text('Выбрано ${selected.length} из $limit'),
-            FilterChip(
-              label: const Text(
-                'Показать выбранные',
-                softWrap: true,
-                maxLines: 3,
-              ),
-              selected: onlySelected,
-              onSelected: saving || selected.isEmpty && !onlySelected
-                  ? null
-                  : (value) =>
-                        updateFilter(onlyChecked: value, clearSearch: true),
+  Widget appFilters(int hidden, bool empty) {
+    final compact =
+        MediaQuery.sizeOf(context).width <
+        MediaQuery.textScalerOf(context).scale(14) * 16;
+    final enabled = !saving && (selected.isNotEmpty || onlySelected);
+    final count = 'Выбрано ${selected.length} из $limit';
+    final hiddenCount = 'Скрыто выбранных приложений — $hidden';
+    void toggle() =>
+        updateFilter(onlyChecked: !onlySelected, clearSearch: true);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (compact)
+            Row(
+              children: [
+                Expanded(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      'Выбрано ${selected.length}/$limit${hidden > 0 ? '\nСкрыто $hidden' : ''}',
+                      semanticsLabel: hidden > 0
+                          ? '$count. $hiddenCount'
+                          : count,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: onlySelected
+                      ? 'Показать все приложения'
+                      : 'Показать выбранные',
+                  isSelected: onlySelected,
+                  icon: const Icon(Icons.filter_list),
+                  selectedIcon: const Icon(Icons.filter_list_off),
+                  onPressed: enabled ? toggle : null,
+                ),
+              ],
+            )
+          else ...[
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                Text(count),
+                FilterChip(
+                  label: const Text(
+                    'Показать выбранные',
+                    softWrap: true,
+                    maxLines: 3,
+                  ),
+                  selected: onlySelected,
+                  onSelected: enabled ? (_) => toggle() : null,
+                ),
+              ],
             ),
+            if (hidden > 0)
+              Semantics(liveRegion: true, child: Text(hiddenCount)),
           ],
-        ),
-        if (hidden > 0)
-          Semantics(
-            liveRegion: true,
-            child: Text('Скрыто выбранных приложений — $hidden'),
-          ),
-        if (selected.length >= limit)
-          const Text(
-            'Чтобы выбрать другое приложение, сначала снимите одну отметку.',
-          ),
-        const Divider(),
-        if (empty) ...[
-          Text(
-            apps.isEmpty
-                ? 'Нет доступных приложений'
-                : onlySelected && selected.isEmpty
-                ? 'Нет выбранных приложений'
-                : 'Нет подходящих приложений',
-          ),
-          if (apps.isNotEmpty)
-            TextButton(
-              onPressed: saving
-                  ? null
-                  : () => updateFilter(onlyChecked: false, clearSearch: true),
-              child: const Text('Сбросить фильтры'),
+          if (selected.length >= limit)
+            const Text(
+              'Чтобы выбрать другое приложение, сначала снимите одну отметку.',
             ),
+          const Divider(),
+          if (empty) ...[
+            Text(
+              apps.isEmpty
+                  ? 'Нет доступных приложений'
+                  : onlySelected && selected.isEmpty
+                  ? 'Нет выбранных приложений'
+                  : 'Нет подходящих приложений',
+            ),
+            if (apps.isNotEmpty)
+              TextButton(
+                onPressed: saving
+                    ? null
+                    : () => updateFilter(onlyChecked: false, clearSearch: true),
+                child: const Text('Сбросить фильтры'),
+              ),
+          ],
         ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   Widget appTile(BuildContext context, _App app) {
     final checked = selected.contains(app.name);

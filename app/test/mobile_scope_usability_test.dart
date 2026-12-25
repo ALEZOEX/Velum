@@ -197,8 +197,19 @@ void main() {
     expect(tile(249), findsNothing);
     await t.enterText(find.byType(TextField), 'app249');
     await t.pumpAndSettle();
-    await tapRow(t, 249);
+    expect(find.byType(TextField).hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Показать выбранные').hitTestable(), findsOneWidget);
+    expect(tile(249).hitTestable(), findsOneWidget);
+    await t.tap(tile(249));
+    await t.pumpAndSettle();
     expect(t.widget<CheckboxListTile>(tile(249)).value, isTrue);
+    await t.tap(find.byTooltip('Показать выбранные'));
+    await t.pumpAndSettle();
+    expect(
+      find.byTooltip('Показать все приложения').hitTestable(),
+      findsOneWidget,
+    );
+    expect(tile(0).hitTestable(), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
