@@ -5,6 +5,12 @@ import 'xray_subscription.dart';
 
 const maxImportBytes = 1024 * 1024;
 const maxProfiles = 500;
+final _lineBreaks = RegExp(r'[\r\n\u0085\u2028\u2029]+');
+
+// Uri.tryParse may percent-encode subsequent rows into the path of a
+// leading HTTPS link. A list must never become a subscription request.
+Uri? singleImportUri(String payload) =>
+    _lineBreaks.hasMatch(payload) ? null : Uri.tryParse(payload);
 
 bool _isJson(String value) => value.startsWith('[') || value.startsWith('{');
 
@@ -31,7 +37,7 @@ String unwrapImport(String input) {
     if (!value.contains('://')) {
       try {
         value = Uri.decodeComponent(value);
-      } on FormatException {
+      } catch (_) {
         throw const FormatException('Неверная кодировка deep link.');
       }
     }
@@ -47,7 +53,20 @@ String unwrapImport(String input) {
   return value;
 }
 
-Profile parseProfile(String input, {String? subscriptionId}) {
+String _profileName(Uri uri, String fallback) {
+  if (uri.fragment.isEmpty) return fallback;
+  try {
+    return Uri.decodeComponent(uri.fragment);
+  } catch (_) {
+    return uri.fragment;
+  }
+}
+
+Profile parseProfile(
+  String input, {
+  String? subscriptionId,
+  bool retainLegacy = false,
+}) {
   var raw = input.trim();
   if (raw.length > 16384) {
     throw const FormatException('Ссылка сервера слишком длинная.');
@@ -58,9 +77,12 @@ Profile parseProfile(String input, {String? subscriptionId}) {
   }
   if (isVmessJson(uri)) {
     try {
-      final data = jsonDecode(
-        utf8.decode(base64.decode(base64.normalize(raw.substring(8)))),
-      ) as Map<String, dynamic>;
+      if (!uri.hasAuthority) throw const FormatException();
+      raw = 'vmess://${raw.substring(8)}';
+      final data = decodeVmessJson(
+        raw,
+        retainLegacy: retainLegacy && !uri.hasFragment,
+      );
       final host = data['add'];
       final port = int.tryParse('${data['port']}');
       if (host is! String ||
@@ -76,7 +98,7 @@ Profile parseProfile(String input, {String? subscriptionId}) {
           : host;
       return Profile(
         raw,
-        name,
+        _profileName(uri, name),
         id: _profileId(raw, subscriptionId),
         subscriptionId: subscriptionId,
       );
@@ -84,7 +106,9 @@ Profile parseProfile(String input, {String? subscriptionId}) {
       throw const FormatException('Некорректная VMess Base64 JSON-ссылка.');
     }
   }
-  if (uri.scheme == 'ss' && !uri.hasPort && !raw.contains('@')) {
+  if (uri.scheme == 'ss' &&
+      !uri.hasPort &&
+      !raw.split('#').first.contains('@')) {
     try {
       final fragmentIndex = raw.indexOf('#');
       final encoded = raw.substring(
@@ -112,7 +136,7 @@ Profile parseProfile(String input, {String? subscriptionId}) {
         'https',
       ].contains(uri.scheme) ||
       uri.host.isEmpty ||
-      !uri.hasPort ||
+      !hasProfilePort(raw, uri) ||
       uri.port < 1 ||
       uri.port > 65535) {
     throw const FormatException(
@@ -123,24 +147,32 @@ Profile parseProfile(String input, {String? subscriptionId}) {
       uri.userInfo.isEmpty) {
     throw const FormatException('В ссылке отсутствуют учётные данные.');
   }
+  // Only HTTP(S) links with an explicit default port reach this branch.
+  // Do not mistake unrelated URL parameters for supported proxy settings.
+  if (!uri.hasPort && uri.hasQuery) {
+    const aliases = {'sni', 'servername', 'server_name', 'peer'};
+    try {
+      for (final entry in uri.queryParametersAll.entries) {
+        final key = entry.key;
+        final supported = uri.scheme == 'https'
+            ? aliases.contains(key.toLowerCase())
+            : key == 'sni';
+        if (entry.value.length != 1 || !supported) {
+          throw const FormatException();
+        }
+      }
+    } catch (_) {
+      throw const FormatException('Неподдерживаемые параметры HTTP-прокси.');
+    }
+  }
   if (uri.scheme == 'vmess' &&
       !RegExp(r'^[0-9a-fA-F]{32}$')
           .hasMatch(uri.userInfo.replaceAll('-', ''))) {
     throw const FormatException('Некорректный UUID VMess.');
   }
-  String name;
-  if (uri.fragment.isEmpty) {
-    name = uri.host;
-  } else {
-    try {
-      name = Uri.decodeComponent(uri.fragment);
-    } catch (_) {
-      name = uri.fragment;
-    }
-  }
   return Profile(
     raw,
-    name,
+    _profileName(uri, uri.host),
     id: _profileId(raw, subscriptionId),
     subscriptionId: subscriptionId,
   );
@@ -193,10 +225,11 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
   final json = _isJson(payload);
   final lines = json
       ? xrayLinks(payload)
-      : const LineSplitter()
-            .convert(payload)
+      : payload
+            .split(_lineBreaks)
             .map((s) => s.trim())
             .where((s) => s.isNotEmpty && !s.startsWith('#'))
+            .take(maxProfiles + 1)
             .toList();
   if (lines.isEmpty || lines.length > maxProfiles) {
     throw const FormatException('Допустимо от 1 до 500 профилей.');

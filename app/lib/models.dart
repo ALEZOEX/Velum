@@ -7,8 +7,50 @@ import 'package:crypto/crypto.dart';
 bool isVmessJson(Uri parsed) =>
     parsed.scheme == 'vmess' && parsed.userInfo.isEmpty;
 
+// Base64 is case-sensitive, so never read this payload through Uri.host.
+// The core treats a trailing fragment as a separate display label.
+Map<String, dynamic> decodeVmessJson(String raw, {bool retainLegacy = false}) {
+  try {
+    final body = raw.substring(8).split('#').first;
+    final decoded = utf8.decode(base64.decode(base64.normalize(body)));
+    // Export edits ps and re-encodes this map. Never collapse repeated keys
+    // (especially SNI) that the core would reject on the original link.
+    var duplicates = 0;
+    final fields = jsonDecode(
+      decoded,
+      reviver: (key, value) {
+        if (key is String) duplicates++;
+        if (value is Map) duplicates -= value.length;
+        return value;
+      },
+    ) as Map<String, dynamic>;
+    // Older builds stored links before checking them. Let users open that
+    // file and remove bad entries, without accepting or exporting them anew.
+    const disabled = [null, false, 0, '0', 'false'];
+    if (!retainLegacy &&
+        (duplicates != 0 || !disabled.contains(fields['allowInsecure']))) {
+      throw const FormatException();
+    }
+    return fields;
+  } catch (_) {
+    throw const FormatException('Некорректная VMess Base64 JSON-ссылка.');
+  }
+}
+
+// Uri.hasPort loses explicit :80 (HTTP) and :443 (HTTPS). The core requires
+// an explicit port. Never infer one from a path, query or display label.
+bool hasProfilePort(String raw, Uri uri) =>
+    uri.hasPort ||
+    (uri.scheme == 'http' || uri.scheme == 'https') &&
+        (uri.path.isEmpty || uri.path == '/') &&
+        RegExp(
+          r'^https?://[^/?#\\\s]+:[0-9]+(?:[/?#]|$)',
+          caseSensitive: false,
+        ).hasMatch(raw);
+
 String profileIdentity(String value) {
   final uri = Uri.tryParse(value);
+  if (uri != null && isVmessJson(uri)) return value.split('#').first;
   return uri == null ? value : uri.replace(fragment: '').toString();
 }
 
@@ -69,9 +111,7 @@ class Profile {
       }
       final vmess = isVmessJson(parsed);
       final Map<String, dynamic> fields = vmess
-          ? jsonDecode(
-              utf8.decode(base64.decode(base64.normalize(uri.substring(8)))),
-            ) as Map<String, dynamic>
+          ? decodeVmessJson(uri)
           : parsed.queryParametersAll;
       final explicit = <String, String>{};
       final peers = <String, String>{};
@@ -114,9 +154,7 @@ class Profile {
     final parsed = Uri.parse(uri);
     if (isVmessJson(parsed)) {
       try {
-        final value = jsonDecode(
-          utf8.decode(base64.decode(base64.normalize(uri.substring(8)))),
-        ) as Map<String, dynamic>;
+        final value = decodeVmessJson(uri);
         return value['add'] as String? ?? '';
       } catch (_) {
         return '';
@@ -129,15 +167,13 @@ class Profile {
     final parsed = Uri.parse(uri);
     if (isVmessJson(parsed)) {
       try {
-        final value = jsonDecode(
-          utf8.decode(base64.decode(base64.normalize(uri.substring(8)))),
-        ) as Map<String, dynamic>;
+        final value = decodeVmessJson(uri);
         return int.tryParse('${value['port']}') ?? 0;
       } catch (_) {
         return 0;
       }
     }
-    return parsed.hasPort ? parsed.port : 0;
+    return hasProfilePort(uri, parsed) ? parsed.port : 0;
   }
 
   Profile copyWith({

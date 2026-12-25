@@ -589,10 +589,10 @@ class VelumClient extends ChangeNotifier {
       throw const FormatException(wireGuardFileOnly);
     }
     final payload = unwrapImport(text);
-    final source = Uri.tryParse(payload);
+    final source = singleImportUri(payload);
     if (source?.scheme == 'https' &&
         source!.userInfo.isEmpty &&
-        !(source.hasPort && source.fragment.isNotEmpty)) {
+        !(hasProfilePort(payload, source) && source.fragment.isNotEmpty)) {
       final id = 'sub-${stableId(payload)}';
       final existing = subscriptions.where((s) => s.id == id).firstOrNull;
       final initial =
@@ -1022,14 +1022,16 @@ class VelumClient extends ChangeNotifier {
     RangeError.checkValidIndex(index, profiles);
     final profile = profiles[index];
     if (profile.wireGuard) throw const FormatException(wireGuardSecret);
-    if (isVmessJson(Uri.parse(profile.uri))) {
-      final data = jsonDecode(
-        utf8.decode(base64.decode(base64.normalize(profile.uri.substring(8)))),
-      ) as Map<String, dynamic>;
+    final uri = Uri.parse(profile.uri);
+    if (isVmessJson(uri)) {
+      final data = decodeVmessJson(profile.uri);
       data['ps'] = profile.name;
       return 'vmess://${base64.encode(utf8.encode(jsonEncode(data)))}';
     }
-    return Uri.parse(profile.uri).replace(fragment: profile.name).toString();
+    if (!uri.hasPort && hasProfilePort(profile.uri, uri)) {
+      return '${profile.uri.split('#').first}#${Uri.encodeComponent(profile.name)}';
+    }
+    return uri.replace(fragment: profile.name).toString();
   }
 
   Future<void> saveExclusions(String value) async {
@@ -1485,7 +1487,11 @@ class VelumClient extends ChangeNotifier {
               subId == null &&
               raw.startsWith('wireguard://')
           ? storedWireGuard(raw)
-          : parseProfile(raw, subscriptionId: subId as String?);
+          : parseProfile(
+              raw,
+              subscriptionId: subId as String?,
+              retainLegacy: retainLegacy,
+            );
       var id = row['id'] is String && (row['id'] as String).isNotEmpty
           ? row['id'] as String
           : profile.id;
