@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,6 +144,65 @@ exit 42
 		if _, err := readF2Journal(); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("failed startup left a journal: %v", err)
 		}
+	})
+	t.Run("endpoint_path_before_running", func(t *testing.T) {
+		s := newService()
+		defer s.stop()
+		original, candidate := request(true), request(true)
+		original.URI, _, _ = desktopWireGuardFixture(t, "192.0.2.2:51820")
+		candidate.URI, _, _ = desktopWireGuardFixture(t, "[fd00:2::2]:51820")
+		changeRule := func(action string) {
+			t.Helper()
+			mustF2(t, exec.Command("ip", "-6", "rule", action, "pref", "500", "to", "fd00:2::2/128", "unreachable").Run())
+		}
+		// With no managed TUN yet the candidate can be checked directly.
+		// A missing route must not displace a working proxy-only core.
+		proxy := original
+		proxy.Settings.Mode = "proxy"
+		if result := endpointRequest(s, "/v1/connect", proxy); result.Code != http.StatusOK {
+			t.Fatalf("initial proxy failed: %s", result.Body)
+		}
+		proxyCore := s.cmd
+		changeRule("add")
+		refusal := endpointRequest(s, "/v1/connect", candidate)
+		if refusal.Code != http.StatusBadRequest || s.cmd != proxyCore || s.state != "running" ||
+			s.tunActive || s.desired == nil || s.desired.Settings.Mode != "proxy" {
+			t.Fatalf("failed preparation lost the active proxy: %s", refusal.Body)
+		}
+		changeRule("del")
+		assertF2Snapshot(t, baseline)
+		if result := endpointRequest(s, "/v1/connect", original); result.Code != http.StatusOK {
+			t.Fatalf("initial connection failed: %s", result.Body)
+		}
+		active := s.activeProfile
+		// The guardian has installed the new pin and seen the real core API.
+		// Remove only the new peer's route before the daemon commits running.
+		denied := false
+		s.waitForStartup = func(context.Context, <-chan struct{}, <-chan struct{}) error {
+			changeRule("add")
+			denied = true
+			return nil
+		}
+		result := endpointRequest(s, "/v1/connect", candidate)
+		if !denied {
+			t.Fatalf("candidate did not reach core readiness: %s", result.Body)
+		}
+		if result.Code != http.StatusBadRequest || s.state != "error" || s.lastError == "" ||
+			s.activeProfile != "" || s.endpoint != nil || s.cmd != nil || s.tunManaged || s.tunActive {
+			t.Fatalf("unreachable peer accepted or cleanup incomplete: %s", result.Body)
+		}
+		if s.desired == nil || s.desired.URI != original.URI {
+			t.Fatal("late failure replaced the last successful profile")
+		}
+		changeRule("del")
+		assertF2Snapshot(t, baseline)
+		s.waitForStartup = nil
+		retry := endpointRequest(s, "/v1/reconnect", map[string]any{})
+		if retry.Code != http.StatusOK || s.activeProfile != active || s.state != "running" {
+			t.Fatalf("could not restore the last successful profile: %s", retry.Body)
+		}
+		mustF2(t, s.stop())
+		assertF2Snapshot(t, baseline)
 	})
 	t.Run("concurrent_velum_starts", func(t *testing.T) {
 		a, b := newService(), newService()

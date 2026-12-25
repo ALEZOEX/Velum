@@ -103,6 +103,21 @@ func observedEndpoint(t *testing.T) (*service, *endpointPin) {
 	s.ensureStatusCache()
 	return s, pin
 }
+
+func TestEndpointConfirmInterfaceDoesNotAdoptChanges(t *testing.T) {
+	_, pin := observedEndpoint(t)
+	if err := pin.confirmInterface("lo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pin.confirmInterface("no/such/link"); err == nil {
+		t.Fatal("disappeared interface accepted")
+	}
+	pin.InterfaceSignature = "previous-link"
+	if err := pin.confirmInterface("lo"); err == nil || pin.InterfaceSignature != "previous-link" {
+		t.Fatal("changed addresses or link identity silently adopted during startup")
+	}
+}
+
 func TestEndpointRefreshPreservesLivePinAndProtection(t *testing.T) {
 	s, pin := observedEndpoint(t)
 	cmd := s.cmd

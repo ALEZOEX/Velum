@@ -98,6 +98,21 @@ func endpointInterfaceSignature(name string) (string, error) {
 	sort.Strings(values)
 	return fmt.Sprintf("%d/%s", iface.Index, strings.Join(values, ",")), nil
 }
+
+// Confirm the uplink chosen during preparation. A replacement link can
+// reuse the same name while the core still holds the old device binding.
+func (p *endpointPin) confirmInterface(iface string) error {
+	signature, err := endpointInterfaceSignature(iface)
+	if err != nil {
+		return fmt.Errorf("Не удалось проверить исходящий интерфейс %s: %w", iface, err)
+	}
+	if p.Interface != "" && p.Interface != iface || p.InterfaceSignature != "" && p.InterfaceSignature != signature {
+		return errors.New("Исходящий интерфейс или его адрес изменился во время подключения. Повторите подключение")
+	}
+	p.Interface, p.InterfaceSignature = iface, signature
+	return nil
+}
+
 func endpointPollDelay(ttl time.Duration) time.Duration {
 	return max(5*time.Second, min(ttl, 5*time.Minute))
 }
