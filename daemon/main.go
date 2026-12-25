@@ -752,7 +752,7 @@ func (s *service) inspectProcess() {
 // replacement session.
 func (s *service) inspectSession(checkInterface bool) {
 	s.mu.Lock()
-	cmd := s.cmd
+	cmd, epoch := s.cmd, s.controlGeneration
 	iface := ""
 	if checkInterface && s.state == "running" && s.endpoint == nil {
 		iface = s.activeInterface
@@ -768,7 +768,7 @@ func (s *service) inspectSession(checkInterface bool) {
 	}
 	defer s.leaveLifecycle()
 	s.mu.Lock()
-	if s.closing || s.cmd != cmd {
+	if !s.controlCurrentLocked(epoch) || s.cmd != cmd {
 		s.mu.Unlock()
 		return
 	}
@@ -780,6 +780,7 @@ func (s *service) inspectSession(checkInterface bool) {
 		s.mu.Unlock()
 		return
 	}
+	controlPending := s.controlCancel != nil
 	s.state, s.lastError = "error", message
 	s.verified = false
 	s.publishStatusLocked()
@@ -789,8 +790,13 @@ func (s *service) inspectSession(checkInterface bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state, s.lastError = "error", message
 	s.logs.add("error", message)
+	// A command preparing a replacement may have started before this
+	// tick or during stopCore. Its result and retry policy take priority.
+	if controlPending || !s.controlCurrentLocked(epoch) {
+		return
+	}
+	s.state, s.lastError = "error", message
 	s.reconnectAt = time.Now().Add(2 * time.Second)
 	s.publishStatusLocked()
 }
