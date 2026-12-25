@@ -293,6 +293,48 @@ class InstallerTest(unittest.TestCase):
         self.assertFalse(list(Path('/etc').glob('.velum-recovery-*')))
         self.invoke('uninstall', script=BASE / 'velum-service-control')
 
+    def test_interrupted_upgrade_after_stop_restores_running_service(self):
+        self.invoke()
+        before = self.snapshot()
+        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+                                            bin_dir=None, interface='', no_start=False)
+        with mock.patch.object(installer, 'require_tun_cleanup',
+                               side_effect=[installer.InstallError('interrupted after stop'), None]):
+            with self.assertRaisesRegex(installer.InstallError, '^interrupted after stop$'):
+                installer.transact(args, str(self.repo / 'scripts/linux_service_installer.py'))
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(Path('/run/active').exists())
+        self.assertTrue(Path('/run/enabled').exists())
+        self.assertFalse(list(BASE.parent.glob('.velum-*')))
+        self.assertFalse(list(Path('/etc').glob('.velum-recovery-*')))
+
+    def test_interrupted_upgrade_restores_either_completed_directory_rename(self):
+        self.invoke()
+        before = self.snapshot()
+        (self.repo / 'bin/velumd').write_bytes(b'new inert daemon')
+        self.token.write_text('b' * 64)
+        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+                                            bin_dir=None, interface='', no_start=False)
+        rename = os.rename
+        for source in (BASE.name, '.velum-install-'):
+            with self.subTest(source=source):
+                def interrupt_after_rename(src, dst, **kwargs):
+                    rename(src, dst, **kwargs)
+                    # SIGTERM can arrive after rename, before Python records success.
+                    if src.startswith(source):
+                        raise installer.InstallError('interrupted during update')
+
+                with mock.patch.object(installer.os, 'rename', interrupt_after_rename):
+                    with self.assertRaises(installer.InstallError) as error:
+                        installer.transact(args, str(self.repo / 'scripts/linux_service_installer.py'))
+                self.assertEqual(str(error.exception), 'interrupted during update')
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(self.token.read_text(), 'b' * 64)
+                self.assertTrue(Path('/run/active').exists())
+                self.assertTrue(Path('/run/enabled').exists())
+                self.assertFalse(list(BASE.parent.glob('.velum-*')))
+                self.assertFalse(list(Path('/etc').glob('.velum-recovery-*')))
+
     def test_token_publication_failure_restores_previous_installation(self):
         self.invoke()
         before = self.snapshot()
@@ -415,10 +457,17 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o700)
         self.assertEqual((backup / 'token').read_bytes(), original_token)
         self.assertEqual((backup / 'unit').read_bytes(), original_unit)
-        self.assertEqual(stat.S_IMODE((backup / 'token').stat().st_mode), 0o600)
         self.assertEqual(backup.stat().st_uid, 0)
+        for path in backup.iterdir():
+            self.assertEqual(path.stat().st_uid, 0)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        state = (backup / 'state.json').read_text()
+        for token in (original_token.decode().strip(), self.token.read_text().strip()):
+            self.assertNotIn(token, state)
+            self.assertNotIn(token, str(error.exception))
+            self.assertNotIn(token, json.dumps(self.calls()))
         self.assertFalse(Path('/run/active').exists())
-        self.assertEqual(json.loads((backup / 'state.json').read_text())['active'], True)
+        self.assertTrue(json.loads(state)['active'])
 
     def test_start_limit_after_failed_update_is_reset_before_restoring_service(self):
         self.invoke()
