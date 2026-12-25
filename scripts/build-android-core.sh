@@ -38,8 +38,12 @@ build() {
     -o "$dest/libvelum.so" .
   go version -m "$dest/libvelum.so" | grep -F $'\tdep\tgithub.com/xtls/xray-core\t'
   go version -m "$dest/libvelum.so" | grep -F $'\tdep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\t'
-  "$toolchain/llvm-nm" -D "$dest/libvelum.so" | grep ' T Java_app_velum_VpnEngine_start$'
-  "$toolchain/llvm-nm" -D "$dest/libvelum.so" | grep ' T Java_app_velum_VpnEngine_wireGuardEndpoint$'
+  local exports method
+  exports=$("$toolchain/llvm-nm" -D --defined-only "$dest/libvelum.so" | awk '$2 == "T" {print $3}')
+  for method in setup geodata wireGuardEndpoint endpoint prepare closeActive start routes close; do
+    grep -Fx "Java_app_velum_VpnEngine_$method" <<< "$exports"
+  done
+  grep -Fx JNI_OnLoad <<< "$exports"
 }
 build arm64-v8a arm64 aarch64-linux-android
 build x86_64 amd64 x86_64-linux-android

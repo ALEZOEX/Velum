@@ -9,6 +9,11 @@ on:
         description: 'Run the debug APK on a disposable Android 14 x86_64 emulator'
         type: boolean
         default: false
+      scenario:
+        description: 'Offline guest test to run when avd is enabled'
+        type: choice
+        options: [all, wireguard, xhttp, vision]
+        default: all
 
 permissions:
   contents: read
@@ -36,7 +41,10 @@ jobs:
             mobile/xray.sum
             daemon/go.sum
       - name: Check APK integrity and reject lab trust material
-        run: python3 -I scripts/tests/android_apk_test.py
+        run: |
+          python3 -I scripts/tests/android_apk_test.py
+          python3 -I scripts/tests/android_splits_test.py
+          python3 -I scripts/tests/package_android_notices_test.py
       - name: Verify the Android crash recovery probe without ADB
         run: python3 -I scripts/tests/android_lockdown_test.py
       - name: Verify the WireGuard packet checks without ADB
@@ -106,7 +114,10 @@ jobs:
           grep -q "^package: name='app.velum' " "$RUNNER_TEMP/velum-release-badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/velum-release-badging.txt"; then exit 1; fi
       - name: Verify Android recovery and session accounting on the JVM
-        run: bash scripts/test-android-recovery.sh
+        run: |
+          bash scripts/test-android-recovery.sh
+          bash scripts/test-android-qr-camera.sh
+          python3 -IB scripts/tests/android_app_scope_test.py
       - name: Verify release ABI splits and version offsets without publishing
         run: |
           version=$(awk '/^version: /{print $2}' app/pubspec.yaml)
@@ -168,9 +179,13 @@ jobs:
             dist/velum-android-notices.zip.sha256
 
   guest:
-    name: Android 14 / WireGuard recovery
+    name: Android 14 / ${{ matrix.scenario }}
     needs: debug
     if: github.event_name == 'workflow_dispatch' && inputs.avd
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.scenario == 'wireguard' && '["wireguard"]' || inputs.scenario == 'xhttp' && '["xhttp"]' || inputs.scenario == 'vision' && '["vision"]' || '["wireguard", "xhttp", "vision"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 33
     steps:
@@ -198,8 +213,11 @@ jobs:
         with:
           go-version: '1.27.3'
           cache-dependency-path: daemon/go.sum
-      - name: Build the pinned, guest-facing WireGuard peer
+      - name: Build the pinned gateway for the offline guest
         run: make core
+      - name: Fetch and verify the pinned Xray bridge
+        if: matrix.scenario == 'xhttp'
+        run: make xray
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -220,5 +238,7 @@ jobs:
           for setting in hw.lcd.height=1280 hw.lcd.width=720 hw.lcd.density=320; do
             grep -Fxq "$setting" "$display"
           done
-      - name: Verify consent, Always-on, Lockdown and dual-stack traffic offline
+      - name: Verify consent and dual-stack traffic on a fresh isolated emulator
+        env:
+          VELUM_AVD_SCENARIO: ${{ matrix.scenario }}
         run: bash scripts/test-android-archive-ci.sh

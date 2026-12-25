@@ -21,6 +21,12 @@ test -f "$RUNNER_TEMP/avd/VelumLab.ini"
 test -x "$ANDROID_HOME/emulator/emulator"
 test -x "$ANDROID_HOME/platform-tools/adb"
 test -x bin/sing-box
+scenario=${VELUM_AVD_SCENARIO:-wireguard}
+case "$scenario" in
+    wireguard|vision) ;;
+    xhttp) test -x bin/xray ;;
+    *) echo 'Unknown offline Android scenario' >&2; exit 2 ;;
+esac
 # The PID namespace owns the emulator, ADB, and peers. If its init exits,
 # the kernel destroys all remaining tasks in this namespace.
 timeout --kill-after=15s 18m unshare --user --map-root-user --mount --net --pid \
@@ -28,7 +34,7 @@ timeout --kill-after=15s 18m unshare --user --map-root-user --mount --net --pid 
     GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
     GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
     RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" \
-    LAB="$lab" HOME="$lab/home" TMPDIR="$lab" XDG_RUNTIME_DIR="$lab/run" \
+    LAB="$lab" SCENARIO="$scenario" HOME="$lab/home" TMPDIR="$lab" XDG_RUNTIME_DIR="$lab/run" \
     LANG=C.UTF-8 ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
     ANDROID_AVD_HOME="$RUNNER_TEMP/avd" ANDROID_EMULATOR_HOME="$lab/home" \
     ANDROID_USER_HOME="$lab/home" LP_NUM_THREADS=2 \
@@ -105,6 +111,33 @@ boot() {
 }
 boot
 echo 'Ready: fresh offline AOSP API 34'
+if [[ "$SCENARIO" != wireguard ]]; then
+    # Each transport gets a clean guest. The standard APK never receives a
+    # lab CA. Only the ephemeral peer sees its generated private keys.
+    case "$SCENARIO" in
+        xhttp) fixture=scripts/test-android-xhttp.py; option=--xhttp ;;
+        vision) fixture=scripts/test-android-transports.py; option=--transports ;;
+        *) exit 2 ;;
+    esac
+    python3 -uIB "$fixture" --self-test
+    python3 -uIB "$fixture" --profiles "$LAB/transport.json" &
+    transport=$!
+    limit=$((SECONDS + 45))
+    until test -s "$LAB/transport.json"; do
+        if ! kill -0 "$transport" "$peer" "$engine" || ((SECONDS > limit)); then
+            echo 'Transport fixture did not publish its profile' >&2
+            exit 1
+        fi
+        sleep 1
+    done
+    python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_uplinks"]()'
+    python3 -uIB scripts/test-android-vpn.py --disposable --apk dist/velum-android-debug.apk \
+        "$option" "$LAB/transport.json" --cellular-cycle
+    kill -0 "$transport" "$peer" "$engine"
+    kill -TERM "$transport"
+    wait "$transport"
+    exit 0
+fi
 python3 -uIB scripts/test-android-prepare-ci.py --apk dist/velum-android-debug.apk
 old_boot=$(device shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
 [[ $old_boot =~ ^[0-9a-f-]{36}$ ]]

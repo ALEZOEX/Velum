@@ -19,7 +19,7 @@ JNI = ROOT / 'app/android/app/src/main/jniLibs'
 XRAY = 'github.com/xtls/xray-core@v1.260327.1-0.20261031132019-a4a3dff5b20c'
 SOURCES = (
     'LICENSE', 'mobile', 'daemon/go.mod', 'daemon/go.sum', 'daemon/profile', 'daemon/geodata',
-    'daemon/wireguardprofile',
+    'daemon/wireguardprofile', 'daemon/routediag',
     'scripts/android-engine-mod.py', 'scripts/android-xray', 'scripts/build-android-core.sh',
     'scripts/package-android-notices.py', 'docs/android-licenses.md',
     'app/android/app/src/main/assets/licenses/zxing-core',
