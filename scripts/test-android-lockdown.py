@@ -18,13 +18,18 @@ STOP_COMMANDS = {
 }
 
 
-def ready():
+def policy():
     lab['isolation']()
     lab['emulator']()
     require(shell('getprop ro.build.version.sdk').strip() == b'34', 'Expected Android 14')
     require(shell('id -u').strip() == b'2000', 'Expected the Android shell UID')
-    require(shell('settings get secure always_on_vpn_app').strip() == b'app.velum'
-            and shell('settings get secure always_on_vpn_lockdown').strip() == b'1',
+    require(shell('am get-current-user').strip() == b'0', 'Expected Android user 0')
+    return (shell('settings get secure always_on_vpn_app').strip(),
+            shell('settings get secure always_on_vpn_lockdown').strip())
+
+
+def ready():
+    require(policy() == (b'app.velum', b'1'),
             'First configure Always-on and Lockdown on this disposable AVD')
 
 
@@ -106,6 +111,21 @@ def after_reboot():
     ready()
     both()
     lab['expect_tunnels'](1)
+    ready()
+
+
+def direct_tcp():
+    # Keep nc's status separate from failures of adb and the Android shell.
+    return shell("toybox nc -w 3 10.0.2.2 19080 2>&1; printf '\\nNC=%s' \"$?\"",
+                 data=b'\x05\x01\x00')
+
+
+def require_denied(result):
+    # Only the connect error from API 34 toybox counts. Reject stray output,
+    # a failed command, a peer reply, a timeout or a missing exit status.
+    output, marker, code = result.rpartition(b'\nNC=')
+    require(marker and code == b'1' and output.splitlines() == [b'nc: connect: Permission denied'],
+            'Missing explicit Lockdown denial')
 
 
 def crash():
@@ -115,14 +135,15 @@ def crash():
     shell('am crash app.velum')
     wait_until(lambda: pid != shell('pidof app.velum || true').strip(), 15,
                'Original process did not exit')
-    if not lab['tunnels']():
-        # A timeout alone cannot distinguish Lockdown from a bad peer.
-        result = shell('toybox nc -w 3 10.0.2.2 19080 2>&1 || true', data=b'\x05\x01\x00')
-        require(b'Permission denied' in result, 'Missing Lockdown denial during outage')
+    tunnel_free = not lab['tunnels']()
+    if tunnel_free:
+        require_denied(direct_tcp())
+        tunnel_free = not lab['tunnels']()
+    ready()
+    if tunnel_free:
         print('PASS direct TCP denied without TUN', flush=True)
     else:
         print('UNVERIFIED direct TCP denial: no tunnel-free window observed', flush=True)
-    ready()
     wait_restart(pid)
     both()
     print('PASS restart after application crash', flush=True)
@@ -160,7 +181,7 @@ def stopped(scenario, exiting=None):
 
 
 def user_stop(scenario, seconds=30):
-    require(shell('am get-current-user').strip() == b'0', 'Expected Android user 0')
+    ready()
     pid = shell('pidof app.velum').strip()
     require(pid.isdigit(), 'Expected one active Velum process')
     shell(STOP_COMMANDS[scenario])
@@ -172,15 +193,11 @@ def user_stop(scenario, seconds=30):
         stopped(scenario)
 
     ready()
-    require(shell('am get-current-user').strip() == b'0', 'Expected Android user 0')
     stopped(scenario)
-    result = shell("toybox nc -w 3 10.0.2.2 19080 2>&1; printf '\\nNC=%s' \"$?\"",
-                   data=b'\x05\x01\x00')
+    result = direct_tcp()
+    ready()
     stopped(scenario)
-    output, marker, code = result.rpartition(b'\nNC=')
-    require(marker and code.isdigit() and 0 < int(code) < 126
-            and b'Permission denied' in output and b'\x05' not in output,
-            'Missing explicit Lockdown denial during user stop')
+    require_denied(result)
     print(f'PASS {scenario} no process or TUN observed for {seconds}s, direct TCP denied', flush=True)
     open_gui()
 
@@ -188,16 +205,19 @@ def user_stop(scenario, seconds=30):
 def forgotten():
     # Keep permission, Always-on and Lockdown independent. Losing the TUN
     # alone can also mean a crash with a pending framework restart.
-    return (not lab['tunnels']()
-            and shell('settings get secure always_on_vpn_app').strip() == b'null'
-            and shell('settings get secure always_on_vpn_lockdown').strip() == b'0'
+    return (policy() == (b'null', b'0') and not lab['tunnels']()
             and shell('cmd appops get app.velum ACTIVATE_VPN').startswith(b'ACTIVATE_VPN: ignore;'))
+
+
+def check_regrant():
+    require(policy() == (b'null', b'0')
+            and shell('cmd appops get app.velum ACTIVATE_VPN').startswith(b'ACTIVATE_VPN: allow;'),
+            'Unexpected OS policy after new grant')
 
 
 def revoke():
     """Destructive to the preconfigured guest only. Use a fresh clone afterwards."""
     ready()
-    require(shell('am get-current-user').strip() == b'0', 'Expected Android user 0')
     require(shell('cmd appops get app.velum ACTIVATE_VPN').startswith(b'ACTIVATE_VPN: allow;'),
             'Expected an existing VPN grant')
     tap, ui = lab['tap'], lab['wait_ui']
@@ -212,6 +232,9 @@ def revoke():
     ready()
     tap(confirm)
     wait_until(forgotten, 20, 'Android did not revoke VPN and release the TUN')
+    # The same shell and fixture must be able to negotiate SOCKS without a VPN.
+    require(direct_tcp() == b'\x05\x00\nNC=0', 'Missing direct SOCKS reply after revocation')
+    require(forgotten(), 'VPN returned during direct TCP control')
     print('PASS Settings revoked VPN, no TUN and both OS switches off', flush=True)
 
     # A cold start with autoConnect must not silently recover a revoked grant.
@@ -229,11 +252,9 @@ def revoke():
     require(lab['label'](allow) == 'OK' and forgotten(), 'Unexpected consent state')
     tap(allow)
     lab['active']('VelumLab')
+    check_regrant()
     both()
-    require(shell('cmd appops get app.velum ACTIVATE_VPN').startswith(b'ACTIVATE_VPN: allow;')
-            and shell('settings get secure always_on_vpn_app').strip() == b'null'
-            and shell('settings get secure always_on_vpn_lockdown').strip() == b'0',
-            'Unexpected OS policy after new grant')
+    check_regrant()
     print('PASS manual re-grant restores data without enabling system policies', flush=True)
 
 
