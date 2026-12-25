@@ -440,8 +440,13 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       );
       if (!mounted || format == null) return;
       try {
-        final link = format == 'Happ' ? exportHapp(active) : exportIncy(active);
-        return await exportRouteProfile(context, active, link: link);
+        return await exportRouteProfile(
+          context,
+          active,
+          format: format == 'Happ'
+              ? RouteExportFormat.happ
+              : RouteExportFormat.incy,
+        );
       } on FormatException catch (e) {
         message(e.message);
         return;

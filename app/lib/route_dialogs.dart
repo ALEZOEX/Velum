@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'process_picker.dart';
+import 'profile_qr_dialog.dart';
 import 'route_exchange.dart';
 import 'route_profiles.dart';
 import 'route_preset.dart';
@@ -456,40 +457,75 @@ Future<bool> reviewRouteUpdate(
     ) ??
     false;
 
+enum RouteExportFormat { velum, happ, incy }
+
 Future<void> exportRouteProfile(
   BuildContext context,
   RouteProfile profile, {
-  String? link,
+  RouteExportFormat format = RouteExportFormat.velum,
 }) {
-  final json = link ?? profile.export();
+  // Both actions use the same snapshot. Never accept a feed URL as input.
+  final (target, data) = switch (format) {
+    RouteExportFormat.velum => ('Velum', profile.export()),
+    RouteExportFormat.happ => ('Happ', exportHapp(profile)),
+    RouteExportFormat.incy => ('INCY', exportIncy(profile)),
+  };
+  final json = format == RouteExportFormat.velum;
   return showDialog<void>(
     context: context,
-    builder: (context) => _FormDialog(
-      'Экспорт профиля',
-      [
-        Text(
-          link != null
-              ? 'Ссылка содержит имя и правила. Перед передачей проверьте список адресов.'
-              : 'В JSON входят имя, режим и правила. Проверьте адреса и имена процессов перед передачей.',
-        ),
-        SelectableText(
-          json,
-          style: const TextStyle(fontFamily: 'ArenaMono', fontSize: 13),
-        ),
-      ],
-      link == null ? 'Скопировать JSON' : 'Скопировать ссылку',
-      () async {
-        try {
-          await Clipboard.setData(ClipboardData(text: json));
-          if (context.mounted) Navigator.pop(context);
-        } catch (_) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Не удалось скопировать профиль.')),
-            );
+    builder: (_) => ProfileQrDialog(
+      load: () => data,
+      semanticsLabel: 'QR-код маршрутизации для $target',
+      prompt: (context, reveal, error) => _FormDialog(
+        'Экспорт профиля',
+        [
+          Text(
+            json
+                ? 'В JSON Velum входят имя, режим и правила. Проверьте адреса и пути процессов перед передачей.'
+                : 'Ссылка для $target содержит имя и правила. Проверьте адреса перед передачей. '
+                      'При открытии ссылки $target может заменить одноимённый профиль, активировать его или скачать геобазы.',
+          ),
+          if (json && profile.rules.any((rule) => rule['type'] == 'process'))
+            const Text('Android не поддерживает правила для процессов.'),
+          if (json && profile.rules.any((rule) => const {'geoip', 'geosite'}.contains(rule['type'])))
+            const Text('Для импорта установите нужные наборы GeoIP и GeoSite на принимающем устройстве.'),
+          if (format == RouteExportFormat.happ && profile.rules.any((rule) => rule['type'] == 'domainExact'))
+            const Text('Проверьте в Happ, как работают точные совпадения доменов (full:).'),
+          if (error == null) ...[
+            const Text(
+              'Любой, кто отсканирует QR-код, сможет прочитать правила.',
+            ),
+            OutlinedButton.icon(
+              onPressed: reveal,
+              icon: const Icon(Icons.qr_code),
+              label: const Text('Показать QR-код'),
+            ),
+          ] else
+            _error(context, '$error Скопируйте ${json ? "JSON" : "ссылку"}.'),
+          SelectableText(
+            data,
+            maxLines: 8,
+            style: const TextStyle(fontFamily: 'ArenaMono', fontSize: 13),
+          ),
+        ],
+        json ? 'Скопировать JSON' : 'Скопировать ссылку',
+        () async {
+          try {
+            await Clipboard.setData(ClipboardData(text: data));
+            if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+              Navigator.pop(context);
+            }
+          } catch (_) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Не удалось скопировать профиль.'),
+                ),
+              );
+            }
           }
-        }
-      },
+        },
+      ),
     ),
   );
 }
