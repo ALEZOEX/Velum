@@ -177,6 +177,9 @@ def interrupt(lock, *args, **kwargs):
     if args == ('-c', '-f', '-') and side == 'edit':
         import subprocess
         subprocess.run(['nft', 'add', 'chain', 'inet', 'velum_guard', 'late_writer'], check=True)
+    if args == ('-c', '-f', '-') and side == 'journal':
+        path = main.__globals__['journal_path']()
+        path.rename(path.with_suffix('.moved'))
     if args == ('-f', '-') and side == 'after':
         os.kill(os.getpid(), signal.SIGKILL)
     return result
@@ -184,7 +187,8 @@ main.__globals__['nft'] = interrupt
 try:
     main()
 except RuntimeError as error:
-    if side != 'edit' or 'table changed during preparation' not in str(error):
+    expected = {'edit': 'table changed during preparation', 'journal': 'ownership journal changed'}
+    if side not in expected or expected[side] not in str(error):
         raise
     sys.exit(1)
 """
@@ -199,7 +203,7 @@ def system_guard(*args, reject=False, crash=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith('SSH_')}
     result = subprocess.run([*cmd, str(SYSTEM_SCRIPT), *args], env=env, check=False,
                             timeout=12, capture_output=True, text=True)
-    if crash and crash != 'edit':
+    if crash and crash not in ('edit', 'journal'):
         assert result.returncode == -9, result.stderr
     elif reject:
         assert result.returncode in (1, 2) and not result.stdout and 'Traceback' not in result.stderr, result
@@ -512,6 +516,18 @@ def check_system_guard(start_daemon, api, established, baseline):
     print('PASS administrator CLI: late chain after dry run preserved', flush=True)
     journal, = Path('/run/velum-guard').glob('net-*.json')
     saved = journal.read_bytes()
+    # Losing the ownership record during nft -c must not unlock traffic or
+    # recreate the missing record from the guard's stale in-memory copy.
+    original = table(SYSTEM_TABLE)
+    moved = journal.with_suffix('.moved')
+    assert not os.path.lexists(moved)
+    ctl('disable', reject=True, crash='journal')
+    assert not os.path.lexists(journal) and moved.read_bytes() == saved
+    assert table(SYSTEM_TABLE) == original
+    expect_drop(lambda: established.send(b'journal-moved'))
+    moved.rename(journal)
+    assert ctl('status')['state'] == 'locked'
+    print('PASS administrator CLI: lost ownership journal after dry run preserves OUTPUT lock', flush=True)
     journal.chmod(0o644)
     ctl('disable', reject=True)
     journal.chmod(0o600)
