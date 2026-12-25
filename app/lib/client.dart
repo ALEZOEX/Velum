@@ -64,6 +64,8 @@ class WindowsServiceUnavailable extends FormatException {
   const WindowsServiceUnavailable(super.message);
 }
 
+enum GuardJournal { absent, pinned, selected, stale, unconfirmed }
+
 enum LinuxServiceState {
   notInstalled,
   installedStopped,
@@ -1691,6 +1693,10 @@ class VelumClient extends ChangeNotifier {
       if (response.statusCode == 401) {
         throw const FormatException('Токен службы не совпадает.');
       }
+      // Guard errors must never be applied as a daemon connection status.
+      if (path == 'guard' && response.statusCode != HttpStatus.ok) {
+        throw const FormatException('Диагностика фильтра недоступна.');
+      }
       final bytes = <int>[];
       await for (final chunk in response.timeout(const Duration(seconds: 4))) {
         bytes.addAll(chunk);
@@ -1940,9 +1946,31 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
+  bool get supportsGuardJournal => Platform.isLinux && !androidVpn;
+
+  // The separate filter can outlive a VPN connection.
+  (int, int) get diagnosticSession => (_connectionRevision, _routeRevision);
+
+  Future<GuardJournal> guardJournal() async {
+    if (!supportsGuardJournal) return GuardJournal.unconfirmed;
+    final session = diagnosticSession;
+    try {
+      final data = await _request('guard');
+      if (session != diagnosticSession) return GuardJournal.unconfirmed;
+      if (data.length == 1) {
+        for (final value in GuardJournal.values) {
+          if (value.name == data['state']) return value;
+        }
+      }
+    } catch (_) {
+      // Older daemons may not support this endpoint. Never expose raw errors.
+    }
+    return GuardJournal.unconfirmed;
+  }
+
   /// Shared by pending requests and snapshots already visible in the dialog.
   (int, int)? get liveRouteSession => running && !disconnecting && !_closing
-      ? (_connectionRevision, _routeRevision)
+      ? diagnosticSession
       : null;
 
   Future<List<Map<String, dynamic>>> liveRoutes() async {
