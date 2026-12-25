@@ -149,15 +149,39 @@ internal enum class NetworkEvent {
     }
 }
 
-/** On an existing TUN the Android uplink must never announce a pending engine. */
-internal fun startOnNetwork(
-    current: () -> Boolean, start: () -> Boolean, publish: () -> Boolean
-): Boolean {
-    if (!current()) return false
-    check(start())
-    if (!current()) return false
-    check(publish())
-    return current()
+/** Only the service worker replaces routes. Native dial workers can bind concurrently. */
+internal class SocketRoute<T : Any> {
+    @Volatile private var target: T? = null
+
+    fun clear() { target = null }
+
+    inline fun protect(bind: (T) -> Boolean): Boolean {
+        val route = target ?: return false
+        return bind(route) && target === route
+    }
+
+    fun startOnNetwork(
+        next: T, current: () -> Boolean, closeActive: () -> Unit,
+        start: () -> Boolean, publish: () -> Boolean
+    ): Boolean {
+        if (!current()) return false
+        // Old dials must fail while Go revokes the active platform. Only
+        // after that can the new engine bind sockets, including during Start.
+        clear()
+        closeActive()
+        if (!current()) return false
+        target = next
+        var accepted = false
+        try {
+            check(start())
+            if (!current()) return false
+            check(publish())
+            accepted = current()
+            return accepted
+        } finally {
+            if (!accepted) clear()
+        }
+    }
 }
 
 // Network loss and binder revocation can precede delivery without advancing

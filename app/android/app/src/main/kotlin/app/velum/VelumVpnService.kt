@@ -354,6 +354,10 @@ class VelumVpnService : VpnService() {
             .build()
         connectivity.registerNetworkCallback(networks, observer)
         registered = true
+    }
+
+    private fun registerWakeReceiver() {
+        if (wakeRegistered) return
         try {
             registerReceiver(wakeReceiver, IntentFilter(Intent.ACTION_SCREEN_ON).apply {
                 addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
@@ -396,12 +400,16 @@ class VelumVpnService : VpnService() {
             return START_NOT_STICKY
         }
         val command = if (intent?.action == CONNECT) {
-            val next = pending
-            if (next == null || next.generation != intent.getLongExtra("operation", -1)) {
-                if (snapshot.state == "disconnected") stopSelfResult(startId)
+            val next = pending?.takeIf { it.generation == intent.getLongExtra("operation", -1) }
+            if (next != null) pending = null
+            // Destruction can invalidate a dispatched command before delivery.
+            if (next == null || !canConnect(next.generation)) {
+                next?.reply?.error("vpn_error", "Подключение отменено.", null)
+                if (pending == null && (snapshot.state == "disconnected" || snapshot.state == "error")) {
+                    stopSelfResult(startId)
+                }
                 return START_NOT_STICKY
             }
-            pending = null
             next
         } else null
         try {
@@ -419,6 +427,8 @@ class VelumVpnService : VpnService() {
             return START_STICKY
         }
         val id = command?.generation ?: generation.advance()
+        // A cancelled cold CONNECT or stale STOP needs no wake listener.
+        registerWakeReceiver()
         if (state == "disconnected" || state == "error" || state == "disconnecting") {
             // Publish before disk or DNS work. Flutter auto-connect must see
             // that a system restore already owns the pending connection.
@@ -598,19 +608,30 @@ class VelumVpnService : VpnService() {
                 checkingApps = false
                 fd
             }
+            if (previous != null) {
+                // DNS and preparation may have outlived the candidate link.
+                message = "Сеть изменилась во время подключения."
+                check(connectivity.getLinkProperties(network)?.interfaceName == name &&
+                    NetworkInterface.getByName(name)?.index == index)
+            }
             message = "Не удалось запустить VPN."
-            val started = startOnNetwork(current = { canConnect(id) }, start = {
-                replaced = true
-                if (existing != null) {
-                    snapshot = Snapshot("reconnecting", fingerprint = desired?.fingerprint.orEmpty())
+            val fd = linkFd.fd
+            check(fd >= 0)
+            val started = VpnEngine.route.startOnNetwork(
+                VpnEngine.Route(this, network), current = { canConnect(id) },
+                closeActive = {
+                    replaced = true
+                    if (existing != null) {
+                        snapshot = Snapshot("reconnecting", fingerprint = desired?.fingerprint.orEmpty())
+                    }
+                    VpnEngine.closeActive()
+                },
+                start = { VpnEngine.start(fd) },
+                publish = {
+                    // The initial Builder already supplied the Android uplink.
+                    existing == null || previous?.network == network || setUnderlyingNetworks(arrayOf(network))
                 }
-                VpnEngine.route = VpnEngine.Route(this, network)
-                VpnEngine.start(linkFd.fd)
-            }, publish = {
-                // Outbound sockets bind to VpnEngine.route independently of
-                // this announcement. The initial Builder already supplied it.
-                existing == null || previous?.network == network || setUnderlyingNetworks(arrayOf(network))
-            })
+            )
             if (!started) return
             val state = Snapshot("running", "", candidate.fingerprint, SystemClock.elapsedRealtime(), startTraffic())
             message = "Не удалось сохранить параметры восстановления."
@@ -685,8 +706,8 @@ class VelumVpnService : VpnService() {
         retry.clearDeadline()
         observed?.cancel(false)
         observed = null
+        VpnEngine.route.clear()
         if (VpnEngine.loaded) VpnEngine.close(true)
-        VpnEngine.route = null
         active = null
     }
 

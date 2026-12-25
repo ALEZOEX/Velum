@@ -103,6 +103,16 @@ func velumRoutes() *C.char {
 	return C.CString(string(data))
 }
 
+// Retire the old socket callbacks before Kotlin publishes a new route.
+// The prepared candidate still owns its resources until start or close.
+//
+//export velumCloseActive
+func velumCloseActive() {
+	engine.Lock()
+	defer engine.Unlock()
+	closeSession(&engine.active)
+}
+
 //export velumStart
 func velumStart(fd C.int) C.int {
 	engine.Lock()

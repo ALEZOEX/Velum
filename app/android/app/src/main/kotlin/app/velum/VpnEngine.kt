@@ -14,7 +14,7 @@ internal object VpnEngine {
     }
 
     data class Route(val service: VpnService, val network: Network)
-    @Volatile var route: Route? = null
+    val route = SocketRoute<Route>()
 
     external fun setup(directory: String): Boolean
     external fun geodata(directory: String, request: ByteArray): String?
@@ -22,15 +22,15 @@ internal object VpnEngine {
     external fun wireGuardEndpoint(config: ByteArray): String
     external fun endpoint(request: ByteArray): String
     external fun prepare(request: ByteArray, ip: String, link: String, index: Int, mtu: Int): Boolean
+    external fun closeActive()
     external fun start(fd: Int): Boolean
     external fun routes(): String?
     external fun close(all: Boolean)
 
     @JvmStatic
-    fun protectSocket(fd: Int): Boolean {
-        val target = route ?: return false
-        if (!target.service.protect(fd)) return false
-        return try {
+    fun protectSocket(fd: Int): Boolean = route.protect { target ->
+        if (!target.service.protect(fd)) return@protect false
+        try {
             // The socket belongs to Go. The duplicate is ours and is closed here.
             ParcelFileDescriptor.fromFd(fd).use { target.network.bindSocket(it.fileDescriptor) }
             true

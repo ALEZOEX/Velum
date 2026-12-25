@@ -174,23 +174,49 @@ private fun lostNetworkAndReturn() {
 }
 
 private fun publishAfterNativeStart() {
+    data class Route(val network: String)
+    val route = SocketRoute<Route>()
     val events = mutableListOf<String>()
-    fun activate(cancelAt: Int = -1, startOk: Boolean = true, publishOk: Boolean = true): Boolean {
+    fun activate(
+        next: Route, cancelAt: Int = -1, startOk: Boolean = true, publishOk: Boolean = true
+    ): Boolean {
         events.clear()
-        return startOnNetwork(current = { events.size != cancelAt }, start = {
+        return route.startOnNetwork(next, current = { events.size != cancelAt }, closeActive = {
+            events.add("close")
+            // Go can still dispatch a dial while the old session is closing.
+            check(!route.protect { error("bind during handover") })
+        }, start = {
             events.add("start")
+            check(route.protect { it === next })
             startOk
         }, publish = {
             events.add("publish")
             publishOk
         })
     }
-    check(activate() && events == listOf("start", "publish"))
-    check(!activate(cancelAt = 0) && events.isEmpty())
-    check(!activate(cancelAt = 1) && events == listOf("start"))
-    check(!activate(cancelAt = 2))
-    check(runCatching { activate(startOk = false) }.isFailure && events == listOf("start"))
-    check(runCatching { activate(publishOk = false) }.isFailure)
+
+    val wifi = Route("wifi")
+    val cell = Route("cell")
+    check(activate(wifi) && events == listOf("close", "start", "publish"))
+    check(!activate(cell, cancelAt = 0) && events.isEmpty())
+    check(route.protect { it === wifi })
+    // Complete an in-flight bind after replacement, including a new profile
+    // on the same Android Network. Neither old callback can report success.
+    for (next in listOf(cell, cell.copy())) {
+        check(!route.protect { activate(next) })
+        check(route.protect { it === next })
+    }
+    for (cancelAt in 1..3) {
+        check(!activate(wifi, cancelAt) && events.size == cancelAt)
+        check(!route.protect { true })
+    }
+    check(runCatching { activate(wifi, startOk = false) }.isFailure && events == listOf("close", "start"))
+    check(!route.protect { true })
+    check(runCatching { activate(wifi, publishOk = false) }.isFailure)
+    check(!route.protect { true })
+    check(activate(wifi))
+    repeat(2) { route.clear() }
+    check(!route.protect { true })
 }
 
 private fun delayedConnectReply() {
