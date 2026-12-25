@@ -265,12 +265,24 @@ class VelumVpnService : VpnService() {
     private val retry = RetrySchedule()
     private var registered = false
     private val observer = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = changed()
-        override fun onLost(network: Network) = changed()
-        override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) = changed()
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
-        private fun changed() {
-            worker.execute { if (owner === this@VelumVpnService && desired != null) schedule(2) }
+        override fun onAvailable(network: Network) = changed(network, NetworkEvent.AVAILABLE)
+        override fun onLost(network: Network) = changed(network, NetworkEvent.LOST)
+        override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) =
+            changed(network, NetworkEvent.UPDATED)
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+            changed(network, NetworkEvent.UPDATED)
+
+        private fun changed(network: Network, event: NetworkEvent) {
+            worker.execute {
+                if (owner !== this@VelumVpnService || revokePending) return@execute
+                val accepted = desired ?: return@execute
+                val delay = event.retrySeconds(active?.network == network, snapshot.state == "reconnecting") {
+                    snapshot = Snapshot("reconnecting", fingerprint = accepted.fingerprint)
+                    notifyState("Повторное подключение")
+                    stopEngine()
+                }
+                schedule(delay)
+            }
         }
     }
 
@@ -466,7 +478,7 @@ class VelumVpnService : VpnService() {
             check(VpnEngine.prepare(bytes, ip, name, index, link.mtu))
             retryable = true
             if (!current(id)) return
-            if (previous == null) snapshot = Snapshot("connecting")
+            if (tunnel == null) snapshot = Snapshot("connecting")
             message = "Android не создал VPN-интерфейс. Проверьте разрешение и постоянный VPN."
             val mtu = settings.optInt("mtu", 1400)
             val ipv6 = settings.optBoolean("ipv6", true)
@@ -481,7 +493,6 @@ class VelumVpnService : VpnService() {
                     message = "Для изменения MTU, IPv6 или приложений сначала отключите VPN."
                     error("tunnel layout changed")
                 }
-                if (previous?.network != network) check(setUnderlyingNetworks(arrayOf(network)))
                 existing.descriptor
             } else {
                 val builder = Builder().setSession("Velum").setMtu(mtu)
@@ -504,11 +515,20 @@ class VelumVpnService : VpnService() {
                 checkingApps = false
                 fd
             }
-            replaced = true
             message = "Не удалось запустить VPN."
-            VpnEngine.route = VpnEngine.Route(this, network)
-            check(current(id) && VpnEngine.start(linkFd.fd))
-            if (!current(id)) return
+            val started = startOnNetwork(current = { current(id) && !revokePending }, start = {
+                replaced = true
+                if (existing != null) {
+                    snapshot = Snapshot("reconnecting", fingerprint = desired?.fingerprint.orEmpty())
+                }
+                VpnEngine.route = VpnEngine.Route(this, network)
+                VpnEngine.start(linkFd.fd)
+            }, publish = {
+                // Outbound sockets bind to VpnEngine.route independently of
+                // this announcement. The initial Builder already supplied it.
+                existing == null || previous?.network == network || setUnderlyingNetworks(arrayOf(network))
+            })
+            if (!started) return
             val state = Snapshot("running", "", candidate.fingerprint, SystemClock.elapsedRealtime(), startTraffic())
             message = "Не удалось сохранить параметры восстановления."
             val forget = { revokePending || generation.forgotten(id) }
@@ -561,7 +581,7 @@ class VelumVpnService : VpnService() {
             if (VpnEngine.loaded) VpnEngine.close(false)
             // The newer command owns teardown. Keep the TUN until that command
             // runs, even if cancellation raced the native handoff.
-            if (!current(id) && replaced) stopEngine()
+            if (replaced && (!current(id) || revokePending)) stopEngine()
             if (reply != null) {
                 val result = response
                 val error = if (current(id)) message else "Подключение отменено."

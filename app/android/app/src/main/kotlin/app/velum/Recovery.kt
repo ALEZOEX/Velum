@@ -105,6 +105,35 @@ internal class SessionGeneration {
     }
 }
 
+/** Decisions run on the session worker, against the link it still owns. */
+internal enum class NetworkEvent {
+    AVAILABLE, LOST, UPDATED;
+
+    fun retrySeconds(selected: Boolean, reconnecting: Boolean, detach: () -> Unit): Long {
+        if (this == LOST && selected) {
+            // The old reader cannot move its protected sockets to another
+            // Network. Release the reader, keeping Android's original TUN.
+            detach()
+            return 0
+        }
+        // Do not debounce the first chance to leave an outage. Capabilities
+        // and link properties can arrive in bursts on a healthy connection.
+        if (this == AVAILABLE && reconnecting) return 0
+        return 2
+    }
+}
+
+/** On an existing TUN the Android uplink must never announce a pending engine. */
+internal fun startOnNetwork(
+    current: () -> Boolean, start: () -> Boolean, publish: () -> Boolean
+): Boolean {
+    if (!current()) return false
+    check(start())
+    if (!current()) return false
+    check(publish())
+    return current()
+}
+
 /** Ignore redundant network callbacks that would postpone a queued retry. */
 internal class RetrySchedule {
     private var generation = -1L

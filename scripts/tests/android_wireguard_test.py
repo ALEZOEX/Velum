@@ -170,12 +170,13 @@ class Outage(unittest.TestCase):
     restored = dict(VPN='42', MOBILE='8', WIFI='9', under='[9]')
 
     def exercise(self, *, offline=None, tunnels=None, leak=None, early=b'NO-REPLY timeout',
-                 late_loss=False, restore_error=False, guard_error=False, transition=True):
+                 late_loss=False, restore_error=False, guard_error=False, transition=True,
+                 first=None, second=None):
         self.log = StringIO()
         self.events = []
         samples = [self.ready, self.ready, self.offline, offline or self.offline]
         if transition:
-            samples.extend([self.mobile, dict(self.restored, under='[8]')])
+            samples.extend([first or dict(self.mobile, under='[]'), second or dict(self.restored, under='[8]')])
         samples.extend([self.restored, self.restored])
         counts = dict(http4=0, http6=0, udp4=0, udp6=0, dnsA=0, dnsAAAA=0, peerPid=33, rejected=0)
 
@@ -232,6 +233,30 @@ class Outage(unittest.TestCase):
                          ['traffic', 'system-dns', 'svc data disable', 'svc wifi disable',
                           'outage', 'svc wifi enable', 'svc data enable', 'early-http4',
                           'traffic', 'system-dns'])
+
+    def test_first_failure_on_an_announced_uplink_survives_later_success(self):
+        with self.assertRaisesRegex(Failure, 'First HTTP4 failed'):
+            self.exercise(first=self.mobile)
+        self.assertIn('transition HTTP4 NO-REPLY timeout peer HTTP4 requests 0', self.log.getvalue())
+        self.assertIn('same VPN uplink at both samples: True', self.log.getvalue())
+        self.assertEqual(self.events.count('traffic'), 2)
+        self.assertEqual(self.events.count('early-http4'), 1)
+        self.assertNotIn('PASS WireGuard outage', self.log.getvalue())
+
+    def test_bound_transition_pass_and_changed_binding_are_distinguished(self):
+        self.exercise(first=self.mobile, early=b'PASS')
+        self.assertIn('transition HTTP4 PASS peer HTTP4 requests 1', self.log.getvalue())
+        self.assertIn('same VPN uplink at both samples: True', self.log.getvalue())
+        self.exercise(first=self.mobile, second=self.restored)
+        self.assertIn('transition HTTP4 NO-REPLY timeout', self.log.getvalue())
+        self.assertIn('same VPN uplink at both samples: False', self.log.getvalue())
+        self.assertEqual(self.events.count('early-http4'), 1)
+
+    def test_transition_rejects_replaced_vpn_even_after_early_reply(self):
+        with self.assertRaisesRegex(Failure, 'number or TUN'):
+            self.exercise(first=self.mobile, second=dict(self.restored, VPN='77'), early=b'PASS')
+        self.assertIn('transition HTTP4 PASS peer HTTP4 requests 1', self.log.getvalue())
+        self.assertNotIn('PASS WireGuard outage', self.log.getvalue())
 
     def test_empty_uplink_requires_original_vpn_and_fresh_packets(self):
         self.exercise(offline=dict(VPN='42', under='[]'))
