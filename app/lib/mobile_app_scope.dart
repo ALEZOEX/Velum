@@ -189,10 +189,12 @@ class _MobileAppScopeState extends State<MobileAppScope> {
   }
 
   void updateFilter({bool? onlyChecked, bool clearSearch = false}) {
-    // When searching deep in the list, show matches from the first row.
+    // Keep the search and first results in view, even when the policy
+    // explanation takes up most of a short screen.
     final top = settings.currentContext?.size?.height;
-    if (top != null && scroll.hasClients && scroll.offset > top) {
-      scroll.jumpTo(top);
+    if (top != null && scroll.hasClients &&
+        (scroll.offset > top || searchField.text.trim().isNotEmpty)) {
+      scroll.jumpTo(top.clamp(0.0, scroll.position.maxScrollExtent));
     }
     setState(() {
       if (clearSearch) searchField.clear();
@@ -305,7 +307,120 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     ),
   );
 
-  Widget appFilters(int hidden, bool empty) {
+  bool get canEditGroup =>
+      !saving &&
+      !loading &&
+      !needsRefresh &&
+      drafts.containsKey(mode) &&
+      unavailable.isEmpty;
+
+  Future<void> editGroup(List<_App> matches, {required bool check}) async {
+    if (!canEditGroup || ModalRoute.of(context)?.isCurrent != true) return;
+    final originalMode = mode!;
+    final filter = (searchField.text, onlySelected);
+    final original = {...selected};
+    final next = {...original};
+    for (final app in matches) {
+      if (apps[app.name]?.id != app.id) return;
+      if (check) {
+        next[app.name] = app.id;
+      } else {
+        next.remove(app.name);
+      }
+    }
+    final count = (next.length - original.length).abs();
+    if (count == 0 || next.length > limit) return;
+    final outside = check == (originalMode == 'except');
+    final route = outside
+        ? 'Эти приложения окажутся вне VPN. Трафик может идти напрямую, без правил и DNS Velum.'
+        : 'Эти приложения будут использовать VPN.';
+    final note = next.isEmpty
+        ? 'Перед сохранением выберите хотя бы одно приложение.'
+        : 'Чтобы применить выбор при следующем подключении, нажмите «Сохранить».';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text(check ? 'Выбрать найденные?' : 'Снять отметки?'),
+        content: Text(
+          'Изменений по фильтру — $count. Режим «${choices[originalMode]}».\n'
+          '$route\n\n$note',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(check ? 'Выбрать' : 'Снять'),
+          ),
+        ],
+      ),
+    );
+    // A replacement must never inherit approval for an earlier UID or signer.
+    if (!mounted ||
+        confirmed != true ||
+        !canEditGroup ||
+        mode != originalMode ||
+        filter != (searchField.text, onlySelected) ||
+        !mapEquals(original, selected) ||
+        matches.any((app) => apps[app.name]?.id != app.id)) {
+      return;
+    }
+    setState(() => drafts[originalMode] = next);
+  }
+
+  Widget groupActions(List<_App> matches, int hidden, bool compact) {
+    final checked = selected.length - hidden;
+    final overLimit = matches.length + hidden > limit;
+    final enabled = canEditGroup;
+    final add = enabled && checked < matches.length && !overLimit
+        ? () => editGroup(matches, check: true)
+        : null;
+    final remove = enabled && checked > 0
+        ? () => editGroup(matches, check: false)
+        : null;
+    final found = Text('Найдено ${matches.length}');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (compact)
+          Row(
+            children: [
+              Expanded(child: found),
+              IconButton(
+                tooltip: 'Выбрать все найденные',
+                onPressed: add,
+                icon: const Icon(Icons.select_all),
+              ),
+              IconButton(
+                tooltip: 'Снять отметки у найденных',
+                onPressed: remove,
+                icon: const Icon(Icons.deselect),
+              ),
+            ],
+          )
+        else
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              found,
+              TextButton(onPressed: add, child: const Text('Выбрать все')),
+              TextButton(onPressed: remove, child: const Text('Снять отметки')),
+            ],
+          ),
+        if (overLimit && selected.length < limit)
+          Text(
+            'Чтобы выбрать все найденные, уточните поиск. Лимит — $limit приложений.',
+          ),
+      ],
+    );
+  }
+
+  Widget appFilters(int hidden, List<_App> matches, {required bool hasStale}) {
     final compact =
         MediaQuery.sizeOf(context).width <
         MediaQuery.textScalerOf(context).scale(14) * 16;
@@ -365,12 +480,14 @@ class _MobileAppScopeState extends State<MobileAppScope> {
             if (hidden > 0)
               Semantics(liveRegion: true, child: Text(hiddenCount)),
           ],
+          if (matches.isNotEmpty && !hasStale)
+            groupActions(matches, hidden, compact),
           if (selected.length >= limit)
             const Text(
               'Чтобы выбрать другое приложение, сначала снимите одну отметку.',
             ),
           const Divider(),
-          if (empty) ...[
+          if (matches.isEmpty && !hasStale) ...[
             Text(
               apps.isEmpty
                   ? 'Нет доступных приложений'
@@ -453,7 +570,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
         if (filtered) ...[
           PinnedHeaderSliver(child: appSearch(context)),
           SliverToBoxAdapter(
-            child: appFilters(hidden, visible.isEmpty && stale.isEmpty),
+            child: appFilters(hidden, visible, hasStale: stale.isNotEmpty),
           ),
           if (stale.isNotEmpty)
             SliverList.list(
