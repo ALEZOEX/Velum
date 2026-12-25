@@ -14,6 +14,7 @@ import 'mobile_servers.dart';
 import 'mobile_settings.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_routing.dart';
+import 'mobile_traffic.dart';
 
 /// The activity can be recreated while Android continues to own the VPN.
 class MobileApp extends StatefulWidget {
@@ -462,7 +463,7 @@ class _ConnectionState extends State<_Connection> {
             style: TextStyle(color: colors.error),
           ),
         ],
-        if (active) ...[
+        if (active && client.uptimeSeconds >= 0) ...[
           if (client.status['uptimeSeconds'] != null)
             Padding(
               padding: const EdgeInsets.only(top: 12),
@@ -486,43 +487,14 @@ class _ConnectionState extends State<_Connection> {
             ),
           if (traffic
               case {'source': final String source, 'bytes': final int bytes}
-              when bytes > 0 && (source == 'tun' || source == 'uid')) ...[
-            const SizedBox(height: 8),
-            Text(
-              source == 'tun'
-                  ? 'Трафик VPN-интерфейса за сеанс · ${arenaBytes(bytes)}'
-                  : 'Трафик Velum (UID) за сеанс · ${arenaBytes(bytes)}',
-              textAlign: TextAlign.center,
+              when bytes > 0 && (source == 'tun' || source == 'uid'))
+            MobileTraffic(
+              key: ValueKey((client.liveRouteSession, source)),
+              appOnly: source == 'uid',
+              bytes: bytes,
+              downloadRate: traffic['downloadRate'],
+              uploadRate: traffic['uploadRate'],
             ),
-            if (traffic
-                case {
-                  'downloadRate': final int download,
-                  'uploadRate': final int upload,
-                }
-                when download >= 0 && upload >= 0)
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 16,
-                children: [
-                  for (final (label, rate) in [
-                    ('Приём', download),
-                    ('Отдача', upload),
-                  ])
-                    Text(
-                      '$label ${arenaBytes(rate)}/с',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.titleSmall
-                          ?.copyWith(color: colors.primary),
-                    ),
-                ],
-              ),
-            if (source == 'uid')
-              Text(
-                'Весь трафик приложения, включая служебные запросы.',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-          ],
         ],
       ],
     );
