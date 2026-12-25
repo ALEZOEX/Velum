@@ -84,9 +84,12 @@ internal class SessionGeneration {
         worker: Executor, storage: () -> SessionStorage, release: () -> Unit = {},
         done: (Long, Boolean) -> Unit
     ) {
-        forgottenThrough = current
-        val id = advance()
+        // Publish the stop only after invalidating both the old request and
+        // callbacks that might capture the stop ID itself.
+        val id = ++sequence
+        forgottenThrough = id
         stoppingId = id
+        current = id
         // The same serial worker owns every start. Even if a new start is
         // accepted now, both cleanup steps must precede its first attempt.
         worker.execute {
@@ -104,7 +107,7 @@ internal class SessionGeneration {
 
     val stopping get() = stoppingId == current
 
-    fun canConnect(id: Long, revoked: Boolean) = !revoked && stoppingId != id && current == id
+    fun canConnect(id: Long, revoked: Boolean) = !revoked && current == id && !forgotten(id)
 
     // Main looper only. A late reply cannot unmask a newer disconnect.
     fun finishStop(id: Long): Boolean {
@@ -129,8 +132,11 @@ internal class SessionGeneration {
 internal enum class NetworkEvent {
     AVAILABLE, LOST, UPDATED;
 
-    fun retrySeconds(selected: Boolean, reconnecting: Boolean, detach: () -> Unit): Long {
-        if (this == LOST && selected) {
+    fun retrySeconds(selected: Boolean, reconnecting: Boolean, detach: () -> Unit): Long? {
+        if (this == LOST) {
+            // A delayed loss of the previous uplink cannot invalidate the
+            // replacement, or shorten backoff while no uplink is selected.
+            if (!selected) return null
             // The old reader cannot move its protected sockets to another
             // Network. Release the reader, keeping Android's original TUN.
             detach()
@@ -172,17 +178,30 @@ internal fun connectReply(
 /** Ignore redundant network callbacks that would postpone a queued retry. */
 internal class RetrySchedule {
     private var generation = -1L
-    private var due = Long.MAX_VALUE
+    private var dueElapsed = Long.MAX_VALUE
+    private var dueUptime = Long.MAX_VALUE
     private var failures = 0
 
-    fun reserve(id: Long, now: Long, delayMillis: Long): Boolean {
-        if (generation == id && due <= now + delayMillis) return false
+    fun pending(id: Long) = generation == id && dueElapsed != Long.MAX_VALUE
+
+    // Executor delays pause during deep sleep. Keep the deadline in elapsed
+    // time and compare the actual queue times in uptime. A wake event (null)
+    // can bring a queued check forward, never create one or postpone it.
+    fun reserve(id: Long, elapsed: Long, delayMillis: Long?, uptime: Long = elapsed): Long? {
+        val remaining = if (pending(id)) (dueElapsed - elapsed).coerceAtLeast(0) else null
+        val delay = when {
+            remaining == null -> delayMillis ?: return null
+            delayMillis == null -> remaining
+            else -> minOf(remaining, delayMillis)
+        }
+        if (remaining != null && dueUptime <= uptime + delay) return null
         generation = id
-        due = now + delayMillis
-        return true
+        dueElapsed = elapsed + delay
+        dueUptime = uptime + delay
+        return delay
     }
 
-    fun clearDeadline() { due = Long.MAX_VALUE }
+    fun clearDeadline() { dueElapsed = Long.MAX_VALUE }
     fun resetBackoff() { failures = 0 }
     fun nextSeconds(): Long {
         val delay = minOf(300L, 5L shl failures)

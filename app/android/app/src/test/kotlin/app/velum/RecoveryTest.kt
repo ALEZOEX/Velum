@@ -3,6 +3,7 @@ package app.velum
 // No Android SDK stubs. Run with scripts/test-android-recovery.sh.
 fun main() {
     lostNetworkAndReturn()
+    retryAfterSleep()
     publishAfterNativeStart()
     delayedConnectReply()
     rejectedStartKeepsRetry()
@@ -39,16 +40,39 @@ fun main() {
     check(Recovery.decide(false, true, true, true, true, true) == Recovery.RETRY_ACCEPTED)
 
     val retry = RetrySchedule()
-    check(retry.reserve(1, 0, 60_000))
-    check(retry.reserve(1, 5, 2_000))
-    repeat(1000) { check(!retry.reserve(1, 6L + it, 2_000)) }
-    check(retry.reserve(2, 1010, 60_000))
+    check(retry.reserve(1, 0, 60_000) == 60_000L)
+    check(retry.reserve(1, 5, 2_000) == 2_000L)
+    repeat(1000) { check(retry.reserve(1, 6L + it, 2_000) == null) }
+    check(retry.reserve(2, 1010, 60_000) == 60_000L)
     retry.clearDeadline()
-    check(retry.reserve(2, 1011, 60_000))
+    check(retry.reserve(2, 1011, 60_000) == 60_000L)
     check(List(7) { retry.nextSeconds() } == listOf(5L, 10L, 20L, 40L, 80L, 160L, 300L))
     repeat(10000) { check(retry.nextSeconds() == 300L) }
     retry.resetBackoff()
     check(retry.nextSeconds() == 5L)
+}
+
+private fun retryAfterSleep() {
+    for (first in listOf(null, 2_000L)) {
+        val retry = RetrySchedule()
+        // Both clocks advance while awake. A quick screen toggle does nothing.
+        check(retry.reserve(1, 1_000, 300_000) == 300_000L)
+        check(retry.reserve(1, 2_000, null) == null)
+        // Four minutes asleep, one more second awake. Keep the original deadline.
+        check(retry.reserve(1, 243_000, null, uptime = 3_000) == 58_000L)
+        check(retry.reserve(1, 244_000, null, uptime = 4_000) == null)
+        // A wake cannot claim an old retry for a newly dispatched profile.
+        check(!retry.pending(2) && retry.reserve(2, 3_600_000, null, uptime = 5_000) == null)
+        check(retry.pending(1))
+        // A longer sleep consumes the rest. A burst of callbacks must queue
+        // exactly one immediate check, even when a link update arrives first.
+        check(retry.reserve(1, 3_600_000, first, uptime = 5_000) == 0L)
+        repeat(100) {
+            check(retry.reserve(1, 3_600_000L + it, null, uptime = 5_000L + it) == null)
+        }
+        retry.clearDeadline()
+        check(retry.reserve(1, 3_600_200, null, uptime = 5_200) == null)
+    }
 }
 
 private fun bindingFollowsTunnel() {
@@ -84,7 +108,7 @@ private fun rejectedStartKeepsRetry() {
     val generation = SessionGeneration()
     val retry = RetrySchedule()
     val queued = generation.advance()
-    check(retry.reserve(queued, 0, 5_000))
+    check(retry.reserve(queued, 0, 5_000) == 5_000L)
 
     val operations = mutableSetOf<Long>()
     val denied = runCatching {
@@ -104,7 +128,7 @@ private fun rejectedStartKeepsRetry() {
         }
     }.isFailure)
     check(generation.current == queued)
-    check(!retry.reserve(generation.current, 100, 5_000))
+    check(retry.reserve(generation.current, 100, 5_000) == null)
 
     val accepted = generation.advance { id ->
         check(generation.current == queued)
@@ -112,7 +136,11 @@ private fun rejectedStartKeepsRetry() {
     }
     check(operations.size == 3)
     check(generation.current == accepted && accepted != queued)
-    check(retry.reserve(accepted, 200, 5_000))
+    check(retry.reserve(accepted, 200, 5_000) == 5_000L)
+    // A delayed wake from the old session cannot consume the new deadline.
+    check(!retry.pending(queued) && !generation.canConnect(queued, false))
+    check(retry.reserve(queued, 10_000, null, uptime = 300) == null)
+    check(retry.reserve(accepted, 10_000, null, uptime = 300) == 0L)
 }
 
 private fun lostNetworkAndReturn() {
@@ -122,26 +150,27 @@ private fun lostNetworkAndReturn() {
         check(engine)
         engine = false
     }
-    check(retry.reserve(1, 0, 60_000))
+    check(retry.reserve(1, 0, 60_000) == 60_000L)
     // Loss of an unused network or routine capability changes leave the
     // selected transport intact. A new uplink need not replace a healthy one.
-    for (event in NetworkEvent.entries) {
+    check(NetworkEvent.LOST.retrySeconds(false, false, detach) == null)
+    for (event in listOf(NetworkEvent.AVAILABLE, NetworkEvent.UPDATED)) {
         check(event.retrySeconds(false, false, detach) == 2L)
     }
     check(NetworkEvent.UPDATED.retrySeconds(true, false, detach) == 2L)
     check(engine)
     val lost = NetworkEvent.LOST.retrySeconds(true, false, detach)
-    check(!engine && lost == 0L && retry.reserve(1, 10, lost * 1000))
+    check(!engine && lost == 0L && retry.reserve(1, 10, lost * 1000) == 0L)
     retry.clearDeadline()
-    check(retry.reserve(1, 20, retry.nextSeconds() * 1000))
+    check(retry.reserve(1, 20, retry.nextSeconds() * 1000) == 5_000L)
     val restored = NetworkEvent.AVAILABLE.retrySeconds(false, true, detach)
-    check(restored == 0L && retry.reserve(1, 21, restored * 1000))
+    check(restored == 0L && retry.reserve(1, 21, restored * 1000) == 0L)
     repeat(1000) {
         val delay = NetworkEvent.UPDATED.retrySeconds(false, true, detach)
-        check(delay == 2L && !retry.reserve(1, 22L + it, delay * 1000))
+        check(delay == 2L && retry.reserve(1, 22L + it, delay * 1000) == null)
     }
     // Duplicate loss of the detached link must not stop another engine.
-    check(NetworkEvent.LOST.retrySeconds(false, true, detach) == 2L)
+    check(NetworkEvent.LOST.retrySeconds(false, true, detach) == null)
 }
 
 private fun publishAfterNativeStart() {

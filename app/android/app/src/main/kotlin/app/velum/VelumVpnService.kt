@@ -4,9 +4,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -20,6 +22,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import io.flutter.plugin.common.MethodChannel
@@ -299,6 +302,20 @@ class VelumVpnService : VpnService() {
     private var desired: SessionRequest? = null
     private val retry = RetrySchedule()
     private var registered = false
+    private var wakeRegistered = false
+    private val wakeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_ON -> Unit
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED ->
+                    if (context.getSystemService(PowerManager::class.java)?.isDeviceIdleMode != false) return
+                else -> return
+            }
+            val id = generation.current
+            worker.execute { schedule(id, null) }
+        }
+    }
+
     private val observer = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = changed(network, NetworkEvent.AVAILABLE)
         override fun onLost(network: Network) = changed(network, NetworkEvent.LOST)
@@ -308,15 +325,19 @@ class VelumVpnService : VpnService() {
             changed(network, NetworkEvent.UPDATED)
 
         private fun changed(network: Network, event: NetworkEvent) {
+            val id = generation.current
             worker.execute {
-                if (owner !== this@VelumVpnService || revokePending || generation.stopping) return@execute
+                if (!canConnect(id)) return@execute
                 val accepted = desired ?: return@execute
+                // While a manual replacement is queued, a lost reader still
+                // needs detaching. Only the new command may start its retry.
+                val canRetry = retry.pending(id)
                 val delay = event.retrySeconds(active?.network == network, snapshot.state == "reconnecting") {
                     snapshot = Snapshot("reconnecting", fingerprint = accepted.fingerprint)
                     notifyState("Повторное подключение")
                     stopEngine()
-                }
-                schedule(delay)
+                } ?: return@execute
+                if (canRetry) schedule(id, delay)
             }
         }
     }
@@ -333,6 +354,14 @@ class VelumVpnService : VpnService() {
             .build()
         connectivity.registerNetworkCallback(networks, observer)
         registered = true
+        try {
+            registerReceiver(wakeReceiver, IntentFilter(Intent.ACTION_SCREEN_ON).apply {
+                addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            })
+            wakeRegistered = true
+        } catch (_: SecurityException) {
+            record("Android ограничил получение уведомлений о пробуждении.", true)
+        }
     }
 
     private fun notificationStop(hasPending: Boolean) =
@@ -423,16 +452,17 @@ class VelumVpnService : VpnService() {
         main.post { if (current(id)) stopSelfResult(latestStartId) }
     }
 
-    private fun schedule(seconds: Long) {
-        val id = generation.current
-        if (!retry.reserve(id, SystemClock.uptimeMillis(), seconds * 1000)) return
+    private fun schedule(id: Long, seconds: Long?) {
+        if (!canConnect(id)) return
+        val delay = retry.reserve(id, SystemClock.elapsedRealtime(), seconds?.times(1000L),
+            SystemClock.uptimeMillis()) ?: return
         observed?.cancel(false)
         observed = worker.schedule({
             retry.clearDeadline()
             if (canConnect(id)) {
                 desired?.let { applyRequest(it.body, id, null) }
             }
-        }, seconds, TimeUnit.SECONDS)
+        }, delay, TimeUnit.MILLISECONDS)
     }
 
     @Suppress("DEPRECATION")
@@ -517,7 +547,7 @@ class VelumVpnService : VpnService() {
             if (reply == null && previous != null && previous.body == body &&
                 previous.network == network && previous.linkIndex == index && previous.ip == ip && snapshot.state == "running") {
                 retry.resetBackoff()
-                schedule(60)
+                schedule(id, 60)
                 return
             }
             message = "Настройки сервера отклонены ядром."
@@ -592,7 +622,7 @@ class VelumVpnService : VpnService() {
             snapshot = state
             record("VPN-интерфейс запущен")
             notifyState("Туннель активен")
-            schedule(60)
+            schedule(id, 60)
             accepted = true
         } catch (_: Exception) {
             if (!canConnect(id)) return
@@ -616,12 +646,12 @@ class VelumVpnService : VpnService() {
                     val fingerprint = desired?.fingerprint.orEmpty()
                     snapshot = Snapshot("reconnecting", message, fingerprint)
                     notifyState("Повторное подключение")
-                    schedule(retry.nextSeconds())
+                    schedule(id, retry.nextSeconds())
                 }
                 Recovery.KEEP_ACTIVE -> {
                     snapshot = checkNotNull(active).snapshot
                     notifyState("Предыдущий туннель активен")
-                    schedule(60)
+                    schedule(id, 60)
                 }
                 Recovery.STOP -> {
                     desired = null
@@ -686,6 +716,7 @@ class VelumVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        if (wakeRegistered) unregisterReceiver(wakeReceiver)
         if (registered) connectivity.unregisterNetworkCallback(observer)
         if (owner === this) {
             owner = null
