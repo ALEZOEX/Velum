@@ -21,13 +21,130 @@ class ArenaLogs extends StatefulWidget {
 }
 
 class _ArenaLogsState extends State<ArenaLogs> {
+  final search = TextEditingController();
+  final searchFocus = FocusNode();
+  final scroll = ScrollController();
+  bool errors = false;
+  bool warnings = false;
   bool config = false;
   String get settings =>
       const JsonEncoder.withIndent('  ').convert(widget.client.settings);
+
+  // The daemon can relay sing-box WARN and Xray [Warning] lines as info.
+  static final _warningPrefix = RegExp(
+    r'^[\d\s+:/.,-]*(?:\[warning\]|warn(?:ing)?\b)',
+    caseSensitive: false,
+  );
+
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: widget.client,
-    builder: (context, _) => Dialog(
+  void dispose() {
+    search.dispose();
+    searchFocus.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void _focusSearch() {
+    searchFocus.requestFocus();
+    search.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: search.text.length,
+    );
+  }
+
+  void _filter(VoidCallback change) {
+    setState(change);
+    if (scroll.hasClients) scroll.jumpTo(0);
+  }
+
+  void _reset() => _filter(() {
+    search.clear();
+    errors = warnings = false;
+  });
+
+  List<String> _filteredLines() {
+    final query = search.text.trim().toLowerCase();
+    final lines = <String>[];
+    for (final row in widget.client.logs) {
+      final level = '${row['level'] ?? 'INFO'}';
+      final message = '${row['message'] ?? ''}';
+      if (errors || warnings) {
+        final matches = switch (level.toLowerCase()) {
+          'error' || 'fatal' => errors,
+          'warning' || 'warn' => warnings,
+          'info' => warnings && _warningPrefix.hasMatch(message),
+          _ => false,
+        };
+        if (!matches) continue;
+      }
+      final line = '${row['time'] ?? ''} [$level] $message';
+      if (query.isEmpty || line.toLowerCase().contains(query)) lines.add(line);
+    }
+    return lines;
+  }
+
+  Widget _filters(int count) => Wrap(
+    spacing: 8,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      SizedBox(
+        width: 280,
+        child: TextField(
+          controller: search,
+          focusNode: searchFocus,
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          textInputAction: TextInputAction.search,
+          onChanged: (_) => _filter(() {}),
+          style: const TextStyle(fontSize: 12),
+          decoration: const InputDecoration(
+            hintText: 'Поиск в журнале (Ctrl+F)',
+            prefixIcon: ArenaGlyph('Search'),
+            isDense: true,
+            contentPadding: EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+          ),
+        ),
+      ),
+      FilterChip(
+        label: const Text('Ошибки'),
+        selected: errors,
+        onSelected: (value) => _filter(() => errors = value),
+      ),
+      FilterChip(
+        label: const Text('Предупреждения'),
+        selected: warnings,
+        onSelected: (value) => _filter(() => warnings = value),
+      ),
+      Text(
+        '$count из ${widget.client.logs.length}',
+        style: const TextStyle(fontSize: 12),
+      ),
+      IconButton(
+        tooltip: 'Сбросить поиск и фильтры',
+        onPressed: search.text.isNotEmpty || errors || warnings ? _reset : null,
+        icon: const ArenaGlyph('RotateCcw'),
+      ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      if (!config)
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+            _focusSearch,
+    },
+    child: Focus(
+      autofocus: true,
+      skipTraversal: true,
+      child: AnimatedBuilder(animation: widget.client, builder: _dialog),
+    ),
+  );
+
+  Widget _dialog(BuildContext context, Widget? _) {
+    final lines = config ? const <String>[] : _filteredLines();
+    return Dialog(
       backgroundColor: const Color(0xff1a0e31),
       insetPadding: const EdgeInsets.all(16),
       shape: RoundedRectangleBorder(
@@ -49,8 +166,7 @@ class _ArenaLogsState extends State<ArenaLogs> {
                 spacing: 12,
                 runSpacing: 8,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
                     children: [
                       TextButton(
                         onPressed: () => setState(() => config = false),
@@ -108,6 +224,10 @@ class _ArenaLogsState extends State<ArenaLogs> {
               ),
               const Divider(),
               const SizedBox(height: 12),
+              if (!config) ...[
+                _filters(lines.length),
+                const SizedBox(height: 8),
+              ],
               Flexible(
                 child: Container(
                   constraints: const BoxConstraints(minHeight: 320),
@@ -121,17 +241,15 @@ class _ArenaLogsState extends State<ArenaLogs> {
                     ),
                   ),
                   child: SingleChildScrollView(
+                    controller: scroll,
                     child: SelectableText(
                       config
                           ? settings
                           : widget.client.logs.isEmpty
                           ? 'Журнал пуст — включите соединение или проверку пинга'
-                          : widget.client.logs
-                                .map(
-                                  (row) =>
-                                      '${row['time'] ?? ''} [${row['level'] ?? 'INFO'}] ${row['message'] ?? ''}',
-                                )
-                                .join('\n'),
+                          : lines.isEmpty
+                          ? 'Нет подходящих записей'
+                          : lines.join('\n'),
                       style: TextStyle(
                         fontFamily: 'ArenaMono',
                         fontSize: 12,
@@ -147,6 +265,6 @@ class _ArenaLogsState extends State<ArenaLogs> {
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
