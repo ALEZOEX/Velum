@@ -346,6 +346,13 @@ secure the distribution directory, delegate to a standard user or protect the
 old GUI and explicit administrative `--service install` command. Use a matched,
 trusted package. F12 remains open pending interactive evidence.
 
+On Windows, `windows_service_install_test.dart` runs the Flutter-generated
+script in Windows PowerShell with a stand-in for `Start-Process`. It checks
+the current caller SID, Unicode executable path, launch options and a single
+launch attempt. The helper must forward a numeric installer exit code and
+report failure if the launch throws or no exit code is available. These
+simulated outcomes do not exercise an interactive UAC prompt.
+
 The SCM test calls `gui-install:<SID>` directly under the elevated runner's
 process token. It supplies the SID of a temporary standard account on a
 clean VM, with an existing service running and stopped, and after uninstall
