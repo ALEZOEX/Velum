@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -216,6 +217,94 @@ func TestNoImplicitDowngradeOrDiscovery(t *testing.T) {
 		if _, _, err := s.active(t.Context(), next, old); err != ErrCache {
 			t.Fatalf("public predecessor accepted: %v", err)
 		}
+	}
+}
+
+func TestInterruptedRepairKeepsOtherDatasetAvailable(t *testing.T) {
+	s, site, priorSite := migration(t)
+	const (
+		before = `{"version":3,"rules":[{"ip_cidr":["192.0.2.0/24"]}]}`
+		after  = `{"version":3,"rules":[{"ip_cidr":["192.0.2.0/24","2001:db8::/32"]}]}`
+	)
+	ip := fixture("geoip:test", []byte(after), 2, "192.0.2.0/24")
+	priorIP := fixture(ip.ID, []byte(before), 1, ip.probe)
+	priorIP.Version = priorSite.Version
+	if err := s.publish(t.Context(), priorIP, []byte(before)); err != nil {
+		t.Fatal(err)
+	}
+	// A parseable but altered file must block fallback until a verified repair.
+	damaged := strings.Replace(after, "2001:db8", "2001:db9", 1)
+	path := filepath.Join(s.dir, ip.SHA256+".json")
+	if err := os.WriteFile(path, []byte(damaged), 0600); err != nil {
+		t.Fatal(err)
+	}
+	targets := []source{site, ip}
+	previous := history{site.ID: {priorSite}, ip.ID: {priorIP}}
+	reader, err := New(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.client.Transport = s.client.Transport // Keep the independent reader offline.
+	check := func(data []byte, wantIP inventoryItem) {
+		t.Helper()
+		var result struct{ Entries []inventoryItem }
+		if err := json.Unmarshal(data, &result); err != nil || len(result.Entries) != 2 ||
+			result.Entries[0] != installedItem(site.Entry, priorSite.Entry) || result.Entries[1] != wantIP {
+			t.Fatalf("inventory: %s (%v)", data, err)
+		}
+	}
+	checkDamaged := func() {
+		t.Helper()
+		data, err := reader.manage(t.Context(), "", targets, previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(data, inventoryItem{Entry: ip.Entry, LocalError: "integrity"})
+		if _, _, err := reader.active(t.Context(), ip, priorIP); err != ErrIntegrity {
+			t.Fatalf("corrupt target or silent downgrade: %v", err)
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != damaged {
+			t.Fatalf("partial download replaced the target: %q, %v", raw, err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	body, stream := io.Pipe()
+	defer body.Close()
+	defer stream.Close()
+	context.AfterFunc(ctx, func() { stream.CloseWithError(ctx.Err()) })
+	s.client.Transport = transport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, ContentLength: int64(len(after)), Body: body}, nil
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.manage(ctx, ip.ID, targets, previous)
+		done <- err
+	}()
+	// Pipe writes complete only after the downloader has read the fragment.
+	if _, err := io.WriteString(stream, after[:len(after)/2]); err != nil {
+		t.Fatal(err)
+	}
+	checkDamaged()
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted repair: %v", err)
+	}
+	checkDamaged()
+
+	s.client.Transport = transport(func(*http.Request) (*http.Response, error) { return reply(after), nil })
+	data, err := s.manage(t.Context(), ip.ID, targets, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(data, installedItem(ip.Entry, ip.Entry))
+	set, active, err := reader.active(t.Context(), ip, priorIP)
+	if err != nil || active != ip.Entry || len(set.IPCIDR) != 2 || set.IPCIDR[1] != "2001:db8::/32" {
+		t.Fatalf("repaired GeoIP: %+v %+v %v", active, set, err)
+	}
+	if _, err := reader.load(t.Context(), priorIP); err != nil {
+		t.Fatalf("lost approved predecessor: %v", err)
 	}
 }
 
