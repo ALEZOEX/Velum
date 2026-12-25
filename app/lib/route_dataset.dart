@@ -1,5 +1,18 @@
 import 'route_rules.dart';
 
+enum DatasetIssue {
+  integrity('Набор не прошёл проверку контрольной суммы или размера.'),
+  invalid(
+    'Версия или формат набора не поддерживается. Проверьте обновления Velum.',
+  ),
+  cache(
+    'Служба не смогла безопасно открыть файл. Проверьте права на каталог геобаз.',
+  );
+
+  const DatasetIssue(this.message);
+  final String message;
+}
+
 /// Metadata reported by the authenticated service. An installation request
 /// carries exactly one advertised ID. URLs and hashes never come from the UI.
 class RouteDataset {
@@ -13,10 +26,15 @@ class RouteDataset {
     this.installedVersion,
     this.installedSha256,
     this.updateAvailable,
+    this.issue,
   );
   final String id, sha256, version;
   final int size, count;
   final bool installed, updateAvailable;
+  final DatasetIssue? issue;
+  bool get canInstall =>
+      (!installed || updateAvailable) &&
+      (issue == null || issue == DatasetIssue.integrity);
   final String? installedVersion, installedSha256;
   String get type => id.split(':').first;
   String get name => id.split(':').last;
@@ -55,6 +73,14 @@ class RouteDataset {
       final update = row['updateAvailable'] ?? false;
       final previous = row['installedVersion'];
       final digest = row['installedSha256'];
+      final code = row['localError'];
+      final issue = code == null
+          ? null
+          : DatasetIssue.values.where((e) => e.name == code).firstOrNull;
+      if (code != null &&
+          (issue == null || installed || previous != null || digest != null)) {
+        throw invalid;
+      }
       if (update is! bool ||
           previous != null &&
               (previous is! String ||
@@ -80,6 +106,7 @@ class RouteDataset {
           previous as String?,
           digest as String?,
           update,
+          issue,
         ),
       );
     }

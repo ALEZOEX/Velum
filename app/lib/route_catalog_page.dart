@@ -72,16 +72,24 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
                 ),
               ],
             ),
+            if (entry.issue case final issue?)
+              Text(issue.message, style: TextStyle(color: colors.error)),
             if (entry.installed && !entry.updateAvailable)
               Text(
                 'Установлен и проверен',
                 style: TextStyle(color: colors.primary),
               )
-            else
+            else if (entry.canInstall)
               OutlinedButton.icon(
                 onPressed: loading ? null : () => load(entry),
                 icon: const Icon(Icons.download),
-                label: Text(entry.updateAvailable ? 'Обновить' : 'Скачать'),
+                label: Text(
+                  entry.updateAvailable
+                      ? 'Обновить'
+                      : entry.issue == DatasetIssue.integrity
+                      ? 'Скачать заново'
+                      : 'Скачать',
+                ),
               ),
           ],
         ),
@@ -165,7 +173,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
                               'Служба Windows и старые службы Linux хранят наборы до перезапуска. В консоли и новой службе systemd наборы сохраняются.',
                             ),
                           const Text(
-                            'Если набор отсутствует или повреждён, скачайте его заново.',
+                            'Повреждённые наборы можно скачать заново. Если доступ к файлу небезопасен, служба оставит его без изменений.',
                           ),
                         ],
                       ),

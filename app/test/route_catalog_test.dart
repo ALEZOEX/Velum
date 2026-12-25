@@ -9,6 +9,7 @@ import 'package:velum/android_vpn.dart';
 import 'package:velum/arena_routing.dart';
 import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
+import 'package:velum/route_catalog_page.dart';
 import 'package:velum/route_dataset.dart';
 
 Map<String, dynamic> entry(bool installed) => {
@@ -39,6 +40,10 @@ void main() {
       {'installed': 'true'},
       {'updateAvailable': true},
       {'installedSha256': 'untrusted'},
+      {'localError': 'cache'},
+      {'localError': 'integrity'},
+      {'localError': 'invalid'},
+      {'installed': false, 'localError': '/private/path'},
     ]) {
       expect(
         () => RouteDataset.parse({
@@ -56,6 +61,59 @@ void main() {
       throwsFormatException,
     );
   });
+
+  testWidgets(
+    'a damaged dataset requires a confirmed repair, an unsafe path is left alone',
+    (tester) async {
+      final posts = <Object?>[];
+      final client = VelumClient.android(
+        directory: Directory('unused'),
+        request: (method, body) async {
+          expect(method, 'geodata');
+          if (body != null) posts.add(body);
+          return {
+            'entries': [
+              {
+                ...entry(posts.isNotEmpty),
+                if (posts.isEmpty) 'localError': 'integrity',
+              },
+              {...entry(false), 'id': 'geoip:unsafe', 'localError': 'cache'},
+              {
+                ...entry(false),
+                'id': 'geoip:unsupported',
+                'localError': 'invalid',
+              },
+            ],
+          };
+        },
+      );
+      addTearDown(client.dispose);
+      await tester.pumpWidget(
+        MaterialApp(home: RouteCatalogPage(client: client)),
+      );
+      await tester.pumpAndSettle();
+      expect(client.routeCatalog['geoip'], isEmpty);
+      expect(find.textContaining('контрольной суммы'), findsOneWidget);
+      await tester.ensureVisible(find.text('Скачать заново'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Скачать заново'));
+      await tester.pumpAndSettle();
+      expect(posts, isEmpty);
+      await tester.tap(find.text('Скачать'));
+      await tester.pumpAndSettle();
+      expect(client.routeCatalog['geoip'], {'sample'});
+      expect(find.text('Установлен и проверен'), findsOneWidget);
+      for (final id in ['unsafe', 'unsupported']) {
+        await expectLater(
+          client.refreshRouteCatalog(install: 'geoip:$id'),
+          throwsFormatException,
+        );
+      }
+      expect(posts, [
+        {'id': 'geoip:sample'},
+      ]);
+    },
+  );
 
   test('opt-in updates only verified previous revisions, retries after a day and keeps fallback', () async {
     final day = DateTime.utc(2026, 12, 12);

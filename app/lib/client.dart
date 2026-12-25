@@ -218,9 +218,7 @@ class VelumClient extends ChangeNotifier {
     }
     if (install != null &&
         !_datasets.any(
-          (entry) =>
-              entry.id == install &&
-              (!entry.installed || entry.updateAvailable),
+          (entry) => entry.id == install && entry.canInstall,
         )) {
       return Future.error(
         const FormatException('Обновите список геобаз перед загрузкой.'),
