@@ -127,17 +127,68 @@ def journal_snapshot():
         return None
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate JSON field')
+    return fields
+
+
+def hex_token(value, length):
+    return isinstance(value, str) and len(value) == length and re.fullmatch('[a-f0-9]+', value) is not None
+
+
+def check_journal_state(record):
+    version = record['version']
+    active, pending = record['active'], record.get('pending')
+    if active is None and pending is None:
+        raise ValueError('empty guard journal')
+    if active is not None:
+        if (not isinstance(active, dict) or set(active) != {'policy', 'receipt'}
+                or not hex_token(active['receipt'], 64)):
+            raise ValueError('invalid active guard record')
+        check_policy(active['policy'], version)
+    if pending is None:
+        return
+    check_policy(pending, version, pending=True)
+    if active is None:
+        if pending['tun'] is not None:
+            raise ValueError('unexpected TUN in pending enable')
+        return
+    # A repeated marker could let recovery adopt a recreated copy of the
+    # old table without checking any of its original handles.
+    current = active['policy']
+    if (pending['nonce'] == current['nonce'] or pending['index'] != current['index']
+            or pending['interface'] != current['interface']):
+        raise ValueError('invalid pending guard identity')
+    # Only allow-tun can produce a pending selection. Its transport is fixed.
+    old, new = current['tun'], pending['tun']
+    if new is not None:
+        if pending != dict(current, nonce=pending['nonce'], tun=new):
+            raise ValueError('transport changed during TUN selection')
+        if old and (old['index'] == new['index']
+                    or (version == 2 and ('group' not in old or old['group'] == new['group']))):
+            raise ValueError('invalid replacement TUN selection')
+
+
 def read_journal():
     data = journal_snapshot()
     if data is None:
         return {'active': None}, None
-    record = json.loads(data)
+    record = json.loads(data, object_pairs_hook=unique_fields)
+    required = {'active', 'boot', 'checksum', 'namespace', 'version'}
+    if not isinstance(record, dict) or set(record) - {'pending'} != required:
+        raise ValueError('invalid guard journal fields')
+    version = record['version']
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError('invalid guard journal version')
+    if version == 2 and journal_bytes(record) != data:
+        raise ValueError('unexpected guard journal encoding')
     checksum = record.pop('checksum')
-    version = record.get('version')
     expected = digest(record) if version == 1 else hashlib.sha256(journal_bytes(record)).hexdigest()
-    if (version not in (1, 2) or record.get('boot') != boot()
-            or record.get('namespace') != namespace() or checksum != expected):
+    if record['boot'] != boot() or record['namespace'] != namespace() or checksum != expected:
         raise RuntimeError('journal identity or checksum mismatch')
+    check_journal_state(record)
     return record, data
 
 
@@ -168,6 +219,7 @@ def write_journal(active, *, expected, **change):
         else:
             require_journal(expected)
         state = dict(version=2, boot=boot(), namespace=namespace(), active=active, **change)
+        check_journal_state(state)
         state['checksum'] = hashlib.sha256(journal_bytes(state)).hexdigest()
         data = journal_bytes(state)
         if len(data) > MAX_STATE:
@@ -208,25 +260,72 @@ def uplink_path(addr, name):
     if addr.version == 4:
         # Preserve the exact policy and nft receipt of existing IPv4 installations.
         return {}
-    source = ipaddress.IPv6Address(route['prefsrc'])
-    neighbor = ipaddress.IPv6Address(route.get('gateway', str(addr)))
+    return ipv6_path(addr, route['prefsrc'], route.get('gateway', str(addr)))
+
+
+def ipv6_path(addr, source, neighbor):
+    source = ipaddress.IPv6Address(source)
+    neighbor = ipaddress.IPv6Address(neighbor)
     if (not routable6(source) or source in (addr, neighbor) or neighbor.scope_id is not None
             or not (neighbor.is_link_local or routable6(neighbor))):
         raise ValueError('invalid IPv6 source or next hop for the selected uplink')
     return {'source': str(source), 'neighbor': str(neighbor)}
 
 
-def endpoint(args):
-    addr = ipaddress.ip_address(args.endpoint)
+def check_endpoint(address, port, protocol, name):
+    if not isinstance(address, str) or type(port) is not int:
+        raise ValueError('invalid endpoint or port')
+    addr = ipaddress.ip_address(address)
     if (addr.is_multicast or addr.is_reserved or addr.is_loopback or addr.is_link_local
             or addr in ipaddress.IPv4Network('0.0.0.0/8') or addr in ipaddress.IPv4Network('172.28.0.0/30')
-            or (addr.version == 6 and (not routable6(addr) or args.port in (546, 547)))
-            or not 1 <= args.port <= 65535 or args.port in (53, 67, 68, 853, 5353, 5355)
-            or args.protocol not in ('tcp', 'udp')):
+            or (addr.version == 6 and (not routable6(addr) or port in (546, 547)))
+            or not 1 <= port <= 65535 or port in (53, 67, 68, 853, 5353, 5355)
+            or protocol not in ('tcp', 'udp')):
         raise ValueError('expected a numeric unicast VPN server and non-DNS transport port')
-    name = args.interface
-    if not re.fullmatch('[a-zA-Z][a-zA-Z0-9_.-]{0,14}', name) or name in ('lo', 'velum0'):
+    if (not isinstance(name, str) or not re.fullmatch('[a-zA-Z][a-zA-Z0-9_.-]{0,14}', name)
+            or name in ('lo', 'velum0')):
         raise ValueError('invalid uplink interface name')
+    return addr
+
+
+def valid_index(index):
+    return type(index) is int and 1 <= index <= 0x7fffffff
+
+
+def check_policy(policy, version, *, pending=False):
+    # Validate saved values without probing the live path: the uplink or TUN
+    # may be gone by the time the administrator needs to remove the guard.
+    fields = {'endpoint', 'index', 'interface', 'nonce', 'port', 'protocol', 'tun'}
+    if not isinstance(policy, dict) or not fields <= policy.keys():
+        raise ValueError('incomplete guard policy')
+    addr = check_endpoint(policy['endpoint'], policy['port'], policy['protocol'], policy['interface'])
+    if version == 2 and addr.version == 6:
+        fields.update(('source', 'neighbor'))
+        source, neighbor = policy.get('source'), policy.get('neighbor')
+        if (not isinstance(source, str) or not isinstance(neighbor, str)
+                or ipv6_path(addr, source, neighbor) != {'source': source, 'neighbor': neighbor}):
+            raise ValueError('invalid saved IPv6 path')
+    if (set(policy) != fields or str(addr) != policy['endpoint'] or (version == 1 and addr.version != 4)
+            or not valid_index(policy['index']) or not hex_token(policy['nonce'], 32)):
+        raise ValueError('invalid guard policy')
+    tun = policy['tun']
+    if tun is None:
+        return
+    if (not isinstance(tun, dict) or set(tun) - {'group'} != {'index', 'session'}
+            or not valid_index(tun['index']) or tun['index'] == policy['index']
+            or not hex_token(tun['session'], 32)):
+        raise ValueError('invalid guard TUN selection')
+    # Interrupted v1 migration can leave the old rule active in a v2 journal.
+    if 'group' in tun:
+        if version != 2 or type(tun['group']) is not int or not 65536 <= tun['group'] <= 0x7fffffff:
+            raise ValueError('invalid guard TUN group')
+    elif version == 2 and (pending or addr.version == 6):
+        raise ValueError('legacy TUN cannot be a new selection')
+
+
+def endpoint(args):
+    name = args.interface
+    addr = check_endpoint(args.endpoint, args.port, args.protocol, name)
     link, = ip('-d', 'link', 'show', 'dev', name)
     if (link['ifname'] != name or 'UP' not in link['flags'] or 'LOWER_UP' not in link['flags']
             or link['link_type'] != 'ether' or link.get('linkinfo', {}).get('info_kind') not in (None, 'veth')):
@@ -341,7 +440,7 @@ def nft(lock, *args, commands=None):
         raise RuntimeError('nft command failed: ' + result.stderr.strip()[:400])
     if commands is not None:
         return []
-    entries = json.loads(result.stdout)['nftables']
+    entries = json.loads(result.stdout, object_pairs_hook=unique_fields)['nftables']
     if not entries or 'metainfo' not in entries[0]:
         raise RuntimeError('incomplete nft listing')
     return entries[1:]
@@ -364,8 +463,9 @@ def normalize_ifindices(objects):
         for expr in obj.get('rule', {}).get('expr', []):
             match = expr.get('match', {})
             if match.get('left') == {'meta': {'key': 'oif'}}:
-                raw = str(match['right'])
-                match['right'] = int(raw) if raw.isdecimal() else socket.if_nametoindex(raw)
+                raw = match['right']
+                if isinstance(raw, str):
+                    match['right'] = int(raw) if raw.isdecimal() else socket.if_nametoindex(raw)
             elif match.get('left') == {'meta': {'key': 'oifgroup'}}:
                 raw = str(match['right'])
                 if re.fullmatch('(?:[0-9]+|0x[0-9a-fA-F]+)', raw):
@@ -381,10 +481,11 @@ def matches(objects, policy):
         if len(obj) != 1:
             return False
         key, value = next(iter(obj.items()))
-        if type(value.get('handle')) is not int:
+        if type(value.get('handle')) is not int or value['handle'] <= 0:
             return False
         normalized.append({key: {k: v for k, v in value.items() if k != 'handle'}})
-    return normalized == rules(policy)
+    # Python equality conflates integer selectors with booleans and floats.
+    return journal_bytes(normalized) == journal_bytes(rules(policy))
 
 
 def verified(objects, active):
@@ -499,7 +600,7 @@ def manage(args, lock):
             raise RuntimeError('TUN changed during preparation')
         if target and args.operation != 'revoke-tun' and not uplink_present(target, dict(socket.if_nameindex())):
             raise RuntimeError('uplink changed during preparation')
-        if snapshot(lock) != objects:
+        if journal_bytes(snapshot(lock)) != journal_bytes(objects):
             raise RuntimeError('table changed during preparation, refusing operation')
         require_journal(pending)
         # One atomic batch. Deletion is by the verified table handle only.
