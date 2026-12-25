@@ -28,6 +28,10 @@ struct probe {
     enum operation op;
     int family;
 };
+struct http_attempt {
+    const char *nonce;
+    const char *stage;
+};
 
 static const struct probe traffic[] = {
     {"HTTP4", HTTP, AF_INET}, {"HTTP6", HTTP, AF_INET6},
@@ -99,22 +103,28 @@ static const char *system_dns(void) {
     return "PASS";
 }
 
-static const char *http(int fd, int family, bool observe) {
-    const char *request = family == AF_INET
-        ? "GET / HTTP/1.1\r\nHost: " PEER4 ":19808\r\nConnection: close\r\n\r\n"
-        : "GET / HTTP/1.1\r\nHost: [" PEER6 "]:19808\r\nConnection: close\r\n\r\n";
-    for (size_t left = strlen(request); left > 0;) {
-        ssize_t n = send(fd, request, left, MSG_NOSIGNAL);
+static const char *http(int fd, int family, bool observe, struct http_attempt *attempt) {
+    const char version = family == AF_INET ? '4' : '6';
+    const char *host = family == AF_INET ? PEER4 : "[" PEER6 "]";
+    char request[160], expected[256], reply[sizeof(expected)];
+    int length = snprintf(request, sizeof(request),
+                          "GET /%c-%s HTTP/1.1\r\nHost: %s:19808\r\nConnection: close\r\n\r\n",
+                          version, attempt->nonce, host);
+    _Static_assert(sizeof(MARKER) == 24, "Check the fixture's HTTP Content-Length");
+    int size = snprintf(expected, sizeof(expected),
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n"
+                        "Connection: close\r\nX-Velum-Probe: %c-%s\r\nContent-Length: 23\r\n\r\n" MARKER,
+                        version, attempt->nonce);
+    if (length <= 0 || (size_t)length >= sizeof(request) ||
+        size <= 0 || (size_t)size >= sizeof(expected)) return "FAIL http-format";
+    attempt->stage = "send";
+    for (size_t sent = 0; sent < (size_t)length;) {
+        ssize_t n = send(fd, request + sent, (size_t)length - sent, MSG_NOSIGNAL);
         if (n < 0) return network_error(observe, "FAIL send");
         if (n == 0) return "FAIL short-send";
-        request += n;
-        left -= (size_t)n;
+        sent += (size_t)n;
     }
-    _Static_assert(sizeof(MARKER) == 24, "Check the fixture's HTTP Content-Length");
-    static const char expected[] =
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n"
-        "Connection: close\r\nContent-Length: 23\r\n\r\n" MARKER;
-    char reply[sizeof(expected)];
+    attempt->stage = "receive";
     size_t used = 0;
     while (used < sizeof(reply)) {
         ssize_t n = recv(fd, reply + used, sizeof(reply) - used, 0);
@@ -123,7 +133,7 @@ static const char *http(int fd, int family, bool observe) {
         if (n == 0) break;
         used += (size_t)n;
     }
-    return used == sizeof(expected) - 1 && memcmp(reply, expected, used) == 0
+    return used == (size_t)size && memcmp(reply, expected, used) == 0
         ? "PASS" : "FAIL http-reply";
 }
 
@@ -171,7 +181,8 @@ static const char *dns(int fd, uint8_t type) {
     return dns_matches(q, sizeof(q), r, (size_t)n, type) ? "PASS" : "FAIL dns-reply";
 }
 
-static const char *connect_and_probe(int fd, const struct probe *test, bool observe) {
+static const char *connect_and_probe(int fd, const struct probe *test, bool observe,
+                                     struct http_attempt *attempt) {
     const struct timeval timeout = {.tv_sec = observe ? 3 : test->op == HTTP ? 12 : 5};
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout))) return "FAIL socket-timeout";
@@ -198,12 +209,13 @@ static const char *connect_and_probe(int fd, const struct probe *test, bool obse
         return io_error("FAIL no-explicit-denial");
     }
     if (status != 0) return network_error(observe, "FAIL connect");
-    if (test->op == HTTP) return http(fd, test->family, observe);
+    if (test->op == HTTP) return http(fd, test->family, observe, attempt);
     if (test->op == ECHO) return echo(fd, observe);
     return dns(fd, test->op == DNS_A ? 1 : 28);
 }
 
-static int run(const struct probe *test, enum expectation expected) {
+static int run(const struct probe *test, enum expectation expected, const char *nonce) {
+    struct http_attempt attempt = {.nonce = nonce, .stage = "connect"};
     printf("%s ", test->label);
     fflush(stdout);
     alarm(15);
@@ -213,11 +225,14 @@ static int run(const struct probe *test, enum expectation expected) {
     } else {
         int kind = test->op == HTTP ? SOCK_STREAM : SOCK_DGRAM;
         int fd = socket(test->family, kind | SOCK_CLOEXEC, 0);
-        result = fd < 0 ? "FAIL socket" : connect_and_probe(fd, test, expected != TRANSFER);
+        result = fd < 0 ? "FAIL socket" : connect_and_probe(fd, test, expected != TRANSFER, &attempt);
         if (fd >= 0) close(fd);
     }
     alarm(0);
-    puts(result);
+    if (test->op == HTTP && strncmp(result, "NO-REPLY ", 9) == 0)
+        printf("%s stage=%s\n", result, attempt.stage);
+    else
+        puts(result);
     fflush(stdout);
     if (strcmp(result, "TIMEOUT") == 0) return 3;
     if (expected != TRANSFER && strncmp(result, "NO-REPLY ", 9) == 0) return 0;
@@ -235,18 +250,20 @@ int main(int argc, char **argv) {
         puts("FAIL timer");
         return 1;
     }
-    if (argc == 2 && strcmp(argv[1], "system-dns") == 0) return run(&resolver, TRANSFER);
-    if (argc == 2 && strcmp(argv[1], "lockdown-udp") == 0) return run(&lockdown, TRANSFER);
-    if (argc == 2 && strcmp(argv[1], "early-http4") == 0) return run(&traffic[0], TRANSITION);
-    const bool outage = argc == 2 && strcmp(argv[1], "outage") == 0;
-    if (argc != 1 && !outage) {
+    if (argc == 2 && strcmp(argv[1], "system-dns") == 0) return run(&resolver, TRANSFER, NULL);
+    if (argc == 2 && strcmp(argv[1], "lockdown-udp") == 0) return run(&lockdown, TRANSFER, NULL);
+    if (argc != 3 || strlen(argv[2]) != 32 || strspn(argv[2], "0123456789abcdef") != 32) {
         puts("REFUSED arguments");
         return 2;
     }
+    printf("PROBE %s\n", argv[2]);
+    if (strcmp(argv[1], "early-http4") == 0) return run(&traffic[0], TRANSITION, argv[2]);
+    const bool outage = strcmp(argv[1], "outage") == 0;
+    if (!outage && strcmp(argv[1], "traffic") != 0) return 2;
     int result = 0;
     for (size_t i = 0; i < sizeof(traffic) / sizeof(traffic[0]); ++i) {
         if (outage && traffic[i].op != HTTP && traffic[i].op != ECHO) continue;
-        int status = run(&traffic[i], outage ? OUTAGE : TRANSFER);
+        int status = run(&traffic[i], outage ? OUTAGE : TRANSFER, argv[2]);
         if (status > result) result = status;
     }
     return result;

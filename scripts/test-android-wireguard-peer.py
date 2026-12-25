@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import runpy
 import secrets
@@ -27,6 +28,7 @@ LAB = runpy.run_path(str(HERE / 'test-android-vpn.py'))
 keypair = runpy.run_path(str(HERE / 'tests/wireguard_runtime.py'))['keypair']
 PORT = 51820
 MARKER = b'velum-android-wireguard'
+HTTP_HISTORY = 64
 PROFILE = 'Velum-Test.conf'
 QNAME = b'\x06wg-lab\x04test\x00'
 # Inner peer, allowed client, real local receiver, host prefix.
@@ -34,6 +36,10 @@ HOSTS = (('10.77.0.1', '10.77.0.2', '127.0.0.1', 32),
          ('fd20::1', 'fd20::2', '::1', 128))
 RECORDS = {kind: ipaddress.ip_address(row[0]).packed for kind, row in zip((1, 28), HOSTS)}
 SERVICES = (('http', 'tcp', 19808), ('udp', 'udp', 19809), ('dns', 'udp', 53))
+REJECTIONS = frozenset(
+    f'{service}{version}/{reason}/{data}' for service, _, _ in SERVICES for version in ('4', '6')
+    for reason in ('source-mismatch', 'peer-exited', 'no-socket', 'wrong-state', 'socket-gone', 'no-peer-fd')
+    for data in ('payload', 'closed', 'pending', 'socket-error', 'empty-datagram'))
 NS_GET_USERNS = 0xb701
 PR_SET_PDEATHSIG = 1
 
@@ -146,24 +152,48 @@ def proc_endpoint(host, port):
     return ''.join(f'{word:08X}' for word in words) + f':{port:04X}'
 
 
-def own_socket(child, table, local, remote, state):
+def socket_check(child, table, local, remote, state):
     # /proc/<pid>/net is namespace-wide. Require an actual fd of this
     # child as well, so direct probes of loopback cannot count as VPN data.
     if child.poll() is not None:
-        return False
+        return 'peer-exited'
     proc = Path('/proc') / str(child.pid)
-    candidates = set()
-    for line in (proc / 'net' / table).read_text().splitlines()[1:]:
-        fields = line.split()
-        if len(fields) >= 10 and fields[1:4] == [local, remote, state] and fields[9] != '0':
-            candidates.add('socket:[' + fields[9] + ']')
+
+    def endpoints():
+        rows = (proc / 'net' / table).read_text().splitlines()[1:]
+        return {(f[3], 'socket:[' + f[9] + ']') for f in map(str.split, rows)
+                if len(f) >= 10 and f[1:3] == [local, remote]}
+
+    rows = endpoints()
+    candidates = {fd for status, fd in rows if status == state and fd != 'socket:[0]'}
+    if not candidates:
+        return 'wrong-state' if rows else 'no-socket'
     for fd in (proc / 'fd').iterdir():
         try:
             if os.readlink(fd) in candidates:
-                return child.poll() is None
+                return 'peer' if child.poll() is None else 'peer-exited'
         except FileNotFoundError:
             continue
-    return False
+    # A connection may disappear while scanning /proc. The second sample
+    # only refines the rejection reason and can never grant ownership.
+    if child.poll() is not None:
+        return 'peer-exited'
+    return 'no-peer-fd' if any(s == state and fd in candidates for s, fd in endpoints()) else 'socket-gone'
+
+
+def own_socket(child, table, local, remote, state):
+    return socket_check(child, table, local, remote, state) == 'peer'
+
+
+def pending_data(stream):
+    # Do not log, parse or answer bytes from an unverified connection.
+    try:
+        stream.setblocking(False)
+        return 'payload' if stream.recv(1, socket.MSG_PEEK) else 'closed'
+    except BlockingIOError:
+        return 'pending'
+    except OSError:
+        return 'socket-error'
 
 
 def listening(child):
@@ -189,9 +219,14 @@ def receiver(child, sock, name, counts, folder):
             stream.settimeout(2)
         else:
             data, source = sock.recvfrom(4097)
-        if source[0] != host or not own_socket(
-                child, network + ('6' if version == '6' else ''),
-                proc_endpoint(*source[:2]), proc_endpoint(host, port), '01'):
+        reason = 'source-mismatch' if source[0] != host else socket_check(
+            child, network + ('6' if version == '6' else ''),
+            proc_endpoint(*source[:2]), proc_endpoint(host, port), '01')
+        if reason != 'peer':
+            status = pending_data(stream) if network == 'tcp' else ('payload' if data else 'empty-datagram')
+            key = f'{name}{version}/{reason}/{status}'
+            rejected = counts.setdefault('rejectedByReason', {})
+            rejected[key] = rejected.get(key, 0) + 1
             count('rejected')
             return
         if network == 'tcp':
@@ -201,11 +236,18 @@ def receiver(child, sock, name, counts, folder):
                 if not chunk:
                     return
                 request += chunk
-            if request.split(b'\r\n', 1)[0] not in (b'GET / HTTP/1.1', b'GET / HTTP/1.0'):
+            match = re.fullmatch(rb'GET /([46])-([0-9a-f]{32}) HTTP/1\.1', request.split(b'\r\n', 1)[0])
+            if not match or match[1] != version.encode('ascii'):
                 return
+            # Publish the receipt before replying. An offline request can
+            # arrive late, even during the next probe of the same family.
+            ids = counts.setdefault('http' + version + 'Ids', [])
+            ids.append(match[2].decode('ascii'))
+            del ids[:-HTTP_HISTORY]
             count('http' + version)
             stream.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n'
                            b'Cache-Control: no-store\r\nConnection: close\r\n'
+                           b'X-Velum-Probe: ' + match[1] + b'-' + match[2] + b'\r\n'
                            + f'Content-Length: {len(MARKER)}\r\n\r\n'.encode('ascii') + MARKER)
         elif 0 < len(data) <= 4096:
             reply = dns_answer(data) if name == 'dns' else ('udp' + version, data)

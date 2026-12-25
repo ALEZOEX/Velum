@@ -17,7 +17,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import MagicMock, Mock, mock_open, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'test-android-wireguard-peer.py'
@@ -148,6 +148,55 @@ class FixtureTests(unittest.TestCase):
             child.poll.return_value = 1
             self.assertFalse(peer.own_socket(child, 'udp', local, target, '01'))
 
+    def test_disappearing_socket_never_grants_ownership(self):
+        child = Mock(pid=999)
+        child.poll.return_value = None
+        row = 'header\n 0: local remote 01 0:0 00:0 0 0 0 401\n'
+        with patch.object(Path, 'iterdir', return_value=[]), patch.object(Path, 'read_text') as read:
+            for snapshots, expected in ((['header\n'], 'no-socket'), ([row, row], 'no-peer-fd'),
+                                        ([row.replace(' 01 ', ' 08 ')], 'wrong-state'),
+                                        ([row, 'header\n'], 'socket-gone')):
+                read.side_effect = snapshots
+                self.assertEqual(peer.socket_check(child, 'tcp', 'local', 'remote', '01'), expected)
+
+    def http(self, request, reason='peer'):
+        sock, stream = Mock(), MagicMock()
+        sock.getsockname.return_value = ('127.0.0.1', 12345)
+        sock.accept.return_value = stream, ('127.0.0.1', 12346)
+        stream.recv.side_effect = [request, b'']
+        counts = dict(http4=0, rejected=0)
+        with patch.object(peer, 'socket_check', return_value=reason), \
+                patch.object(peer, 'atomic_write') as publish:
+            peer.receiver(Mock(), sock, 'http', counts, Path('/unused'))
+        if publish.called:
+            self.assertEqual(json.loads(publish.call_args.args[1]), counts)
+        return counts, stream
+
+    def test_only_current_family_and_fixed_size_hex_nonce_are_reflected(self):
+        nonce = b'0123456789abcdef' * 2
+        request = b'GET /4-' + nonce + b' HTTP/1.1\r\nHost: localhost\r\n\r\n'
+        counts, stream = self.http(request)
+        self.assertEqual(counts, dict(http4=1, rejected=0, http4Ids=[nonce.decode()]))
+        stream.sendall.assert_called_once_with(
+            b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n'
+            b'Connection: close\r\nX-Velum-Probe: 4-' + nonce +
+            b'\r\nContent-Length: 23\r\n\r\nvelum-android-wireguard')
+        for bad in [request.replace(b'4-', b'6-'), request.replace(nonce, nonce[:-1]),
+                    request.replace(nonce, b'g' * 32), b'GET / HTTP/1.1\r\n\r\n']:
+            counts, stream = self.http(bad)
+            self.assertEqual(counts, dict(http4=0, rejected=0))
+            stream.sendall.assert_not_called()
+
+    def test_socket_rejection_never_counts_as_delivery_or_echoes_data(self):
+        for reason, data, status in (('no-socket', b'', 'closed'), ('no-peer-fd', b'private', 'payload'),
+                                     ('socket-gone', BlockingIOError(), 'pending'),
+                                     ('wrong-state', ConnectionResetError(), 'socket-error')):
+            counts, stream = self.http(data, reason)
+            key = f'http4/{reason}/{status}'
+            self.assertIn(key, peer.REJECTIONS)
+            self.assertEqual(counts, dict(http4=0, rejected=1, rejectedByReason={key: 1}))
+            stream.sendall.assert_not_called()
+
     def test_failed_publication_leaves_no_temporary_file(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / peer.PROFILE
@@ -226,12 +275,15 @@ class IsolatedTests(unittest.TestCase):
                 direct.settimeout(0.5)
                 direct.connect(('127.0.0.1', ports[0]))
                 try:
-                    direct.sendall(b'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                    direct.sendall(b'GET /4-' + b'a' * 32 + b' HTTP/1.1\r\nHost: localhost\r\n\r\n')
                     self.assertFalse(direct.recv(512))
                 except (ConnectionResetError, BrokenPipeError, TimeoutError):
                     pass
         wait_for(lambda: self.counts()['rejected'] == 2)
-        self.assertFalse(any(v for k, v in self.counts().items() if k not in ('rejected', 'peerPid')))
+        counts = self.counts()
+        self.assertFalse(any(v for k, v in counts.items() if k not in ('rejected', 'rejectedByReason', 'peerPid')))
+        self.assertEqual(sum(counts['rejectedByReason'].values()), 2)
+        self.assertTrue(counts['rejectedByReason'].keys() <= peer.REJECTIONS)
 
         # A second userspace core replaces Android only in this isolated
         # self-test. Its endpoint is the host side of the emulator alias.
@@ -263,12 +315,15 @@ class IsolatedTests(unittest.TestCase):
             client.stdin.write(json.dumps(config).encode('ascii'))
         wait_for(lambda: peer.own_socket(client, 'tcp', peer.proc_endpoint('127.0.0.1', ports['10.77.0.1', 'http']),
                                          peer.proc_endpoint('0.0.0.0', 0), '0A'))
-        for host in ('10.77.0.1', 'fd20::1'):
+        for version, host in [('4', '10.77.0.1'), ('6', 'fd20::1')]:
             with contextlib.closing(http.client.HTTPConnection('127.0.0.1', ports[host, 'http'], timeout=12)) as httpc:
-                httpc.request('GET', '/')
+                nonce = secrets.token_hex(16)
+                httpc.request('GET', '/' + version + '-' + nonce)
                 response = httpc.getresponse()
                 self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader('X-Velum-Probe'), version + '-' + nonce)
                 self.assertEqual(response.read(), b'velum-android-wireguard')
+                self.assertEqual(self.counts()['http' + version + 'Ids'], [nonce])
             for name, data in [('udp', secrets.token_bytes(32)), ('dns', question(1)), ('dns', question(28))]:
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
                     probe.settimeout(5)
