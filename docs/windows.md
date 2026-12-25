@@ -125,6 +125,11 @@ the SCM registration, so the new installation needs the intended options
 again, including `--interface` if you selected a specific adapter. The
 retained token authenticates the GUI. It does not store service settings.
 
+Before recreating `bin`, the installer checks that the retained root and token
+still have the exact permissions for the installing account. A mismatch stops
+the update. Retry under the original account or have an administrator inspect
+the installation. Do not copy the token or grant access to another account.
+
 1. Uninstall using the previous package. If the operation fails, stop and
    investigate. The protected token and profile data should be retained.
 2. Install from the new package with the intended mode. Confirm that the
@@ -180,9 +185,11 @@ or event source. The test requires the following results.
   uninstall unchanged before the script removes its own test fixtures.
 
 The `windows-service-scm-results` artifact records successful checks for the
-tested commit. This script omits `--tun` and sends only idle status requests.
-It does not test migration between released versions, GUI profile data,
-interactive UAC, timed crash recovery, TUN or a live VPN.
+tested commit. Only two requests expected to fail against an already running
+service include `--tun`. Every successful install omits it, and the script
+sends only idle status requests. It does not test migration between released
+versions, GUI profile data, interactive UAC, timed crash recovery, TUN or a
+live VPN.
 
 ## Service account and token
 
@@ -343,10 +350,18 @@ The SCM test calls `gui-install:<SID>` directly under the elevated runner's
 process token. It supplies the SID of a temporary standard account on a
 clean VM, with an existing service running and stopped, and after uninstall
 with the recovery token retained. Each case must return the identity error
-without changing the installation tree or SCM state. The same-account
-request must reach the existing-service check and later succeed after
-explicit removal. These calls use inert engines and omit `--tun`. They
-exercise daemon dispatch and the installer without invoking the GUI or UAC.
+without changing the installation tree or SCM state. A missing SID or an
+explicit service account must also fail on a clean VM.
+
+The staged update uses the GUI's exact `--service gui-install:<SID> --tun`
+arguments with the original service running. The foreign SID must fail at
+the account check. The matching SID must reach the existing-service check.
+The test compares the PID, registration, recovery settings, files and token,
+then checks the idle API with the original credentials. After removal, the
+test also uses a token whose DACL lacks the installer's read entry. Even a
+matching caller must leave that token untouched and `bin` absent. The
+fixture restores the original permissions and checks the token again.
+These tests use inert engines and never invoke the GUI or UAC.
 
 On a clean disposable Windows 11 snapshot, record service absence and the
 initial state of ProgramData/Velum without reading token contents. Test UAC
@@ -354,6 +369,13 @@ cancellation and then supply another administrator's credentials from a
 standard account. Require an error in the GUI, no service and no new files.
 Separately test consent from a split-token administrator. Require one prompt,
 a running service, an authenticated GUI status, and access denied to a second
-ordinary account. Repeat the status check without elevation. Revert the VM
-between cases. The native `TestServiceGUIProcessIdentity` unit test compares
-a real process SID with a synthetic mismatch and never invokes the installer.
+ordinary account. Repeat the status check without elevation.
+
+For an update, start from a snapshot just after a successful uninstall.
+Record the retained token's file ID, last write time and security descriptor.
+Confirm `bin` and the service are absent. Repeat cancellation and alternate
+credentials from the new package. Both must leave those observations
+unchanged. Then consent as the original installer and verify authenticated
+GUI status without elevation. Revert the VM between independent cases.
+The native `TestServiceGUIProcessIdentity` unit test compares a real process
+SID with a synthetic mismatch and never invokes the installer.

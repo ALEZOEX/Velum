@@ -89,7 +89,8 @@ function Assert-ServiceAbsent {
   if (Get-Service Velum -ErrorAction SilentlyContinue) { throw 'Unexpected SCM registration after refused installation.' }
 }
 function Invoke-Installer([string]$action, [bool]$success, [string]$binary = $daemon, [string]$failurePattern = '',
-                          [string]$corePath = $core, [string]$xrayPath = $xray, [string]$interfaceName = '') {
+                          [string]$corePath = $core, [string]$xrayPath = $xray, [string]$interfaceName = '',
+                          [string[]]$guiRefusalArgs = @()) {
   $arguments = @('--service', $action)
   $gui = $action.StartsWith('gui-install:')
   if ($action -eq 'install' -or $gui) {
@@ -97,14 +98,19 @@ function Invoke-Installer([string]$action, [bool]$success, [string]$binary = $da
     if ($xrayPath) { $arguments += @('--xray', $xrayPath) }
     if ($interfaceName) { $arguments += @('--interface', $interfaceName) }
   }
+  if ($guiRefusalArgs.Count) {
+    if (!$gui -or $success) { throw 'Extra GUI arguments are for negative tests only.' }
+    $arguments += $guiRefusalArgs
+  }
   $output = & $binary @arguments 2>&1
   $code = $LASTEXITCODE
   if ($gui -and !$success -and ($code -ne 1 -or ($output -join ' ') -match 'S-1-[0-9]+-')) {
     throw 'Unexpected GUI refusal exit code or disclosure of a SID.'
   }
-  if (($code -eq 0) -ne $success) { throw "Installer $action exit=$code : $output" }
+  $label = if ($gui) { 'gui-install' } else { $action }
+  if (($code -eq 0) -ne $success) { throw "Installer $label exit=$code : $output" }
   if ($failurePattern -and (($output -join ' ') -notmatch $failurePattern)) {
-    throw "Wrong refusal during $action : $output"
+    throw "Wrong refusal during $label : $output"
   }
   if (-not $success) { Write-Host "Expected refusal: $output" }
 }
@@ -182,10 +188,10 @@ function Get-RegistrationSnapshot {
   ConvertTo-Json -InputObject $state -Depth 4 -Compress
 }
 function Assert-InstallRefused([string]$action, [string]$binary, [string]$failurePattern,
-                               [string]$corePath = $core, [string]$xrayPath = $xray) {
+                               [string]$corePath = $core, [string]$xrayPath = $xray, [string[]]$guiRefusalArgs = @()) {
   $tree = Get-TreeSnapshot
   $registration = Get-RegistrationSnapshot
-  Invoke-Installer $action $false $binary $failurePattern $corePath $xrayPath
+  Invoke-Installer $action $false $binary $failurePattern $corePath $xrayPath -guiRefusalArgs $guiRefusalArgs
   if ((Get-TreeSnapshot) -cne $tree) { throw 'Refusal changed the protected service tree.' }
   if ((Get-RegistrationSnapshot) -cne $registration) { throw 'Refusal changed the service or event source.' }
   Assert-OutsideUnchanged
@@ -364,7 +370,12 @@ function Test-ConfiguredUpgrade {
     Assert-UpgradeTree ($hashes[$installed]) $false
     # An attempted in-place update omits --interface. It must not reset it.
     Assert-InstallRefused 'install' $updatedDaemon $alreadyInstalled $updatedCore $updatedXray
+    # Match the packaged GUI's arguments, including --tun, only with the
+    # previous service already running. Neither request may reach Start.
+    Assert-InstallRefused $foreignGUI $updatedDaemon $wrongIdentity -corePath '' -xrayPath '' -guiRefusalArgs @('--tun')
+    Assert-InstallRefused $ownGUI $updatedDaemon $alreadyInstalled -corePath '' -xrayPath '' -guiRefusalArgs @('--tun')
     if ((Get-ConfiguredService $interfaceName) -cne $previous) { throw 'Refusal changed the configured service.' }
+    Pass 'packaged GUI arguments refused in place for different and matching SIDs, original settings and authenticated idle API preserved'
     Invoke-Installer 'uninstall' $true
     Assert-ServiceAbsent
     if (Test-Path -LiteralPath $bin) { throw 'Previous package binaries survived removal.' }
@@ -487,9 +498,11 @@ try {
   # Call the daemon directly under the actual runner identity. No RunAs,
   # simulated UAC prompt, TUN capability or service account switch.
   Assert-InstallRefused $foreignGUI $daemon $wrongIdentity
+  Assert-InstallRefused 'gui-install:' $daemon 'invalid GUI service installation request'
+  Assert-InstallRefused $ownGUI $daemon 'invalid GUI service installation request' -guiRefusalArgs @('--service-account', 'LocalSystem')
   Assert-ServiceAbsent
   if (Test-Path -LiteralPath $root) { throw 'Foreign SID created an installation tree.' }
-  Pass 'foreign GUI SID refused on clean VM before tree, token, SCM or event-source publication'
+  Pass 'foreign or missing GUI SID and explicit service account refused before tree, token, SCM or event-source publication'
 
   Invoke-Installer 'install' $true
   $service = Get-Service Velum
@@ -593,6 +606,26 @@ try {
   Expect-Denied $tokenPath 1
   Pass 'foreign GUI SID cannot republish binaries or acquire access to the retained token'
 
+  # A valid caller SID does not authorize taking over an incompatible
+  # retained token. Temporarily remove only the reader in this VM fixture.
+  $lastWrite = (Get-Item -LiteralPath $tokenPath -Force).LastWriteTimeUtc.Ticks
+  try {
+    $acl = Get-Acl -LiteralPath $tokenPath
+    $acl.PurgeAccessRules($identity.User)
+    Set-Acl -LiteralPath $tokenPath -AclObject $acl
+    $reduced = Get-Acl -LiteralPath $tokenPath
+    if ($reduced.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]).Count -ne 2) {
+      throw 'Cannot prepare retained token without the installer read entry.'
+    }
+    Assert-InstallRefused $foreignGUI $nextDaemon $wrongIdentity
+    Assert-InstallRefused $ownGUI $nextDaemon 'unsafe existing token: unexpected explicit ACEs'
+    Assert-InstallRefused 'install' $nextDaemon 'unsafe existing token: unexpected explicit ACEs'
+    Assert-ServiceAbsent
+    Expect-Denied $tokenPath 1
+  } finally { Set-Sddl $tokenPath $descriptors[$tokenPath] }
+  Assert-RetainedToken $lastWrite
+  Pass 'missing token reader blocked GUI and CLI updates without creating bin, repairing ACLs or registering the service'
+
   # Hold the daemon's exact API endpoint. The SCM must create the service
   # and attempt startup before this failure occurs. Never send a connect.
   $busy = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 27841)
@@ -670,7 +703,7 @@ try {
       $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($userSid), 'Modify', 'Allow'))
       Set-Acl -LiteralPath $path -AclObject $acl
       $bad = (Get-Acl -LiteralPath $path).Sddl
-      Invoke-Installer 'install' $false
+      Assert-InstallRefused 'install' $daemon 'unsafe existing'
       Assert-ServiceAbsent
       if ((Get-Acl -LiteralPath $path).Sddl -ne $bad) { throw 'Unsafe ACL was changed by refused install.' }
       Assert-OutsideUnchanged
@@ -678,11 +711,7 @@ try {
     } finally { Set-Sddl $path $original }
   }
   $bin = Join-Path $root 'bin'
-  # Token rejection can create an empty protected bin before checking token.
-  if (Test-Path -LiteralPath $bin) {
-    if (@(Get-ChildItem -LiteralPath $bin -Force).Count -ne 0) { throw 'Unexpected partial files.' }
-    Remove-Item -LiteralPath $bin
-  }
+  if (Test-Path -LiteralPath $bin) { throw 'Rejected install created the bin directory.' }
   try {
     New-Item -ItemType Directory -Path $bin | Out-Null
     Set-Sddl $bin $descriptors[$bin]
