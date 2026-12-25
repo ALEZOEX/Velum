@@ -1,6 +1,9 @@
 import 'dart:convert';
 
-/// Extract a single, self-contained VLESS transport per record. Remote JSON
+const _limit = 500;
+const _countError = FormatException('Допустимо от 1 до $_limit профилей.');
+
+/// Extract only self-contained VLESS transports. Remote JSON
 /// must never become the configuration of a local or privileged VPN process.
 List<String> xrayLinks(String input) {
   Object? decoded;
@@ -26,19 +29,20 @@ List<String> xrayLinks(String input) {
     );
   }
   final rows = decoded is List ? decoded : [decoded];
-  if (rows.isEmpty || rows.length > 500) {
-    throw const FormatException('Допустимо от 1 до 500 профилей.');
-  }
+  if (rows.isEmpty || rows.length > _limit) throw _countError;
   final links = <String>[];
-  for (final row in rows) {
+  for (final (index, row) in rows.indexed) {
     try {
-      links.add(_link(row));
+      links.addAll(
+        _recordLinks(row as _Object).take(_limit + 1 - links.length),
+      );
     } catch (_) {
       // Type errors and URI parser messages can include passwords or keys.
       throw FormatException(
-        'Импорт отменён. JSON-профиль ${links.length + 1} из ${rows.length} содержит неизвестные или несовместимые настройки. Нужен один VLESS TCP или XHTTP с TLS либо Reality.',
+        'Импорт отменён. JSON-профиль ${index + 1} из ${rows.length} содержит неизвестные или несовместимые настройки. Поддерживаются независимые VLESS TCP или XHTTP с TLS либо Reality.',
       );
     }
+    if (links.length > _limit) throw _countError;
   }
   return links;
 }
@@ -62,25 +66,42 @@ String _text(Object? value) {
   return text;
 }
 
-String _link(Object? row) {
-  final record = row as _Object;
-  final _Object out;
-  if (record.containsKey('outbounds')) {
-    _fields(record, 'remarks name outbounds log');
-    final items = record['outbounds'] as List;
-    // Conventional unused default outbounds have no effect without routing.
-    _require(items.isNotEmpty && items.length <= 3);
-    for (final extra in items.skip(1)) {
-      final item = _fields(extra, 'tag protocol settings');
-      _require(
-        ['freedom', 'blackhole'].contains(item['protocol']) &&
-            (item['settings'] == null || (item['settings'] as Map).isEmpty),
-      );
-    }
-    out = items.first as _Object;
-  } else {
-    out = record;
+Iterable<String> _recordLinks(_Object record) sync* {
+  if (!record.containsKey('outbounds')) {
+    yield _link(record);
+    return;
   }
+  _fields(record, 'remarks name outbounds log');
+  final items = (record['outbounds'] as List).cast<_Object>();
+  final count = items.takeWhile((item) => item['protocol'] == 'vless').length;
+  // Only trailing, unconfigured defaults are inert without routing.
+  _require(count > 0 && items.length - count <= 2);
+  final tags = <String>{};
+  for (final extra in items.skip(count)) {
+    final item = _fields(extra, 'tag protocol settings');
+    _require(
+      ['freedom', 'blackhole'].contains(item['protocol']) &&
+          (item['settings'] == null || (item['settings'] as Map).isEmpty),
+    );
+    if (count > 1) {
+      final tag = _text(item['tag']).trim();
+      _require(tag.isEmpty || tags.add(tag));
+    }
+  }
+  if (count == 1) {
+    yield _link(items.first, record: record);
+    return;
+  }
+  // A shared record name would collapse differently labelled copies of
+  // the same endpoint. Keep each outbound's tag as its own display name.
+  for (final out in items.take(count)) {
+    final tag = _text(out['tag']).trim();
+    _require(tag.isNotEmpty && tags.add(tag));
+    yield _link(out, label: tag);
+  }
+}
+
+String _link(_Object out, {_Object? record, String? label}) {
   _fields(out, 'tag remarks name protocol settings streamSettings mux');
   _require(out['protocol'] == 'vless');
   if (out['mux'] != null) _require((out['mux'] as _Object)['enabled'] == false);
@@ -204,9 +225,10 @@ String _link(Object? row) {
     }
   }
   final name =
+      label ??
       [
-            record['remarks'],
-            record['name'],
+            record?['remarks'],
+            record?['name'],
             out['remarks'],
             out['name'],
             out['tag'],
@@ -220,6 +242,6 @@ String _link(Object? row) {
     host: server,
     port: port,
     queryParameters: query,
-    fragment: name.isEmpty ? server : name,
+    fragment: label == null ? name : Uri.encodeComponent(name),
   ).toString();
 }
