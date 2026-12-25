@@ -224,7 +224,11 @@ class _MobileServersState extends State<MobileServers> {
 
   Future<void> choose(Profile profile) async {
     final index = client.indexOf(profile);
-    if (index < 0 || client.profileSelectionLocked) return;
+    if (index < 0 ||
+        client.profiles[index].uri != profile.uri ||
+        client.profileSelectionLocked) {
+      return;
+    }
     if (index != client.selected || client.activeProfileMismatch) {
       final ok = await runMobileAction(
         context,
@@ -254,7 +258,13 @@ class _MobileServersState extends State<MobileServers> {
 
   Future<void> edit(Profile profile, String action) async {
     if (action == 'details') {
-      await showProfileInfo(context, profile);
+      FocusScope.of(context).unfocus();
+      final pick = await showProfileInfo(
+        context,
+        profile,
+        picker: widget.quickPick ? client : null,
+      );
+      if (mounted && pick == true) await choose(profile);
       return;
     }
     if (action == 'remove') {
@@ -550,7 +560,14 @@ class _MobileServersState extends State<MobileServers> {
                         ],
                       ),
                       trailing: widget.quickPick
-                          ? null
+                          ? IconButton(
+                              tooltip: 'Параметры сервера',
+                              style: IconButton.styleFrom(
+                                minimumSize: const Size.square(48),
+                              ),
+                              icon: const Icon(Icons.info_outline),
+                              onPressed: () => edit(profile, 'details'),
+                            )
                           : PopupMenuButton<String>(
                               tooltip: 'Действия с сервером',
                               style: IconButton.styleFrom(

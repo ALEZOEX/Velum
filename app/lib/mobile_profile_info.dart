@@ -60,10 +60,14 @@ class MobileProfileInfo extends StatelessWidget {
   }
 }
 
-Future<void> showProfileInfo(BuildContext context, Profile profile) {
+Future<bool?> showProfileInfo(
+  BuildContext context,
+  Profile profile, {
+  VelumClient? picker,
+}) {
   final host = profile.server;
   final sni = profile.sni;
-  return showModalBottomSheet<void>(
+  return showModalBottomSheet<bool>(
     context: context,
     useSafeArea: true,
     showDragHandle: true,
@@ -104,10 +108,33 @@ Future<void> showProfileInfo(BuildContext context, Profile profile) {
                 'Здесь показаны настройки профиля. Успех соединения с сервером проверяется отдельно.',
               ),
             const SizedBox(height: 16),
-            FilledButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Готово'),
-            ),
+            if (picker == null)
+              FilledButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Готово'),
+              )
+            else ...[
+              ListenableBuilder(
+                listenable: picker,
+                builder: (context, _) {
+                  final index = picker.indexOf(profile);
+                  if (index < 0 || picker.profiles[index].uri != profile.uri) {
+                    return const Text('Сервер изменился. Выберите его заново.');
+                  }
+                  return FilledButton(
+                    onPressed: picker.profileSelectionLocked
+                        ? null
+                        : () => Navigator.pop(context, true),
+                    child: const Text('Выбрать сервер'),
+                  );
+                },
+              ),
+              TextButton(
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: () => Navigator.pop(context),
+                child: const Text('К списку'),
+              ),
+            ],
           ],
         ),
       ),
