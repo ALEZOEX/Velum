@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import time
 import zipfile
 
 
@@ -35,6 +36,12 @@ def no_policy():
     return policy() in ((b'null', b'null'), (b'null', b'0'))
 
 
+def guest_links():
+    links = LAB['uplinks']()
+    require('VPN' not in links, 'Unexpected VPN before installation')
+    return links
+
+
 def guard():
     require(all(os.environ.get(key) == value for key, value in HOSTED.items()),
             'Requires the hosted Velum Android dispatch job')
@@ -53,8 +60,8 @@ def guard():
              b'package:com.android.permissioncontroller', b'package:com.android.documentsui'} <= packages
             and not packages.intersection({b'package:app.velum', b'package:com.google.android.gms'})
             and not shell('pm list packages -3 -u').strip(), 'Expected an empty AOSP image')
-    require(no_policy() and not LAB['tunnels']() and 'VPN' not in LAB['uplinks'](),
-            'Refusing to replace an existing VPN or policy')
+    require(no_policy() and not LAB['tunnels'](), 'Refusing to replace an existing VPN or policy')
+    return guest_links()
 
 
 def fixture():
@@ -119,15 +126,27 @@ def enable_lockdown():
     LOCK['wait_until'](lambda: policy() == (b'app.velum', b'1'), 20, 'Lockdown was not enabled')
 
 
-def radio_state():
-    # Keep SIM identifiers, phone numbers and operator details out of CI.
-    def prop(name):
-        return shell('getprop ' + name).strip()
+def sim_ready():
+    return shell('getprop gsm.sim.state').strip() in (b'READY', b'LOADED')
 
-    sim_ready = prop('gsm.sim.state') in (b'READY', b'LOADED')
-    service = prop('gsm.network.type') not in (b'', b'Unknown', b'UNKNOWN')
+
+def radio_state():
+    # Filter inside the guest, then emit only fixed categories. Never print
+    # subscription IDs, phone numbers, operator details or dumpsys text.
+    ready = sim_ready()
+    service = shell('getprop gsm.network.type').strip().lower() not in (b'', b'unknown')
     devices = shell('cat /proc/net/dev')
-    return f"simReady={sim_ready} hasRadio={service} ethernet={b'eth0:' in devices}"
+    registry = shell("dumpsys telephony.registry | "
+                     "grep -E '^ *m(IsDataEnabled|DataConnectionState|ActiveDataSubId)=' || true")
+    fields = dict(line.strip().split(b'=', 1) for line in registry.splitlines() if b'=' in line)
+    sub_id = fields.get(b'mActiveDataSubId', b'')
+    active = 'yes' if sub_id.isdigit() else 'no' if sub_id == b'-1' else 'unknown'
+    enabled = {b'true': 'yes', b'false': 'no'}.get(fields.get(b'mIsDataEnabled'), 'unknown')
+    states = {b'0': 'disconnected', b'1': 'connecting', b'2': 'connected',
+              b'3': 'suspended', b'4': 'disconnecting', b'5': 'handover'}
+    state = states.get(fields.get(b'mDataConnectionState'), 'unknown')
+    return (f"simReady={ready} hasRadio={service} ethernet={b'eth0:' in devices} "
+            f"activeSubscription={active} dataEnabled={enabled} dataState={state}")
 
 
 def register_modem():
@@ -138,20 +157,54 @@ def register_modem():
         require(status and status[-1].strip() == b'OK', 'Guest modem could not register ' + kind)
 
 
+def mobile_only():
+    links = guest_links()
+    return 'MOBILE' in links and 'WIFI' not in links
+
+
+def wait_mobile():
+    # An early "enable" may do nothing if data is already enabled. Only
+    # rearm a stalled request on a still-empty, fully isolated guest.
+    deadline = time.monotonic() + 60
+    while not mobile_only():
+        if time.monotonic() >= deadline:
+            links = guard()
+            require('WIFI' not in links, 'Guest Wi-Fi did not disconnect')
+            if 'MOBILE' in links:
+                return
+            print('OBSERVED no uplinks, cycling guest data once', radio_state(), flush=True)
+            try:
+                shell('svc data disable')
+                register_modem()
+            finally:
+                shell('svc data enable')
+            LOCK['wait_until'](mobile_only, 60, 'Missing mobile-only guest network')
+            return
+        time.sleep(1)
+
+
+def verify_mobile():
+    # The SOCKS fixture is on the isolated loopback. A CONNECTED network
+    # or a modem acknowledgement alone does not demonstrate a working path.
+    before = LAB['counters']().get('eth0')
+    require(before, 'Missing guest mobile interface')
+    reply = shell('toybox nc -w 3 10.0.2.2 19080', data=b'\x05\x01\x00')
+    after = LAB['counters']().get('eth0')
+    require(reply == b'\x05\x00', 'Missing SOCKS greeting over mobile data')
+    require(after and all(a > b for a, b in zip(after, before)) and mobile_only(),
+            'Missing bidirectional traffic on the mobile-only guest network')
+
+
 def prepare_uplinks():
     # Only the empty hosted AVD. A Wi-Fi connection may otherwise tear
     # down the idle cellular request before the handover test starts.
     guard()
     print('OBSERVED modem at boot', radio_state(), flush=True)
+    LOCK['wait_until'](sim_ready, 30, 'Guest SIM did not become ready')
     register_modem()
     shell('settings put global mobile_data_always_on 1')
     require(shell('settings get global mobile_data_always_on').strip() == b'1',
             'Could not request an always-on emulated modem')
-
-    def online(*, wifi):
-        links = LAB['uplinks']()
-        require('VPN' not in links, 'Unexpected VPN before installation')
-        return 'MOBILE' in links and ('WIFI' in links) == wifi
 
     # A ready SIM and eth0 do not imply a connected cellular network.
     # Establish it as the sole uplink of the empty guest first. Do not
@@ -160,13 +213,15 @@ def prepare_uplinks():
         try:
             shell('svc wifi disable')
             shell('svc data enable')
-            LOCK['wait_until'](lambda: online(wifi=False), 60, 'Missing mobile-only guest network')
+            wait_mobile()
+            verify_mobile()
         finally:
             shell('svc wifi enable')
-        LOCK['wait_until'](lambda: online(wifi=True), 60, 'Missing guest Wi-Fi or mobile data before APK installation')
+        LOCK['wait_until'](lambda: {'WIFI', 'MOBILE'} <= guest_links().keys(), 60,
+                           'Missing guest Wi-Fi or mobile data before APK installation')
     finally:
         print('OBSERVED modem before APK', radio_state(), flush=True)
-    guard()
+    require({'WIFI', 'MOBILE'} <= guard().keys(), 'Guest uplinks changed before installation')
     print('PASS both emulated uplinks before APK installation', flush=True)
 
 
