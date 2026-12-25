@@ -207,6 +207,47 @@ func (s *journalStore) lookup(slot int) (bool, error) {
 	return true, nil
 }
 
+type alteredLastFilter struct {
+	*policy
+	alter func(*filter0)
+}
+
+func (p alteredLastFilter) filter(slot int) *filter0 {
+	f := p.policy.filter(slot)
+	if slot == block6 {
+		p.alter(f)
+	}
+	return f
+}
+
+func TestPersistentRefusesAlteredLastFilter(t *testing.T) {
+	p, err := newPolicy(&fixture, &label, "S-1-5-21-1", "17/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, alter := range map[string]func(*filter0){
+		"filter type":     func(f *filter0) { f.action.filterType = testKey },
+		"raw context":     func(f *filter0) { f.context[0] = 1 },
+		"missing journal": func(f *filter0) { f.providerData = byteBlob{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, op := range []operation{verify, removePublished, recoverPolicy, publish} {
+				mask := 7
+				want := []string{"begin", "read0", "read1", "read2"}
+				if op == publish {
+					mask = 0
+					want = append(want, "add0", "add1", "add2", "read0", "read1", "read2")
+				}
+				s := &journalStore{simulatedStore{mask: mask}, alteredLastFilter{p, alter}, p}
+				if err := transact(t.Context(), s, op); err == nil || s.mask != mask ||
+					!reflect.DeepEqual(s.calls, append(want, "abort")) {
+					t.Errorf("operation %d failed to reject altered IPv6 filter: %v (%v)", op, s.calls, err)
+				}
+			}
+		})
+	}
+}
+
 func TestHostedRecoveryRequiresPublishingImage(t *testing.T) {
 	const run = "321/2"
 	publishedImage := sha256.Sum256([]byte("original probe"))
