@@ -8,6 +8,7 @@ import 'arena_icons.dart';
 import 'client.dart';
 import 'imports.dart' show maxImportBytes;
 import 'mobile_qr_import.dart';
+import 'windows_qr.dart';
 import 'wireguard.dart';
 
 Future<bool?> showArenaImport(
@@ -64,7 +65,9 @@ class _ArenaImportState extends State<ArenaImport> {
   void initState() {
     super.initState();
     if (widget.scan && !mobile) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => pick(qr: true));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) pickProtected();
+      });
     }
   }
 
@@ -122,7 +125,7 @@ class _ArenaImportState extends State<ArenaImport> {
     return widget.client.importWireGuardFile(current: current);
   }
 
-  Future<void> pickMobile({bool camera = false, bool wg = false}) async {
+  Future<void> pickProtected({bool camera = false, bool wg = false}) async {
     if (busy) return;
     setState(() {
       busy = true;
@@ -131,7 +134,12 @@ class _ArenaImportState extends State<ArenaImport> {
     try {
       final imported = wg
           ? await pickWireGuard()
-          : await importMobileQr(context, widget.client, camera: camera);
+          : await importMobileQr(
+              context,
+              widget.client,
+              camera: camera,
+              readDesktopFile: mobile ? null : pickDesktopQr,
+            );
       if (imported && mounted && ModalRoute.of(context)?.isCurrent == true) {
         final client = widget.client;
         final ready = wg && !client.running && !client.profileSelectionLocked;
@@ -159,43 +167,63 @@ class _ArenaImportState extends State<ArenaImport> {
     }
   }
 
-  Future<void> pick({bool qr = false}) async {
+  Future<String?> pickDesktopQr() async {
+    final file = await openFile(
+      acceptedTypeGroups: [
+        XTypeGroup(
+          label: 'QR изображение',
+          extensions: Platform.isWindows
+              ? ['png']
+              : ['png', 'jpg', 'jpeg', 'webp'],
+        ),
+      ],
+    );
+    if (file == null || !mounted) return null;
+    if (Platform.isWindows) return readWindowsQr(file.path);
+    if (!Platform.isLinux) {
+      throw const FormatException('Чтение QR из файла недоступно.');
+    }
+    if (await file.length() > 16 * 1024 * 1024) {
+      throw const FormatException('Файл слишком большой.');
+    }
+    try {
+      final result = await Process.run('zbarimg', [
+        '--quiet',
+        '--raw',
+        '--nodbus',
+        '--set',
+        '*.disable',
+        '--set',
+        'qrcode.enable',
+        file.path,
+      ]).timeout(const Duration(seconds: 10));
+      if (result.exitCode == 0) {
+        // Strip only zbarimg's line terminator. Multiple codes stay invalid.
+        return (result.stdout as String).replaceFirst(RegExp(r'\n$'), '');
+      }
+    } catch (_) {
+      // Do not display process diagnostics, which may contain the payload.
+    }
+    throw const FormatException(
+      'QR-код не найден. Для чтения требуется zbarimg.',
+    );
+  }
+
+  Future<void> pick() async {
     try {
       final file = await openFile(
         acceptedTypeGroups: [
           XTypeGroup(
-            label: qr ? 'QR изображение' : 'Конфигурация',
-            extensions: qr
-                ? ['png', 'jpg', 'jpeg', 'webp']
-                : ['txt', 'sub', if (!mobile) 'conf', 'json'],
+            label: 'Конфигурация',
+            extensions: ['txt', 'sub', if (!mobile) 'conf', 'json'],
           ),
         ],
       );
       if (file == null) return;
-      if (await file.length() > (qr ? 16 * 1024 * 1024 : maxImportBytes)) {
+      if (await file.length() > maxImportBytes) {
         throw const FormatException('Файл слишком большой.');
       }
-      String value;
-      if (qr) {
-        if (!Platform.isLinux) {
-          throw const FormatException(
-            'Чтение QR из файла пока доступно на Linux.',
-          );
-        }
-        final result = await Process.run('zbarimg', [
-          '--quiet',
-          '--raw',
-          file.path,
-        ]).timeout(const Duration(seconds: 10));
-        if (result.exitCode != 0 || '${result.stdout}'.trim().isEmpty) {
-          throw const FormatException(
-            'QR-код не найден. Для чтения требуется zbarimg.',
-          );
-        }
-        value = '${result.stdout}'.trim();
-      } else {
-        value = decodeProfileFile(await file.readAsBytes());
-      }
+      final value = decodeProfileFile(await file.readAsBytes());
       if (mounted) capture(value);
     } catch (e) {
       if (mounted) {
@@ -458,10 +486,10 @@ class _ArenaImportState extends State<ArenaImport> {
                                       'text/plain',
                                     );
                                     if (mounted) capture(data?.text ?? '');
-                                  } else if (mobile && item.$1 == 'ScanLine') {
-                                    await pickMobile();
+                                  } else if (item.$1 == 'ScanLine') {
+                                    await pickProtected();
                                   } else {
-                                    await pick(qr: item.$1 == 'ScanLine');
+                                    await pick();
                                   }
                                 },
                           style: OutlinedButton.styleFrom(
@@ -496,7 +524,7 @@ class _ArenaImportState extends State<ArenaImport> {
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size.fromHeight(48),
                     ),
-                    onPressed: busy ? null : () => pickMobile(camera: true),
+                    onPressed: busy ? null : () => pickProtected(camera: true),
                     icon: const Icon(Icons.qr_code_scanner),
                     label: const Text('Сканировать камерой'),
                   ),
@@ -506,7 +534,7 @@ class _ArenaImportState extends State<ArenaImport> {
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
                   ),
-                  onPressed: busy ? null : () => pickMobile(wg: true),
+                  onPressed: busy ? null : () => pickProtected(wg: true),
                   icon: const Icon(Icons.vpn_key_outlined),
                   label: const Text('WireGuard · .conf'),
                 ),

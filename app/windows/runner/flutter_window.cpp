@@ -5,8 +5,53 @@
 
 #include <optional>
 #include <string>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+// A file picker can return a mapped drive or a local path through a junction.
+// Reject both before Dart opens the file or reads its length.
+bool IsLocalQrFile(const std::string& path) {
+  if (path.size() < 4 || path.size() > 32767 || path[1] != ':' ||
+      path[2] != '\\' || path.find_first_of("/:", 2) != std::string::npos ||
+      path.find('\0') != std::string::npos ||
+      !((path[0] >= 'A' && path[0] <= 'Z') ||
+        (path[0] >= 'a' && path[0] <= 'z'))) {
+    return false;
+  }
+  std::wstring wide(path.size(), L'\0');
+  const int count = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), static_cast<int>(path.size()),
+      wide.data(), static_cast<int>(wide.size()));
+  if (count < 4) return false;
+  wide.resize(count);
+  const UINT drive = GetDriveTypeW(wide.substr(0, 3).c_str());
+  if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE &&
+      drive != DRIVE_CDROM && drive != DRIVE_RAMDISK) {
+    return false;
+  }
+  constexpr DWORD excluded =
+      FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
+      FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+  size_t start = 3;
+  for (;;) {
+    const auto end = wide.find(L'\\', start);
+    const auto part = wide.substr(start, end - start);
+    if (part.empty() || part.back() == L'.' || part.back() == L' ') return false;
+    const DWORD attributes = GetFileAttributesW(wide.substr(0, end).c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & excluded) != 0) {
+      return false;
+    }
+    if (end == std::wstring::npos) {
+      return (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    }
+    start = end + 1;
+  }
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -41,6 +86,12 @@ bool FlutterWindow::OnCreate() {
         HWND window = GetHandle();
         if (window == nullptr) {
           result->Error("window", "window is not available");
+          return;
+        }
+        if (method == "isLocalQrFile") {
+          const auto* path = std::get_if<std::string>(call.arguments());
+          result->Success(flutter::EncodableValue(
+              path != nullptr && IsLocalQrFile(*path)));
           return;
         }
         if (method == "minimize") {
