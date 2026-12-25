@@ -362,6 +362,7 @@ class _ConnectionState extends State<_Connection> {
         ? null
         : client.profiles[client.selected];
     final state = client.state;
+    final traffic = client.status['traffic'];
     final pending = client.busy || client.disconnecting;
     final active = client.running && !pending;
     final canStop = active || client.connecting;
@@ -483,7 +484,7 @@ class _ConnectionState extends State<_Connection> {
                 ],
               ),
             ),
-          if (client.status['traffic']
+          if (traffic
               case {'source': final String source, 'bytes': final int bytes}
               when bytes > 0 && (source == 'tun' || source == 'uid')) ...[
             const SizedBox(height: 8),
@@ -493,6 +494,28 @@ class _ConnectionState extends State<_Connection> {
                   : 'Трафик Velum (UID) за сеанс · ${arenaBytes(bytes)}',
               textAlign: TextAlign.center,
             ),
+            if (traffic
+                case {
+                  'downloadRate': final int download,
+                  'uploadRate': final int upload,
+                }
+                when download >= 0 && upload >= 0)
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 16,
+                children: [
+                  for (final (label, rate) in [
+                    ('Приём', download),
+                    ('Отдача', upload),
+                  ])
+                    Text(
+                      '$label ${arenaBytes(rate)}/с',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(color: colors.primary),
+                    ),
+                ],
+              ),
             if (source == 'uid')
               Text(
                 'Весь трафик приложения, включая служебные запросы.',

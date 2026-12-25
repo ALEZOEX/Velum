@@ -90,8 +90,12 @@ class VelumVpnService : VpnService() {
                 put("activeProfile", current.fingerprint)
                 put("uptimeSeconds", if (current.started == 0L) 0 else (now - current.started) / 1000)
                 current.traffic?.let { meter ->
-                    meter.bytes(now)?.let { bytes ->
-                        put("traffic", JSONObject().put("source", meter.source).put("bytes", bytes))
+                    meter.reading(now)?.let { sample ->
+                        val traffic = JSONObject().put("source", meter.source).put("bytes", sample.bytes)
+                        sample.rates?.let { rates ->
+                            traffic.put("downloadRate", rates.download).put("uploadRate", rates.upload)
+                        }
+                        put("traffic", traffic)
                     }
                     // Status also runs on the main looper. Sample off-thread,
                     // only while the UI is polling and this profile is active.
