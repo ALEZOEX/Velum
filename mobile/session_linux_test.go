@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"sync/atomic"
 	"testing"
 )
 
@@ -25,9 +26,20 @@ func TestSessionsHandover(t *testing.T) {
 	const invalidTun = `{"log":{"disabled":true},"inbounds":[{"type":"tun","stack":"gvisor","address":["172.28.0.1/30"]}]}`
 	var slots sessions
 	defer slots.close(true)
+	const pendingSocket = 81
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	protect := func(fd int32) bool {
+		calls.Add(1)
+		if fd == pendingSocket {
+			close(entered)
+			<-resume
+		}
+		return true
+	}
 	prepare := func(config string) *androidPlatform {
 		t.Helper()
-		p := &androidPlatform{fd: -1, name: "test0", index: 42, mtu: 1500}
+		p := &androidPlatform{fd: -1, name: "test0", index: 42, mtu: 1500, protect: protect}
 		box, routes, err := newMobileService(config, p)
 		if err != nil {
 			t.Fatal(err)
@@ -40,7 +52,7 @@ func TestSessionsHandover(t *testing.T) {
 	if !slots.start(fd) {
 		t.Fatal("initial start failed")
 	}
-	prepare(direct)
+	discarded := prepare(direct)
 	if slots.start(-1) {
 		t.Fatal("accepted a missing descriptor")
 	}
@@ -49,8 +61,21 @@ func TestSessionsHandover(t *testing.T) {
 	if slots.active == nil || slots.active.platform != first || slots.candidate != nil {
 		t.Fatal("discarding a candidate changed the active session")
 	}
-	prepare(invalidTun)
-	if slots.start(fd) || slots.active != nil || slots.candidate != nil {
+	failed := prepare(invalidTun)
+	// Hold a protection callback across replacement, as a dial worker can.
+	result := make(chan error, 1)
+	go func() { result <- first.AutoDetectInterfaceControl(pendingSocket) }()
+	select {
+	case <-entered:
+	case err := <-result:
+		t.Fatalf("active session skipped socket protection: %v", err)
+	}
+	started := slots.start(fd)
+	close(resume)
+	if <-result == nil {
+		t.Error("old callback succeeded after handover")
+	}
+	if started || slots.active != nil || slots.candidate != nil {
 		t.Fatal("failed handover retained a session")
 	}
 	slots.close(true)
@@ -58,8 +83,21 @@ func TestSessionsHandover(t *testing.T) {
 	if _, err := reader.Stat(); err != nil {
 		t.Fatalf("borrowed descriptor closed: %v", err)
 	}
-	prepare(direct)
-	if !slots.start(fd) {
+	recovered := prepare(direct)
+	if !slots.start(fd) || recovered.AutoDetectInterfaceControl(82) != nil {
 		t.Fatal("recovery failed")
+	}
+	for name, old := range map[string]*androidPlatform{"first": first, "discarded": discarded, "failed": failed} {
+		t.Run(name, func(t *testing.T) {
+			if old.AutoDetectInterfaceControl(83) == nil {
+				t.Error("closed session still authorized a socket")
+			}
+			if _, err := old.OpenTun(nil); err == nil {
+				t.Error("closed session returned a stale descriptor")
+			}
+		})
+	}
+	if calls.Load() != 2 {
+		t.Error("closed sessions invoked the shared callback")
 	}
 }

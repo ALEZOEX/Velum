@@ -21,6 +21,7 @@ type sessions struct {
 
 func closeSession(slot **session) {
 	if *slot != nil {
+		(*slot).platform.closed.Store(true)
 		_ = (*slot).box.Close()
 		(*slot).bridge.close()
 		*slot = nil
@@ -35,7 +36,7 @@ func (s *sessions) start(fd int32) bool {
 	next := s.candidate
 	s.candidate = nil
 	next.platform.fd = fd
-	next.bridge.activate(next.platform.protect)
+	next.bridge.activate(next.platform.protectSocket)
 	if err := next.box.Start(); err != nil {
 		closeSession(&next)
 		return false
