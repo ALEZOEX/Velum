@@ -8,8 +8,17 @@ import 'imports.dart' show parseProfile;
 
 const _channel = MethodChannel('app.velum/vpn');
 const _invalid = FormatException(
-  'Выберите изображение с одним QR-кодом сервера или HTTPS-подписки.',
+  'Нужен один QR-код сервера или HTTPS-подписки.',
 );
+final _unsafeDisplay = RegExp(
+  r'[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff\ufffd]',
+);
+
+void _finishConfirmation(BuildContext context, bool accepted) {
+  // A second tap can arrive while the confirmation is animating out.
+  if (!context.mounted || ModalRoute.isCurrentOf(context) != true) return;
+  Navigator.pop(context, accepted);
+}
 
 // The payload remains local to this operation and is never placed in an
 // editable field, accessibility label, error message or platform log.
@@ -19,10 +28,17 @@ Future<bool> importMobileQr(
   bool camera = false,
 }) async {
   final route = ModalRoute.of(context);
+  if (route?.isCurrent != true) return false;
   final String? text;
   try {
     text = await _channel.invokeMethod<String>(camera ? 'scanQr' : 'pickQr');
-  } catch (_) {
+  } catch (error) {
+    if (!context.mounted || route?.isCurrent != true) return false;
+    if (error is PlatformException && error.code == 'qr_busy') {
+      throw const FormatException(
+        'Уже идёт чтение QR-кода. Дождитесь завершения и повторите попытку.',
+      );
+    }
     if (camera) {
       throw const FormatException(
         'Камера недоступна. Проверьте разрешение или выберите QR из файла.',
@@ -49,17 +65,23 @@ Future<bool> importMobileQr(
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context, false),
+          onPressed: () => _finishConfirmation(context, false),
           child: const Text('Отмена'),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(context, true),
+          onPressed: () => _finishConfirmation(context, true),
           child: Text(host != null ? 'Загрузить' : 'Добавить'),
         ),
       ],
     ),
   );
-  if (confirmed != true || !context.mounted || route?.isCurrent != true) {
+  // Android may return the picker result before the app resumes. Check
+  // activity at confirmation time, before starting any subscription request.
+  final state = WidgetsBinding.instance.lifecycleState;
+  if (confirmed != true ||
+      !context.mounted ||
+      route?.isCurrent != true ||
+      (state != null && state != AppLifecycleState.resumed)) {
     return false;
   }
   try {
@@ -78,9 +100,8 @@ Future<bool> importMobileQr(
   try {
     if (text.isEmpty ||
         utf8.encode(text).length > 2953 ||
-        RegExp(
-          r'[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufffd\\]',
-        ).hasMatch(text) ||
+        _unsafeDisplay.hasMatch(text) ||
+        RegExp(r'[\s\u200c\u200d\\]').hasMatch(text) ||
         RegExp(r'%(?:00|0a|0d)', caseSensitive: false).hasMatch(text) ||
         '://'.allMatches(text).length != 1) {
       throw _invalid;
@@ -116,6 +137,12 @@ Future<bool> importMobileQr(
       throw _invalid;
     }
     final profile = parseProfile(text);
+    // Display names may be percent-escaped or inside a Base64 VMess JSON
+    // object. Check the actual strings that the server list will show.
+    if (_unsafeDisplay.hasMatch(profile.name) ||
+        _unsafeDisplay.hasMatch(profile.server)) {
+      throw _invalid;
+    }
     return (protocol: profile.protocol, subscriptionHost: null);
   } catch (_) {
     // URI and JSON parser exceptions may contain credentials.
