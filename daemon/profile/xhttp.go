@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -59,9 +60,30 @@ func ParseXHTTP(raw string) (*XHTTPProfile, error) {
 	}
 	// Use the very same TLS identity that the native parser validated.
 	tls, _ := out["tls"].(map[string]any)
+	server := out["server"].(string)
 	name, _ := tls["server_name"].(string)
+	name = cmp.Or(name, server)
+	alpn, _ := tls["alpn"].([]string)
+	switch q.Get("security") {
+	case "reality":
+		// Xray's XHTTP dialer always uses HTTP/2 with Reality. Its
+		// realitySettings cannot override the fingerprint's ALPN list.
+		if len(alpn) > 0 && !slices.Contains(alpn, "h2") {
+			return nil, errors.New("Для XHTTP с Reality список ALPN должен включать h2")
+		}
+	case "tls":
+		// Xray treats fromMitm as a placeholder, not a literal TLS name.
+		if strings.EqualFold(name, "fromMitm") {
+			return nil, errors.New("XHTTP требует явное имя SNI вместо fromMitm")
+		}
+		for _, protocol := range alpn {
+			if strings.EqualFold(protocol, "fromMitm") {
+				return nil, errors.New("XHTTP не поддерживает значение fromMitm в ALPN")
+			}
+		}
+	}
 	return &XHTTPProfile{
-		Server: out["server"].(string), Port: out["server_port"].(int),
+		Server: server, Port: out["server_port"].(int),
 		uuid: out["uuid"].(string), query: q, serverName: name,
 	}, nil
 }
@@ -87,17 +109,16 @@ func (p *XHTTPProfile) streamSettings(interfaceName string) map[string]any {
 	if interfaceName != "" {
 		stream["sockopt"] = map[string]any{"interface": interfaceName}
 	}
-	sni := cmp.Or(p.serverName, p.Server)
 	if security == "reality" {
 		fp := q.Get("fp")
 		if fp == "" {
 			fp = "chrome"
 		}
 		stream["realitySettings"] = map[string]any{
-			"serverName": sni, "fingerprint": fp, "publicKey": q.Get("pbk"), "shortId": q.Get("sid"),
+			"serverName": p.serverName, "fingerprint": fp, "publicKey": q.Get("pbk"), "shortId": q.Get("sid"),
 		}
 	} else if security == "tls" {
-		tls := map[string]any{"serverName": sni}
+		tls := map[string]any{"serverName": p.serverName}
 		if q.Get("fp") != "" {
 			tls["fingerprint"] = q.Get("fp")
 		}
