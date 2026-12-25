@@ -726,17 +726,11 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             ),
           ],
         ),
-        Text(
-          profiles.active.rules.isEmpty
-              ? 'Правил пока нет'
-              : 'Правила · ${profiles.active.rules.length}',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
       ],
     );
   }
 
-  Widget ruleRow(int i, double width) {
+  Widget ruleRow(int i, double width, bool filtered) {
     final rules = profiles.active.rules;
     final rule = rules[i], type = rule['type']!, action = rule['action']!;
     final missing =
@@ -788,12 +782,12 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         button(
           Icons.arrow_upward,
           'Поднять правило',
-          i == 0 ? null : () => changeOrder(i, -1),
+          filtered || i == 0 ? null : () => changeOrder(i, -1),
         ),
         button(
           Icons.arrow_downward,
           'Опустить правило',
-          i == rules.length - 1 ? null : () => changeOrder(i, 1),
+          filtered || i == rules.length - 1 ? null : () => changeOrder(i, 1),
         ),
         button(Icons.edit_outlined, 'Изменить правило', () => editRule(i)),
         button(
@@ -804,6 +798,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       ],
     );
     return Card(
+      key: ValueKey(i),
       margin: const EdgeInsets.only(top: 10),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
@@ -848,20 +843,153 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 820),
           child: LayoutBuilder(
-            builder: (context, bounds) => ListView.builder(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                8,
-                16,
-                client.androidVpn ? 24 : 112,
-              ),
-              itemCount: profiles.active.rules.length + 1,
-              itemBuilder: (context, index) =>
-                  index == 0 ? header() : ruleRow(index - 1, bounds.maxWidth),
+            builder: (context, bounds) => _RuleList(
+              key: ValueKey(profiles.active.name),
+              profiles: profiles,
+              header: header(),
+              bottomPadding: client.androidVpn ? 24 : 112,
+              row: (index, filtered) =>
+                  ruleRow(index, bounds.maxWidth, filtered),
             ),
           ),
         ),
       );
     },
   );
+}
+
+class _RuleList extends StatefulWidget {
+  const _RuleList({
+    super.key,
+    required this.profiles,
+    required this.header,
+    required this.bottomPadding,
+    required this.row,
+  });
+
+  final RoutingProfiles profiles;
+  final Widget header;
+  final double bottomPadding;
+  final Widget Function(int index, bool filtered) row;
+
+  @override
+  State<_RuleList> createState() => _RuleListState();
+}
+
+class _RuleListState extends State<_RuleList> {
+  final search = TextEditingController();
+  String action = '';
+
+  @override
+  void didUpdateWidget(_RuleList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.profiles.active.rules.isEmpty) reset();
+  }
+
+  void reset() {
+    search.clear();
+    action = '';
+  }
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  Widget filters() => Row(
+    children: [
+      Expanded(
+        child: TextField(
+          controller: search,
+          textInputAction: TextInputAction.search,
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            labelText: 'Поиск правил',
+            prefixIcon: search.text.isEmpty ? const Icon(Icons.search) : null,
+            suffixIcon: search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Очистить поиск',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(search.clear),
+                  ),
+          ),
+        ),
+      ),
+      PopupMenuButton<String>(
+        tooltip: 'Фильтр по действию',
+        icon: Icon(action.isEmpty ? Icons.filter_list : Icons.filter_alt),
+        onSelected: (value) => setState(() => action = value),
+        itemBuilder: (_) => [
+          for (final entry in const {
+            '': 'Все действия',
+            ...routeActions,
+          }.entries)
+            CheckedPopupMenuItem(
+              value: entry.key,
+              checked: entry.key == action,
+              child: Text(entry.value),
+            ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final rules = widget.profiles.active.rules;
+    final query = search.text.trim().toLowerCase();
+    final filtered = query.isNotEmpty || action.isNotEmpty;
+    final actionLabel = action.isEmpty ? '' : ' · ${routeActions[action]}';
+    // Keep diagnostics, edits and deletes indexed into the complete profile.
+    final visible = [
+      for (final (i, rule) in rules.indexed)
+        if ((action.isEmpty || action == rule['action']) &&
+            (query.isEmpty ||
+                query == rule['action'] ||
+                query == routeActions[rule['action']]!.toLowerCase() ||
+                (!widget.profiles.invalidRows.contains(i) &&
+                    rule['value']!.toLowerCase().contains(query))))
+          i,
+    ];
+    return ListView.builder(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: EdgeInsets.fromLTRB(16, 8, 16, widget.bottomPadding),
+      itemCount: visible.length + 1,
+      itemBuilder: (context, index) {
+        if (index != 0) return widget.row(visible[index - 1], filtered);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            widget.header,
+            if (rules.length > 1 || filtered) filters(),
+            Text(
+              rules.isEmpty
+                  ? 'Правил пока нет'
+                  : filtered
+                  ? 'Найдено ${visible.length} из ${rules.length}$actionLabel'
+                  : 'Правила · ${rules.length}',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            if (filtered)
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  const Text('Изменить порядок можно в полном списке.'),
+                  TextButton(
+                    onPressed: () => setState(reset),
+                    child: const Text('Сбросить фильтры'),
+                  ),
+                ],
+              ),
+          ],
+        );
+      },
+    );
+  }
 }
