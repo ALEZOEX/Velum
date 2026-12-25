@@ -8,6 +8,76 @@ import (
 	"testing"
 )
 
+func TestLogDiagnosticCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{"subscription", "HTTPS://provider.test/sub/private-part?key=more#name"},
+		{"proxy", "http://alice:private-part@proxy.test:8080"},
+		{"header", "Authorization: BeArEr\tprivate-part.token+/=="},
+		{"wireguard", "preshared_key=private-part"},
+		{"xray", `{"pass":"private-part with \"quotes\" private-tail"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A diagnostic can arrive before the session's secrets are known.
+			var logs logBuffer
+			line := "ERROR " + tc.text + " timeout"
+			logs.add("error", line)
+			for _, b := range []byte(line + "\n") {
+				_, _ = logs.Write([]byte{b})
+			}
+			got := logs.entries()
+			if len(got) != 2 {
+				t.Fatalf("got %d entries, want 2", len(got))
+			}
+			for _, entry := range got {
+				if entry.Level != "error" || !strings.HasPrefix(entry.Message, "ERROR ") ||
+					!strings.HasSuffix(entry.Message, " timeout") || strings.Contains(entry.Message, "private-") {
+					t.Fatal("credential exposed or diagnostic lost")
+				}
+			}
+		})
+	}
+}
+
+func TestLogOverlappingCredentials(t *testing.T) {
+	var logs logBuffer
+	logs.setSecrets([]string{"alice", "alice-private-part", "alice-private-part more"})
+	logs.add("info", "account alice alice-private-part password=alice-private-part more")
+	if got := logs.entries(); len(got) != 1 || got[0].Message != "account [скрыто] [скрыто] password=[скрыто]" {
+		t.Fatal("replacing part of a password left its suffix visible")
+	}
+}
+
+func TestLogCoreCredentialForms(t *testing.T) {
+	raw := bytes.Repeat([]byte{0xab}, 32)
+	cfg := map[string]any{
+		"accounts": []any{map[string]any{"user": "bridge-user", "pass": "bridge-password"}},
+		"users":    []any{map[string]any{"id": "0123456789ABCDEF0123456789ABCDEF"}},
+		"reality":  map[string]any{"short_id": "bcdef012"},
+		"peers":    []any{map[string]any{"pre_shared_key": base64.StdEncoding.EncodeToString(raw)}},
+	}
+	var logs logBuffer
+	logs.setSecrets(collectSecrets(cfg, "", ""))
+	logs.add("error", "rejected bridge-user bridge-password 01234567-89ab-cdef-0123-456789abcdef bcdef012 "+strings.ToUpper(hex.EncodeToString(raw)))
+	if got := logs.entries(); len(got) != 1 || got[0].Message != "rejected"+strings.Repeat(" [скрыто]", 5) {
+		t.Fatal("core credential exposed in diagnostic")
+	}
+}
+
+func TestLogLongSubscriptionAcrossWrites(t *testing.T) {
+	var logs logBuffer
+	prefix := "ERROR https://provider.test/sub/"
+	_, _ = logs.Write([]byte(prefix + strings.Repeat("a", 2048)))
+	_, _ = logs.Write([]byte("private-tail\n" + prefix + strings.Repeat("b", maxLogLineBytes)))
+	_, _ = logs.Write([]byte("private-tail\nnext\n"))
+	got := logs.entries()
+	if len(got) != 2 || got[0].Message != "ERROR [скрытая ссылка]" || got[1].Message != "next" {
+		t.Fatal("long subscription leaked or following diagnostic lost")
+	}
+}
+
 func TestLogOverflowSkipsWholeLine(t *testing.T) {
 	raw := bytes.Repeat([]byte{0x42}, 32)
 	key := base64.StdEncoding.EncodeToString(raw)
