@@ -9,6 +9,72 @@ from unittest.mock import patch
 import velum_guard as guard
 
 
+class EndpointPolicy(unittest.TestCase):
+    def setUp(self):
+        self.args = SimpleNamespace(endpoint='fd00:19::2', port=51820, protocol='udp', interface='lab0')
+        self.link = dict(ifname='lab0', ifindex=2, flags=['UP', 'LOWER_UP'], link_type='ether')
+        self.route = dict(dev='lab0', prefsrc='fd00:18::1', gateway='fe80::abcd:1234')
+        fake_ip = patch.object(guard, 'ip', side_effect=self.ip)
+        fake_ip.start()
+        self.addCleanup(fake_ip.stop)
+
+    def ip(self, *args):
+        if args == ('-d', 'link', 'show', 'dev', 'lab0'):
+            return [self.link]
+        self.assertEqual(args, ('-6', 'route', 'get', self.args.endpoint, 'oif', 'lab0'))
+        return [self.route]
+
+    def test_gateway_only_permits_its_own_neighbor_discovery(self):
+        policy = guard.endpoint(self.args)
+        self.assertEqual(policy['neighbor'], 'fe80::abcd:1234')
+        self.assertEqual(policy['source'], 'fd00:18::1')
+        objects = guard.rules(policy)
+        self.assertEqual(len(objects), 8)
+        transport = objects[4]['rule']['expr']
+        self.assertIn(guard.meta('skuid', 0), transport)
+        self.assertIn(guard.payload('ip6', 'saddr', 'fd00:18::1'), transport)
+        self.assertIn(guard.payload('ip6', 'daddr', 'fd00:19::2'), transport)
+        self.assertIn(guard.payload('udp', 'dport', 51820), transport)
+        for rule, (kind, dest, target) in zip(objects[5:], (
+                (135, 'ff02::1:ffcd:1234', policy['neighbor']),
+                (135, policy['neighbor'], policy['neighbor']),
+                (136, policy['neighbor'], policy['source']))):
+            self.assertEqual(rule['rule']['expr'], [
+                guard.meta('oifname', 'lab0'), guard.meta('oif', 2),
+                guard.payload('ip6', 'daddr', dest), guard.payload('ip6', 'nexthdr', 58),
+                guard.payload('ip6', 'hoplimit', 255), guard.payload('icmpv6', 'type', kind),
+                guard.payload('icmpv6', 'code', 0), guard.payload('icmpv6', 'taddr', target),
+                {'accept': None},
+            ])
+
+    def test_on_link_and_loss_of_selected_path(self):
+        del self.route['gateway']
+        policy = guard.endpoint(self.args)
+        self.assertEqual(policy['neighbor'], policy['endpoint'])
+        with patch.object(guard.socket, 'if_nameindex', return_value=[(2, 'lab0')]), \
+                patch.object(guard, 'require_journal'):
+            self.assertTrue(guard.report(policy, None)['uplinkPresent'])
+            for change in (dict(gateway='fe80::1'), dict(prefsrc='fd00:18::3'), dict(dev='other')):
+                with patch.dict(self.route, change):
+                    self.assertFalse(guard.report(policy, None)['uplinkPresent'])
+
+    def test_unusable_addresses_and_control_ports_refused(self):
+        for address in ('::', '::1', 'ff02::1', 'fe80::1', 'fd00:18::2%lab0',
+                        '::ffff:198.18.0.2', 'fdfe:7665:6c75::3', 'fec0::1', 'vpn.example'):
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                guard.endpoint(SimpleNamespace(**{**vars(self.args), 'endpoint': address}))
+        for port in (53, 546, 547, 853, 5353, 5355):
+            with self.subTest(port=port), self.assertRaises(ValueError):
+                guard.endpoint(SimpleNamespace(**{**vars(self.args), 'port': port}))
+
+    def test_invalid_source_or_next_hop_refused(self):
+        for change in (dict(gateway='ff02::1'), dict(gateway='::'), dict(gateway='::ffff:192.0.2.1'),
+                       dict(gateway='fd00:18::1'), dict(prefsrc='127.0.0.1'), dict(prefsrc='::1'),
+                       dict(prefsrc=self.args.endpoint), dict(type='unreachable'), dict(dev='other')):
+            with self.subTest(change=change), patch.dict(self.route, change), self.assertRaises(ValueError):
+                guard.endpoint(self.args)
+
+
 class JournalChanges(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -79,6 +145,19 @@ class JournalChanges(unittest.TestCase):
 
     def test_loss_during_dry_run_preserves_table(self):
         self.check_lost_journal('dry-run')
+
+    def test_gateway_change_before_commit_preserves_old_table_and_recovers(self):
+        switch = SimpleNamespace(operation='set-endpoint', endpoint='fd00:19::2',
+                                 interface='lab0', protocol='tcp', port=8080)
+        link = dict(ifname='lab0', ifindex=2, flags=['UP', 'LOWER_UP'], link_type='ether')
+        route = dict(dev='lab0', prefsrc='fd00:18::1', gateway='fe80::2')
+        with patch.object(guard, 'ip', side_effect=[[link], [route], [dict(route, gateway='fe80::3')]]):
+            with self.assertRaisesRegex(RuntimeError, 'uplink changed'):
+                guard.manage(switch, 0)
+        self.assertFalse(self.commits)
+        self.assertIn('pending', guard.read_journal()[0])
+        self.assertEqual(guard.manage(SimpleNamespace(operation='recover'), 0)['endpoint'], '198.18.0.2')
+        self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_loss_before_commit_preserves_table(self):
         self.check_lost_journal('before-commit')

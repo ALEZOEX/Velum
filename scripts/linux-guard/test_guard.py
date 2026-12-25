@@ -617,10 +617,47 @@ def check_system_guard(start_daemon, api, established, baseline):
                '--protocol', 'tcp', '--port', '8080')['state'] == 'locked'
     assert network.http_proof(ORIGIN, 'tcp-only')['peer'] == '198.18.0.1'
     expect_drop(lambda: established.send(b'wrong-transport'))
-    assert ctl('set-endpoint', *options)['endpoint'] == ENDPOINT
+    change6 = ['set-endpoint', '--interface', 'lab0', '--endpoint', ORIGIN6, '--protocol', 'tcp', '--port', '8080']
+    ctl(*change6, crash='after')
+    state = ctl('recover')
+    assert state['endpoint'] == ORIGIN6 and state['uplinkPresent']
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as revoked:
         revoked.settimeout(.2)
         expect_drop(lambda: revoked.connect((ORIGIN, 8080)))
+    # Off-link IPv6 must resolve the gateway, not the remote server.
+    gateway = ['fd00:18::2', 'dev', 'lab0']
+    if run('ip', '-6', 'neigh', 'show', 'to', *gateway).strip():
+        run('ip', '-6', 'neigh', 'del', *gateway)
+    assert not run('ip', '-6', 'neigh', 'show', 'to', *gateway).strip()
+    assert network.http_proof(ORIGIN6, 'tcp6-cold')['peer'] == 'fd00:18::1'
+    assert 'lladdr' in run('ip', '-6', 'neigh', 'show', 'to', *gateway)
+    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as denied:
+        for port in (53, 853, 8080):
+            expect_drop(lambda: denied.sendto(b'denied', (ORIGIN6, port)))
+    alternate_source = 'fd00:18::4'
+    run('ip', '-6', 'addr', 'add', alternate_source + '/128', 'dev', 'lab0', 'nodad')
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as denied:
+            denied.settimeout(.2)
+            denied.bind((alternate_source, 0))
+            expect_drop(lambda: denied.connect((ORIGIN6, 8080)))
+    finally:
+        run('ip', '-6', 'addr', 'del', alternate_source + '/128', 'dev', 'lab0')
+    before = table(SYSTEM_TABLE)
+    route = [ORIGIN6 + '/128', 'via', 'fd00:18::3', 'dev', 'lab0']
+    run('ip', '-6', 'route', 'add', *route)
+    try:
+        assert not ctl('status')['uplinkPresent']
+        ctl('allow-tun', reject=True)
+        assert table(SYSTEM_TABLE) == before
+    finally:
+        run('ip', '-6', 'route', 'del', *route)
+    assert ctl('status')['uplinkPresent']
+    assert ctl('set-endpoint', *options)['endpoint'] == ENDPOINT
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as revoked:
+        revoked.settimeout(.2)
+        expect_drop(lambda: revoked.connect((ORIGIN6, 8080)))
+    print('PASS administrator CLI: IPv6 gateway discovery, recovery, path change and revocation', flush=True)
     assert ctl('disable') == ctl('status') == {'state': 'disabled'}
     print('PASS administrator CLI: TCP exception, UDP denied, atomic endpoint swap and disable', flush=True)
 

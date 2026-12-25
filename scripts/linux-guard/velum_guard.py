@@ -195,10 +195,32 @@ def ip(*args):
     return json.loads(subprocess.check_output(['ip', '-j', *args], env=ENV, stderr=subprocess.PIPE, timeout=5))
 
 
+def routable6(address):
+    return (address.scope_id is None and (address in ipaddress.IPv6Network('2000::/3')
+            or address in ipaddress.IPv6Network('fc00::/7'))
+            and address not in ipaddress.IPv6Network('fdfe:7665:6c75::/126'))
+
+
+def uplink_path(addr, name):
+    route, = ip(f'-{addr.version}', 'route', 'get', str(addr), 'oif', name)
+    if route.get('dev') != name or route.get('type', 'unicast') != 'unicast' or not route.get('prefsrc'):
+        raise ValueError('server must have a unicast route through the selected uplink')
+    if addr.version == 4:
+        # Preserve the exact policy and nft receipt of existing IPv4 installations.
+        return {}
+    source = ipaddress.IPv6Address(route['prefsrc'])
+    neighbor = ipaddress.IPv6Address(route.get('gateway', str(addr)))
+    if (not routable6(source) or source in (addr, neighbor) or neighbor.scope_id is not None
+            or not (neighbor.is_link_local or routable6(neighbor))):
+        raise ValueError('invalid IPv6 source or next hop for the selected uplink')
+    return {'source': str(source), 'neighbor': str(neighbor)}
+
+
 def endpoint(args):
-    addr = ipaddress.IPv4Address(args.endpoint)
+    addr = ipaddress.ip_address(args.endpoint)
     if (addr.is_multicast or addr.is_reserved or addr.is_loopback or addr.is_link_local
             or addr in ipaddress.IPv4Network('0.0.0.0/8') or addr in ipaddress.IPv4Network('172.28.0.0/30')
+            or (addr.version == 6 and (not routable6(addr) or args.port in (546, 547)))
             or not 1 <= args.port <= 65535 or args.port in (53, 67, 68, 853, 5353, 5355)
             or args.protocol not in ('tcp', 'udp')):
         raise ValueError('expected a numeric unicast VPN server and non-DNS transport port')
@@ -209,11 +231,23 @@ def endpoint(args):
     if (link['ifname'] != name or 'UP' not in link['flags'] or 'LOWER_UP' not in link['flags']
             or link['link_type'] != 'ether' or link.get('linkinfo', {}).get('info_kind') not in (None, 'veth')):
         raise RuntimeError('expected active Ethernet or Wi-Fi uplink')
-    route, = ip('-4', 'route', 'get', str(addr), 'oif', name)
-    if route.get('dev') != name or route.get('type', 'unicast') != 'unicast' or not route.get('prefsrc'):
-        raise ValueError('server must have a unicast route through the selected uplink')
     return {'interface': name, 'index': link['ifindex'], 'endpoint': str(addr), 'protocol': args.protocol,
-            'port': args.port, 'tun': None}
+            'port': args.port, 'tun': None, **uplink_path(addr, name)}
+
+
+def uplink_present(policy, present):
+    name = policy['interface']
+    if present.get(policy['index']) != name:
+        return False
+    if ':' not in policy['endpoint']:
+        return True
+    try:
+        path = uplink_path(ipaddress.IPv6Address(policy['endpoint']), name)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+        # Never strand the owner if the route vanishes. Keep recovery and
+        # revocation possible, but refuse to authorize a new tunnel.
+        return False
+    return path['source'] == policy['source'] and path['neighbor'] == policy['neighbor']
 
 
 def velum_tun():
@@ -266,14 +300,28 @@ def rules(policy):
     def allow(*matches):
         return {'rule': dict(shared, chain='output', expr=[*matches, {'accept': None}])}
 
+    uplink = [meta('oifname', policy['interface']), meta('oif', policy['index'])]
+    ipv6 = ':' in policy['endpoint']
+    source = [payload('ip6', 'saddr', policy['source'])] if ipv6 else []
     objects = [
         {'table': {'family': 'inet', 'name': TABLE, 'comment': 'velum-' + digest(policy)}},
         {'chain': dict(shared, name='output', type='filter', hook='output', prio=10, policy='drop')},
         allow(meta('oifname', 'lo'), payload('ip', 'daddr', {'prefix': {'addr': '127.0.0.0', 'len': 8}})),
         allow(meta('oifname', 'lo'), payload('ip6', 'daddr', '::1')),
-        allow(meta('oifname', policy['interface']), meta('oif', policy['index']), meta('skuid', 0),
-              payload('ip', 'daddr', policy['endpoint']), payload(policy['protocol'], 'dport', policy['port'])),
+        allow(*uplink, meta('skuid', 0), *source, payload('ip6' if ipv6 else 'ip', 'daddr', policy['endpoint']),
+              payload(policy['protocol'], 'dport', policy['port'])),
     ]
+    if ipv6:
+        # The kernel must be able to resolve, probe and answer just this
+        # neighbor, including after an idle period or an empty cache. A
+        # solicited-node multicast address alone has only 24 identifying bits.
+        neighbor = policy['neighbor']
+        multicast = ipaddress.IPv6Address('ff02::1:ff00:0') + (int(ipaddress.IPv6Address(neighbor)) & 0xffffff)
+        for kind, destination, target in ((135, str(multicast), neighbor), (135, neighbor, neighbor),
+                                           (136, neighbor, policy['source'])):
+            objects.append(allow(*uplink, payload('ip6', 'daddr', destination), payload('ip6', 'nexthdr', 58),
+                                 payload('ip6', 'hoplimit', 255), payload('icmpv6', 'type', kind),
+                                 payload('icmpv6', 'code', 0), payload('icmpv6', 'taddr', target)))
     tun = policy['tun']
     if tun is not None:
         selectors = [meta('oifname', 'velum0'), meta('oif', tun['index']), meta('oifkind', 'tun')]
@@ -358,10 +406,11 @@ def report(policy, journal):
         selected = str(link['group']) == str(tun['group'])
         if selected and velum_tun() != tun:
             raise RuntimeError('TUN identity no longer matches the recorded session, use revoke-tun')
+    available = uplink_present(policy, present)
     require_journal(journal)
     return {'state': 'locked', 'interface': policy['interface'], 'endpoint': policy['endpoint'],
             'protocol': policy['protocol'], 'port': policy['port'],
-            'uplinkPresent': present.get(policy['index']) == policy['interface'],
+            'uplinkPresent': available,
             'tunPresent': selected, 'legacyTunRule': legacy}
 
 
@@ -448,6 +497,8 @@ def manage(args, lock):
         # nft does not lock out another privileged writer after this read.
         if target and target['tun'] and args.operation == 'allow-tun' and velum_tun() != target['tun']:
             raise RuntimeError('TUN changed during preparation')
+        if target and args.operation != 'revoke-tun' and not uplink_present(target, dict(socket.if_nameindex())):
+            raise RuntimeError('uplink changed during preparation')
         if snapshot(lock) != objects:
             raise RuntimeError('table changed during preparation, refusing operation')
         require_journal(pending)

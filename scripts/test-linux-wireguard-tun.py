@@ -55,7 +55,7 @@ def origin():
         threading.Event().wait()
 
 
-def enable_guard(run):
+def prepare_guard(run):
     lab["require_isolation"](is_peer=False)
     # Verify the device number of the visible /run and the owning mount
     # namespace, even on systems that also mount the host /run on tmpfs.
@@ -73,11 +73,6 @@ def enable_guard(run):
     def guard(*args):
         return json.loads(run(sys.executable, "-I", "-S", str(script), *args))
 
-    result = guard(
-        "enable", "--confirm-network-lock", "--interface", "lab0",
-        "--endpoint", "198.18.0.2", "--protocol", "udp", "--port", "51820",
-    )
-    assert result["state"] == "locked"
     return guard
 
 
@@ -237,21 +232,6 @@ def isolated(long_outage):
         tokenfile = Path("/run/token")
         tokenfile.write_text(token)
         tokenfile.chmod(0o600)
-        service = subprocess.Popen(
-            [
-                str(daemon),
-                "--tun",
-                "--interface",
-                "lab0",
-                "--core",
-                str(core),
-                "--token-file",
-                str(tokenfile),
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        children.append(service)
         HTTP = lab["HTTP"]
 
         def api(path, body=None, expect=200):
@@ -276,7 +256,20 @@ def isolated(long_outage):
             assert answer.code == expect, (answer.code, path)
             return info
 
-        wait(lambda: api("status"), service)
+        def start_service():
+            child = subprocess.Popen(
+                [
+                    str(daemon), "--tun", "--interface", "lab0",
+                    "--core", str(core), "--token-file", str(tokenfile),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            children.append(child)
+            wait(lambda: api("status"), child)
+            return child
+
+        service = start_service()
 
         def check_physical():
             for host in OUTSIDE:
@@ -615,9 +608,24 @@ def isolated(long_outage):
         # Keep the plain TUN cases first. A firewall drop would otherwise
         # mask an AllowedIPs or Linux policy-routing regression.
         peer4, peer6 = "198.18.0.2:51820", "[fd00:18::2]:51820"
-        for endpoint, guarded in [(peer4, False), (peer6, False), (peer4, True)]:
+        guard = prepare_guard(run)
+        for endpoint, guarded in [(peer4, False), (peer6, False), (peer4, True), (peer6, True)]:
             if guarded:
-                guard = enable_guard(run)
+                if service.poll() is not None:
+                    service = start_service()
+                address = "fd00:18::2" if endpoint == peer6 else "198.18.0.2"
+                locked = guard(
+                    "enable", "--confirm-network-lock", "--interface", "lab0",
+                    "--endpoint", address, "--protocol", "udp", "--port", "51820",
+                )
+                assert locked["state"] == "locked" and locked["uplinkPresent"]
+                if endpoint == peer6:
+                    # The prior unguarded traffic populated the neighbor cache.
+                    # Force discovery while OUTPUT is already locked.
+                    target = ["fd00:18::2", "dev", "lab0"]
+                    if run("ip", "-6", "neigh", "show", "to", *target).strip():
+                        run("ip", "-6", "neigh", "del", *target)
+                    assert not run("ip", "-6", "neigh", "show", "to", *target).strip()
                 check_direct_dns_blocked()
             uri = profile_uri(endpoint)
             fingerprint = hashlib.sha256(uri.encode()).hexdigest()[:16]
@@ -643,7 +651,7 @@ def isolated(long_outage):
                 check_direct_dns_blocked()
                 assert guard("disable")["state"] == "disabled"
                 check_physical()
-                print("PASS WireGuard with guard, TUN reselection, SIGKILL and recovery", flush=True)
+                print("PASS WireGuard with guard, TUN reselection, SIGKILL and recovery for", endpoint, flush=True)
                 continue
             proof()
             for host in OUTSIDE:
