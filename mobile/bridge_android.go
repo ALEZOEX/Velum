@@ -11,32 +11,15 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/sagernet/sing-box/experimental/clashapi/trafficontrol"
-	"github.com/sagernet/sing-box/experimental/libbox"
 	"velum/daemon/wireguardprofile"
 )
-
-type session struct {
-	box      *libbox.BoxService
-	platform *androidPlatform
-	bridge   *xhttpBridge
-	routes   *trafficontrol.Manager
-}
 
 // VPN calls arrive on the serial service executor. The socket callback must
 // never acquire this lock, since libbox may wait for a dial while closing.
 var engine struct {
 	sync.Mutex
-	candidate, active *session
-	directory         string
-}
-
-func closeSession(slot **session) {
-	if *slot != nil {
-		_ = (*slot).box.Close()
-		(*slot).bridge.close()
-		*slot = nil
-	}
+	sessions
+	directory string
 }
 
 //export velumSetup
@@ -124,28 +107,15 @@ func velumRoutes() *C.char {
 func velumStart(fd C.int) C.int {
 	engine.Lock()
 	defer engine.Unlock()
-	if engine.candidate == nil || fd < 0 {
-		return 0
+	if engine.start(int32(fd)) {
+		return 1
 	}
-	closeSession(&engine.active)
-	next := engine.candidate
-	engine.candidate = nil
-	next.platform.fd = int32(fd)
-	next.bridge.activate(next.platform.protect)
-	if err := next.box.Start(); err != nil {
-		closeSession(&next)
-		return 0
-	}
-	engine.active = next
-	return 1
+	return 0
 }
 
 //export velumClose
 func velumClose(all C.int) {
 	engine.Lock()
 	defer engine.Unlock()
-	closeSession(&engine.candidate)
-	if all != 0 {
-		closeSession(&engine.active)
-	}
+	engine.close(all != 0)
 }
