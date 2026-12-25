@@ -26,6 +26,7 @@ type endpointPin struct {
 	NextDNS, Expires              time.Time
 	TTL                           time.Duration
 	NeedsReconnect                bool
+	healthEpoch                   uint64
 	Message                       string
 	DNSErrors                     int
 	dnsFailure                    string
@@ -98,6 +99,21 @@ func endpointInterfaceSignature(name string) (string, error) {
 	sort.Strings(values)
 	return fmt.Sprintf("%d/%s", iface.Index, strings.Join(values, ",")), nil
 }
+
+// Confirm the uplink chosen during preparation. A replacement link can
+// reuse the same name while the core still holds the old device binding.
+func (p *endpointPin) confirmInterface(iface string) error {
+	signature, err := endpointInterfaceSignature(iface)
+	if err != nil {
+		return fmt.Errorf("Не удалось проверить исходящий интерфейс %s: %w", iface, err)
+	}
+	if p.Interface != "" && p.Interface != iface || p.InterfaceSignature != "" && p.InterfaceSignature != signature {
+		return errors.New("Исходящий интерфейс или его адрес изменился во время подключения. Повторите подключение")
+	}
+	p.Interface, p.InterfaceSignature = iface, signature
+	return nil
+}
+
 func endpointPollDelay(ttl time.Duration) time.Duration {
 	return max(5*time.Second, min(ttl, 5*time.Minute))
 }
@@ -205,10 +221,17 @@ func (s *service) observeEndpoint(ctx context.Context) {
 	if e != nil || currentSignature != signature {
 		message = "Исходящий интерфейс или его адрес изменился; переподключитесь. TUN и прежний endpoint сохранены"
 	}
-	if message == "" && !explicit {
-		current, e := detectOutboundInterface(ip.String())
+	if message == "" {
+		// An explicit interface can lose its route without changing
+		// addresses. Check the bound socket path, not the default uplink.
+		current := iface
+		if explicit {
+			e = validateEndpointPhysicalRoute(ip, iface)
+		} else {
+			current, e = detectOutboundInterface(ip.String())
+		}
 		if e != nil || current != iface {
-			message = "Маршрут к endpoint изменился; переподключитесь. TUN и прежний endpoint сохранены"
+			message = "Маршрут к endpoint изменился. Переподключитесь. TUN и прежний endpoint сохранены"
 		}
 	}
 	var answer endpointAnswer
@@ -247,10 +270,15 @@ func (s *service) observeEndpoint(ctx context.Context) {
 	if message == "" && !slices.Contains(pin.Answers, pin.IP) {
 		message = "IP endpoint изменился; требуется переподключение. Прежний TUN сохранён, новые IP не используются"
 	}
-	pin.NeedsReconnect = message != ""
+	// A check started before a loss must stay stale even if the same
+	// interface and route have recovered by the time the core replies.
+	if reconnect := message != ""; pin.NeedsReconnect != reconnect {
+		pin.NeedsReconnect = reconnect
+		pin.healthEpoch++
+	}
 	pin.Message = strings.TrimSpace(message + " " + pin.dnsFailure)
 	if pin.NeedsReconnect {
-		s.verified = false
+		s.verified, s.latencyMs = false, nil
 	}
 	s.publishStatusLocked()
 }

@@ -373,9 +373,18 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	}
 	// The lifecycle owner keeps both pins stable without holding the status
 	// mutex during the route lookup. Leave the old TUN intact on failure.
-	if tun && s.tunActive && s.endpoint != nil && req.endpoint != nil {
-		appIPv6 := s.desired == nil || s.desired.Settings.IPv6 == nil || *s.desired.Settings.IPv6
-		if err = checkTUNReplacement(s.endpoint.IP, req.endpoint.IP, activeInterface, appIPv6); err != nil {
+	if tun && s.cmd != nil && req.endpoint != nil {
+		if err = req.endpoint.confirmInterface(activeInterface); err != nil {
+			return err
+		}
+		if s.tunActive && s.endpoint != nil {
+			appIPv6 := s.desired == nil || s.desired.Settings.IPv6 == nil || *s.desired.Settings.IPv6
+			err = checkTUNReplacement(s.endpoint.IP, req.endpoint.IP, activeInterface, appIPv6)
+		} else {
+			// A proxy-only session has no TUN policy to mask the new route.
+			err = validateEndpointPhysicalRoute(req.endpoint.IP, activeInterface)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -491,8 +500,15 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		return err
 	}
 	if req.endpoint != nil {
-		req.endpoint.Interface = activeInterface
-		req.endpoint.InterfaceSignature, _ = endpointInterfaceSignature(activeInterface)
+		// The guardian's original probe ran before installing routes and
+		// starting the core. Recheck the actual bound path before publishing
+		// running, while a failed start still rolls back the owned TUN.
+		if err = req.endpoint.confirmInterface(activeInterface); err != nil {
+			return err
+		}
+		if err = validateEndpointPhysicalRoute(req.endpoint.IP, activeInterface); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -651,6 +667,15 @@ func (s *service) checkContext(ctx context.Context) error {
 		s.mu.Unlock()
 		return errors.New(failure)
 	}
+	var healthEpoch uint64
+	if pin := s.endpoint; pin != nil {
+		if pin.NeedsReconnect {
+			err := errors.New(pin.Message)
+			s.mu.Unlock()
+			return err
+		}
+		healthEpoch = pin.healthEpoch
+	}
 	s.verified = false
 	s.latencyMs = nil
 	address, secret := s.apiAddress, s.apiSecret
@@ -684,6 +709,9 @@ func (s *service) checkContext(ctx context.Context) error {
 		s.verified, s.latencyMs = false, nil
 		s.publishStatusLocked()
 		return errors.New(failure)
+	}
+	if pin := s.endpoint; pin != nil && pin.healthEpoch != healthEpoch {
+		return context.Canceled
 	}
 	defer s.publishStatusLocked()
 	if err != nil {

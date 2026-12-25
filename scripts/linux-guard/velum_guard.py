@@ -96,13 +96,13 @@ def open_private(path, limit):
     return current
 
 
-def read_private(path, limit):
+def private_bytes(path, limit):
     with open_private(path, limit) as current:
         info = os.fstat(current.fileno())
         data = current.read(limit + 1)
     if len(data) != info.st_size or len(data) > limit:
         raise RuntimeError('state size changed')
-    return json.loads(data)
+    return data
 
 
 def digest(value):
@@ -119,28 +119,54 @@ def journal_bytes(record):
     return json.dumps(record, sort_keys=True, separators=(',', ':')).encode()
 
 
-def read_journal():
+def journal_snapshot():
     try:
         private_dir(ROOT)
-        record = read_private(journal_path(), MAX_STATE)
+        return private_bytes(journal_path(), MAX_STATE)
     except FileNotFoundError:
-        return {'active': None}
+        return None
+
+
+def read_journal():
+    data = journal_snapshot()
+    if data is None:
+        return {'active': None}, None
+    record = json.loads(data)
     checksum = record.pop('checksum')
     version = record.get('version')
     expected = digest(record) if version == 1 else hashlib.sha256(journal_bytes(record)).hexdigest()
     if (version not in (1, 2) or record.get('boot') != boot()
             or record.get('namespace') != namespace() or checksum != expected):
         raise RuntimeError('journal identity or checksum mismatch')
-    return record
+    return record, data
 
 
-def write_journal(active, **change):
-    ROOT.mkdir(mode=0o700, exist_ok=True)
-    private_dir(ROOT)
+class JournalChanged(RuntimeError):
+    """The journal is no longer a trusted basis for automated recovery."""
+
+
+def require_journal(expected):
+    # The namespace lock serializes guard commands, not other writers in /run.
+    try:
+        current = journal_snapshot()
+    except (OSError, RuntimeError) as error:
+        raise JournalChanged(f'cannot confirm ownership journal: {error}') from error
+    if current != expected:
+        raise JournalChanged('ownership journal changed, inspect the table and journal before retrying')
+
+
+def write_journal(active, *, expected, **change):
     path = journal_path()
     if active is None and not change:
+        require_journal(expected)
         path.unlink()
+        data = None
     else:
+        if expected is None:
+            ROOT.mkdir(mode=0o700, exist_ok=True)
+            private_dir(ROOT)
+        else:
+            require_journal(expected)
         state = dict(version=2, boot=boot(), namespace=namespace(), active=active, **change)
         state['checksum'] = hashlib.sha256(journal_bytes(state)).hexdigest()
         data = journal_bytes(state)
@@ -153,6 +179,7 @@ def write_journal(active, **change):
                 out.write(data)
                 out.flush()
                 os.fsync(fd)
+            require_journal(expected)
             os.replace(name, path)
         finally:
             Path(name).unlink(missing_ok=True)
@@ -161,6 +188,7 @@ def write_journal(active, **change):
         os.fsync(parent)
     finally:
         os.close(parent)
+    return data
 
 
 def ip(*args):
@@ -194,7 +222,7 @@ def velum_tun():
     private_dir(base)
     folder = base / ('net-' + namespace())
     private_dir(folder)
-    state = read_private(folder / 'journal.json', 1024 * 1024)
+    state = json.loads(private_bytes(folder / 'journal.json', 1024 * 1024))
     with open_private(folder / 'lock', 0) as lease:
         try:
             fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -317,8 +345,9 @@ def verified(objects, active):
     return digest(objects) == active['receipt'] and matches(objects, active['policy'])
 
 
-def report(policy):
+def report(policy, journal):
     if policy is None:
+        require_journal(journal)
         return {'state': 'disabled'}
     present = dict(socket.if_nameindex())
     tun = policy['tun']
@@ -329,13 +358,14 @@ def report(policy):
         selected = str(link['group']) == str(tun['group'])
         if selected and velum_tun() != tun:
             raise RuntimeError('TUN identity no longer matches the recorded session, use revoke-tun')
+    require_journal(journal)
     return {'state': 'locked', 'interface': policy['interface'], 'endpoint': policy['endpoint'],
             'protocol': policy['protocol'], 'port': policy['port'],
             'uplinkPresent': present.get(policy['index']) == policy['interface'],
             'tunPresent': selected, 'legacyTunRule': legacy}
 
 
-def reconcile(objects, active, target):
+def reconcile(objects, active, target, pending):
     # No nft mutation during recovery. Each target has a new random nonce,
     # committed in the private journal before its marker can appear in nft.
     if matches(objects, target):
@@ -344,8 +374,8 @@ def reconcile(objects, active, target):
         committed = active
     else:
         raise RuntimeError('table differs from both journal states, refusing recovery')
-    write_journal(committed)
-    return report(committed and committed['policy'])
+    written = write_journal(committed, expected=pending)
+    return report(committed and committed['policy'], written)
 
 
 def transaction(objects, target):
@@ -360,18 +390,18 @@ def transaction(objects, target):
 
 
 def manage(args, lock):
-    state = read_journal()
+    state, original = read_journal()
     active = state['active']
     objects = snapshot(lock)
     if 'pending' in state:
         if args.operation != 'recover':
             raise RuntimeError('unfinished transaction, run recover before proceeding')
-        return reconcile(objects, active, state['pending'])
+        return reconcile(objects, active, state['pending'], original)
     if not verified(objects, active):
         raise RuntimeError('missing or altered table or ownership journal, refusing operation')
     current = active and active['policy']
     if args.operation in ('status', 'recover'):
-        result = report(current)
+        result = report(current, original)
         if current and state['version'] == 1:
             result['upgradeRequired'] = True
         return result
@@ -388,7 +418,7 @@ def manage(args, lock):
             raise RuntimeError('enable the guard first')
         if state['version'] != 2 or current['tun'] and 'group' not in current['tun']:
             raise RuntimeError('legacy guard, run revoke-tun before connecting')
-        if not report(current)['uplinkPresent']:
+        if not report(current, original)['uplinkPresent']:
             raise RuntimeError('uplink identity changed')
         if current['tun'] and current['tun']['index'] in dict(socket.if_nameindex()):
             raise RuntimeError('previous TUN index is still present, run revoke-tun first')
@@ -397,21 +427,21 @@ def manage(args, lock):
             raise RuntimeError('previous TUN group reused, refusing selection')
     elif args.operation == 'revoke-tun':
         if not current or (state['version'] == 2 and current['tun'] is None):
-            return report(current)
+            return report(current, original)
         target = dict(current, tun=None)
     else:
         if args.operation != 'disable':
             raise ValueError('unknown operation')
         if not current:
-            return report(None)
+            return report(None, original)
         target = None
     if target:
         target['nonce'] = secrets.token_hex(16)
     commands = transaction(objects, target)
     nft(lock, '-c', '-f', '-', commands=commands)
     if args.operation == 'plan':
-        return dict(report(target), state='preview')
-    write_journal(active, pending=target)
+        return dict(report(target, original), state='preview')
+    pending = write_journal(active, expected=original, pending=target)
     try:
         # A dry run and durable journal write can both be slow. The table
         # handle alone cannot detect an extra chain added in that interval.
@@ -420,12 +450,15 @@ def manage(args, lock):
             raise RuntimeError('TUN changed during preparation')
         if snapshot(lock) != objects:
             raise RuntimeError('table changed during preparation, refusing operation')
+        require_journal(pending)
         # One atomic batch. Deletion is by the verified table handle only.
         nft(lock, '-f', '-', commands=commands)
         actual = snapshot(lock)
         if not matches(actual, target):
             raise RuntimeError('kernel result differs from the requested policy')
-        return reconcile(actual, active, target)
+        return reconcile(actual, active, target, pending)
+    except JournalChanged:
+        raise
     except Exception as error:
         raise RuntimeError(f'unconfirmed change, run recover: {error}') from error
 
