@@ -258,6 +258,36 @@ It requires answers via WireGuard and fails on physical DNS egress. The
 diagnostic has a separate `unguarded-split` result. A successful locked
 run alone gives no assurance about this case.
 
+Before either split question the diagnostic checks the resolver UID's
+routes with read-only `RTM_GETROUTE` requests. For example, the line
+`DNS split UDP/53 unbound velum0 bound ENETUNREACH bound UDP/8081 f2uplink`
+would mean that forcing the uplink prevents the DNS lookup from using
+the TUN, even though the same uplink can route to that server on port
+8081. This checks kernel route selection. It cannot establish which
+socket options the real resolver used. Only the locked scenario sends
+device-bound test packets. The unguarded probe logs a stub `SERVFAIL`
+separately from a receive `timeout` and continues to AAAA if A fails.
+Either failure still fails the diagnostic. Physical egress during either
+question takes precedence in the error report.
+
+[Debian's systemd-resolved routing rules](https://manpages.debian.org/trixie/systemd-resolved/systemd-resolved.8.en.html#PROTOCOLS_AND_ROUTING)
+explain why setting `DefaultRoute=yes` on `velum0` cannot solve this case.
+The physical suffix has more matching labels than `~.`. Copying the
+suffix to the TUN ties the two links, so resolved can query both in
+parallel. A longer suffix would cover only part of the zone. No choice
+of TUN routing domains alone makes the TUN the exclusive match for every
+name in this zone while preserving the original physical settings.
+
+A future **locked-only** experiment could mirror the route-only suffix
+on the TUN while an independent OUTPUT filter blocks every physical
+resolver path. That would require verifying the filter before publishing
+the suffix and keeping it active until the suffix is gone, including on
+crash or unlock. Test both address families, filter exceptions, changes
+to link domains and loss of the tunnel. Require fresh WireGuard answers
+when healthy and zero physical egress even on failure. The current
+daemon does not mirror domains. The IPv4 results below rule out relying
+on the resolver UID routing rules alone for that experiment.
+
 On 2026-12-20 a Debian 13.8 guest (kernel 6.12.122) with the resolver UID
 rules passed both ordinary queries through WireGuard but **failed** this
 diagnostic. The first split query reached the stub with no answer. Neither
