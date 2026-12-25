@@ -11,4 +11,5 @@ String windowsServiceInstallScript(String executable) =>
     "${base64Encode(utf8.encode(executable))}'))\n"
     "\$process = Start-Process -FilePath \$exe "
     "-ArgumentList \$arguments -Verb RunAs -PassThru -Wait -WindowStyle Hidden\n"
+    "if (\$process.ExitCode -isnot [int]) { exit 1 }\n"
     "exit \$process.ExitCode\n";

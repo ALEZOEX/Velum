@@ -1,11 +1,13 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/windows_service_install.dart';
 
 void main() {
+  const path = r"C:\O’Connor\Тест Alice's $tmp\velumd.exe";
+
   test('RunAs binds GUI installation to the initial SID before elevation', () {
-    const path = r"C:\O’Connor\Тест Alice's $tmp\velumd.exe";
     final script = windowsServiceInstallScript(path);
     final read = script.indexOf(
       '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
@@ -25,8 +27,52 @@ void main() {
         .firstMatch(script)!
         .group(1)!;
     expect(utf8.decode(base64Decode(data)), path);
+    expect(script, contains(r'if ($process.ExitCode -isnot [int]) { exit 1 }'));
     expect(script, endsWith('exit \$process.ExitCode\n'));
     expect(script, isNot(contains('--service install')));
     expect(script, isNot(contains('--service-account')));
   });
+
+  test(
+    'Windows PowerShell binds the caller SID and propagates installer outcomes',
+    () async {
+      // Only the launch is simulated. Never request elevation or run a daemon.
+      const stub = r'''
+function Start-Process {
+  param($FilePath, $ArgumentList, $Verb, [switch]$PassThru, [switch]$Wait, $WindowStyle)
+  $caller = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  if ($FilePath -cne $env:VELUM_TEST_PATH -or
+      $ArgumentList -cne "--service gui-install:$caller --tun" -or
+      $Verb -ne 'RunAs' -or !$PassThru -or !$Wait -or $WindowStyle -ne 'Hidden') {
+    exit 90
+  }
+  [Console]::WriteLine('launch')
+  switch ($env:VELUM_TEST_OUTCOME) {
+    'cancel' { throw 'Simulated cancellation' }
+    'unknown' { return [pscustomobject]@{ ExitCode = $null } }
+    default { return [pscustomobject]@{ ExitCode = [int]$env:VELUM_TEST_OUTCOME } }
+  }
+}
+''';
+      final script = stub + windowsServiceInstallScript(path);
+      final encoded = base64Encode([
+        for (final unit in script.codeUnits) ...[unit & 255, unit >> 8],
+      ]);
+      for (final (outcome, code) in [
+        ('0', 0),
+        ('37', 37),
+        ('cancel', 1),
+        ('unknown', 1),
+      ]) {
+        final result = await Process.run(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+          environment: {'VELUM_TEST_PATH': path, 'VELUM_TEST_OUTCOME': outcome},
+        );
+        expect(result.stdout.trim(), 'launch', reason: outcome);
+        expect(result.exitCode, code, reason: outcome);
+      }
+    },
+    skip: !Platform.isWindows,
+  );
 }
