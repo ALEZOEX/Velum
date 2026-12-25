@@ -34,6 +34,10 @@ class _ArenaServersState extends State<ArenaServers> {
   final collapsed = <String>{};
   final collapsedResults = <String>{};
   VelumClient get client => widget.client;
+  bool _probing = false, _activating = false;
+  bool get _checking => _probing || client.pinging;
+  String? _probeGroup;
+  Expando<bool>? _measured;
 
   @override
   void didChangeDependencies() {
@@ -86,14 +90,134 @@ class _ArenaServersState extends State<ArenaServers> {
     return index;
   }
 
-  void _activate(Profile profile) {
+  Future<void> _activate(Profile profile) async {
     final index = _currentIndex(profile);
-    if (index == null ||
+    if (_activating ||
+        index == null ||
         client.profileSelectionLocked ||
         (index == client.selected && !client.activeProfileMismatch)) {
       return;
     }
-    act(() => client.activateProfile(index), switching: client.running);
+    setState(() => _activating = true);
+    try {
+      await act(() => client.activateProfile(index), switching: client.running);
+    } finally {
+      if (mounted) setState(() => _activating = false);
+    }
+  }
+
+  Future<void> _probe(List<(int, Profile)> entries, String? group) async {
+    if (_checking || _activating) return;
+    final owner = client;
+    final indices = <int>[];
+    final before = <String, Profile>{};
+    for (final (index, profile) in entries) {
+      // A subscription can replace a row between layout and the click.
+      if (index < owner.profiles.length &&
+          identical(owner.profiles[index], profile) &&
+          profile.tcpProbeSupported) {
+        indices.add(index);
+        before[profile.id] = profile;
+      }
+    }
+    if (indices.isEmpty) return;
+    setState(() {
+      _probing = true;
+      _probeGroup = group;
+      _measured = null;
+    });
+    try {
+      await owner.pingProfiles(indices);
+      if (!mounted || owner != client) return;
+      // Only offer fresh results from this batch. Replacing a profile
+      // invalidates its result without retaining removed subscription data.
+      final measured = Expando<bool>();
+      for (final profile in owner.profiles) {
+        final old = before[profile.id];
+        if (old != null &&
+            old.subscriptionId == profile.subscriptionId &&
+            old.uri == profile.uri &&
+            profile.lastChecked != null &&
+            profile.lastChecked != old.lastChecked) {
+          measured[profile] = true;
+        }
+      }
+      _measured = measured;
+    } finally {
+      if (mounted) setState(() => _probing = false);
+    }
+  }
+
+  Widget _probeButton(List<(int, Profile)> entries, {String? group}) {
+    final supported = entries.any((e) => e.$2.tcpProbeSupported);
+    final tooltip = _checking
+        ? 'Идёт проверка TCP'
+        : !supported
+        ? 'Нет серверов для проверки TCP'
+        : group == null
+        ? 'Проверить TCP в текущем списке'
+        : 'Проверить TCP в группе';
+    final onTap = !supported || _checking || _activating
+        ? null
+        : () => act(() => _probe(entries, group));
+    return group == null
+        ? arenaSmallButton('Zap', tooltip, onTap, acid: onTap != null)
+        : _roundButton('Zap', tooltip, onTap, highlighted: onTap != null);
+  }
+
+  Widget _probeSummary(List<(int, Profile)> entries) {
+    if (_checking) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 8),
+        child: LinearProgressIndicator(semanticsLabel: 'Проверяем TCP'),
+      );
+    }
+    final measured = _measured;
+    if (measured == null) return const SizedBox.shrink();
+    final checked = entries.where((e) => measured[e.$2] == true).toList();
+    if (checked.isEmpty) return const SizedBox.shrink();
+    final answered = checked.where((e) => e.$2.latencyMs != null).toList();
+    if (answered.isEmpty) {
+      return const Text('TCP · нет ответов', style: TextStyle(fontSize: 12));
+    }
+    final (index, best) = answered.reduce((a, b) {
+      final order = a.$2.latencyMs!.compareTo(b.$2.latencyMs!);
+      if (order != 0) return order < 0 ? a : b;
+      return b.$1 == client.selected ? b : a;
+    });
+    final selected = index == client.selected && !client.activeProfileMismatch;
+    final running = client.running;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            'Лучший пинг TCP · ${best.latencyMs} мс · ${best.name}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12),
+          ),
+        ),
+        TextButton(
+          onPressed: selected || _activating || client.profileSelectionLocked
+              ? null
+              : () {
+                  if (!_checking &&
+                      running == client.running &&
+                      index < client.profiles.length &&
+                      identical(client.profiles[index], best)) {
+                    _activate(best);
+                  }
+                },
+          child: Text(
+            selected
+                ? 'Выбран'
+                : running
+                ? 'Переключиться'
+                : 'Выбрать',
+          ),
+        ),
+      ],
+    );
   }
 
   Future<void> act(Future<void> Function() fn, {bool switching = false}) async {
@@ -214,12 +338,7 @@ class _ArenaServersState extends State<ArenaServers> {
                 client.busy ? null : () => act(client.updateAllSubscriptions),
               ),
               const SizedBox(width: 6),
-              arenaSmallButton(
-                'Zap',
-                'Проверить пинг всех серверов',
-                client.pinging ? null : () => act(client.pingProfiles),
-                acid: true,
-              ),
+              _probeButton(list),
               const SizedBox(width: 6),
               arenaSmallButton(
                 'Plus',
@@ -321,6 +440,7 @@ class _ArenaServersState extends State<ArenaServers> {
                 ),
               ),
             ),
+          if (_probeGroup == null) _probeSummary(list),
           if (client.profiles.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 80),
@@ -542,18 +662,7 @@ class _ArenaServersState extends State<ArenaServers> {
               ),
               const SizedBox(width: 6),
             ],
-            _roundButton(
-              'Zap',
-              'Проверить пинг (TCP)',
-              client.pinging
-                  ? null
-                  : () => act(
-                      () => client.pingProfiles(
-                        group.$3.map((entry) => entry.$1).toList(),
-                      ),
-                    ),
-              highlighted: true,
-            ),
+            _probeButton(group.$3, group: group.$1),
             const SizedBox(width: 6),
             _roundButton(
               'Settings',
@@ -562,6 +671,7 @@ class _ArenaServersState extends State<ArenaServers> {
             ),
           ],
         ),
+        if (_probeGroup == group.$1) _probeSummary(group.$3),
         if (total != null && total > 0)
           Padding(
             padding: const EdgeInsets.only(top: 10, bottom: 4),
@@ -768,7 +878,7 @@ class _ArenaServersState extends State<ArenaServers> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                if (profile.latencyMs != null)
+                if (profile.latencyMs != null && profile.tcpProbeSupported)
                   Text(
                     '${profile.latencyMs} мс',
                     style: TextStyle(
