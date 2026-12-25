@@ -82,11 +82,12 @@ func (p *policy) matchesLayer(l *subLayer0) bool {
 
 func (p *policy) matchesFilter(slot int, f *filter0) bool {
 	// BFE returned PERSISTENT | INDEXED on the hosted VM. Only
-	// indexing may differ. Never accept DISABLED or another action.
+	// indexing may differ. Without HAS_PROVIDER_CONTEXT only the first
+	// uint64 of the context union is defined (rawContext).
 	want := p.filter(slot)
 	if f == nil || f.key != want.key || f.layer != want.layer || f.subLayer != want.subLayer ||
 		(f.flags&^filterIndexed) != persistent || f.provider != nil || !sameBlob(&f.providerData, &want.providerData) ||
-		f.action.kind != actionBlock || f.count != 1 || f.conditions == nil ||
+		f.action != (action0{kind: actionBlock}) || f.context[0] != 0 || f.count != 1 || f.conditions == nil ||
 		f.weight.kind != fwpUint64 || f.weight.data == nil || *(*uint64)(f.weight.data) != 1 {
 		return false
 	}
