@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the debug APK on the disposable VelumLab emulator only."""
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -149,9 +150,11 @@ def expect_tunnels(count):
         time.sleep(.3)
 
 
-def http(address, expected=NONCE, *, wrong_ca=False, offline_tun=False):
+def http(address, expected=NONCE, *, wrong_ca=False, offline_tun=False, xhttp=False):
     # Keep nc's status separate from adb transport failures for the negative control.
-    request = b'GET / HTTP/1.1\r\nHost: velum.test\r\nConnection: close\r\n\r\n'
+    challenge = secrets.token_hex(16).encode('ascii') if xhttp else b''
+    path = b'/probe/' + challenge if xhttp else b'/'
+    request = b'GET ' + path + b' HTTP/1.1\r\nHost: velum.test\r\nConnection: close\r\n\r\n'
     # Keep stdin open until the HTTP server closes the connection.
     # communicate(input=...) sends an early TCP FIN. A Vision server can
     # already have handled GET when that FIN cancels the response.
@@ -193,6 +196,8 @@ def http(address, expected=NONCE, *, wrong_ca=False, offline_tun=False):
     header, separator, body = payload.partition(b'\r\n\r\n')
     require(code == b'0' and re.match(rb'HTTP/1\.[01] 200(?: |$)', header)
             and separator and body == expected, f'HTTP fixture mismatch: {address}')
+    if xhttp:
+        require(b'X-Velum-Probe: ' + challenge in header.split(b'\r\n'), 'Missing fresh XHTTP response')
     print(f'PASS HTTP {address}', flush=True)
 
 
@@ -254,6 +259,12 @@ def active(name, *extra):
 
 def switch(name):
     tap(wait_ui('Серверы'))
+    if name == 'VelumXHTTP':
+        # The fourth row may be below the 360 x 640 dp AVD viewport.
+        x, y = control_center(wait_ui('VelumLab', unique=True))
+        shell(f'input swipe {x} {y} {x} {y // 2} 400')
+        tap(wait_ui(name, 'VelumLab', unique=True))
+        return
     tap(wait_ui(name))
 
 
@@ -313,19 +324,25 @@ def counters():
     return {row[0].rstrip(':'): (int(row[1]), int(row[9])) for row in rows}
 
 
-def cellular_cycle(nonce, *, traffic=None):
+def cellular_cycle(nonce, *, traffic=None, xhttp=None):
+    require(traffic is None or xhttp is None, 'Conflicting handover probes')
     emulator()
     original = uplinks()
     require(all(key in original for key in ('VPN', 'MOBILE', 'WIFI')),
             'Need Android 14 Wi-Fi and active cellular emulation')
     expect_tunnels(1)
-    tunnel = tunnels()[0].decode("ascii")
+    original_tun, = tunnels()
+    tunnel = original_tun.decode('ascii')
 
     def probe(transport, interface):
         deadline = time.monotonic() + 35
         while time.monotonic() < deadline:
             status = uplinks()
-            if transport in status and status.get('under') == '[' + status[transport] + ']':
+            if xhttp is not None:
+                require(status.get('VPN') == original['VPN'] and tunnels() == [original_tun],
+                        'VPN or TUN changed during XHTTP handover')
+            if (transport in status and status.get('under') == '[' + status[transport] + ']'
+                    and (xhttp is None or transport != 'MOBILE' or 'WIFI' not in status)):
                 break
             time.sleep(1)
         else:
@@ -333,12 +350,22 @@ def cellular_cycle(nonce, *, traffic=None):
         require(status['VPN'] == original['VPN'], 'VPN network changed during handover')
         expect_tunnels(1)
         before = counters()
-        if traffic is None:
+        if xhttp is not None:
+            for address in (IPV4, IPV6):
+                http(address, nonce, xhttp=True)
+        elif traffic is None:
             for address in (IPV4, IPV6):
                 http(address, nonce)
         else:
             traffic()
         after = counters()
+        if xhttp is not None:
+            expect_xhttp_active(*xhttp, interface=interface)
+            current = uplinks()
+            require(tunnels() == [original_tun] and current.get('VPN') == original['VPN']
+                    and current.get(transport) == status[transport] and current.get('under') == status['under']
+                    and (transport != 'MOBILE' or 'WIFI' not in current),
+                    'VPN, TUN or uplink changed during XHTTP traffic')
         for name in (interface, tunnel):
             require(all(a > b for a, b in zip(after[name], before[name])),
                     'No bidirectional traffic on ' + name)
@@ -373,8 +400,13 @@ def exercise_hy2(lab, vision_nonce):
     print('PASS Hysteria2 trusted CA, unrelated CA and recovery', flush=True)
 
 
-def app_tcp(uid):
+def app_tcp(uid, *, interface=None):
     # Read as the ordinary ADB shell. Do not retain or print other apps' rows.
+    if interface is not None:
+        require(interface in ('wlan0', 'eth0'), 'Unknown XHTTP uplink')
+        addresses = re.findall(rb'\binet ([0-9.]+)/', shell(f'ip -4 addr show dev {interface}'))
+        require(len(addresses) == 1, 'Expected one IPv4 address on the XHTTP uplink')
+        source = ipaddress.IPv4Address(addresses[0].decode('ascii')).packed[::-1].hex().upper().encode()
     tables = shell('cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || echo UNAVAILABLE')
     if b'UNAVAILABLE' in tables or tables.count(b'local_address') != 2:
         return None
@@ -392,15 +424,19 @@ def app_tcp(uid):
         if fields[3] == b'0A':
             listeners.add(fields[1])
         elif fields[3] == b'01' and fields[2].upper() in endpoints:
+            if interface is not None:
+                require(fields[1].split(b':')[0].upper() in (source, b'0000000000000000FFFF0000' + source),
+                        'XHTTP connection on unexpected uplink')
             established += 1  # TIME_WAIT (06) is already closed.
     return listeners, established
 
 
-def expect_xhttp_idle(uid, baseline=None):
+def expect_xhttp_idle(uid, baseline=None, *, required=False):
     deadline = time.monotonic() + 5
     while True:
         snapshot = app_tcp(uid)
         if snapshot is None and baseline is None:
+            require(not required, 'XHTTP handover requires readable Android TCP tables')
             print('SKIP XHTTP LISTEN and ESTABLISHED checks: Android TCP tables unavailable to shell', flush=True)
             return None
         require(snapshot is not None, 'Lost access to Android TCP tables')
@@ -416,29 +452,40 @@ def expect_xhttp_idle(uid, baseline=None):
         time.sleep(.25)
 
 
-def exercise_xhttp(nonce):
+def expect_xhttp_active(uid, baseline, *, interface=None):
+    snapshot = app_tcp(uid, interface=interface)
+    require(snapshot is not None, 'Lost access to Android TCP tables')
+    added = snapshot[0] - baseline
+    require(len(added) == 1 and re.fullmatch(rb'0100007F:[0-9A-Fa-f]{4}', next(iter(added))),
+            'Expected one new Velum TCP listener on 127.0.0.1')
+    if interface is not None:
+        require(snapshot[1] > 0, 'No ESTABLISHED XHTTP connection on the selected uplink')
+    print('PASS XHTTP loopback listener', flush=True)
+
+
+def exercise_xhttp(nonce, *, cellular=False):
     original = tunnels()
     require(len(original) == 1, 'Expected one active SOCKS tunnel')
     uid = shell('run-as app.velum id -u').strip()
     require(uid.isdigit(), 'Cannot identify Velum UID')
-    baseline = expect_xhttp_idle(uid)
+    baseline = expect_xhttp_idle(uid, required=cellular)
 
-    for name in ('VelumXHTTP', 'VelumBackup', 'VelumXHTTP'):
+    for index, name in enumerate(('VelumXHTTP', 'VelumBackup', 'VelumXHTTP')):
         switch(name)
         active(name)
         require(tunnels() == original, 'TUN changed during XHTTP switch')
+        if cellular and index == 0:
+            cellular_cycle(nonce, xhttp=(uid, baseline))
+            require(tunnels() == original, 'TUN changed during XHTTP handover')
+            print('PASS XHTTP Reality dual-stack HTTP over Wi-Fi, mobile and Wi-Fi', flush=True)
+            continue
         xhttp = name == 'VelumXHTTP'
         for address in (IPV4, IPV6):
             http(address, nonce if xhttp else NONCE)
         if baseline is None:
             continue
         if xhttp:
-            snapshot = app_tcp(uid)
-            require(snapshot is not None, 'Lost access to Android TCP tables')
-            added = snapshot[0] - baseline
-            require(len(added) == 1 and re.fullmatch(rb'0100007F:[0-9A-Fa-f]{4}', next(iter(added))),
-                    'Expected one new Velum TCP listener on 127.0.0.1')
-            print('PASS XHTTP loopback listener', flush=True)
+            expect_xhttp_active(uid, baseline)
         else:
             expect_xhttp_idle(uid, baseline)
     print('PASS XHTTP Reality, SOCKS and XHTTP again on one TUN', flush=True)
@@ -478,12 +525,12 @@ def exercise(vision, nonce, wifi, cellular, lab, xhttp=False):
         active('Vision')
         for address in (IPV4, IPV6):
             http(address, nonce)
-    if cellular:
-        cellular_cycle(NONCE if xhttp else nonce)
+    if cellular and not xhttp:
+        cellular_cycle(nonce)
     if lab:
         exercise_hy2(lab, nonce)
     if xhttp:
-        uid, baseline = exercise_xhttp(nonce)
+        uid, baseline = exercise_xhttp(nonce, cellular=cellular)
     tap(wait_ui('Отключить VPN'))
     wait_ui('VPN выключен', 'Подключить VPN')
     expect_tunnels(0)
