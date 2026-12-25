@@ -2,9 +2,11 @@ package app.velum
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Process
+import android.os.UserHandle
 import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
@@ -30,22 +32,24 @@ internal class AppScope(private val context: Context) {
         }
     }
 
+    private data class Identity(val app: ApplicationInfo, val id: String)
+
     // GET_SIGNATURES also works on API 26 and exposes the original signer
     // for a valid key rotation. Reject packages sharing an Android UID.
     @Suppress("DEPRECATION")
-    private fun identity(name: String): String {
-        require(name != context.packageName)
+    private fun identity(launcher: ApplicationInfo): Identity {
+        val name = launcher.packageName
         val info = pm.getPackageInfo(name, PackageManager.GET_SIGNATURES)
         val app = checkNotNull(info.applicationInfo)
-        check(app.enabled && app.uid >= Process.FIRST_APPLICATION_UID &&
-            app.uid != Process.myUid() && info.sharedUserId == null)
+        check(app.enabled && app.packageName == name && app.uid == launcher.uid)
+        check(info.sharedUserId == null && pm.getPackagesForUid(app.uid)?.singleOrNull() == name)
         val certs = checkNotNull(info.signatures).map {
             android.util.Base64.encodeToString(
                 MessageDigest.getInstance("SHA-256").digest(it.toByteArray()), android.util.Base64.NO_WRAP
             )
         }.sorted()
         require(certs.isNotEmpty())
-        return app.uid.toString() + ":" + certs.joinToString(",")
+        return Identity(app, app.uid.toString() + ":" + certs.joinToString(","))
     }
 
     fun read(): Policy = synchronized(disk) { readLocked() }
@@ -63,24 +67,33 @@ internal class AppScope(private val context: Context) {
 
     fun validate(policy: Policy) {
         if (policy.mode == "all") return
-        val allowed = launchers().map { it.packageName }.toSet()
-        for ((name, id) in policy.identities) require(name in allowed && identity(name) == id)
+        val allowed = launchers()
+        for ((name, id) in policy.identities) {
+            val launcher = requireNotNull(allowed[name])
+            require(identity(launcher).id == id)
+        }
     }
 
     private fun launchers() = pm.queryIntentActivities(
         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
     ).map { it.activityInfo.applicationInfo }
-        .filter { it.packageName != context.packageName && it.uid >= Process.FIRST_APPLICATION_UID }
-        .distinctBy { it.packageName }
+        .filter {
+            it.packageName != context.packageName && it.uid != Process.myUid() &&
+                Process.isApplicationUid(it.uid) &&
+                UserHandle.getUserHandleForUid(it.uid) == Process.myUserHandle()
+        }
+        .associateBy { it.packageName }
 
     fun inventory(): Map<String, Any> {
         val saved = runCatching { read() }.getOrNull()
-        val apps = launchers().mapNotNull { app ->
+        val apps = launchers().mapNotNull { (name, launcher) ->
             runCatching {
-                val name = app.packageName
+                // A reinstall can race the launcher query. Use the same
+                // PackageInfo for the displayed label and the selected signer.
+                val (app, id) = identity(launcher)
                 val label = pm.getApplicationLabel(app).toString().take(100)
                     .replace(Regex("[\\p{Cc}\\p{Cf}]"), "")
-                mapOf("name" to name, "label" to label, "id" to identity(name))
+                mapOf("name" to name, "label" to label, "id" to id)
             }.getOrNull()
         }
         val visible = apps.associate { it.getValue("name") to it.getValue("id") }
