@@ -256,9 +256,10 @@ function Assert-IdleService([bool]$withXray = $true) {
   if ($denied.StatusCode -ne 401) { throw 'API accepted an unrelated Bearer token.' }
 }
 
-function Get-ConfiguredService([string]$interfaceName) {
-  Assert-IdleService
+function Get-ConfiguredService([string]$interfaceName, [switch]$stopped) {
+  if (!$stopped) { Assert-IdleService }
   $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+  if ($stopped -and $config.State -ne 'Stopped') { throw 'Expected the configured service to remain stopped.' }
   $arguments = @($installed, '--service', 'run', '--core', $binaries[1], '--token-file', $tokenPath,
                  '--xray', $binaries[2], '--interface', $interfaceName)
   $expected = ($arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
@@ -390,7 +391,18 @@ function Test-ConfiguredUpgrade {
     Pass 'complete package upgrade refreshed all three images and retained explicit interface, SCM recovery settings and token'
     Stop-Service Velum
     (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+    # Stopping the updated service does not authorize an in-place downgrade.
+    # The old package omits --interface and supplies all three older images.
+    foreach ($action in @('install', $ownGUI, $foreignGUI)) {
+      $reason = if ($action -ceq $foreignGUI) { $wrongIdentity } else { $alreadyInstalled }
+      Assert-InstallRefused $action $daemon $reason
+      if ((Get-ConfiguredService $interfaceName -stopped) -cne $previous) {
+        throw 'Rejected downgrade changed the stopped service configuration.'
+      }
+    }
     Assert-UpgradeTree $nextHash $true $updatedHashes
+    Assert-RetainedToken $lastWrite
+    Pass 'stopped updated service refused CLI and GUI downgrades, preserving interface, recovery settings, files and token'
     Start-Service Velum
     (Get-Service Velum).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
     if ((Get-ConfiguredService $interfaceName) -cne $previous) { throw 'SCM restart changed the service configuration.' }
