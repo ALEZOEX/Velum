@@ -42,7 +42,8 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private var previewSize: Size? = null
     private var sensorOrientation = 0
     private var active = false
-    private var epoch = 0
+    // Only the main thread advances the epoch. Queued frame callbacks also read it.
+    @Volatile private var epoch = 0
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -120,17 +121,18 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
             val handler = Handler(worker.looper)
             var next = 0L
             reader.setOnImageAvailableListener({ source ->
+                if (epoch != id) return@setOnImageAvailableListener
                 // Keep at most one frame in decode. Never store a camera frame.
                 val result = runCatching {
                     source.acquireLatestImage()?.use { frame ->
                         val now = SystemClock.elapsedRealtime()
-                        if (now < next) return@use null
+                        if (epoch != id || now < next) return@use null
                         next = now + 300
                         val y = frame.planes[0]
                         QrDecoder.camera(frame.width, frame.height, y.rowStride, y.buffer)
                     }
                 }.getOrNull()
-                if (result != null) main.post {
+                if (result != null && epoch == id) main.post {
                     if (epoch == id && active && !isFinishing) {
                         setResult(RESULT_OK, Intent().putExtra("code", result))
                         finish()
@@ -220,12 +222,22 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
         frames = null
     }
 
-    override fun onPause() {
+    private fun stopPreview() {
         active = false
         release()
+    }
+
+    override fun finish() {
+        // Cancel, error and success can all precede onPause.
+        stopPreview()
+        super.finish()
+    }
+    override fun onPause() {
+        stopPreview()
         super.onPause()
     }
     override fun onDestroy() {
+        stopPreview()
         worker.quitSafely()
         super.onDestroy()
     }
