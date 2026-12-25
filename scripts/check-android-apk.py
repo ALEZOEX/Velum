@@ -1,17 +1,73 @@
 #!/usr/bin/env python3
-"""Check the two-ABI Flutter debug or release APK without extracting or executing it."""
+"""Check a universal or per-ABI Flutter APK without extracting or executing it."""
 import argparse
+import copy
 from pathlib import Path
 import re
+import stat
 import struct
 import subprocess
 import zipfile
+import zlib
 
 
 DEFAULT_APK = Path(__file__).resolve().parents[1] / 'app/build/app/outputs/flutter-apk/app-debug.apk'
 MACHINES = {'arm64-v8a': 183, 'x86_64': 62}  # ELF EM_AARCH64, EM_X86_64
 # VpnEngine.kt calls System.loadLibrary("velum"), so the filename must match.
 LIBRARIES = ('libvelum.so', 'libflutter.so')
+LAB_CA = b'velum-hy2-lab-ca.pem'
+
+
+def check_entries(entries):
+    seen = set()
+    for entry in entries:
+        name = entry.filename
+        # zipfile truncates filenames at NUL and may translate separators.
+        if (entry.orig_filename != name or not name.isprintable() or
+                '\\' in name or re.match(r'^[A-Za-z]:', name) or
+                any(part in ('', '.', '..') for part in name.removesuffix('/').split('/'))):
+            raise ValueError(f'ambiguous ZIP entry: {entry.orig_filename!r}')
+        if name in seen:
+            raise ValueError(f'duplicate ZIP entry: {name}')
+        seen.add(name)
+        expected = stat.S_IFDIR if entry.is_dir() else stat.S_IFREG
+        if (stat.S_IFMT(entry.external_attr >> 16) not in (0, expected) or
+                (entry.external_attr & 0x10 and not entry.is_dir()) or
+                (entry.is_dir() and entry.file_size)):
+            raise ValueError(f'invalid ZIP entry type: {name}')
+        if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError(f'unsupported ZIP compression: {name}')
+        if entry.compress_type == zipfile.ZIP_STORED and entry.compress_size != entry.file_size:
+            raise ValueError(f'invalid ZIP stored size: {name}')
+        if LAB_CA.decode() in name.lower():
+            raise ValueError(f'lab trust configuration in ZIP name: {name}')
+    for name in seen:
+        if any(name[:i] in seen for i, char in enumerate(name) if char == '/'):
+            raise ValueError(f'ZIP file also used as directory: {name}')
+    return seen
+
+
+def checked_header(apk, entry):
+    # ZipExtFile clips decoded bytes at file_size. Allow one extra byte to
+    # catch a short declared size even when the CRC matches just the prefix.
+    probe = copy.copy(entry)
+    probe.file_size += 1
+    # Reading every member to EOF verifies its CRC. Keep enough overlap to
+    # detect the lab marker across blocks, including the first 64 ELF bytes.
+    size = 0
+    header = tail = b''
+    with apk.open(probe) as source:
+        while chunk := source.read(1024 * 1024):
+            if not size:
+                header = chunk[:64]
+            size += len(chunk)
+            window = tail + chunk
+            if LAB_CA in window:
+                raise ValueError(f'lab trust configuration in {entry.filename}')
+            tail = window[1 - len(LAB_CA):]
+    if size != entry.file_size:
+        raise ValueError(f'invalid ZIP uncompressed size: {entry.filename}')
+    return header
 
 
 def check_apk(path, release=False, abi=None):
@@ -24,18 +80,17 @@ def check_apk(path, release=False, abi=None):
         required.add(kernel)
     required.update(f'lib/{abi}/{name}' for abi in expected for name in LIBRARIES)
     with zipfile.ZipFile(path) as apk:
-        seen = set()
+        seen = check_entries(apk.infolist())
+        missing = required - seen
+        if missing:
+            raise ValueError('missing APK components: ' + ', '.join(sorted(missing)))
         for entry in apk.infolist():
             name = entry.filename
-            if release and (name == kernel or 'velum-hy2-lab-ca.pem' in name):
+            if release and name == kernel:
                 raise ValueError(f'non-release component: {name}')
-            if release and not entry.is_dir() and b'velum-hy2-lab-ca.pem' in apk.read(entry):
-                raise ValueError(f'lab trust configuration in {name}')
-            if name in seen:
-                raise ValueError(f'duplicate ZIP entry: {name}')
-            seen.add(name)
             if name in required and not entry.file_size:
                 raise ValueError(f'empty APK component: {name}')
+            header = checked_header(apk, entry)
             if not name.startswith('lib/') or name == 'lib/':
                 continue
             parts = name.split('/')
@@ -46,19 +101,9 @@ def check_apk(path, release=False, abi=None):
                 continue
             if len(parts) != 3 or not name.endswith('.so'):
                 raise ValueError(f'unexpected native library path: {name}')
-            with apk.open(entry) as library:
-                header = library.read(64)
-                if not release and parts[2] == 'libvelum.so' and b'velum-hy2-lab-ca.pem' in library.read():
-                    raise ValueError(f'lab-only trust configuration in {name}')
             if (len(header) != 64 or not header.startswith(b'\x7fELF\x02\x01\x01') or
                     struct.unpack_from('<HH', header, 16) != (3, MACHINES[abi])):
                 raise ValueError(f'expected an ELF64 shared object for {abi}: {name}')
-        missing = required - seen
-        if missing:
-            raise ValueError('missing APK components: ' + ', '.join(sorted(missing)))
-        corrupt = apk.testzip()
-        if corrupt:
-            raise ValueError(f'bad ZIP checksum: {corrupt}')
 
 
 def check_callback(apk, tool):
@@ -83,7 +128,8 @@ if __name__ == '__main__':
         check_apk(args.apk, args.release, args.abi)
         if args.release:
             check_callback(args.apk, args.dexdump)
-    except (subprocess.CalledProcessError, OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+    except (subprocess.CalledProcessError, OSError, EOFError, ValueError, RuntimeError,
+            zipfile.BadZipFile, zlib.error) as error:
         parser.exit(1, f'Invalid APK: {error}\n')
     variant = 'release' if args.release else 'debug'
     target = args.abi or 'arm64-v8a and x86_64'
