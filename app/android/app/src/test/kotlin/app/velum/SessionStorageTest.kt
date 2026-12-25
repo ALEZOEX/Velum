@@ -22,6 +22,7 @@ private class MemorySession(var value: String?) : SessionStorage {
 fun main() {
     boundedRead()
     failedReplacement()
+    transientRollbackReadFailure()
     retryAfterFailedRollback()
     interveningClear()
     val empty = MemorySession(null)
@@ -254,5 +255,30 @@ private fun disconnectWithoutService() {
         check(checkNotNull(completion)() == !newConnect)
         check(!generation.stopping && disk.clears == 1)
         check(disk.read() == if (newConnect) candidate.body else null)
+    }
+}
+
+private fun transientRollbackReadFailure() {
+    for (lateWriteFailure in listOf(true, false)) {
+        val disk = MemorySession(accepted.body)
+        var transientFailure = false
+        disk.write = {
+            disk.value = it
+            if (lateWriteFailure && it == candidate.body) {
+                transientFailure = true
+                throw IOException()
+            }
+            if (!lateWriteFailure && it == accepted.body) transientFailure = true
+        }
+        disk.beforeRead = {
+            if (transientFailure) {
+                transientFailure = false
+                throw IOException()
+            }
+        }
+        val result = runCatching { candidate.persist(disk) { disk.value != candidate.body } }
+        if (lateWriteFailure) check(result.exceptionOrNull() is IOException)
+        else check(!result.getOrThrow())
+        check(disk.read() == accepted.body && disk.clears == 0)
     }
 }

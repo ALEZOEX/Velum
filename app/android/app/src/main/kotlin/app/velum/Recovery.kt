@@ -1,6 +1,7 @@
 package app.velum
 
 import java.io.DataInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.Executor
@@ -271,9 +272,19 @@ internal class SessionRequest(val body: String, uri: String) {
     }
 
     private fun rollback(disk: SessionStorage, before: String?, written: Boolean, forget: () -> Boolean) {
+        // A late write error may still leave the candidate on disk. A
+        // transient verification failure after restoring the old request
+        // must not cause us to erase it. Retry only the read, never the write.
+        fun matches(expected: String, unreadable: Boolean): Boolean = try {
+            disk.read() == expected
+        } catch (_: IOException) {
+            try { disk.read() == expected } catch (_: Exception) { unreadable }
+        } catch (_: Exception) {
+            unreadable
+        }
         // An atomic save can silently leave the original in place. Never
         // overwrite an intervening clear or a different request.
-        val candidate = try { disk.read() == body } catch (_: Exception) { written }
+        val candidate = matches(body, unreadable = written)
         if (forget()) {
             disk.clear()
             return
@@ -285,7 +296,7 @@ internal class SessionRequest(val body: String, uri: String) {
             } catch (_: Exception) {
                 // The write may have taken effect. Verify before deleting anything.
             }
-            val restored = try { disk.read() == before } catch (_: Exception) { false }
+            val restored = matches(before, unreadable = false)
             if (restored && !forget()) return
         }
         disk.clear()
