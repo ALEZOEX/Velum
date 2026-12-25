@@ -136,7 +136,7 @@ func checkDatagram(ip netip.Addr, payload []byte, filters *nativePolicy) error {
 		if ip.Is6() {
 			slot = block6
 		}
-		key := dropKey{since, filters.ids[slot], ip, source.Port(), uint16(destination.Port)}
+		key := dropKey{since, filters.ids[slot], protocolUDP, ip, source.Port(), uint16(destination.Port)}
 		if err := requireDrop(filters, key); err != nil {
 			return err
 		}
@@ -268,6 +268,11 @@ func TestHostedPersistentProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkHostedStage(t, "WFP_BASELINE_OK", false)
+	// A TCP reset in the live-owner phase must not be counted again after
+	// owner death. Both batches have to transfer bytes before publication.
+	used := make(map[heldTuple]bool)
+	alive := prepareHeld(t, "ALIVE", used)
+	dead := prepareHeld(t, "DEAD", used)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -306,6 +311,7 @@ func TestHostedPersistentProbe(t *testing.T) {
 		t.Fatalf("WFP owner did not publish: %v", scanner.Err())
 	}
 	checkHostedStage(t, "WFP_OWNER_ALIVE_BLOCKED", true)
+	alive()
 	if err = cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -314,6 +320,7 @@ func TestHostedPersistentProbe(t *testing.T) {
 		t.Fatalf("owner termination: %v", err)
 	}
 	checkHostedStage(t, "WFP_OWNER_DEAD_BLOCKED", true)
+	dead()
 	if err = cleanHosted(t.Context(), removePublished); err != nil {
 		t.Fatal(err)
 	}

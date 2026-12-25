@@ -87,7 +87,7 @@ func requireDrop(s *nativePolicy, key dropKey) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("no matching BFE classify drop for the verified UDP filter and port pair (filter %d)", key.filterID)
+			return fmt.Errorf("no matching BFE classify drop for protocol %d, %s ports %d -> %d (filter %d)", key.protocol, key.addr, key.src, key.dst, key.filterID)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

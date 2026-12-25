@@ -28,9 +28,15 @@ type classifyDrop0 struct {
 	layerID  uint16
 }
 
+const (
+	protocolTCP = 6
+	protocolUDP = 17
+)
+
 type dropKey struct {
 	since    uint64
 	filterID uint64
+	protocol byte
 	addr     netip.Addr
 	src, dst uint16
 }
@@ -41,8 +47,9 @@ func (key dropKey) matches(e *netEvent0) bool {
 		required     = 0x11f // IP version, protocol, both addresses and both ports.
 	)
 	if e == nil || e.kind != classifyDrop || e.drop == nil || e.flags&required != required ||
-		key.filterID == 0 || e.drop.filterID != key.filterID || e.stamp < key.since ||
-		e.protocol != 17 || key.src == 0 || key.dst == 0 || key.src == key.dst ||
+		key.filterID == 0 || e.drop.filterID != key.filterID || key.since == 0 || e.stamp < key.since ||
+		(key.protocol != protocolTCP && key.protocol != protocolUDP) ||
+		e.protocol != key.protocol || key.src == 0 || key.dst == 0 || key.src == key.dst ||
 		e.source != key.src || e.target != key.dst || !key.addr.IsLoopback() {
 		return false
 	}
@@ -63,7 +70,7 @@ func TestClassifyDropProof(t *testing.T) {
 		t.Fatal("bad Win64 FWPM_NET_EVENT0 layout")
 	}
 	for _, addr := range []string{"127.0.0.1", "::1"} {
-		key := dropKey{55, 181, netip.MustParseAddr(addr), 50001, 50002}
+		key := dropKey{55, 181, protocolUDP, netip.MustParseAddr(addr), 50001, 50002}
 		ev = netEvent0{stamp: 56, flags: 0x11f, protocol: 17, source: key.src, target: key.dst,
 			kind: 3, drop: &classifyDrop0{filterID: 181}}
 		if key.addr.Is4() {
@@ -76,6 +83,20 @@ func TestClassifyDropProof(t *testing.T) {
 		if !key.matches(&ev) {
 			t.Fatalf("expected same filter and UDP pair for %s", addr)
 		}
+		tcp := key
+		tcp.protocol = protocolTCP
+		if tcp.matches(&ev) {
+			t.Fatalf("UDP event accepted for a TCP stream on %s", addr)
+		}
+		ev.protocol = protocolTCP
+		if !tcp.matches(&ev) {
+			t.Fatalf("expected same filter and TCP pair for %s", addr)
+		}
+		tcp.since = 0
+		if tcp.matches(&ev) {
+			t.Fatalf("TCP accepted without a send time for %s", addr)
+		}
+		ev.protocol = protocolUDP
 		for i, change := range []func(*netEvent0){
 			func(e *netEvent0) { e.stamp = 53 }, func(e *netEvent0) { e.flags &^= 2 },
 			func(e *netEvent0) { e.protocol = 6 }, func(e *netEvent0) { e.source++ },
