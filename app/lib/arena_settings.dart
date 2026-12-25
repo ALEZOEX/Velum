@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'guard_dialog.dart';
 import 'network_mode_control.dart';
 import 'arena_icons.dart';
 
@@ -231,13 +232,25 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           ),
           accent: true,
         ),
-        row(
-          Icons.shield_outlined,
-          'Kill Switch',
-          'Блокировка при обрыве пока не реализована',
-          trailing: toggle(false, null),
-          iconColor: const Color(0xfffb7185),
-        ),
+        if (client.supportsGuardJournal)
+          row(
+            Icons.shield_outlined,
+            'Сетевой фильтр Linux',
+            'Журнал фильтра · Только чтение',
+            trailing: chevron(),
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (_) => GuardDialog(client: client),
+            ),
+          )
+        else
+          row(
+            Icons.shield_outlined,
+            'Kill Switch',
+            'Блокировка при обрыве пока не реализована',
+            trailing: toggle(false, null),
+            iconColor: const Color(0xfffb7185),
+          ),
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

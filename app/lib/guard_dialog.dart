@@ -1,0 +1,108 @@
+import 'package:flutter/material.dart';
+
+import 'client.dart';
+
+class GuardDialog extends StatefulWidget {
+  const GuardDialog({super.key, required this.client});
+
+  final VelumClient client;
+
+  @override
+  State<GuardDialog> createState() => _GuardDialogState();
+}
+
+class _GuardDialogState extends State<GuardDialog> {
+  late (int, int) _session;
+  late Future<GuardJournal> _journal;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _load() {
+    _session = widget.client.diagnosticSession;
+    _journal = widget.client.guardJournal();
+  }
+
+  @override
+  void didUpdateWidget(GuardDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.client != widget.client) _load();
+  }
+
+  String _description(GuardJournal state) {
+    final message = switch (state) {
+      GuardJournal.absent => 'Для текущей сети в журнале нет записи.',
+      GuardJournal.pinned => 'Журнал проверен. Туннель пока не выбран.',
+      GuardJournal.selected => 'Текущий туннель совпадает с записью в журнале.',
+      GuardJournal.stale => 'Прежний туннель исчез или сменился.',
+      GuardJournal.unconfirmed => 'Не удалось прочитать или проверить журнал. Проверьте доступность и версию службы Velum.',
+    };
+    if ((state == GuardJournal.pinned || state == GuardJournal.stale) &&
+        widget.client.running &&
+        widget.client.mode == 'tun') {
+      return '$message Чтобы разрешить трафик через текущий туннель, администратору нужно проверить сеанс и выполнить allow-tun.';
+    }
+    return message;
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.client,
+    builder: (context, _) {
+      final changed = _session != widget.client.diagnosticSession;
+      return FutureBuilder<GuardJournal>(
+        future: changed ? null : _journal,
+        builder: (context, snapshot) {
+          final loading = snapshot.connectionState == ConnectionState.waiting;
+          return AlertDialog(
+            scrollable: true,
+            title: const Text('Сетевой фильтр Linux'),
+            content: SizedBox(
+              width: 410,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Фильтром управляет администратор отдельно от VPN. Здесь показаны только данные журнала на момент запроса.',
+                  ),
+                  const SizedBox(height: 16),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      changed
+                          ? 'Подключение изменилось. Обновите данные.'
+                          : loading
+                          ? 'Читаем журнал…'
+                          : _description(
+                              snapshot.data ?? GuardJournal.unconfirmed,
+                            ),
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Чтобы проверить правила nftables, попросите администратора выполнить команду status утилиты velum_guard.py.',
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: loading ? null : () => setState(_load),
+                child: const Text('Обновить'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Закрыть'),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+}
