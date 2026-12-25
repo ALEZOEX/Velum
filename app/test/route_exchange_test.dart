@@ -624,6 +624,51 @@ void main() {
     ]);
   });
 
+  test('Stripping an INCY link cannot hide private bypass conflicts', () {
+    List<String> envelopes(Map<String, dynamic> data) {
+      final json = jsonEncode(data);
+      final token = base64.encode(utf8.encode(json));
+      return [json, token, 'routing: $token'];
+    }
+
+    for (final (field, rule) in [
+      ('BlockIp', _rule('block', 'ip', '10.0.0.1')),
+      ('ProxyIp', _rule('proxy', 'cidr', '8.0.0.0/6')),
+    ]) {
+      final data = {
+        ..._empty(),
+        field: [rule['value']!],
+      };
+      for (final input in envelopes(data)) {
+        expect(() => _read(input), throwsFormatException);
+        expect(
+          () => previewRoutingImport(input, android: false),
+          throwsFormatException,
+        );
+      }
+      for (final input in [
+        ...envelopes({
+          ...data,
+          'bypassPrivateIPs': false,
+          'bypassLocalDNS': false,
+        }),
+        ...envelopes({...data, 'RouteOrder': 'block-direct-proxy'}),
+      ]) {
+        expect(_read(input).rules, [rule]);
+      }
+    }
+    for (final input in envelopes({
+      ..._empty(),
+      'DirectIp': ['10.0.0.1'],
+      'BlockIp': ['192.0.2.1'],
+    })) {
+      expect(_read(input).rules, [
+        _rule('direct', 'ip', '10.0.0.1'),
+        _rule('block', 'ip', '192.0.2.1'),
+      ]);
+    }
+  });
+
   test('INCY review rejects inconsistent DoH endpoints', () {
     for (final android in [false, true]) {
       for (final remote in [

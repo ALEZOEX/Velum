@@ -439,9 +439,10 @@ RoutingImportPreview previewRoutingImport(
   }
   if (!ordered || incyClipboard) _independent(rules);
   // INCY Linux 3.9.10 enabled private bypass on links without either
-  // flag. Apply the same conflict check as for its full clipboard JSON.
+  // flag. A bare JSON or Base64 payload without RouteOrder could be
+  // the same link with its scheme stripped. Check it too.
   if (review == RoutingReview.incyWithPrivateBypass ||
-      scheme == 'incy' && !data.containsKey('bypassPrivateIPs')) {
+      !happ && !data.containsKey('bypassPrivateIPs')) {
     _checkPrivateBypass(rules);
   }
   return (profile: RouteProfile(name, 'rules', rules), review: review);
