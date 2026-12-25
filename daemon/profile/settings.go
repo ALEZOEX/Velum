@@ -131,8 +131,10 @@ func compileRule(r RouteRule) (map[string]any, error) {
 			// Existing Velum profiles have always matched descendants too.
 			field = "domain_suffix"
 			value = strings.TrimPrefix(value, ".")
-		} else if strings.Trim(value, "0123456789.") == "" {
-			return nil, errors.New("Используйте правило IP для числового адреса")
+		}
+		// A numeric suffix can match unrelated IPv4 literals in HTTP Host.
+		if strings.Trim(value, "0123456789.") == "" {
+			return nil, errors.New("Для адреса используйте правило IP или укажите сеть CIDR в исключениях")
 		}
 		if len(value) > 253 || !strings.Contains(value, ".") {
 			return nil, errors.New("Исключение должно быть доменом или CIDR")
