@@ -24,6 +24,8 @@ HOSTS = (('192.0.2.1', '192.0.2.2', LOCAL, 32),
          ('2001:db8:18::1', '2001:db8:18::2', '::1', 128))
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 TIMEOUT = 12
+# Distinguish the blocked datagram from short keepalives and TCP ACKs.
+LOSS_BYTES = 512
 
 
 def require(condition, message):
@@ -151,20 +153,27 @@ def http_probe(stream, peer, origin):
         require(read_exact(stream, len(reply)) == reply, 'WireGuard HTTP nonce mismatch')
 
 
-def udp_probe(stream, peer, origin):
+def udp_probe(stream, peer, origin, *, interrupt=None):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         sender.settimeout(TIMEOUT)
         sender.bind((LOCAL, 0))
         relay = socks_request(stream, 3, socks_address(*sender.getsockname()))
         sender.connect(relay)
         header = b'\x00\x00\x00' + socks_address(peer, origin.getsockname()[1])
-        request = secrets.token_hex(16).encode('ascii')
-        require(sender.send(header + request) == len(header) + len(request), 'Short SOCKS5 send')
-        data, source = origin.recvfrom(1024)
-        require(source[0] == origin.getsockname()[0] and data == request, 'WireGuard UDP origin mismatch')
-        reply = secrets.token_hex(16).encode('ascii')
-        require(origin.sendto(reply, source) == len(reply), 'Short UDP reply')
-        require(sender.recv(1024) == header + reply, 'SOCKS5 UDP source or nonce mismatch')
+
+        def exchange():
+            request = secrets.token_hex(16).encode('ascii')
+            require(sender.send(header + request) == len(header) + len(request), 'Short SOCKS5 send')
+            data, source = origin.recvfrom(1024)
+            require(source[0] == origin.getsockname()[0] and data == request, 'WireGuard UDP origin mismatch')
+            reply = secrets.token_hex(16).encode('ascii')
+            require(origin.sendto(reply, source) == len(reply), 'Short UDP reply')
+            require(sender.recv(1024) == header + reply, 'SOCKS5 UDP source or nonce mismatch')
+
+        exchange()
+        if interrupt:
+            with interrupt(sender, origin, header):
+                exchange()
 
 
 class Fixture:
@@ -176,6 +185,9 @@ class Fixture:
         payload = base64.urlsafe_b64encode(self.config.encode('ascii')).rstrip(b'=')
         self.uri = f'wireguard://{self.authority}/' + payload.decode('ascii')
         self.stop = threading.Event()
+        self.paused = threading.Event()
+        self.dropped = threading.Event()
+        self.udp_recovery = []
         self.failed = False
         self.sent = self.received = 0
 
@@ -195,6 +207,10 @@ class Fixture:
                             client = source
                             self.front.connect(client)
                         require(source == client, 'WireGuard client port changed')
+                        if self.paused.is_set():
+                            if len(packet) >= LOSS_BYTES:
+                                self.dropped.set()
+                            continue
                         self.sent += 1
                         require(self.back.send(packet) == len(packet), 'Short peer send')
                     elif client is not None:
@@ -203,14 +219,35 @@ class Fixture:
         except (OSError, RuntimeError):
             self.failed = True
 
-    def probe(self, proxy_port):
+    @contextmanager
+    def interrupt_udp(self, sender, origin, header):
+        # Drop only client traffic at the local relay. Keep the same SOCKS5
+        # association and require fresh outer packets after forwarding resumes.
+        self.dropped.clear()
+        self.paused.set()
+        try:
+            packet = header + secrets.token_bytes(LOSS_BYTES)
+            require(sender.send(packet) == len(packet), 'Short SOCKS5 loss probe')
+            require(self.dropped.wait(TIMEOUT), 'WireGuard loss probe was not dropped')
+            require(not select.select([origin, sender], [], [], 0.5)[0], 'Unexpected UDP traffic during loss')
+        finally:
+            self.paused.clear()
+        sent, received = self.sent, self.received
+        yield
+        require(self.sent > sent and self.received > received, 'Missing outer WireGuard packets after recovery')
+        self.udp_recovery.append('udp' + str(ipaddress.ip_address(origin.getsockname()[0]).version))
+
+    def probe(self, proxy_port, *, recover_udp=False):
         passed = []
         for (peer, _, _, _), pair in zip(HOSTS, self.origins, strict=True):
             for name, test, origin in zip(('http', 'udp'), (http_probe, udp_probe), pair, strict=True):
                 case = name + str(ipaddress.ip_address(peer).version)
                 sent, received = self.sent, self.received
                 with socket.create_connection((LOCAL, proxy_port), timeout=TIMEOUT) as stream:
-                    test(stream, peer, origin)
+                    if name == 'udp' and recover_udp:
+                        test(stream, peer, origin, interrupt=self.interrupt_udp)
+                    else:
+                        test(stream, peer, origin)
                 require(not self.failed and self.server.poll() is None, 'WireGuard peer or relay stopped')
                 require(self.sent > sent and self.received > received,
                         f'Missing outer WireGuard packets for {case}')

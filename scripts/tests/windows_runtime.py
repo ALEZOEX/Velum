@@ -502,8 +502,10 @@ def test_wireguard(core, daemon, directory, before, checks):
                 with proxy_process(owner, core, port) as check_alive:
                     require(snapshot() == before and wireguard_address(wg, before) == local,
                             'Network settings changed before WireGuard traffic')
-                    traffic = lab.probe(port)
+                    traffic = lab.probe(port, recover_udp=shutdown == 'kill')
                     require(traffic == ['http4', 'udp4', 'http6', 'udp6'], 'Incomplete WireGuard traffic test')
+                    require(lab.udp_recovery == (['udp4', 'udp6'] if shutdown == 'kill' else []),
+                            'Incomplete WireGuard UDP recovery test')
                     client_port = lab.front.getpeername()[1]
                     pids = powershell(f"""
                         ConvertTo-Json -InputObject @(Get-NetUDPEndpoint -LocalPort {client_port} |
@@ -518,8 +520,19 @@ def test_wireguard(core, daemon, directory, before, checks):
                         require(owner.wait(timeout=10) != 0, 'Expected forced daemon exit')
                     else:
                         require(api(token, 'disconnect', {})['state'] == 'disconnected', 'Disconnect failed')
+            # The pinned handle proves the original child exited. Also reject
+            # a replacement spawned between listener discovery and teardown.
+            children = powershell(f"""
+                ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process -Filter "ParentProcessId={owner.pid}" |
+                  ForEach-Object {{ [int]$_.ProcessId }})
+            """)
+            require(children == [], 'Daemon child survived WireGuard shutdown')
+            require(snapshot() == before, 'Routes, DNS or adapter changed after WireGuard shutdown')
             sessions.append({'shutdown': shutdown, 'traffic': traffic, 'child_stopped': True,
+                             'udp_recovery': lab.udp_recovery,
                              'outer_sent': lab.sent, 'outer_received': lab.received})
+            if shutdown == 'kill':
+                checks.append('WireGuard UDP nonces recovered after local packet loss on both SOCKS5 associations')
             checks.append(f'WireGuard proxy-only HTTP and UDP nonces via SOCKS5 IPv4/IPv6, child exited on {shutdown}')
     return sessions
 
