@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/sagernet/sing-box/experimental/libbox"
 )
@@ -28,19 +29,27 @@ type androidPlatform struct {
 	name       string
 	index, mtu int32
 	protect    func(int32) bool
+	closed     atomic.Bool
 }
 
 var _ libbox.PlatformInterface = (*androidPlatform)(nil)
 
 func (*androidPlatform) UsePlatformAutoDetectInterfaceControl() bool { return true }
+
+// A dial can outlive its session. The JNI callback uses the current Android
+// route, so reject both late calls and success returned after a handover.
+func (p *androidPlatform) protectSocket(fd int32) bool {
+	return fd >= 0 && p.protect != nil && !p.closed.Load() && p.protect(fd) && !p.closed.Load()
+}
+
 func (p *androidPlatform) AutoDetectInterfaceControl(fd int32) error {
-	if fd < 0 || p.protect == nil || !p.protect(fd) {
+	if !p.protectSocket(fd) {
 		return errors.New("Android refused socket protection")
 	}
 	return nil
 }
 func (p *androidPlatform) OpenTun(libbox.TunOptions) (int32, error) {
-	if p.fd < 0 {
+	if p.closed.Load() || p.fd < 0 {
 		return -1, errors.New("VPN descriptor unavailable")
 	}
 	return p.fd, nil

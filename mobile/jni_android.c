@@ -105,6 +105,10 @@ JNIEXPORT jboolean JNICALL Java_app_velum_VpnEngine_prepare(JNIEnv *env, jobject
     return ok;
 }
 
+JNIEXPORT void JNICALL Java_app_velum_VpnEngine_closeActive(JNIEnv *env, jobject self) {
+    velumCloseActive();
+}
+
 JNIEXPORT jboolean JNICALL Java_app_velum_VpnEngine_start(JNIEnv *env, jobject self, jint fd) {
     return velumStart(fd);
 }
