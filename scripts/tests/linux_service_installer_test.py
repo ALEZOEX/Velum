@@ -293,6 +293,93 @@ class InstallerTest(unittest.TestCase):
         self.assertFalse(list(Path('/etc').glob('.velum-recovery-*')))
         self.invoke('uninstall', script=BASE / 'velum-service-control')
 
+    def test_changed_backup_blocks_update_rollback_before_deleting_published_tree(self):
+        self.invoke()
+        (self.repo / 'bin/velumd').write_bytes(b'new inert daemon')
+        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+                                            bin_dir=None, interface='', no_start=False)
+        rename = os.rename
+        def interrupt_after_publication(src, dst, **kwargs):
+            rename(src, dst, **kwargs)
+            if src.startswith('.velum-install-'):
+                backup, = BASE.parent.glob('.velum-backup-*')
+                (backup / 'velumd').write_bytes(b'changed original')
+                raise installer.InstallError('interrupted during update')
+
+        with mock.patch.object(installer.os, 'rename', interrupt_after_publication):
+            with self.assertRaisesRegex(installer.InstallError, 'ROLLBACK INCOMPLETE'):
+                installer.transact(args, str(self.repo / 'scripts/linux_service_installer.py'))
+        self.assertEqual((BASE / 'velumd').read_bytes(), b'new inert daemon')
+        backup, = BASE.parent.glob('.velum-backup-*')
+        self.assertEqual((backup / 'velumd').read_bytes(), b'changed original')
+        self.assertTrue(list(Path('/etc').glob('.velum-recovery-*')))
+        self.assertFalse(Path('/run/active').exists())
+
+    def test_changed_owner_blocks_uninstall_rollback_and_restart(self):
+        self.invoke()
+        args = installer.argparse.Namespace(action='uninstall')
+        rename = os.rename
+        def interrupt_after_rename(src, dst, **kwargs):
+            rename(src, dst, **kwargs)
+            if src == BASE.name:
+                os.chown(BASE.parent / dst, 1000, 1000)
+                raise installer.InstallError('interrupted during removal')
+
+        with mock.patch.object(installer.os, 'rename', interrupt_after_rename):
+            with self.assertRaisesRegex(installer.InstallError, 'UNINSTALL ROLLBACK INCOMPLETE'):
+                installer.transact(args, str(BASE / 'linux_service_installer.py'))
+        self.assertFalse(BASE.exists())
+        backup, = BASE.parent.glob('.velum-remove-*')
+        self.assertEqual(backup.stat().st_uid, 1000)
+        self.assertTrue(list(Path('/etc').glob('.velum-recovery-*')))
+        self.assertFalse(Path('/run/active').exists())
+
+    def test_interrupted_reinstall_preserves_changed_files_on_rollback_and_retry(self):
+        self.invoke()
+        original = (BASE / 'velumd').read_bytes()
+        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+                                            bin_dir=None, interface='', no_start=False)
+        rename = os.rename
+        def interrupt_after_publication(src, dst, **kwargs):
+            rename(src, dst, **kwargs)
+            if src.startswith('.velum-install-'):
+                (BASE / 'velumd').write_bytes(b'changed replacement')
+                raise installer.InstallError('interrupted during reinstall')
+
+        with mock.patch.object(installer.os, 'rename', interrupt_after_publication):
+            with self.assertRaisesRegex(installer.InstallError, 'ROLLBACK INCOMPLETE'):
+                installer.transact(args, str(BASE / 'linux_service_installer.py'))
+        calls = self.calls()
+        self.invoke(success=False)
+        self.invoke(script=self.repo / 'scripts/uninstall-linux-service.sh', success=False)
+        self.assertEqual(self.calls(), calls)
+        self.assertFalse(Path('/run/active').exists())
+        self.assertEqual((BASE / 'velumd').read_bytes(), b'changed replacement')
+        backup, = BASE.parent.glob('.velum-backup-*')
+        self.assertEqual((backup / 'velumd').read_bytes(), original)
+        self.assertTrue(list(Path('/etc').glob('.velum-recovery-*')))
+
+    def test_interrupted_removal_restores_renamed_directory(self):
+        self.invoke()
+        before = self.snapshot()
+        args = installer.argparse.Namespace(action='uninstall')
+        rename = os.rename
+        def interrupt_after_rename(src, dst, **kwargs):
+            rename(src, dst, **kwargs)
+            if src == BASE.name:
+                raise installer.InstallError('interrupted during removal')
+
+        with mock.patch.object(installer.os, 'rename', interrupt_after_rename):
+            with self.assertRaisesRegex(installer.InstallError, '^interrupted during removal$'):
+                installer.transact(args, str(BASE / 'linux_service_installer.py'))
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(Path('/run/active').exists())
+        self.assertTrue(Path('/run/enabled').exists())
+        self.assertFalse(list(BASE.parent.glob('.velum-*')))
+        self.assertFalse(list(Path('/etc').glob('.velum-recovery-*')))
+        self.invoke(script=BASE / 'install-service.sh')
+        self.invoke(script=BASE / 'uninstall-service.sh')
+
     def test_interrupted_upgrade_after_stop_restores_running_service(self):
         self.invoke()
         before = self.snapshot()
@@ -334,6 +421,9 @@ class InstallerTest(unittest.TestCase):
                 self.assertTrue(Path('/run/enabled').exists())
                 self.assertFalse(list(BASE.parent.glob('.velum-*')))
                 self.assertFalse(list(Path('/etc').glob('.velum-recovery-*')))
+        self.invoke(script=BASE / 'install-service.sh')
+        self.assertEqual((installer.CONFIG / 'token').read_bytes().strip(), self.token.read_bytes())
+        self.invoke(script=BASE / 'uninstall-service.sh')
 
     def test_token_publication_failure_restores_previous_installation(self):
         self.invoke()
