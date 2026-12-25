@@ -2,6 +2,7 @@ package wfp
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"reflect"
@@ -180,6 +181,77 @@ func (s *simulatedStore) commit() error {
 	return nil
 }
 func (s *simulatedStore) abort() error { return s.call("abort") }
+
+// A fresh controller must reconstruct the journal from its own identity.
+type journalPolicy interface {
+	layer() *subLayer0
+	filter(int) *filter0
+	matchesLayer(*subLayer0) bool
+	matchesFilter(int, *filter0) bool
+}
+
+type journalStore struct {
+	simulatedStore
+	installed, expected journalPolicy
+}
+
+func (s *journalStore) lookup(slot int) (bool, error) {
+	ok, err := s.simulatedStore.lookup(slot)
+	if err != nil || !ok {
+		return ok, err
+	}
+	if slot == subLayer && !s.expected.matchesLayer(s.installed.layer()) ||
+		slot != subLayer && !s.expected.matchesFilter(slot, s.installed.filter(slot)) {
+		return false, errors.New("generation mismatch")
+	}
+	return true, nil
+}
+
+func TestHostedRecoveryRequiresPublishingImage(t *testing.T) {
+	const run = "321/2"
+	publishedImage := sha256.Sum256([]byte("original probe"))
+	replacement := sha256.Sum256([]byte("replacement probe"))
+	plan := func(generation string) *policy {
+		t.Helper()
+		p, err := newPolicy(&fixture, &label, "S-1-5-21-1", generation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	expected := plan(hostedGeneration(run, publishedImage))
+	for name, generation := range map[string]string{
+		"same path and attempt, different image": hostedGeneration(run, replacement),
+		"same image, different attempt":          hostedGeneration("321/3", publishedImage),
+		"legacy journal without image":           run,
+	} {
+		t.Run(name, func(t *testing.T) {
+			installed := plan(generation)
+			if expected.keys != installed.keys {
+				t.Fatal("changing the image or attempt hid the old objects")
+			}
+			for _, slot := range []int{block4, block6} {
+				if expected.matchesFilter(slot, installed.filter(slot)) {
+					t.Fatalf("filter %d accepted a different generation", slot)
+				}
+			}
+			for _, op := range []operation{verify, removePublished, recoverPolicy} {
+				s := &journalStore{simulatedStore{mask: 7}, installed, expected}
+				if err := transact(t.Context(), s, op); err == nil || s.mask != 7 ||
+					!reflect.DeepEqual(s.calls, []string{"begin", "read0", "abort"}) {
+					t.Fatalf("operation %d accepted another generation: %v", op, s.calls)
+				}
+			}
+		})
+	}
+	installed := plan(hostedGeneration(run, publishedImage))
+	s := &journalStore{simulatedStore{mask: 7}, installed, expected}
+	for _, op := range []operation{verify, recoverPolicy, requireClean} {
+		if err := transact(t.Context(), s, op); err != nil {
+			t.Fatalf("same-image recovery failed during operation %d: %v", op, err)
+		}
+	}
+}
 
 func TestPersistentRecovery(t *testing.T) {
 	s := &simulatedStore{}

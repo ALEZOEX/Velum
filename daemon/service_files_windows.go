@@ -41,7 +41,11 @@ func currentUserSID() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("query installing token SID: %w", err)
 	}
-	return user.User.Sid.String(), nil
+	sid := user.User.Sid.String()
+	if sid == "" {
+		return "", errors.New("cannot identify installing token SID")
+	}
+	return sid, nil
 }
 
 func serviceDescriptor(directory bool, reader string, token bool) (*windows.SECURITY_DESCRIPTOR, error) {
@@ -433,10 +437,12 @@ func openServiceTreeAt(dir, reader string, create bool) (*serviceTree, error) {
 		} else {
 			t.bin = h
 		}
+		// After uninstall the root and token may be all that remains.
+		// Pin the token and check its reader before recreating bin.
+		if err = t.validateExisting(h); err != nil {
+			return nil, err
+		}
 		parent = h
-	}
-	if err = t.validateExisting(); err != nil {
-		return nil, err
 	}
 	success = true
 	return t, nil
@@ -444,39 +450,38 @@ func openServiceTreeAt(dir, reader string, create bool) (*serviceTree, error) {
 
 // Do not descend into arbitrary children. Unknown objects are preserved and
 // cause refusal, including nested directories, junctions and old staging files.
-func (t *serviceTree) validateExisting() error {
-	for _, directory := range []struct {
-		path string
-		h    windows.Handle
-		data bool
-	}{{t.dir, t.data, true}, {filepath.Join(t.dir, "bin"), t.bin, false}} {
-		entries, err := os.ReadDir(directory.path)
+func (t *serviceTree) validateExisting(parent windows.Handle) error {
+	data := parent == t.data
+	path := t.dir
+	if !data {
+		path = filepath.Join(path, "bin")
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if data && name == "bin" {
+			continue
+		}
+		allowed := data && name == "token" || !data && (name == "velumd.exe" || name == "sing-box.exe" || name == "xray.exe")
+		if !allowed {
+			return fmt.Errorf("unexpected existing service object %s; preserved for administrator inspection", filepath.Join(path, name))
+		}
+		h, err := serviceOpenAt(parent, name, false, false, nil, 0)
 		if err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if directory.data && name == "bin" {
-				continue
-			}
-			allowed := directory.data && name == "token" || !directory.data && (name == "velumd.exe" || name == "sing-box.exe" || name == "xray.exe")
-			if !allowed {
-				return fmt.Errorf("unexpected existing service object %s; preserved for administrator inspection", filepath.Join(directory.path, name))
-			}
-			h, err := serviceOpenAt(directory.h, name, false, false, nil, 0)
-			if err != nil {
-				return err
-			}
-			t.keep(h)
-			s, err := inspectServiceHandle(h)
-			if err != nil {
-				return err
-			}
-			if err = validateServiceObject(s, false, t.reader, name == "token"); err != nil {
-				return fmt.Errorf("unsafe existing %s: %w; object was not modified", name, err)
-			}
-			t.files[name] = h
+		t.keep(h)
+		s, err := inspectServiceHandle(h)
+		if err != nil {
+			return err
 		}
+		if err = validateServiceObject(s, false, t.reader, name == "token"); err != nil {
+			return fmt.Errorf("unsafe existing %s: %w; object was not modified", name, err)
+		}
+		t.files[name] = h
 	}
 	return nil
 }

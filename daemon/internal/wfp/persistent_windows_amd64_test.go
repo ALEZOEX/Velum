@@ -5,6 +5,7 @@ package wfp
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -23,6 +24,57 @@ import (
 const controlName = "velum-wfp-control.exe"
 const ownerReady = "WFP_PROBE_COMMITTED"
 const controlOK = "WFP_CONTROL_CONNECTED"
+
+// The parent keeps the probe and its control open through final cleanup.
+func lockedImage(t *testing.T, path string) [32]byte {
+	t.Helper()
+	file, image, err := lockImage(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close WFP image: %v", err)
+		}
+	})
+	return image
+}
+
+// Exercises only temporary files. No BFE or elevated token required.
+func TestProbeImageLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe.bin")
+	data := []byte("probe image")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("concurrent readers only", func(t *testing.T) {
+		want := sha256.Sum256(data)
+		if lockedImage(t, path) != want || lockedImage(t, path) != want {
+			t.Fatal("probe and recovery session must hash the same bytes")
+		}
+		writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err == nil {
+			writer.Close()
+			t.Fatal("image opened for writing while locked")
+		}
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			t.Fatalf("unexpected open error: %v", err)
+		}
+		if err := os.Remove(path); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			t.Fatalf("expected deletion to fail while locked, got %v", err)
+		}
+	})
+	if err := os.Link(path, path+".link"); err != nil {
+		t.Fatal(err)
+	}
+	if file, _, err := lockImage(path); err == nil {
+		file.Close()
+		t.Fatal("accepted a hard-linked probe")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("image handle leaked: %v", err)
+	}
+}
 
 func TestHostedOwner(t *testing.T) {
 	if os.Getenv("VELUM_WFP_CHILD") != "owner" {
@@ -208,6 +260,9 @@ func TestHostedPersistentProbe(t *testing.T) {
 	path, err := hostedExecutable(probeName)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if lockedImage(t, path) != lockedImage(t, filepath.Join(filepath.Dir(path), controlName)) {
+		t.Fatal("hosted WFP probe and control differ")
 	}
 	if err = runPersistent(t.Context(), requireClean); err != nil {
 		t.Fatal(err)

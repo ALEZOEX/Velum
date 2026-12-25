@@ -66,6 +66,8 @@ F12/F13 themselves are not evaluated or marked fixed here.
    unexpected and duplicate ACEs are refused. Files must have exactly one hard
    link. Unknown children/nested directories are refused, not traversed or deleted.
    The entire existing root/bin/token/binaries are checked before any file copy.
+   An update verifies and pins a retained token before creating a missing
+   `bin` directory. A reader mismatch leaves the existing tree intact.
 5. New objects are created with an explicit owner and protected descriptor.
    restrictACL now takes a **handle**, replaces the complete DACL using
    SetSecurityInfo, then reads GetSecurityInfo and file metadata back and validates
@@ -194,11 +196,13 @@ must remain unchanged after probes. Missing Bearer authentication must return
 HTTP 401; the authorized idle status must report no running engine/TUN.
 
 Negative runtime cases cover extra write ACEs on the root, token and executable,
-unsafe uninstall and a bin junction to an outside sentinel. Refusal must preserve
-the fixture and leave SCM absent (or unchanged for unsafe uninstall). A corrected
-fixture must allow a safe retry. Production uninstall retains protected token/root;
-the harness then removes only its own known test resources, with no recursive
-traversal. The job uploads a JSON list of completed checks. This is an automated
+unsafe uninstall and a bin junction to an outside sentinel. Another case removes
+the installer's read entry from the retained token in the disposable fixture.
+Both GUI and CLI requests must fail before recreating `bin`. Refusal must
+preserve the fixture and leave SCM absent (or unchanged for unsafe uninstall).
+A corrected fixture must allow a safe retry. Production uninstall keeps the
+protected token and root. The harness then removes only its own known test
+resources without recursive traversal. The job uploads a JSON list of completed checks. This is an automated
 subset of the full matrix below, not a claim that every negative case or Windows
 11 desktop behavior has been exercised.
 

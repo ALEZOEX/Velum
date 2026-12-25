@@ -30,6 +30,12 @@ func TestServiceNativeDescriptorReadback(t *testing.T) {
 			if err = validateServiceObject(s, directory, reader, token); err != nil {
 				t.Fatal(err)
 			}
+			// A valid DACL for the previous installer must fail for a
+			// different reader even if only the final RID has changed.
+			other := "S-1-5-21-1-2-3-1002"
+			if validateServiceObject(s, directory, other, token) == nil {
+				t.Fatal("accepted another installer's descriptor")
+			}
 		}
 	}
 	for _, text := range []string{

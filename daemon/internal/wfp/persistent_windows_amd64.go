@@ -4,8 +4,10 @@ package wfp
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -146,8 +148,38 @@ func hostedExecutable(name string) (string, error) {
 	return exe, nil
 }
 
+// Keep the handle open through the operation. Hash the file we checked and
+// deny sharing for writes and deletion, including between hash and BFE lookup.
+func lockImage(path string) (*os.File, [32]byte, error) {
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil || !strings.EqualFold(path, canonical) {
+		return nil, [32]byte{}, errors.New("missing or aliased WFP image")
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, [32]byte{}, err
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, [32]byte{}, err
+	}
+	file := os.NewFile(uintptr(h), path)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return nil, [32]byte{}, errors.Join(err, file.Close())
+	}
+	if info.NumberOfLinks != 1 || info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		return nil, [32]byte{}, errors.Join(errors.New("WFP images must be separate regular files"), file.Close())
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return nil, [32]byte{}, errors.Join(err, file.Close())
+	}
+	return file, [32]byte(hash.Sum(nil)), nil
+}
+
 // Every operation reopens BFE and reconstructs its expected objects from the
-// current process token, this image's WFP app ID and the hosted CI generation.
+// current process token, this image's WFP app ID, digest and CI generation.
 // No key, PID, path, SID, journal file or filter expression is supplied by a caller.
 func runPersistent(ctx context.Context, op operation) error {
 	return policySession(ctx, op, nil)
@@ -173,6 +205,14 @@ func selfPolicySession(ctx context.Context, op operation, run string, loopback u
 		if err != nil {
 			return err
 		}
+		// Recovery can run independently even if the control is gone. Derive
+		// the digest locally in every process, including the fallback.
+		file, image, lockErr := lockImage(path)
+		if lockErr != nil {
+			return lockErr
+		}
+		defer func() { err = errors.Join(err, file.Close()) }()
+		run = hostedGeneration(run, image)
 	} else {
 		if err = offlineEnvironment(os.Environ()); err != nil {
 			return err
