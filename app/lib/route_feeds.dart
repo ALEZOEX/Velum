@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -45,20 +46,53 @@ Map<String, String> validateRouteFeeds(Object? raw, RoutingProfiles profiles) {
 }
 
 const _maxBytes = 1024 * 1024;
+const _tooLarge = FormatException('Профиль больше 1 МиБ.');
+// VelumClient owns the connection timeout and the overall 15-second deadline.
+const _idleTimeout = Duration(seconds: 10);
 
-Future<String> readRoutingResponse(int code, Stream<List<int>> stream) async {
-  if (code != HttpStatus.ok) {
+// Even FormatException from the HTTP stack can include the private feed URL.
+// Keep local validation messages outside this boundary.
+Future<T> _transport<T>(Future<T> Function() operation) async {
+  try {
+    return await operation();
+  } on TimeoutException {
+    throw const FormatException('Истекло время ожидания ответа сервера.');
+  } catch (_) {
     throw const FormatException(
-      'Сервер отклонил запрос. Перенаправления отключены.',
+      'Не удалось получить профиль. Проверьте соединение и HTTPS-ссылку.',
     );
   }
-  final bytes = BytesBuilder(copy: false);
-  await for (final chunk in stream) {
-    if (chunk.length > _maxBytes - bytes.length) {
-      throw const FormatException('Профиль больше 1 МБ.');
+}
+
+Future<String> readRoutingResponse(
+  int code,
+  Stream<List<int>> stream, {
+  int contentLength = -1,
+}) async {
+  if (code != HttpStatus.ok || contentLength > _maxBytes) {
+    // Don't drain an untrusted, potentially unbounded error response.
+    await _transport(() => stream.listen(null).cancel());
+    if (code != HttpStatus.ok) {
+      throw FormatException(
+        code >= 300 && code < 400
+            ? 'Сервер вернул HTTP $code. Перенаправления отключены.'
+            : 'Сервер вернул HTTP $code.',
+      );
     }
-    bytes.add(chunk);
+    throw _tooLarge;
   }
+
+  // Content-Length can be missing or describe compressed bytes. Bound the
+  // decoded stream too, copying chunks so small views don't pin large buffers.
+  final bytes = BytesBuilder();
+  final complete = await _transport(() async {
+    await for (final chunk in stream.timeout(_idleTimeout)) {
+      if (chunk.length > _maxBytes - bytes.length) return false;
+      bytes.add(chunk);
+    }
+    return true;
+  });
+  if (!complete) throw _tooLarge;
   try {
     return utf8.decode(bytes.takeBytes());
   } on FormatException {
@@ -67,14 +101,17 @@ Future<String> readRoutingResponse(int code, Stream<List<int>> stream) async {
 }
 
 Future<String> fetchRoutingSource(HttpClient http, Uri url) async {
-  try {
-    final request = await http.getUrl(routeFeedUrl(url.toString()));
+  final source = routeFeedUrl(url.toString());
+  final (response, status, length) = await _transport(() async {
+    final request = await http.getUrl(source);
     request.followRedirects = false;
-    final response = await request.close();
-    return await readRoutingResponse(response.statusCode, response);
-  } catch (_) {
-    throw const FormatException(
-      'Не удалось получить профиль. Проверьте HTTPS-ссылку и размер ответа до 1 МБ. Перенаправления отключены.',
-    );
-  }
+    try {
+      final response = await request.close().timeout(_idleTimeout);
+      return (response, response.statusCode, response.contentLength);
+    } on TimeoutException {
+      request.abort();
+      rethrow;
+    }
+  });
+  return readRoutingResponse(status, response, contentLength: length);
 }
