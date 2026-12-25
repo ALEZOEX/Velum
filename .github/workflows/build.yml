@@ -9,7 +9,7 @@ on:
       linux_vm:
         description: 'Validate this build in a NIC-less Debian guest (without publishing)'
         type: choice
-        options: ['off', guarded, split-diagnostic]
+        options: ['off', guarded, split-diagnostic, split-recovery, boot, recovery-suite]
         default: 'off'
       publish:
         description: 'Publish an existing vX.Y.Z-alpha or vX.Y.Z-alpha.N tag as a prerelease'
@@ -160,13 +160,13 @@ jobs:
   linux-package-runtime:
     name: Linux archive / ${{ matrix.case }}
     needs: desktop
-    if: github.event_name == 'workflow_dispatch' && !inputs.publish && (inputs.linux_vm == 'guarded' || inputs.linux_vm == 'split-diagnostic')
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish && inputs.linux_vm != 'off'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(inputs.linux_vm == 'split-diagnostic' && '["unguarded-split"]' || '["guard", "resolved"]') }}
+        case: ${{ fromJSON(inputs.linux_vm == 'split-diagnostic' && '["unguarded-split"]' || inputs.linux_vm == 'split-recovery' && '["split-recovery"]' || inputs.linux_vm == 'boot' && '["boot"]' || inputs.linux_vm == 'recovery-suite' && '["guard", "resolved", "split-recovery", "boot"]' || '["guard", "resolved"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
