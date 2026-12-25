@@ -405,6 +405,44 @@ def isolated(long_outage):
             http_blocked(outside, f"restored route to {host}")
             print(f"PASS retained working TUN on refusal, then switched peer to {host}", flush=True)
 
+        def check_ipv6_route_loss():
+            lab["require_isolation"](is_peer=False)
+            old = api("status")
+            host = old["endpoint"]["ip"]
+            index, pid = socket.if_nametoindex("velum0"), owned_core_pid()
+            before = lab["routing_snapshot"]()
+            # Change only the route to this peer. The selected interface,
+            # its link state and all local addresses remain unchanged.
+            assert host == "fd00:18::2"
+            ip = ("ip", "-6")
+            rule = ("priority", "500", "to", host + "/128", "unreachable")
+            check_bound_path(host, True)
+            run(*ip, "rule", "add", *rule)
+            try:
+                check_bound_path(host, False)
+                wait(lambda: api("status")["endpoint"]["needsReconnect"], service)
+                warning = api("status")
+                assert not warning["verified"] and warning["endpoint"]["message"]
+                blocked = lab["routing_snapshot"]()
+                refused = api("reconnect", {}, 400)
+                assert refused["state"] == "running" and refused["endpoint"]["needsReconnect"]
+                assert refused["activeProfile"] == old["activeProfile"]
+                assert refused["connectedAt"] == old["connectedAt"]
+                http_blocked("198.18.0.3", "route-only loss")
+                assert lab["routing_snapshot"]() == blocked
+            finally:
+                run(*ip, "rule", "del", *rule)
+            check_bound_path(host, True)
+            wait(lambda: not api("status")["endpoint"]["needsReconnect"], service)
+            restored = api("status")
+            assert restored["state"] == "running" and not restored["endpoint"]["message"]
+            assert restored["activeProfile"] == old["activeProfile"]
+            assert restored["connectedAt"] == old["connectedAt"]
+            assert socket.if_nametoindex("velum0") == index and owned_core_pid() == pid
+            assert lab["routing_snapshot"]() == before
+            proof()
+            print(f"PASS route-only loss and recovery for {host} on the same core", flush=True)
+
         def check_ipv6_handover(fingerprint):
             lab["require_isolation"](is_peer=False)
             old = api("status")
@@ -623,6 +661,8 @@ def isolated(long_outage):
             )
             assert socket.if_nametoindex("velum0") == index
             proof()
+            if endpoint == peer6:
+                check_ipv6_route_loss()
             check_peer_switch(peer4 if endpoint == peer6 else peer6, settings)
             assert api("connect", {"uri": uri, "settings": settings})["activeProfile"] == fingerprint
             proof()

@@ -205,10 +205,17 @@ func (s *service) observeEndpoint(ctx context.Context) {
 	if e != nil || currentSignature != signature {
 		message = "Исходящий интерфейс или его адрес изменился; переподключитесь. TUN и прежний endpoint сохранены"
 	}
-	if message == "" && !explicit {
-		current, e := detectOutboundInterface(ip.String())
+	if message == "" {
+		// An explicit interface can lose its route without changing
+		// addresses. Check the bound socket path, not the default uplink.
+		current := iface
+		if explicit {
+			e = validateEndpointPhysicalRoute(ip, iface)
+		} else {
+			current, e = detectOutboundInterface(ip.String())
+		}
 		if e != nil || current != iface {
-			message = "Маршрут к endpoint изменился; переподключитесь. TUN и прежний endpoint сохранены"
+			message = "Маршрут к endpoint изменился. Переподключитесь. TUN и прежний endpoint сохранены"
 		}
 	}
 	var answer endpointAnswer
@@ -250,7 +257,7 @@ func (s *service) observeEndpoint(ctx context.Context) {
 	pin.NeedsReconnect = message != ""
 	pin.Message = strings.TrimSpace(message + " " + pin.dnsFailure)
 	if pin.NeedsReconnect {
-		s.verified = false
+		s.verified, s.latencyMs = false, nil
 	}
 	s.publishStatusLocked()
 }

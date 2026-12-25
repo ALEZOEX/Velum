@@ -98,7 +98,7 @@ func observedEndpoint(t *testing.T) (*service, *endpointPin) {
 	t.Cleanup(cancel)
 	signature, e := endpointInterfaceSignature("lo")
 	mustF2(t, e)
-	pin := &endpointPin{Host: "endpoint.example", IP: netip.MustParseAddr("192.0.2.1"), Answers: []netip.Addr{netip.MustParseAddr("192.0.2.1")}, Interface: "lo", InterfaceSignature: signature, NextDNS: time.Now().Add(-time.Second), ctx: ctx, cancel: cancel}
+	pin := &endpointPin{Host: "endpoint.example", IP: netip.MustParseAddr("127.0.0.1"), Answers: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Interface: "lo", InterfaceSignature: signature, NextDNS: time.Now().Add(-time.Second), ctx: ctx, cancel: cancel}
 	s := &service{tun: true, tunActive: true, interfaceName: "lo", endpoint: pin, cmd: &exec.Cmd{}, state: "running", token: "unit-token"}
 	s.ensureStatusCache()
 	return s, pin
@@ -112,7 +112,7 @@ func TestEndpointRefreshPreservesLivePinAndProtection(t *testing.T) {
 		return endpointAnswer{IPs: []netip.Addr{netip.MustParseAddr("192.0.2.3")}, TTL: time.Second}, nil
 	}
 	s.observeEndpoint(context.Background())
-	if !pin.NeedsReconnect || pin.IP.String() != "192.0.2.1" || s.cmd != cmd || !s.tunActive || s.state != "running" {
+	if !pin.NeedsReconnect || pin.IP.String() != "127.0.0.1" || s.cmd != cmd || !s.tunActive || s.state != "running" {
 		t.Fatalf("refresh replaced/disabled live protection: %+v", s.statusView())
 	}
 	for range 5 {
@@ -161,7 +161,7 @@ func TestEndpointAddressSetAndUnsafeAnswers(t *testing.T) {
 		return endpointAnswer{IPs: []netip.Addr{netip.MustParseAddr("172.28.0.2")}, TTL: time.Second}, nil
 	}
 	s.observeEndpoint(context.Background())
-	if pin.IP.String() != "192.0.2.1" || pin.DNSErrors != 1 || !s.tunActive {
+	if pin.IP.String() != "127.0.0.1" || pin.DNSErrors != 1 || !s.tunActive {
 		t.Fatal("unsafe answer was adopted")
 	}
 }
@@ -180,6 +180,38 @@ func TestEndpointLiteralSkipsDNSAndInterfaceChangeRetainsTUN(t *testing.T) {
 		t.Fatal("interface change silently removed protection")
 	}
 }
+
+func TestEndpointExplicitInterfaceLosesRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings bool
+	}{
+		{"daemon interface", false},
+		{"profile interface", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, pin := observedEndpoint(t)
+			if tc.settings {
+				s.interfaceName = ""
+				s.desired = &ConnectRequest{Settings: ConnectionSettings{Interface: "lo"}}
+			}
+			// lo is up with an unchanged signature but cannot carry this peer.
+			pin.IP = netip.MustParseAddr("2001:db8::1")
+			pin.Host, pin.Answers, pin.NextDNS = pin.IP.String(), []netip.Addr{pin.IP}, time.Time{}
+			delay := int64(7)
+			s.verified, s.latencyMs = true, &delay
+			cmd := s.cmd
+			s.observeEndpoint(t.Context())
+			if !pin.NeedsReconnect || pin.Message == "" || s.verified || s.latencyMs != nil {
+				t.Fatalf("unusable path still reported healthy: %+v", s.statusView())
+			}
+			if !s.tunActive || s.cmd != cmd || s.endpoint != pin || s.state != "running" || pin.ctx.Err() != nil {
+				t.Fatal("observer tore down the active session")
+			}
+		})
+	}
+}
+
 func TestEndpointLateObservationCannotAffectNewSession(t *testing.T) {
 	s, pin := observedEndpoint(t)
 	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
