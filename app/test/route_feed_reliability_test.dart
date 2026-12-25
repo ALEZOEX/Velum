@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/route_feeds.dart';
 
@@ -142,24 +143,41 @@ void main() {
     await result;
   });
 
-  testWidgets('body timeout resets on data and cancels an idle stream', (
-    tester,
-  ) async {
-    final body = StreamController<List<int>>();
-    final client = _Client(() => _Response(body.stream));
-    final result = expectLater(
-      fetchRoutingSource(client, _url),
-      _failure('время'),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 3));
-    body.add([65]);
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 7));
-    expect(body.hasListener, isTrue);
-    await tester.pump(const Duration(seconds: 3));
-    expect(body.hasListener, isFalse);
-    await result;
-    await body.close();
+  test('body timeout resets on data and cancels an idle stream', () {
+    fakeAsync((clock) {
+      var cancelled = false;
+      final body = StreamController<List<int>>(
+        onCancel: () async {
+          cancelled = true;
+        },
+      );
+      final client = _Client(() => _Response(body.stream));
+      Object? failure;
+      fetchRoutingSource(client, _url).then<void>(
+        (_) => fail('Idle response was accepted'),
+        onError: (Object error) {
+          failure = error;
+        },
+      );
+      clock.elapse(const Duration(seconds: 3));
+      body.add([65]);
+      clock.elapse(const Duration(seconds: 7));
+      expect(body.hasListener, isTrue);
+      expect(failure, isNull);
+      clock.elapse(const Duration(seconds: 3));
+      clock.flushMicrotasks();
+      expect(body.hasListener, isFalse);
+      expect(cancelled, isTrue);
+      expect(
+        failure,
+        isA<FormatException>()
+            .having((e) => e.message, 'message', contains('время'))
+            .having((e) => e.source, 'source', isNull),
+      );
+      expect(failure.toString(), isNot(contains('private')));
+      unawaited(body.close());
+      clock.flushMicrotasks();
+      expect(clock.nonPeriodicTimerCount, 0);
+    });
   });
 }
