@@ -4,12 +4,10 @@ package wfp
 
 import (
 	"context"
-	"crypto/sha256"
 	"debug/pe"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -89,35 +87,6 @@ func requireOfflineVM(t *testing.T) {
 		}
 	}
 	t.Fatal("unrecognized VM firmware")
-}
-
-// Keep both images open without sharing write/delete through the last check.
-func lockedImage(t *testing.T, path string) [32]byte {
-	t.Helper()
-	canonical, err := filepath.EvalSymlinks(path)
-	if err != nil || !strings.EqualFold(path, canonical) {
-		t.Fatal("missing or aliased offline WFP image")
-	}
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := os.NewFile(uintptr(h), path)
-	t.Cleanup(func() { _ = file.Close() })
-	var info windows.ByHandleFileInformation
-	if windows.GetFileInformationByHandle(h, &info) != nil || info.NumberOfLinks != 1 ||
-		info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
-		t.Fatal("offline WFP images must be separate regular files")
-	}
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		t.Fatal(err)
-	}
-	return [32]byte(hash.Sum(nil))
 }
 
 func offlineImages(t *testing.T, name string) (string, [32]byte) {

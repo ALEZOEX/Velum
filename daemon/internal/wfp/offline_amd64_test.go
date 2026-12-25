@@ -3,7 +3,6 @@
 package wfp
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"unsafe"
@@ -106,23 +105,6 @@ func TestOfflineLoopbackOnly(t *testing.T) {
 	}
 }
 
-type offlineStore struct {
-	simulatedStore
-	installed, expected loopbackPolicy
-}
-
-func (s *offlineStore) lookup(slot int) (bool, error) {
-	ok, err := s.simulatedStore.lookup(slot)
-	if err != nil || !ok {
-		return ok, err
-	}
-	if slot == subLayer && !s.expected.matchesLayer(s.installed.layer()) ||
-		slot != subLayer && !s.expected.matchesFilter(slot, s.installed.filter(slot)) {
-		return false, errors.New("generation mismatch")
-	}
-	return true, nil
-}
-
 func TestOfflineRemovalRequiresExactGeneration(t *testing.T) {
 	epoch := restartEpoch{[16]byte{1}, 100}
 	first, err := offlineReceipt("before-bfe", "", epoch)
@@ -140,14 +122,14 @@ func TestOfflineRemovalRequiresExactGeneration(t *testing.T) {
 		offlineFixture(t, second, [32]byte{1}, testLUID+1),
 	} {
 		for _, op := range []operation{verify, removePublished, recoverPolicy} {
-			s := &offlineStore{simulatedStore{mask: 7}, current, stale}
+			s := &journalStore{simulatedStore{mask: 7}, current, stale}
 			if err := transact(t.Context(), s, op); err == nil || s.mask != 7 ||
 				strings.Contains(strings.Join(s.calls, ","), "remove") {
 				t.Fatal("a stale receipt, different image or LUID authorized a mutation")
 			}
 		}
 	}
-	s := &offlineStore{simulatedStore{mask: 7}, current, current}
+	s := &journalStore{simulatedStore{mask: 7}, current, current}
 	if transact(t.Context(), s, removePublished) != nil || transact(t.Context(), s, requireClean) != nil ||
 		transact(t.Context(), s, removePublished) == nil {
 		t.Fatal("expected one verified cleanup with no replay")

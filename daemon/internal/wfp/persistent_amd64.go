@@ -224,3 +224,9 @@ func hostedRun(getenv func(string) string) (string, error) {
 	}
 	return id + "/" + attempt, nil
 }
+
+// Include the image in the stamp, never in the discovery keys. A different
+// build at the same path must see the old objects and refuse to claim them.
+func hostedGeneration(run string, image [32]byte) string {
+	return fmt.Sprintf("hosted/v2/%s/%x", run, image)
+}
