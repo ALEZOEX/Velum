@@ -442,6 +442,43 @@ class ResolvedWireTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 check(seen, before, {**before, **changes})
 
+    def test_strict_split_lookup_requires_two_answers_even_when_guard_blocks_the_uplink(self):
+        lookup, wg = resolved['lookup'], resolved['WG']
+
+        def replay(aaaa, blocked=None):
+            before = dict(wire=4, attempt=4, tunnel=0)
+            after_a = dict(before, attempt=5, tunnel=1)
+            after_aaaa = dict(after_a, attempt=6, tunnel=1 if aaaa == 'timeout' else 2)
+            if aaaa == 'egress':
+                after_aaaa['wire'] += 1
+            snapshots = iter([before, after_a, after_a, after_aaaa])
+            records = []
+            receipts = SimpleNamespace(read_text=lambda: '\n'.join(records))
+
+            def receive(size):
+                request = sock.send.call_args.args[0]
+                if request[-4:] == struct.pack('!HH', 28, 1):
+                    if aaaa == 'timeout':
+                        raise TimeoutError()
+                    if aaaa == 'stale':
+                        # The peer recorded only the earlier A question.
+                        return resolved['dns_reply'](request, wg, lambda record: None)
+                return resolved['dns_reply'](request, wg, records.append)
+
+            with (patch.dict(lookup.__globals__, RECEIPTS=receipts, counts=lambda vm: next(snapshots)),
+                  patch('socket.socket') as create, redirect_stdout(io.StringIO())):
+                sock = create.return_value.__enter__.return_value
+                sock.recv.side_effect = receive
+                lookup(None, True, wg, blocked=blocked)
+                self.assertEqual([call.args[0][-4:] for call in sock.send.call_args_list],
+                                 [struct.pack('!HH', kind, 1) for kind in (1, 28)])
+
+        replay('answer')
+        replay('timeout', blocked='attempt')
+        for outcome in ('timeout', 'stale', 'egress'):
+            with self.subTest(aaaa=outcome), self.assertRaises(AssertionError):
+                replay(outcome)
+
     def test_edns_questions_have_distinct_answers_and_receipts(self):
         for kind in (1, 28):
             for split in (False, True):
