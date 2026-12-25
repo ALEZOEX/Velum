@@ -7,19 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 )
 
-// Historical pins are intentionally TEST ONLY. Adding them to previousCatalog
-// would widen the set of old, usable direct exceptions on customer machines.
 func TestPinnedGeoUpgrade(t *testing.T) {
-	const from = "c23902cd520da6af2ae0a4edb8e9ae19e1058a21"
-	for _, old := range []source{
-		{Entry{"geosite:google", from, "b5b743b4783fa28462ee6731509952b53f3fa3babb0358ff17f7fe69ac94787f", 28965, 1081}, "google.com", googleRegex},
-		{Entry{"geoip:cn", from, "132ca880681a0a4cda100ddacc8e5f66977168de3148f156951d369be925de5b", 146879, 5424}, "1.1.8.0/24", nil},
-	} {
+	for _, old := range upgradePredecessors() {
 		t.Run(old.ID, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
@@ -50,7 +43,7 @@ func TestPinnedGeoUpgrade(t *testing.T) {
 				}
 				var result struct{ Entries []inventoryItem }
 				if json.Unmarshal(raw, &result) != nil || len(result.Entries) != 1 ||
-					result.Entries[0] != installedItem(target.Entry, want.Entry) || result.Entries[0].UpdateAvailable != (want.Version == from) {
+					result.Entries[0] != installedItem(target.Entry, want.Entry) || result.Entries[0].UpdateAvailable != (want.Version == old.Version) {
 					t.Fatal("incorrect installed revision or update status")
 				}
 			}
@@ -70,15 +63,7 @@ func TestPinnedGeoUpgrade(t *testing.T) {
 			if _, err = s.load(ctx, old); err != nil {
 				t.Fatal("old client lost its approved file", err)
 			}
-			if old.ID == "geoip:cn" {
-				for _, cidr := range []string{"103.220.156.0/23", "240a:a027:2::/47"} {
-					if slices.Contains(before.IPCIDR, cidr) || !slices.Contains(after.IPCIDR, cidr) {
-						t.Fatal("missing CIDR delta", cidr)
-					}
-				}
-			} else if slices.Contains(before.Domain, "aicode.clients.google.com") || !slices.Contains(after.Domain, "aicode.clients.google.com") {
-				t.Fatal("missing domain delta")
-			}
+			checkUpgradeDelta(t, old.ID, before, after)
 		})
 	}
 }
