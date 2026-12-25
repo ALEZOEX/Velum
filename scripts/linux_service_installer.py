@@ -221,14 +221,38 @@ def tree(path):
         raise
 
 
-def remove_tree(parent, name):
-    directory, _ = tree(parent.path / name)
-    try:
-        for child in os.listdir(directory.fd):
-            os.unlink(child, dir_fd=directory.fd)
-    finally:
-        directory.close()
+def verified_files(parent, name, directory, expected, *, partial=False):
+    """Recheck the pinned tree against the pre-rename snapshot, including legacy files."""
+    path = parent.path / name
+    if directory is None or not parent.exists(name, directory=directory):
+        raise InstallError(f'Missing or replaced service directory: {path}')
+    check_info(os.fstat(directory.fd), path, (0,), directory=True)
+    check_acl(directory.fd, path)
+    names = set(os.listdir(directory.fd))
+    if (not names <= expected.keys() or (not partial and names != expected.keys())
+            or any(directory.snapshot(child) != expected[child] for child in names)):
+        raise InstallError(f'Service files changed during transaction: {path}')
+    return names
+
+
+def remove_tree(parent, name, directory, expected, *, partial=False):
+    for child in verified_files(parent, name, directory, expected, partial=partial):
+        os.unlink(child, dir_fd=directory.fd)
     os.rmdir(name, dir_fd=parent.fd)
+
+
+def restore_tree(parent, saved_name, old_directory, old_tree, stage=None, staged=None):
+    # SIGTERM can arrive after either rename succeeds. Verify the original
+    # before deleting a published replacement or restarting the service.
+    if old_directory is not None:
+        if parent.exists(BASE.name, directory=old_directory):
+            verified_files(parent, BASE.name, old_directory, old_tree)
+            return
+        verified_files(parent, saved_name, old_directory, old_tree)
+    if parent.exists(BASE.name):
+        remove_tree(parent, BASE.name, stage, staged)
+    if old_directory is not None:
+        os.rename(saved_name, BASE.name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
 
 
 def systemctl(*args, check=True):
@@ -423,7 +447,6 @@ def transact(args, script):
             was_active = systemctl('is-active', '--quiet', 'velum.service', check=False)
             was_enabled = systemctl('is-enabled', '--quiet', 'velum.service', check=False)
             saved_name = '.velum-remove-' + secrets.token_hex(12)
-            moved = False
             recovery = RecoveryBackup(config_parent, {'unit': old_unit, 'policy': old_policy, 'token': old_token},
                                       {'action': 'uninstall', 'active': was_active, 'enabled': was_enabled,
                                        'binary_backup': str(parent.path / saved_name)})
@@ -432,7 +455,6 @@ def transact(args, script):
                 systemctl('disable', '--now', 'velum.service')
                 require_tun_cleanup()
                 os.rename(BASE.name, saved_name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
-                moved = True
                 units.restore(UNIT.name, None)
                 policies.restore(POLICY.name, None)
                 if config:
@@ -440,8 +462,7 @@ def transact(args, script):
                 systemctl('daemon-reload')
             except BaseException as error:
                 try:
-                    if moved:
-                        os.rename(saved_name, BASE.name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
+                    restore_tree(parent, saved_name, old_directory, old_tree)
                     units.restore(UNIT.name, old_unit)
                     policies.restore(POLICY.name, old_policy)
                     if config:
@@ -460,7 +481,7 @@ def transact(args, script):
             # Commit precedes deleting any binary. Delete only the validated
             # leaf set, never rm -rf or unrelated files under /etc/velum.
             try:
-                remove_tree(parent, saved_name)
+                remove_tree(parent, saved_name, old_directory, old_tree)
             except (OSError, InstallError) as error:
                 print(f'Velum: service removed; old binary backup retained at {parent.path / saved_name}: {error}', file=sys.stderr)
             if config:
@@ -511,13 +532,16 @@ def transact(args, script):
         stage = pin(parent.path / stage_name)
         config_created = touched = False
         recovery = None
+        staged = {}
         try:
             hashes = {}
             for name, (data, _) in payload.items():
-                stage.write(name, data, 0o644 if name == 'app.velum.service.policy' else 0o755)
+                staged[name] = (data, 0o644 if name == 'app.velum.service.policy' else 0o755)
+                stage.write(name, *staged[name])
                 hashes[name] = hashlib.sha256(data).hexdigest()
             manifest = {'format': 1, 'files': hashes, 'gui_uid': args.uid}
-            stage.write('manifest.json', json.dumps(manifest, sort_keys=True).encode() + b'\n', 0o644)
+            staged['manifest.json'] = (json.dumps(manifest, sort_keys=True).encode() + b'\n', 0o644)
+            stage.write('manifest.json', *staged['manifest.json'])
             os.fchmod(stage.fd, 0o755)
             recovery = RecoveryBackup(config_parent, {'unit': old_unit, 'policy': old_policy, 'token': old_token},
                                       {'action': 'install', 'active': was_active, 'enabled': was_enabled,
@@ -557,12 +581,7 @@ def transact(args, script):
                     # disabling after deleting a first-install unit may fail.
                     if not was_enabled and units.exists(UNIT.name):
                         systemctl('disable', 'velum.service')
-                    # SIGTERM can interrupt either rename after the kernel completed it.
-                    # Identify the pinned directories by inode before removing or moving them.
-                    if parent.exists(BASE.name, directory=stage):
-                        remove_tree(parent, BASE.name)
-                    if old_directory is not None and parent.exists(saved_name, directory=old_directory):
-                        os.rename(saved_name, BASE.name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
+                    restore_tree(parent, saved_name, old_directory, old_tree, stage, staged)
                     units.restore(UNIT.name, old_unit)
                     policies.restore(POLICY.name, old_policy)
                     if config:
@@ -580,16 +599,16 @@ def transact(args, script):
                         ready()
                 except BaseException as rollback_error:
                     rollback_errors.append(str(rollback_error))
-            if parent.exists(stage_name):
-                remove_tree(parent, stage_name)
             if rollback_errors:
                 raise InstallError(f'{error}; ROLLBACK INCOMPLETE: {rollback_errors}. Review {BASE} and retained backups at {parent.path / saved_name}; private originals at {recovery.directory.path} for manual recovery') from error
+            if parent.exists(stage_name):
+                remove_tree(parent, stage_name, stage, staged, partial=True)
             clear_recovery(recovery)
             raise
         clear_recovery(recovery)
         if old_tree is not None:
             try:
-                remove_tree(parent, saved_name)
+                remove_tree(parent, saved_name, old_directory, old_tree)
             except (OSError, InstallError) as error:
                 print(f'Velum: installation committed, but old backup retained at {parent.path / saved_name}: {error}', file=sys.stderr)
         print(f'Velum system service installed for UID {args.uid}.' +
