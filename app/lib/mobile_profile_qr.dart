@@ -49,6 +49,28 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // A second dialog can cover this one without pausing the app.
+    if (ModalRoute.isCurrentOf(context) != true) code = null;
+  }
+
+  @override
+  void didUpdateWidget(MobileProfileQr oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final changedClient = oldWidget.client != widget.client;
+    if (changedClient) {
+      oldWidget.client.removeListener(checkProfile);
+      widget.client.addListener(checkProfile);
+    }
+    if (changedClient || oldWidget.profile != widget.profile) {
+      code = null;
+      error = null;
+      checkProfile();
+    }
+  }
+
+  @override
   void dispose() {
     widget.client.removeListener(checkProfile);
     lifecycle.dispose();
@@ -65,7 +87,11 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
   }
 
   void reveal() {
-    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+    if (!mounted ||
+        ModalRoute.isCurrentOf(context) != true ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        code != null ||
+        error != null) {
       return;
     }
     final index = currentIndex;
@@ -113,7 +139,11 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
     final confirm = qr == null && error == null;
     final close = TextButton(
       style: TextButton.styleFrom(minimumSize: const Size.square(48)),
-      onPressed: () => Navigator.pop(context),
+      onPressed: () {
+        if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+          Navigator.pop(context);
+        }
+      },
       child: Text(confirm ? 'Отмена' : 'Закрыть'),
     );
     return Dialog(
