@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'models.dart';
+import 'sip008.dart';
 import 'xray_subscription.dart';
 
 const maxImportBytes = 1024 * 1024;
@@ -223,14 +224,32 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
     }
   }
   final json = _isJson(payload);
-  final lines = json
-      ? xrayLinks(payload)
-      : payload
-            .split(_lineBreaks)
-            .map((s) => s.trim())
-            .where((s) => s.isNotEmpty && !s.startsWith('#'))
-            .take(maxProfiles + 1)
-            .toList();
+  final List<String> lines;
+  final SubscriptionFormat format;
+  if (json) {
+    final decoded = decodeSubscriptionJson(payload);
+    if (decoded is Map<String, dynamic> && decoded.containsKey('servers')) {
+      lines = sip008Links(decoded, limit: maxProfiles);
+      format = encoded
+          ? SubscriptionFormat.encodedSip008
+          : SubscriptionFormat.sip008;
+    } else {
+      lines = xrayLinksFromJson(decoded);
+      format = encoded
+          ? SubscriptionFormat.encodedXray
+          : SubscriptionFormat.xray;
+    }
+  } else {
+    lines = payload
+        .split(_lineBreaks)
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty && !s.startsWith('#'))
+        .take(maxProfiles + 1)
+        .toList();
+    format = encoded
+        ? SubscriptionFormat.encodedLinks
+        : SubscriptionFormat.links;
+  }
   if (lines.isEmpty || lines.length > maxProfiles) {
     throw const FormatException('Допустимо от 1 до 500 профилей.');
   }
@@ -238,12 +257,7 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
     <Profile>[],
     lines.length,
     json || subscriptionId != null,
-    switch ((json, encoded)) {
-      (true, true) => SubscriptionFormat.encodedXray,
-      (true, false) => SubscriptionFormat.xray,
-      (false, true) => SubscriptionFormat.encodedLinks,
-      (false, false) => SubscriptionFormat.links,
-    },
+    format,
   );
   final identities = <String>{};
   for (final (index, line) in lines.indexed) {

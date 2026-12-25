@@ -214,7 +214,9 @@ enum SubscriptionFormat {
   links('Ссылки'),
   encodedLinks('Ссылки в Base64'),
   xray('JSON Xray'),
-  encodedXray('JSON Xray в Base64');
+  encodedXray('JSON Xray в Base64'),
+  sip008('JSON SIP008'),
+  encodedSip008('JSON SIP008 в Base64');
 
   const SubscriptionFormat(this.label);
   final String label;
