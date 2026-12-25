@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -23,9 +25,54 @@ class ArenaServers extends StatefulWidget {
 }
 
 class _ArenaServersState extends State<ArenaServers> {
-  String query = '', filter = 'Все', sort = 'none';
+  final search = TextEditingController();
+  final searchFocus = FocusNode();
+  final scroll = ScrollController();
+  final details = Expando<_ServerDetails>();
+  String filter = 'Все', sort = 'none';
   final collapsed = <String>{};
+  final collapsedResults = <String>{};
   VelumClient get client => widget.client;
+
+  @override
+  void dispose() {
+    search.dispose();
+    searchFocus.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void _focusSearch() {
+    scroll.jumpTo(0);
+    searchFocus.requestFocus();
+    search.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: search.text.length,
+    );
+  }
+
+  void _clearSearch() {
+    search.clear();
+    setState(collapsedResults.clear);
+    _focusSearch();
+  }
+
+  // Profiles are immutable. Reuse decoded fields across keystrokes and
+  // status updates, without retaining removed subscription entries.
+  _ServerDetails _details(Profile profile) =>
+      details[profile] ??= _ServerDetails.fromProfile(profile);
+
+  void _activate(Profile profile) {
+    final index = client.indexOf(profile);
+    if (index < 0 ||
+        client.profileSelectionLocked ||
+        client.profiles[index].uri != profile.uri ||
+        (index == client.selected && !client.activeProfileMismatch)) {
+      return;
+    }
+    act(() => client.activateProfile(index), switching: client.running);
+  }
+
   Future<void> act(Future<void> Function() fn, {bool switching = false}) async {
     try {
       await fn();
@@ -52,24 +99,28 @@ class _ArenaServersState extends State<ArenaServers> {
     animation: client,
     builder: (context, _) {
       final colors = Theme.of(context).colorScheme;
-      final list = client.profiles.indexed
-          .where(
-            (e) =>
-                (filter == 'Все' ||
-                    (filter == 'Избранное'
-                        ? e.$2.favorite
-                        : e.$2.protocol == filter)) &&
-                '${e.$2.name} ${e.$2.server} ${e.$2.protocol}'
-                    .toLowerCase()
-                    .contains(query.toLowerCase()),
-          )
-          .toList();
-      if (sort == 'name') list.sort((a, b) => a.$2.name.compareTo(b.$2.name));
-      if (sort == 'ping') {
-        list.sort(
-          (a, b) =>
-              (a.$2.latencyMs ?? 999999).compareTo(b.$2.latencyMs ?? 999999),
-        );
+      final query = search.text.trim().toLowerCase();
+      final terms = query.isEmpty ? <String>[] : query.split(RegExp(r'\s+'));
+      final filtering = terms.isNotEmpty || filter != 'Все';
+      final folded = filtering ? collapsedResults : collapsed;
+      final list = client.profiles.indexed.where((entry) {
+        final profile = entry.$2;
+        if (filter != 'Все' &&
+            !(filter == 'Избранное'
+                ? profile.favorite
+                : profile.protocol == filter)) {
+          return false;
+        }
+        return terms.isEmpty ||
+            terms.every(_details(profile).searchText.contains);
+      }).toList();
+      if (sort != 'none') {
+        list.sort((a, b) {
+          final order = sort == 'name'
+              ? a.$2.name.compareTo(b.$2.name)
+              : (a.$2.latencyMs ?? 999999).compareTo(b.$2.latencyMs ?? 999999);
+          return order != 0 ? order : a.$1.compareTo(b.$1);
+        });
       }
       final groups = <(String, String, List<(int, Profile)>)>[
         for (final sub in client.subscriptions)
@@ -85,376 +136,471 @@ class _ArenaServersState extends State<ArenaServers> {
             list.where((e) => e.$2.subscriptionId == null).toList(),
           ),
       ];
-      return Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Серверы',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        Text(
-                          '${client.profiles.length} серверов · ${client.subscriptions.length} подписок',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (client.profiles.isNotEmpty)
-                    arenaSmallButton(
-                      'ArrowDownUp',
-                      'Сортировка',
-                      () => setState(
-                        () => sort = sort == 'none'
-                            ? 'ping'
-                            : sort == 'ping'
-                            ? 'name'
-                            : 'none',
-                      ),
-                    ),
-                  const SizedBox(width: 6),
-                  arenaSmallButton(
-                    'RefreshCw',
-                    'Обновить все подписки',
-                    client.busy
-                        ? null
-                        : () => act(client.updateAllSubscriptions),
-                  ),
-                  const SizedBox(width: 6),
-                  arenaSmallButton(
-                    'Zap',
-                    'Проверить пинг всех серверов',
-                    client.pinging ? null : () => act(client.pingProfiles),
-                    acid: true,
-                  ),
-                  const SizedBox(width: 6),
-                  arenaSmallButton(
-                    'Plus',
-                    'Добавить провайдера или сервер',
-                    widget.onImport,
-                    acid: true,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              SizedBox(
-                height: 38,
-                child: TextField(
-                  onChanged: (v) => setState(() => query = v),
-                  style: const TextStyle(fontSize: 12),
-                  decoration: const InputDecoration(
-                    hintText: 'Поиск серверов...',
-                    prefixIconConstraints: BoxConstraints.tightFor(
-                      width: 40,
-                      height: 38,
-                    ),
-                    prefixIcon: Padding(
-                      padding: EdgeInsets.all(11),
-                      child: ArenaGlyph('Search'),
-                    ),
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                  ),
-                ),
-              ),
-              if (client.profiles.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 4),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final value in [
-                          'Все',
-                          'Избранное',
-                          'VLESS',
-                          'HYSTERIA2',
-                          'TROJAN',
-                          'VMESS',
-                          'SS',
-                          'SOCKS5',
-                        ])
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ChoiceChip(
-                              label: Text(
-                                value,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              selected: filter == value,
-                              onSelected: (_) => setState(() => filter = value),
-                              showCheckmark: false,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              selectedColor: colors.primary,
-                              labelStyle: TextStyle(
-                                color: filter == value
-                                    ? colors.onPrimary
-                                    : colors.onSurface,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 0,
-                              ),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              if (client.profiles.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 80),
-                  child: Column(
-                    children: [
-                      ArenaGlyph(
-                        'FolderOpen',
-                        size: 80,
-                        color: colors.secondary.withValues(alpha: .22),
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Нет серверов',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Вставьте ссылку на подписку или\nконфигурацию сервера',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              for (final group in groups.where(
-                (g) => g.$3.isNotEmpty || query.isEmpty && filter == 'Все',
-              ))
-                _group(group),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: _footerButton(
-                      'Добавить',
-                      'Plus',
-                      widget.onImport,
-                      primary: true,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _footerButton(
-                      'Вставить',
-                      'ClipboardPaste',
-                      () => act(() async {
-                        final text = await Clipboard.getData('text/plain');
-                        if (text?.text?.trim().isNotEmpty ?? false) {
-                          await client.importText(text!.text!);
-                        }
-                      }),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  SizedBox(
-                    width: 44,
-                    child: _footerButton(
-                      '',
-                      'ScanLine',
-                      widget.onQr ??
-                          () => ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Сканирование QR пока недоступно в этой сборке',
-                              ),
-                            ),
-                          ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      );
-    },
-  );
-  Widget _group((String, String, List<(int, Profile)>) group) {
-    final colors = Theme.of(context).colorScheme;
-    final matching = client.subscriptions.where((sub) => sub.id == group.$1);
-    final sub = matching.isEmpty ? null : matching.first;
-    final used = (sub?.upload ?? 0) + (sub?.download ?? 0);
-    final total = sub?.total;
-    return Container(
-      margin: const EdgeInsets.only(top: 14),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xc71a0e31),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: const Color(0x38a855f7)),
-      ),
-      child: Column(
-        children: [
+      final result =
+          terms.isNotEmpty &&
+              list.length == 1 &&
+              !folded.contains(list.single.$2.subscriptionId ?? 'standalone') &&
+              !client.profileSelectionLocked &&
+              (list.single.$1 != client.selected ||
+                  client.activeProfileMismatch)
+          ? list.single.$2
+          : null;
+      return _viewport(
+        header: [
           Row(
             children: [
               Expanded(
-                child: InkWell(
-                  onTap: () => setState(() {
-                    if (!collapsed.add(group.$1)) {
-                      collapsed.remove(group.$1);
-                    }
-                  }),
-                  child: Row(
-                    children: [
-                      ArenaGlyph(
-                        collapsed.contains(group.$1)
-                            ? 'ChevronRight'
-                            : 'ChevronDown',
-                        size: 16,
-                        color: colors.secondary,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Серверы',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
                       ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          group.$2,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                    ),
+                    Text(
+                      filtering
+                          ? 'Найдено ${list.length} из ${client.profiles.length}'
+                          : '${client.profiles.length} серверов · ${client.subscriptions.length} подписок',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.onSurfaceVariant,
                       ),
-                      const SizedBox(width: 8),
-                      Container(
-                        height: 20,
-                        constraints: const BoxConstraints(minWidth: 20),
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: colors.primary.withValues(alpha: .18),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          '${group.$3.length}',
-                          style: TextStyle(
-                            color: colors.primary,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-              if (sub != null) ...[
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: .05),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: .10),
-                    ),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    '${sub.intervalMinutes ~/ 60}ч',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: colors.onSurfaceVariant,
-                    ),
+              if (client.profiles.isNotEmpty)
+                arenaSmallButton(
+                  'ArrowDownUp',
+                  'Сортировка',
+                  () => setState(
+                    () => sort = sort == 'none'
+                        ? 'ping'
+                        : sort == 'ping'
+                        ? 'name'
+                        : 'none',
                   ),
                 ),
-                const SizedBox(width: 6),
-                _roundButton(
-                  'RefreshCw',
-                  'Обновить подписку',
-                  client.updatingSubscriptions.contains(sub.id)
-                      ? null
-                      : () => act(() => client.updateSubscription(sub.id)),
-                  rotating: client.updatingSubscriptions.contains(sub.id),
-                ),
-                const SizedBox(width: 6),
-              ],
-              _roundButton(
-                'Zap',
-                'Проверить пинг (TCP)',
-                client.pinging
-                    ? null
-                    : () => act(
-                        () => client.pingProfiles(
-                          group.$3.map((entry) => entry.$1).toList(),
-                        ),
-                      ),
-                highlighted: true,
+              const SizedBox(width: 6),
+              arenaSmallButton(
+                'RefreshCw',
+                'Обновить все подписки',
+                client.busy ? null : () => act(client.updateAllSubscriptions),
               ),
               const SizedBox(width: 6),
-              _roundButton(
-                'Settings',
-                'Настройки подписок',
-                widget.onSubscriptions,
+              arenaSmallButton(
+                'Zap',
+                'Проверить пинг всех серверов',
+                client.pinging ? null : () => act(client.pingProfiles),
+                acid: true,
+              ),
+              const SizedBox(width: 6),
+              arenaSmallButton(
+                'Plus',
+                'Добавить провайдера или сервер',
+                widget.onImport,
+                acid: true,
               ),
             ],
           ),
-          if (total != null && total > 0)
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 38,
+            child: TextField(
+              controller: search,
+              focusNode: searchFocus,
+              textInputAction: TextInputAction.search,
+              onChanged: (_) {
+                scroll.jumpTo(0);
+                setState(collapsedResults.clear);
+              },
+              onSubmitted: (value) {
+                if (result != null && value.trim().toLowerCase() == query) {
+                  _activate(result);
+                }
+              },
+              style: const TextStyle(fontSize: 12),
+              decoration: InputDecoration(
+                hintText: 'Поиск серверов...',
+                suffixIcon: search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Очистить поиск',
+                        padding: EdgeInsets.zero,
+                        onPressed: _clearSearch,
+                        icon: const ArenaGlyph('X'),
+                      ),
+                prefixIconConstraints: const BoxConstraints.tightFor(
+                  width: 40,
+                  height: 38,
+                ),
+                prefixIcon: const Padding(
+                  padding: EdgeInsets.all(11),
+                  child: ArenaGlyph('Search'),
+                ),
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+              ),
+            ),
+          ),
+          if (client.profiles.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(top: 10, bottom: 4),
-              child: Row(
+              padding: const EdgeInsets.only(top: 12, bottom: 4),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final value in [
+                      'Все',
+                      'Избранное',
+                      'VLESS',
+                      'HYSTERIA2',
+                      'TROJAN',
+                      'VMESS',
+                      'SS',
+                      'SOCKS5',
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(
+                            value,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          selected: filter == value,
+                          onSelected: (_) => setState(() {
+                            filter = value;
+                            collapsedResults.clear();
+                          }),
+                          showCheckmark: false,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          selectedColor: colors.primary,
+                          labelStyle: TextStyle(
+                            color: filter == value
+                                ? colors.onPrimary
+                                : colors.onSurface,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 0,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          if (client.profiles.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 80),
+              child: Column(
                 children: [
-                  Text(
-                    '${_bytes(used)} / ${_bytes(total)}',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: colors.onSurfaceVariant,
-                    ),
+                  ArenaGlyph(
+                    'FolderOpen',
+                    size: 80,
+                    color: colors.secondary.withValues(alpha: .22),
                   ),
-                  const Spacer(),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Нет серверов',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 4),
                   Text(
-                    '${(used / total * 100).round()}%',
+                    'Вставьте ссылку на подписку или\nконфигурацию сервера',
+                    textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 10,
+                      fontSize: 12,
                       color: colors.onSurfaceVariant,
                     ),
                   ),
                 ],
               ),
             ),
-          if (!collapsed.contains(group.$1)) ...[
-            const SizedBox(height: 4),
-            for (final entry in group.$3)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: _serverRow(entry),
-              ),
-          ],
+          if (client.profiles.isNotEmpty && list.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 18),
+              child: Text('Серверы не найдены'),
+            ),
+          if (result != null)
+            Text(
+              client.running
+                  ? 'Enter — переключить сервер'
+                  : 'Enter — выбрать сервер',
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+            ),
         ],
+        groups: [
+          for (final group in groups)
+            if (group.$3.isNotEmpty || !filtering) _group(group, folded),
+        ],
+        footer: [
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _footerButton(
+                  'Добавить',
+                  'Plus',
+                  widget.onImport,
+                  primary: true,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _footerButton(
+                  'Вставить',
+                  'ClipboardPaste',
+                  () => act(() async {
+                    final text = await Clipboard.getData('text/plain');
+                    if (text?.text?.trim().isNotEmpty ?? false) {
+                      await client.importText(text!.text!);
+                    }
+                  }),
+                ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                width: 44,
+                child: _footerButton(
+                  '',
+                  'ScanLine',
+                  widget.onQr ??
+                      () => ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Сканирование QR пока недоступно в этой сборке',
+                          ),
+                        ),
+                      ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _viewport({
+    required List<Widget> header,
+    required List<Widget> groups,
+    required List<Widget> footer,
+  }) => Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 760),
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+              _focusSearch,
+          if (search.text.isNotEmpty)
+            const SingleActivator(LogicalKeyboardKey.escape): _clearSearch,
+        },
+        child: Focus(
+          skipTraversal: true,
+          autofocus: true,
+          child: CustomScrollView(
+            controller: scroll,
+            slivers: [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: header,
+                  ),
+                ),
+              ),
+              ...groups,
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 112),
+                  child: Column(children: footer),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _group(
+    (String, String, List<(int, Profile)>) group,
+    Set<String> folded,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final matching = client.subscriptions.where((sub) => sub.id == group.$1);
+    final sub = matching.isEmpty ? null : matching.first;
+    final used = (sub?.upload ?? 0) + (sub?.download ?? 0);
+    final total = sub?.total;
+    final closed = folded.contains(group.$1);
+    final header = Column(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                onTap: () => setState(() {
+                  if (!folded.add(group.$1)) {
+                    folded.remove(group.$1);
+                  }
+                }),
+                child: Row(
+                  children: [
+                    ArenaGlyph(
+                      closed ? 'ChevronRight' : 'ChevronDown',
+                      size: 16,
+                      color: colors.secondary,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        group.$2,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      height: 20,
+                      constraints: const BoxConstraints(minWidth: 20),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: colors.primary.withValues(alpha: .18),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '${group.$3.length}',
+                        style: TextStyle(
+                          color: colors.primary,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (sub != null) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: .05),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: .10),
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  '${sub.intervalMinutes ~/ 60}ч',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              _roundButton(
+                'RefreshCw',
+                'Обновить подписку',
+                client.updatingSubscriptions.contains(sub.id)
+                    ? null
+                    : () => act(() => client.updateSubscription(sub.id)),
+                rotating: client.updatingSubscriptions.contains(sub.id),
+              ),
+              const SizedBox(width: 6),
+            ],
+            _roundButton(
+              'Zap',
+              'Проверить пинг (TCP)',
+              client.pinging
+                  ? null
+                  : () => act(
+                      () => client.pingProfiles(
+                        group.$3.map((entry) => entry.$1).toList(),
+                      ),
+                    ),
+              highlighted: true,
+            ),
+            const SizedBox(width: 6),
+            _roundButton(
+              'Settings',
+              'Настройки подписок',
+              widget.onSubscriptions,
+            ),
+          ],
+        ),
+        if (total != null && total > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 10, bottom: 4),
+            child: Row(
+              children: [
+                Text(
+                  '${_bytes(used)} / ${_bytes(total)}',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  '${(used / total * 100).round()}%',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (!closed) const SizedBox(height: 4),
+      ],
+    );
+    return SliverPadding(
+      key: ValueKey(group.$1),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      sliver: DecoratedSliver(
+        decoration: BoxDecoration(
+          color: const Color(0xc71a0e31),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: const Color(0x38a855f7)),
+        ),
+        sliver: SliverPadding(
+          padding: const EdgeInsets.all(17),
+          sliver: SliverMainAxisGroup(
+            slivers: [
+              SliverToBoxAdapter(child: header),
+              if (!closed)
+                SliverFixedExtentList.builder(
+                  itemExtent: 72,
+                  itemCount: group.$3.length,
+                  itemBuilder: (_, index) {
+                    final entry = group.$3[index];
+                    return Padding(
+                      key: ValueKey(entry.$2.id),
+                      padding: const EdgeInsets.only(top: 8),
+                      child: _serverRow(entry),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -499,14 +645,7 @@ class _ArenaServersState extends State<ArenaServers> {
       'AMNEZIAWG' => const Color(0xff6ee7b7),
       _ => colors.primary,
     };
-    final uri = Uri.tryParse(profile.uri);
-    final transport =
-        (profile.wireGuard ? 'UDP' : uri?.queryParameters['type'] ?? 'TCP')
-            .toUpperCase();
-    final security = (uri?.queryParameters['security'] ?? '').toUpperCase();
-    final flow = (uri?.queryParameters['flow'] ?? '').contains('vision')
-        ? 'VISION'
-        : '';
+    final info = _details(profile);
     return Container(
       height: 64,
       decoration: BoxDecoration(
@@ -530,12 +669,9 @@ class _ArenaServersState extends State<ArenaServers> {
         type: MaterialType.transparency,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: client.busy || chosen
+          onTap: client.profileSelectionLocked || chosen
               ? null
-              : () => act(
-                  () => client.activateProfile(client.indexOf(profile)),
-                  switching: client.running,
-                ),
+              : () => _activate(profile),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
@@ -596,13 +732,16 @@ class _ArenaServersState extends State<ArenaServers> {
                           ),
                           const SizedBox(width: 6),
                           Expanded(
-                            child: Text(
-                              '· ${[transport, security, flow].where((part) => part.isNotEmpty).join(' · ')}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: colors.onSurfaceVariant,
+                            child: Tooltip(
+                              message: info.label,
+                              child: Text(
+                                '· ${info.label}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: colors.onSurfaceVariant,
+                                ),
                               ),
                             ),
                           ),
@@ -758,6 +897,57 @@ class _ArenaServersState extends State<ArenaServers> {
         painter: _FlagPainter(country),
       ),
     );
+  }
+}
+
+class _ServerDetails {
+  const _ServerDetails(this.label, this.searchText);
+
+  final String label;
+  final String searchText;
+
+  factory _ServerDetails.fromProfile(Profile profile) {
+    final protocol = profile.protocol;
+    final sni = profile.sni;
+    final parts = [..._transport(profile), if (sni.isNotEmpty) 'SNI: $sni'];
+    final server = profile.server;
+    final host = server.contains(':') ? '[$server]' : server;
+    final label = parts.join(' · ');
+    return _ServerDetails(
+      label,
+      '${profile.name} $host:${profile.port} $protocol $label'.toLowerCase(),
+    );
+  }
+
+  // Never search the full URI or show arbitrary query values in a row.
+  static List<String> _transport(Profile profile) {
+    if (profile.wireGuard || profile.protocol == 'HYSTERIA2') return ['UDP'];
+    final uri = Uri.parse(profile.uri);
+    try {
+      final vmess = isVmessJson(uri);
+      final fields = vmess
+          ? jsonDecode(utf8.decode(base64.decode(profile.uri.substring(8))))
+          : uri.queryParameters;
+      if (fields is! Map) return [];
+      final kind = fields[vmess ? 'net' : 'type'];
+      final security = fields[vmess ? 'tls' : 'security'];
+      return [
+        switch (kind) {
+          null || '' || 'tcp' || 'raw' => 'TCP',
+          'xhttp' || 'splithttp' => 'XHTTP',
+          'ws' => 'WS',
+          'grpc' => 'gRPC',
+          'httpupgrade' => 'HTTPUpgrade',
+          'http' || 'h2' => 'HTTP/2',
+          _ => 'Неизвестный транспорт',
+        },
+        if (security == 'reality') 'REALITY',
+        if (security == 'tls') 'TLS',
+        if (fields['flow'] == 'xtls-rprx-vision') 'VISION',
+      ];
+    } on FormatException {
+      return ['Неизвестный транспорт'];
+    }
   }
 }
 
