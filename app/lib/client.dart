@@ -593,10 +593,8 @@ class VelumClient extends ChangeNotifier {
       throw const FormatException(wireGuardFileOnly);
     }
     final payload = unwrapImport(text);
-    final source = singleImportUri(payload);
-    if (source?.scheme == 'https' &&
-        source!.userInfo.isEmpty &&
-        !(hasProfilePort(payload, source) && source.fragment.isNotEmpty)) {
+    final source = subscriptionSource(payload);
+    if (source != null) {
       final id = 'sub-${stableId(payload)}';
       final existing = subscriptions.where((s) => s.id == id).firstOrNull;
       final initial =

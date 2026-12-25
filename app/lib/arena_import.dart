@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'arena_icons.dart';
 import 'client.dart';
+import 'import_preview.dart';
 import 'imports.dart' show maxImportBytes;
 import 'mobile_qr_import.dart';
 import 'wireguard.dart';
@@ -34,28 +36,65 @@ class _ArenaImportState extends State<ArenaImport> {
   String? error;
   String? wireGuard;
 
-  // Do not put an imported key into the text controller, undo history, or
-  // semantics tree. A private profile requires a separate explicit submit.
+  String draft = '';
+  ImportPreview? preview;
+  Timer? previewTimer;
+
   void capture(String value) {
+    if (busy) return;
+    input.clear();
+    updateDraft(value);
+  }
+
+  // Keep complete pasted payloads out of the controller, undo history and
+  // semantics tree. A new paste replaces the hidden draft.
+  TextEditingValue filter(TextEditingValue old, TextEditingValue next) {
+    final selection = old.selection;
+    final inserted =
+        next.text.length -
+        old.text.length +
+        (selection.isValid ? selection.end - selection.start : 0);
+    // Short plain edits can be partial words from an IME. Even the shortest
+    // supported Base64 profile spans at least three groups of four.
+    final pasted =
+        inserted > 1 &&
+        (next.text.length >= 12 || next.text.contains(RegExp(r'[:{\[]')));
+    updateDraft(next.text, typing: !pasted);
+    return pasted || draft.isEmpty ? TextEditingValue.empty : next;
+  }
+
+  void updateDraft(String value, {bool typing = false}) {
+    previewTimer?.cancel();
     final secret = isWireGuardText(value);
     setState(() {
       error = secret && mobile ? wireGuardFileOnly : null;
       wireGuard = secret && !mobile ? value : null;
-      input.text = secret ? '' : value;
+      draft = secret ? '' : value;
+      preview = null;
     });
+    if (draft.trim().isEmpty) return;
+    if (typing) {
+      previewTimer = Timer(
+        const Duration(milliseconds: 300),
+        () => inspect(value),
+      );
+    } else {
+      inspect(value);
+    }
   }
 
-  TextEditingValue filter(TextEditingValue old, TextEditingValue next) {
-    if (!isWireGuardText(next.text)) return next;
-    setState(() {
-      if (mobile) {
-        error = wireGuardFileOnly;
-      } else {
-        wireGuard = next.text;
-        error = null;
-      }
-    });
-    return TextEditingValue.empty;
+  Future<void> inspect(String value) async {
+    ImportPreview result;
+    try {
+      final parsed = await parseImportDraft(value);
+      if (!mounted || draft != value) return;
+      result = parsed == null
+          ? ImportPreview.subscription
+          : ImportPreview.local(parsed, widget.client.profiles);
+    } catch (_) {
+      result = ImportPreview.invalid;
+    }
+    if (mounted && draft == value) setState(() => preview = result);
   }
 
   bool busy = false;
@@ -70,6 +109,7 @@ class _ArenaImportState extends State<ArenaImport> {
 
   @override
   void dispose() {
+    previewTimer?.cancel();
     input.dispose();
     name.dispose();
     super.dispose();
@@ -209,6 +249,7 @@ class _ArenaImportState extends State<ArenaImport> {
   }
 
   Future<void> submit() async {
+    if (busy || (preview == null && wireGuard == null)) return;
     setState(() {
       busy = true;
       error = null;
@@ -219,7 +260,7 @@ class _ArenaImportState extends State<ArenaImport> {
       if (config != null) {
         await widget.client.importWireGuard(config, title: title);
       } else {
-        await widget.client.importText(input.text, title: title);
+        await widget.client.importText(draft, title: title);
       }
       if (!mounted) return;
       final summary = widget.client.lastImportSummary;
@@ -244,20 +285,12 @@ class _ArenaImportState extends State<ArenaImport> {
   @override
   Widget build(BuildContext context) {
     final acid = Theme.of(context).colorScheme.primary;
-    final text = input.text.trim();
-    final isSub = text.startsWith('https://');
+    final summary = preview;
+    final isSub = summary?.remote == true;
     final detected =
         wireGuard != null ||
-        isSub ||
-        RegExp(r'^(vless|vmess|trojan|ss|hy2|hysteria2|socks5?|https?)://')
-            .hasMatch(text);
-    final badge = wireGuard != null
-        ? 'WG'
-        : isSub
-        ? 'SUB'
-        : detected
-        ? text.split(':').first.toUpperCase()
-        : 'AUTO';
+        (summary != null && summary != ImportPreview.invalid);
+    final pending = summary == null && draft.trim().isNotEmpty;
     return Dialog(
       backgroundColor: const Color(0xff1a0e31),
       insetPadding: const EdgeInsets.all(16),
@@ -332,7 +365,7 @@ class _ArenaImportState extends State<ArenaImport> {
                 ],
               ),
               const SizedBox(height: 16),
-              if (!mobile) ...[
+              if (!mobile || summary != null || pending) ...[
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
@@ -359,15 +392,21 @@ class _ArenaImportState extends State<ArenaImport> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
-                              'Определение типа',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: Color(0xffb5a1cc),
+                            if (summary == null)
+                              const Text(
+                                'Определение типа',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Color(0xffb5a1cc),
+                                ),
                               ),
-                            ),
                             Text(
-                              detected ? 'Тип определён' : 'Ожидание ссылки',
+                              summary?.title ??
+                                  (detected
+                                      ? 'Тип определён'
+                                      : pending
+                                      ? 'Проверяем данные…'
+                                      : 'Ожидание ссылки'),
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold,
@@ -376,17 +415,31 @@ class _ArenaImportState extends State<ArenaImport> {
                                     : const Color(0xffe9d5ff),
                               ),
                             ),
+                            if (summary != null && summary.detail.isNotEmpty)
+                              Text(
+                                summary.detail,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            if (summary?.warning case final warning?)
+                              Text(
+                                warning,
+                                style: const TextStyle(
+                                  color: Color(0xfffcd34d),
+                                  fontSize: 12,
+                                ),
+                              ),
                           ],
                         ),
                       ),
-                      Text(
-                        badge,
-                        style: TextStyle(
-                          color: acid,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
+                      if (summary == null)
+                        Text(
+                          wireGuard == null ? 'AUTO' : 'WG',
+                          style: TextStyle(
+                            color: acid,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -426,14 +479,16 @@ class _ArenaImportState extends State<ArenaImport> {
                   enableSuggestions: false,
                   autocorrect: false,
                   enableIMEPersonalizedLearning: false,
-                  onChanged: (_) => setState(() {}),
+                  readOnly: busy,
                   style: TextStyle(
                     fontFamily: 'ArenaMono',
                     color: acid,
                     fontSize: 12,
                   ),
                   decoration: InputDecoration(
-                    hintText: mobile
+                    hintText: input.text.isEmpty && draft.isNotEmpty
+                        ? 'Данные скрыты. Вставьте новые для замены.'
+                        : mobile
                         ? 'https://sub..../ваш-ключ или vless://...'
                         : 'Ссылка или WireGuard .conf',
                   ),
@@ -539,7 +594,7 @@ class _ArenaImportState extends State<ArenaImport> {
                 ),
               const SizedBox(height: 18),
               FilledButton(
-                onPressed: busy || (text.isEmpty && wireGuard == null)
+                onPressed: busy || (summary == null && wireGuard == null)
                     ? null
                     : submit,
                 style: FilledButton.styleFrom(

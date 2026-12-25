@@ -12,6 +12,19 @@ final _lineBreaks = RegExp(r'[\r\n\u0085\u2028\u2029]+');
 Uri? singleImportUri(String payload) =>
     _lineBreaks.hasMatch(payload) ? null : Uri.tryParse(payload);
 
+// A labelled HTTPS proxy with an explicit port is a local profile.
+// The preview and the actual import must agree on when a request is made.
+Uri? subscriptionSource(String payload) {
+  final uri = singleImportUri(payload);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.userInfo.isNotEmpty ||
+      (hasProfilePort(payload, uri) && uri.fragment.isNotEmpty)) {
+    return null;
+  }
+  return uri;
+}
+
 bool _isJson(String value) => value.startsWith('[') || value.startsWith('{');
 
 String _profileId(String raw, String? subscriptionId) => stableId(
