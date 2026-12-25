@@ -31,6 +31,15 @@ XHTTP, HANDSHAKE, HTTP_PROXY = 19447, 19448, 19449
 PATH = '/xhttp-test'
 
 
+class Origin(lab.Origin):
+    def end_headers(self):
+        # A previous response from the same fixture cannot prove a new uplink.
+        match = re.fullmatch(r'/probe/([0-9a-f]{32})', getattr(self, 'path', ''))
+        if match:
+            self.send_header('X-Velum-Probe', match[1])
+        super().end_headers()
+
+
 def credentials(core, folder, nonce):
     cert, key = folder / 'cert.pem', folder / 'key.pem'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
@@ -132,8 +141,11 @@ def request(address, port):
     client = http.client.HTTPConnection(LOCAL, HTTP_PROXY, timeout=10)
     try:
         client.set_tunnel(address, port)
-        client.request('GET', '/')
+        challenge = secrets.token_hex(16)
+        client.request('GET', '/probe/' + challenge)
         response = client.getresponse()
+        if response.status == 200 and response.getheader('X-Velum-Probe') != challenge:
+            raise RuntimeError('Missing fresh XHTTP response')
         return response.status, response.read(256)
     finally:
         client.close()
@@ -186,8 +198,9 @@ def main():
         folder = Path(tmp)
         output = parent / args.profiles.name if args.profiles else folder / 'self-test.json'
         profiles, handshake, reality = credentials(core, folder, args.nonce)
-        with http.server.ThreadingHTTPServer((LOCAL, 0), lab.Origin) as origin:
+        with http.server.ThreadingHTTPServer((LOCAL, 0), Origin) as origin:
             origin.nonce = args.nonce.encode('ascii')
+            origin.transport = 'xhttp'
             worker = threading.Thread(target=origin.serve_forever, daemon=True)
             worker.start()
             try:
