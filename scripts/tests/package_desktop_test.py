@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGER = ROOT / 'scripts/package-desktop.py'
 ELF = b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00' + bytes(44)
 PE = b'MZ' + bytes(58) + b'\x40\0\0\0PE\0\0\x64\x86'
+DAEMON = b'path\tvelum/daemon\nmod\tvelum/daemon\t(devel)\n'
+XRAY = b'path\tgithub.com/xtls/xray-core/main\nmod\tgithub.com/xtls/xray-core\t(devel)\n'
+CORE = b'path\tgithub.com/sagernet/sing-box/cmd/sing-box\nmod\tgithub.com/sagernet/sing-box\t(devel)\n'
 TAGS = b'build\t-tags=with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
 FD = b'json:"file_descriptor,omitempty"'
 
@@ -45,11 +48,11 @@ class PackageTest(unittest.TestCase):
             file.write_bytes(b'asset')
         (self.gui / 'velum').write_bytes(ELF)
         (self.gui / 'velum.exe').write_bytes(PE)
-        for name in ('velumd', 'xray'):
-            (self.bin / name).write_bytes(ELF)
-            (self.bin / (name + '.exe')).write_bytes(PE)
-        (self.bin / 'sing-box').write_bytes(ELF + TAGS + b'\n' + FD)
-        (self.bin / 'sing-box.exe').write_bytes(PE + TAGS + b'\n')
+        for name, info in (('velumd', DAEMON), ('xray', XRAY)):
+            (self.bin / name).write_bytes(ELF + info)
+            (self.bin / (name + '.exe')).write_bytes(PE + info)
+        (self.bin / 'sing-box').write_bytes(ELF + CORE + TAGS + b'\n' + FD)
+        (self.bin / 'sing-box.exe').write_bytes(PE + CORE + TAGS + b'\n')
         for name in ('LICENSE.sing-box', 'LICENSE.xray', 'LICENSE.xray.exe', 'LICENSE.wintun',
                      'daemon.log', 'token'):
             (self.bin / name).write_text(name)
@@ -105,7 +108,7 @@ class PackageTest(unittest.TestCase):
                          'packaging/linux/app.velum.service.policy', 'bin/LICENSE.sing-box',
                          'bin/LICENSE.xray', 'data/flutter_assets/NOTICES.Z', 'lib/libcnativeapi.so'):
                 self.assertEqual(package.getmember('bundle/' + name).mode, 0o644)
-            self.assertEqual(package.extractfile('bundle/bin/velumd').read(), ELF)
+            self.assertEqual(package.extractfile('bundle/bin/velumd').read(), ELF + DAEMON)
             for member in package:
                 self.assertTrue(member.name == 'bundle' or member.name.startswith('bundle/'))
                 self.assertIn(member.mode, (0o644, 0o755))
@@ -141,15 +144,43 @@ class PackageTest(unittest.TestCase):
 
     def test_incompatible_core_or_executable_is_rejected(self):
         for target, name, data, error in (
-            ('linux', 'sing-box', ELF + TAGS.removesuffix(b',with_wireguard') + b'\n' + FD, 'with_wireguard'),
-            ('linux', 'sing-box', ELF + TAGS + b'\n', 'FD adapter'),
-            ('windows', 'sing-box.exe', PE + TAGS + b'\n' + FD, 'FD adapter'),
-            ('windows', 'sing-box.exe', PE + TAGS.removesuffix(b',with_wireguard') + b'\n', 'tags'),
-            ('windows', 'velumd.exe', ELF, 'windows x64'),
+            ('linux', 'sing-box', ELF + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n' + FD, 'with_wireguard'),
+            ('linux', 'sing-box', ELF + CORE + TAGS + b'\n', 'FD adapter'),
+            ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n' + FD, 'FD adapter'),
+            ('windows', 'sing-box.exe', PE + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n', 'tags'),
+            ('windows', 'velumd.exe', ELF + DAEMON, 'windows x64'),
+            ('linux', 'velumd', ELF + XRAY, 'Go package velum/daemon'),
+            ('windows', 'xray.exe', PE + DAEMON, 'Go package github.com/xtls/xray-core/main'),
+            ('windows', 'sing-box.exe', PE + XRAY + TAGS + b'\n', 'Go package github.com/sagernet/sing-box'),
         ):
             with self.subTest(target=target, file=name, error=error):
-                (self.bin / name).write_bytes(data)
-                self.build(target, error)
+                path = self.bin / name
+                original = path.read_bytes()
+                path.write_bytes(data)
+                try:
+                    self.build(target, error)
+                finally:
+                    path.write_bytes(original)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    @unittest.skipIf(sys.platform == 'win32', 'Requires filenames that Windows cannot store')
+    def test_windows_ambiguous_asset_names_are_rejected_before_publication(self):
+        assets = self.gui / 'data/flutter_assets'
+        if (assets / 'assetmanifest.bin').exists():
+            self.skipTest('Requires a case-sensitive filesystem')
+        for name in ('assetmanifest.bin', 'NUL.json', 'logo.png:extra.bin', 'dir. /icon.png',
+                     'fontmanifest.json/icon.png'):
+            with self.subTest(name=name):
+                path = assets / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b'different')
+                try:
+                    self.build('windows', 'Windows asset path')
+                finally:
+                    path.unlink()
+                    if path.parent != assets:
+                        path.parent.rmdir()
+        self.assertEqual(list(self.output.iterdir()), [])
 
     def test_unexpected_asset_is_not_published(self):
         (self.gui / 'data/flutter_assets/token').write_bytes(b'local-only')
