@@ -31,6 +31,8 @@ fun main() {
     check(empty.value == candidate.body)
     revokeDuringSave()
     disconnectBeforeNewStart()
+    failedClearStillReleasesAndReplies()
+    overlappingStops()
     removeStoppedWireGuard()
 }
 
@@ -163,11 +165,17 @@ private fun disconnectBeforeNewStart() {
     var stopped = false
     disk.write = {
         disk.value = it
-        generation.forget(worker, disk::clear, { tunnel = false }) { stopped = generation.current == it }
+        generation.forget(worker, disk::clearVerified, { tunnel = false }) { id, cleared ->
+            check(cleared)
+            generation.finishStop(id)
+            stopped = generation.current == id
+        }
+        check(generation.stopping)
     }
     check(!candidate.persist(disk, { generation.forgotten(old) }) { generation.current == old })
     check(disk.value == null && disk.saves == 1)
     val next = generation.advance()
+    check(!generation.stopping)
     worker.execute {
         check(!tunnel && disk.value == null && !stopped)
         check(generation.current == next && !generation.forgotten(next))
@@ -180,4 +188,42 @@ private fun disconnectBeforeNewStart() {
     val valid = generation.advance()
     check(candidate.persist(disk, { generation.forgotten(valid) }) { generation.current == valid })
     check(disk.value == candidate.body)
+}
+
+private fun failedClearStillReleasesAndReplies() {
+    for (mode in listOf("retained", "throws", "unreadable", "deleted")) {
+        val disk = MemorySession(accepted.body)
+        when (mode) {
+            "retained" -> disk.erase = {}
+            "throws" -> disk.erase = { throw IOException() }
+            "unreadable" -> disk.beforeRead = { throw IOException() }
+        }
+        val generation = SessionGeneration()
+        val active = generation.advance()
+        val pending = ArrayDeque<Runnable>()
+        var released = false
+        var replies = 0
+        generation.forget({ pending.addLast(it) }, disk::clearVerified, { released = true }) { id, cleared ->
+            check(released && generation.stopping && generation.current == id)
+            check(cleared == (mode == "deleted"))
+            generation.finishStop(id)
+            replies++
+        }
+        check(generation.forgotten(active) && generation.stopping && !released)
+        pending.removeFirst().run()
+        check(!generation.stopping && released && replies == 1 && disk.clears == 1)
+    }
+}
+
+private fun overlappingStops() {
+    val generation = SessionGeneration()
+    val pending = ArrayDeque<Runnable>()
+    val worker = Executor { pending.addLast(it) }
+    repeat(2) {
+        generation.forget(worker, {}, {}) { id, _ -> generation.finishStop(id) }
+    }
+    pending.removeFirst().run()
+    check(generation.stopping)
+    pending.removeFirst().run()
+    check(!generation.stopping)
 }

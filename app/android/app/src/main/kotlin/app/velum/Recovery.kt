@@ -73,24 +73,36 @@ internal enum class Recovery {
 internal class SessionGeneration {
     private var sequence = 0L
     @Volatile private var forgottenThrough = -1L
+    @Volatile private var stoppingId = -1L
     @Volatile var current = 0L
         private set
 
     // Unlike another connection attempt, disconnect/revoke forbids restoring
     // the previous request if it interrupts an in-flight write.
-    fun forget(worker: Executor, clear: () -> Unit, release: () -> Unit, done: (Long) -> Unit) {
+    fun forget(worker: Executor, clear: () -> Unit, release: () -> Unit, done: (Long, Boolean) -> Unit) {
         forgottenThrough = current
         val id = advance()
+        stoppingId = id
         // The same serial worker owns every start. Even if a new start is
         // accepted now, both cleanup steps must precede its first attempt.
         worker.execute {
-            try {
+            val cleared = try {
                 clear()
+                true
+            } catch (_: Exception) {
+                false
             } finally {
                 release()
             }
-            done(id)
+            done(id, cleared)
         }
+    }
+
+    val stopping get() = stoppingId == current
+
+    // Main looper only. A late reply cannot unmask a newer disconnect.
+    fun finishStop(id: Long) {
+        if (stoppingId == id) stoppingId = -1L
     }
 
     fun forgotten(id: Long) = id <= forgottenThrough
@@ -178,6 +190,13 @@ internal interface SessionStorage {
     fun clear()
 }
 
+// AtomicFile.delete() has no success result. A retained request can be
+// picked up by a future Always-on start even if the TUN was released.
+internal fun SessionStorage.clearVerified() {
+    clear()
+    check(read() == null)
+}
+
 // Run on the same worker as restore and persist. A stopped app can have a
 // private WireGuard request even when it has no service or active tunnel.
 internal fun SessionStorage.forgetWireGuard(
@@ -191,9 +210,7 @@ internal fun SessionStorage.forgetWireGuard(
     if (!uri.startsWith("wireguard://") || SessionRequest(body, uri).fingerprint !in fingerprints) return
     // A restore may have been requested while the read was in progress.
     check(idle())
-    clear()
-    // AtomicFile.delete() has no success result.
-    check(read() == null)
+    clearVerified()
 }
 
 internal fun canForgetWireGuard(state: String, active: String, fingerprints: Set<String>) =

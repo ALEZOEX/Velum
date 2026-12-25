@@ -70,8 +70,14 @@ class VelumVpnService : VpnService() {
         @Volatile private var snapshot = Snapshot()
         private var pending: Command? = null // main looper only
 
+        // A binder revoke can precede the main-looper callback. Both it and
+        // a queued disconnect invalidate the old profile before any slow I/O.
+        private fun visibleSession() = if (owner?.revokePending == true || generation.stopping) {
+            Snapshot("disconnecting")
+        } else snapshot
+
         fun status(): String {
-            val current = snapshot
+            val current = visibleSession()
             val now = SystemClock.elapsedRealtime()
             return JSONObject().apply {
                 put("state", current.state)
@@ -107,13 +113,13 @@ class VelumVpnService : VpnService() {
                 return
             }
             val service = owner
-            val session = snapshot
+            val session = visibleSession()
             val id = generation.current
             if (service == null || session.state != "running" || pending != null) {
                 reply(null)
                 return
             }
-            fun current() = service.current(id) && session === snapshot
+            fun current() = service.current(id) && session === visibleSession()
             worker.execute {
                 val value = if (current() && service.active?.snapshot === session) runCatching {
                     when {
@@ -274,7 +280,7 @@ class VelumVpnService : VpnService() {
 
         private fun changed(network: Network, event: NetworkEvent) {
             worker.execute {
-                if (owner !== this@VelumVpnService || revokePending) return@execute
+                if (owner !== this@VelumVpnService || revokePending || generation.stopping) return@execute
                 val accepted = desired ?: return@execute
                 val delay = event.retrySeconds(active?.network == network, snapshot.state == "reconnecting") {
                     snapshot = Snapshot("reconnecting", fingerprint = accepted.fingerprint)
@@ -301,7 +307,7 @@ class VelumVpnService : VpnService() {
     }
 
     private fun notificationStop(hasPending: Boolean) =
-        NotificationStop.decide(snapshot.state, hasPending, tunnel != null) {
+        NotificationStop.decide(visibleSession().state, hasPending, tunnel != null) {
             if (Build.VERSION.SDK_INT >= 29) isAlwaysOn else null
         }
 
@@ -349,12 +355,13 @@ class VelumVpnService : VpnService() {
         }
         // An Always-on start can coincide with an explicit request or an
         // existing session. Only the first restore should read the saved file.
-        if (command == null && (pending != null || snapshot.state !in setOf("disconnected", "error"))) {
-            notifyState(if (snapshot.state == "running") "Туннель активен" else "Подготовка VPN")
+        val state = visibleSession().state
+        if (command == null && (pending != null || state !in setOf("disconnected", "error"))) {
+            notifyState(if (state == "running") "Туннель активен" else "Подготовка VPN")
             return START_STICKY
         }
         val id = command?.generation ?: generation.advance()
-        if (snapshot.state == "disconnected" || snapshot.state == "error") {
+        if (state == "disconnected" || state == "error" || state == "disconnecting") {
             // Publish before disk or DNS work. Flutter auto-connect must see
             // that a system restore already owns the pending connection.
             snapshot = Snapshot("connecting")
@@ -391,7 +398,9 @@ class VelumVpnService : VpnService() {
         observed?.cancel(false)
         observed = worker.schedule({
             retry.clearDeadline()
-            if (current(id)) desired?.let { applyRequest(it.body, id, null) }
+            if (current(id) && !revokePending && !generation.stopping) {
+                desired?.let { applyRequest(it.body, id, null) }
+            }
         }, seconds, TimeUnit.SECONDS)
     }
 
@@ -420,7 +429,14 @@ class VelumVpnService : VpnService() {
         var response: String? = null
         var message = "Проверьте адрес сервера и параметры профиля."
         try {
-            if (!current(id)) return
+            if (!current(id) || revokePending) return
+            if (tunnel == null) {
+                // A sticky restore has no Activity to request consent. A
+                // revoked grant cannot be repaired by network callbacks.
+                message = "Android не разрешил подключение VPN. Откройте Velum и разрешите VPN."
+                check(VpnService.prepare(this) == null)
+                message = "Проверьте адрес сервера и параметры профиля."
+            }
             val bytes = body.toByteArray()
             if (!VpnEngine.loaded || !VpnEngine.setup(noBackupFilesDir.absolutePath)) {
                 message = "Не удалось загрузить сетевое ядро Velum."
@@ -503,7 +519,12 @@ class VelumVpnService : VpnService() {
                 checkingApps = true
                 apps.applyTo(builder)
                 checkingApps = false
-                val fd = builder.establish() ?: error("no interface")
+                val fd = builder.establish() ?: run {
+                    // Permission may have changed during DNS or preparation.
+                    retryable = VpnService.prepare(this) == null
+                    if (!retryable) message = "Android отозвал разрешение VPN. Подключитесь заново."
+                    error("no interface")
+                }
                 // From establish() onward recovery owns the original FD.
                 // Keep it paused if a package changed during establishment.
                 tunnel = Tunnel(fd, mtu, ipv6, apps)
@@ -624,20 +645,26 @@ class VelumVpnService : VpnService() {
     }
 
     private fun finishSession(reply: MethodChannel.Result?, revoked: Boolean) {
-        generation.forget(worker, clear = { saved.clear() }, release = {
+        snapshot = Snapshot("disconnecting")
+        generation.forget(worker, clear = { saved.clearVerified() }, release = {
             desired = null
             release()
-        }) { id ->
-            if (current(id)) {
-                snapshot = if (revoked) Snapshot("error", "Разрешение VPN отозвано.") else Snapshot()
-                record(if (revoked) "Разрешение VPN отозвано" else "VPN отключён")
-            }
+        }) { id, cleared ->
+            val failure = "VPN отключён. Не удалось подтвердить удаление настроек восстановления."
+            if (!cleared) record(failure, true)
             main.post {
+                generation.finishStop(id)
                 if (current(id)) {
+                    snapshot = when {
+                        !cleared -> Snapshot("error", failure)
+                        revoked -> Snapshot("error", "Разрешение VPN отозвано.")
+                        else -> Snapshot()
+                    }
+                    record(if (revoked) "Разрешение VPN отозвано" else "VPN отключён")
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
-                reply?.success(status())
+                if (cleared) reply?.success(status()) else reply?.error("vpn_error", failure, null)
             }
         }
     }
@@ -665,7 +692,9 @@ class VelumVpnService : VpnService() {
             try {
                 // If destruction beat the posted callback, invalidate this
                 // session before the next instance can restore on this worker.
-                if (revokePending) saved.clear()
+                if (revokePending) saved.clearVerified()
+            } catch (_: Exception) {
+                record("Не удалось подтвердить удаление настроек восстановления.", true)
             } finally {
                 release()
             }
