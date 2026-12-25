@@ -100,6 +100,8 @@ internal class SessionGeneration {
 
     val stopping get() = stoppingId == current
 
+    fun canConnect(id: Long, revoked: Boolean) = !revoked && stoppingId != id && current == id
+
     // Main looper only. A late reply cannot unmask a newer disconnect.
     fun finishStop(id: Long) {
         if (stoppingId == id) stoppingId = -1L
@@ -144,6 +146,21 @@ internal fun startOnNetwork(
     if (!current()) return false
     check(publish())
     return current()
+}
+
+// Network loss and binder revocation can precede delivery without advancing
+// the generation. Read both consent and status on the main looper.
+internal fun connectReply(
+    accepted: Boolean, error: String, current: () -> Boolean, status: () -> String,
+    success: (String) -> Unit, failure: (String) -> Unit
+): Runnable = Runnable {
+    val result = if (accepted && current()) status() else null
+    // A binder revoke can also arrive while status is being encoded.
+    when {
+        !current() -> failure("Подключение отменено.")
+        result == null -> failure(error)
+        else -> success(result)
+    }
 }
 
 /** Ignore redundant network callbacks that would postpone a queued retry. */

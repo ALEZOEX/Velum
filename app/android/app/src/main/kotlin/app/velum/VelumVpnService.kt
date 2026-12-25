@@ -367,13 +367,13 @@ class VelumVpnService : VpnService() {
             snapshot = Snapshot("connecting")
         }
         worker.execute {
-            if (!current(id)) {
+            if (!canConnect(id)) {
                 main.post { command?.reply?.error("vpn_error", "Подключение отменено.", null) }
                 return@execute
             }
             val body = command?.request ?: runCatching { saved.read() }.getOrNull()
             if (body == null) {
-                if (current(id)) {
+                if (canConnect(id)) {
                     snapshot = Snapshot("error", "Откройте Velum и выберите профиль.")
                     stopFailedRequest(id)
                 }
@@ -385,6 +385,8 @@ class VelumVpnService : VpnService() {
     }
 
     private fun current(id: Long) = owner === this && id == generation.current
+
+    private fun canConnect(id: Long) = owner === this && generation.canConnect(id, revokePending)
 
     private fun stopFailedRequest(id: Long) {
         // An ignored STOP or duplicate Always-on start can advance Android's
@@ -398,7 +400,7 @@ class VelumVpnService : VpnService() {
         observed?.cancel(false)
         observed = worker.schedule({
             retry.clearDeadline()
-            if (current(id) && !revokePending && !generation.stopping) {
+            if (canConnect(id)) {
                 desired?.let { applyRequest(it.body, id, null) }
             }
         }, seconds, TimeUnit.SECONDS)
@@ -426,10 +428,10 @@ class VelumVpnService : VpnService() {
         // A corrupt saved request cannot recover by waiting for a network.
         // Leave the profile picker usable, including under Always-on.
         var retryable = false
-        var response: String? = null
+        var accepted = false
         var message = "Проверьте адрес сервера и параметры профиля."
         try {
-            if (!current(id) || revokePending) return
+            if (!canConnect(id)) return
             if (tunnel == null) {
                 // A sticky restore has no Activity to request consent. A
                 // revoked grant cannot be repaired by network callbacks.
@@ -478,7 +480,7 @@ class VelumVpnService : VpnService() {
                 requestDns.cancel(true)
             }
             val ip = addresses.firstOrNull { it == previous?.ip } ?: addresses.first()
-            if (!current(id)) return
+            if (!canConnect(id)) return
             // DNS may have blocked while an installed package was replaced.
             checkingApps = true
             scope.validate(apps)
@@ -493,7 +495,7 @@ class VelumVpnService : VpnService() {
             retryable = false
             check(VpnEngine.prepare(bytes, ip, name, index, link.mtu))
             retryable = true
-            if (!current(id)) return
+            if (!canConnect(id)) return
             if (tunnel == null) snapshot = Snapshot("connecting")
             message = "Android не создал VPN-интерфейс. Проверьте разрешение и постоянный VPN."
             val mtu = settings.optInt("mtu", 1400)
@@ -519,6 +521,7 @@ class VelumVpnService : VpnService() {
                 checkingApps = true
                 apps.applyTo(builder)
                 checkingApps = false
+                if (!canConnect(id)) return
                 val fd = builder.establish() ?: run {
                     // Permission may have changed during DNS or preparation.
                     retryable = VpnService.prepare(this) == null
@@ -537,7 +540,7 @@ class VelumVpnService : VpnService() {
                 fd
             }
             message = "Не удалось запустить VPN."
-            val started = startOnNetwork(current = { current(id) && !revokePending }, start = {
+            val started = startOnNetwork(current = { canConnect(id) }, start = {
                 replaced = true
                 if (existing != null) {
                     snapshot = Snapshot("reconnecting", fingerprint = desired?.fingerprint.orEmpty())
@@ -553,7 +556,7 @@ class VelumVpnService : VpnService() {
             val state = Snapshot("running", "", candidate.fingerprint, SystemClock.elapsedRealtime(), startTraffic())
             message = "Не удалось сохранить параметры восстановления."
             val forget = { revokePending || generation.forgotten(id) }
-            if (!candidate.persist(saved, forget) { current(id) }) return
+            if (!candidate.persist(saved, forget) { canConnect(id) }) return
             active = Active(body, network, ip, index, state)
             desired = candidate
             retry.resetBackoff()
@@ -561,9 +564,9 @@ class VelumVpnService : VpnService() {
             record("VPN-интерфейс запущен")
             notifyState("Туннель активен")
             schedule(60)
-            response = status()
+            accepted = true
         } catch (_: Exception) {
-            if (!current(id)) return
+            if (!canConnect(id)) return
             if (replaced) stopEngine()
             if (checkingApps) {
                 message = "Список приложений изменился. Отключите VPN и заново выберите приложения."
@@ -602,14 +605,11 @@ class VelumVpnService : VpnService() {
             if (VpnEngine.loaded) VpnEngine.close(false)
             // The newer command owns teardown. Keep the TUN until that command
             // runs, even if cancellation raced the native handoff.
-            if (replaced && (!current(id) || revokePending)) stopEngine()
+            if (replaced && !canConnect(id)) stopEngine()
             if (reply != null) {
-                val result = response
-                val error = if (current(id)) message else "Подключение отменено."
-                main.post {
-                    if (result != null && current(id)) reply.success(result)
-                    else reply.error("vpn_error", if (result != null) "Подключение отменено." else error, null)
-                }
+                main.post(connectReply(accepted, message, current = { canConnect(id) },
+                    status = { status() }, success = reply::success,
+                    failure = { reply.error("vpn_error", it, null) }))
             }
         }
     }

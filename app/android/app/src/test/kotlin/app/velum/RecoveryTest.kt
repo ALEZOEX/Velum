@@ -4,6 +4,7 @@ package app.velum
 fun main() {
     lostNetworkAndReturn()
     publishAfterNativeStart()
+    delayedConnectReply()
     rejectedStartKeepsRetry()
     bindingFollowsTunnel()
 
@@ -161,4 +162,40 @@ private fun publishAfterNativeStart() {
     check(!activate(cancelAt = 2))
     check(runCatching { activate(startOk = false) }.isFailure && events == listOf("start"))
     check(runCatching { activate(publishOk = false) }.isFailure)
+}
+
+private fun delayedConnectReply() {
+    val generation = SessionGeneration()
+    val id = generation.advance()
+    var revoked = false
+    var state = "running"
+    val replies = mutableListOf<String>()
+    fun queued(accepted: Boolean = true, duringStatus: () -> Unit = {}) = connectReply(
+        accepted, "invalid", current = { generation.canConnect(id, revoked) },
+        status = { state.also { duringStatus() } },
+        success = { replies.add(it) }, failure = { replies.add("error:$it") }
+    )
+    queued().run()
+    queued(false).run()
+    check(replies == listOf("running", "error:invalid"))
+
+    // The session worker can detach a lost network before the main looper
+    // returns the connection result, without changing the generation.
+    val lost = queued()
+    state = "reconnecting"
+    lost.run()
+    check(replies.last() == "reconnecting")
+
+    // Binder notification precedes the posted onRevoke cleanup.
+    state = "running"
+    val revokedBeforeDelivery = queued { error("Do not read a revoked session") }
+    val replaced = queued()
+    queued { revoked = true }.run()
+    check(replies.last() == "error:Подключение отменено.")
+    revokedBeforeDelivery.run()
+    check(replies.last() == "error:Подключение отменено.")
+    generation.advance()
+    revoked = false
+    replaced.run()
+    check(replies.size == 6 && replies.last() == "error:Подключение отменено.")
 }
