@@ -212,8 +212,14 @@ private fun failedClearStillReleasesAndReplies() {
             replies++
         }
         check(generation.forgotten(active) && generation.stopping && !released)
+        val stopped = generation.current
+        check(!generation.canConnect(stopped, false))
         pending.removeFirst().run()
         check(!generation.stopping && released && replies == 1 && disk.clears == 1)
+        // A callback captured during cleanup must stay invalid after its completion.
+        check(!generation.canConnect(active, false) && !generation.canConnect(stopped, false))
+        val fresh = generation.advance()
+        check(!generation.canConnect(fresh, true) && generation.canConnect(fresh, false))
     }
 }
 
