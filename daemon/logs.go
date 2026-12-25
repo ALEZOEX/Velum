@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,12 +27,20 @@ type logBuffer struct {
 }
 
 var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-var linkSecret = regexp.MustCompile(`(?i)(wireguard|vless|vmess|ss|trojan|hysteria2|hy2|socks5?)://[^\s]+`)
+var linkSecret = regexp.MustCompile(`(?i)(https?|wireguard|vless|vmess|ss|trojan|hysteria2|hy2|socks5?)://[^\s"]+`)
+var authSecret = regexp.MustCompile(`(?i)\b(Bearer|Basic)[ \t]+[^\s"]+`)
+
+// Cover WireGuard IPC assignments and quoted Xray JSON even when the
+// corresponding credentials are absent from the active profile.
+var fieldSecret = regexp.MustCompile(`(?i)(\b(?:private_?key|pre_?shared_?key|public_?key|short_?id|pass(?:word)?|user(?:name)?|uuid)["']?[ \t]*[:=][ \t]*)` +
+	`(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\S+)`)
 
 func (l *logBuffer) setSecrets(values []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.secrets = values
+	// Replacing a username first can expose the rest of a longer password.
+	l.secrets = slices.Clone(values)
+	slices.SortFunc(l.secrets, func(a, b string) int { return len(b) - len(a) })
 	l.pending = ""
 	l.discard = false
 }
@@ -42,14 +51,23 @@ func collectSecrets(cfg map[string]any, uri, apiSecret string) []string {
 		switch value := v.(type) {
 		case map[string]any:
 			for k, v := range value {
-				if k == "password" || k == "uuid" || k == "public_key" || k == "private_key" || k == "pre_shared_key" || k == "username" || k == "id" || k == "pass" || k == "publicKey" || k == "privateKey" || k == "shortId" {
+				switch k {
+				case "password", "uuid", "public_key", "private_key", "pre_shared_key", "username", "id", "user", "pass", "publicKey", "privateKey", "shortId", "short_id":
 					if text, ok := v.(string); ok && len(text) >= 4 {
 						result = append(result, text)
+						// Cores can render compact or uppercase IDs as canonical UUIDs.
+						if k == "id" || k == "uuid" {
+							id := strings.ToLower(strings.ReplaceAll(text, "-", ""))
+							if len(id) == 32 {
+								result = append(result, id, id[:8]+"-"+id[8:12]+"-"+id[12:16]+"-"+id[16:20]+"-"+id[20:])
+							}
+						}
 						// The WireGuard IPC setup diagnostic in sing-box 1.12
 						// includes key bytes in hex rather than original Base64.
 						if k == "private_key" || k == "pre_shared_key" || k == "public_key" {
 							if data, err := base64.StdEncoding.DecodeString(text); err == nil && len(data) == 32 {
-								result = append(result, hex.EncodeToString(data))
+								ipc := hex.EncodeToString(data)
+								result = append(result, ipc, strings.ToUpper(ipc))
 								clear(data)
 							}
 						}
@@ -69,11 +87,14 @@ func collectSecrets(cfg map[string]any, uri, apiSecret string) []string {
 func (l *logBuffer) clean(value string) string {
 	value = ansi.ReplaceAllString(value, "")
 	value = linkSecret.ReplaceAllString(value, "[скрытая ссылка]")
+	value = authSecret.ReplaceAllString(value, "${1} [скрыто]")
 	for _, secret := range l.secrets {
 		if len(secret) >= 4 {
 			value = strings.ReplaceAll(value, secret, "[скрыто]")
 		}
 	}
+	// Match complete known passwords before parsing unquoted fields with spaces.
+	value = fieldSecret.ReplaceAllString(value, "${1}[скрыто]")
 	if len(value) > 2048 {
 		value = value[:2048] + "…"
 	}
