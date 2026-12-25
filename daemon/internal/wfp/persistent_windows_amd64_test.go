@@ -308,7 +308,13 @@ func TestHostedPersistentProbe(t *testing.T) {
 		t.Log(scanner.Text())
 	}
 	if !ready {
-		t.Fatalf("WFP owner did not publish: %v", scanner.Err())
+		if err := scanner.Err(); err != nil {
+			t.Fatalf("read WFP owner readiness: %v", err)
+		}
+		if err := errors.Join(cmd.Wait(), ctx.Err()); err != nil {
+			t.Fatalf("WFP owner exited before commit receipt: %v", err)
+		}
+		t.Fatal("WFP owner exited without a commit receipt")
 	}
 	checkHostedStage(t, "WFP_OWNER_ALIVE_BLOCKED", true)
 	alive()
