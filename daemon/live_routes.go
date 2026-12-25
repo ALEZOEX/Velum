@@ -3,10 +3,9 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"sort"
 	"strings"
 
-	"velum/daemon/geodata"
+	"velum/daemon/routediag"
 )
 
 // Never decode hosts, sockets or process paths from Clash metadata. Rule
@@ -14,11 +13,6 @@ import (
 type trackedRoute struct {
 	Rule   string   `json:"rule"`
 	Chains []string `json:"chains"`
-}
-type routeGroup struct {
-	Kind   string `json:"kind"`
-	Action string `json:"action"`
-	Count  int    `json:"count"`
 }
 
 func routeKind(rule string) string {
@@ -29,48 +23,27 @@ func routeKind(rule string) string {
 	if !ok {
 		return "unknown"
 	}
+	// ProtectMixedNames replays rules behind this exact guard. With no
+	// third condition it supplies the default route for named requests.
+	const named = "inbound=local && !(ip_version=4 || ip_version=6)"
+	if selector == named {
+		return "final"
+	}
+	selector = strings.TrimPrefix(selector, named+" && ")
+	// Desktop process paths can contain spaces.
 	key, value, _ := strings.Cut(selector, "=")
-	switch key {
-	case "rule_set":
-		if _, ok := geodata.Lookup(value); ok {
-			return value
-		}
-	case "domain":
-		return "domainExact"
-	case "domain_suffix":
-		return "domain"
-	case "process_name", "process_path":
+	if (key == "process_name" || key == "process_path") && value != "" {
 		return "process"
-	case "port", "port_range":
-		return "port"
-	case "ip_cidr":
-		return "cidr"
-	case "network", "protocol":
-		return "protocol"
 	}
-	return "unknown"
+	return routediag.Kind(selector)
 }
-func summarizeRoutes(items []trackedRoute) []routeGroup {
-	counts := map[[2]string]int{}
+
+func summarizeRoutes(items []trackedRoute) []routediag.Group {
+	counts := make(routediag.Counts)
 	for _, c := range items {
-		action := "unknown"
-		if len(c.Chains) == 1 && (c.Chains[0] == "direct" || c.Chains[0] == "proxy") {
-			action = c.Chains[0]
-		}
-		counts[[2]string{routeKind(c.Rule), action}]++
+		counts.Add(routeKind(c.Rule), c.Chains)
 	}
-	groups := make([]routeGroup, 0, len(counts))
-	for k, n := range counts {
-		groups = append(groups, routeGroup{k[0], k[1], n})
-	}
-	sort.Slice(groups, func(i, j int) bool {
-		a, b := groups[i], groups[j]
-		if a.Kind == b.Kind {
-			return a.Action < b.Action
-		}
-		return a.Kind < b.Kind
-	})
-	return groups
+	return counts.Entries()
 }
 
 // On-demand only. Reject responses from a replaced session, including

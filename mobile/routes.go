@@ -6,8 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sort"
-	"strings"
 	"sync/atomic"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -18,7 +16,7 @@ import (
 	"github.com/sagernet/sing-box/experimental/libbox"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
-	"velum/daemon/geodata"
+	"velum/daemon/routediag"
 )
 
 // libbox v1.12.12 creates a tracker for every service with a platform
@@ -63,60 +61,22 @@ func mobileRouteKind(rule adapter.Rule) string {
 	if rule == nil {
 		return "final"
 	}
-	key, value, _ := strings.Cut(rule.String(), "=")
-	switch key {
-	case "rule_set":
-		if _, ok := geodata.Lookup(value); ok {
-			return value
-		}
-	case "domain":
-		return "domainExact"
-	case "domain_suffix":
-		return "domain"
-	case "port", "port_range":
-		return "port"
-	case "ip_cidr":
-		return "cidr"
-	case "network", "protocol":
-		return "protocol"
-	}
-	return "unknown"
+	return routediag.Kind(rule.String())
 }
 
-type routeGroup struct {
-	Kind   string `json:"kind"`
-	Action string `json:"action"`
-	Count  int    `json:"count"`
-}
-
-// Only the fixed vocabulary below crosses JNI. Never marshal a tracker:
+// Only the fixed diagnostic vocabulary crosses JNI. Never marshal a tracker:
 // its normal JSON form includes destinations, process names and rule values.
 func mobileRoutes(manager *trafficontrol.Manager) []byte {
 	if manager == nil {
 		return nil
 	}
-	counts := make(map[[2]string]int)
+	counts := make(routediag.Counts)
 	for _, entry := range manager.Connections() {
 		if entry.OutboundType == C.TypeDNS {
 			continue
 		}
-		action := "unknown"
-		if len(entry.Chain) == 1 && (entry.Chain[0] == "direct" || entry.Chain[0] == "proxy") {
-			action = entry.Chain[0]
-		}
-		counts[[2]string{mobileRouteKind(entry.Rule), action}]++
+		counts.Add(mobileRouteKind(entry.Rule), entry.Chain)
 	}
-	entries := make([]routeGroup, 0, len(counts))
-	for k, n := range counts {
-		entries = append(entries, routeGroup{k[0], k[1], n})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		a, b := entries[i], entries[j]
-		if a.Kind == b.Kind {
-			return a.Action < b.Action
-		}
-		return a.Kind < b.Kind
-	})
-	result, _ := json.Marshal(map[string]any{"entries": entries})
+	result, _ := json.Marshal(map[string]any{"entries": counts.Entries()})
 	return result
 }

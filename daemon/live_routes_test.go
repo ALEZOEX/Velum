@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -53,5 +54,49 @@ func TestLiveRoutesOnlyAggregatesSameSession(t *testing.T) {
 	s.mu.Unlock()
 	if reply := get(true); reply.Code != 409 || strings.Contains(reply.Body.String(), "entries") {
 		t.Fatal("old session leaked")
+	}
+}
+
+func TestRouteKindsFromCore(t *testing.T) {
+	// ProtectMixedNames replays a selector for named mixed-inbound requests.
+	const named = "inbound=local && !(ip_version=4 || ip_version=6)"
+	for rule, want := range map[string]string{
+		"ip_cidr=192.0.2.8/32 => route(direct)":                          "ip",
+		"ip_cidr=2001:db8::8/128 => route(proxy)":                        "ip",
+		"ip_cidr=192.0.2.0/24 => route(proxy)":                           "cidr",
+		"ip_cidr=2001:db8::/64 => route(direct)":                         "cidr",
+		"ip_cidr=secret => route(direct)":                                "unknown",
+		"rule_set=geoip:ru => route(proxy)":                              "geoip:ru",
+		"rule_set=[geosite:telegram geosite:epicgames] => route(proxy)":  "unknown",
+		"rule_set=geosite:private => route(direct)":                      "unknown",
+		named + " && rule_set=geosite:epicgames => route(direct)":        "geosite:epicgames",
+		named + " && domain=private.example => route(proxy)":             "domainExact",
+		named + " => route(proxy)":                                       "final",
+		"inbound=private && rule_set=geosite:epicgames => route(direct)": "unknown",
+		"domain => route(proxy)":                                         "unknown",
+		"domain= => route(proxy)":                                        "unknown",
+		"domain=private.example || port=443 => route(proxy)":             "unknown",
+		"final": "final",
+		"":      "unknown",
+	} {
+		if got := routeKind(rule); got != want {
+			t.Errorf("routeKind(%q) = %q, want %q", rule, got, want)
+		}
+	}
+}
+
+func TestRouteActionRequiresOneKnownChainTag(t *testing.T) {
+	items := []trackedRoute{
+		{Rule: "final"},
+		{Rule: "domain=private.example => route(proxy)"},
+		{Rule: "domain=private.example => route(direct)", Chains: []string{"direct", "proxy"}},
+		{Rule: "domain=private.example => route(direct)", Chains: []string{"private"}},
+		{Rule: "domain=private.example => route(direct)", Chains: []string{"direct "}},
+		{Rule: "private=secret => route(proxy)", Chains: []string{"proxy"}},
+	}
+	got, err := json.Marshal(summarizeRoutes(items))
+	const want = `[{"kind":"domainExact","action":"unknown","count":4},{"kind":"final","action":"unknown","count":1},{"kind":"unknown","action":"proxy","count":1}]`
+	if err != nil || string(got) != want {
+		t.Errorf("unexpected summary: %s (%v)", got, err)
 	}
 }
