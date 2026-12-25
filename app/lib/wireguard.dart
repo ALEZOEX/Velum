@@ -21,36 +21,55 @@ bool isWireGuardText(String value) => RegExp(
 // Never accept the internal credential envelope as a share link. Only the
 // storage reader and the local validation response call this parser.
 Profile storedWireGuard(String raw) {
-  const invalid = FormatException('Повреждён профиль WireGuard.');
-  final uri = Uri.tryParse(raw);
-  if (uri == null ||
-      !raw.startsWith('wireguard://') ||
-      !uri.hasPort ||
-      uri.port < 1 ||
-      uri.port > 65535 ||
-      InternetAddress.tryParse(uri.host) == null ||
-      uri.userInfo.isNotEmpty ||
-      uri.hasQuery ||
-      uri.hasFragment ||
-      uri.path.length > 1 + (wireGuardLimit * 4 + 2) ~/ 3 ||
-      !RegExp(r'^/[a-zA-Z0-9_-]+$').hasMatch(uri.path) ||
-      raw != 'wireguard://${uri.authority}${uri.path}') {
-    throw invalid;
-  }
-  final profile = Profile(raw, 'WireGuard · ${uri.host}');
+  final envelope = _readWireGuard(raw);
+  final profile = Profile(raw, 'WireGuard · ${envelope.host}');
   return profile.copyWith(id: 'wg-${profile.fingerprint}');
 }
 
-String wireGuardConfig(String raw) {
+String wireGuardConfig(String raw) => _readWireGuard(raw).config;
+
+// Storage and backup restore must accept the same envelope. The local core
+// still checks all directives and matches Endpoint against the authority.
+({String host, String config}) _readWireGuard(String raw) {
+  const invalid = FormatException('Повреждён профиль WireGuard.');
   try {
-    final payload = Uri.parse(raw).path.substring(1);
+    final uri = Uri.parse(raw);
+    if (!raw.startsWith('wireguard://') ||
+        !uri.hasPort ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        uri.host.contains('%') ||
+        InternetAddress.tryParse(uri.host) == null ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.path.length > 1 + (wireGuardLimit * 4 + 2) ~/ 3 ||
+        !RegExp(r'^/[a-zA-Z0-9_-]+$').hasMatch(uri.path) ||
+        raw != 'wireguard://${uri.authority}${uri.path}') {
+      throw invalid;
+    }
+    final payload = uri.path.substring(1);
     final bytes = base64Url.decode(base64Url.normalize(payload));
     if (bytes.length > wireGuardLimit ||
         base64Url.encode(bytes).replaceAll('=', '') != payload) {
-      throw const FormatException();
+      throw invalid;
     }
-    return utf8.decode(bytes);
-  } catch (_) {
-    throw const FormatException('Повреждён профиль WireGuard.');
+    var config = utf8.decode(bytes);
+    if (!RegExp(
+      r'^[ \t]*\[Interface\]',
+      caseSensitive: false,
+      multiLine: true,
+    ).hasMatch(config)) {
+      throw invalid;
+    }
+    // utf8.decode consumes the BOM. Restore it so revalidation reproduces the
+    // exact URI and fingerprint stored by the original import.
+    if (bytes case [0xef, 0xbb, 0xbf, ...]) {
+      config = '\uFEFF$config';
+    }
+    return (host: uri.host, config: config);
+  } on FormatException {
+    // URI and decoder exceptions can contain the original input as source.
+    throw invalid;
   }
 }

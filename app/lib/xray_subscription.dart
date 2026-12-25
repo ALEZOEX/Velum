@@ -84,15 +84,20 @@ String _link(Object? row) {
   _fields(out, 'tag remarks name protocol settings streamSettings mux');
   _require(out['protocol'] == 'vless');
   if (out['mux'] != null) _require((out['mux'] as _Object)['enabled'] == false);
-  final settings = _fields(out['settings'], 'vnext');
-  final peer = _fields(
-    (settings['vnext'] as List).single,
-    'address port users',
-  );
-  final user = _fields(
-    (peer['users'] as List).single,
-    'id encryption flow email level',
-  );
+  // Xray also accepts one endpoint and user directly in settings. Keep the
+  // two forms exclusive so an address or credential cannot shadow another.
+  const userFields = 'id encryption flow email level';
+  final settings = out['settings'] as _Object;
+  final _Object peer;
+  final _Object user;
+  if (settings.containsKey('vnext')) {
+    _fields(settings, 'vnext');
+    peer = _fields((settings['vnext'] as List).single, 'address port users');
+    user = _fields((peer['users'] as List).single, userFields);
+  } else {
+    peer = _fields(settings, 'address port $userFields');
+    user = peer;
+  }
   final id = _text(user['id']);
   _require(
     RegExp(
