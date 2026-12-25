@@ -67,56 +67,70 @@ func (s *Store) Installed(ctx context.Context, id string) bool {
 	return err == nil
 }
 
-// Load never downloads. An explicitly approved predecessor remains usable
-// while a new pin is absent, including during a failed or cancelled upgrade.
+// Load never downloads. If a target is missing, use the newest installed,
+// explicitly approved revision. Never skip a corrupt or unsafe file.
 func (s *Store) Load(ctx context.Context, id string) (Set, error) {
 	src, ok := lookup(id)
 	if !ok {
 		return Set{}, ErrUnknown
 	}
-	set, _, err := s.active(ctx, src, previousCatalog[id])
+	set, _, err := s.active(ctx, src, previousCatalog[id]...)
 	return set, err
 }
 
-func (s *Store) active(ctx context.Context, current, previous source) (Set, Entry, error) {
-	set, err := s.load(ctx, current)
-	// A present but corrupt or unsafe current file must not cause a downgrade.
-	if err == ErrNotInstalled && previous.ID == current.ID &&
-		previous.Version != current.Version && previous.SHA256 != current.SHA256 {
-		current = previous
-		set, err = s.load(ctx, current)
+func (s *Store) active(ctx context.Context, current source, previous ...source) (Set, Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return Set{}, Entry{}, err
+	}
+	src, data, err := s.read(ctx, current, previous)
+	if ctx.Err() != nil {
+		return Set{}, Entry{}, ctx.Err()
 	}
 	if err != nil {
 		return Set{}, Entry{}, err
 	}
-	return set, current.Entry, nil
-}
-
-func (s *Store) load(ctx context.Context, src source) (Set, error) {
-	if err := ctx.Err(); err != nil {
-		return Set{}, err
-	}
-	if s == nil {
-		return Set{}, ErrCache
-	}
-	data, err := s.read(src)
-	if err != nil {
-		return Set{}, err
-	}
 	set, err := src.parse(data)
 	if ctx.Err() != nil {
-		return Set{}, ctx.Err()
+		return Set{}, Entry{}, ctx.Err()
 	}
+	if err != nil {
+		return Set{}, Entry{}, err
+	}
+	return set, src.Entry, nil
+}
+
+// An update checks only the exact target. A usable predecessor must never
+// suppress the requested upgrade.
+func (s *Store) load(ctx context.Context, src source) (Set, error) {
+	set, _, err := s.active(ctx, src)
 	return set, err
 }
 
-func (s *Store) read(src source) ([]byte, error) {
+// Select and read one file under a single lock, so publication cannot split
+// the lookup across revisions. Parsing the private copy needs no lock.
+func (s *Store) read(ctx context.Context, current source, previous []source) (source, []byte, error) {
 	cacheFiles.RLock()
 	defer cacheFiles.RUnlock()
 	if !s.safeDir() {
-		return nil, ErrCache
+		return source{}, nil, ErrCache
 	}
-	return readPrivate(filepath.Join(s.dir, src.SHA256+".json"), src.Size)
+	candidate := current
+	for {
+		if err := ctx.Err(); err != nil {
+			return source{}, nil, err
+		}
+		if !candidate.validPin() {
+			return source{}, nil, ErrInvalid
+		}
+		data, err := readPrivate(filepath.Join(s.dir, candidate.SHA256+".json"), candidate.Size)
+		if err != ErrNotInstalled || len(previous) == 0 {
+			return candidate, data, err
+		}
+		candidate, previous = previous[0], previous[1:]
+		if candidate.ID != current.ID || candidate.Version == current.Version || candidate.SHA256 == current.SHA256 {
+			return source{}, nil, ErrInvalid
+		}
+	}
 }
 
 func readPrivate(name string, size int) ([]byte, error) {
@@ -275,6 +289,9 @@ func (s *Store) fetch(ctx context.Context, src source) ([]byte, error) {
 		return nil, ErrDownload
 	}
 	defer resp.Body.Close()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Encoding") != "" {
 		return nil, ErrDownload
 	}

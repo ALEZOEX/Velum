@@ -47,9 +47,9 @@ func report(t *testing.T, data []byte) inventoryItem {
 	return response.Entries[0]
 }
 
-func localItem(t *testing.T, s *Store, next, old source) inventoryItem {
+func localItem(t *testing.T, s *Store, next source, previous ...source) inventoryItem {
 	t.Helper()
-	data, err := s.manage(t.Context(), "", []source{next}, map[string]source{next.ID: old})
+	data, err := s.manage(t.Context(), "", []source{next}, history{next.ID: previous})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestApprovedUpgrade(t *testing.T) {
 	done := make(chan result, 4)
 	for range cap(done) {
 		go func() {
-			data, err := s.manage(ctx, next.ID, []source{next}, map[string]source{next.ID: old})
+			data, err := s.manage(ctx, next.ID, []source{next}, history{next.ID: {old}})
 			done <- result{data, err}
 		}()
 	}
@@ -165,7 +165,7 @@ func TestFailedUpgradeKeepsPreviousPin(t *testing.T) {
 				}
 				return reply(body), nil
 			})
-			data, err := s.manage(ctx, next.ID, []source{next}, map[string]source{next.ID: old})
+			data, err := s.manage(ctx, next.ID, []source{next}, history{next.ID: {old}})
 			if data != nil || !errors.Is(err, test.want) {
 				t.Fatalf("upgrade result: %v %s", err, data)
 			}
@@ -185,10 +185,14 @@ func TestNoImplicitDowngradeOrDiscovery(t *testing.T) {
 	s, next, old := migration(t)
 	other := old
 	other.ID = "geosite:other"
-	for _, untrusted := range []source{{}, other} {
-		item := localItem(t, s, next, untrusted)
-		if item.Installed || item.UpdateAvailable || item.InstalledVersion != "" || item.InstalledSHA256 != "" {
-			t.Fatal("adopted unknown or cross-dataset predecessor")
+	sameRevision, malformed, missing := old, old, old
+	sameRevision.Version = next.Version
+	malformed.Version = "moving-branch"
+	missing.SHA256 = ""
+	for _, untrusted := range []source{other, sameRevision, malformed, missing} {
+		item := localItem(t, s, next, untrusted, old)
+		if item != (inventoryItem{Entry: next.Entry, LocalError: "invalid"}) {
+			t.Fatalf("invalid history did not stop selection: %+v", item)
 		}
 	}
 	path := filepath.Join(s.dir, next.SHA256+".json")
@@ -280,8 +284,8 @@ func TestInterruptedPublication(t *testing.T) {
 
 func TestManageQueueCancellation(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "cache")
-	manageSlot <- struct{}{}
-	defer func() { <-manageSlot }()
+	updateSlot <- struct{}{}
+	defer func() { <-updateSlot }()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if data, err := Manage(ctx, dir, "geosite:telegram"); err != context.Canceled || data != nil {
@@ -289,5 +293,150 @@ func TestManageQueueCancellation(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("cancelled request touched the cache")
+	}
+}
+
+func TestSkippedReleases(t *testing.T) {
+	s, target, oldest := migration(t)
+	const body = `{"version":3,"rules":[{"domain_suffix":["example.org"],"domain_regex":["^cdn[0-9]+[.]example[.]org$"]}]}`
+	middle := fixture(target.ID, []byte(body), 2, oldest.probe)
+	middle.Version = strings.Repeat("b", 40)
+	middle.regex = []string{"^cdn[0-9]+[.]example[.]org$"}
+	previous := history{target.ID: {middle, oldest}}
+	check := func(want source) {
+		t.Helper()
+		got := localItem(t, s, target, previous[target.ID]...)
+		if !got.Installed || got.InstalledVersion != want.Version || got.InstalledSHA256 != want.SHA256 ||
+			got.UpdateAvailable != (want.Version != target.Version) || got.LocalError != "" {
+			t.Fatalf("inventory %+v, want %s", got, want.Version)
+		}
+	}
+	// The user skipped the middle release. A revoked oldest pin is invisible.
+	check(oldest)
+	if got := localItem(t, s, target, middle); got.Installed || got.LocalError != "" {
+		t.Fatalf("unexpected adoption of an omitted pin: %+v", got)
+	}
+	if err := s.publish(t.Context(), middle, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	check(middle)
+	if set, _, err := s.active(t.Context(), target, middle, oldest); err != nil ||
+		len(set.DomainRegex) != 1 || set.DomainRegex[0] != middle.regex[0] {
+		t.Fatalf("wrong policy for intermediate revision: %+v, %v", set, err)
+	}
+	wrongPolicy := middle
+	wrongPolicy.regex = target.regex
+	if got := localItem(t, s, target, wrongPolicy, oldest); got.Installed || got.LocalError != "invalid" {
+		t.Fatalf("adopted mismatched expressions or downgraded: %+v", got)
+	}
+	var calls int
+	s.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.String() != target.url() {
+			t.Fatalf("downloaded a predecessor: %s", req.URL)
+		}
+		if calls == 1 {
+			return reply(nextBody[:len(nextBody)/2]), nil
+		}
+		return reply(nextBody), nil
+	})
+	if data, err := s.manage(t.Context(), target.ID, []source{target}, previous); err != ErrIntegrity || data != nil {
+		t.Fatalf("truncated upgrade: %s %v", data, err)
+	}
+	check(middle)
+	if _, err := s.manage(t.Context(), target.ID, []source{target}, previous); err != nil {
+		t.Fatal(err)
+	}
+	check(target)
+	for _, prior := range previous[target.ID] {
+		if _, err := s.load(t.Context(), prior); err != nil {
+			t.Fatalf("lost prior release %s: %v", prior.Version, err)
+		}
+	}
+	// An unchanged source in a different commit already satisfies its pin.
+	sameBytes := target
+	sameBytes.Version = strings.Repeat("c", 40)
+	if err := s.update(t.Context(), sameBytes); err != nil || calls != 2 {
+		t.Fatalf("cache hit: err %v, downloads %d", err, calls)
+	}
+	if got := localItem(t, s, sameBytes); got.InstalledVersion != sameBytes.Version || got.UpdateAvailable {
+		t.Fatalf("unchanged source reported stale: %+v", got)
+	}
+}
+
+func TestBrokenIntermediatePreventsDowngrade(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		want error
+		code string
+	}{
+		{"wrong digest", ErrIntegrity, "integrity"},
+		{"unsafe cache entry", ErrCache, "cache"},
+		{"wrong probe", ErrInvalid, "invalid"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, target, oldest := migration(t)
+			body := strings.Replace(nextBody, "next.", "previous.", 1)
+			middle := fixture(target.ID, []byte(body), 2, target.probe)
+			middle.Version = strings.Repeat("b", 40)
+			path := filepath.Join(s.dir, middle.SHA256+".json")
+			var err error
+			switch test.want {
+			case ErrIntegrity:
+				err = os.WriteFile(path, []byte(strings.ToUpper(body)), 0600)
+			case ErrCache:
+				err = os.Mkdir(path, 0700)
+			case ErrInvalid:
+				middle.probe = "wrong.example.org"
+				err = os.WriteFile(path, []byte(body), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.active(t.Context(), target, middle, oldest); err != test.want {
+				t.Fatalf("lookup: got %v, want %v", err, test.want)
+			}
+			got := localItem(t, s, target, middle, oldest)
+			if got != (inventoryItem{Entry: target.Entry, LocalError: test.code}) {
+				t.Fatalf("unexpected inventory: %+v", got)
+			}
+			if _, err := s.load(t.Context(), oldest); err != nil {
+				t.Fatalf("lost older file: %v", err)
+			}
+		})
+	}
+}
+
+func TestManageInventoryDuringDownload(t *testing.T) {
+	s := storeFor(t)
+	target := catalog[0]
+	path := filepath.Join(s.dir, target.SHA256+".json")
+	if err := os.WriteFile(path, []byte("damaged local payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A stalled download owns the update slot, not the local file lock.
+	updateSlot <- struct{}{}
+	defer func() { <-updateSlot }()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	data, err := Manage(ctx, s.dir, "")
+	if err != nil {
+		t.Fatalf("inventory blocked behind download: %v", err)
+	}
+	if bytes.Contains(data, []byte(s.dir)) || bytes.Contains(data, []byte("damaged local payload")) {
+		t.Fatal("local cache details exposed by inventory")
+	}
+	var report struct{ Entries []inventoryItem }
+	if err := json.Unmarshal(data, &report); err != nil || len(report.Entries) != len(catalog) {
+		t.Fatalf("inventory: %v, %d entries", err, len(report.Entries))
+	}
+	for i, entry := range report.Entries {
+		want := inventoryItem{Entry: catalog[i].Entry}
+		if entry.ID == target.ID {
+			want.LocalError = "integrity"
+		}
+		if entry != want {
+			t.Fatalf("unexpected status: %+v", entry)
+		}
 	}
 }

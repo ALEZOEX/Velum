@@ -323,3 +323,21 @@ func TestTransportPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUpdateCancellationTakesPrecedenceOverHTTPStatus(t *testing.T) {
+	s, src := storeFor(t), sampleSource()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.client.Transport = transport(func(*http.Request) (*http.Response, error) {
+		cancel()
+		res := reply("upstream diagnostic")
+		res.StatusCode = http.StatusServiceUnavailable
+		return res, nil
+	})
+	if err := s.update(ctx, src); err != context.Canceled {
+		t.Fatalf("cancelled response: %v", err)
+	}
+	if _, err := s.load(t.Context(), src); err != ErrNotInstalled {
+		t.Fatal("cancelled response installed")
+	}
+}

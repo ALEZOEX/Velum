@@ -13,7 +13,8 @@ import (
 
 // Use an isolated synthetic pin to exercise validation after the digest check.
 func fixture(id string, body []byte, count int, probe string) source {
-	return source{Entry{id, Version, fmt.Sprintf("%x", sha256.Sum256(body)), len(body), count}, probe}
+	current, _ := lookup(id)
+	return source{Entry{id, Version, fmt.Sprintf("%x", sha256.Sum256(body)), len(body), count}, probe, current.regex}
 }
 
 func TestParse(t *testing.T) {
@@ -144,11 +145,12 @@ func TestRejectedNamesAndCIDRs(t *testing.T) {
 }
 
 func TestApprovedExpressionsStayBoundToDataset(t *testing.T) {
-	for id, expressions := range approvedRegex {
+	for _, src := range catalog {
+		id, expressions := src.ID, src.regex
+		if len(expressions) == 0 {
+			continue
+		}
 		t.Run(id, func(t *testing.T) {
-			if _, ok := Lookup(id); !ok || len(expressions) == 0 {
-				t.Fatal("regular expression policy without source")
-			}
 			check := func(target string, regex []string, want error) {
 				t.Helper()
 				rule := Set{DomainSuffix: []string{"fixture.test"}, DomainRegex: regex}
