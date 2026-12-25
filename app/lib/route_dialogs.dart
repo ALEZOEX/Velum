@@ -161,6 +161,7 @@ Future<RouteRule?> editRouteRule(
 
         final hints = {
           'domain': 'example.org',
+          'domainExact': 'api.example.org',
           'ip': '192.0.2.1',
           'cidr': '192.0.2.0/24',
           'port': '443 или 1000-1100',
@@ -212,6 +213,10 @@ Future<RouteRule?> editRouteRule(
               action,
               (v) => refresh(() => action = v),
             ),
+            if (type == 'domainExact')
+              const Text(
+                'Только указанное имя. Поддомены и соседние узлы продолжат проверяться по остальным правилам.',
+              ),
             if (type == 'protocol')
               const Text(
                 'TCP и UDP сопоставляются по транспорту. Остальные протоколы ядро определяет по трафику. DNS перехватывается раньше правил.',

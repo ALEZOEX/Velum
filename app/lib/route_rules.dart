@@ -7,6 +7,7 @@ typedef RouteCatalog = Map<String, Set<String>>;
 
 const routeTypes = {
   'domain': 'Домен и поддомены',
+  'domainExact': 'Точный домен',
   'cidr': 'Сеть CIDR',
   'ip': 'IP-адрес',
   'port': 'Порт или диапазон',
@@ -49,6 +50,8 @@ bool _validProcess(String value) {
         caseSensitive: false,
       ).hasMatch(value);
 }
+
+bool isDomainRule(String? type) => type == 'domain' || type == 'domainExact';
 
 String _domain(String value) {
   final name = value.toLowerCase().replaceFirst(RegExp(r'^\.'), '');
@@ -136,6 +139,12 @@ RouteRule validateRouteRule(
   }
   switch (type) {
     case 'domain':
+    case 'domainExact':
+      if (type == 'domainExact' && value.startsWith('.')) {
+        throw const FormatException(
+          'Введите точный домен без начальной точки.',
+        );
+      }
       value = _domain(value);
     case 'ip':
     case 'cidr':
@@ -188,9 +197,11 @@ class _Criterion {
           a.start <= b.start &&
           a.end >= b.end;
     }
+    if (type == 'domain' && isDomainRule(other.type)) {
+      return other.value == value || other.value.endsWith('.$value');
+    }
     if (type != other.type) return false;
     return switch (type) {
-      'domain' => other.value == value || other.value.endsWith('.$value'),
       // sing-box compares process_name with the basename of ProcessPath.
       'process' when !value.startsWith('/') =>
         other.value.split('/').last == value,
@@ -234,6 +245,7 @@ List<String?> routeWarnings(
   void Function(int index, String message)? onPartialConflict,
 }) {
   final criteria = rules.map(_Criterion.rule).toList();
+  final reachableDomains = <int>{};
   // Matching cannot change between adjacent boundaries. Track the first
   // matching row for each segment, at most two boundaries per rule.
   final owners = <int, Map<BigInt, int?>>{};
@@ -285,6 +297,7 @@ List<String?> routeWarnings(
         return 'Не сработает. Весь диапазон уже покрывают правила $numbers$more.';
       }
     }
+    int? narrower;
     for (var j = 0; j < i; j++) {
       if (criteria[j].covers(criteria[i])) {
         if (rules[j]['action'] == rules[i]['action'] &&
@@ -293,6 +306,20 @@ List<String?> routeWarnings(
         }
         return 'Не сработает. Раньше совпадёт правило №${j + 1} · ${routeActions[rules[j]['action']]}';
       }
+      if (criteria[i].type == 'domain' &&
+          narrower == null &&
+          reachableDomains.contains(j) &&
+          rules[j]['action'] != rules[i]['action'] &&
+          criteria[i].covers(criteria[j])) {
+        narrower = j;
+      }
+    }
+    if (isDomainRule(criteria[i].type)) reachableDomains.add(i);
+    if (narrower != null) {
+      onPartialConflict?.call(
+        i,
+        'Частичное пересечение. Для части имён раньше совпадёт правило №${narrower + 1} · ${routeActions[rules[narrower]['action']]}',
+      );
     }
     return null;
   });
@@ -303,7 +330,7 @@ List<String?> routeWarnings(
 String previewDns(List<RouteRule> rules, String domain) {
   final query = _Criterion.rule(
     validateRouteRule({
-      'type': 'domain',
+      'type': 'domainExact',
       'action': 'proxy',
       'value': domain,
     }, android: false),
@@ -314,7 +341,7 @@ String previewDns(List<RouteRule> rules, String domain) {
       return 'DNS · нужен GeoSite «${rule['value']}» из правила №$number. '
           'Симуляция не читает содержимое базы.';
     }
-    if (rule['type'] != 'domain' || !_Criterion.rule(rule).covers(query)) {
+    if (!isDomainRule(rule['type']) || !_Criterion.rule(rule).covers(query)) {
       continue;
     }
     final path = switch (rule['action']) {
@@ -340,7 +367,7 @@ String previewRoute(
 }) {
   final probes = <_Criterion>[];
   for (final entry in [
-    ('domain', domain),
+    ('domainExact', domain),
     ('ip', ip),
     ('port', port),
     ('protocol', transport),
@@ -365,7 +392,7 @@ String previewRoute(
     throw const FormatException('Укажите хотя бы один параметр соединения.');
   }
   String? missingField(_Criterion criterion) => switch (criterion.type) {
-    'domain' when domain.trim().isEmpty => 'домен',
+    'domain' || 'domainExact' when domain.trim().isEmpty => 'домен',
     'ip' || 'cidr' when ip.trim().isEmpty => 'IP-адрес',
     'port' when port.trim().isEmpty => 'порт',
     'protocol' when const {'tcp', 'udp'}.contains(criterion.value) =>

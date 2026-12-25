@@ -69,7 +69,9 @@ func mobileRouteKind(rule adapter.Rule) string {
 		if _, ok := geodata.Lookup(value); ok {
 			return value
 		}
-	case "domain", "domain_suffix":
+	case "domain":
+		return "domainExact"
+	case "domain_suffix":
 		return "domain"
 	case "port", "port_range":
 		return "port"

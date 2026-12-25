@@ -797,8 +797,72 @@ void main() {
     },
   );
 
+  test('Happ full: round-trip preserves exact match and group order', () {
+    final input = _link(
+      'happ',
+      jsonEncode({
+        ..._empty(),
+        'RouteOrder': 'proxy-direct-block',
+        'ProxySites': ['full:Login.example.org'],
+        'DirectSites': ['domain:example.org', 'full:other.test'],
+      }),
+    );
+    final imported = importRouting(input, android: true);
+    expect(
+      imported.rules.first,
+      _rule('proxy', 'domainExact', 'login.example.org'),
+    );
+    expect(
+      previewRoute(imported.rules, domain: 'login.example.org'),
+      contains('Через прокси'),
+    );
+    expect(
+      previewRoute(imported.rules, domain: 'child.login.example.org'),
+      contains('Напрямую'),
+    );
+    expect(
+      previewRoute(imported.rules, domain: 'child.other.test'),
+      contains('Через прокси'),
+    );
+    final link = exportHapp(imported, header: true);
+    expect(_payload(link)['ProxySites'], ['full:login.example.org']);
+    expect(_payload(link)['DirectSites'], [
+      'domain:example.org',
+      'full:other.test',
+    ]);
+    expect(importRouting(link, android: false).rules, imported.rules);
+    expect(() => exportIncy(imported), throwsFormatException);
+    expect(
+      () => importRouting(
+        _link(
+          'incy',
+          jsonEncode({
+            ..._empty(),
+            'DirectSites': ['full:example.org'],
+          }),
+        ),
+        android: false,
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => importRouting(
+        _link(
+          'happ',
+          jsonEncode({
+            ..._empty(),
+            'ProxySites': ['full:example.org'],
+            'DirectSites': ['domain:example.org'],
+          }),
+        ),
+        android: false,
+      ),
+      throwsFormatException,
+    );
+  });
+
   test(
-    'Only literal domain suffixes and unambiguous addresses are transferable',
+    'Only explicit literal domain selectors and unambiguous addresses transfer',
     () {
       for (final value in [
         'example.org',
@@ -806,7 +870,12 @@ void main() {
         'domain:*.example.org',
         'domain: test.invalid',
         'domain:пример.рф',
-        'full:example.org',
+        'full:',
+        'full:.example.org',
+        'full:example.org.',
+        'full:*.example.org',
+        'full:https://example.org',
+        'full: example.org',
         'geosite:steam',
         'regexp:.*',
         'keyword:hello',

@@ -60,7 +60,7 @@ func tunDirectFlows(cfg map[string]any) ([]tunFlow, error) {
 			first, last = uint16(start), uint16(end)
 		default:
 			match := false
-			for _, key := range []string{"process_name", "process_path", "domain_suffix", "rule_set"} {
+			for _, key := range []string{"process_name", "process_path", "domain", "domain_suffix", "rule_set"} {
 				values, err := tunStrings(r[key])
 				if err != nil || len(values) != 1 || values[0] == "" {
 					continue

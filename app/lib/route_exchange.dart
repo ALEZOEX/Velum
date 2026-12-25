@@ -416,19 +416,22 @@ RoutingImportPreview previewRoutingImport(
             'Состав внешних геокатегорий может отличаться. Переносите GeoIP и GeoSite в формате Velum.',
           );
         }
-        if (sites && (!happ || !value.startsWith('domain:'))) {
+        final exact = sites && value.startsWith('full:');
+        if (sites && (!happ || !exact && !value.startsWith('domain:'))) {
           throw const FormatException(
-            'Для Happ нужен префикс domain:. Для INCY поддержаны только IPv4 и сети IPv4.',
+            'Для Happ нужен префикс domain: или full:. Для INCY поддержаны только IPv4 и сети IPv4.',
           );
         }
         final rule = _checkedRule({
           'action': action,
-          'type': sites
+          'type': exact
+              ? 'domainExact'
+              : sites
               ? 'domain'
               : value.contains('/')
               ? 'cidr'
               : 'ip',
-          'value': sites ? value.substring('domain:'.length) : value,
+          'value': sites ? value.substring(value.indexOf(':') + 1) : value,
         }, android: android);
         rules.add(rule);
       }
@@ -468,7 +471,8 @@ void _checkPrivateBypass(List<RouteRule> rules) {
 }
 
 RouteRule _checkedRule(RouteRule raw, {required bool android}) {
-  if (!const {'domain', 'cidr', 'ip'}.contains(raw['type'])) {
+  if (!isDomainRule(raw['type']) &&
+      !const {'cidr', 'ip'}.contains(raw['type'])) {
     throw const FormatException(
       'Экспорт этих правил доступен только в формате Velum.',
     );
@@ -476,13 +480,13 @@ RouteRule _checkedRule(RouteRule raw, {required bool android}) {
   final rule = validateRouteRule(raw, android: android);
   final value = rule['value']!;
   final source = raw['value']!;
-  if (value != (rule['type'] == 'domain' ? source.toLowerCase() : source) ||
+  if (value != (isDomainRule(rule['type']) ? source.toLowerCase() : source) ||
       source.codeUnits.any((unit) => unit > 127)) {
     throw const FormatException(
       'Используйте значения без пробелов и начальной точки.',
     );
   }
-  if (rule['type'] != 'domain') {
+  if (!isDomainRule(rule['type'])) {
     final parts = value.split('/');
     final address = InternetAddress(parts.first);
     if (address.type != InternetAddressType.IPv4 ||
@@ -509,8 +513,8 @@ RouteRule _checkedRule(RouteRule raw, {required bool android}) {
 // criterion family use the same containment checks as the Velum editor.
 void _independent(List<RouteRule> rules) {
   if (rules.map((r) => r['action']).toSet().length < 2) return;
-  if (rules.any((r) => r['type'] == 'domain') &&
-      rules.any((r) => r['type'] != 'domain')) {
+  if (rules.any((r) => isDomainRule(r['type'])) &&
+      rules.any((r) => !isDomainRule(r['type']))) {
     _orderError();
   }
   Never ambiguous() => throw const FormatException(
@@ -521,18 +525,6 @@ void _independent(List<RouteRule> rules) {
     onPartialConflict: (_, _) => ambiguous(),
   );
   if (warnings.any((message) => message != null)) ambiguous();
-  // A narrower suffix first leaves a later broader suffix reachable.
-  // Only an overlap between different actions makes the result ambiguous.
-  if (rules.first['type'] == 'domain') {
-    for (final (index, narrow) in rules.indexed) {
-      for (final broad in rules.skip(index + 1)) {
-        if (narrow['action'] != broad['action'] &&
-            narrow['value']!.endsWith('.${broad['value']}')) {
-          ambiguous();
-        }
-      }
-    }
-  }
 }
 
 String exportHapp(RouteProfile profile, {bool header = false}) =>
@@ -561,7 +553,7 @@ String _export(
       if (actions.contains(action)) _orderError();
       actions.add(action);
     }
-    if (rule['type'] == 'domain') {
+    if (isDomainRule(rule['type'])) {
       if (!happ) {
         throw const FormatException(
           'Для INCY поддержаны только IPv4 и сети IPv4.',
@@ -569,7 +561,8 @@ String _export(
       }
       // The wire format groups sites before IPs within each action.
       if (lists['${prefix}Ip']!.isNotEmpty) _orderError();
-      lists['${prefix}Sites']!.add('domain:${rule['value']}');
+      final selector = rule['type'] == 'domainExact' ? 'full' : 'domain';
+      lists['${prefix}Sites']!.add('$selector:${rule['value']}');
     } else {
       lists['${prefix}Ip']!.add(rule['value']!);
     }

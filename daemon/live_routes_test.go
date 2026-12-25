@@ -8,6 +8,13 @@ import (
 	"testing"
 )
 
+func TestRouteKindDistinguishesLiteralHostAndSuffix(t *testing.T) {
+	if routeKind("domain=private.example => route(direct)") != "domainExact" ||
+		routeKind("domain_suffix=private.example => route(direct)") != "domain" {
+		t.Fatal("domain selectors merged in active route report")
+	}
+}
+
 func TestLiveRoutesOnlyAggregatesSameSession(t *testing.T) {
 	s := service{token: "test", apiSecret: "first", state: "running"}
 	var swap bool

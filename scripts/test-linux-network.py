@@ -216,15 +216,25 @@ def check_domain_dns(api, folder, *, geo=False):
             {'type': 'domain', 'value': 'private.epicgames.com', 'action': 'proxy'},
             {'type': 'domain', 'value': 'blocked.epicgames.com', 'action': 'block'},
             {'type': 'geosite', 'value': 'epicgames', 'action': 'direct'}]
+    else:
+        settings['rules'][:0] = [
+            {'type': 'domainExact', 'value': 'only.order.test', 'action': 'proxy'},
+            {'type': 'domainExact', 'value': 'deny.order.test', 'action': 'block'},
+            {'type': 'domainExact', 'value': 'one.private.order.test', 'action': 'direct'}]
     request = {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
                'settings': settings}
     assert api('connect', request)['state'] == 'running'
     expected = {}
-    for label, path, source in [('private', '/dns-query', '1.1.1.1'),
-                                ('blocked', None, None),
-                                ('public', '/direct', '198.18.0.1')]:
+    cases = [('private', '/dns-query', '1.1.1.1'), ('blocked', None, None),
+             ('public', '/direct', '198.18.0.1')]
+    if not geo:
+        cases.extend([('only', '/dns-query', '1.1.1.1'), ('child.only', '/direct', '198.18.0.1'),
+                      ('deny', None, None), ('child.deny', '/direct', '198.18.0.1'),
+                      ('one.private', '/direct', '198.18.0.1'), ('child.one.private', '/dns-query', '1.1.1.1')])
+    for label, path, source in cases:
         for qtype, address in [(1, '198.19.0.2'), (28, 'fd00:19::2')]:
-            name = bytes([len(label)]) + label.encode('ascii') + (b'\x09epicgames\x03com\0' if geo else b'\x05order\x04test\0')
+            fqdn = label + ('.epicgames.com' if geo else '.order.test')
+            name = b''.join(bytes([len(part)]) + part.encode('ascii') for part in fqdn.split('.')) + b'\0'
             question = name + struct.pack('!HH', qtype, 1)
             query = b'DO' + struct.pack('!HHHHH', 0x100, 1, 0, 0, 0) + question
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns:
@@ -475,6 +485,15 @@ def check_destination_rules(api, folder, baseline, datasets=None):
         tcp(direct)
         tcp(target, host='private.fixture.test')
         tcp(None, host='blocked.fixture.test')
+
+    with policy('exact host vs descendants', ('domainExact', 'api.fixture.test', 'direct'),
+                ('domainExact', 'blocked.fixture.test', 'block'),
+                ('domain', 'fixture.test', 'proxy')):
+        for address, plain, proxied in [(target, direct, target), ('fd00:19::2', 'fd00:18::1', 'fd00:19::2')]:
+            tcp(plain, address, 'api.fixture.test')
+            tcp(proxied, address, 'child.api.fixture.test')
+            tcp(None, address, 'blocked.fixture.test')
+            tcp(proxied, address, 'child.blocked.fixture.test')
 
     # A real, renamed executable in the PID namespace, with no external launcher.
     launcher = folder / 'EpicGamesLauncher.exe'

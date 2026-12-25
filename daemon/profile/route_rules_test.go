@@ -7,6 +7,47 @@ import (
 	"velum/daemon/profile"
 )
 
+func TestExactDomainUsesSameOrderForDNSAndTraffic(t *testing.T) {
+	for _, platform := range []string{"android", "windows", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			settings := profile.ConnectionSettings{RouteMode: "rules", Rules: []profile.RouteRule{
+				{Type: "domainExact", Value: "Login.EXAMPLE.org", Action: "block"},
+				{Type: "domainExact", Value: "cdn.example.org", Action: "direct"},
+				{Type: "domain", Value: "example.org", Action: "proxy"},
+			}}
+			cfg, err := profile.BuildConfigForOS(map[string]any{"tag": "proxy"}, true, "", settings, platform)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(section string, offset int, dest string, direct string, remote string) {
+				t.Helper()
+				got := cfg[section].(map[string]any)["rules"].([]any)[offset:]
+				want := []any{
+					map[string]any{"domain": []string{"login.example.org"}, "action": "reject"},
+					map[string]any{"domain": []string{"cdn.example.org"}, "action": "route", dest: direct},
+					map[string]any{"domain_suffix": []string{"example.org"}, "action": "route", dest: remote},
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: got %#v, want %#v", section, got, want)
+				}
+			}
+			check("route", 2, "outbound", "direct", "proxy")
+			check("dns", 0, "server", "direct-dns", "remote")
+		})
+	}
+}
+
+func TestBadExactDomainDoesNotCompile(t *testing.T) {
+	for _, name := range []string{"", ".example.org", "*.example.org", "example.org.", "10.0.0.1", "full:example.org", "a..b", "a.b/"} {
+		t.Run(name, func(t *testing.T) {
+			settings := profile.ConnectionSettings{RouteMode: "rules", Rules: []profile.RouteRule{{Type: "domainExact", Value: name, Action: "direct"}}}
+			if _, err := profile.BuildConfigWithOutbound(map[string]any{"tag": "proxy"}, false, "", settings); err == nil {
+				t.Errorf("invalid exact domain accepted: %q", name)
+			}
+		})
+	}
+}
+
 func TestDestinationRules(t *testing.T) {
 	settings := profile.ConnectionSettings{RouteMode: "rules", Rules: []profile.RouteRule{
 		{Type: "ip", Action: "direct", Value: "192.0.2.7"},

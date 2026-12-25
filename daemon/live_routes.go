@@ -35,7 +35,9 @@ func routeKind(rule string) string {
 		if _, ok := geodata.Lookup(value); ok {
 			return value
 		}
-	case "domain", "domain_suffix":
+	case "domain":
+		return "domainExact"
+	case "domain_suffix":
 		return "domain"
 	case "process_name", "process_path":
 		return "process"

@@ -125,8 +125,15 @@ func compileRule(r RouteRule) (map[string]any, error) {
 			return nil, errors.New("Некорректная CIDR-сеть")
 		}
 		result["ip_cidr"] = []string{value}
-	case "domain":
-		value = strings.TrimPrefix(value, ".")
+	case "domain", "domainExact":
+		field := "domain"
+		if r.Type == "domain" {
+			// Existing Velum profiles have always matched descendants too.
+			field = "domain_suffix"
+			value = strings.TrimPrefix(value, ".")
+		} else if strings.Trim(value, "0123456789.") == "" {
+			return nil, errors.New("Используйте правило IP для числового адреса")
+		}
 		if len(value) > 253 || !strings.Contains(value, ".") {
 			return nil, errors.New("Исключение должно быть доменом или CIDR")
 		}
@@ -140,7 +147,7 @@ func compileRule(r RouteRule) (map[string]any, error) {
 				}
 			}
 		}
-		result["domain_suffix"] = []string{value}
+		result[field] = []string{value}
 	case "process":
 		value = strings.TrimSpace(r.Value)
 		if strings.ContainsAny(value, "\x00\r\n") {
@@ -305,11 +312,18 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 			rules = append(rules, r)
 			// DNS and traffic use the same normalized domains and first match.
 			// A later direct suffix must not expose a proxied or blocked name.
-			if rule.Type == "domain" || rule.Type == "geosite" {
-				field := "domain_suffix"
-				if rule.Type == "geosite" {
-					field = "rule_set"
-				}
+			// Reuse the compiled selector, including exact vs suffix semantics.
+			// An IP-only rule set must never select a DNS server.
+			field := ""
+			switch {
+			case r["domain"] != nil:
+				field = "domain"
+			case r["domain_suffix"] != nil:
+				field = "domain_suffix"
+			case rule.Type == "geosite":
+				field = "rule_set"
+			}
+			if field != "" {
 				dnsRule := map[string]any{field: r[field], "action": r["action"]}
 				switch rule.Action {
 				case "direct":

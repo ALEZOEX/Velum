@@ -28,6 +28,7 @@ func TestTUNDirectFlows(t *testing.T) {
 		{"process_name", []string{"Launcher"}, []tunFlow{tcp, udp}},
 		{"process_path", []string{"/opt/Launcher"}, []tunFlow{tcp, udp}},
 		{"domain_suffix", []string{"example.org"}, []tunFlow{tcp, udp}},
+		{"domain", []string{"cdn.example.org"}, []tunFlow{tcp, udp}},
 		{"protocol", "dns", nil},
 		{"rule_set", []string{"unrelated"}, nil},
 		{"ip_cidr", []string{"192.0.2.0/24"}, nil},

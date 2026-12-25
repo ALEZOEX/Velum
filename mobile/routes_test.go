@@ -60,7 +60,8 @@ func TestRouteSnapshotIsPrivateAndActiveOnly(t *testing.T) {
 	dns.data.ID[0] = 7
 	dns.data.OutboundType = "dns"
 	manager.Join(dns)
-	const expected = `{"entries":[{"kind":"domain","action":"direct","count":2},{"kind":"final","action":"proxy","count":1},{"kind":"geosite:telegram","action":"proxy","count":1},{"kind":"unknown","action":"unknown","count":1}]}`
+	add(8, "domain_suffix=three.example", "direct")
+	const expected = `{"entries":[{"kind":"domain","action":"direct","count":2},{"kind":"domainExact","action":"direct","count":1},{"kind":"final","action":"proxy","count":1},{"kind":"geosite:telegram","action":"proxy","count":1},{"kind":"unknown","action":"unknown","count":1}]}`
 	if result := string(mobileRoutes(manager)); result != expected {
 		t.Errorf("unexpected summary: %s", result)
 	}

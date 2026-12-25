@@ -13,6 +13,36 @@ RouteRule rule(String type, String value, [String action = 'direct']) => {
 };
 
 void main() {
+  test('an exact host never switches its children or siblings to direct', () {
+    final rows = routeRules([
+      rule('domainExact', 'Store.Example.Org'),
+      rule('domain', 'example.org', 'block'),
+    ], android: true);
+    expect(rows.first['value'], 'store.example.org');
+    expect(previewRoute(rows, domain: 'STORE.example.org'), contains('№1'));
+    expect(previewDns(rows, 'store.example.org'), contains('прямой резолвер'));
+    for (final name in [
+      'cdn.store.example.org',
+      'other.example.org',
+      'example.org',
+    ]) {
+      expect(previewRoute(rows, domain: name), contains('Блокировать'));
+      expect(previewDns(rows, name), contains('отказ без запроса'));
+    }
+    expect(previewRoute(rows, ip: '192.0.2.1'), contains('укажите домен'));
+    expect(routeWarnings(rows), [null, null]);
+    expect(routeWarnings(rows.reversed.toList()).last, contains('№1'));
+    expect(routeWarnings([rows.first, rows.first]).last, contains('Дубликат'));
+    final conflicts = <int>[];
+    routeWarnings(rows, onPartialConflict: (index, _) => conflicts.add(index));
+    expect(conflicts, [1]);
+    final roundTrip = RouteProfile.import(
+      RouteProfile('Тест', 'rules', rows).export(),
+      android: false,
+    );
+    expect(roundTrip.rules, rows);
+  });
+
   test(
     'only typed criteria, supported protocols and explicit actions pass',
     () {
@@ -36,6 +66,10 @@ void main() {
         rule('domain', 'bad..org'),
         rule('domain', '-name.org'),
         rule('domain', '1.2.3.4'),
+        rule('domainExact', '1.2.3.4'),
+        rule('domainExact', '.example.org'),
+        rule('domainExact', 'example.org.'),
+        rule('domainExact', '*.example.org'),
         rule('cidr', '192.0.2.1/33'),
         rule('cidr', '2001:db8::/129'),
         rule('cidr', '192.0.2.1'),
@@ -140,6 +174,25 @@ void main() {
     expect(warnings[3], isNull);
     expect(warnings[6], contains('№5, №6'));
     expect(warnings[9], contains('№8, №9'));
+  });
+
+  test('shadowed exact names cannot trigger a false partial conflict', () {
+    final hints = <int, String>{};
+    final warnings = routeWarnings([
+      rule('domain', 'private.example.org'),
+      rule('domainExact', 'api.private.example.org', 'block'),
+      rule('domain', 'example.org'),
+    ], onPartialConflict: (i, message) => hints[i] = message);
+    expect(warnings[1], contains('№1'));
+    expect(hints, isEmpty);
+
+    routeWarnings([
+      rule('domainExact', 'private.example.org'),
+      rule('domain', 'private.example.org', 'block'),
+      rule('domain', 'example.org'),
+    ], onPartialConflict: (i, message) => hints[i] = message);
+    expect(hints[2], contains('№2'));
+    expect(hints[2], isNot(contains('Для private.example.org')));
   });
 
   test('partial overlap names an actual exception, never a hidden row', () {

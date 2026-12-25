@@ -169,6 +169,29 @@ void main() {
     },
   );
 
+  testWidgets(
+    'phone editor persists a single host without widening its scope',
+    (tester) async {
+      await mount(tester, android: true, size: const Size(360, 720));
+      await button(tester, 'Профили маршрутизации');
+      await button(tester, 'По правилам');
+      await button(tester, 'Добавить правило');
+      await tap(tester, find.byType(DropdownButtonFormField<String>).first);
+      await button(tester, 'Точный домен');
+      await input(tester, 'Точный домен', 'Api.Example.org');
+      await button(tester, 'Сохранить');
+      expect(client.settings['rules'].single, {
+        'type': 'domainExact',
+        'value': 'api.example.org',
+        'action': 'direct',
+      });
+      await tap(tester, find.byTooltip('Изменить правило №1'));
+      expect(find.byKey(const ValueKey('Точный домен')), findsOneWidget);
+      await button(tester, 'Отмена');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('desktop first match follows add, edit, move and delete', (
     tester,
   ) async {
