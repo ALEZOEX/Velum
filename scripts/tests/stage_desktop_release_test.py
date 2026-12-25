@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Prove a missing, stale or failed Windows probe cannot stage an alpha."""
+"""Exercise desktop release staging with inert archives and Windows reports."""
 import hashlib
+import io
 import json
 from pathlib import Path
 import stat
 import struct
 import subprocess
+import tarfile
 import tempfile
 import unittest
 import warnings
@@ -13,7 +15,8 @@ import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'stage-desktop-release.sh'
 COMMIT = 'a' * 40
-BINARIES = {'bin/velumd.exe': b'daemon', 'bin/sing-box.exe': b'core', 'bin/xray.exe': b'xray'}
+STAMP = f'\nbuild\tvcs.revision={COMMIT}\n'.encode()
+BINARIES = {'bin/velumd.exe': b'daemon' + STAMP, 'bin/sing-box.exe': b'core', 'bin/xray.exe': b'xray'}
 
 
 class ReleaseTest(unittest.TestCase):
@@ -22,10 +25,9 @@ class ReleaseTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.out = self.root / 'out'
-        linux = self.root / 'desktop-linux/velum-linux-x64.tar.gz'
-        linux.parent.mkdir()
-        linux.write_bytes(b'linux')
-        self.checksum(linux)
+        self.linux = self.root / 'desktop-linux/velum-linux-x64.tar.gz'
+        self.linux.parent.mkdir()
+        self.write_tar([('bundle/bin/velumd', b'linux' + STAMP)])
         self.windows = self.root / 'desktop-windows/velum-windows-x64.zip'
         self.windows.parent.mkdir()
         self.reports = {}
@@ -61,6 +63,14 @@ class ReleaseTest(unittest.TestCase):
                 package.writestr(path, data)
         self.refresh_zip_hash()
 
+    def write_tar(self, entries):
+        with tarfile.open(self.linux, 'w:gz') as package:
+            for name, body in entries:
+                member = tarfile.TarInfo(name)
+                member.size = len(body)
+                package.addfile(member, io.BytesIO(body))
+        self.checksum(self.linux)
+
     def refresh_zip_hash(self):
         # Keep the archive checksum and every report's archive_sha256 valid.
         # Only the inner executable hashes and ZIP structure remain under test.
@@ -80,31 +90,76 @@ class ReleaseTest(unittest.TestCase):
     def test_exact_bytes(self):
         self.stage(True)
         self.assertEqual((self.out / 'velum-windows-x64.zip').read_bytes(), self.windows.read_bytes())
-        self.assertEqual((self.out / 'velum-linux-x64.tar.gz').read_bytes(), b'linux')
+        self.assertEqual((self.out / self.linux.name).read_bytes(), self.linux.read_bytes())
+        self.assertEqual((self.out / 'SHA256SUMS').read_text(),
+                         f'{hashlib.sha256(self.linux.read_bytes()).hexdigest()}  {self.linux.name}\n'
+                         f'{self.zip_digest}  {self.windows.name}\n')
 
-    def test_hash_covers_the_last_block_and_no_executables_are_extracted(self):
-        body = b'x' * (1024 * 1024) + b'end'
+    def replace_windows_daemon_and_hashes(self, body):
         self.write_zip({**BINARIES, 'bin/velumd.exe': body}.items())
         for path in self.reports.values():
             report = json.loads(path.read_text())
             report['sha256']['velumd.exe'] = hashlib.sha256(body).hexdigest()
             path.write_text(json.dumps(report))
+
+    def test_hash_covers_the_last_block_and_no_executables_are_extracted(self):
+        self.replace_windows_daemon_and_hashes(b'x' * (1024 * 1024 - 15) + STAMP + b'end')
+        self.write_tar([('bundle/bin/velumd', STAMP + STAMP)])
         self.stage(True)
         self.assertFalse(list(self.root.rglob('*.exe')))
+        self.assertFalse(list(self.root.rglob('velumd')))
 
     def test_mismatch_and_missing(self):
-        original = json.loads(self.report.read_text())
-        for key, value in [('commit', 'b' * 40), ('case', 'wintun'), ('passed', False),
-                           ('archive_sha256', 'f' * 64), ('checks', [])]:
-            with self.subTest(key=key):
-                self.report.write_text(json.dumps({**original, key: value}))
+        for probe, path in self.reports.items():
+            original = json.loads(path.read_text())
+            for key, value in [('commit', 'b' * 40), ('case', 'unknown'), ('passed', False),
+                               ('archive_sha256', 'f' * 64), ('checks', [])]:
+                with self.subTest(probe=probe, key=key):
+                    path.write_text(json.dumps({**original, key: value}))
+                    self.stage()
+            with self.subTest(probe=probe, missing=True):
+                path.unlink()
                 self.stage()
-        self.report.unlink()
-        self.stage()
+            path.write_text(json.dumps(original))
 
     def test_changed_archive(self):
-        (self.root / 'desktop-linux/velum-linux-x64.tar.gz').write_bytes(b'changed')
+        for path in (self.linux, self.windows):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                path.write_bytes(b'changed')
+                self.stage()
+                path.write_bytes(original)
+
+    def test_checksum_is_one_exact_record(self):
+        for path in (self.linux, self.windows):
+            checksum = path.with_suffix(path.suffix + '.sha256')
+            original = checksum.read_bytes()
+            for injected in (b'\r', b'\x00', b'\n'):
+                with self.subTest(path=path.name, injected=injected):
+                    checksum.write_bytes(original[:10] + injected + original[10:])
+                    self.stage()
+            checksum.write_bytes(original)
+
+    def test_linux_daemon_revision_even_with_updated_checksum(self):
+        daemon = 'bundle/bin/velumd'
+        other = STAMP.replace(b'a' * 40, b'b' * 40)
+        for entries in ([(daemon, other)], [(daemon, STAMP + other)], [(daemon, b'no revision')],
+                        [('bundle/bin/sing-box', STAMP)], [(daemon, STAMP), (daemon, STAMP)]):
+            with self.subTest(entries=entries):
+                self.write_tar(entries)
+                self.stage()
+
+    def test_windows_daemon_revision_even_with_matching_hashes_in_all_reports(self):
+        body = STAMP.replace(b'a' * 40, b'b' * 40)
+        self.replace_windows_daemon_and_hashes(body)
         self.stage()
+
+    def test_report_must_describe_checks(self):
+        original = json.loads(self.report.read_text())
+        for checks in ([False], [' '], ['traffic', None]):
+            with self.subTest(checks=checks):
+                self.report.write_text(json.dumps({**original, 'checks': checks}))
+                self.stage()
 
     def test_exact_engine_hashes_required_in_every_report(self):
         for probe, path in self.reports.items():
@@ -160,15 +215,10 @@ class ReleaseTest(unittest.TestCase):
         self.report.write_text(' ' * 65536 + original)
         self.stage()
 
-    def test_wireguard_report_required_for_the_same_build(self):
-        original = json.loads(self.wg_report.read_text())
-        for key, value in [('commit', 'b' * 40), ('case', 'proxy'), ('passed', False),
-                           ('archive_sha256', 'f' * 64), ('checks', []), ('sha256', {}),
-                           ('sessions', original['sessions'][:1])]:
-            with self.subTest(key=key):
-                self.wg_report.write_text(json.dumps({**original, key: value}))
-                self.stage()
-        self.wg_report.unlink()
+    def test_wireguard_requires_both_sessions(self):
+        data = json.loads(self.wg_report.read_text())
+        data['sessions'].pop()
+        self.wg_report.write_text(json.dumps(data))
         self.stage()
 
     def test_wireguard_incomplete_traffic_or_teardown(self):
