@@ -2,6 +2,9 @@ package app.velum
 
 // No Android SDK stubs. Run with scripts/test-android-recovery.sh.
 fun main() {
+    lostNetworkAndReturn()
+    publishAfterNativeStart()
+    delayedConnectReply()
     rejectedStartKeepsRetry()
     bindingFollowsTunnel()
 
@@ -110,4 +113,89 @@ private fun rejectedStartKeepsRetry() {
     check(operations.size == 3)
     check(generation.current == accepted && accepted != queued)
     check(retry.reserve(accepted, 200, 5_000))
+}
+
+private fun lostNetworkAndReturn() {
+    val retry = RetrySchedule()
+    var engine = true
+    val detach = {
+        check(engine)
+        engine = false
+    }
+    check(retry.reserve(1, 0, 60_000))
+    // Loss of an unused network or routine capability changes leave the
+    // selected transport intact. A new uplink need not replace a healthy one.
+    for (event in NetworkEvent.entries) {
+        check(event.retrySeconds(false, false, detach) == 2L)
+    }
+    check(NetworkEvent.UPDATED.retrySeconds(true, false, detach) == 2L)
+    check(engine)
+    val lost = NetworkEvent.LOST.retrySeconds(true, false, detach)
+    check(!engine && lost == 0L && retry.reserve(1, 10, lost * 1000))
+    retry.clearDeadline()
+    check(retry.reserve(1, 20, retry.nextSeconds() * 1000))
+    val restored = NetworkEvent.AVAILABLE.retrySeconds(false, true, detach)
+    check(restored == 0L && retry.reserve(1, 21, restored * 1000))
+    repeat(1000) {
+        val delay = NetworkEvent.UPDATED.retrySeconds(false, true, detach)
+        check(delay == 2L && !retry.reserve(1, 22L + it, delay * 1000))
+    }
+    // Duplicate loss of the detached link must not stop another engine.
+    check(NetworkEvent.LOST.retrySeconds(false, true, detach) == 2L)
+}
+
+private fun publishAfterNativeStart() {
+    val events = mutableListOf<String>()
+    fun activate(cancelAt: Int = -1, startOk: Boolean = true, publishOk: Boolean = true): Boolean {
+        events.clear()
+        return startOnNetwork(current = { events.size != cancelAt }, start = {
+            events.add("start")
+            startOk
+        }, publish = {
+            events.add("publish")
+            publishOk
+        })
+    }
+    check(activate() && events == listOf("start", "publish"))
+    check(!activate(cancelAt = 0) && events.isEmpty())
+    check(!activate(cancelAt = 1) && events == listOf("start"))
+    check(!activate(cancelAt = 2))
+    check(runCatching { activate(startOk = false) }.isFailure && events == listOf("start"))
+    check(runCatching { activate(publishOk = false) }.isFailure)
+}
+
+private fun delayedConnectReply() {
+    val generation = SessionGeneration()
+    val id = generation.advance()
+    var revoked = false
+    var state = "running"
+    val replies = mutableListOf<String>()
+    fun queued(accepted: Boolean = true, duringStatus: () -> Unit = {}) = connectReply(
+        accepted, "invalid", current = { generation.canConnect(id, revoked) },
+        status = { state.also { duringStatus() } },
+        success = { replies.add(it) }, failure = { replies.add("error:$it") }
+    )
+    queued().run()
+    queued(false).run()
+    check(replies == listOf("running", "error:invalid"))
+
+    // The session worker can detach a lost network before the main looper
+    // returns the connection result, without changing the generation.
+    val lost = queued()
+    state = "reconnecting"
+    lost.run()
+    check(replies.last() == "reconnecting")
+
+    // Binder notification precedes the posted onRevoke cleanup.
+    state = "running"
+    val revokedBeforeDelivery = queued { error("Do not read a revoked session") }
+    val replaced = queued()
+    queued { revoked = true }.run()
+    check(replies.last() == "error:Подключение отменено.")
+    revokedBeforeDelivery.run()
+    check(replies.last() == "error:Подключение отменено.")
+    generation.advance()
+    revoked = false
+    replaced.run()
+    check(replies.size == 6 && replies.last() == "error:Подключение отменено.")
 }

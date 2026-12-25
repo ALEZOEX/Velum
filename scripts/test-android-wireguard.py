@@ -137,15 +137,17 @@ def outage(folder):
         print('OBSERVED offline, unchanged peer counters:', ', '.join(lines), flush=True)
     finally:
         guard()
+        restore_started = time.monotonic()
         try:
             shell('svc wifi enable')
         finally:
             shell('svc data enable')
 
     early = False
+    missed_bound_http = False
 
     def recovered():
-        nonlocal early
+        nonlocal early, missed_bound_http
         links = observe()
         if ready(links):
             return True
@@ -154,20 +156,37 @@ def outage(folder):
         if not early and uplinks.intersection(links):
             early = True
             start = counters(folder)
+            started = time.monotonic()
+            print(f'OBSERVED before transition HTTP4 +{started - restore_started:.3f}s',
+                  LAB['uplink_state'](links), flush=True)
             line, = witness('early-http4')
+            elapsed = time.monotonic() - started
             sent = changes(start, counters(folder))['http4']
+            print('OBSERVED transition', line, 'peer HTTP4 requests', sent,
+                  f'duration={elapsed:.3f}s', flush=True)
             require(line != 'HTTP4 PASS' or sent > 0, 'No peer evidence for early HTTP4')
-            print('OBSERVED transition', line, 'peer HTTP4 requests', sent, flush=True)
+            after = observe()
+            # Android can already expose a physical network while the VPN
+            # has no underlying network or is still switching to Wi-Fi.
+            same = any(name in links and links[name] == after.get(name)
+                       and links.get('under') == after.get('under') == '[' + links[name] + ']'
+                       for name in uplinks)
+            print('OBSERVED after transition HTTP4', LAB['uplink_state'](after),
+                  'same VPN uplink at both samples:', same, flush=True)
+            missed_bound_http = same and line != 'HTTP4 PASS'
+            return ready(after)
         return False
 
     LOCK['wait_until'](recovered, 60, 'No Wi-Fi recovery with both uplinks')
     if not early:
         print('UNVERIFIED early HTTP4: no intermediate uplink observed', flush=True)
     delta = changes(offline, counters(folder))
-    print('OBSERVED peer requests before the recovery check', delta, flush=True)
+    print('OBSERVED peer requests before the recovery check', delta,
+          f'+{time.monotonic() - restore_started:.3f}s', flush=True)
     after = transmit(folder)
     changes(offline, after)
     require(ready(observe()), 'Uplinks changed during recovery traffic')
+    require(not missed_bound_http, 'First HTTP4 failed with the same VPN uplink at both samples')
     print('PASS WireGuard outage, same VPN and TUN, data restored on Wi-Fi', flush=True)
 
 

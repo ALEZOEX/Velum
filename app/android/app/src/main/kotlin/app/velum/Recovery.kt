@@ -73,24 +73,38 @@ internal enum class Recovery {
 internal class SessionGeneration {
     private var sequence = 0L
     @Volatile private var forgottenThrough = -1L
+    @Volatile private var stoppingId = -1L
     @Volatile var current = 0L
         private set
 
     // Unlike another connection attempt, disconnect/revoke forbids restoring
     // the previous request if it interrupts an in-flight write.
-    fun forget(worker: Executor, clear: () -> Unit, release: () -> Unit, done: (Long) -> Unit) {
+    fun forget(worker: Executor, clear: () -> Unit, release: () -> Unit, done: (Long, Boolean) -> Unit) {
         forgottenThrough = current
         val id = advance()
+        stoppingId = id
         // The same serial worker owns every start. Even if a new start is
         // accepted now, both cleanup steps must precede its first attempt.
         worker.execute {
-            try {
+            val cleared = try {
                 clear()
+                true
+            } catch (_: Exception) {
+                false
             } finally {
                 release()
             }
-            done(id)
+            done(id, cleared)
         }
+    }
+
+    val stopping get() = stoppingId == current
+
+    fun canConnect(id: Long, revoked: Boolean) = !revoked && stoppingId != id && current == id
+
+    // Main looper only. A late reply cannot unmask a newer disconnect.
+    fun finishStop(id: Long) {
+        if (stoppingId == id) stoppingId = -1L
     }
 
     fun forgotten(id: Long) = id <= forgottenThrough
@@ -102,6 +116,50 @@ internal class SessionGeneration {
         check(dispatch(id))
         current = id
         return id
+    }
+}
+
+/** Decisions run on the session worker, against the link it still owns. */
+internal enum class NetworkEvent {
+    AVAILABLE, LOST, UPDATED;
+
+    fun retrySeconds(selected: Boolean, reconnecting: Boolean, detach: () -> Unit): Long {
+        if (this == LOST && selected) {
+            // The old reader cannot move its protected sockets to another
+            // Network. Release the reader, keeping Android's original TUN.
+            detach()
+            return 0
+        }
+        // Do not debounce the first chance to leave an outage. Capabilities
+        // and link properties can arrive in bursts on a healthy connection.
+        if (this == AVAILABLE && reconnecting) return 0
+        return 2
+    }
+}
+
+/** On an existing TUN the Android uplink must never announce a pending engine. */
+internal fun startOnNetwork(
+    current: () -> Boolean, start: () -> Boolean, publish: () -> Boolean
+): Boolean {
+    if (!current()) return false
+    check(start())
+    if (!current()) return false
+    check(publish())
+    return current()
+}
+
+// Network loss and binder revocation can precede delivery without advancing
+// the generation. Read both consent and status on the main looper.
+internal fun connectReply(
+    accepted: Boolean, error: String, current: () -> Boolean, status: () -> String,
+    success: (String) -> Unit, failure: (String) -> Unit
+): Runnable = Runnable {
+    val result = if (accepted && current()) status() else null
+    // A binder revoke can also arrive while status is being encoded.
+    when {
+        !current() -> failure("Подключение отменено.")
+        result == null -> failure(error)
+        else -> success(result)
     }
 }
 
@@ -149,6 +207,13 @@ internal interface SessionStorage {
     fun clear()
 }
 
+// AtomicFile.delete() has no success result. A retained request can be
+// picked up by a future Always-on start even if the TUN was released.
+internal fun SessionStorage.clearVerified() {
+    clear()
+    check(read() == null)
+}
+
 // Run on the same worker as restore and persist. A stopped app can have a
 // private WireGuard request even when it has no service or active tunnel.
 internal fun SessionStorage.forgetWireGuard(
@@ -162,9 +227,7 @@ internal fun SessionStorage.forgetWireGuard(
     if (!uri.startsWith("wireguard://") || SessionRequest(body, uri).fingerprint !in fingerprints) return
     // A restore may have been requested while the read was in progress.
     check(idle())
-    clear()
-    // AtomicFile.delete() has no success result.
-    check(read() == null)
+    clearVerified()
 }
 
 internal fun canForgetWireGuard(state: String, active: String, fingerprints: Set<String>) =
