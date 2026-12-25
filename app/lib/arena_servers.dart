@@ -29,13 +29,31 @@ class _ArenaServersState extends State<ArenaServers> {
   final searchFocus = FocusNode();
   final scroll = ScrollController();
   final details = Expando<_ServerDetails>();
+  ShortcutRegistryEntry? findShortcut;
   String filter = 'Все', sort = 'none';
   final collapsed = <String>{};
   final collapsedResults = <String>{};
   VelumClient get client => widget.client;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Keyboard navigation can leave focus on the dock outside this widget.
+    // Yield Ctrl+F while a dialog covers the server list.
+    if (ModalRoute.isCurrentOf(context) == false) {
+      findShortcut?.dispose();
+      findShortcut = null;
+    } else {
+      findShortcut ??= ShortcutRegistry.of(context).addAll({
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+            VoidCallbackIntent(_focusSearch),
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    findShortcut?.dispose();
     search.dispose();
     searchFocus.dispose();
     scroll.dispose();
@@ -62,11 +80,16 @@ class _ArenaServersState extends State<ArenaServers> {
   _ServerDetails _details(Profile profile) =>
       details[profile] ??= _ServerDetails.fromProfile(profile);
 
-  void _activate(Profile profile) {
+  int? _currentIndex(Profile profile) {
     final index = client.indexOf(profile);
-    if (index < 0 ||
+    if (index < 0 || client.profiles[index].uri != profile.uri) return null;
+    return index;
+  }
+
+  void _activate(Profile profile) {
+    final index = _currentIndex(profile);
+    if (index == null ||
         client.profileSelectionLocked ||
-        client.profiles[index].uri != profile.uri ||
         (index == client.selected && !client.activeProfileMismatch)) {
       return;
     }
@@ -399,35 +422,29 @@ class _ArenaServersState extends State<ArenaServers> {
       constraints: const BoxConstraints(maxWidth: 760),
       child: CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
-              _focusSearch,
           if (search.text.isNotEmpty)
             const SingleActivator(LogicalKeyboardKey.escape): _clearSearch,
         },
-        child: Focus(
-          skipTraversal: true,
-          autofocus: true,
-          child: CustomScrollView(
-            controller: scroll,
-            slivers: [
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: header,
-                  ),
+        child: CustomScrollView(
+          controller: scroll,
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: header,
                 ),
               ),
-              ...groups,
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 112),
-                  child: Column(children: footer),
-                ),
+            ),
+            ...groups,
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 112),
+                child: Column(children: footer),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     ),
@@ -772,7 +789,12 @@ class _ArenaServersState extends State<ArenaServers> {
                     padding: EdgeInsets.zero,
                     onPressed: client.busy
                         ? null
-                        : () => act(() => client.toggleFavorite(entry.$1)),
+                        : () {
+                            final index = _currentIndex(profile);
+                            if (index != null) {
+                              act(() => client.toggleFavorite(index));
+                            }
+                          },
                     icon: profile.favorite
                         ? const Icon(
                             Icons.star,
@@ -792,7 +814,10 @@ class _ArenaServersState extends State<ArenaServers> {
                   child: IconButton(
                     tooltip: 'Параметры сервера и QR',
                     padding: EdgeInsets.zero,
-                    onPressed: () => widget.onInspect(entry.$1),
+                    onPressed: () {
+                      final index = _currentIndex(profile);
+                      if (index != null) widget.onInspect(index);
+                    },
                     icon: ArenaGlyph(
                       'MoreHorizontal',
                       size: 16,

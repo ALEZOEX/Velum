@@ -33,6 +33,11 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
+          bottomNavigationBar: TextButton(
+            autofocus: true,
+            onPressed: () {},
+            child: const Text('Dock'),
+          ),
           body: ArenaServers(
             client: client,
             onImport: () {},
@@ -112,6 +117,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Node-39'), findsOneWidget);
       expect(find.text('Node-0'), findsNothing);
+      expect(Focus.of(tester.element(find.text('Dock'))).hasFocus, isTrue);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
@@ -132,6 +138,27 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
+
+  testWidgets('row actions recheck the profile after a subscription refresh', (
+    tester,
+  ) async {
+    client.profiles.addAll([
+      parseProfile('trojan://fake@192.0.2.1:443#First'),
+      parseProfile('trojan://fake@192.0.2.2:443#Second'),
+    ]);
+    await mount(tester);
+    await search(tester, 'Second');
+    // Simulate refresh after layout, before the next frame is built.
+    client.profiles.removeAt(0);
+    await tester.tap(find.byTooltip('Параметры сервера и QR'));
+    expect(inspected, [0]);
+    client.profiles.clear();
+    await tester.tap(find.byTooltip('Параметры сервера и QR'));
+    await tester.tap(find.textContaining('· TCP'));
+    expect(inspected, [0]);
+    expect(client.activations, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'searches transport and validated SNI without exposing unrelated URI fields',
