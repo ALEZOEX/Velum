@@ -388,8 +388,8 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 			return err
 		}
 	}
-	if tun && s.cmd != nil {
-		if err = checkTUNGuardBeforeTeardown(); err != nil {
+	if tun || s.tunActive {
+		if err = checkTUNGuardBeforeTeardown(req, activeInterface, s.cmd != nil); err != nil {
 			return fmt.Errorf("TUN guard: %w", err)
 		}
 	}
@@ -923,6 +923,15 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
 		w.WriteHeader(401)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Неверный токен службы"})
+		return
+	}
+	if r.URL.Path == "/v1/guard" {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": tunGuardJournalState()})
 		return
 	}
 	if r.URL.Path == "/v1/routes" && r.Method == http.MethodGet {

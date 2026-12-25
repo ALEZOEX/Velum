@@ -337,6 +337,7 @@ def check_guard_paths(api, journal, request, baseline):
         try:
             path.symlink_to(copy)
             system_guard('status', reject=True)
+            assert api('guard') == {'state': 'unconfirmed'}
             try:
                 api('connect', request)
             except urllib.error.HTTPError as error:
@@ -442,8 +443,36 @@ def check_pending_reconnect(api, daemon, journal):
     print('PASS pending guard transaction preserves live TUN and HTTP on rejected reconnect', flush=True)
 
 
+def check_guarded_handover(api, daemon, journal, request):
+    require_lab()
+    assert api('guard') == {'state': 'selected'}
+    before = api('status')
+    index = socket.if_nametoindex('velum0')
+    core = client_core(daemon)
+    original = journal.read_bytes(), table(SYSTEM_TABLE), network.routing_snapshot()
+    for reason, candidate in (
+            ('port', dict(uri=request['uri'].replace(':8443?', ':8444?'))),
+            ('address', dict(uri=request['uri'].replace(ENDPOINT, ALTERNATE))),
+            ('transport', dict(uri=f'socks5://{ENDPOINT}:8443')),
+            ('proxy', dict(request, settings={'mode': 'proxy'}))):
+        try:
+            api('connect', candidate)
+        except urllib.error.HTTPError as error:
+            rejected = json.load(error)
+            assert error.code == 400 and 'guard' in rejected['error'], reason
+        else:
+            raise AssertionError('guard-incompatible profile replaced a working TUN: ' + reason)
+        assert rejected['state'] == 'running' and rejected['activeProfile'] == before['activeProfile'], reason
+        assert client_core(daemon) == core and socket.if_nametoindex('velum0') == index
+        assert (journal.read_bytes(), table(SYSTEM_TABLE), network.routing_snapshot()) == original
+        assert api('guard') == {'state': 'selected'}
+        assert network.http_proof(ORIGIN, 'still-' + reason)['peer'] == ORIGIN
+    print('PASS guard mismatch preserves the live core, selected TUN, HTTP and physical lock', flush=True)
+
+
 def check_session_change(api):
     require_lab()
+    assert api('guard') == {'state': 'selected'}
     previous = tun_group()
     # Changing just the group must revoke packet flow even on the live TUN.
     run('ip', 'link', 'set', 'dev', 'velum0', 'group', '0')
@@ -451,16 +480,19 @@ def check_session_change(api):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             expect_drop(lambda: probe.sendto(b'group-lost', (ORIGIN, 8080)), 'tun_')
         assert not system_guard('status')['tunPresent']
+        assert api('guard') == {'state': 'stale'}
     finally:
         run('ip', 'link', 'set', 'dev', 'velum0', 'group', str(previous))
     assert system_guard('status')['tunPresent']
     assert api('reconnect', {})['state'] == 'running'
     assert tun_group() != previous
+    assert api('guard') == {'state': 'stale'}
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         expect_drop(lambda: probe.sendto(b'reconnected', (ORIGIN, 8080)), 'tun_')
     check_forced_uplink()
     assert not system_guard('status')['tunPresent']
     assert system_guard('allow-tun')['tunPresent']
+    assert api('guard') == {'state': 'selected'}
     print('PASS kernel group check and reconnect with fresh authorization', flush=True)
 
 
@@ -568,6 +600,7 @@ def check_system_guard(start_daemon, api, established, baseline):
             request = {'uri': f'hy2://velum-local-test@{server}:8443?sni=localhost'}
             if server == ENDPOINT:
                 check_guard_paths(api, journal, request, baseline)
+            assert api('guard') == {'state': 'pinned'}
             result = api('connect', request)
             assert result['state'] == 'running', result
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -582,9 +615,11 @@ def check_system_guard(start_daemon, api, established, baseline):
                 finally:
                     run('ip', 'link', 'set', 'dev', 'velum0', 'alias', link['ifalias'])
                 ctl('allow-tun', crash='after')
+                assert api('guard') == {'state': 'unconfirmed'}
                 check_pending_reconnect(api, daemon, journal)
                 assert ctl('recover')['tunPresent']
                 check_legacy_upgrade(journal)
+                check_guarded_handover(api, daemon, journal, request)
             else:
                 assert ctl('allow-tun')['tunPresent']
                 check_session_change(api)
@@ -739,6 +774,7 @@ def check_guard(folder, bindir):
             daemon = start_daemon()
             try:
                 wait_for(lambda: api('status'), daemon)
+                assert api('guard') == {'state': 'absent'}
                 result = api('connect', {'uri': f'hy2://velum-local-test@{server}:8443?sni=localhost'})
                 assert result['state'] == 'running', result
                 index = socket.if_nametoindex('velum0')

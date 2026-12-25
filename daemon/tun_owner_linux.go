@@ -362,100 +362,6 @@ func recoverTUN() error {
 	return l.recover()
 }
 
-// The administrator's guard may request a device group for a newly created
-// TUN. Only the CLI verifies and changes nftables. This reader cannot grant
-// network access or adopt a rule, even if the table has since been removed.
-func guardPreviousGroup(data []byte, namespace, boot string) (uint32, error) {
-	type guardState struct {
-		Active    json.RawMessage `json:"active"`
-		Boot      string          `json:"boot"`
-		Namespace string          `json:"namespace"`
-		Version   int             `json:"version"`
-	}
-	var record struct {
-		guardState
-		Checksum string `json:"checksum"`
-	}
-	d := json.NewDecoder(strings.NewReader(string(data)))
-	d.DisallowUnknownFields() // Reject pending transactions, including pending: null.
-	if d.Decode(&record) != nil || d.Decode(new(any)) != io.EOF || record.Version != 2 ||
-		record.Namespace != namespace || record.Boot != boot || boot == "" {
-		return 0, errors.New("guard journal unconfirmed, check status, recover or revoke-tun")
-	}
-	// Version 2 uses compact JSON with sorted keys, including the nested policy.
-	encoded, err := json.Marshal(record.guardState)
-	if err != nil || record.Checksum != fmt.Sprintf("%x", sha256.Sum256(encoded)) {
-		return 0, errors.New("guard journal checksum mismatch")
-	}
-	var active struct {
-		Receipt string
-		Policy  struct {
-			Nonce string
-			Tun   json.RawMessage
-		}
-	}
-	var previous *struct {
-		Group   uint32
-		Index   int
-		Session string
-	}
-	if json.Unmarshal(record.Active, &active) != nil || len(active.Receipt) != 64 || len(active.Policy.Nonce) != 32 ||
-		json.Unmarshal(active.Policy.Tun, &previous) != nil {
-		return 0, errors.New("invalid guard selection")
-	}
-	if previous == nil {
-		return 0, nil
-	}
-	if previous.Index <= 0 || len(previous.Session) != 32 || previous.Group < 65536 || previous.Group > 0x7fffffff {
-		return 0, errors.New("unsafe previous guard selection, use revoke-tun")
-	}
-	return previous.Group, nil
-}
-
-func readTUNGuard(namespace, boot string) (uint32, bool, error) {
-	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
-	run, err := unix.Open("/run", dirFlags, 0)
-	if err != nil {
-		return 0, false, err
-	}
-	defer unix.Close(run)
-	var parent unix.Stat_t
-	if unix.Fstat(run, &parent) != nil || parent.Uid != 0 || parent.Mode&0022 != 0 {
-		return 0, false, errors.New("unsafe guard runtime directory")
-	}
-	dir, err := unix.Openat(run, "velum-guard", dirFlags, 0)
-	if errors.Is(err, unix.ENOENT) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, err
-	}
-	defer unix.Close(dir)
-	var s unix.Stat_t
-	if trustedTUNFile(dir, true) != nil || unix.Fstat(dir, &s) != nil || s.Mode&07777 != 0700 || s.Dev != parent.Dev {
-		return 0, false, errors.New("unsafe guard directory")
-	}
-	fd, err := unix.Openat(dir, "net-"+namespace+".json", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-	if errors.Is(err, unix.ENOENT) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, err
-	}
-	f := os.NewFile(uintptr(fd), "guard-journal")
-	defer f.Close()
-	const limit = 16384
-	if trustedTUNFile(fd, false) != nil || unix.Fstat(fd, &s) != nil || s.Mode&07777 != 0600 || s.Dev != parent.Dev || s.Size > limit {
-		return 0, false, errors.New("unsafe guard journal")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(data)) != s.Size {
-		return 0, false, errors.New("incomplete guard journal")
-	}
-	group, err := guardPreviousGroup(data, namespace, boot)
-	return group, true, err
-}
-
 func reservedTUNGroups(previous uint32, links []netlink.Link, objects []tunObject) (map[uint32]bool, error) {
 	reserved := map[uint32]bool{previous: true}
 	for _, link := range links {
@@ -481,24 +387,13 @@ func reservedTUNGroups(previous uint32, links []netlink.Link, objects []tunObjec
 	return reserved, nil
 }
 
-// A read-only preflight can run while the old supervisor holds its lease.
-// The new supervisor repeats this check with its own complete snapshot.
-func checkTUNGuardBeforeTeardown() error {
-	if _, err := tunResolverUID(); err != nil {
-		return err
+func tunGuardGroups(record *guardRecord, objects []tunObject) (map[uint32]bool, error) {
+	if record == nil {
+		return nil, nil
 	}
-	ns, err := tunNamespace()
-	if err != nil {
-		return err
-	}
-	_, err = tunGuardGroups(ns, tunBoot(), nil)
-	return err
-}
-
-func tunGuardGroups(namespace, boot string, objects []tunObject) (map[uint32]bool, error) {
-	previous, guarded, err := readTUNGuard(namespace, boot)
-	if err != nil || !guarded {
-		return nil, err
+	var previous uint32
+	if selected := record.Active.Policy.Tun; selected != nil {
+		previous = selected.Group
 	}
 	if objects == nil {
 		for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
@@ -527,7 +422,11 @@ func newTUNJournal(l *tunLease) (*tunJournal, error) {
 		return nil, e
 	}
 	boot := tunBoot()
-	reserved, e := tunGuardGroups(l.namespace, boot, all)
+	guard, e := readTUNGuard(l.namespace, boot)
+	if e != nil {
+		return nil, fmt.Errorf("TUN guard: %w", e)
+	}
+	reserved, e := tunGuardGroups(guard, all)
 	if e != nil {
 		return nil, fmt.Errorf("TUN guard: %w", e)
 	}

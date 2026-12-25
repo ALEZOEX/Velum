@@ -17,8 +17,8 @@ func TestTUNGuardJournal(t *testing.T) {
 	const selected = `{"active":{"policy":{"endpoint":"198.18.0.2","index":2,"interface":"lab0","nonce":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","port":8443,"protocol":"udp",` +
 		`"tun":{"group":129046,"index":7,"session":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}},"receipt":"abababababababababababababababababababababababababababababababab"},` +
 		`"boot":"boot","checksum":"7d50b40e4a46a6f2c8e5eb635b13bed1de318f16b44a0943a723aa5a690b8312","namespace":"ns","version":2}`
-	if group, err := guardPreviousGroup([]byte(selected), "ns", "boot"); err != nil || group != 129046 {
-		t.Fatalf("previous group = %d, err = %v", group, err)
+	if record, err := parseTUNGuard([]byte(selected), "ns", "boot"); err != nil || record.Active.Policy.Tun == nil || record.Active.Policy.Tun.Group != 129046 {
+		t.Fatalf("guard journal = %+v, err = %v", record, err)
 	}
 	for _, trial := range []struct{ data, ns, boot string }{
 		{selected, "other", "boot"},
@@ -28,7 +28,7 @@ func TestTUNGuardJournal(t *testing.T) {
 		{strings.Replace(selected, `"version":2`, `"version":2,"pending":null`, 1), "ns", "boot"},
 		{selected + " {}", "ns", "boot"},
 	} {
-		if _, err := guardPreviousGroup([]byte(trial.data), trial.ns, trial.boot); err == nil {
+		if _, err := parseTUNGuard([]byte(trial.data), trial.ns, trial.boot); err == nil {
 			t.Fatal("unconfirmed guard journal accepted")
 		}
 	}
