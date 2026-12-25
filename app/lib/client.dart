@@ -13,6 +13,7 @@ import 'route_exchange.dart';
 import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
+import 'subscription_response.dart';
 import 'system_proxy.dart';
 import 'windows_service_install.dart';
 import 'wireguard.dart';
@@ -646,43 +647,21 @@ class VelumClient extends ChangeNotifier {
   Future<({Subscription subscription, List<Profile> profiles})>
   _fetchSubscription(Subscription subscription) async {
     final source = Uri.parse(subscription.url);
-    if (source.scheme != 'https' ||
-        source.host.isEmpty ||
-        source.userInfo.isNotEmpty) {
-      throw const FormatException(
-        'Для подписки нужен HTTPS URL без встроенного пароля.',
-      );
-    }
     if (_closing) throw StateError('Velum client is closing');
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     _httpClients.add(client);
     try {
-      final request = await client
-          .getUrl(source)
-          .timeout(const Duration(seconds: 10));
-      request.followRedirects = false;
-      request.headers.set(HttpHeaders.userAgentHeader, subscription.userAgent);
-      final response = await request.close().timeout(
-        const Duration(seconds: 10),
+      final response = await fetchSubscriptionResponse(
+        client,
+        source,
+        subscription.userAgent,
       );
-      if (response.statusCode != 200) {
-        throw FormatException(
-          'Подписка вернула HTTP ${response.statusCode}; перенаправления отключены.',
-        );
-      }
-      final bytes = <int>[];
-      await for (final chunk in response.timeout(const Duration(seconds: 10))) {
-        bytes.addAll(chunk);
-        if (bytes.length > maxImportBytes) {
-          throw const FormatException('Подписка больше 1 МБ.');
-        }
-      }
       final parsed = parseSubscription(
-        utf8.decode(bytes),
+        response.body,
         subscriptionId: subscription.id,
       );
-      String? header(String name) => response.headers.value(name);
+      String? header(String name) => response.headers[name];
       final info = <String, int>{};
       for (final part in (header('subscription-userinfo') ?? '').split(';')) {
         final pair = part.trim().split('=');
