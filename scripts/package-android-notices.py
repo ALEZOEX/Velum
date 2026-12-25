@@ -15,6 +15,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MOBILE = ROOT / 'mobile'
+JNI = ROOT / 'app/android/app/src/main/jniLibs'
+XRAY = 'github.com/xtls/xray-core@v1.260327.1-0.20261031132019-a4a3dff5b20c'
 SOURCES = (
     'LICENSE', 'mobile', 'daemon/go.mod', 'daemon/go.sum', 'daemon/profile', 'daemon/geodata',
     'daemon/wireguardprofile',
@@ -75,6 +77,63 @@ def module_files(files, cache, module, version, checksum, patched):
     return f'{module} {version} {checksum}\nhttps://proxy.golang.org/{escaped}\n'
 
 
+def engine_modules(mod, folder, sums):
+    replacements = {(r['Old']['Path'], r['Old'].get('Version')): r['New']
+                    for r in mod.get('Replace') or []}
+    expected = {}
+    sources = []
+    for req in mod['Require']:
+        path, version = req['Path'], req['Version']
+        replacement = replacements.get((path, version), replacements.get((path, None)))
+        dep = {'Path': path, 'Version': version}
+        expected[path] = dep
+        if path == 'velum/daemon':
+            if replacement != {'Path': '../daemon'}:
+                raise ValueError('Expected the tracked daemon sources')
+            dep['Replace'] = {'Path': '../daemon', 'Version': '(devel)'}
+            continue
+        patched = None
+        if replacement and 'Version' not in replacement:
+            patched = Path(replacement['Path']).resolve()
+            if patched.parent != folder:
+                raise ValueError(f'Unexpected replacement for {path}')
+            dep['Replace'] = {'Path': patched.name, 'Version': '(devel)'}
+        elif replacement:
+            path, version = replacement['Path'], replacement['Version']
+            dep['Replace'] = {**replacement, 'Sum': sums[path, version]}
+        else:
+            dep['Sum'] = sums[path, version]
+        sources.append((path, version, sums[path, version], patched))
+    return expected, sources
+
+
+def verify_engine(info, abi, arch, revision, version, expected):
+    settings = {item['Key']: item['Value'] for item in info['Settings']}
+    required = {'GOOS': 'android', 'GOARCH': arch, '-buildmode': 'c-shared',
+                'vcs.revision': revision}
+    if (info['Path'] != 'velum/mobile' or info['GoVersion'] != version
+            or not required.items() <= settings.items()):
+        raise ValueError(f'Unexpected Android build or revision for {abi}')
+    seen = set()
+    folders = set()
+    for dep in info['Deps']:
+        path = dep['Path']
+        target = dep.get('Replace')
+        # The private build directory is random and removed after linking.
+        # Compare its child names, never open paths supplied by the library.
+        if target and target['Version'] == '(devel)' and path != 'velum/daemon':
+            local = Path(target['Path'])
+            folders.add(local.parent)
+            if not local.is_absolute() or len(folders) != 1:
+                raise ValueError(f'Unexpected {abi} replacement directory for {path}')
+            dep = {**dep, 'Replace': {**target, 'Path': local.name}}
+        if path in seen or dep != expected.get(path):
+            raise ValueError(f'Unexpected {abi} dependency or replacement for {path}')
+        seen.add(path)
+    if missing := expected.keys() - seen:
+        raise ValueError(f'Missing {abi} dependencies: ' + ', '.join(sorted(missing)))
+
+
 def collect(files, folder):
     env = dict(os.environ, GOWORK='off', GOPROXY='off')
 
@@ -98,32 +157,26 @@ def collect(files, folder):
     subprocess.run([sys.executable, '-I', ROOT / 'scripts/android-engine-mod.py', folder],
                    cwd=MOBILE, check=True, env=env)
     mod = go('mod', 'edit', '-json', f'-modfile={folder}/mobile.mod')
-    replacements = {r['Old']['Path']: r['New'] for r in mod['Replace']}
-    if 'github.com/xtls/xray-core' in replacements and 'scripts/android-xray/session.go' not in files:
-        raise ValueError('Missing tracked Android Xray source scripts/android-xray/session.go')
-    sources = []
-    for req in mod['Require']:
-        if req['Path'] == 'velum/daemon':
-            continue  # Local packages are tracked by project_files().
-        dep = replacements.get(req['Path'], req)
-        patched = None
-        if 'Version' not in dep:
-            patched = Path(dep['Path']).resolve()
-            if patched.parent != folder:
-                raise ValueError(f'Unexpected replacement for {req["Path"]}')
-            dep = req
-        module, version = dep['Path'], dep['Version']
-        sources.append(module_files(files, cache, module, version, sums[module, version], patched))
+    expected, modules = engine_modules(mod, folder, sums)
+    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    for abi, arch in (('arm64-v8a', 'arm64'), ('x86_64', 'amd64')):
+        info = go('version', '-m', '-json', JNI / abi / 'libvelum.so')
+        verify_engine(info, abi, arch, revision, tooling['GOVERSION'], expected)
+    sources = [module_files(files, cache, *module) for module in modules]
     required = {
+        'licenses/github.com/quic-go/qpack@v0.5.1/LICENSE.md',
+        'licenses/github.com/quic-go/qpack@v0.6.0/LICENSE.md',
+        f'licenses/{XRAY}/LICENSE',
+        f'modified/{XRAY}/transport/internet/splithttp/velum_session.go',
+        'scripts/android-xray/session.go',
         'licenses/github.com/sagernet/wireguard-go@v0.0.1-beta.7/LICENSE',
         'modified/github.com/sagernet/sing-box@v1.12.12/transport/wireguard/endpoint.go',
         'daemon/wireguardprofile/profile.go',
         'daemon/wireguardprofile/desktop.go',
     }
     if not required.issubset(files):
-        raise ValueError('Missing WireGuard license or Android engine sources: '
+        raise ValueError('Missing Android engine licenses or sources: '
                          + ', '.join(sorted(required.difference(files))))
-    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     notice = f"""Velum Android — GPL-3.0-or-later. See LICENSE.
 https://github.com/ALEZOEX/Velum/tree/{revision}
 Go runtime {tooling['GOVERSION']}. See licenses/go/LICENSE.
