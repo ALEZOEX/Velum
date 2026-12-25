@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -24,27 +24,31 @@ class _MobileAppScopeState extends State<MobileAppScope> {
 
   // Changing the mode must neither erase work nor invert the same packages.
   // Only the active mode's selection is ever written to Android.
-  final drafts = {'only': <String>{}, 'except': <String>{}};
+  // Keep the identity the user actually checked, including across refreshes.
+  final drafts = {'only': <String, String>{}, 'except': <String, String>{}};
   String? savedMode;
-  Set<String> savedSelection = const {};
-  Set<String> get selected => drafts[mode] ?? const <String>{};
+  Map<String, String> savedSelection = const {};
+  Map<String, String> get selected => drafts[mode] ?? const {};
   bool get changed =>
       mode != savedMode ||
       drafts.entries.any(
-        (entry) => !setEquals(
+        (entry) => !mapEquals(
           entry.value,
-          entry.key == savedMode ? savedSelection : const <String>{},
+          entry.key == savedMode ? savedSelection : const <String, String>{},
         ),
       );
 
   final scroll = ScrollController();
   final settings = GlobalKey();
-  List<_App> apps = [];
+  Map<String, _App> apps = {};
+  Iterable<String> get unavailable =>
+      selected.keys.where((name) => apps[name]?.id != selected[name]);
   String? mode;
   final searchField = TextEditingController();
   bool onlySelected = false;
   String? error;
-  bool loading = true;
+  bool loading = false;
+  bool needsRefresh = false;
   bool saving = false;
 
   @override
@@ -61,6 +65,11 @@ class _MobileAppScopeState extends State<MobileAppScope> {
   }
 
   Future<void> load() async {
+    if (loading || saving) return;
+    setState(() {
+      loading = true;
+      error = null;
+    });
     try {
       final result = await channel.invokeMapMethod<String, dynamic>('list');
       if (!mounted) return;
@@ -73,25 +82,49 @@ class _MobileAppScopeState extends State<MobileAppScope> {
             ),
           )
           .toList();
-      final checked = (result['selected'] as List).cast<String>().toSet();
+      final nextMode = result['mode'] as String;
+      final names = (result['selected'] as List).cast<String>();
+      final checked = names.toSet();
+      if ((!choices.containsKey(nextMode) && nextMode != 'invalid') ||
+          drafts.containsKey(nextMode) != checked.isNotEmpty ||
+          checked.length > limit ||
+          checked.length != names.length ||
+          rows.any((app) => app.name.isEmpty || app.id.isEmpty)) {
+        throw const FormatException();
+      }
       rows.sort((a, b) {
         if (checked.contains(a.name) != checked.contains(b.name)) {
           return checked.contains(a.name) ? -1 : 1;
         }
         return a.label.toLowerCase().compareTo(b.label.toLowerCase());
       });
+      final inventory = {for (final app in rows) app.name: app};
+      if (inventory.length != rows.length ||
+          !checked.every(inventory.containsKey)) {
+        throw const FormatException();
+      }
       setState(() {
-        mode = result['mode'] as String;
-        savedMode = mode;
-        savedSelection = checked;
-        drafts[mode]?.addAll(checked);
-        apps = rows;
+        // Android reports an invalid saved policy as an empty selection.
+        // Never use it to erase a draft or to approve a different identity.
+        if (mode == null || mode == 'invalid') {
+          mode = savedMode = nextMode;
+          savedSelection = {
+            for (final name in checked) name: inventory[name]!.id,
+          };
+          drafts[mode]?.addAll(savedSelection);
+        }
+        apps = inventory;
+        needsRefresh = false;
         loading = false;
       });
     } catch (_) {
       if (mounted) {
         setState(() {
-          error = 'Не удалось получить список приложений.';
+          error = mode == null
+              ? 'Не удалось получить список приложений.'
+              : 'Не удалось обновить список. '
+                    'Повторите обновление перед сохранением.';
+          needsRefresh = true;
           loading = false;
         });
       }
@@ -99,11 +132,14 @@ class _MobileAppScopeState extends State<MobileAppScope> {
   }
 
   bool get canSave =>
+      !loading &&
+      !needsRefresh &&
       !saving &&
       (mode == 'all' ||
           (drafts.containsKey(mode) &&
               selected.isNotEmpty &&
-              selected.length <= limit));
+              selected.length <= limit &&
+              unavailable.isEmpty));
 
   Future<void> save() async {
     if (!canSave) return;
@@ -114,20 +150,17 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     try {
       await channel.invokeMethod<void>('save', {
         'mode': mode,
-        'identities': {
-          if (mode != 'all')
-            for (final app in apps.where((a) => selected.contains(a.name)))
-              app.name: app.id,
-        },
+        'identities': selected,
       });
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
         setState(() {
           saving = false;
+          needsRefresh = e is PlatformException && e.code == 'invalid';
           error = e is PlatformException && e.code == 'active'
               ? 'Сначала отключите VPN. При постоянном VPN откройте настройки Android.'
-              : 'Не удалось сохранить выбор. Откройте список заново и проверьте приложения.';
+              : 'Не удалось сохранить выбор. Обновите список и проверьте приложения.';
         });
       }
     }
@@ -182,7 +215,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
         children: [
           if (mode == 'invalid')
             const Text(
-              'Выбранное приложение изменилось или удалено. Укажите приложения заново.',
+              'Не удалось проверить сохранённый выбор. Возможно, приложение изменилось или удалено. Обновите список или укажите приложения заново.',
             ),
           DropdownButtonFormField<String>(
             isExpanded: true,
@@ -202,7 +235,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                       onlySelected = false;
                     }
                     mode = value;
-                    error = null;
+                    if (!needsRefresh) error = null;
                   }),
           ),
           const SizedBox(height: 12),
@@ -227,7 +260,10 @@ class _MobileAppScopeState extends State<MobileAppScope> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
-          if (hasOtherSelection) ...[
+          if (savedMode == 'invalid' && mode != 'invalid') ...[
+            const SizedBox(height: 8),
+            const Text('При сохранении вы замените прежний выбор приложений.'),
+          ] else if (hasOtherSelection) ...[
             const SizedBox(height: 8),
             Text(
               filtered
@@ -356,7 +392,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
   }
 
   Widget appTile(BuildContext context, _App app) {
-    final checked = selected.contains(app.name);
+    final checked = selected.containsKey(app.name);
     return CheckboxListTile(
       key: ValueKey(app.name),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16),
@@ -368,7 +404,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
           ? null
           : (value) => setState(() {
               if (value == true) {
-                if (selected.length < limit) selected.add(app.name);
+                if (selected.length < limit) selected[app.name] = app.id;
               } else {
                 selected.remove(app.name);
               }
@@ -380,10 +416,12 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     final filtered = drafts.containsKey(mode);
     final search = searchField.text.trim().toLowerCase();
     final visible = <_App>[];
+    final stale = unavailable.toSet();
     var hidden = 0;
     if (filtered) {
-      for (final app in apps) {
-        final checked = selected.contains(app.name);
+      for (final app in apps.values) {
+        if (stale.contains(app.name)) continue;
+        final checked = selected.containsKey(app.name);
         if (onlySelected && !checked) continue;
         if (search.isEmpty ||
             app.label.toLowerCase().contains(search) ||
@@ -408,22 +446,30 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                   error!,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
-                TextButton(
-                  onPressed: () {
-                    setState(() {
-                      error = null;
-                      loading = true;
-                    });
-                    load();
-                  },
-                  child: const Text('Повторить'),
-                ),
+                TextButton(onPressed: load, child: const Text('Повторить')),
               ],
             ),
           ),
         if (filtered) ...[
           PinnedHeaderSliver(child: appSearch(context)),
-          SliverToBoxAdapter(child: appFilters(hidden, visible.isEmpty)),
+          SliverToBoxAdapter(
+            child: appFilters(hidden, visible.isEmpty && stale.isEmpty),
+          ),
+          if (stale.isNotEmpty)
+            SliverList.list(
+              children: [
+                for (final name in stale)
+                  ListTile(
+                    title: const Text('Приложение изменилось или недоступно'),
+                    subtitle: Text(name),
+                    trailing: IconButton(
+                      tooltip: 'Снять отметку',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(() => selected.remove(name)),
+                    ),
+                  ),
+              ],
+            ),
           SliverList.builder(
             itemCount: visible.length,
             itemBuilder: (context, index) => appTile(context, visible[index]),
@@ -436,6 +482,11 @@ class _MobileAppScopeState extends State<MobileAppScope> {
 
   @override
   Widget build(BuildContext context) {
+    final warning =
+        error ??
+        (unavailable.isNotEmpty
+            ? 'Снимите отметки с изменившихся или недоступных приложений в начале списка.'
+            : null);
     return PopScope(
       canPop: !saving && !changed,
       onPopInvokedWithResult: (popped, _) {
@@ -447,6 +498,14 @@ class _MobileAppScopeState extends State<MobileAppScope> {
             'Приложения VPN',
             style: Theme.of(context).textTheme.titleMedium,
           ),
+          actions: [
+            if (mode != null)
+              IconButton(
+                tooltip: 'Обновить список',
+                icon: const Icon(Icons.refresh),
+                onPressed: loading || saving ? null : load,
+              ),
+          ],
         ),
         body: SafeArea(
           child: Center(
@@ -472,7 +531,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (error != null)
+                        if (warning != null)
                           ConstrainedBox(
                             constraints: BoxConstraints(
                               maxHeight:
@@ -480,7 +539,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                             ),
                             child: SingleChildScrollView(
                               child: Text(
-                                error!,
+                                warning,
                                 style: TextStyle(
                                   color: Theme.of(context).colorScheme.error,
                                 ),
