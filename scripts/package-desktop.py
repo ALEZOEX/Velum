@@ -3,7 +3,8 @@
 import argparse
 import hashlib
 import mmap
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -21,6 +22,11 @@ GUI = {
               'lib/libfile_selector_linux_plugin.so', 'lib/libcnativeapi.so'),
     'windows': ('velum.exe', 'data/app.so', 'flutter_windows.dll',
                 'file_selector_windows_plugin.dll', 'cnativeapi.dll'),
+}
+BACKENDS = {
+    'velumd': b'velum/daemon',
+    'sing-box': b'github.com/sagernet/sing-box/cmd/sing-box',
+    'xray': b'github.com/xtls/xray-core/main',
 }
 LINUX_SCRIPTS = (
     'scripts/init-client.py', 'scripts/install-linux-service.sh',
@@ -50,15 +56,31 @@ def check_executable(path, target):
     raise ValueError(f'Expected {target} x64 executable: {path}')
 
 
-def check_core(path, target):
-    # Inspect the Go build settings and TUN JSON field without launching sing-box.
-    tags = b'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
+def check_backend(path, target, name):
+    # Detect mixed-up builds without requiring Go or launching a payload.
+    check_executable(path, target)
     with path.open('rb') as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        if data.find(b'path\t' + BACKENDS[name] + b'\nmod\t') == -1:
+            raise ValueError(f'Expected Go package {BACKENDS[name].decode()} in {path}')
+        if name != 'sing-box':
+            return
+        tags = b'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
         if data.find(b'build\t-tags=' + tags + b'\n') == -1:
             raise ValueError(f'Expected sing-box build tags {tags.decode()} in {path}')
         has_fd = data.find(b'json:"file_descriptor,omitempty"') != -1
         if has_fd != (target == 'linux'):
             raise ValueError(f'Wrong TUN FD adapter for {target}: {path}')
+
+
+def check_windows_asset(relative, seen):
+    # Include directories so a file cannot also name a parent after extraction.
+    path = PureWindowsPath(relative)
+    name = relative.name
+    device = name.partition('.')[0].rstrip(' ').upper()
+    if (path in seen or name.endswith((' ', '.')) or re.search(r'[\x00-\x1f<>:"/\\|?*]', name)
+            or re.fullmatch(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]', device)):
+        raise ValueError(f'Unsafe or duplicate Windows asset path: {relative}')
+    seen.add(path)
 
 
 def files_for(target, bundle, binaries):
@@ -80,9 +102,12 @@ def files_for(target, bundle, binaries):
     # Only the generated asset tree is recursive. Build directories can also
     # contain test manifests with absolute paths, old backends or local logs.
     assets = bundle / 'data/flutter_assets'
+    windows_assets = set()
     for path in sorted(assets.rglob('*')):
+        relative = path.relative_to(bundle)
+        if target == 'windows':
+            check_windows_asset(relative, windows_assets)
         if path.is_symlink() or not path.is_dir():
-            relative = path.relative_to(bundle)
             if any(part.startswith('.') or '\\' in part for part in relative.parts):
                 raise ValueError(f'Unexpected asset path: {relative}')
             add(bundle, relative.as_posix())
@@ -96,11 +121,10 @@ def files_for(target, bundle, binaries):
         if 'data/flutter_assets/' + name not in files:
             raise ValueError(f'Missing Flutter asset: {name}')
 
-    for name in ('velumd', 'sing-box', 'xray'):
+    for name in BACKENDS:
         filename = name + suffix
         add(binaries, filename, 'bin/' + filename)
-        check_executable(binaries / filename, target)
-    check_core(binaries / ('sing-box' + suffix), target)
+        check_backend(binaries / filename, target, name)
     add(binaries, 'LICENSE.xray' + suffix, 'bin/LICENSE.xray' + suffix)
     if (binaries / 'LICENSE.sing-box').exists():
         add(binaries, 'LICENSE.sing-box', 'bin/LICENSE.sing-box')
