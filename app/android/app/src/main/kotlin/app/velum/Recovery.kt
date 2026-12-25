@@ -1,6 +1,7 @@
 package app.velum
 
 import java.io.DataInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.Executor
@@ -79,7 +80,10 @@ internal class SessionGeneration {
 
     // Unlike another connection attempt, disconnect/revoke forbids restoring
     // the previous request if it interrupts an in-flight write.
-    fun forget(worker: Executor, clear: () -> Unit, release: () -> Unit, done: (Long, Boolean) -> Unit) {
+    fun forget(
+        worker: Executor, storage: () -> SessionStorage, release: () -> Unit = {},
+        done: (Long, Boolean) -> Unit
+    ) {
         forgottenThrough = current
         val id = advance()
         stoppingId = id
@@ -87,7 +91,7 @@ internal class SessionGeneration {
         // accepted now, both cleanup steps must precede its first attempt.
         worker.execute {
             val cleared = try {
-                clear()
+                storage().clearVerified()
                 true
             } catch (_: Exception) {
                 false
@@ -103,8 +107,10 @@ internal class SessionGeneration {
     fun canConnect(id: Long, revoked: Boolean) = !revoked && stoppingId != id && current == id
 
     // Main looper only. A late reply cannot unmask a newer disconnect.
-    fun finishStop(id: Long) {
-        if (stoppingId == id) stoppingId = -1L
+    fun finishStop(id: Long): Boolean {
+        if (stoppingId != id) return false
+        stoppingId = -1L
+        return current == id
     }
 
     fun forgotten(id: Long) = id <= forgottenThrough
@@ -266,9 +272,19 @@ internal class SessionRequest(val body: String, uri: String) {
     }
 
     private fun rollback(disk: SessionStorage, before: String?, written: Boolean, forget: () -> Boolean) {
+        // A late write error may still leave the candidate on disk. A
+        // transient verification failure after restoring the old request
+        // must not cause us to erase it. Retry only the read, never the write.
+        fun matches(expected: String, unreadable: Boolean): Boolean = try {
+            disk.read() == expected
+        } catch (_: IOException) {
+            try { disk.read() == expected } catch (_: Exception) { unreadable }
+        } catch (_: Exception) {
+            unreadable
+        }
         // An atomic save can silently leave the original in place. Never
         // overwrite an intervening clear or a different request.
-        val candidate = try { disk.read() == body } catch (_: Exception) { written }
+        val candidate = matches(body, unreadable = written)
         if (forget()) {
             disk.clear()
             return
@@ -280,7 +296,7 @@ internal class SessionRequest(val body: String, uri: String) {
             } catch (_: Exception) {
                 // The write may have taken effect. Verify before deleting anything.
             }
-            val restored = try { disk.read() == before } catch (_: Exception) { false }
+            val restored = matches(before, unreadable = false)
             if (restored && !forget()) return
         }
         disk.clear()

@@ -93,7 +93,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "disconnect" -> {
                         cancelPermission()
-                        VelumVpnService.disconnect(result)
+                        VelumVpnService.disconnect(context, result)
                     }
                     "connect" -> {
                         val body = call.arguments as? String
