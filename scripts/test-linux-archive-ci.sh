@@ -10,8 +10,8 @@ set -euo pipefail
     exit 2
 }
 case "${1:-}" in
-    guard|resolved|unguarded-split) mode=$1 ;;
-    *) echo 'Expected guard, resolved or unguarded-split.' >&2; exit 2 ;;
+    guard|resolved|unguarded-split|split-recovery|boot) mode=$1 ;;
+    *) echo 'Expected guard, resolved, unguarded-split, split-recovery or boot.' >&2; exit 2 ;;
 esac
 [[ $# == 1 ]]
 cd "${GITHUB_WORKSPACE:?}"
@@ -29,6 +29,53 @@ check_image() {
     (cd "$work" && echo "$digest  $image" | sha512sum -c -)
 }
 check_image
+if [[ $mode == boot ]]; then
+    # Keep one overlay across a real guest reboot. No NIC, shared directory,
+    # package installation on the runner or manual service start on boot two.
+    mkdir -p "$work/seed/bundle"
+    cp "dist/$archive" "$work/seed/bundle/"
+    cp scripts/testdata/linux-systemd-recovery.py "$work/seed/recovery.py"
+    cp scripts/testdata/linux-service-boot.py "$work/seed/boot.py"
+    printf 'instance-id: velum-boot\nlocal-hostname: velum-boot-disposable\n' > "$work/seed/meta-data"
+    printf 'version: 2\nethernets: {}\n' > "$work/seed/network-config"
+    cat > "$work/seed/user-data" <<'CLOUD'
+#cloud-config
+write_files:
+  - path: /var/lib/cloud/scripts/per-boot/velum-boot
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      set -eu
+      mkdir -p /mnt/velum-f2
+      mount -o ro,nosuid,nodev /dev/sr0 /mnt/velum-f2
+      echo no-host-network > /run/velum-f2-disposable
+      systemctl mask --runtime --now serial-getty@ttyS0.service
+      action=reboot
+      if [ -f /root/velum-boot.json ]; then action=poweroff; fi
+      status=0
+      env VELUM_DISPOSABLE_VM=1 python3 -IB /mnt/velum-f2/boot.py > /dev/ttyS0 2>&1 || status=$?
+      echo GUEST_EXIT:$status > /dev/ttyS0
+      if [ "$status" != 0 ]; then action=poweroff; fi
+      systemctl "$action"
+CLOUD
+    genisoimage -quiet -output "$work/seed.iso" -volid cidata -joliet -r "$work/seed"
+    qemu-img create -q -f qcow2 -F qcow2 -b "$work/$image" "$work/disk.qcow2"
+    status=0
+    timeout -k 15s 480s qemu-system-x86_64 -accel kvm -cpu host -m 1024 -smp 2 \
+        -display none -serial stdio -monitor none -nic none \
+        -drive "file=$work/disk.qcow2,if=virtio,format=qcow2" \
+        -drive "file=$work/seed.iso,media=cdrom,readonly=on" > "$work/guest.log" 2>&1 || status=$?
+    check_image
+    # Require both orderly phases and reject duplicate or extra guest exits.
+    proof=$(LC_ALL=C grep -aE '^(VELUM_BOOT:|GUEST_EXIT:)' "$work/guest.log" | tr -d '\r' || true)
+    if [[ $status != 0 || $proof != $'VELUM_BOOT:installed\nGUEST_EXIT:0\nVELUM_BOOT:autostart-once\nVELUM_BOOT:removed\nGUEST_EXIT:0' ]]; then
+        echo "Guest boot proof failed (QEMU exit $status)." >&2
+        LC_ALL=C grep -aoE '^  File "/mnt/velum-f2/(boot|recovery)\.py", line [0-9]+' "$work/guest.log" | tail -10 || true
+        exit 1
+    fi
+    printf '%s\n' "$proof"
+    exit 0
+fi
 # The Python wrapper validates every .deb against its embedded SHA-256
 # before copying it into the seed. No Debian package runs on the runner.
 pool=https://deb.debian.org/debian/pool/main
@@ -52,6 +99,8 @@ if [[ $mode != guard ]]; then
 fi
 if [[ $mode == unguarded-split ]]; then
     options+=(--probe-unguarded-split)
+elif [[ $mode == split-recovery ]]; then
+    options+=(--split-recovery)
 fi
 status=0
 python3 -IB scripts/test-linux-systemd-vm.py --image "$work/$image" \
