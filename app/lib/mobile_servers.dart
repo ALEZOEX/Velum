@@ -32,6 +32,8 @@ class _MobileServersState extends State<MobileServers> {
   late MobileProbes probes;
   late final AppLifecycleListener lifecycle;
   final search = TextEditingController();
+  final scroll = ScrollController();
+  final searchIndex = Expando<String>();
   String query = '';
   bool favorites = false;
   String sort = 'name';
@@ -66,9 +68,31 @@ class _MobileServersState extends State<MobileServers> {
 
   void update() => setState(() {});
 
+  void changeView(VoidCallback change) {
+    setState(change);
+    // The pinned search field is still accessible hundreds of rows down.
+    // Always show the first match when the user changes the list.
+    if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
+  }
+
+  String searchLabel(Profile profile) {
+    // Index only the fields displayed in the list or server details. A URI
+    // can include credentials, private keys or arbitrary provider parameters.
+    final server = profile.server;
+    final host = server.contains(':') ? '[$server]' : server;
+    final sni = profile.sni;
+    return [
+      profile.name,
+      '$host:${profile.port}',
+      if (sni.isNotEmpty) 'SNI $sni',
+      mobileTransport(profile),
+    ].join(' ').toLowerCase();
+  }
+
   @override
   void dispose() {
     search.dispose();
+    scroll.dispose();
     lifecycle.dispose();
     probes
       ..removeListener(update)
@@ -76,70 +100,118 @@ class _MobileServersState extends State<MobileServers> {
     super.dispose();
   }
 
-  Widget probeControls(List<Profile> profiles) {
-    final count = probes.count(profiles);
+  Widget probeControls(List<Profile> profiles, {required bool filtered}) {
+    final profileCount = filtered
+        ? 'Профилей ${profiles.length} из ${client.profiles.length}'
+        : 'Профилей ${profiles.length}';
+    final detailStyle = Theme.of(context).textTheme.bodySmall;
+    if (widget.quickPick && sort != 'tcp') {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Text(profileCount, style: detailStyle),
+      );
+    }
+    final stats = probes.summary(profiles);
     final running = probes.running;
+    final results = stats.answered + stats.failed;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
       child: Column(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  onPressed: running
-                      ? probes.cancel
-                      : !probes.allowed || count == 0
-                      ? null
-                      : () => probes.start(profiles),
-                  icon: Icon(running ? Icons.stop : Icons.speed),
-                  label: Text(
-                    running
-                        ? 'Стоп · ${probes.completed}/${probes.total}'
-                        : 'Пинг TCP',
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Как измеряется пинг TCP',
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (context) => AlertDialog(
-                    scrollable: true,
-                    title: const Text('Пинг TCP'),
-                    content: const Text(
-                      'Проверяются разные TCP-адреса и порты в отфильтрованном списке.\n\n'
-                      'Velum замеряет время открытия TCP-соединения, включая поиск адреса через DNS. Лимит на адрес — 3 секунды. Учётные данные не отправляются.\n\n'
-                      'Успешное соединение не гарантирует работу VPN. Hysteria 2 использует UDP и пропускается. Для проверки одного сервера откройте его меню.',
+          if (!widget.quickPick)
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(48, 48),
                     ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('Закрыть'),
-                      ),
-                    ],
+                    onPressed: running
+                        ? probes.cancel
+                        : !probes.allowed || stats.total == 0
+                        ? null
+                        : () => probes.start(profiles),
+                    icon: Icon(running ? Icons.stop : Icons.speed),
+                    label: Text(
+                      running
+                          ? 'Стоп · ${probes.completed}/${probes.total}'
+                          : 'Пинг TCP',
+                    ),
                   ),
                 ),
-                icon: const Icon(Icons.info_outline),
-              ),
-            ],
-          ),
+                IconButton(
+                  tooltip: 'Как измеряется пинг TCP',
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      scrollable: true,
+                      title: const Text('Пинг TCP'),
+                      content: const Text(
+                        'В текущем списке проверяется каждая пара адреса и порта. Профили на одном адресе и порту получают общий результат даже при разных SNI.\n\n'
+                        'Velum замеряет время открытия TCP-соединения, включая поиск адреса через DNS. Лимит на адрес — 3 секунды. Учётные данные не отправляются. В быстром выборе видны последние замеры за этот сеанс.\n\n'
+                        'Успешное соединение не гарантирует работу VPN. Hysteria 2 и WireGuard используют UDP и пропускаются. Для проверки одного сервера откройте его меню.',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Закрыть'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  icon: const Icon(Icons.info_outline),
+                ),
+              ],
+            ),
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Text(
-                'Профилей ${profiles.length}  ·  TCP-адресов $count',
-                style: Theme.of(context).textTheme.bodySmall,
+                '$profileCount  ·  TCP-адресов ${stats.total}',
+                style: detailStyle,
               ),
             ),
           ),
+          if (!running && results > 0)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(
+                [
+                  'Ответили ${stats.answered}',
+                  if (stats.failed > 0) 'Без ответа ${stats.failed}',
+                  if (stats.total > results)
+                    'Без замера ${stats.total - results}',
+                ].join('  ·  '),
+                style: detailStyle,
+              ),
+            )
+          else if (!running && stats.total == 0)
+            const Text('Выбранные профили используют UDP. Пинг TCP недоступен.')
+          else if (!running &&
+              sort == 'tcp' &&
+              (widget.quickPick || probes.allowed))
+            Text(
+              widget.quickPick
+                  ? 'Замеров пока нет. При выключенном VPN нажмите «Пинг TCP» на вкладке «Серверы».'
+                  : 'Нажмите «Пинг TCP», чтобы отсортировать серверы по задержке.',
+            ),
+          if (!widget.quickPick &&
+              !running &&
+              probes.allowed &&
+              stats.failed > 0)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: () => probes.start(profiles.where(probes.failed)),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Повторить для адресов без ответа'),
+              ),
+            ),
           if (running)
             LinearProgressIndicator(value: probes.completed / probes.total)
-          else if (!probes.allowed)
+          else if (!widget.quickPick && !probes.allowed && stats.total > 0)
             Text(
               client.state == 'offline'
                   ? 'Для проверки TCP обновите статус VPN.'
@@ -228,12 +300,20 @@ class _MobileServersState extends State<MobileServers> {
     final source = client.subscriptions
         .where((sub) => sub.id == subscriptionId)
         .firstOrNull;
+    final needle = query.trim().toLowerCase();
+    final filtered = needle.isNotEmpty || favorites || source != null;
     final profiles = client.filteredProfiles(
-      query: query,
       favoritesOnly: favorites,
       sort: sort == 'tcp' ? 'original' : sort,
       subscriptionId: source?.id,
     );
+    if (needle.isNotEmpty) {
+      final terms = needle.split(RegExp(r'\s+'));
+      profiles.removeWhere((profile) {
+        final label = searchIndex[profile] ??= searchLabel(profile);
+        return !terms.every(label.contains);
+      });
+    }
     if (sort == 'tcp') probes.sort(profiles);
     final headings = <int, String>{};
     if (sort == 'source' && source == null) {
@@ -255,6 +335,7 @@ class _MobileServersState extends State<MobileServers> {
       }
     }
     return CustomScrollView(
+      controller: scroll,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
         PinnedHeaderSliver(
@@ -267,7 +348,9 @@ class _MobileServersState extends State<MobileServers> {
                   Expanded(
                     child: TextField(
                       controller: search,
-                      onChanged: (text) => setState(() => query = text),
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      onChanged: (text) => changeView(() => query = text),
                       textInputAction: TextInputAction.search,
                       decoration: InputDecoration(
                         hintText:
@@ -284,7 +367,7 @@ class _MobileServersState extends State<MobileServers> {
                             : IconButton(
                                 tooltip: 'Очистить поиск',
                                 icon: const Icon(Icons.close),
-                                onPressed: () => setState(() {
+                                onPressed: () => changeView(() {
                                   search.clear();
                                   query = '';
                                 }),
@@ -299,20 +382,19 @@ class _MobileServersState extends State<MobileServers> {
                       size: 20,
                       color: colors.primary,
                     ),
-                    onSelected: (value) => setState(() => sort = value),
+                    onSelected: (value) => changeView(() => sort = value),
                     itemBuilder: (_) => [
                       for (final option in sortOptions.entries)
-                        if (!widget.quickPick || option.key != 'tcp')
-                          CheckedPopupMenuItem(
-                            value: option.key,
-                            checked: option.key == sort,
-                            child: Text(option.value),
-                          ),
+                        CheckedPopupMenuItem(
+                          value: option.key,
+                          checked: option.key == sort,
+                          child: Text(option.value),
+                        ),
                     ],
                   ),
                   IconButton(
                     tooltip: favorites ? 'Все серверы' : 'Только избранные',
-                    onPressed: () => setState(() => favorites = !favorites),
+                    onPressed: () => changeView(() => favorites = !favorites),
                     icon: Icon(
                       favorites ? Icons.star : Icons.star_outline,
                       color: colors.primary,
@@ -345,13 +427,17 @@ class _MobileServersState extends State<MobileServers> {
                         ),
                       ),
                   ],
-                  onChanged: (id) => setState(() => subscriptionId = id),
+                  onChanged: (id) => changeView(() => subscriptionId = id),
                 ),
               ),
             ),
           ),
-        if (!widget.quickPick && (profiles.isNotEmpty || probes.running))
-          SliverToBoxAdapter(child: probeControls(profiles)),
+        if (probes.running ||
+            profiles.isNotEmpty &&
+                (!widget.quickPick || filtered || sort == 'tcp'))
+          SliverToBoxAdapter(
+            child: probeControls(profiles, filtered: filtered),
+          ),
         if (client.connecting || client.state == 'offline')
           SliverToBoxAdapter(
             child: Padding(
@@ -367,9 +453,21 @@ class _MobileServersState extends State<MobileServers> {
           SliverToBoxAdapter(
             child: Column(
               children: [
-                const Text('Ничего не найдено'),
+                if (favorites && needle.isEmpty && source == null)
+                  const Text('В избранном пока нет серверов')
+                else
+                  const Text('Ничего не найдено'),
+                if (needle.isNotEmpty)
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: Text(
+                      'Проверьте имя, адрес, SNI или транспорт.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 TextButton(
-                  onPressed: () => setState(() {
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  onPressed: () => changeView(() {
                     search.clear();
                     query = '';
                     favorites = false;
@@ -443,7 +541,11 @@ class _MobileServersState extends State<MobileServers> {
                           if (probes.label(profile) case final label?)
                             Text(
                               label,
-                              style: TextStyle(color: colors.primary),
+                              style: TextStyle(
+                                color: probes.failed(profile)
+                                    ? colors.error
+                                    : colors.primary,
+                              ),
                             ),
                         ],
                       ),
