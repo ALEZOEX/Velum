@@ -10,15 +10,18 @@ sha=${3:?expected the tagged commit}
 linux=velum-linux-x64.tar.gz
 windows=velum-windows-x64.zip
 if ! command -v python3 >/dev/null; then
-  echo 'Python 3 is required to verify the Windows ZIP' >&2
+  echo 'Python 3 is required to verify the desktop archives' >&2
   exit 1
 fi
 
 digest() {
   local archive=$1 filename=$2 computed expected
   computed=$(sha256sum < "$archive" | cut -d' ' -f1)
-  expected=$(tr -d '\r' < "$archive.sha256")
-  if [[ "$expected" != "$computed  $filename" ]]; then
+  # Compare raw bytes. A shell variable would silently drop embedded NULs.
+  expected="$computed  $filename"
+  if ! cmp -s -- "$archive.sha256" <(printf '%s\n' "$expected") &&
+     ! cmp -s -- "$archive.sha256" <(printf '%s\r\n' "$expected") &&
+     ! cmp -s -- "$archive.sha256" <(printf '%s' "$expected"); then
     echo "Missing or mismatched checksum for $filename" >&2
     return 1
   fi
@@ -27,18 +30,20 @@ digest() {
 
 linux_sha=$(digest "$src/desktop-linux/$linux" "$linux")
 windows_sha=$(digest "$src/desktop-windows/$windows" "$windows")
-python3 -I - "$src" "$windows" "$windows_sha" "$sha" <<'PY'
+python3 -I - "$src" "$linux" "$windows" "$windows_sha" "$sha" <<'PY'
 import hashlib
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import re
 import stat
 import sys
+import tarfile
 import zipfile
 
-root, filename, archive_hash, commit = sys.argv[1:]
+root, linux, filename, archive_hash, commit = sys.argv[1:]
 root = Path(root)
 archive = root / 'desktop-windows' / filename
-MAX_ZIP = 512 * 1024 * 1024
+MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_ENGINE = 128 * 1024 * 1024
 MAX_REPORT = 64 * 1024
 
@@ -54,8 +59,51 @@ def unique_fields(pairs):
     return data
 
 
+def check_engine(stream, name, size):
+    require(0 < size <= MAX_ENGINE, f'Invalid {name} size or size limit exceeded')
+    digest = hashlib.sha256()
+    total = 0
+    daemon = name in ('velumd', 'velumd.exe')
+    found = False
+    tail = b''
+    for block in iter(lambda: stream.read(1024 * 1024), b''):
+        total += len(block)
+        require(total <= size, f'{name} exceeds size limit')
+        digest.update(block)
+        if daemon:
+            # Go may embed the same build settings twice. Check every stamp,
+            # including a revision line spanning two consecutive blocks.
+            window = tail + block
+            for stamp in re.finditer(rb'build\tvcs\.revision=([0-9a-f]{40})\n', window):
+                require(stamp[1] == commit.encode(), f'Unexpected {name} revision')
+                found = True
+            tail = window[-64:]
+    require(total == size, f'Truncated {name}')
+    require(not daemon or found, f'Missing {name} revision')
+    return digest.hexdigest()
+
+
+def verify_linux():
+    package = root / 'desktop-linux' / linux
+    require(package.stat().st_size <= MAX_ARCHIVE, 'Linux archive exceeds size limit')
+    found = False
+    with tarfile.open(package, 'r|gz') as bundle:
+        for member in bundle:
+            path = PurePosixPath(member.name)
+            require(not path.is_absolute() and '..' not in path.parts and (member.isdir() or member.isfile()),
+                    'Unsafe Linux archive path or type')
+            if path.as_posix() != 'bundle/bin/velumd':
+                continue
+            require(not found and member.name == 'bundle/bin/velumd' and member.isfile(),
+                    'Invalid or duplicate Linux daemon')
+            with bundle.extractfile(member) as stream:
+                check_engine(stream, 'velumd', member.size)
+            found = True
+    require(found, 'Missing Linux daemon')
+
+
 def engine_hashes():
-    require(archive.stat().st_size <= MAX_ZIP, 'Windows ZIP exceeds size limit')
+    require(archive.stat().st_size <= MAX_ARCHIVE, 'Windows ZIP exceeds size limit')
     hashes = {}
     with zipfile.ZipFile(archive) as package:
         # Reject ambiguous Windows paths before selecting the canonical entries.
@@ -71,17 +119,10 @@ def engine_hashes():
             require(path in package.namelist(), 'Missing Windows executable ' + name)
             member = package.getinfo(path)
             require(stat.S_IFMT(member.external_attr >> 16) in (0, stat.S_IFREG)
-                    and member.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-                    and 0 < member.file_size <= MAX_ENGINE, 'Invalid Windows executable or size limit exceeded')
-            digest = hashlib.sha256()
-            size = 0
+                    and member.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
+                    'Invalid Windows executable')
             with package.open(member) as stream:
-                for block in iter(lambda: stream.read(1024 * 1024), b''):
-                    size += len(block)
-                    require(size <= MAX_ENGINE, 'Windows executable exceeds size limit')
-                    digest.update(block)
-            require(size == member.file_size, 'Truncated Windows executable')
-            hashes[name] = digest.hexdigest()
+                hashes[name] = check_engine(stream, name, member.file_size)
     return hashes
 
 
@@ -92,6 +133,7 @@ def wireguard_session(data, shutdown):
             and all(type(data.get(k)) is int and data[k] >= 4 for k in ('outer_sent', 'outer_received')))
 
 
+verify_linux()
 engines = engine_hashes()
 for probe in ('proxy', 'wintun', 'xhttp', 'wireguard'):
     report = root / f'windows-zip-{probe}' / f'velum-runtime-{probe}.json'
@@ -103,7 +145,8 @@ for probe in ('proxy', 'wintun', 'xhttp', 'wireguard'):
     expected = {name: value for name, value in engines.items() if probe == 'xhttp' or name != 'xray.exe'}
     require(isinstance(data, dict) and data.get('passed') is True and data.get('case') == probe
             and data.get('commit') == commit and data.get('archive_sha256') == archive_hash
-            and data.get('sha256') == expected and isinstance(data.get('checks'), list) and data['checks'], error)
+            and data.get('sha256') == expected and isinstance(data.get('checks'), list) and data['checks']
+            and all(isinstance(item, str) and item.strip() for item in data['checks']), error)
     if probe == 'wireguard':
         sessions = data.get('sessions')
         require(isinstance(sessions, list) and len(sessions) == 2
