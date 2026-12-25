@@ -1150,8 +1150,18 @@ class VelumClient extends ChangeNotifier {
     if (androidVpn && profiles.any((profile) => profile.wireGuard)) {
       throw const FormatException(wireGuardSecret);
     }
-    return const JsonEncoder.withIndent('  ')
-        .convert({'format': 'velum-backup', ..._document()});
+    final document = {'format': 'velum-backup', ..._document()};
+    final pretty = const JsonEncoder.withIndent('  ').convert(document);
+    if (utf8.encode(pretty).length <= 4 * maxImportBytes) return pretty;
+    // Whitespace can push a valid store past the restore limit. Even the
+    // compact backup has an extra format marker compared with profiles.json.
+    final compact = jsonEncode(document);
+    if (utf8.encode(compact).length > 4 * maxImportBytes) {
+      throw const FormatException(
+        'Резервная копия больше 4 МБ. Уменьшите число правил или профилей.',
+      );
+    }
+    return compact;
   }
 
   Future<void> restoreBackup(String source) async {
