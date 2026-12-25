@@ -36,8 +36,9 @@ func ImportBytes(data []byte) (*Profile, error) {
 		return nil, errors.New("Для Endpoint WireGuard нужен IP-адрес вне служебной сети Velum и порт")
 	}
 	if len(p.dns) != 1 || p.dns[0] == host ||
+		slices.ContainsFunc(p.local, func(local netip.Prefix) bool { return local.Addr() == p.dns[0] }) ||
 		!slices.ContainsFunc(p.remote.Allowed, func(prefix netip.Prefix) bool { return prefix.Contains(p.dns[0]) }) {
-		return nil, errors.New("Укажите один DNS-сервер внутри AllowedIPs, отличный от Endpoint")
+		return nil, errors.New("Укажите один DNS-сервер внутри AllowedIPs. Его адрес не должен совпадать с Address или Endpoint")
 	}
 	return p, nil
 }
