@@ -11,7 +11,7 @@ import tempfile
 import warnings
 import zipfile
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import windows_runtime as runtime
 import wireguard_runtime as wg
@@ -221,12 +221,81 @@ class WindowsRuntimeTest(unittest.TestCase):
                 with self.subTest(origin=missing), self.assertRaisesRegex(RuntimeError, 'outer'):
                     lab.probe(32000)
 
+    def test_wireguard_loss_requires_a_real_drop_and_a_silent_origin(self):
+        front = Mock(getsockname=lambda: ('10.0.0.4', 34000))
+        back = Mock(getpeername=lambda: ('127.0.0.1', 34001))
+        lab = wg.Fixture(front, back, Mock(), [], ('private', 'public'))
+        sender, origin = Mock(), Mock(getsockname=lambda: ('127.0.0.1', 30000))
+        header = b'socks-header'
+
+        short = False
+
+        def send(packet):
+            self.assertTrue(lab.paused.is_set())
+            lab.stop.clear()
+
+            def receive(size):
+                lab.stop.set()
+                return (b'keepalive' if short else packet), ('10.0.0.4', 34002)
+
+            front.recvfrom.side_effect = receive
+            with patch.object(wg.select, 'select', return_value=([front], [], [])):
+                lab.relay()
+            return len(packet)
+
+        sender.send.side_effect = send
+        with patch.object(wg.select, 'select', return_value=([], [], [])) as ready:
+            with lab.interrupt_udp(sender, origin, header):
+                self.assertFalse(lab.paused.is_set())
+                self.assertEqual(lab.sent, 0)
+                lab.sent += 1
+                lab.received += 1
+            back.send.assert_not_called()
+            self.assertEqual(lab.udp_recovery, ['udp4'])
+            with self.assertRaisesRegex(RuntimeError, 'after recovery'), lab.interrupt_udp(sender, origin, header):
+                lab.sent += 1
+            ready.return_value = ([origin], [], [])
+            with self.assertRaisesRegex(RuntimeError, 'during loss'), lab.interrupt_udp(sender, origin, header):
+                self.fail('Traffic reached origin during loss')
+            self.assertFalse(lab.paused.is_set())
+            self.assertEqual(lab.udp_recovery, ['udp4'])
+            short = True
+            with patch.object(wg, 'TIMEOUT', 0), \
+                    self.assertRaisesRegex(RuntimeError, 'not dropped'), lab.interrupt_udp(sender, origin, header):
+                self.fail('No evidence of a dropped packet')
+            self.assertFalse(lab.paused.is_set())
+
+    def test_wireguard_recovery_rejects_replayed_datagram_on_same_association(self):
+        origin = Mock(getsockname=lambda: ('127.0.0.1', 30000))
+        source = ('127.0.0.1', 31000)
+        sender = MagicMock(getsockname=lambda: ('127.0.0.1', 32000))
+        sender.send.side_effect = len
+        origin.sendto.side_effect = lambda data, _: len(data)
+        sender.recv.return_value = b'\x00\x00\x00' + wg.socks_address('192.0.2.1', 30000) + b'b' * 32
+        interrupt = Mock(return_value=nullcontext())
+        with patch.object(wg.socket, 'socket') as sock, \
+                patch.object(wg, 'socks_request', return_value=('127.0.0.1', 33000)) as socks, \
+                patch.object(wg.secrets, 'token_hex', side_effect=['a' * 32, 'b' * 32, 'c' * 32, 'd' * 32]):
+            sock.return_value.__enter__.return_value = sender
+            origin.recvfrom.side_effect = [(b'a' * 32, source), (b'c' * 32, source)]
+            with self.assertRaisesRegex(RuntimeError, 'nonce mismatch'):
+                wg.udp_probe(Mock(), '192.0.2.1', origin, interrupt=interrupt)
+            socks.assert_called_once()
+            interrupt.assert_called_once()
+            self.assertEqual(sender.recv.call_count, 2)
+
     def test_wireguard_teardown_and_evidence_with_pinned_child(self):
         private, uri = 'sensitive-test-profile', 'wireguard://private'
-        owner = Mock(poll=lambda: None, wait=Mock(return_value=1))
+        owner = Mock(pid=41, poll=lambda: None, wait=Mock(return_value=1))
         traffic = ['http4', 'udp4', 'http6', 'udp6']
-        lab = Mock(config=private, uri=uri, authority='10.0.0.4:32000',
-                   sent=12, received=11, probe=Mock(return_value=traffic))
+        recovered = ['udp4', 'udp6']
+        lab = Mock(config=private, uri=uri, authority='10.0.0.4:32000', sent=12, received=11)
+
+        def probe(port, *, recover_udp):
+            lab.udp_recovery = recovered if recover_udp else []
+            return traffic
+
+        lab.probe.side_effect = probe
         lab.server.poll.return_value = None
         lab.front.getpeername.return_value = ('10.0.0.4', 33000)
         sock = MagicMock()
@@ -251,21 +320,36 @@ class WindowsRuntimeTest(unittest.TestCase):
                 patch.object(runtime, 'wait_wireguard_peer'), patch.object(runtime, 'api', side_effect=api), \
                 patch.object(runtime.socket, 'socket', return_value=sock), \
                 patch.object(runtime, 'proxy_process', side_effect=lambda *args: nullcontext(lambda: 42)), \
-                patch.object(runtime, 'snapshot', return_value=self.before), \
-                patch.object(runtime, 'powershell', return_value=[42, 42]) as pids:
+                patch.object(runtime, 'snapshot', return_value=self.before) as snapshot, \
+                patch.object(runtime, 'powershell') as pids:
             directory = Path(folder)
             private_dir = directory / 'velum-core-offline'
             private_dir.mkdir()
             checks = []
+            pids.side_effect = [[42, 42], [], [42], []]
             sessions = runtime.test_wireguard('core', 'daemon', directory, self.before, checks)
             daemon.assert_called_once_with('core', 'daemon', directory, quiet=True)
             self.assertEqual(fixture.call_count, 2)
             owner.kill.assert_called_once()
+            self.assertEqual(lab.probe.call_args_list, [call(30000, recover_udp=False), call(30000, recover_udp=True)])
             self.assertEqual(sessions, [dict(shutdown=case, traffic=traffic, child_stopped=True,
+                                             udp_recovery=recovered if case == 'kill' else [],
                                              outer_sent=12, outer_received=11) for case in ('disconnect', 'kill')])
             for secret in (private, uri, lab.authority):
                 self.assertNotIn(secret, json.dumps([checks, sessions]))
-            pids.return_value = [43]
+            pids.side_effect = [[42], [], [42], [43]]
+            with self.assertRaisesRegex(RuntimeError, 'survived'):
+                runtime.test_wireguard('core', 'daemon', directory, self.before, [])
+            pids.side_effect = [[42], [], [42], []]
+            snapshot.side_effect = [self.before] * 5 + [self.active]
+            with self.assertRaisesRegex(RuntimeError, 'after WireGuard shutdown'):
+                runtime.test_wireguard('core', 'daemon', directory, self.before, [])
+            snapshot.side_effect = None
+            pids.side_effect = [[42], []]
+            recovered = ['udp4']
+            with self.assertRaisesRegex(RuntimeError, 'Incomplete WireGuard UDP recovery'):
+                runtime.test_wireguard('core', 'daemon', directory, self.before, [])
+            pids.side_effect = [[43]]
             with self.assertRaisesRegex(RuntimeError, 'packaged child'):
                 runtime.test_wireguard('core', 'daemon', directory, self.before, [])
             (private_dir / 'config.json').touch()
