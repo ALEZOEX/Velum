@@ -194,7 +194,7 @@ class _ArenaImportState extends State<ArenaImport> {
         }
         value = '${result.stdout}'.trim();
       } else {
-        value = await file.readAsString();
+        value = decodeProfileFile(await file.readAsBytes());
       }
       if (mounted) capture(value);
     } catch (e) {

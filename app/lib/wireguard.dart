@@ -18,6 +18,46 @@ bool isWireGuardText(String value) => RegExp(
   multiLine: true,
 ).hasMatch(value);
 
+// UTF-8 decoding normally consumes a leading BOM. It counts towards the
+// WireGuard byte limit and is part of the stored URI and fingerprint.
+String decodeProfileFile(List<int> bytes) {
+  try {
+    final text = utf8.decode(bytes);
+    if (bytes case [0xef, 0xbb, 0xbf, ...] when isWireGuardText(text)) {
+      return '\uFEFF$text';
+    }
+    return text;
+  } on FormatException {
+    throw const FormatException('Проверьте кодировку файла. Нужен UTF-8.');
+  }
+}
+
+// Validation cannot update connection state. Only the fixed, content-free
+// diagnostics from wireguardprofile.ImportBytes may reach the UI.
+Map<String, dynamic> decodeWireGuardReply(int status, List<int> bytes) {
+  const invalid = FormatException('Служба не подтвердила профиль WireGuard.');
+  final Object? data;
+  try {
+    data = jsonDecode(utf8.decode(bytes));
+  } on FormatException {
+    throw invalid;
+  }
+  if (data is! Map<String, dynamic> || data.length != 1) throw invalid;
+  if (status == HttpStatus.ok && data['endpoint'] is String) return data;
+  const knownErrors = {
+    'Проверьте WireGuard .conf: один Interface и один Peer, ключи, Address и AllowedIPs. Команды и дополнительные параметры запрещены',
+    'Для Endpoint WireGuard нужен IP-адрес вне служебной сети Velum и порт',
+    'Укажите один DNS-сервер внутри AllowedIPs. Его адрес не должен совпадать с Address или Endpoint',
+  };
+  final error = data['error'];
+  if (status == HttpStatus.badRequest &&
+      error is String &&
+      knownErrors.contains(error)) {
+    throw FormatException(error);
+  }
+  throw invalid;
+}
+
 // Never accept the internal credential envelope as a share link. Only the
 // storage reader and the local validation response call this parser.
 Profile storedWireGuard(String raw) {
@@ -28,8 +68,48 @@ Profile storedWireGuard(String raw) {
 
 String wireGuardConfig(String raw) => _readWireGuard(raw).config;
 
-// Storage and backup restore must accept the same envelope. The local core
-// still checks all directives and matches Endpoint against the authority.
+// Check the identity shown by the UI before storing or loading a profile.
+// The core remains responsible for complete directive and key validation.
+final _endpoint = RegExp(r'^(?:\[([a-fA-F0-9:.]+)\]|([0-9.]+)):([0-9]{1,5})$');
+
+bool _matchesPeer(String config, InternetAddress address, int port) {
+  var interfaceSeen = false;
+  var peerSeen = false;
+  var matched = false;
+  // Only LF separates lines. Unicode line separators inside UTF-8 comments
+  // must not introduce directives.
+  for (final raw in config.split('\n')) {
+    final comment = raw.indexOf('#');
+    final line = (comment < 0 ? raw : raw.substring(0, comment)).trim();
+    if (line.isEmpty) continue;
+    if (!interfaceSeen) {
+      if (line.toLowerCase() != '[interface]') return false;
+      interfaceSeen = true;
+      continue;
+    }
+    if (line.startsWith('[')) {
+      if (peerSeen || line.toLowerCase() != '[peer]') return false;
+      peerSeen = true;
+      continue;
+    }
+    final equals = line.indexOf('=');
+    if (equals < 1) return false;
+    if (line.substring(0, equals).trimRight().toLowerCase() != 'endpoint') {
+      continue;
+    }
+    if (!peerSeen || matched) return false;
+    final endpoint = _endpoint.firstMatch(
+      line.substring(equals + 1).trimLeft(),
+    );
+    if (endpoint == null || int.parse(endpoint[3]!) != port) return false;
+    final host = endpoint[address.type == InternetAddressType.IPv6 ? 1 : 2];
+    if (host == null || InternetAddress.tryParse(host) != address) return false;
+    matched = true;
+  }
+  return matched;
+}
+
+// Storage and backup restore must accept the same envelope.
 ({String host, String config}) _readWireGuard(String raw) {
   const invalid = FormatException('Повреждён профиль WireGuard.');
   try {
@@ -39,7 +119,6 @@ String wireGuardConfig(String raw) => _readWireGuard(raw).config;
         uri.port < 1 ||
         uri.port > 65535 ||
         uri.host.contains('%') ||
-        InternetAddress.tryParse(uri.host) == null ||
         uri.userInfo.isNotEmpty ||
         uri.hasQuery ||
         uri.hasFragment ||
@@ -54,18 +133,10 @@ String wireGuardConfig(String raw) => _readWireGuard(raw).config;
         base64Url.encode(bytes).replaceAll('=', '') != payload) {
       throw invalid;
     }
-    var config = utf8.decode(bytes);
-    if (!RegExp(
-      r'^[ \t]*\[Interface\]',
-      caseSensitive: false,
-      multiLine: true,
-    ).hasMatch(config)) {
+    final address = InternetAddress.tryParse(uri.host);
+    final config = decodeProfileFile(bytes);
+    if (address == null || !_matchesPeer(config, address, uri.port)) {
       throw invalid;
-    }
-    // utf8.decode consumes the BOM. Restore it so revalidation reproduces the
-    // exact URI and fingerprint stored by the original import.
-    if (bytes case [0xef, 0xbb, 0xbf, ...]) {
-      config = '\uFEFF$config';
     }
     return (host: uri.host, config: config);
   } on FormatException {
