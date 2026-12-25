@@ -9,6 +9,7 @@ import http.server
 import ipaddress
 import json
 import os
+import runpy
 from pathlib import Path
 import secrets
 import shutil
@@ -749,7 +750,7 @@ def measure_switches(daemon, api, switch, vision, xhttp, cycles):
     }
 
 
-def active_profile_switches(folder, api, vision, xhttp, baseline, daemon, switch_cycles):
+def active_profile_switches(folder, api, vision, xhttp, baseline, daemon, switch_cycles, soak_cycles=0):
     # Both servers proxy to the same origin. Measure packets on the physical
     # lab interface so a stale tunnel cannot pass using just the status label.
     chain = ('ip', 'velum_fixture', 'transport')
@@ -790,12 +791,21 @@ def active_profile_switches(folder, api, vision, xhttp, baseline, daemon, switch
     for cycle in range(1, 5):
         switch(xhttp, f'cycle-{cycle}-xhttp')
         switch(vision, f'cycle-{cycle}-vision')
-    assert api('disconnect', {})['state'] == 'disconnected'
-    wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
-    assert routing_snapshot() == baseline, 'Profile switches left stale routes or rules'
+
+    def disconnect():
+        assert api('disconnect', {})['state'] == 'disconnected'
+        wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
+        assert routing_snapshot() == baseline, 'Profile switches left stale routes or rules'
+
+    disconnect()
+    metrics = {}
+    if soak_cycles:
+        measure = runpy.run_path(str(Path(__file__).with_name('linux_soak.py')))['measure']
+        metrics['soak'] = measure(daemon, daemon_resources, switch, disconnect, vision, xhttp, soak_cycles)
     switch(xhttp, 'xhttp-after-disconnect')
     if switch_cycles:
-        return measure_switches(daemon, api, switch, vision, xhttp, switch_cycles)
+        metrics.update(measure_switches(daemon, api, switch, vision, xhttp, switch_cycles))
+    return metrics or None
 
 
 def check_reality_sni(folder, api, vision, xhttp, baseline):
@@ -843,7 +853,7 @@ def check_reality_sni(folder, api, vision, xhttp, baseline):
             print(f'PASS {path}: {engine} ClientHello SNI={name}, origin reached={reached}', flush=True)
 
 
-def isolated(switch_cycles=0, geo_dir=None, sni_only=False):
+def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -1031,7 +1041,7 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False):
             assert api('disconnect', {})['state'] == 'disconnected'
             assert routing_snapshot() == baseline, 'extra=' + str(set(routing_snapshot())-set(baseline)) + '; missing=' + str(set(baseline)-set(routing_snapshot()))
             run('nft', 'add', 'table', 'ip', 'velum_fixture')
-            metrics = active_profile_switches(folder, api, vless, xhttp, baseline, daemon, switch_cycles)
+            metrics = active_profile_switches(folder, api, vless, xhttp, baseline, daemon, switch_cycles, soak_cycles)
             # Model a host INPUT firewall that rejects synthetic new TCP
             # connections from the old system stack's local forwarder.
             run('nft', 'add', 'chain', 'ip', 'velum_fixture', 'input',
@@ -1083,13 +1093,17 @@ def main(argv):
     parser.add_argument('--geo-dir', type=Path, help='verified offline catalog cache for real GeoIP/GeoSite packet tests')
     parser.add_argument('--switch-cycles', type=int, metavar='N',
                         help='measure N additional Vision/XHTTP cycles in the isolated lab')
+    parser.add_argument('--soak-cycles', type=int, metavar='N',
+                        help='measure N connect, Vision to XHTTP switch and disconnect cycles in the isolated lab')
     args = parser.parse_args(argv)
     if args.switch_cycles is not None and args.switch_cycles < 1:
         parser.error('--switch-cycles must be a positive integer')
-    if args.sni_only and (args.geo_dir or args.switch_cycles):
-        parser.error('--sni-only cannot be combined with --geo-dir or --switch-cycles')
+    if args.soak_cycles is not None and args.soak_cycles < 1:
+        parser.error('--soak-cycles must be a positive integer')
+    if args.sni_only and (args.geo_dir or args.switch_cycles or args.soak_cycles):
+        parser.error('--sni-only cannot be combined with --geo-dir, --switch-cycles or --soak-cycles')
     if args.isolated:
-        return isolated(args.switch_cycles or 0, args.geo_dir, args.sni_only)
+        return isolated(args.switch_cycles or 0, args.geo_dir, args.sni_only, args.soak_cycles or 0)
     if not XRAY.is_file():
         raise SystemExit('Build the pinned Xray companion first: make xray')
     if sys.platform != 'linux':
@@ -1109,6 +1123,10 @@ def main(argv):
         command.extend(['--switch-cycles', str(args.switch_cycles)])
         # Two switches per cycle, each with connect, status and HTTP proof.
         timeout += args.switch_cycles * 2 * (2 * API_TIMEOUT + SWITCH_HTTP_TIMEOUT)
+    if args.soak_cycles:
+        command.extend(['--soak-cycles', str(args.soak_cycles)])
+        # Also allow for disconnect, TUN removal and idle resource sampling.
+        timeout += 8 + args.soak_cycles * (5 * API_TIMEOUT + 2 * SWITCH_HTTP_TIMEOUT + 16)
     subprocess.run(command, env=env, check=True, timeout=timeout)
 
 
