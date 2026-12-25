@@ -522,7 +522,9 @@ class VelumClient extends ChangeNotifier {
     }
     final result = await _request('wireguard', {'config': source});
     final endpoint = result['endpoint'];
-    if (endpoint is! String ||
+    if (result.length != 1 ||
+        endpoint is! String ||
+        endpoint.length > 64 ||
         !RegExp(r'^[0-9a-fA-F.:\[\]]+$').hasMatch(endpoint)) {
       throw const FormatException('Служба не подтвердила профиль WireGuard.');
     }
@@ -1703,6 +1705,9 @@ class VelumClient extends ChangeNotifier {
         if (bytes.length > maxImportBytes) {
           throw const FormatException('Ответ службы слишком большой.');
         }
+      }
+      if (path == 'wireguard') {
+        return decodeWireGuardReply(response.statusCode, bytes);
       }
       final data = jsonDecode(utf8.decode(bytes));
       if (data is! Map<String, dynamic>) {
