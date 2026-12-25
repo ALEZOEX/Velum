@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Check notice selection against synthetic Go metadata, without an APK or network."""
+import base64
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+spec = importlib.util.spec_from_file_location(
+    'notices', Path(__file__).resolve().parents[1] / 'package-android-notices.py')
+notices = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(notices)
+
+QPACK = 'github.com/quic-go/qpack'
+XRAY = 'github.com/xtls/xray-core'
+XRAY_VERSION = 'v1.260327.1-0.20261031132019-a4a3dff5b20c'
+BOX = 'github.com/sagernet/sing-box'
+WG = 'github.com/sagernet/wireguard-go'
+
+
+class AndroidNoticesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+        (self.folder / 'LICENSE').write_text('Go')
+        self.files = {name: b'Go' for name in ('daemon/wireguardprofile/profile.go',
+                                               'daemon/wireguardprofile/desktop.go',
+                                               'scripts/android-xray/session.go')}
+        self.mod = {'Require': [], 'Replace': []}
+        self.sums = []
+        self.deps = []
+        self.add_module(QPACK, 'v0.6.0')
+        self.add_module('velum/qpack051', 'v0.5.1', {'Path': QPACK, 'Version': 'v0.5.1'})
+        self.add_module(WG, 'v0.0.1-beta.7')
+        self.add_module(XRAY, XRAY_VERSION, {'Path': str(self.folder / 'xray')},
+                        'transport/internet/splithttp/velum_session.go')
+        self.add_module(BOX, 'v1.12.12', {'Path': str(self.folder / 'sing-box')},
+                        'transport/wireguard/endpoint.go')
+        self.add_module('velum/daemon', 'v0.0.0', {'Path': '../daemon'})
+        self.files['mobile/xray.sum'] = ''.join(self.sums).encode()
+        self.builds = {}
+        for abi, arch in (('arm64-v8a', 'arm64'), ('x86_64', 'amd64')):
+            settings = {'GOOS': 'android', 'GOARCH': arch, '-buildmode': 'c-shared',
+                        'vcs.revision': 'abc', 'vcs.modified': 'false'}
+            self.builds[abi] = {'Path': 'velum/mobile', 'Main': {'Path': 'velum/mobile'},
+                                'GoVersion': 'go1.27', 'Deps': copy.deepcopy(self.deps),
+                                'Settings': [{'Key': k, 'Value': v} for k, v in settings.items()]}
+
+    def add_module(self, path, version, replacement=None, changed=None):
+        dep = {'Path': path, 'Version': version}
+        self.mod['Require'].append(dep.copy())
+        self.deps.append(dep)
+        if replacement:
+            self.mod['Replace'].append({'Old': {'Path': path}, 'New': replacement})
+            if 'Version' not in replacement:
+                target = Path(replacement['Path'])
+                built_path = '/build/tmp/' + target.name if changed else str(target)
+                dep['Replace'] = {'Path': built_path, 'Version': '(devel)'}
+                if not changed:
+                    return
+                source = target / changed
+                source.parent.mkdir(parents=True)
+                source.write_bytes(b'Go')
+            else:
+                dep['Replace'] = replacement.copy()
+                dep = dep['Replace']
+                path, version = dep['Path'], dep['Version']
+        archive = self.folder / 'cache/download' / path / '@v' / (version + '.zip')
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        name = f'{path}@{version}/LICENSE' + ('.md' if path == QPACK else '')
+        with zipfile.ZipFile(archive, 'w') as package:
+            package.writestr(name, b'terms')
+        line = f'{hashlib.sha256(b"terms").hexdigest()}  {name}\n'
+        checksum = 'h1:' + base64.b64encode(hashlib.sha256(line.encode()).digest()).decode()
+        self.sums.append(f'{path} {version} {checksum}\n')
+        if not changed:
+            dep['Sum'] = checksum
+
+    def command(self, args, **kwargs):
+        if args == ['git', 'rev-parse', 'HEAD']:
+            return 'abc'
+        self.assertEqual(kwargs['env']['GOPROXY'], 'off')
+        if args[:2] == ['go', 'env']:
+            return json.dumps({'GOVERSION': 'go1.27', 'GOROOT': str(self.folder),
+                               'GOMODCACHE': str(self.folder)})
+        if args[:3] == ['go', 'mod', 'edit']:
+            return json.dumps(self.mod)
+        self.assertEqual(args[:4], ['go', 'version', '-m', '-json'])
+        self.assertEqual(Path(args[-1]).name, 'libvelum.so')
+        return json.dumps(self.builds[Path(args[-1]).parent.name])
+
+    def collect(self):
+        with patch.object(notices.subprocess, 'run'), \
+             patch.object(notices.subprocess, 'check_output', side_effect=self.command):
+            notices.collect(self.files, self.folder)
+
+    def test_notice_uses_both_qpack_sources_and_the_patched_modules(self):
+        self.collect()
+        for version in ('v0.5.1', 'v0.6.0'):
+            self.assertEqual(self.files[f'licenses/{QPACK}@{version}/LICENSE.md'], b'terms')
+            self.assertIn(f'{QPACK} {version} h1:'.encode(), self.files['NOTICE'])
+        self.assertNotIn(b'velum/qpack051', self.files['NOTICE'])
+        self.assertNotIn(b'/build/tmp', self.files['NOTICE'])
+        self.assertIn(f'modified/{XRAY}@{XRAY_VERSION}/transport/internet/splithttp/velum_session.go',
+                      self.files)
+
+    def test_version_specific_replace_does_not_override_another_version(self):
+        self.mod['Replace'].append({'Old': {'Path': QPACK, 'Version': 'v0.5.0'},
+                                    'New': {'Path': QPACK, 'Version': 'v0.5.1'}})
+        self.collect()
+        self.assertIn(f'licenses/{QPACK}@v0.6.0/LICENSE.md', self.files)
+
+    def test_exact_replace_wins_over_a_later_wildcard(self):
+        self.mod['Replace'][0]['Old']['Version'] = 'v0.5.1'
+        self.mod['Replace'].append({'Old': {'Path': 'velum/qpack051'},
+                                    'New': {'Path': QPACK, 'Version': 'v0.6.0'}})
+        self.collect()
+        self.assertIn(f'licenses/{QPACK}@v0.5.1/LICENSE.md', self.files)
+
+    def test_missing_qpack_is_detected_even_if_both_libraries_match_the_manifest(self):
+        self.mod['Require'].pop(0)
+        for build in self.builds.values():
+            build['Deps'].pop(0)
+        with self.assertRaisesRegex(ValueError, 'qpack@v0.6.0'):
+            self.collect()
+
+    def test_reject_incomplete_or_different_native_dependencies(self):
+        for abi, build in self.builds.items():
+            for path in (QPACK, 'velum/qpack051', WG, XRAY, BOX, 'velum/daemon'):
+                with self.subTest(abi=abi, missing=path), patch.dict(
+                        build, Deps=[d for d in self.deps if d['Path'] != path]):
+                    with self.assertRaisesRegex(ValueError, abi):
+                        self.collect()
+
+    def test_reject_replacement_hash_revision_and_abi_mismatches(self):
+        build = self.builds['x86_64']
+        deps = build['Deps']
+        for target, change in (
+                (deps[0], {'Sum': 'h1:other'}), (deps[1]['Replace'], {'Version': 'v0.6.0'}),
+                (deps[2], {'Version': 'v0.0.1-beta.6'}), (deps[3]['Replace'], {'Path': '/tmp/other'}),
+                (deps[5]['Replace'], {'Path': '../untracked'}),
+                (build, {'Deps': deps + [deps[0]]}),
+                (build, {'Deps': deps + [{'Path': 'extra', 'Version': 'v1.0.0'}]}),
+                (build, {'GoVersion': 'go1.26'}), (build['Settings'][1], {'Value': 'arm64'}),
+                (build['Settings'][3], {'Value': 'old'})):
+            with self.subTest(change=list(change)), patch.dict(target, change):
+                with self.assertRaisesRegex(ValueError, 'x86_64'):
+                    self.collect()
+
+
+if __name__ == '__main__':
+    unittest.main()
