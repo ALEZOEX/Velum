@@ -1,6 +1,7 @@
 """Offline guard and UI checks for the hosted AOSP fixture. No ADB."""
 import importlib.util
 from io import BytesIO
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -107,11 +108,14 @@ class PrepareTests(unittest.TestCase):
         modem = Mock(return_value=b'OK\r\n')
         both = {'WIFI': '1', 'MOBILE': '2'}
         uplinks = Mock(side_effect=[both, {'MOBILE': '2'}, {'WIFI': '1'}, both])
-        with patch.object(ci, 'guard') as guard, patch.object(ci, 'shell', return_value=b'1') as shell, \
+        with patch.object(ci, 'guard', return_value=both) as guard, \
+                patch.object(ci, 'shell', return_value=b'1') as shell, \
+                patch.object(ci, 'sim_ready', side_effect=[False, True]), patch.object(ci, 'verify_mobile') as probe, \
                 patch.object(ci, 'radio_state', return_value='fixture'), \
                 patch.dict(ci.LAB, adb=modem, uplinks=uplinks), \
                 patch('time.sleep'):
             ci.prepare_uplinks()
+        probe.assert_called_once()
         self.assertEqual(guard.call_count, 2)
         self.assertEqual(uplinks.call_count, 4)
         self.assertEqual(modem.call_args_list, [call('emu', 'gsm', 'voice', 'home'), call('emu', 'gsm', 'data', 'home')])
@@ -119,31 +123,115 @@ class PrepareTests(unittest.TestCase):
                          call('settings get global mobile_data_always_on'), call('svc wifi disable'),
                          call('svc data enable'), call('svc wifi enable')])
 
+    def test_unavailable_mobile_data_is_rearmed_once_only_on_an_empty_guest(self):
+        mobile = {'MOBILE': '2'}
+        both = {'WIFI': '1', **mobile}
+        modem = Mock(return_value=b'OK')
+        with patch.object(ci, 'guard', side_effect=[both, {}, both]) as guard, \
+                patch.object(ci, 'sim_ready', return_value=True), patch.object(ci, 'verify_mobile') as probe, \
+                patch.object(ci, 'shell', return_value=b'1') as shell, \
+                patch.object(ci, 'radio_state', return_value='fixture'), \
+                patch.dict(ci.LAB, adb=modem, uplinks=Mock(side_effect=[{}, mobile, both])), \
+                patch('time.monotonic', side_effect=count(0, 61)):
+            ci.prepare_uplinks()
+        self.assertEqual(guard.call_count, 3)
+        probe.assert_called_once()
+        self.assertEqual(shell.call_args_list[-4:], [call('svc data enable'), call('svc data disable'),
+                         call('svc data enable'), call('svc wifi enable')])
+        self.assertEqual(modem.call_count, 4)
+
     def test_mobile_only_timeout_restores_wifi_and_skips_install(self):
-        with patch.object(ci, 'guard'), patch.object(ci, 'shell', return_value=b'1') as shell, \
+        with patch.object(ci, 'guard', return_value={}), patch.object(ci, 'shell', return_value=b'1') as shell, \
+                patch.object(ci, 'sim_ready', return_value=True), \
                 patch.object(ci, 'radio_state', return_value='fixture'), \
                 patch.dict(ci.LAB, adb=Mock(return_value=b'OK'), uplinks=dict), \
-                patch.object(ci, 'install', self.fail), patch('time.monotonic', side_effect=[0, 61]), \
+                patch.object(ci, 'install', self.fail), patch('time.monotonic', side_effect=count(0, 61)), \
                 self.assertRaisesRegex(Failure, 'mobile-only'):
             ci.run(None)
+        self.assertEqual(shell.call_args_list.count(call('svc data disable')), 1)
         shell.assert_called_with('svc wifi enable')
+
+    def test_mobile_recovery_forbidden_after_guard_failure_or_wifi_disable_failure(self):
+        for retry in (Failure('occupied'), {'WIFI': '1'}):
+            with self.subTest(retry=retry), patch.object(ci, 'guard', side_effect=[{}, retry]), \
+                    patch.object(ci, 'shell', return_value=b'1') as shell, \
+                    patch.object(ci, 'sim_ready', return_value=True), \
+                    patch.object(ci, 'radio_state', return_value='fixture'), \
+                    patch.dict(ci.LAB, adb=Mock(return_value=b'OK'), uplinks=dict), \
+                    patch.object(ci, 'install', self.fail), patch('time.monotonic', side_effect=count(0, 61)), \
+                    self.assertRaises(Failure):
+                ci.run(None)
+            self.assertNotIn(call('svc data disable'), shell.call_args_list)
+            shell.assert_called_with('svc wifi enable')
+
+    def test_probe_needs_peer_reply_and_bidirectional_eth0_traffic(self):
+        for reply, after, valid in [(b'\x05\x00', (102, 104), True), (b'\x05\xff', (102, 104), False),
+                                    (b'\x05\x00', (100, 104), False), (b'\x05\x00', (102, 100), False)]:
+            counters = Mock(side_effect=[{'eth0': (100, 100)}, {'eth0': after}])
+            with self.subTest(reply=reply, after=after), patch.object(ci, 'shell', return_value=reply) as shell, \
+                    patch.dict(ci.LAB, counters=counters, uplinks=lambda: {'MOBILE': '2'}):
+                if valid:
+                    ci.verify_mobile()
+                    shell.assert_called_once_with('toybox nc -w 3 10.0.2.2 19080', data=b'\x05\x01\x00')
+                else:
+                    with self.assertRaises(Failure):
+                        ci.verify_mobile()
+
+    def test_mobile_loss_during_probe_or_final_guard_blocks_install(self):
+        mobile = {'MOBILE': '2'}
+        both = {'WIFI': '1', **mobile}
+        for during_probe in (True, False):
+            links = [mobile, {'WIFI': '1'}] if during_probe else [mobile, mobile, both]
+            counters = Mock(side_effect=[{'eth0': (100, 100)}, {'eth0': (101, 101)}])
+            with self.subTest(during_probe=during_probe), \
+                    patch.object(ci, 'guard', side_effect=[both, {'WIFI': '1'}]), \
+                    patch.object(ci, 'shell', side_effect=[b'', b'1', b'', b'', b'\x05\x00', b'']) as shell, \
+                    patch.object(ci, 'sim_ready', return_value=True), patch.object(ci, 'radio_state'), \
+                    patch.dict(ci.LAB, adb=Mock(return_value=b'OK'), uplinks=Mock(side_effect=links),
+                               counters=counters), patch.object(ci, 'install', self.fail), self.assertRaises(Failure):
+                ci.run(None)
+            shell.assert_called_with('svc wifi enable')
 
     def test_missing_modem_or_foreign_vpn_cannot_reach_install(self):
         for links in ({'WIFI': '1'}, {'VPN': '7', 'WIFI': '1', 'MOBILE': '2'}):
-            with patch.object(ci, 'guard'), patch.object(ci, 'shell', return_value=b'1'), \
+            with patch.object(ci, 'guard', return_value=links), patch.object(ci, 'shell', return_value=b'1') as shell, \
+                    patch.object(ci, 'sim_ready', return_value=True), patch.object(ci, 'radio_state'), \
                     patch.dict(ci.LAB, adb=Mock(return_value=b'OK'), uplinks=links.copy), patch.object(ci, 'install', self.fail), \
-                    patch('time.monotonic', side_effect=[0, 61]), self.assertRaises(Failure):
+                    patch('time.monotonic', side_effect=count(0, 61)), self.assertRaises(Failure):
                 ci.run(None)
+            self.assertNotIn(call('svc data disable'), shell.call_args_list)
+
+    def test_sim_timeout_does_not_change_radios_or_install(self):
+        with patch.object(ci, 'guard'), patch.object(ci, 'radio_state', return_value='fixture'), \
+                patch.object(ci, 'shell', return_value=b'NOT_READY') as shell, \
+                patch.dict(ci.LAB, adb=self.fail), patch.object(ci, 'install', self.fail), \
+                patch('time.monotonic', side_effect=count(0, 61)), self.assertRaisesRegex(Failure, 'SIM'):
+            ci.run(None)
+        shell.assert_called_once_with('getprop gsm.sim.state')
+
+    def test_vpn_failure_does_not_retry_preparation(self):
+        with patch.object(ci, 'prepare_uplinks') as prepare, patch.object(ci, 'install') as install, \
+                patch.object(ci, 'consent', side_effect=Failure('VPN')), self.assertRaisesRegex(Failure, 'VPN'):
+            ci.run(None)
+        prepare.assert_called_once()
+        install.assert_called_once()
 
     def test_guest_console_refusal_stops_before_install(self):
         with patch.object(ci, 'guard'), patch.object(ci, 'radio_state', return_value='fixture'), \
+                patch.object(ci, 'sim_ready', return_value=True), \
                 patch.dict(ci.LAB, adb=Mock(side_effect=[b'OK', b'KO'])), patch.object(ci, 'install', self.fail), \
                 self.assertRaisesRegex(Failure, 'register data'):
             ci.run(None)
 
-    def test_modem_observations_are_only_flags(self):
-        with patch.object(ci, 'shell', side_effect=[b'LOADED', b'HSPA', b'eth0: protected']):
-            self.assertEqual(ci.radio_state(), 'simReady=True hasRadio=True ethernet=True')
+    def test_modem_observations_are_only_fixed_categories(self):
+        registry = b'  mActiveDataSubId=76543\n    mIsDataEnabled=true\n    mDataConnectionState=1\n'
+        for dump, result in [(registry, 'activeSubscription=yes dataEnabled=yes dataState=connecting'),
+                             (b'mActiveDataSubId=-1\nmIsDataEnabled=false\nmDataConnectionState=0',
+                              'activeSubscription=no dataEnabled=no dataState=disconnected'),
+                             (b'mIsDataEnabled=private\nmDataConnectionState=secret',
+                              'activeSubscription=unknown dataEnabled=unknown dataState=unknown')]:
+            with patch.object(ci, 'shell', side_effect=[b'LOADED', b'HSPA', b'eth0: protected', dump]):
+                self.assertEqual(ci.radio_state(), 'simReady=True hasRadio=True ethernet=True ' + result)
 
     def test_transport_diagnostics_do_not_include_network_details(self):
         state = ci.LAB['uplink_state'](dict(VPN='7', WIFI='5', SSID='secret', under='[5]'))
