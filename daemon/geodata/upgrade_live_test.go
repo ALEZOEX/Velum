@@ -17,8 +17,8 @@ import (
 func TestPinnedGeoUpgrade(t *testing.T) {
 	const from = "c23902cd520da6af2ae0a4edb8e9ae19e1058a21"
 	for _, old := range []source{
-		{Entry{"geosite:google", from, "b5b743b4783fa28462ee6731509952b53f3fa3babb0358ff17f7fe69ac94787f", 28965, 1081}, "google.com"},
-		{Entry{"geoip:cn", from, "132ca880681a0a4cda100ddacc8e5f66977168de3148f156951d369be925de5b", 146879, 5424}, "1.1.8.0/24"},
+		{Entry{"geosite:google", from, "b5b743b4783fa28462ee6731509952b53f3fa3babb0358ff17f7fe69ac94787f", 28965, 1081}, "google.com", googleRegex},
+		{Entry{"geoip:cn", from, "132ca880681a0a4cda100ddacc8e5f66977168de3148f156951d369be925de5b", 146879, 5424}, "1.1.8.0/24", nil},
 	} {
 		t.Run(old.ID, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -44,7 +44,7 @@ func TestPinnedGeoUpgrade(t *testing.T) {
 				if install {
 					id = target.ID
 				}
-				raw, err := s.manage(ctx, id, []source{target}, map[string]source{old.ID: old})
+				raw, err := s.manage(ctx, id, []source{target}, history{old.ID: {old}})
 				if err != nil {
 					t.Fatal(err)
 				}

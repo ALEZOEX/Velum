@@ -39,7 +39,7 @@ func (s source) parse(data []byte) (Set, error) {
 	if hex.EncodeToString(digest[:]) != s.SHA256 {
 		return Set{}, ErrIntegrity
 	}
-	p := parser{dec: json.NewDecoder(bytes.NewReader(data)), id: s.ID}
+	p := parser{dec: json.NewDecoder(bytes.NewReader(data)), id: s.ID, regex: s.regex}
 	p.dec.UseNumber()
 	if !p.object(p.field) || !p.version || p.count == 0 || p.count != s.Count {
 		return Set{}, ErrInvalid
@@ -47,7 +47,7 @@ func (s source) parse(data []byte) (Set, error) {
 	if _, err := p.dec.Token(); err != io.EOF {
 		return Set{}, ErrInvalid
 	}
-	if !slices.Equal(p.set.DomainRegex, approvedRegex[p.id]) {
+	if !slices.Equal(p.set.DomainRegex, p.regex) {
 		return Set{}, ErrInvalid
 	}
 	if !slices.Contains(p.set.IPCIDR, s.probe) && !slices.Contains(p.set.DomainSuffix, s.probe) {
@@ -59,6 +59,7 @@ func (s source) parse(data []byte) (Set, error) {
 type parser struct {
 	dec         *json.Decoder
 	id          string
+	regex       []string
 	version     bool
 	read, count int
 	set         Set
@@ -113,17 +114,12 @@ var googleRegex = []string{
 	`^r+[0-9]+(---|\.)sn-(2x3|ni5|j5o)\w{5}\.xn--ngstr-lra8j\.com$`,
 	`^r+[0-9]+(---|\.)sn-(2x3|ni5|j5o)\w{5}\.googlevideo\.com$`,
 }
-var approvedRegex = map[string][]string{
-	"geosite:epicgames":   epicRegex[:],
-	"geosite:google":      googleRegex,
-	"geosite:google-play": googleRegex,
-	"geosite:openai":      {`^chatgpt-async-webps-prod-\S+-\d+\.webpubsub\.azure\.com$`},
-	"geosite:netflix": {
-		`(^|\.)apiproxy-device-prod-nlb-.+\.amazonaws\.com$`,
-		`(^|\.)apiproxy-website-nlb-prod-.+\.amazonaws\.com$`,
-		`(^|\.)dualstack\.apiproxy-.+\.amazonaws\.com$`,
-		`(^|\.)dualstack\.ichnaea-web-.+\.amazonaws\.com$`,
-	},
+var openaiRegex = []string{`^chatgpt-async-webps-prod-\S+-\d+\.webpubsub\.azure\.com$`}
+var netflixRegex = []string{
+	`(^|\.)apiproxy-device-prod-nlb-.+\.amazonaws\.com$`,
+	`(^|\.)apiproxy-website-nlb-prod-.+\.amazonaws\.com$`,
+	`(^|\.)dualstack\.apiproxy-.+\.amazonaws\.com$`,
+	`(^|\.)dualstack\.ichnaea-web-.+\.amazonaws\.com$`,
 }
 
 func (p *parser) rule(name string) bool {
@@ -136,13 +132,12 @@ func (p *parser) rule(name string) bool {
 	case "domain_suffix":
 		return p.values(&p.set.DomainSuffix, domain)
 	case "domain_regex":
-		allowed, ok := approvedRegex[p.id]
-		if !ok {
+		if len(p.regex) == 0 {
 			return false
 		}
 		return p.values(&p.set.DomainRegex, func(v string) string {
 			i := len(p.set.DomainRegex)
-			if i >= len(allowed) || v != allowed[i] {
+			if i >= len(p.regex) || v != p.regex[i] {
 				return ""
 			}
 			if _, err := regexp.Compile(v); err != nil {

@@ -7,9 +7,12 @@ import (
 )
 
 // Both the authenticated desktop API and Android JNI expose only catalog IDs.
-// A list request never downloads anything. Serialize updates even when JNI
-// creates separate Store handles for the same private directory.
-var manageSlot = make(chan struct{}, 1)
+// Serialize updates even when JNI creates separate Store handles. Bound
+// inventory scans separately so a stalled download never blocks local reads.
+var (
+	updateSlot    = make(chan struct{}, 1)
+	inventorySlot = make(chan struct{}, 1)
+)
 
 type inventoryItem struct {
 	Entry
@@ -17,6 +20,7 @@ type inventoryItem struct {
 	UpdateAvailable  bool   `json:"updateAvailable"`
 	InstalledVersion string `json:"installedVersion,omitempty"`
 	InstalledSHA256  string `json:"installedSha256,omitempty"`
+	LocalError       string `json:"localError,omitempty"`
 }
 
 // Manage lists local installations when id is empty. A caller that opted in
@@ -24,14 +28,16 @@ type inventoryItem struct {
 func Manage(ctx context.Context, dir string, id string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
+	slot := inventorySlot
 	if id != "" {
+		slot = updateSlot
 		if _, ok := Lookup(id); !ok {
 			return nil, ErrUnknown
 		}
 	}
 	select {
-	case manageSlot <- struct{}{}:
-		defer func() { <-manageSlot }()
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -45,7 +51,7 @@ func Manage(ctx context.Context, dir string, id string) ([]byte, error) {
 	return store.manage(ctx, id, catalog[:], previousCatalog)
 }
 
-func (s *Store) manage(ctx context.Context, id string, targets []source, previous map[string]source) ([]byte, error) {
+func (s *Store) manage(ctx context.Context, id string, targets []source, previous history) ([]byte, error) {
 	// Complete the cancellable inventory scan before publishing an update.
 	// A timeout scanning an unrelated dataset must not turn a commit into
 	// a reported failure.
@@ -56,13 +62,25 @@ func (s *Store) manage(ctx context.Context, id string, targets []source, previou
 			requested = i
 			continue
 		}
-		_, active, err := s.active(ctx, target, previous[target.ID])
+		_, active, err := s.active(ctx, target, previous[target.ID]...)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		entries[i] = inventoryItem{Entry: target.Entry}
-		if err == nil {
+		switch err {
+		case nil:
 			entries[i] = installedItem(target.Entry, active)
+		case ErrNotInstalled:
+			// A missing file is normal. Expose only fixed error codes for
+			// other failures, never paths, source bytes or upstream errors.
+		case ErrCache:
+			entries[i].LocalError = "cache"
+		case ErrIntegrity:
+			entries[i].LocalError = "integrity"
+		case ErrInvalid:
+			entries[i].LocalError = "invalid"
+		default:
+			return nil, err
 		}
 	}
 	if id != "" {
