@@ -1896,6 +1896,7 @@ class _HomeState extends State<Home> {
     );
     if (location == null || !mounted) return;
     await action(() async {
+      final backup = client.exportBackup();
       final file = File(location.path);
       final stream = await file.open(mode: FileMode.write);
       try {
@@ -1907,7 +1908,7 @@ class _HomeState extends State<Home> {
             );
           }
         }
-        await stream.writeString(client.exportBackup());
+        await stream.writeString(backup);
         await stream.flush();
       } finally {
         await stream.close();
