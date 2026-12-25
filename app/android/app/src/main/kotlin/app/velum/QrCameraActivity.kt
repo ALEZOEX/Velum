@@ -41,9 +41,12 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private var frames: ImageReader? = null
     private var previewSize: Size? = null
     private var sensorOrientation = 0
-    private var active = false
-    // Only the main thread advances the epoch. Queued frame callbacks also read it.
-    @Volatile private var epoch = 0
+    private val scan = QrCameraScan(::release, { main.post(it) }) { result ->
+        if (!isFinishing && !isDestroyed) {
+            setResult(RESULT_OK, Intent().putExtra("code", result))
+            finish()
+        }
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -78,17 +81,18 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         if (code != REQUEST) return
-        if (results.firstOrNull() != PackageManager.PERMISSION_GRANTED) unavailable(epoch) else startPreview()
+        if (results.firstOrNull() != PackageManager.PERMISSION_GRANTED) unavailable() else startPreview()
     }
 
     override fun onResume() {
         super.onResume()
-        active = true
+        scan.resume()
         startPreview()
     }
 
-    private fun unavailable(id: Int) {
-        if (id == epoch && !isFinishing && !isDestroyed) {
+    private fun unavailable(stream: QrCameraScan.Preview? = null) {
+        if (stream != null && !stream.active) return
+        if (!isFinishing && !isDestroyed) {
             setResult(RESULT_FIRST_USER)
             finish()
         }
@@ -96,9 +100,9 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun startPreview() {
         val texture = preview.surfaceTexture ?: return
-        if (!active || isFinishing || frames != null ||
+        if (isFinishing ||
             checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
-        val id = ++epoch
+        val stream = scan.open() ?: return
         try {
             val manager = getSystemService(CameraManager::class.java)
             val camera = manager.cameraIdList.first {
@@ -119,23 +123,13 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
             val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
             frames = reader
             val handler = Handler(worker.looper)
-            var next = 0L
             reader.setOnImageAvailableListener({ source ->
-                if (epoch != id) return@setOnImageAvailableListener
                 // Keep at most one frame in decode. Never store a camera frame.
-                val result = runCatching {
+                stream.onFrame {
                     source.acquireLatestImage()?.use { frame ->
-                        val now = SystemClock.elapsedRealtime()
-                        if (epoch != id || now < next) return@use null
-                        next = now + 300
+                        if (!stream.shouldDecode(SystemClock.elapsedRealtime())) return@use null
                         val y = frame.planes[0]
                         QrDecoder.camera(frame.width, frame.height, y.rowStride, y.buffer)
-                    }
-                }.getOrNull()
-                if (result != null && epoch == id) main.post {
-                    if (epoch == id && active && !isFinishing) {
-                        setResult(RESULT_OK, Intent().putExtra("code", result))
-                        finish()
                     }
                 }
             }, handler)
@@ -143,26 +137,26 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
                 ?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true
             manager.openCamera(camera, object : CameraDevice.StateCallback() {
                 override fun onOpened(value: CameraDevice) {
-                    if (epoch != id || !active || isFinishing) {
+                    if (!stream.active || isFinishing) {
                         value.close()
                         return
                     }
                     device = value
-                    capture(id, value, listOf(target, reader.surface), focus)
+                    capture(stream, value, listOf(target, reader.surface), focus)
                 }
                 override fun onDisconnected(value: CameraDevice) {
                     value.close()
-                    unavailable(id)
+                    unavailable(stream)
                 }
                 override fun onError(value: CameraDevice, error: Int) = onDisconnected(value)
             }, main)
         } catch (_: Exception) {
-            unavailable(id)
+            unavailable(stream)
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun capture(id: Int, value: CameraDevice, targets: List<Surface>, focus: Boolean) {
+    private fun capture(stream: QrCameraScan.Preview, value: CameraDevice, targets: List<Surface>, focus: Boolean) {
         try {
             val request = value.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                 targets.forEach { addTarget(it) }
@@ -170,20 +164,20 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
             }.build()
             value.createCaptureSession(targets, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(current: CameraCaptureSession) {
-                    if (epoch != id || !active || isFinishing) {
+                    if (!stream.active || isFinishing) {
                         current.close()
                         return
                     }
                     session = current
                     try { current.setRepeatingRequest(request, null, main) }
-                    catch (_: Exception) { unavailable(id) }
+                    catch (_: Exception) { unavailable(stream) }
                 }
                 override fun onConfigureFailed(current: CameraCaptureSession) {
                     current.close()
-                    unavailable(id)
+                    unavailable(stream)
                 }
             }, main)
-        } catch (_: Exception) { unavailable(id) }
+        } catch (_: Exception) { unavailable(stream) }
     }
 
     // TextureView accounts for the sensor's mounting rotation, but stretches
@@ -207,7 +201,6 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun release() {
-        epoch++
         session?.close()
         session = null
         device?.close()
@@ -222,22 +215,17 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
         frames = null
     }
 
-    private fun stopPreview() {
-        active = false
-        release()
-    }
-
     override fun finish() {
         // Cancel, error and success can all precede onPause.
-        stopPreview()
+        scan.dispose()
         super.finish()
     }
     override fun onPause() {
-        stopPreview()
+        scan.pause()
         super.onPause()
     }
     override fun onDestroy() {
-        stopPreview()
+        scan.dispose()
         worker.quitSafely()
         super.onDestroy()
     }
@@ -245,7 +233,7 @@ class QrCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = fitPreview()
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-        release()
+        scan.detach()
         return true
     }
 }
