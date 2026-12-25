@@ -145,7 +145,7 @@ def configure(vm, link):
     vm.run('resolvectl', 'default-route', link, 'no')
 
 
-def check_links(vm, link, tun):
+def check_links(vm, link, tun, *, split=False):
     def values(command, device):
         line = vm.run('resolvectl', command, device)
         name, sep, value = line.partition(':')
@@ -158,7 +158,8 @@ def check_links(vm, link, tun):
     assert values('default-route', link) == ['no']
     if tun:
         assert values('dns', 'velum0') == TUN_DNS
-        assert values('domain', 'velum0') == ['~.']
+        domains = ['~.', '~' + CORP] if split else ['~.']
+        assert sorted(values('domain', 'velum0')) == domains
         assert values('default-route', 'velum0') == ['yes']
     else:
         assert not vm.TUN.exists()
@@ -523,6 +524,28 @@ def protected_split(vm, link, uid):
             'boundSocketRefusals': len(blocked) - traced, 'boundTCPTraceDrops': traced}
 
 
+def check_split_guard(guard, link, index):
+    status = guard('status')
+    assert status['state'] == 'locked' and status['interface'] == link and status['uplinkPresent'] is True
+    assert (status['endpoint'], status['protocol'], status['port']) == (GLOBAL, 'udp', 51820)
+    assert status['tunPresent'] is (index is not None)
+    if index is not None:
+        assert socket.if_nametoindex('velum0') == index
+
+
+def guarded_split(vm, link, guard, index, *, publish):
+    # Guest-only experiment. A matching physical domain can cause parallel
+    # attempts, so never publish the suffix outside the pinned network lock.
+    assert type(index) is int and index > 0
+    check_split_guard(guard, link, index)
+    if publish:
+        vm.run('resolvectl', 'domain', str(index), '~.', '~' + CORP)
+    check_links(vm, link, True, split=True)
+    lookup(vm, True, WG)
+    lookup(vm, False, WG)
+    check_split_guard(guard, link, index)
+
+
 def test_resolved(vm, bundle):
     vm.require_disposable_vm()
     assert Path(__file__).resolve().parent == ROOT and (bundle / 'bin/xray').is_file()
@@ -531,6 +554,7 @@ def test_resolved(vm, bundle):
     link = lab.UPLINK
     peer = ('ip', 'netns', 'exec', lab.PEER)
     isolate_time = (ROOT / 'isolate-guest-time').is_file()
+    split_recovery = (ROOT / 'split-recovery').is_file()
     if isolate_time:
         # A separate diagnostic control. The default run observes every
         # background lookup from the stock guest throughout connection.
@@ -553,6 +577,11 @@ def test_resolved(vm, bundle):
         check_links(vm, link, False)
         lookup(vm, False, GLOBAL)
         lookup(vm, True, SPLIT)
+
+    def outage():
+        lookup(vm, False, None, blocked='tunnel')
+        if split_recovery:
+            lookup(vm, True, None, blocked='tunnel')
 
     def clean():
         vm.wait(lambda: not vm.TUN.exists() and ready())
@@ -599,33 +628,47 @@ def test_resolved(vm, bundle):
         results.append('locked-wireguard-default-and-split-no-direct-dns')
 
         original = vm.invocation(), socket.if_nametoindex('velum0')
+        if split_recovery:
+            no_physical_dns(vm, wire, 'locked control before adding the TUN split domain')
+            guarded_split(vm, link, guard, original[1], publish=True)
+            results.append('locked-wireguard-split-a-aaaa')
+
         vm.run(*peer, 'nft', 'add', 'table', 'inet', 'dns_probe')
         vm.run(*peer, 'nft', 'add', 'chain', 'inet', 'dns_probe', 'loss', '{ type filter hook input priority 0; }')
         vm.run(*peer, 'nft', 'add', 'rule', 'inet', 'dns_probe', 'loss', 'udp', 'dport', '51820', 'counter', 'drop')
-        lookup(vm, False, None, blocked='tunnel')
+        outage()
         lost = counts(vm, *peer)['loss']
         assert lost > 0
         vm.run(*peer, 'ip', 'link', 'set', 'peer0', 'down')
         carrier = Path('/sys/class/net') / link / 'carrier'
         vm.wait(lambda: carrier.read_text().strip() == '0')
         vm.run(*peer, 'nft', 'delete', 'table', 'inet', 'dns_probe')
-        lookup(vm, False, None, blocked='tunnel')
+        outage()
         no_physical_dns(vm, wire, 'locked DNS and uplink loss')
         results.append('peer-loss-and-carrier-loss-no-direct-dns')
+        if split_recovery:
+            results.append('split-peer-and-carrier-loss-no-direct-dns')
 
         vm.run(*peer, 'ip', 'link', 'set', 'peer0', 'up')
         vm.run(*peer, 'ip', '-6', 'addr', 'replace', SPLIT + '/64', 'dev', 'peer0', 'nodad')
         vm.wait(lambda: carrier.read_text().strip() == '1')
-        check_links(vm, link, True)
-        lookup(vm, False, WG)
+        if split_recovery:
+            guarded_split(vm, link, guard, original[1], publish=False)
+        else:
+            check_links(vm, link, True)
+            lookup(vm, False, WG)
         assert original == (vm.invocation(), socket.if_nametoindex('velum0'))
         assert api('status')['state'] == 'running' and guard('status')['tunPresent']
         results.append('wireguard-dns-restored-on-same-tun')
+        if split_recovery:
+            results.append('wireguard-split-restored-a-aaaa-on-same-tun')
 
         vm.kill_cgroup()
         vm.wait(lambda: not vm.TUN.exists() and vm.invocation() != original[0] and ready())
         clean()
         assert guard('recover')['state'] == 'locked'
+        if split_recovery:
+            check_split_guard(guard, link, None)
         lookup(vm, False, None, blocked='attempt')
         lookup(vm, True, None, blocked='attempt')
         results.append('cgroup-restart-removes-tun-dns-lock-survives')
@@ -633,17 +676,24 @@ def test_resolved(vm, bundle):
         lab.connect(api, profile, GLOBAL)
         assert guard('allow-tun')['tunPresent']
         check_links(vm, link, True)
-        lookup(vm, False, WG)
+        if split_recovery:
+            guarded_split(vm, link, guard, socket.if_nametoindex('velum0'), publish=True)
+            results.append('wireguard-split-reconnected-a-aaaa')
+        else:
+            lookup(vm, False, WG)
         assert api('disconnect', {})['state'] == 'disconnected'
         clean()
         resolver_routes(link, resolver_uid, connected=False)
+        if split_recovery:
+            check_split_guard(guard, link, None)
         leaked = no_physical_dns(vm, wire, 'recovery and disconnect before unlock')
         assert guard('disable')['state'] == 'disabled'
         physical()
         controls = counts(vm)['wire'] - wire
         assert controls >= 4
         results.append('reconnect-disconnect-unlock-restores-split-a-aaaa')
-    return {'mode': 'resolved-package', 'passed': results, 'xray': True, 'isolatedGuestTime': isolate_time,
+    mode = 'split-recovery' if split_recovery else 'resolved-package'
+    return {'mode': mode, 'passed': results, 'xray': True, 'isolatedGuestTime': isolate_time,
             'wgDrops': lost, 'directDNS': leaked, 'restoredDNS': controls, **evidence}
 
 
