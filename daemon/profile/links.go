@@ -233,6 +233,9 @@ func applyLinkTLS(out map[string]any, q url.Values, defaultTLS bool) error {
 }
 func applyTransport(out map[string]any, q url.Values) error {
 	kind := q.Get("type")
+	if kind != "grpc" && q.Get("serviceName") != "" {
+		return errors.New("Параметр serviceName поддерживается только для gRPC")
+	}
 	if kind == "" || kind == "tcp" {
 		if h := q.Get("headerType"); h != "" && h != "none" {
 			return errors.New("TCP headerType не поддерживается")
@@ -340,9 +343,18 @@ func vmessOutbound(raw string) (map[string]any, error) {
 	if err = normalizeSNI(q); err != nil {
 		return nil, err
 	}
-	if q.Get("type") == "grpc" {
-		q.Set("serviceName", str("path"))
+	// Legacy VMess links store the gRPC service name in path.
+	var serviceName string
+	if field := v["serviceName"]; field != nil && json.Unmarshal(field, &serviceName) != nil {
+		return nil, errors.New("Некорректный serviceName VMess")
 	}
+	if path := q.Get("path"); q.Get("type") == "grpc" && path != "" {
+		if serviceName != "" && serviceName != path {
+			return nil, errors.New("Противоречивые serviceName и path для gRPC")
+		}
+		serviceName = path
+	}
+	q.Set("serviceName", serviceName)
 	if str("tls") == "tls" {
 		q.Set("security", "tls")
 	}
