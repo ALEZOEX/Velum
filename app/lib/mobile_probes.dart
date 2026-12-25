@@ -52,6 +52,29 @@ class MobileProbes extends ChangeNotifier {
 
   int count(Iterable<Profile> profiles) => _targets(profiles).length;
 
+  ({int total, int answered, int failed}) summary(Iterable<Profile> profiles) {
+    final targets = _targets(profiles);
+    var answered = 0;
+    var failed = 0;
+    for (final address in targets) {
+      if (_pending.contains(address)) continue;
+      if (_results[address] != null) {
+        answered++;
+      } else if (_results.containsKey(address)) {
+        failed++;
+      }
+    }
+    return (total: targets.length, answered: answered, failed: failed);
+  }
+
+  bool failed(Profile profile) {
+    final address = _address(profile);
+    return address != null &&
+        !_pending.contains(address) &&
+        _results.containsKey(address) &&
+        _results[address] == null;
+  }
+
   String? label(Profile profile) {
     final address = _address(profile);
     if (address == null) return 'UDP · TCP не проверяется';
@@ -67,11 +90,23 @@ class MobileProbes extends ChangeNotifier {
   void sort(List<Profile> profiles) {
     // Keep the list still under the user's finger until the batch finishes.
     final values = _previous ?? _results;
-    final times = {for (final p in profiles) p: values[_address(p)]};
+    // Keep aliases with identical names in subscription order. Dart's
+    // List.sort need not preserve equal elements in a long list.
+    final keys = {
+      for (final (index, p) in profiles.indexed)
+        p: (
+          time: values[_address(p)] ?? 1 << 30,
+          name: p.name.toLowerCase(),
+          index: index,
+        ),
+    };
     profiles.sort((a, b) {
-      final order = (times[a] ?? 1 << 30).compareTo(times[b] ?? 1 << 30);
+      final left = keys[a]!;
+      final right = keys[b]!;
+      final order = left.time.compareTo(right.time);
       if (order != 0) return order;
-      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      final name = left.name.compareTo(right.name);
+      return name != 0 ? name : left.index.compareTo(right.index);
     });
   }
 
@@ -86,11 +121,11 @@ class MobileProbes extends ChangeNotifier {
     if (running || !allowed) return;
     // Freeze the filtered selection. Revalidate rows captured by an open
     // menu, since a subscription refresh can replace them before a tap.
+    final current = {
+      for (final p in client.profiles) (p.id, p.subscriptionId, p.uri),
+    };
     final jobs = _targets(
-      profiles.where((p) {
-        final index = client.indexOf(p);
-        return index >= 0 && client.profiles[index].uri == p.uri;
-      }),
+      profiles.where((p) => current.contains((p.id, p.subscriptionId, p.uri))),
     ).toList();
     if (jobs.isEmpty) return;
     final run = _run = Object();
