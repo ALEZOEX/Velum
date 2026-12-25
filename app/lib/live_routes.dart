@@ -53,17 +53,9 @@ class LiveRoutes extends StatefulWidget {
   State<LiveRoutes> createState() => _LiveRoutesState();
 }
 
-typedef _Session = (String, DateTime?, String);
-
 class _LiveRoutesState extends State<LiveRoutes> {
-  _Session? _session;
+  (int, int)? _session;
   Future<_RouteSummary?>? _data;
-
-  _Session? get _currentSession {
-    final client = widget.client;
-    if (!client.running || client.disconnecting) return null;
-    return (client.activeProfile, client.connectedAt, client.mode);
-  }
 
   @override
   void initState() {
@@ -81,12 +73,12 @@ class _LiveRoutesState extends State<LiveRoutes> {
 
   void _attach() {
     widget.client.addListener(_checkSession);
-    _session = _currentSession;
+    _session = widget.client.liveRouteSession;
     _data = _session == null ? null : _load();
   }
 
   void _checkSession() {
-    final session = _currentSession;
+    final session = widget.client.liveRouteSession;
     if (_session == session) return;
     // Invalidate even a completed snapshot. New requests are always manual.
     setState(() {

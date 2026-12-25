@@ -309,6 +309,7 @@ class VelumClient extends ChangeNotifier {
   int _proxyRevision = 0;
   int _daemonRevision = 0;
   int _connectionRevision = 0;
+  int _routeRevision = 0;
   int _preferenceRevision = 0;
   bool? _pendingProxyPreference;
   bool? _vpnRequested;
@@ -1770,6 +1771,19 @@ class VelumClient extends ChangeNotifier {
   void _apply(Map<String, dynamic> data) {
     if (_closing) return;
     _daemonRevision++;
+    // Keep diagnostics across ordinary polls. Count every transition so a
+    // return to the same profile cannot revive a previous session's snapshot.
+    // Android reports elapsed time but no connectedAt.
+    final oldUptime = status['uptimeSeconds'];
+    final newUptime = data['uptimeSeconds'];
+    if (state != data['state'] ||
+        mode != (data['mode'] ?? '') ||
+        status['activeProfile'] != data['activeProfile'] ||
+        status['connectedAt'] != data['connectedAt'] ||
+        status['serviceMode'] != data['serviceMode'] ||
+        (oldUptime is int && newUptime is int && newUptime < oldUptime)) {
+      _routeRevision++;
+    }
     if (data['state'] == 'offline' ||
         status['serviceMode'] != data['serviceMode']) {
       _forgetCatalog();
@@ -1926,19 +1940,19 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
+  /// Shared by pending requests and snapshots already visible in the dialog.
+  (int, int)? get liveRouteSession => running && !disconnecting && !_closing
+      ? (_connectionRevision, _routeRevision)
+      : null;
+
   Future<List<Map<String, dynamic>>> liveRoutes() async {
-    final revision = _connectionRevision;
-    final service = _daemonRevision;
-    if (!running || _closing) {
+    final session = liveRouteSession;
+    if (session == null) {
       throw const FormatException('Активное подключение недоступно.');
     }
     final response = await _request('routes');
     final entries = response['entries'];
-    if (revision != _connectionRevision ||
-        service != _daemonRevision ||
-        !running ||
-        _closing ||
-        entries is! List) {
+    if (session != liveRouteSession || entries is! List) {
       throw const FormatException('Устаревший ответ службы.');
     }
     return entries.cast<Map<String, dynamic>>();
@@ -2055,6 +2069,8 @@ class VelumClient extends ChangeNotifier {
           connect ? _connectBody(candidate ?? profiles[selected], network) : {},
         );
         if (revision != _connectionRevision) return;
+        // A request can start while the replacement command is in flight.
+        _routeRevision++;
         _apply(data);
         if (policy != null) {
           if (_closing ||
@@ -2202,6 +2218,7 @@ class VelumClient extends ChangeNotifier {
     // Ignore any poll started with the previous token. A periodic refresh()
     // can skip a busy poll, so always request fresh authenticated status here.
     _daemonRevision++;
+    _routeRevision++;
     await _readStatus();
     notifyListeners();
     if (_closing || state == 'offline') {
@@ -2329,6 +2346,7 @@ class VelumClient extends ChangeNotifier {
 
     final action = restart ? 'restart' : 'start';
     _forgetCatalog();
+    _routeRevision++;
     final result = await _linuxServiceController.control(action);
     if (result.exitCode != 0) {
       final stderr = result.stderr.toString().trim();
