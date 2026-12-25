@@ -11,6 +11,9 @@ typedef MobileTcpConnect = Future<ConnectionTask<Socket>> Function(
   int port,
 );
 typedef _Address = (String, int);
+typedef _ProfileKey = (String, String?, String);
+
+_ProfileKey _key(Profile p) => (p.id, p.subscriptionId, p.uri);
 
 /// Android has no daemon probe endpoint. Only the server address and port
 /// reach the dialer. Never send the profile URI, credentials or test payloads.
@@ -26,6 +29,9 @@ class MobileProbes extends ChangeNotifier {
   // Keep the last measurement across tab switches, only in this app session.
   static final _history = Expando<Map<_Address, int?>>();
   late final _results = _history[client] ??= <_Address, int?>{};
+  // Only successful profiles from the last completed batch on this page
+  // can be suggested. Session history is for sorting and labels only.
+  final _latest = <_ProfileKey, int>{};
   final _addresses = Expando<_Address>();
   Map<_Address, int?>? _previous;
   final _pending = <_Address>{};
@@ -51,6 +57,25 @@ class MobileProbes extends ChangeNotifier {
       profiles.map(_address).nonNulls.toSet();
 
   int count(Iterable<Profile> profiles) => _targets(profiles).length;
+
+  Profile? best(Iterable<Profile> visible) {
+    if (!allowed || running || _latest.isEmpty) return null;
+    final selected = client.profiles.elementAtOrNull(client.selected);
+    Profile? best;
+    int? fastest;
+    for (final profile in visible) {
+      final ms = _latest[_key(profile)];
+      if (ms == null) continue;
+      // Keep the current choice on ties, otherwise use the displayed order.
+      if (fastest == null ||
+          ms < fastest ||
+          ms == fastest && profile == selected) {
+        best = profile;
+        fastest = ms;
+      }
+    }
+    return best;
+  }
 
   ({int total, int answered, int failed}) summary(Iterable<Profile> profiles) {
     final targets = _targets(profiles);
@@ -114,21 +139,23 @@ class MobileProbes extends ChangeNotifier {
     if (!running && _results.isEmpty) return;
     final current = _targets(client.profiles);
     _results.removeWhere((address, _) => !current.contains(address));
-    if (running && (!allowed || !current.containsAll(_pending))) cancel();
+    if (!allowed || !current.containsAll(_pending)) cancel();
+    if (_latest.isNotEmpty) {
+      final present = client.profiles.map(_key).toSet();
+      _latest.removeWhere((key, _) => !present.contains(key));
+    }
   }
 
   Future<void> start(Iterable<Profile> profiles) async {
     if (running || !allowed) return;
     // Freeze the filtered selection. Revalidate rows captured by an open
     // menu, since a subscription refresh can replace them before a tap.
-    final current = {
-      for (final p in client.profiles) (p.id, p.subscriptionId, p.uri),
-    };
-    final jobs = _targets(
-      profiles.where((p) => current.contains((p.id, p.subscriptionId, p.uri))),
-    ).toList();
+    final current = client.profiles.map(_key).toSet();
+    final batch = profiles.where((p) => current.contains(_key(p))).toList();
+    final jobs = _targets(batch).toList();
     if (jobs.isEmpty) return;
     final run = _run = Object();
+    _latest.clear();
     _previous = Map.of(_results);
     total = jobs.length;
     _pending.addAll(jobs);
@@ -150,6 +177,9 @@ class MobileProbes extends ChangeNotifier {
 
     await Future.wait(List.generate(min(4, total), (_) => worker()));
     if (_run == run) {
+      for (final p in batch) {
+        if (_results[_address(p)] case final ms?) _latest[_key(p)] = ms;
+      }
       _run = null;
       _previous = null;
       notifyListeners();
@@ -157,7 +187,8 @@ class MobileProbes extends ChangeNotifier {
   }
 
   void cancel() {
-    if (!running) return;
+    if (!running && _latest.isEmpty) return;
+    _latest.clear();
     _run = null;
     _previous = null;
     _pending.clear();
