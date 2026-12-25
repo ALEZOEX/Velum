@@ -38,6 +38,43 @@ Map<String, dynamic> _out(String tag, {bool tls = false}) => {
 };
 
 void main() {
+  test('Checks explicit TLS names separately from the XHTTP Host and port', () {
+    for (final tls in [false, true]) {
+      final out = _out('Example', tls: tls);
+      final fields =
+          out['streamSettings'][tls ? 'tlsSettings' : 'realitySettings'];
+      for (final name in ['Front.invalid.', '2001:db8::1', '192.0.2.3']) {
+        fields['serverName'] = name;
+        final profile = parseSubscription(jsonEncode(out)).profiles.single;
+        expect(profile.sni, name);
+        expect(
+          Uri.parse(profile.uri).queryParameters['host'],
+          tls ? 'tls-cdn.invalid' : 'cdn.invalid:8443',
+        );
+      }
+      for (final name in [
+        'front.invalid:443',
+        'front..invalid',
+        'fe80::1%eth0',
+        ' ',
+      ]) {
+        fields['serverName'] = name;
+        expect(
+          () => parseSubscription(jsonEncode(out)),
+          throwsFormatException,
+          reason: name,
+        );
+      }
+      fields.remove('serverName');
+      if (tls) {
+        final profile = parseSubscription(jsonEncode(out)).profiles.single;
+        expect(Uri.parse(profile.uri).queryParameters, isNot(contains('sni')));
+      } else {
+        expect(() => parseSubscription(jsonEncode(out)), throwsFormatException);
+      }
+    }
+  });
+
   test('Keeps each tagged outbound and its own XHTTP parameters', () {
     final raw = jsonEncode({
       'remarks': 'Group',

@@ -130,24 +130,25 @@ class Profile {
       final values = explicit.isEmpty ? peers : explicit;
       if (values.length != 1) return '';
       final name = values.values.single;
-      if (name.length > 254 || name.contains('%')) return '';
-      if (name.contains(':')) {
-        Uri.parseIPv6Address(name);
-      } else {
-        final label = RegExp(
-          r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
-        );
-        final host = name.endsWith('.')
-            ? name.substring(0, name.length - 1)
-            : name;
-        if (host.length > 253 || !host.split('.').every(label.hasMatch)) {
-          return '';
-        }
-      }
-      return name;
+      return validServerName(name) ? name : '';
     } catch (_) {
       return '';
     }
+  }
+
+  static bool validServerName(String name) {
+    if (name.length > 254 || name.contains('%')) return false;
+    if (name.contains(':')) {
+      try {
+        Uri.parseIPv6Address(name);
+        return true;
+      } on FormatException {
+        return false;
+      }
+    }
+    final label = RegExp(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$');
+    final host = name.endsWith('.') ? name.substring(0, name.length - 1) : name;
+    return host.length <= 253 && host.split('.').every(label.hasMatch);
   }
 
   String get server {

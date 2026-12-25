@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'models.dart' show Profile;
+
 const _limit = 500;
 const _countError = FormatException('Допустимо от 1 до $_limit профилей.');
 
@@ -165,12 +167,14 @@ String _link(_Object out, {_Object? record, String? label}) {
   );
   _require(stream[reality ? 'tlsSettings' : 'realitySettings'] == null);
   add('sni', config['serverName']);
+  final sni = query['sni'];
+  _require(sni == null || Profile.validServerName(sni));
   add('fp', config['fingerprint']);
   if (reality) {
     final key = _text(config['publicKey'] ?? config['password']);
     _require(config['password'] == null || config['password'] == key);
     _require(
-      query.containsKey('sni') &&
+      sni != null &&
           RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(key) &&
           base64Url.decode(base64Url.normalize(key)).length == 32,
     );
@@ -184,7 +188,7 @@ String _link(_Object out, {_Object? record, String? label}) {
     _require((config['allowInsecure'] ?? false) == false);
     // This Xray placeholder requires an inbound MITM context. Treating it as
     // a literal or falling back to the pinned IP changes the TLS identity.
-    _require(query['sni']?.toLowerCase() != 'frommitm');
+    _require(sni?.toLowerCase() != 'frommitm');
     if (config['alpn'] != null) {
       final protocols = (config['alpn'] as List).cast<String>();
       _require(
