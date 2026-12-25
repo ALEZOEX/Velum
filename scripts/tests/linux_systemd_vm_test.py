@@ -1,5 +1,5 @@
 """Offline checks for the QEMU wrapper. Never execute the guest or nft."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import errno
 from functools import partial
 import hashlib
@@ -12,7 +12,7 @@ from subprocess import CompletedProcess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 
 scripts = Path(__file__).resolve().parents[1]
@@ -95,22 +95,21 @@ class RecoveryVMTest(unittest.TestCase):
             with self.subTest(update=update), self.assertRaises(SystemExit):
                 verify({**proof, **update})
 
-    def test_separate_unguarded_probe_only_stages_the_selected_inputs(self):
+    def run_diagnostic(self, flag, proof):
         image = self.root / 'disk.qcow2'
         bundle = self.root / 'bundle.tar.gz'
         for path in (image, bundle, self.root / 'nftables.deb', self.root / 'systemd-resolved.deb'):
             path.write_bytes(b'local-fixture')
         digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
         args = ['wrapper', '--image', str(image), '--guard-package', str(bundle), '--log', str(self.log),
-                '--nft-debs', str(self.root), '--resolved-debs', str(self.root), '--probe-unguarded-split',
+                '--nft-debs', str(self.root), '--resolved-debs', str(self.root), flag,
                 '--isolate-guest-time']
-        proof = dict(success=True, mode='unguarded-split', xray=True, passed=wrapper['SPLIT_PROBE_SCENARIOS'],
-                     isolatedGuestTime=True)
 
         def fake_process(command, **options):
             if command[0] == 'genisoimage':
                 seed = Path(command[-1])
-                self.assertTrue((seed / 'probe-unguarded-split').is_file())
+                for name in ('probe-unguarded-split', 'split-recovery'):
+                    self.assertEqual((seed / name).is_file(), flag == '--' + name)
                 self.assertTrue((seed / 'isolate-guest-time').is_file())
                 for name in ('resolved-qa.py', 'guard-qa.py', 'nft-debs/nftables.deb', 'resolved-debs/systemd-resolved.deb'):
                     self.assertTrue((seed / name).is_file(), name)
@@ -127,9 +126,36 @@ class RecoveryVMTest(unittest.TestCase):
             wrapper['main']()
             self.assertEqual(fake.call_count, 3)
         with self.assertRaises(SystemExit):
-            self.read(self.log, 'resolved-package', True)
+            self.read(self.log, 'resolved-package', True, True)
         with self.assertRaises(SystemExit):
-            self.read(self.log, 'unguarded-split', True)
+            self.read(self.log, proof['mode'], True)
+
+    def test_separate_unguarded_probe_only_stages_the_selected_inputs(self):
+        proof = dict(success=True, mode='unguarded-split', xray=True, passed=wrapper['SPLIT_PROBE_SCENARIOS'],
+                     isolatedGuestTime=True)
+        self.run_diagnostic('--probe-unguarded-split', proof)
+
+    def test_split_recovery_requires_all_stages_and_original_resolver_evidence(self):
+        proof = dict(success=True, mode='split-recovery', xray=True, passed=wrapper['SPLIT_RECOVERY_SCENARIOS'],
+                     wgDrops=1, directDNS=0, restoredDNS=4, isolatedGuestTime=True,
+                     boundSocketRefusals=8, boundTCPTraceDrops=0, boundRouteCheck='FAIL', boundRouteENETUNREACH=4)
+        self.run_diagnostic('--split-recovery', proof)
+        for update in (dict(passed=wrapper['RESOLVED_SCENARIOS']), dict(passed=wrapper['SPLIT_PROBE_SCENARIOS']),
+                       dict(passed=proof['passed'][:-1]), dict(mode='resolved-package'),
+                       dict(directDNS=1), dict(restoredDNS=3),
+                       dict(wgDrops=0), dict(boundSocketRefusals=7), dict(boundRouteCheck='PASS')):
+            with self.subTest(update=update), self.assertRaises(SystemExit):
+                self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **update}) + '\nGUEST_EXIT:0\n')
+                self.read(self.log, 'split-recovery', True, True)
+
+    def test_split_recovery_requires_resolved_and_excludes_unguarded_probe(self):
+        base = ['wrapper', '--image', 'image', '--guard-package', 'bundle', '--log', 'log',
+                '--nft-debs', 'nft', '--split-recovery']
+        for extra in ([], ['--resolved-debs', 'resolved', '--probe-unguarded-split']):
+            with (self.subTest(extra=extra), patch('sys.argv', base + extra), patch('os.geteuid', return_value=1000),
+                  redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
+                wrapper['main']()
+            self.assertEqual(error.exception.code, 2)
 
     def test_explicit_diagnostic_failure_does_not_copy_guest_details(self):
         error = dict(success=False, error='Physical DNS egress without guard for ~corp.velum.example.org (A, AAAA)')
@@ -139,6 +165,64 @@ class RecoveryVMTest(unittest.TestCase):
 
 
 class ResolvedWireTest(unittest.TestCase):
+    LOCKED = dict(state='locked', interface='f2uplink', endpoint='198.18.0.2', protocol='udp', port=51820,
+                  tunPresent=True, uplinkPresent=True)
+
+    def test_split_domain_needs_locked_guard_and_current_tun_before_publish(self):
+        trial = resolved['guarded_split']
+        vm = Mock()
+        with patch('socket.if_nametoindex', return_value=8):
+            for change in (dict(state='disabled'), dict(interface='other'), dict(endpoint='198.18.0.3'),
+                           dict(protocol='tcp'), dict(port=53), dict(tunPresent=False), dict(uplinkPresent=False)):
+                guard = Mock(return_value={**self.LOCKED, **change})
+                with self.subTest(change=change), self.assertRaises(AssertionError):
+                    trial(vm, 'f2uplink', guard, 8, publish=True)
+            for index in (None, 0, 7):
+                with self.subTest(index=index), self.assertRaises(AssertionError):
+                    trial(vm, 'f2uplink', Mock(return_value=self.LOCKED), index, publish=True)
+        vm.run.assert_not_called()
+
+    def test_split_recovery_requires_no_tun_and_a_live_guard_before_unlock(self):
+        check = resolved['check_split_guard']
+        disconnected = dict(self.LOCKED, tunPresent=False)
+        check(Mock(return_value=disconnected), 'f2uplink', None)
+        for state in (self.LOCKED, dict(disconnected, state='disabled'), dict(disconnected, uplinkPresent=False)):
+            with self.subTest(state=state), self.assertRaises(AssertionError):
+                check(Mock(return_value=state), 'f2uplink', None)
+
+    def test_guarded_split_uses_index_and_checks_both_links_before_strict_lookups(self):
+        trial = resolved['guarded_split']
+        vm, guard, lookup = Mock(), Mock(return_value=self.LOCKED), Mock()
+        index = {'velum0': 8, 'f2uplink': 4}
+        domains = '~. ~corp.velum.example.org'
+        values = {'f2uplink': {'dns': 'fd00:18::2', 'domain': '~corp.velum.example.org', 'default-route': 'no'},
+                  'velum0': {'dns': ' '.join(resolved['TUN_DNS']), 'domain': domains, 'default-route': 'yes'}}
+
+        def run(*args):
+            if args[0] == 'systemctl':
+                return 'active'
+            if len(args) == 3:
+                _, command, link = args
+                return f'Link {index[link]} ({link}): {values[link][command]}'
+
+        vm.run.side_effect = run
+        with (patch('socket.if_nametoindex', side_effect=index.__getitem__),
+              patch.dict(trial.__globals__, lookup=lookup)):
+            trial(vm, 'f2uplink', guard, 8, publish=True)
+            trial(vm, 'f2uplink', guard, 8, publish=False)
+            writes = [c for c in vm.run.call_args_list if c.args[:2] == ('resolvectl', 'domain') and len(c.args) > 3]
+            self.assertEqual(writes, [call('resolvectl', 'domain', '8', '~.', '~corp.velum.example.org')])
+            self.assertEqual(lookup.call_args_list, [call(vm, True, resolved['WG']), call(vm, False, resolved['WG'])] * 2)
+            with self.assertRaises(AssertionError):
+                resolved['check_links'](vm, 'f2uplink', True)
+            lookup.reset_mock()
+            for link, change in [('f2uplink', dict(domain='~.')), ('f2uplink', dict(dns='::1')),
+                                 ('velum0', dict(domain='~.')), ('velum0', dict(domain=domains + ' ~other'))]:
+                with (self.subTest(link=link, change=change), patch.dict(values[link], change),
+                      self.assertRaises(AssertionError)):
+                    trial(vm, 'f2uplink', guard, 8, publish=False)
+            lookup.assert_not_called()
+
     def test_explicit_kernel_denial_requires_the_resolver_uid_and_bound_interface(self):
         route = resolved['resolver_route']
         host = resolved['SPLIT']
