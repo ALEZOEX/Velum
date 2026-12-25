@@ -181,7 +181,13 @@ func (s *service) controlledConnect(ctx context.Context, epoch uint64, req Conne
 	req.operationEpoch = epoch
 	e = s.connectRequest(req)
 	if e == nil {
-		// connectRequest published the new session under the admission mutex.
+		// The committed session is eligible for crash recovery even
+		// while its HTTP response is still being written.
+		s.mu.Lock()
+		if s.controlCurrentLocked(epoch) {
+			s.controlCancel = nil
+		}
+		s.mu.Unlock()
 		return nil
 	}
 	s.mu.Lock()
@@ -244,7 +250,13 @@ func (s *service) handleControl(w http.ResponseWriter, r *http.Request) bool {
 		}
 		req = *s.desired
 	}
-	ctx, epoch, finish := s.beginControlLocked(r.Context())
+	parent := r.Context()
+	if r.URL.Path == "/v1/disconnect" {
+		// Once admitted, a queued stop belongs to the daemon. A newer
+		// command or shutdown can still cancel it via controlCancel.
+		parent = context.WithoutCancel(parent)
+	}
+	ctx, epoch, finish := s.beginControlLocked(parent)
 	s.reconnectAt = time.Time{} // Explicit commands supersede a pending retry.
 	s.mu.Unlock()
 	defer finish()
