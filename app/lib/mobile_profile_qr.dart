@@ -97,13 +97,13 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
     final index = currentIndex;
     if (index < 0) return checkProfile();
     try {
-      final data = widget.client.exportProfile(index);
+      final data = utf8.encode(widget.client.exportProfile(index));
       // QR version 40-L, byte mode. qr_flutter can defer overflow until paint.
-      if (utf8.encode(data).length > 2953) {
+      if (data.length > 2953) {
         setState(() => error = 'Профиль слишком длинный для QR-кода.');
         return;
       }
-      final qr = QrCode.fromData(
+      final qr = QrCode.fromUint8List(
         data: data,
         errorCorrectLevel: QrErrorCorrectLevel.L,
       );
@@ -135,6 +135,7 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
 
   @override
   Widget build(BuildContext context) {
+    if (ModalRoute.isActiveOf(context) == false) return const SizedBox.shrink();
     final qr = code;
     final confirm = qr == null && error == null;
     final close = TextButton(
@@ -146,7 +147,7 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
       },
       child: Text(confirm ? 'Отмена' : 'Закрыть'),
     );
-    return Dialog(
+    final dialog = Dialog(
       insetPadding: const EdgeInsets.all(12),
       constraints: const BoxConstraints(maxWidth: 420),
       child: Padding(
@@ -183,6 +184,13 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
                 ),
               ),
       ),
+    );
+    return PopScope(
+      onPopInvokedWithResult: (popped, _) {
+        // The route stays mounted during the exit animation, including Back.
+        if (popped && code != null) setState(() => code = null);
+      },
+      child: dialog,
     );
   }
 }
