@@ -33,6 +33,7 @@ fun main() {
     disconnectBeforeNewStart()
     failedClearStillReleasesAndReplies()
     overlappingStops()
+    disconnectWithoutService()
     removeStoppedWireGuard()
 }
 
@@ -165,7 +166,7 @@ private fun disconnectBeforeNewStart() {
     var stopped = false
     disk.write = {
         disk.value = it
-        generation.forget(worker, disk::clearVerified, { tunnel = false }) { id, cleared ->
+        generation.forget(worker, { disk }, { tunnel = false }) { id, cleared ->
             check(cleared)
             generation.finishStop(id)
             stopped = generation.current == id
@@ -203,7 +204,7 @@ private fun failedClearStillReleasesAndReplies() {
         val pending = ArrayDeque<Runnable>()
         var released = false
         var replies = 0
-        generation.forget({ pending.addLast(it) }, disk::clearVerified, { released = true }) { id, cleared ->
+        generation.forget({ pending.addLast(it) }, { disk }, { released = true }) { id, cleared ->
             check(released && generation.stopping && generation.current == id)
             check(cleared == (mode == "deleted"))
             generation.finishStop(id)
@@ -220,10 +221,38 @@ private fun overlappingStops() {
     val pending = ArrayDeque<Runnable>()
     val worker = Executor { pending.addLast(it) }
     repeat(2) {
-        generation.forget(worker, {}, {}) { id, _ -> generation.finishStop(id) }
+        generation.forget(worker, { MemorySession(null) }) { id, _ -> generation.finishStop(id) }
     }
     pending.removeFirst().run()
     check(generation.stopping)
     pending.removeFirst().run()
     check(!generation.stopping)
+}
+
+private fun disconnectWithoutService() {
+    // A previous process saved the request. No service owns a TUN yet.
+    for (newConnect in listOf(false, true)) {
+        val disk = MemorySession(accepted.body)
+        val generation = SessionGeneration()
+        val pending = ArrayDeque<Runnable>()
+        val worker = Executor { pending.addLast(it) }
+        var completion: (() -> Boolean)? = null
+        generation.forget(worker, { disk }) { id, cleared ->
+            check(cleared && disk.read() == null)
+            completion = { generation.finishStop(id) }
+        }
+        check(generation.stopping && disk.clears == 0 && completion == null)
+        if (newConnect) {
+            val id = generation.advance()
+            worker.execute {
+                check(disk.read() == null)
+                check(candidate.persist(disk) { generation.canConnect(id, false) })
+            }
+        }
+        while (pending.isNotEmpty()) pending.removeFirst().run()
+        // Stop an idle system start, but never a newer explicit connection.
+        check(checkNotNull(completion)() == !newConnect)
+        check(!generation.stopping && disk.clears == 1)
+        check(disk.read() == if (newConnect) candidate.body else null)
+    }
 }

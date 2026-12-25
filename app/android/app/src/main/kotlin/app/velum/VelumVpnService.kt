@@ -203,19 +203,44 @@ class VelumVpnService : VpnService() {
             }
         }
 
-        fun disconnect(reply: MethodChannel.Result?) {
+        fun disconnect(context: Context, reply: MethodChannel.Result) {
             val service = owner
             if (service != null && Build.VERSION.SDK_INT >= 29 && service.isAlwaysOn) {
-                reply?.error("vpn_error", "Сначала отключите постоянный VPN в настройках Android.", null)
+                reply.error("vpn_error", "Сначала отключите постоянный VPN в настройках Android.", null)
                 return
             }
             pending?.reply?.error("vpn_error", "Подключение отменено.", null)
             pending = null
-            if (service == null) {
-                generation.advance()
-                snapshot = Snapshot()
-                reply?.success(status())
-            } else service.finishSession(reply, false)
+            finishSession(context, reply, false)
+        }
+
+        private fun finishSession(context: Context, reply: MethodChannel.Result?, revoked: Boolean) {
+            // After process death or before onCreate, a saved request can
+            // outlive the service. Explicit disconnect still has to erase it.
+            val service = owner
+            snapshot = Snapshot("disconnecting")
+            generation.forget(worker, storage = { LastSession(context) }, release = {
+                service?.desired = null
+                service?.release()
+            }) { id, cleared ->
+                val failure = "VPN отключён. Не удалось подтвердить удаление настроек восстановления."
+                if (!cleared) record(failure, true)
+                main.post {
+                    if (generation.finishStop(id)) {
+                        snapshot = when {
+                            !cleared -> Snapshot("error", failure)
+                            revoked -> Snapshot("error", "Разрешение VPN отозвано.")
+                            else -> Snapshot()
+                        }
+                        record(if (revoked) "Разрешение VPN отозвано" else "VPN отключён")
+                        // A system start during cleanup may have created an
+                        // idle foreground service. A newer connect owns its own ID.
+                        owner?.stopForeground(STOP_FOREGROUND_REMOVE)
+                        owner?.stopSelf()
+                    }
+                    if (cleared) reply?.success(status()) else reply?.error("vpn_error", failure, null)
+                }
+            }
         }
     }
 
@@ -337,7 +362,7 @@ class VelumVpnService : VpnService() {
             when (notificationStop(hasPending = pending != null)) {
                 NotificationStop.KEEP_STICKY -> return START_STICKY
                 NotificationStop.STOP_IDLE -> stopSelfResult(startId)
-                NotificationStop.END_SESSION -> finishSession(null, false)
+                NotificationStop.END_SESSION -> finishSession(this, null, false)
             }
             return START_NOT_STICKY
         }
@@ -648,31 +673,6 @@ class VelumVpnService : VpnService() {
         }
     }
 
-    private fun finishSession(reply: MethodChannel.Result?, revoked: Boolean) {
-        snapshot = Snapshot("disconnecting")
-        generation.forget(worker, clear = { saved.clearVerified() }, release = {
-            desired = null
-            release()
-        }) { id, cleared ->
-            val failure = "VPN отключён. Не удалось подтвердить удаление настроек восстановления."
-            if (!cleared) record(failure, true)
-            main.post {
-                generation.finishStop(id)
-                if (current(id)) {
-                    snapshot = when {
-                        !cleared -> Snapshot("error", failure)
-                        revoked -> Snapshot("error", "Разрешение VPN отозвано.")
-                        else -> Snapshot()
-                    }
-                    record(if (revoked) "Разрешение VPN отозвано" else "VPN отключён")
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
-                if (cleared) reply?.success(status()) else reply?.error("vpn_error", failure, null)
-            }
-        }
-    }
-
     override fun onRevoke() {
         // Android can notify us off the main thread just before onDestroy.
         revokePending = true
@@ -680,7 +680,7 @@ class VelumVpnService : VpnService() {
             if (owner !== this) return@post
             pending?.reply?.error("permission_denied", "Разрешение VPN отозвано.", null)
             pending = null
-            finishSession(null, true)
+            finishSession(this, null, true)
             revokePending = false
         }
     }

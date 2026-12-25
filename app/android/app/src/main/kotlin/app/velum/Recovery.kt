@@ -79,7 +79,10 @@ internal class SessionGeneration {
 
     // Unlike another connection attempt, disconnect/revoke forbids restoring
     // the previous request if it interrupts an in-flight write.
-    fun forget(worker: Executor, clear: () -> Unit, release: () -> Unit, done: (Long, Boolean) -> Unit) {
+    fun forget(
+        worker: Executor, storage: () -> SessionStorage, release: () -> Unit = {},
+        done: (Long, Boolean) -> Unit
+    ) {
         forgottenThrough = current
         val id = advance()
         stoppingId = id
@@ -87,7 +90,7 @@ internal class SessionGeneration {
         // accepted now, both cleanup steps must precede its first attempt.
         worker.execute {
             val cleared = try {
-                clear()
+                storage().clearVerified()
                 true
             } catch (_: Exception) {
                 false
@@ -103,8 +106,10 @@ internal class SessionGeneration {
     fun canConnect(id: Long, revoked: Boolean) = !revoked && stoppingId != id && current == id
 
     // Main looper only. A late reply cannot unmask a newer disconnect.
-    fun finishStop(id: Long) {
-        if (stoppingId == id) stoppingId = -1L
+    fun finishStop(id: Long): Boolean {
+        if (stoppingId != id) return false
+        stoppingId = -1L
+        return current == id
     }
 
     fun forgotten(id: Long) = id <= forgottenThrough
