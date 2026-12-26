@@ -173,6 +173,98 @@ void main() {
     expect(client.geoUpdateError, isEmpty);
   });
 
+  test('Android rechecks a previous revision after an update failure', () async {
+    const channel = MethodChannel('app.velum/vpn');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <dynamic>[];
+    var readable = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'directory') return Directory.systemTemp.path;
+      expect(call.method, 'geodata');
+      final body = jsonDecode(call.arguments);
+      calls.add(body);
+      if (body['id'] != null) return '{"error":"download"}';
+      if (!readable) return '{"error":"cache"}';
+      return jsonEncode({
+        'entries': [
+          {
+            ...entry(true),
+            'installedVersion': 'b' * 40,
+            'installedSha256': 'd' * 64,
+            'updateAvailable': true,
+          },
+        ],
+      });
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final client = await createAndroidClient();
+    addTearDown(client.dispose);
+    await client.refreshRouteCatalog();
+    await expectLater(
+      client.refreshRouteCatalog(install: 'geoip:sample'),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'download failure',
+          contains('Проверьте подключение'),
+        ),
+      ),
+    );
+    expect(client.routeCatalog['geoip'], {'sample'});
+    expect(client.datasets.single.installedVersion, 'b' * 40);
+    expect(client.datasets.single.updateAvailable, isTrue);
+    expect(calls, [
+      {},
+      {'id': 'geoip:sample'},
+      {},
+    ]);
+    readable = false;
+    await expectLater(
+      client.refreshRouteCatalog(install: 'geoip:sample'),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'cache failure',
+          DatasetIssue.cache.message,
+        ),
+      ),
+    );
+    expect(client.datasets, isEmpty);
+    expect(client.routeCatalog['geoip'], isEmpty);
+    expect(calls.length, 5);
+  });
+
+  test('Android discards a late recovery scan after a session change', () async {
+    final scanStarted = Completer<void>();
+    final delayed = Completer<Map<String, dynamic>>();
+    var initial = true;
+    final client = VelumClient.android(
+      directory: Directory('unused'),
+      request: (method, body) async {
+        if (method == 'status') {
+          return {'state': 'running', 'activeProfile': 'changed'};
+        }
+        expect(method, 'geodata');
+        if (initial) {
+          initial = false;
+          return inventory(false);
+        }
+        if (body != null) return {'error': 'integrity'};
+        scanStarted.complete();
+        return delayed.future;
+      },
+    );
+    addTearDown(client.dispose);
+    await client.refreshRouteCatalog();
+    final pending = client.refreshRouteCatalog(install: 'geoip:sample');
+    await scanStarted.future;
+    await client.refresh();
+    delayed.complete(inventory(true));
+    await expectLater(pending, throwsFormatException);
+    expect(client.datasets, isEmpty);
+  });
+
   test('Android lists inventory, posts only known IDs and clears stale trust on failure', () async {
     const channel = MethodChannel('app.velum/vpn');
     final messenger =
