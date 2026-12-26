@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,6 +44,34 @@ func (s *service) handleGeo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := geodata.Manage(r.Context(), s.geoDir, req.ID)
+	writeGeoResult(w, body, err, "Не удалось обновить базу. Проверьте подключение и повторите попытку")
+}
+
+func (s *service) handleGeoImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		geoError(w, http.StatusMethodNotAllowed, "Недопустимый метод")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, geodata.MaxImportRequest))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			geoError(w, http.StatusRequestEntityTooLarge, "Превышен размер запроса импорта")
+		} else {
+			geoError(w, http.StatusBadRequest, "Не удалось прочитать запрос импорта")
+		}
+		return
+	}
+	body, err := geodata.ImportRequest(r.Context(), s.geoDir, raw)
+	if errors.Is(err, geodata.ErrInvalid) {
+		geoError(w, http.StatusBadRequest, "Некорректный запрос импорта базы")
+		return
+	}
+	writeGeoResult(w, body, err, "Не удалось импортировать базу")
+}
+
+func writeGeoResult(w http.ResponseWriter, body []byte, err error, fallback string) {
 	switch {
 	case err == nil:
 		_, _ = w.Write(body)
@@ -53,7 +82,7 @@ func (s *service) handleGeo(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, geodata.ErrIntegrity):
 		geoError(w, 502, "Проверка содержимого базы не пройдена")
 	default:
-		geoError(w, 502, "Не удалось обновить базу. Проверьте подключение и повторите попытку")
+		geoError(w, 502, fallback)
 	}
 }
 func geoError(w http.ResponseWriter, code int, message string) {

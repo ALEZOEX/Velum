@@ -977,6 +977,10 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 		s.liveRoutes(w, r)
 		return
 	}
+	if r.URL.Path == "/v1/geodata/import" {
+		s.handleGeoImport(w, r)
+		return
+	}
 	if r.URL.Path == "/v1/geodata" {
 		s.handleGeo(w, r)
 		return
