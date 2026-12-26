@@ -569,6 +569,75 @@ python3 -IB scripts/test-android-preserve.py --disposable --previous "$previous"
 формат, новая — выбор избранного на главном экране. APK остаётся в госте.
 Проверка ограничена этой парой сборок и данными без активной сессии.
 
+### Подписка из 188 серверов и каталог
+
+Создавайте отдельный изолированный стенд без установленного Velum для
+каждой команды. Первый тест выбирает синтетический файл через системный
+DocumentsUI. Две группы делят один адрес и порт. Тест различает их по
+имени и SNI, проверяет сохранённые TCP/Reality и XHTTP/TLS и выбор
+последней записи после перезапуска.
+
+```bash
+python3 -IB scripts/test-android-subscription-ui.py --disposable --apk "$apk"
+```
+
+Для проверки обновления подписанной сборки нужны две доверенные x86_64
+версии с одинаковым сертификатом. Скрипт проверяет подпись и рост кода
+версии. Используйте релизные APK alpha.5 и кандидата alpha.6. Это отдельный
+прогон через UI без доступа к приватному хранилищу через `run-as`.
+
+```bash
+python3 -IB scripts/test-android-signed-subscription.py --disposable \
+  --previous "$alpha5" --apk "$candidate"
+```
+
+Для каталога подготовьте локальный каталог с проверенными JSON
+`geoip:ru` и `geosite:epicgames`, каждый под именем `<SHA-256>.json`.
+Сценарий копирует их в пустой кэш приложения на AVD. Он проверяет фильтры
+и доступность кнопки установки. Передачу данных проверяйте на следующем
+чистом AVD отдельной командой с теми же файлами.
+
+```bash
+python3 -IB scripts/test-android-catalog-ui.py --disposable --apk "$apk" --catalog "$cache"
+# В новом стенде
+python3 -IB scripts/test-android-routes.py --disposable --apk "$apk" \
+  --ndk "$ndk" --geo-dir "$cache"
+```
+
+### Обновление по HTTPS в изолированном AVD
+
+Создайте одноразовую копию исходников и соберите в ней обычные библиотеки
+JNI. Только в этой копии выполните команды ниже. Сборка использует
+отдельную точку входа Flutter исключительно для debug на Android.
+
+```bash
+cp scripts/tests/android-subscription-lab/main.dart.txt app/lib/lab_subscription.dart
+(cd app && flutter build apk --debug --target-platform android-arm64,android-x64 \
+  --target lib/lab_subscription.dart)
+lab="$PWD/app/build/app/outputs/flutter-apk/app-debug.apk"
+python3 -IB scripts/check-android-apk.py "$lab"
+```
+
+**Ожидается отказ** с сообщением `lab trust configuration`. Если
+проверка пакета успешна, остановите испытания и разберите причину.
+Не подписывайте и не распространяйте этот APK. Установщик для испытаний
+тоже проверяет маркер до установки. В изолированной сети запускайте
+каждый вариант на отдельном чистом AVD.
+
+```bash
+python3 -IB scripts/test-android-subscription-https.py --disposable --apk "$lab"
+python3 -IB scripts/test-android-subscription-https.py --disposable --apk "$lab" --custom-agent
+```
+
+Сервер слушает только loopback стенда. Одноразовый сертификат записывается
+в приватный каталог тестового приложения. Доверие ОС остаётся прежним.
+Проверяются два профиля, обновление до 188 через gzip, сохранение выбора,
+поиск последнего сервера по SNI и сохранение последней успешной версии
+после перезапуска и HTTP 503. Вариант `--custom-agent` вводит `Fixture/1.0`
+в форме и требует ровно этот заголовок во всех трёх запросах. После
+испытаний удалите лабораторную копию и одноразовые AVD. Поведение
+конкретного внешнего провайдера этими сценариями не проверяется.
+
 ### Длительное наблюдение
 
 Подготовьте работающий debug VPN командой с `--disposable-local` и оставьте
