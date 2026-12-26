@@ -150,9 +150,11 @@ jobs:
       - name: Stage pinned GeoIP and GeoSite fixtures before isolation
         working-directory: daemon
         run: go run ./internal/geofixture --verify-only --games "$RUNNER_TEMP/velum-geo"
+      - name: Check overlapping DNS fixture and response attribution
+        run: python3 -IB scripts/tests/linux_dns_overlap_test.py
       - name: Dual-stack traffic, DNS, Vision, XHTTP and cleanup after repeated switches
         run: >-
-          python3 -IB scripts/test-linux-network.py --switch-cycles 2 --soak-cycles 10
+          python3 -IB scripts/test-linux-network.py --switch-cycles 2 --soak-cycles 10 --dns-overlap
           --geo-dir "$RUNNER_TEMP/velum-geo" --import-geo-api --example-profiles
           --game-geosite riot xbox playstation > network.log 2>&1
       - name: Check positive and negative Reality SNI with Vision and XHTTP

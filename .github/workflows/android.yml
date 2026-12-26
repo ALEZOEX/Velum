@@ -59,6 +59,9 @@ jobs:
           python3 -IB scripts/tests/android_subscription_schedule_test.py
           python3 -IB scripts/tests/android_subscription_manual_test.py
           python3 -IB scripts/tests/android_subscription_groups_test.py
+          python3 -IB scripts/tests/android_subscription_open_test.py
+          python3 -IB scripts/tests/android_subscription_two_lists_test.py
+          python3 -IB scripts/tests/android_signed_refresh_test.py
           python3 -IB scripts/tests/android_signed_subscription_test.py
           python3 -IB scripts/tests/android_signed_geo_test.py
           python3 -IB scripts/tests/android_signed_geo_routing_test.py
