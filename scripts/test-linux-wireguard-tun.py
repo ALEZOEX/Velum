@@ -106,6 +106,81 @@ def peer_issue(family, packets):
     return None
 
 
+def path_rules(is_peer):
+    # No verdicts, logging or packet capture. The peer's userspace WireGuard
+    # endpoint opens a separate TCP connection to the loopback HTTP origin.
+    rules = {}
+    uplink = "lab1" if is_peer else "lab0"
+    for family, proto, target, origin in (
+        (4, "ip", "10.77.0.1", "127.0.0.1"),
+        (6, "ip6", "fd20::1", "::1"),
+    ):
+        for reply, port, size, label in (
+            (False, "dport", 156, "init"),
+            (True, "sport", 100, "reply"),
+        ):
+            hook = "output" if reply == is_peer else "input"
+            interface = "oifname" if hook == "output" else "iifname"
+            udp = f'{interface} "{uplink}" meta nfproto ipv{family} udp {port} 51820'
+            rules[f"udp{family}{hook}"] = hook, udp
+            rules[f"{label}{family}"] = hook, f"{udp} udp length {size}"
+            # Include the handover source, but exclude truncated IPv6 replies.
+            client = "198.18.0.1" if family == 4 else "{ fd00:18::1, fd00:18::4 }"
+            server = "198.18.0.2" if family == 4 else "fd00:18::2"
+            src_ip, dst_ip = (server, client) if reply else (client, server)
+            pair = f"{proto} saddr {src_ip} {proto} daddr {dst_ip}"
+            rules[f"matched{family}{hook}"] = hook, f"{udp} {pair}"
+
+            hook = "output" if is_peer or not reply else "input"
+            interface = "oifname" if hook == "output" else "iifname"
+            address = "saddr" if reply else "daddr"
+            local = origin if is_peer else target
+            device = "lo" if is_peer else "velum0"
+            tcp = f'{interface} "{device}" {proto} {address} {local} tcp {port} 8080'
+            flags = f"{tcp} tcp flags & (syn | ack | rst)"
+            if reply:
+                rules[f"synAck{family}"] = hook, f"{flags} == (syn | ack)"
+                rules[f"reset{family}"] = hook, f"{tcp} tcp flags & rst == rst"
+            else:
+                rules[f"syn{family}"] = hook, f"{flags} == syn"
+                rules[f"ack{family}"] = hook, f"{flags} == ack"
+    return rules
+
+
+def path_counts(peer, peer_netns, *, install=False):
+    lab["require_isolation"](is_peer=False)
+    assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
+    assert peer_netns != os.readlink("/proc/self/ns/net")
+    counts = {}
+    for side, prefix in (("client", []), ("peer", ["nsenter", "-t", str(peer.pid), "-n", "--"])):
+        rules = path_rules(side == "peer")
+        if install:
+            # Tables live only for the lifetime of the two private namespaces.
+            lines = ["create table inet wg_proof"]
+            for hook in ("input", "output"):
+                lines.append(f"add chain inet wg_proof {hook} {{ type filter hook {hook} priority -20; }}")
+            for name, (hook, match) in rules.items():
+                lines.append(f'add rule inet wg_proof {hook} {match} counter comment "{name}"')
+            subprocess.run([*prefix, "nft", "-f", "-"], text=True, check=True,
+                           input="\n".join(lines) + "\n")
+            continue
+        table = json.loads(lab["run"](*prefix, "nft", "-j", "list", "table", "inet", "wg_proof"))
+        packets = {
+            entry["rule"]["comment"]: expr["counter"]["packets"]
+            for entry in table["nftables"] if "rule" in entry
+            for expr in entry["rule"]["expr"] if "counter" in expr
+        }
+        counts[side] = {name: int(packets[name]) for name in rules}
+    return counts
+
+
+def path_delta(before, after):
+    return {
+        side: {key: value - before[side][key] for key, value in counts.items()}
+        for side, counts in after.items()
+    }
+
+
 def frontend(long_outage, cycles):
     if not __debug__ or os.geteuid() == 0 or sys.platform != "linux":
         raise SystemExit("Run as an ordinary Linux user with Python assertions enabled")
@@ -297,13 +372,28 @@ def isolated(long_outage, cycles):
 
         check_physical()
 
-        def proof(*, switched_to=None):
+        path_counts(peer, peer_netns, install=True)
+
+        def snapshot():
+            return path_counts(peer, peer_netns)
+
+        def proof(*, switched_to=None, before=None):
+            # For a fresh connection the first window includes the connect
+            # itself. UDP also includes any late traffic from the old core.
+            if before is None:
+                before = snapshot()
+            windows = {}
             # WireGuard retries an unanswered handshake after 5 s plus jitter.
             # Allow two tries, but never retry HTTP with a different nonce.
             for ip, source in [("10.77.0.1", "127.0.0.1"), ("fd20::1", "::1")]:
                 assert "velum0" in run(
                     "ip", "-6" if ":" in ip else "-4", "route", "get", ip
                 )
+                inner = 6 if ":" in ip else 4
+                if inner == 6:
+                    current = snapshot()
+                    windows[4] = path_delta(before, current)
+                    before = current
                 nonce = secrets.token_hex(12)
                 try:
                     result = lab["http_proof"](ip, nonce, timeout=12)
@@ -312,10 +402,19 @@ def isolated(long_outage, cycles):
                 except (OSError, http.client.HTTPException, ValueError, AssertionError) as error:
                     # Preserve the first failure. A new request could succeed
                     # after a late handshake and hide the original outage.
+                    try:
+                        windows[inner] = path_delta(before, snapshot())
+                    except (OSError, subprocess.SubprocessError, ValueError, TypeError,
+                            KeyError, AssertionError, RuntimeError) as diag:
+                        windows[inner] = type(diag).__name__
                     print("DIAG WireGuard HTTP", {
                         "afterSwitchTo": switched_to,
                         "error": type(getattr(error, "reason", error)).__name__,
-                        "innerFamily": 6 if ":" in ip else 4,
+                        "innerFamily": inner,
+                        "outerFamily": switched_to or (6 if endpoint == peer6 else 4),
+                        "guarded": guarded,
+                        "cycle": cycle,
+                        "packetsByInnerFamily": windows,
                         "originReceived": "/" + nonce in RECEIPTS.read_text().splitlines(),
                         "daemonAlive": service.poll() is None,
                         "peerAlive": box.poll() is None,
@@ -422,7 +521,7 @@ def isolated(long_outage, cycles):
                 ),
             )
             try:
-                yield
+                yield snapshot()
             finally:
                 assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
                 table = json.loads(run(*net, "nft", "-j", "list", "table", "inet", "wg_switch"))
@@ -463,11 +562,11 @@ def isolated(long_outage, cycles):
                 assert lab["routing_snapshot"]() == protected
             check_bound_path(host, True)
             family = 6 if ":" in host else 4
-            with observe_switch_replies(family):
+            with observe_switch_replies(family) as before:
                 switched = api("connect", candidate)
                 assert switched["state"] == "running" and switched["endpoint"]["ip"] == host
                 assert switched["activeProfile"] == hashlib.sha256(candidate["uri"].encode()).hexdigest()[:16]
-                proof(switched_to=family)
+                proof(switched_to=family, before=before)
                 http_blocked(outside, f"restored route to {host}")
             print(f"PASS retained working TUN on refusal, then switched peer to {host}", flush=True)
 
@@ -550,11 +649,12 @@ def isolated(long_outage, cycles):
                 run(*net, "ip", "-6", "route", "add", *reply_route)
                 cleanup.callback(run, *net, "ip", "-6", "route", "del", *reply_route)
                 assert f"src {server}" in run(*net, "ip", "-6", "route", "get", "fd00:18::4")
+                before = snapshot()
                 restored = api("reconnect", {})
                 assert restored["state"] == "running" and restored["activeProfile"] == fingerprint
                 assert not restored["endpoint"]["needsReconnect"]
                 assert "src fd00:18::4" in run("ip", "-6", "route", "get", server)
-                proof()
+                proof(before=before)
                 http_blocked("198.18.0.3", "restored IPv6 peer route")
             print("PASS failed IPv6 reconnect retained TUN and blocked IPv4, new source restored HTTP4/6", flush=True)
 
@@ -683,6 +783,7 @@ def isolated(long_outage, cycles):
         peer4, peer6 = "198.18.0.2:51820", "[fd00:18::2]:51820"
         guard = prepare_guard(run)
         for endpoint, guarded in [(peer4, False), (peer6, False), (peer4, True), (peer6, True)]:
+            cycle = None
             if guarded:
                 if service.poll() is not None:
                     service = start_service()
@@ -703,19 +804,21 @@ def isolated(long_outage, cycles):
             uri = profile_uri(endpoint)
             fingerprint = hashlib.sha256(uri.encode()).hexdigest()[:16]
             settings = {"mode": "tun", "ipv6": True, "reconnect": True}
+            before = snapshot()
             status = api("connect", {"uri": uri, "settings": settings})
             assert (
                 status["state"] == "running" and status["activeProfile"] == fingerprint
             )
             if guarded:
                 assert guard("allow-tun")["tunPresent"]
-                proof()
+                proof(before=before)
                 check_direct_dns_blocked()
+                before = snapshot()
                 assert api("reconnect", {})["activeProfile"] == fingerprint
                 assert not guard("status")["tunPresent"]
                 check_direct_dns_blocked()
                 assert guard("allow-tun")["tunPresent"]
-                proof()
+                proof(before=before)
                 service.kill()
                 assert service.wait(timeout=10) == -signal.SIGKILL
                 wait(lambda: lab["routing_snapshot"]() == baseline)
@@ -726,7 +829,7 @@ def isolated(long_outage, cycles):
                 check_physical()
                 print("PASS WireGuard with guard, TUN reselection, SIGKILL and recovery for", endpoint, flush=True)
                 continue
-            proof()
+            proof(before=before)
             for host in OUTSIDE:
                 http_blocked(host, endpoint)
             index = socket.if_nametoindex("velum0")
@@ -748,17 +851,19 @@ def isolated(long_outage, cycles):
             for cycle in range(1, cycles + 1):
                 print(f"WireGuard cycle {cycle}/{cycles} from IPv{family}", flush=True)
                 check_peer_switch(peer4 if endpoint == peer6 else peer6, settings)
-                with observe_switch_replies(family, phase="switch-back"):
+                with observe_switch_replies(family, phase="switch-back") as before:
                     assert api("connect", {"uri": uri, "settings": settings})["activeProfile"] == fingerprint
-                    proof(switched_to=family)
+                    proof(switched_to=family, before=before)
                 if family == 4:
-                    with observe_switch_replies(family, phase="reconnect"):
+                    with observe_switch_replies(family, phase="reconnect") as before:
                         assert api("reconnect", {})["activeProfile"] == fingerprint
-                        proof(switched_to=family)
+                        proof(switched_to=family, before=before)
                     print("PASS reconnect retained active profile", flush=True)
+            cycle = None
             if endpoint.startswith("["):
                 if long_outage:
                     check_long_outage()
+                before = snapshot()
                 os.kill(owned_core_pid(), signal.SIGKILL)
 
                 def restored(expected=fingerprint):
@@ -770,7 +875,7 @@ def isolated(long_outage, cycles):
                     )
 
                 wait(restored, service)
-                proof()
+                proof(before=before)
                 print(
                     "PASS automatic recovery after the isolated client core stopped",
                     flush=True,
