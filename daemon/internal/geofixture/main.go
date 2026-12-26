@@ -16,7 +16,7 @@ import (
 func fixtureArgs(args []string) (string, []string, error) {
 	ids := []string{"geoip:ru", "geosite:epicgames"}
 	if len(args) == 2 && args[0] == "--games" {
-		ids = append(ids, "geosite:riot", "geosite:xbox", "geosite:playstation")
+		ids = append(ids, "geosite:riot", "geosite:xbox", "geosite:playstation", "geosite:steam")
 		args = args[1:]
 	}
 	if len(args) != 1 || !filepath.IsAbs(args[0]) {

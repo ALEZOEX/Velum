@@ -18,7 +18,7 @@ func TestGameCachePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths, err := cachePaths(dir, ids)
-	if err != nil || len(paths) != 5 {
+	if err != nil || len(paths) != 6 {
 		t.Fatalf("paths %q, error %v", paths, err)
 	}
 	seen := make(map[string]bool)

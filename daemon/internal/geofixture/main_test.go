@@ -75,7 +75,7 @@ func TestFixtureArgs(t *testing.T) {
 		want []string
 	}{
 		{[]string{dir}, base},
-		{[]string{"--games", dir}, append(base, "geosite:riot", "geosite:xbox", "geosite:playstation")},
+		{[]string{"--games", dir}, append(base, "geosite:riot", "geosite:xbox", "geosite:playstation", "geosite:steam")},
 	} {
 		got, ids, err := fixtureArgs(test.args)
 		if err != nil || got != dir || !slices.Equal(ids, test.want) {

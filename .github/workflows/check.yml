@@ -110,6 +110,7 @@ jobs:
           python3 -I scripts/tests/linux_switch_metrics_test.py
           python3 -I scripts/tests/linux_soak_test.py
           python3 -IB scripts/tests/linux_geo_recovery_test.py
+          python3 -IB scripts/tests/linux_game_profiles_test.py
           python3 -I scripts/tests/linux_systemd_vm_test.py
           python3 -I scripts/tests/linux_service_boot_test.py
       - name: Prepare private directory and enumerate pinned Geo files
@@ -132,7 +133,7 @@ jobs:
       - name: Dual-stack traffic, DNS, Vision, XHTTP and cleanup after repeated switches
         run: >-
           python3 -IB scripts/test-linux-network.py --switch-cycles 2 --soak-cycles 10
-          --geo-dir "$RUNNER_TEMP/velum-geo" --import-geo-api
+          --geo-dir "$RUNNER_TEMP/velum-geo" --import-geo-api --example-profiles
           --game-geosite riot xbox playstation > network.log 2>&1
       - name: Check positive and negative Reality SNI with Vision and XHTTP
         run: python3 -I scripts/test-linux-network.py --sni-only
