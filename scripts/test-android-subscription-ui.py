@@ -134,6 +134,7 @@ def select_by_sni(current, count):
     tap(ui(current, 'Подключить VPN', unique=True))
     ui('Выбор сервера')
     tap(control())
+    require(control().get('focused') == 'true', 'Server search has no focus')
     shell(f'input text {sni} && input keyevent ENTER')
     ui(f'Профилей 1 из {count}')
     tap(control(target, 'SNI · ' + sni, 'VLESS · XHTTP · TLS'))

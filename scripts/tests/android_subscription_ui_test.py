@@ -110,7 +110,7 @@ class SubscriptionUITests(unittest.TestCase):
                 self.assertEqual(command, 'run-as app.velum cat no_backup/profiles.json')
                 return json.dumps(next(reads))
             if command.startswith('uiautomator'):
-                return (b'<node package="app.velum" class="android.widget.EditText">'
+                return (b'<node package="app.velum" class="android.widget.EditText" focused="true">'
                         b'<node package="other" class="android.widget.EditText"/>'
                         + '<node package="app.velum" content-desc="South188&#10;VLESS · XHTTP · TLS&#10;SNI · front188.invalid"/></node>'.encode())
 

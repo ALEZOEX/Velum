@@ -16,6 +16,8 @@ MACHINES = {'arm64-v8a': 183, 'x86_64': 62}  # ELF EM_AARCH64, EM_X86_64
 # VpnEngine.kt calls System.loadLibrary("velum"), so the filename must match.
 LIBRARIES = ('libvelum.so', 'libflutter.so')
 LAB_CA = b'velum-hy2-lab-ca.pem'
+LAB_MARKERS = (LAB_CA, b'velum-subscription-lab.pem')
+MARKER_OVERLAP = max(map(len, LAB_MARKERS)) - 1
 
 
 def check_entries(entries):
@@ -39,7 +41,7 @@ def check_entries(entries):
             raise ValueError(f'unsupported ZIP compression: {name}')
         if entry.compress_type == zipfile.ZIP_STORED and entry.compress_size != entry.file_size:
             raise ValueError(f'invalid ZIP stored size: {name}')
-        if LAB_CA.decode() in name.lower():
+        if any(marker.decode() in name.lower() for marker in LAB_MARKERS):
             raise ValueError(f'lab trust configuration in ZIP name: {name}')
     for name in seen:
         if any(name[:i] in seen for i, char in enumerate(name) if char == '/'):
@@ -62,9 +64,9 @@ def checked_header(apk, entry):
                 header = chunk[:64]
             size += len(chunk)
             window = tail + chunk
-            if LAB_CA in window:
+            if any(marker in window for marker in LAB_MARKERS):
                 raise ValueError(f'lab trust configuration in {entry.filename}')
-            tail = window[1 - len(LAB_CA):]
+            tail = window[-MARKER_OVERLAP:]
     if size != entry.file_size:
         raise ValueError(f'invalid ZIP uncompressed size: {entry.filename}')
     return header
