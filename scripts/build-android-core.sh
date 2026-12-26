@@ -30,7 +30,7 @@ if [[ ${1:-} == --test-geo ]]; then
     exit 2
   }
   go test -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay,geo_review" \
-    -race -v -count=1 -run '^TestMobile(ReviewedSnapshots|GeoRejectedReplacement)$' .
+    -race -v -count=1 -run '^TestMobile(ReviewedSnapshots|GeoRejectedReplacement|GeoAndroidPrecedence)$' .
   exit
 fi
 if [[ ${1:-} == --test ]]; then
