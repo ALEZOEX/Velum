@@ -25,7 +25,7 @@ type testDNSDialer struct {
 func (d *testDNSDialer) DialContext(ctx context.Context, network string, addr M.Socksaddr) (net.Conn, error) {
 	conn, err := d.DefaultDialer.DialContext(ctx, network, addr)
 	if err == nil {
-		// UDPTransport.Close alone does not unblock a pending socket read.
+		// Also clean up when exercising the unpatched upstream transport.
 		d.t.Cleanup(func() { conn.Close() })
 	}
 	return conn, err
