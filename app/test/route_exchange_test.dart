@@ -572,6 +572,44 @@ void main() {
     }
   });
 
+  test('INCY private bypass respects CGNAT and link-local boundaries', () {
+    for (final (before, first, last, after) in [
+      ('100.63.255.255', '100.64.0.0', '100.127.255.255', '100.128.0.0'),
+      ('169.253.255.255', '169.254.0.0', '169.254.255.255', '169.255.0.0'),
+    ]) {
+      String legacy(String proxy, String block) => _link(
+        'incy',
+        jsonEncode({
+          ..._empty(),
+          'ProxyIp': [proxy],
+          'BlockIp': [block],
+        }),
+      );
+
+      expect(_read(legacy(before, after)).rules, [
+        _rule('block', 'ip', after),
+        _rule('proxy', 'ip', before),
+      ]);
+      expect(() => _read(legacy(first, after)), throwsFormatException);
+      expect(() => _read(legacy(before, last)), throwsFormatException);
+
+      final profile = RouteProfile('Lab', 'rules', [
+        _rule('proxy', 'ip', first),
+        _rule('block', 'ip', last),
+      ]);
+      final copy = _read(exportIncy(profile));
+      expect(copy.rules, profile.rules);
+      expect(
+        previewRoute(copy.rules, ip: first),
+        endsWith(routeActions['proxy']!),
+      );
+      expect(
+        previewRoute(copy.rules, ip: last),
+        endsWith(routeActions['block']!),
+      );
+    }
+  });
+
   test('Legacy INCY links reject ambiguous private bypass priorities', () {
     for (final field in ['BlockIp', 'ProxyIp']) {
       for (final address in ['10.0.0.1', '192.168.9.0/24', '8.0.0.0/6']) {
