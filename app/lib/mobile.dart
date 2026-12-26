@@ -13,7 +13,6 @@ import 'mobile_actions.dart';
 import 'mobile_favorites.dart';
 import 'mobile_servers.dart';
 import 'mobile_settings.dart';
-import 'mobile_profile_info.dart';
 import 'mobile_routing.dart';
 import 'mobile_traffic.dart';
 
@@ -571,7 +570,7 @@ class _ConnectionState extends State<_Connection> {
                     style: Theme.of(context).textTheme.titleMedium
                         ?.copyWith(fontWeight: FontWeight.bold),
                   ),
-                  subtitle: MobileProfileInfo(profile: profile),
+                  subtitle: QuickServerInfo(client: client, profile: profile),
                   trailing: const ArenaGlyph('ChevronDown', size: 20),
                   onTap: pickServer,
                 ),

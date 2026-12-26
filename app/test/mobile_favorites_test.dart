@@ -6,6 +6,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
+import 'package:velum/mobile_probes.dart';
+
+class _Socket extends Fake implements Socket {
+  @override
+  void destroy() {}
+}
 
 class _Client extends VelumClient {
   _Client(DaemonRequest request)
@@ -87,6 +93,69 @@ void main() {
     await t.pumpAndSettle();
     expect(sheet, findsOneWidget);
   }
+
+  testWidgets('TCP history sorts only favorites below the current profile', (
+    t,
+  ) async {
+    await open(t);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    final udp = parseProfile('hy2://fake@192.0.2.1:443#UDP')
+        .copyWith(favorite: true);
+    client.profiles[1] = client.profiles[1].copyWith(favorite: true);
+    client.profiles.insert(2, udp);
+    final original = client.profiles.toList();
+    final dials = <String>[];
+    final probes = MobileProbes(
+      client,
+      connect: (host, port) async {
+        dials.add(host);
+        if (host == '192.0.2.2') throw const SocketException('unavailable');
+        return ConnectionTask.fromSocket(
+          Future<Socket>.value(_Socket()),
+          () {},
+        );
+      },
+    );
+    await probes.start(client.profiles);
+    probes.dispose();
+    client.notifyListeners();
+    await t.pumpAndSettle();
+    final history = find.textContaining(
+      RegExp(r'Последний замер TCP · <?[0-9]+ мс'),
+    );
+    expect(history, findsOneWidget);
+    await t.tap(favorites);
+    await t.pumpAndSettle();
+    final sort = find.text('По задержке TCP');
+    List<Profile> order() => t
+        .widgetList<ListTile>(
+          find.descendant(of: sheet, matching: find.byType(ListTile)),
+        )
+        .map((tile) => (tile.key as ObjectKey).value as Profile)
+        .toList();
+    expect(order(), original);
+    expect(find.text('UDP · TCP не проверяется'), findsOneWidget);
+    expect(find.text('Последний замер TCP · нет соединения'), findsOneWidget);
+    await t.tap(sort);
+    await t.pumpAndSettle();
+    expect(order().take(2), [original.first, original.last]);
+    expect(find.descendant(of: alternative, matching: history), findsOneWidget);
+    await t.tap(sort);
+    await t.pumpAndSettle();
+    expect(order(), original);
+    expect(client.selections, isEmpty);
+    await t.tap(sort);
+    await t.pumpAndSettle();
+    await t.tap(alternative);
+    await t.pumpAndSettle();
+    expect(client.selections, [3]);
+    expect(client.profiles, orderedEquals(original));
+    expect(history, findsOneWidget);
+    expect(dials, ['192.0.2.1', '192.0.2.2']);
+    expect(calls, isEmpty);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets(
     'Inspect a favorite on a narrow phone and select without starting VPN',

@@ -32,7 +32,7 @@ class MobileProbes extends ChangeNotifier {
   // Only successful profiles from the last completed batch on this page
   // can be suggested. Session history is for sorting and labels only.
   final _latest = <_ProfileKey, int>{};
-  final _addresses = Expando<_Address>();
+  static final _addresses = Expando<_Address>();
   Map<_Address, int?>? _previous;
   final _pending = <_Address>{};
   final _active = <_Dial, _Address>{};
@@ -47,7 +47,7 @@ class MobileProbes extends ChangeNotifier {
 
   // Profile is immutable. Avoid decoding every VMess JSON again on each
   // progress frame, even when sorting a full subscription.
-  _Address? _address(Profile p) {
+  static _Address? _address(Profile p) {
     if (_addresses[p] case final cached?) return cached;
     if (!p.tcpProbeSupported) return null;
     // VMess JSON preserves DNS case. Keep IPv6 zone identifiers intact.
@@ -111,15 +111,42 @@ class MobileProbes extends ChangeNotifier {
     if (_pending.contains(address)) {
       return _active.containsValue(address) ? 'Проверка TCP…' : 'В очереди TCP';
     }
-    if (!_results.containsKey(address)) return null;
-    final ms = _results[address];
+    return _resultLabel(_results, address);
+  }
+
+  // Read only the session history. Opening the picker must never dial a server.
+  static String? lastLabel(VelumClient client, Profile profile) {
+    final address = _address(profile);
+    if (address == null) return 'UDP · TCP не проверяется';
+    final results = _history[client];
+    if (results == null) return null;
+    final label = _resultLabel(results, address);
+    return label == null ? null : 'Последний замер $label';
+  }
+
+  static String? _resultLabel(Map<_Address, int?> results, _Address address) {
+    if (!results.containsKey(address)) return null;
+    final ms = results[address];
     if (ms == null) return 'TCP · нет соединения';
     return 'TCP · ${ms == 0 ? '<1' : ms} мс';
   }
 
   void sort(List<Profile> profiles) {
     // Keep the list still under the user's finger until the batch finishes.
-    final values = _previous ?? _results;
+    _sort(profiles, _previous ?? _results);
+  }
+
+  static bool hasMeasurement(VelumClient client, Iterable<Profile> profiles) {
+    final results = _history[client];
+    return results != null && profiles.any((p) => results[_address(p)] != null);
+  }
+
+  static void sortByHistory(VelumClient client, List<Profile> profiles) {
+    final results = _history[client];
+    if (results != null) _sort(profiles, results);
+  }
+
+  static void _sort(List<Profile> profiles, Map<_Address, int?> values) {
     // Keep aliases with identical names in subscription order. Dart's
     // List.sort need not preserve equal elements in a long list.
     final keys = {
