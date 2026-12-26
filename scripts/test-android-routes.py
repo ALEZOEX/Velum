@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
-"""Check routing on a fresh isolated AOSP 34 VelumLab, with port 19080 free.
+"""Check routing on a fresh isolated AOSP 34 VelumLab, with ports 18080, 18081 and 19080 free.
 
 Use the local namespaces and AVD layout of test-android-prepare-ci.py:
 python3 -IB scripts/test-android-routes.py --disposable --apk app-debug.apk --ndk "$NDK"
+IPv4 direct is required. IPv6 direct is reported separately when the AVD
+has no working fec0::2 alias to host ::1 before the VPN starts.
 Discard the AVD on any exit. No existing profile or external resolver is used.
 """
 import argparse
+from contextlib import contextmanager, ExitStack
 import ipaddress
 import json
 from pathlib import Path
 import runpy
 import secrets
 import signal
+import socket
+import socketserver
 import struct
 import subprocess
 import tempfile
+import threading
 
 HERE = Path(__file__).resolve().parent
 PREP = runpy.run_path(str(HERE / 'test-android-prepare-ci.py'))
 LAB = PREP['LAB']
 shell, require = LAB['shell'], LAB['require']
 CLIENT = '/data/local/tmp/velum-routes-' + secrets.token_hex(12)
+ALIASES = {'10.0.2.2': '127.0.0.1', 'fec0::2': '::1'}
 RULES = [
     {'type': 'domainExact', 'value': 'route.test', 'action': 'proxy'},
     {'type': 'domain', 'value': 'route.test', 'action': 'block'},
@@ -28,6 +35,7 @@ RULES = [
     {'type': 'cidr', 'value': '198.51.100.8/30', 'action': 'block'},
     {'type': 'cidr', 'value': '2001:db8::10/127', 'action': 'block'},
     {'type': 'port', 'value': '18081', 'action': 'block'},
+    *({'type': 'ip', 'value': address, 'action': 'direct'} for address in ALIASES),
 ]
 
 # Keep errno and EOF separate from timeouts and adb failures. The client runs
@@ -40,6 +48,7 @@ SOURCE = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 static int rejected(int tcp) {
@@ -51,7 +60,8 @@ int main(int argc, char **argv) {
     if (argc != 5) return 1;
     alarm(9);
     signal(SIGPIPE, SIG_IGN);
-    int tcp = !strcmp(argv[1], "TCP");
+    int preflight = !strcmp(argv[1], "PREFLIGHT");
+    int tcp = preflight || !strcmp(argv[1], "TCP");
     struct addrinfo hints = {.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV,
                              .ai_socktype = tcp ? SOCK_STREAM : SOCK_DGRAM};
     struct addrinfo *addr;
@@ -61,7 +71,14 @@ int main(int argc, char **argv) {
         getaddrinfo(argv[2], argv[3], &hints, &addr)) return 1;
     int fd = socket(addr->ai_family, hints.ai_socktype, 0);
     if (fd < 0) return 1;
-    if (connect(fd, addr->ai_addr, addr->ai_addrlen)) return rejected(tcp);
+    struct timeval limit = {.tv_sec = 3};
+    if (preflight && setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit))) return 1;
+    if (connect(fd, addr->ai_addr, addr->ai_addrlen)) {
+        if (preflight && (errno == ENETUNREACH || errno == EHOSTUNREACH ||
+                          errno == ECONNREFUSED || errno == EINPROGRESS || errno == ETIMEDOUT))
+            return puts("UNREACHABLE") < 0;
+        return rejected(tcp);
+    }
     ssize_t sent = send(fd, data, len, 0);
     if (sent < 0) return rejected(tcp);
     if ((size_t)sent != len) return 1;
@@ -82,6 +99,59 @@ int main(int argc, char **argv) {
 
 def exchange(protocol, address, port, data):
     return shell(f'{CLIENT} {protocol} {address} {port} {len(data)}', data=data, timeout=14)
+
+
+class DirectHandler(socketserver.StreamRequestHandler):
+    timeout = 5
+
+    def handle(self):
+        if self.client_address[0] != self.server.server_address[0] or not self.server.isolated():
+            return
+        self.server.accepted.set()
+        try:
+            data = self.rfile.readline(34)
+            if len(data) == 33 and data.endswith(b'\n'):
+                self.wfile.write(self.server.marker + data)
+        except OSError:
+            return
+
+
+class DirectServer(socketserver.TCPServer):
+    allow_reuse_address = True
+
+
+class IPv6Server(DirectServer):
+    address_family = socket.AF_INET6
+
+
+@contextmanager
+def direct_sink(address, isolated, port=18080):
+    require(isolated(), 'Direct sink requires an isolated loopback')
+    server_type = IPv6Server if ':' in address else DirectServer
+    with server_type((ALIASES[address], port), DirectHandler) as server:
+        server.accepted = threading.Event()
+        server.isolated = isolated
+        server.marker = secrets.token_hex(16).encode() + b':'
+        thread = threading.Thread(target=server.serve_forever, args=(0.1,))
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def direct_probe(snapshot, address, marker, *, preflight=False, port=18080):
+    data = secrets.token_hex(16).encode() + b'\n'
+    before = snapshot()
+    raw = exchange('PREFLIGHT' if preflight else 'TCP', address, port, data)
+    require(before == snapshot(), 'Unexpected SOCKS traffic during direct probe to ' + address)
+    if preflight and port == 18080 and address == 'fec0::2' and raw == b'UNREACHABLE\n':
+        print('UNVERIFIED direct IPv6: no TCP path to fec0::2 before VPN', flush=True)
+        return False
+    require(raw == b'DATA\n' + marker + data, 'Missing direct sink response from ' + address)
+    print('PASS TCP', address, port, 'before VPN' if preflight else 'direct', flush=True)
+    return True
 
 
 def dns_query(name, kind):
@@ -117,7 +187,7 @@ def witness(snapshot, keys, blocked, operation):
             'Unexpected peer counters for ' + str(sorted(keys)))
 
 
-def traffic(snapshot, domains, rules):
+def traffic(snapshot, domains, rules, sinks):
     def dns(name, index):
         blocked = rules and name == 'sub.route.test'
         query = dns_query(name, (1, 28)[index])
@@ -157,6 +227,13 @@ def traffic(snapshot, domains, rules):
         echo(outside, port=18081, deny=True)
         # UDP proxy must win over the same CIDR that rejected TCP.
         echo(target, protocol='UDP')
+        alias = tuple(ALIASES)[index]
+        # The earlier port block must still win for a direct destination.
+        echo(alias, port=18081, deny=True)
+        if not rules:
+            echo(alias)
+        elif alias in sinks:
+            direct_probe(snapshot, alias, sinks[alias])
         echo(outside)
 
 
@@ -175,7 +252,7 @@ def connection():
     return (network, name), LAB['counters']()[name]
 
 
-def phase(snapshot, domains, rules):
+def phase(snapshot, domains, rules, sinks):
     data = profile(rules)
     shell("run-as app.velum sh -c 'umask 077; mkdir -p no_backup && cat >no_backup/profiles.json'",
           data=json.dumps(data).encode())
@@ -193,7 +270,7 @@ def phase(snapshot, domains, rules):
             and all(session['settings'].get(k) == v for k, v in data['settings'].items()),
             'Unexpected active routing settings')
     identity, initial = connection()
-    traffic(snapshot, domains, rules)
+    traffic(snapshot, domains, rules, sinks)
     current, final = connection()
     require(current == identity and all(a > b for a, b in zip(final, initial)),
             'VPN changed or TUN traffic did not advance in both directions')
@@ -208,6 +285,8 @@ def run(args):
     PREP['guard'](disposable_local=True)
     PREP['check_apk'](args.apk)
     peer = runpy.run_path(str(HERE / 'test-android-route-peer.py'))
+    # route_peer only echoes allowlisted requests. It never dials a destination.
+    peer['TARGETS'].update(ALIASES)
     adb = LAB['adb']
     with tempfile.TemporaryDirectory() as tmp, peer['route_peer']() as snapshot:
         client = Path(tmp) / 'probe'
@@ -222,8 +301,23 @@ def run(args):
             adb('push', str(client), CLIENT)
             shell(f'chmod 700 {CLIENT}')
             shell("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
-            for rules in (False, True):
-                phase(snapshot, peer['DOMAINS'], rules)
+            with ExitStack() as stack:
+                sinks, blocked = {}, []
+                for address in ALIASES:
+                    isolated = peer['peer'].isolated
+                    sink = stack.enter_context(direct_sink(address, isolated))
+                    if direct_probe(snapshot, address, sink.marker, preflight=True):
+                        sinks[address] = sink.marker
+                        # A closed port could mimic a policy rejection. Verify
+                        # reachability and fail on any subsequent direct accept.
+                        deny = stack.enter_context(direct_sink(address, isolated, 18081))
+                        direct_probe(snapshot, address, deny.marker, preflight=True, port=18081)
+                        deny.accepted.clear()
+                        blocked.append(deny)
+                for rules in (False, True):
+                    phase(snapshot, peer['DOMAINS'], rules, sinks)
+            require(not any(server.accepted.is_set() for server in blocked),
+                    'Direct connection reached blocked port 18081')
         finally:
             LAB['emulator']()
             try:
@@ -231,7 +325,9 @@ def run(args):
             finally:
                 require(b'Success' in adb('uninstall', 'app.velum', timeout=45).splitlines(),
                         'Uninstall not confirmed')
-    print('PASS Android route controls and policy', flush=True)
+    print('PASS Android route controls and policy, direct TCP verified for', *sinks, flush=True)
+    if 'fec0::2' not in sinks:
+        print('UNVERIFIED direct IPv6 (missing pre-VPN path)', flush=True)
 
 
 if __name__ == '__main__':
