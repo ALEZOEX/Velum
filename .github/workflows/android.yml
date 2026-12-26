@@ -44,6 +44,7 @@ jobs:
         run: |
           python3 -I scripts/tests/android_apk_test.py
           python3 -I scripts/tests/android_splits_test.py
+          python3 -IB scripts/tests/android_handoff_test.py
           python3 -I scripts/tests/package_android_notices_test.py
       - name: Verify the Android crash recovery probe without ADB
         run: |
@@ -54,12 +55,14 @@ jobs:
         run: |
           python3 -IB scripts/tests/android_subscription_ui_test.py
           python3 -IB scripts/tests/android_subscription_https_test.py
+          python3 -IB scripts/tests/android_subscription_review_test.py
           python3 -IB scripts/tests/android_signed_subscription_test.py
       - name: Check routing witnesses and Vision controls without ADB
         run: |
           python3 -IB scripts/tests/android_vision_test.py
           python3 -IB scripts/tests/android_route_peer_test.py
           python3 -IB scripts/tests/android_routes_test.py
+          python3 -IB scripts/tests/android_catalog_ui_test.py
       - name: Verify the WireGuard packet checks without ADB
         run: |
           python3 -IB scripts/tests/android_wireguard_test.py
