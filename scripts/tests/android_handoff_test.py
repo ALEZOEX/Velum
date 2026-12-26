@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 import warnings
 import zipfile
+import zlib
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'verify-android-handoff.py'
@@ -107,6 +109,17 @@ class HandoffTest(unittest.TestCase):
         raw = self.archive.read_bytes().replace(ARM.encode() + b'!', ARM.encode() + b'\0')
         self.archive.write_bytes(raw)
         self.assertIn('expected exactly', self.reject())
+
+    def test_deflated_member_cannot_hide_data_after_declared_size(self):
+        for name, prefix in self.files.items():
+            with self.subTest(name=name):
+                self.pack({**self.files, name: prefix + b'extra'}.items(), zipfile.ZIP_DEFLATED)
+                raw = bytearray(self.archive.read_bytes())
+                entry = raw.index(name.encode(), raw.index(b'PK\x01\x02')) - 46
+                struct.pack_into('<I', raw, entry + 16, zlib.crc32(prefix))
+                struct.pack_into('<I', raw, entry + 24, len(prefix))
+                self.archive.write_bytes(raw)
+                self.reject()
 
     def test_oversized_central_directory(self):
         self.pack()

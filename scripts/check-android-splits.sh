@@ -73,6 +73,31 @@ check() {
 }
 check arm64-v8a "$3" "$(($1+2000))" "$2" "${6:-}"
 check x86_64 "$4" "$(($1+4000))" "$2" "${7:-}"
+# One --split-per-abi build shares its DEX files. Matching version codes
+# and certificates alone can also describe two different candidate builds.
+python3 -I - "$3" "$4" <<'PYTHON'
+import re
+import sys
+import zipfile
+
+
+def dex_names(apk):
+    return {name for name in apk.namelist() if re.fullmatch(r'classes[0-9]*\.dex', name)}
+
+
+with zipfile.ZipFile(sys.argv[1]) as arm, zipfile.ZipFile(sys.argv[2]) as x64:
+    names = dex_names(arm)
+    if names != dex_names(x64):
+        sys.exit('Current splits have different DEX file lists')
+    for name in sorted(names):
+        with arm.open(name) as a, x64.open(name) as b:
+            while True:
+                chunk = a.read(1024 * 1024)
+                if chunk != b.read(1024 * 1024):
+                    sys.exit(f'Current splits differ in {name}')
+                if not chunk:
+                    break
+PYTHON
 if [[ $# == 9 ]]; then
   old=$(version_code universal "$9")
   # The universal versionCode has no ABI offset.

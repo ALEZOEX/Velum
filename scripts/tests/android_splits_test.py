@@ -40,10 +40,10 @@ class AndroidSplitsTest(unittest.TestCase):
         self.args = ['20000', 'new', 'new-arm64-v8a.apk', 'new-x86_64.apk']
         self.previous = ['--previous', 'old-arm64-v8a.apk', 'old-x86_64.apk']
 
-    def write_apk(self, apk, abis, lab=False):
+    def write_apk(self, apk, abis, lab=False, dex=b'dex'):
         with zipfile.ZipFile(apk, 'w') as archive:
             archive.writestr('AndroidManifest.xml', b'manifest')
-            archive.writestr('classes.dex', b'dex')
+            archive.writestr('classes.dex', dex)
             for abi in abis:
                 machine = {'arm64-v8a': 183, 'x86_64': 62}[abi]
                 header = struct.pack('<7s9xHH44x', b'\x7fELF\x02\x01\x01', 3, machine)
@@ -72,6 +72,19 @@ class AndroidSplitsTest(unittest.TestCase):
 
     def test_signed_upgrade(self):
         self.check(*self.previous)
+
+    def test_current_splits_must_share_dex_even_with_matching_metadata_and_signer(self):
+        apk = self.root / self.args[3]
+        self.write_apk(apk, ['x86_64'], dex=b'old')
+        self.check(status=1)
+        self.check(*self.previous, status=1)
+        self.write_apk(apk, ['x86_64'])
+        with zipfile.ZipFile(apk, 'a') as archive:
+            archive.writestr('classes2.dex', b'other')
+        self.check(status=1)
+        with zipfile.ZipFile(self.root / self.args[2], 'a') as archive:
+            archive.writestr('classes2.dex', b'other')
+        self.check()
 
     def test_matching_signers_cannot_override_lab_marker(self):
         with zipfile.ZipFile(self.root / self.args[3], 'a') as archive:
