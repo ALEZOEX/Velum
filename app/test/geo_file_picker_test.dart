@@ -15,6 +15,8 @@ class _ChangingFile extends Fake implements File {
   final _ChangingHandle handle;
 
   @override
+  String get path => file.path;
+  @override
   bool get isAbsolute => file.isAbsolute;
   @override
   Directory get parent => file.parent;
