@@ -39,6 +39,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
   var status = _Status.all;
   bool loading = false;
   String? error;
+  Map<String, RouteDataset>? selection;
   bool batching = false;
   bool stop = false;
   final results = <String>[];
@@ -98,7 +99,8 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
 
   Future<void> downloadRequired() async {
     if (loading || batching) return;
-    final entries = requiredDatasets().needed;
+    final manual = selection != null;
+    final entries = selection?.values.toList() ?? requiredDatasets().needed;
     if (entries.isEmpty) return;
     FocusScope.of(context).unfocus();
     final route = ModalRoute.of(context);
@@ -123,13 +125,19 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
         rules == jsonEncode(client.settings['rules']);
 
     final total = entries.fold<int>(0, (sum, e) => sum + e.size);
-    final items = entries.map((e) => '${e.title} · ${e.size} байт').join('\n');
+    final items = entries.map((e) {
+      final action = manual ? ' · ${downloadLabel(e)}' : '';
+      return '${e.title}$action · ${e.size} байт';
+    }).join('\n');
+    final scope = manual
+        ? 'Правила, режим и подключение не изменятся.'
+        : 'Профиль «$profile». Режим и подключение не изменятся.';
     batching = true;
     stop = false;
     final accepted = await confirmRouteAction(
       context,
-      'Скачать наборы для правил?',
-      'Профиль «$profile». Режим и подключение не изменятся.\n\n'
+      manual ? 'Скачать выбранные наборы?' : 'Скачать наборы для правил?',
+      '$scope\n\n'
           '$items\nВсего — $total байт.\n\n'
           'Источник — raw.githubusercontent.com/MetaCubeX/meta-rules-dat. '
           'Служба проверит SHA-256 каждого набора.',
@@ -141,6 +149,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       return;
     }
     setState(() {
+      selection = null;
       loading = true;
       error = null;
       results.clear();
@@ -165,7 +174,8 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
             current.sha256 != entry.sha256 ||
             current.version != entry.version ||
             current.size != entry.size ||
-            current.installed ||
+            current.installed != entry.installed ||
+            (manual && current.issue != entry.issue) ||
             !current.canInstall) {
           results.add('${entry.title} — пропущен. Каталог изменился.');
           continue;
@@ -292,6 +302,28 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     ],
   );
 
+  String downloadLabel(RouteDataset entry) => entry.updateAvailable
+      ? 'Обновить'
+      : entry.issue == DatasetIssue.integrity
+      ? 'Скачать заново'
+      : 'Скачать';
+
+  Widget choice(RouteDataset entry, Map<String, RouteDataset> chosen) =>
+      CheckboxListTile(
+        key: ValueKey(entry.id),
+        contentPadding: EdgeInsets.zero,
+        title: Text(entry.title),
+        subtitle: Text('${downloadLabel(entry)} · ${entry.size} байт'),
+        value: chosen.containsKey(entry.id),
+        onChanged: (value) => setState(() {
+          if (value == true) {
+            chosen[entry.id] = entry;
+          } else {
+            chosen.remove(entry.id);
+          }
+        }),
+      );
+
   Widget dataset(RouteDataset entry) {
     final colors = Theme.of(context).colorScheme;
     return Card(
@@ -317,13 +349,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                 style: OutlinedButton.styleFrom(minimumSize: const Size.square(48)),
                 onPressed: loading ? null : () => load(entry),
                 icon: const Icon(Icons.download),
-                label: Text(
-                  entry.updateAvailable
-                      ? 'Обновить'
-                      : entry.issue == DatasetIssue.integrity
-                      ? 'Скачать заново'
-                      : 'Скачать',
-                ),
+                label: Text(downloadLabel(entry)),
               ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
@@ -350,13 +376,36 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     appBar: AppBar(
       title: const Text('Геобазы'),
       actions: [
-        IconButton(
-          tooltip: 'Обновить список',
-          onPressed: loading ? null : () => load(),
-          icon: const Icon(Icons.refresh),
+        SizedBox.square(
+          dimension: 48,
+          child: IconButton(
+            tooltip: selection == null ? 'Выбрать наборы' : 'Отменить выбор',
+            onPressed: loading
+                ? null
+                : () => setState(() {
+                    selection = selection == null ? {} : null;
+                  }),
+            icon: Icon(selection == null ? Icons.checklist : Icons.close),
+          ),
         ),
+        if (selection == null)
+          IconButton(
+            tooltip: 'Обновить список',
+            onPressed: loading ? null : () => load(),
+            icon: const Icon(Icons.refresh),
+          ),
       ],
     ),
+    bottomNavigationBar: selection == null
+        ? null
+        : SafeArea(
+            minimum: const EdgeInsets.all(12),
+            child: FilledButton(
+              style: FilledButton.styleFrom(minimumSize: const Size.square(48)),
+              onPressed: selection!.isEmpty ? null : downloadRequired,
+              child: Text('Скачать выбранные (${selection!.length})'),
+            ),
+          ),
     body: SafeArea(
       child: Align(
         alignment: Alignment.topCenter,
@@ -365,7 +414,10 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
           child: ListenableBuilder(
             listenable: widget.client,
             builder: (context, _) {
-              final catalog = widget.client.datasets;
+              final chosen = selection;
+              final catalog = chosen == null
+                  ? widget.client.datasets
+                  : widget.client.datasets.where((e) => e.canInstall).toList();
               final query = search.text.trim().toLowerCase();
               final entries = [
                 for (final entry in catalog)
@@ -375,12 +427,33 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                     entry,
               ];
               return ListView.builder(
+                key: ValueKey(chosen != null),
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                 itemCount: entries.length + 1,
                 itemBuilder: (context, index) {
-                  if (index > 0) return dataset(entries[index - 1]);
+                  if (index > 0) {
+                    final entry = entries[index - 1];
+                    return chosen == null
+                        ? dataset(entry)
+                        : choice(entry, chosen);
+                  }
+                  if (chosen != null) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 10,
+                      children: [
+                        filters(),
+                        if (catalog.isEmpty)
+                          const Text('Нет наборов для загрузки.')
+                        else
+                          Text(
+                            '${status.label} · найдено ${entries.length} из ${catalog.length}',
+                          ),
+                      ],
+                    );
+                  }
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: 10,
