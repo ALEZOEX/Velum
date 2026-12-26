@@ -226,6 +226,8 @@ class _MobileServersState extends State<MobileServers> {
     }
     final stats = probes.summary(profiles);
     final best = widget.quickPick ? null : probes.best(profiles);
+    final duplicateName =
+        best != null && profiles.any((p) => p != best && p.name == best.name);
     final running = probes.running;
     final results = stats.answered + stats.failed;
     final compact =
@@ -370,6 +372,7 @@ class _MobileServersState extends State<MobileServers> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
+                    if (duplicateName) MobileProfileInfo(profile: best),
                   ],
                 ),
               ),

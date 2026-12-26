@@ -104,6 +104,42 @@ void main() {
   }
 
   testWidgets(
+    'TCP recommendation identifies the chosen alias among 188 namesakes',
+    (t) async {
+      client.profiles.add(parseProfile('hy2://fake@a.invalid:443#North'));
+      for (var i = 1; i < 188; i++) {
+        final host = i.isOdd ? 'a.invalid' : 'b.invalid';
+        final type = i.isOdd ? 'xhttp' : 'tcp';
+        client.profiles.add(
+          parseProfile(
+            'vless://synthetic@$host:443?security=tls&type=$type&sni=front$i.invalid#North',
+          ),
+        );
+      }
+      offline.add('b.invalid');
+      await mount(t);
+      await byLatency(t);
+      await tap(t, find.text('Пинг TCP'));
+      expect(calls, unorderedEquals(['a.invalid:443', 'b.invalid:443']));
+      expect(find.text('Ответили 1  ·  Без ответа 1'), findsOneWidget);
+      final pick = find.widgetWithText(OutlinedButton, 'Выбрать по пингу TCP');
+      expect(
+        find.descendant(of: pick, matching: find.text('VLESS · XHTTP · TLS')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: pick, matching: find.text('SNI · front1.invalid')),
+        findsOneWidget,
+      );
+      expect(client.selected, 0);
+      await tap(t, pick);
+      expect(client.selected, 1);
+      expect(selections, 1);
+      expect(calls, hasLength(2));
+    },
+  );
+
+  testWidgets(
     '188 profiles on one endpoint can be selected by SNI and transport',
     (t) async {
       client.profiles.addAll(
