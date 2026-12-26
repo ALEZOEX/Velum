@@ -432,7 +432,9 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     );
   }
 
-  Widget appFilters(int hidden, List<_App> matches, {required bool hasStale}) {
+  Widget appFilters(int hidden, List<_App> matches, int staleMatches) {
+    final hasStale = unavailable.isNotEmpty;
+    final found = matches.length + staleMatches;
     final compact =
         MediaQuery.sizeOf(context).width <
         MediaQuery.textScalerOf(context).scale(14) * 16;
@@ -510,22 +512,24 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                       ),
               ),
             ),
-          if (matches.isNotEmpty && !hasStale)
+          if (hasStale || found == 0)
+            Semantics(liveRegion: true, child: Text('Найдено $found'))
+          else
             groupActions(matches, hidden, compact),
           if (selected.length >= limit)
             const Text(
               'Чтобы выбрать другое приложение, сначала снимите одну отметку.',
             ),
           const Divider(),
-          if (matches.isEmpty && (!hasStale || hidden == selected.length)) ...[
+          if (found == 0) ...[
             Text(
-              apps.isEmpty
+              apps.isEmpty && !hasStale
                   ? 'Нет доступных приложений'
                   : onlySelected && selected.isEmpty
                   ? 'Нет выбранных приложений'
                   : 'Нет подходящих приложений',
             ),
-            if (apps.isNotEmpty)
+            if (apps.isNotEmpty || hasStale)
               TextButton(
                 onPressed: saving
                     ? null
@@ -571,7 +575,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
               (apps[name]?.label.toLowerCase().contains(search) ?? false),
         )
         .toList();
-    var hidden = stale.length - staleMatches.length;
+    var hidden = selected.length - staleMatches.length;
     if (filtered && filter != _Filter.unavailable) {
       for (final app in apps.values) {
         if (stale.contains(app.name)) continue;
@@ -581,8 +585,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
             app.label.toLowerCase().contains(search) ||
             app.name.toLowerCase().contains(search)) {
           visible.add(app);
-        } else if (checked) {
-          hidden++;
+          if (checked) hidden--;
         }
       }
     }
@@ -607,7 +610,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
         if (filtered) ...[
           PinnedHeaderSliver(child: appSearch(context)),
           SliverToBoxAdapter(
-            child: appFilters(hidden, visible, hasStale: stale.isNotEmpty),
+            child: appFilters(hidden, visible, staleMatches.length),
           ),
           if (staleMatches.isNotEmpty)
             SliverList.list(
@@ -640,6 +643,27 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     );
   }
 
+  Widget quickFilter() {
+    final target = unavailable.isNotEmpty
+        ? _Filter.unavailable
+        : _Filter.selected;
+    final reset = filter == target;
+    return IconButton(
+      tooltip: reset
+          ? 'Сбросить фильтры'
+          : target == _Filter.unavailable
+          ? 'Только изменившиеся и недоступные приложения'
+          : 'Перейти к выбранным приложениям',
+      icon: Icon(reset ? Icons.filter_alt_off : Icons.filter_alt),
+      onPressed: saving || loading
+          ? null
+          : () => updateFilter(
+              show: reset ? _Filter.all : target,
+              clearSearch: true,
+            ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final warning =
@@ -659,6 +683,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           actions: [
+            if (selected.isNotEmpty || onlySelected) quickFilter(),
             if (mode != null)
               IconButton(
                 tooltip: 'Обновить список',
