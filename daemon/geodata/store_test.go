@@ -385,3 +385,41 @@ func TestUpdateWithRetryHint(t *testing.T) {
 		})
 	}
 }
+
+func TestConcurrentRepairPreservesPublishedFile(t *testing.T) {
+	s, next, old := migration(t)
+	path := filepath.Join(s.dir, next.SHA256+".json")
+	if err := os.WriteFile(path, []byte(nextBody[:10]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var opened os.FileInfo
+	s.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		// Model another process finishing the repair during our download.
+		// Its reader has opened the file but hasn't checked its identity yet.
+		if err := s.publish(req.Context(), next, []byte(nextBody)); err != nil {
+			t.Fatal(err)
+		}
+		reader, err := openCacheFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { reader.Close() })
+		opened, err = reader.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply(nextBody), nil
+	})
+	if err := s.update(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	final, err := os.Lstat(path)
+	if err != nil || opened == nil || !os.SameFile(opened, final) {
+		t.Fatal("duplicate repair invalidated an in-flight cache read")
+	}
+	for _, src := range []source{next, old} {
+		if _, err := s.load(t.Context(), src); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
