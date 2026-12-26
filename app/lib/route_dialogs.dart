@@ -61,7 +61,7 @@ class _FormDialog extends StatelessWidget {
   const _FormDialog(this.title, this.fields, this.action, this.submit);
   final String title, action;
   final List<Widget> fields;
-  final VoidCallback submit;
+  final VoidCallback? submit;
 
   @override
   Widget build(BuildContext context) => Dialog(
@@ -108,27 +108,39 @@ Future<RouteRule?> editRouteRule(
   var picking = false;
   var revision = 0;
   var fieldKey = 0;
-  final types = {...routeTypes};
-  if (client.androidVpn) types.remove('process');
-  for (final key in ['geoip', 'geosite']) {
-    if (client.routeCatalog[key]?.isNotEmpty != true) types.remove(key);
-  }
   var type = existing?['type'] ?? 'domain';
   var value = existing?['value'] ?? '';
   var action = existing?['action'] ?? 'direct';
   String? error;
-  if (!types.containsKey(type)) {
-    error = 'Набор не установлен. Выберите другой тип правила или установите геобазу.';
+  if (!routeTypes.containsKey(type) ||
+      (client.androidVpn && type == 'process')) {
+    error = 'Тип правила недоступен. Выберите другое условие.';
     type = 'domain';
     value = '';
   }
-  return showDialog<RouteRule>(
-    context: context,
-    builder: (context) => StatefulBuilder(
+  Widget dialog(BuildContext context, Widget? child) {
+    return StatefulBuilder(
       builder: (context, refresh) {
-        final options = type == 'protocol'
+        final catalog = client.routeCatalog;
+        final types = {...routeTypes};
+        if (client.androidVpn) types.remove('process');
+        const geoTypes = {'geoip', 'geosite'};
+        for (final key in geoTypes) {
+          if (key != type && catalog[key]?.isNotEmpty != true) {
+            types.remove(key);
+          }
+        }
+        final geo = geoTypes.contains(type);
+        final installed = catalog[type] ?? const <String>{};
+        final Iterable<String>? options = geo
+            ? installed
+            : type == 'protocol'
             ? routeProtocols
-            : client.routeCatalog[type]?.toList();
+            : null;
+        final needsSelection = geo && !installed.contains(value);
+        final missing =
+            needsSelection && (value.isNotEmpty || installed.isEmpty);
+
         Future<void> pickProcess() async {
           final before = revision;
           refresh(() => picking = true);
@@ -176,6 +188,7 @@ Future<RouteRule?> editRouteRule(
               types,
               type,
               (v) => refresh(() {
+                if (type == v) return;
                 revision++;
                 type = v;
                 value = '';
@@ -187,7 +200,10 @@ Future<RouteRule?> editRouteRule(
                 'Значение',
                 {for (final option in options) option: option},
                 options.contains(value) ? value : null,
-                (v) => refresh(() => value = v),
+                (v) => refresh(() {
+                  value = v;
+                  error = null;
+                }),
               )
             else
               KeyedSubtree(
@@ -228,28 +244,44 @@ Future<RouteRule?> editRouteRule(
                     ? 'Правило действует на все файлы .exe с тем же именем в любых папках. Учитывается регистр.'
                     : 'Введите имя процесса или абсолютный путь. При выборе файла ELF сохранится полный путь с раскрытыми символьными ссылками.',
               ),
-            if (error != null) _error(context, error!),
+            if (missing)
+              _error(
+                context,
+                value.isEmpty
+                    ? 'Нет установленных наборов ${routeTypes[type]}.'
+                    : 'Установите проверенный набор ${routeTypes[type]} «$value».',
+              )
+            else if (error != null)
+              _error(context, error!),
           ],
           'Сохранить',
-          () {
-            if (picking) return;
-            try {
-              if (type == 'process' && windows) {
-                validateWindowsProcessName(value);
-              }
-              final result = validateRouteRule(
-                {'type': type, 'action': action, 'value': value},
-                android: client.androidVpn,
-                catalog: client.routeCatalog,
-              );
-              Navigator.pop(context, result);
-            } on FormatException catch (e) {
-              refresh(() => error = e.message);
-            }
-          },
+          needsSelection
+              ? null
+              : () {
+                  if (picking) return;
+                  try {
+                    if (type == 'process' && windows) {
+                      validateWindowsProcessName(value);
+                    }
+                    final result = validateRouteRule(
+                      {'type': type, 'action': action, 'value': value},
+                      android: client.androidVpn,
+                      catalog: client.routeCatalog,
+                    );
+                    Navigator.pop(context, result);
+                  } on FormatException catch (e) {
+                    refresh(() => error = e.message);
+                  }
+                },
         );
       },
-    ),
+    );
+  }
+
+  return showDialog<RouteRule>(
+    context: context,
+    builder: (context) =>
+        ListenableBuilder(listenable: client, builder: dialog),
   );
 }
 
