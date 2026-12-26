@@ -504,11 +504,12 @@ class _ArenaConnectionState extends State<ArenaConnection> {
   );
   List<Widget> _metadata(Subscription subscription) {
     final total = subscription.total;
-    final used = (subscription.upload ?? 0) + (subscription.download ?? 0);
+    final used = subscription.usedBytes;
+    final showUsage = total != null && (total > 0 || used != null);
     final hasLinks =
         subscription.supportUrl != null || subscription.webpageUrl != null;
     return [
-      if (subscription.expires != null || total != null)
+      if (subscription.expires != null || showUsage)
         Padding(
           padding: const EdgeInsets.only(top: 12),
           child: Wrap(
@@ -522,9 +523,11 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                       ? 'Срок истёк'
                       : 'Осталось ${subscription.expires!.difference(DateTime.now()).inDays + 1} дн.',
                 ),
-              if (total != null)
+              if (showUsage)
                 Text(
-                  '${arenaBytes(used)} / ${arenaBytes(total)}',
+                  used == null
+                      ? 'Лимит · ${arenaBytes(total)}'
+                      : '${arenaBytes(used)} / ${arenaBytes(total)}',
                   style: TextStyle(
                     fontSize: 11,
                     fontFamily: 'ArenaMono',
@@ -534,7 +537,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
             ],
           ),
         ),
-      if (total != null && total > 0)
+      if (used != null && total != null && total > 0)
         Padding(
           padding: const EdgeInsets.only(top: 6),
           child: LinearProgressIndicator(

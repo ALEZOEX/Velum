@@ -1,0 +1,217 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_style.dart';
+import 'package:velum/client.dart';
+import 'package:velum/mobile_servers.dart';
+
+class _Client extends VelumClient {
+  _Client()
+    : super.android(
+        directory: Directory('unused'),
+        request: (_, _) => throw StateError('Unexpected platform call'),
+      );
+
+  final requests = <String>[];
+  final responses = <Completer<bool>>[];
+
+  @override
+  Future<void> updateSubscription(String id) async {
+    requests.add(id);
+    final response = Completer<bool>();
+    responses.add(response);
+    updatingSubscriptions.add(id);
+    notifyListeners();
+    try {
+      if (!await response.future) throw StateError('private-diagnostic');
+      final index = subscriptions.indexWhere((s) => s.id == id);
+      subscriptions[index] = subscriptions[index].copyWith(
+        error: '',
+        lastUpdated: DateTime.utc(2026, 12, 1),
+      );
+    } finally {
+      updatingSubscriptions.remove(id);
+      notifyListeners();
+    }
+  }
+}
+
+void main() {
+  const north = Subscription(
+    id: 'a',
+    title: 'Север',
+    url: 'https://provider.invalid/private-url',
+    userAgent: 'Bearer private-agent',
+    error: 'private-error',
+  );
+  const south = Subscription(
+    id: 'b',
+    title: 'Юг',
+    url: 'https://other.invalid/private-id',
+    error: 'Подписка вернула HTTP 403. private-response',
+  );
+  late _Client client;
+
+  setUp(() => client = _Client()..state = 'disconnected');
+  tearDown(() => client.dispose());
+
+  Future<void> mount(WidgetTester t, List<Subscription> subscriptions) async {
+    client.subscriptions.addAll(subscriptions);
+    t.view.physicalSize = const Size(320, 568);
+    t.view.devicePixelRatio = 1;
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: arenaTheme(Brightness.dark),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: client,
+            builder: (_, _) => MobileSubscriptions(
+              client: client,
+              onImport: () => fail('Unexpected import'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+  }
+
+  Future<void> search(WidgetTester t, String query) async {
+    await t.enterText(find.byType(TextField), query);
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('summary and search use only displayed subscription names', (
+    t,
+  ) async {
+    client.profiles.addAll(const [
+      Profile('socks5://example.invalid:1080', 'Manual'),
+      Profile('socks5://fixture.invalid:1080', 'One', subscriptionId: 'a'),
+      Profile('socks5://fixture.invalid:1081', 'Two', subscriptionId: 'a'),
+    ]);
+    await mount(t, [
+      north.copyWith(
+        expires: DateTime.now().toUtc().subtract(const Duration(hours: 2)),
+        upload: 100,
+        download: 200,
+        total: 1024,
+      ),
+      south.copyWith(title: 'Bearer private-title', error: ''),
+    ]);
+    expect(find.text('Подписок 2'), findsOneWidget);
+    expect(find.text('Серверов 2'), findsOneWidget);
+    expect(find.text('Ошибок 1'), findsOneWidget);
+    expect(find.text('Истекло 1'), findsOneWidget);
+    expect(find.text('Осталось 724 Б'), findsOneWidget);
+    expect(find.textContaining('Срок истёк'), findsOneWidget);
+    expect(find.textContaining('private-'), findsNothing);
+
+    await t.drag(find.byType(CustomScrollView), const Offset(0, -350));
+    await t.pumpAndSettle();
+    expect(find.byType(TextField).hitTestable(), findsOneWidget);
+    await search(t, '  сЕв  ');
+    expect(find.text('Подписок 1 из 2').hitTestable(), findsOneWidget);
+    expect(find.text('Север'), findsOneWidget);
+    await search(t, 'private-');
+    expect(find.text('Ничего не найдено'), findsOneWidget);
+    await search(t, 'подпис');
+    expect(find.text('Подписка'), findsOneWidget);
+    expect(find.textContaining('private-'), findsNothing);
+    expect(find.text('Серверов 0'), findsOneWidget);
+    expect(find.textContaining('Повторить обновление'), findsNothing);
+    await t.tap(find.byTooltip('Очистить поиск'));
+    await t.pumpAndSettle();
+    expect(find.text('Подписок 2'), findsOneWidget);
+    expect(client.requests, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('partial counters and zero limits never imply available quota', (
+    t,
+  ) async {
+    await mount(t, [
+      north.copyWith(
+        download: 128,
+        total: 1024,
+        expires: DateTime.now().toUtc().add(const Duration(hours: 4)),
+      ),
+      south.copyWith(upload: 1024, download: 0, total: 0),
+    ]);
+    expect(find.textContaining('Менее суток'), findsOneWidget);
+    expect(find.text('Получено · 128 Б'), findsOneWidget);
+    expect(find.text('Лимит · 1 КБ'), findsOneWidget);
+    expect(find.textContaining('Осталось'), findsNothing);
+    await search(t, 'Юг');
+    expect(find.text('Использовано · 1 КБ'), findsOneWidget);
+    expect(find.text('Лимит исчерпан'), findsNothing);
+    for (final total in [1024, 1023]) {
+      client.subscriptions[1] = client.subscriptions[1].copyWith(total: total);
+      client.notifyListeners();
+      await t.pumpAndSettle();
+      expect(find.text('Лимит исчерпан'), findsOneWidget);
+      expect(find.textContaining('Осталось'), findsNothing);
+      expect(
+        t
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        1,
+      );
+    }
+    expect(client.requests, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'retry targets visible failures, skips busy rows and survives errors',
+    (t) async {
+      client.updatingSubscriptions.add('busy');
+      await mount(t, [
+        north,
+        south.copyWith(title: 'Север-2'),
+        for (final id in ['ok', 'busy', 'hidden', 'edit'])
+          Subscription(
+            id: id,
+            title: id == 'hidden' ? 'Запад' : 'Север $id',
+            url: 'https://example.invalid/$id',
+            error: id == 'ok' ? '' : 'private-error',
+          ),
+      ]);
+      await search(t, 'север');
+      expect(client.requests, isEmpty);
+      final retry = find.text('Повторить обновление (3)');
+      await t.tap(retry);
+      await t.tap(retry);
+      await t.pumpAndSettle();
+      expect(client.requests, ['a']);
+      client.subscriptions.last = client.subscriptions.last.copyWith(
+        title: 'Изменено',
+      );
+      client.responses.single.complete(false);
+      await t.pumpAndSettle();
+      expect(client.requests, ['a', 'b']);
+      client.responses.last.complete(true);
+      await t.pumpAndSettle();
+      expect(find.text('Обновлено подписок · 1 из 3'), findsOneWidget);
+      expect(client.requests, ['a', 'b']);
+      expect(find.textContaining('private-'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('leaving the page stops pending retries', (t) async {
+    await mount(t, [north, south]);
+    await t.tap(find.text('Повторить обновление (2)'));
+    await t.pumpWidget(const SizedBox.shrink());
+    client.responses.single.complete(true);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a']);
+    expect(t.takeException(), isNull);
+  });
+}

@@ -616,7 +616,10 @@ class VelumClient extends ChangeNotifier {
           }
           subscriptions.add(fetched.subscription);
         } else {
-          subscriptions[index] = fetched.subscription;
+          subscriptions[index] = _keepSettings(
+            fetched.subscription,
+            subscriptions[index],
+          );
         }
         _replaceSubscriptionProfiles(id, fetched.profiles);
       });
@@ -644,6 +647,15 @@ class VelumClient extends ChangeNotifier {
     notifyListeners();
   }
 
+  // The user can edit settings while the HTTP request is in flight.
+  Subscription _keepSettings(Subscription fetched, Subscription current) =>
+      fetched.copyWith(
+        title: current.title,
+        userAgent: current.userAgent,
+        autoUpdate: current.autoUpdate,
+        intervalMinutes: current.intervalMinutes,
+      );
+
   Future<({Subscription subscription, List<Profile> profiles})>
   _fetchSubscription(Subscription subscription) async {
     final source = Uri.parse(subscription.url);
@@ -666,7 +678,7 @@ class VelumClient extends ChangeNotifier {
       for (final part in (header('subscription-userinfo') ?? '').split(';')) {
         final pair = part.trim().split('=');
         if (pair.length == 2) {
-          final value = int.tryParse(pair[1].trim());
+          final value = int.tryParse(pair[1].trim(), radix: 10);
           if (value != null && value >= 0) {
             info[pair[0].trim()] = value;
           }
@@ -694,6 +706,11 @@ class VelumClient extends ChangeNotifier {
               ? subscription.title
               : _cleanTitle(name),
           lastUpdated: DateTime.now().toUtc(),
+          // A parsed 200 replaces the whole usage snapshot. Missing or
+          // invalid fields and nonpositive expiry mean unknown. Failed
+          // responses (including unsolicited 304) keep the old timestamp
+          // and snapshot together, with an error on refresh.
+          replaceUserInfo: true,
           upload: info['upload'],
           download: info['download'],
           total: info['total'],
@@ -818,7 +835,10 @@ class VelumClient extends ChangeNotifier {
         if (index < 0) {
           return;
         }
-        subscriptions[index] = fetched.subscription;
+        subscriptions[index] = _keepSettings(
+            fetched.subscription,
+            subscriptions[index],
+          );
         _replaceSubscriptionProfiles(id, fetched.profiles);
       });
     } catch (error) {

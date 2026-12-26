@@ -698,7 +698,7 @@ class _MobileServersState extends State<MobileServers> {
   }
 }
 
-class MobileSubscriptions extends StatelessWidget {
+class MobileSubscriptions extends StatefulWidget {
   const MobileSubscriptions({
     super.key,
     required this.client,
@@ -713,12 +713,45 @@ class MobileSubscriptions extends StatelessWidget {
     r'://|\b(?:basic|bearer)\s+|(?:token|password|secret|authorization|api[-_]?key)\s*[:=]',
     caseSensitive: false,
   );
-  static final _summary = RegExp(
-    r'^Импортировано \d{1,3} из \d{1,3}\. Пропущено дублей \d{1,3}\.$',
-  );
   static String _title(Subscription sub) =>
       _credential.hasMatch(sub.title) ? 'Подписка' : sub.title;
 
+  @override
+  State<MobileSubscriptions> createState() => _MobileSubscriptionsState();
+}
+
+class _MobileSubscriptionsState extends State<MobileSubscriptions> {
+  VelumClient get client => widget.client;
+  final _search = TextEditingController();
+  final _scroll = ScrollController();
+  bool _retrying = false;
+
+  @override
+  void didUpdateWidget(MobileSubscriptions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (client != oldWidget.client || client.subscriptions.isEmpty) {
+      _search.clear();
+    }
+    if (client != oldWidget.client) _retrying = false;
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _filter({bool clear = false}) {
+    setState(() {
+      if (clear) _search.clear();
+    });
+    if (_scroll.hasClients && _scroll.offset != 0) _scroll.jumpTo(0);
+  }
+
+  static final _summary = RegExp(
+    r'^Импортировано \d{1,3} из \d{1,3}\. Пропущено дублей \d{1,3}\.$',
+  );
   String _failure(String error) {
     final code = RegExp(r'^Подписка вернула HTTP (\d{3})\b').firstMatch(error);
     if (code != null) {
@@ -745,24 +778,37 @@ class MobileSubscriptions extends StatelessWidget {
     return 'Не удалось обновить подписку. Проверьте подключение и формат ответа.';
   }
 
-  Future<void> _refresh(BuildContext context, Subscription sub) async {
-    if (client.updatingSubscriptions.contains(sub.id)) return;
+  Future<bool> _refresh(
+    BuildContext context,
+    Subscription sub, {
+    bool silent = false,
+  }) async {
+    final source = client;
+    if (source.updatingSubscriptions.contains(sub.id) ||
+        !source.subscriptions.contains(sub)) {
+      return false;
+    }
     var failed = false;
     try {
       await client.updateSubscription(sub.id);
     } catch (_) {
       failed = true;
     }
-    if (!context.mounted) return;
+    if (!context.mounted || client != source) return false;
     final latest = client.subscriptions
         .where((s) => s.id == sub.id)
         .firstOrNull;
-    if (latest == null || latest.url != sub.url) return;
+    if (latest == null || latest.url != sub.url) return false;
+    final confirmed =
+        !failed &&
+        latest.error.isEmpty &&
+        latest.lastUpdated != null &&
+        latest.lastUpdated != sub.lastUpdated;
+    if (silent) return confirmed;
     final String message;
     if (failed || latest.error.isNotEmpty) {
       message = _failure(latest.error);
-    } else if (latest.lastUpdated == null ||
-        latest.lastUpdated == sub.lastUpdated) {
+    } else if (!confirmed) {
       message = 'Обновление не подтверждено.';
     } else {
       final count = client.profiles
@@ -775,13 +821,35 @@ class MobileSubscriptions extends StatelessWidget {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
+    return confirmed;
+  }
+
+  Future<void> _retry(List<Subscription> failed) async {
+    if (_retrying) return;
+    final source = client;
+    setState(() => _retrying = true);
+    var updated = 0;
+    // Keep the tap's scope. Skip rows edited or refreshed while waiting.
+    for (final sub in failed) {
+      if (!mounted || client != source) return;
+      if (await _refresh(context, sub, silent: true)) updated++;
+    }
+    if (!mounted || client != source) return;
+    setState(() => _retrying = false);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Обновлено подписок · $updated из ${failed.length}'),
+        ),
+      );
   }
 
   Future<void> _options(BuildContext context, Subscription sub) async {
     final form = GlobalKey<FormState>();
-    var name = _title(sub);
+    var name = MobileSubscriptions._title(sub);
     var minutes = '${sub.intervalMinutes}';
-    final initialAgent = _credential.hasMatch(sub.userAgent)
+    final initialAgent = MobileSubscriptions._credential.hasMatch(sub.userAgent)
         ? ''
         : sub.userAgent;
     var agent = initialAgent;
@@ -820,7 +888,7 @@ class MobileSubscriptions extends StatelessWidget {
               return;
             }
             final interval = int.parse(minutes.trim());
-            if (name.trim() == _title(sub) &&
+            if (name.trim() == MobileSubscriptions._title(sub) &&
                 interval == sub.intervalMinutes &&
                 agent == initialAgent) {
               Navigator.pop(context);
@@ -833,7 +901,9 @@ class MobileSubscriptions extends StatelessWidget {
             try {
               await client.configureSubscription(
                 sub.id,
-                title: name.trim() == _title(sub) ? null : name.trim(),
+                title: name.trim() == MobileSubscriptions._title(sub)
+                    ? null
+                    : name.trim(),
                 intervalMinutes: interval == sub.intervalMinutes
                     ? null
                     : interval,
@@ -875,7 +945,7 @@ class MobileSubscriptions extends StatelessWidget {
                         validator: (_) =>
                             name.trim().isEmpty ||
                                 name.trim().length > 200 ||
-                                _credential.hasMatch(name)
+                                MobileSubscriptions._credential.hasMatch(name)
                             ? 'Введите имя до 200 символов без ссылок и ключей.'
                             : null,
                       ),
@@ -913,7 +983,9 @@ class MobileSubscriptions extends StatelessWidget {
                                 (agent.trim().isEmpty ||
                                     agent.length > 256 ||
                                     RegExp(r'[^\x20-\x7e]').hasMatch(agent) ||
-                                    _credential.hasMatch(agent))
+                                    MobileSubscriptions._credential.hasMatch(
+                                      agent,
+                                    ))
                             ? 'Введите до 256 печатных символов ASCII без ссылок и ключей.'
                             : null,
                       ),
@@ -964,7 +1036,7 @@ class MobileSubscriptions extends StatelessWidget {
   Future<void> remove(BuildContext context, Subscription sub) async {
     final confirmed = await confirmRemoval(
       context,
-      'Удалить подписку «${_title(sub)}» и все её серверы?',
+      'Удалить подписку «${MobileSubscriptions._title(sub)}» и все её серверы?',
     );
     if (!context.mounted ||
         !confirmed ||
@@ -981,23 +1053,144 @@ class MobileSubscriptions extends StatelessWidget {
       return _EmptyList(
         title: 'Нет подписок',
         action: 'Добавить подписку',
-        onImport: onImport,
+        onImport: widget.onImport,
       );
     }
     final colors = Theme.of(context).colorScheme;
-    return ListView.separated(
-      padding: const EdgeInsets.all(12),
-      itemCount: client.subscriptions.length,
+    final all = client.subscriptions;
+    final query = _search.text.trim().toLowerCase();
+    final rows = query.isEmpty
+        ? all.toList()
+        : all
+              .where(
+                (s) =>
+                    MobileSubscriptions._title(s).toLowerCase().contains(query),
+              )
+              .toList();
+    final counts = {for (final sub in rows) sub.id: 0};
+    for (final profile in client.profiles) {
+      final id = profile.subscriptionId;
+      if (id != null && counts.containsKey(id)) counts[id] = counts[id]! + 1;
+    }
+    final now = DateTime.now();
+    return CustomScrollView(
+      controller: _scroll,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        if (all.length > 1 || _search.text.isNotEmpty) ...[
+          PinnedHeaderSliver(
+            child: ColoredBox(
+              color: colors.surface,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+                child: TextField(
+                  controller: _search,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  textInputAction: TextInputAction.search,
+                  onChanged: (_) => _filter(),
+                  decoration: InputDecoration(
+                    hintText:
+                        MediaQuery.sizeOf(context).width <
+                            MediaQuery.textScalerOf(context).scale(16) * 21
+                        ? 'Поиск'
+                        : 'Поиск подписок',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _search.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Очистить поиск',
+                            icon: const Icon(Icons.close),
+                            onPressed: () => _filter(clear: true),
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: rows.isEmpty
+                  ? const Text('Ничего не найдено')
+                  : _overview(rows, counts, now),
+            ),
+          ),
+        ],
+        SliverPadding(
+          padding: const EdgeInsets.all(12),
+          sliver: _cards(context, rows, counts, now),
+        ),
+      ],
+    );
+  }
+
+  Widget _overview(
+    List<Subscription> rows,
+    Map<String, int> counts,
+    DateTime now,
+  ) {
+    final total = client.subscriptions.length;
+    final servers = counts.values.fold(0, (a, b) => a + b);
+    final expired = rows.where((s) => s.expires?.isAfter(now) == false).length;
+    final failed = rows.where((s) => s.error.isNotEmpty).toList();
+    final pending = failed
+        .where((s) => !client.updatingSubscriptions.contains(s.id))
+        .toList();
+    final warning = TextStyle(color: Theme.of(context).colorScheme.error);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 12,
+          children: [
+            Text(
+              rows.length == total
+                  ? 'Подписок $total'
+                  : 'Подписок ${rows.length} из $total',
+            ),
+            Text('Серверов $servers'),
+            if (expired > 0) Text('Истекло $expired', style: warning),
+            if (failed.isNotEmpty)
+              Text('Ошибок ${failed.length}', style: warning),
+          ],
+        ),
+        if (_retrying || pending.isNotEmpty)
+          TextButton.icon(
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            onPressed: _retrying ? null : () => _retry(pending),
+            icon: const Icon(Icons.refresh),
+            label: Text(
+              _retrying
+                  ? 'Обновление…'
+                  : 'Повторить обновление (${pending.length})',
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _cards(
+    BuildContext context,
+    List<Subscription> rows,
+    Map<String, int> counts,
+    DateTime now,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    return SliverList.separated(
+      itemCount: rows.length,
       separatorBuilder: (_, _) => const SizedBox(height: 12),
       itemBuilder: (_, index) {
-        final sub = client.subscriptions[index];
-        final count = client.profiles
-            .where((p) => p.subscriptionId == sub.id)
-            .length;
+        final sub = rows[index];
+        final count = counts[sub.id]!;
+        final expires = sub.expires?.toLocal();
+        final expired = expires?.isAfter(now) == false;
         final updating = client.updatingSubscriptions.contains(sub.id);
-        final used = sub.upload != null && sub.download != null
+        final sum = sub.upload != null && sub.download != null
             ? sub.upload! + sub.download!
             : null;
+        // Two non-negative provider counters can overflow a signed int.
+        final used = sum != null && sum >= 0 ? sum : null;
         final limit = sub.total;
         return MobileCard(
           key: ValueKey(sub.id),
@@ -1015,7 +1208,7 @@ class MobileSubscriptions extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            _title(sub),
+                            MobileSubscriptions._title(sub),
                             style: Theme.of(context).textTheme.titleMedium
                                 ?.copyWith(fontWeight: FontWeight.bold),
                           ),
@@ -1050,6 +1243,14 @@ class MobileSubscriptions extends StatelessWidget {
                   Text('Обновлено ${arenaDate(sub.lastUpdated!.toLocal())}'),
                 if (used != null && limit != null && limit > 0) ...[
                   const SizedBox(height: 12),
+                  Text(
+                    used >= limit
+                        ? 'Лимит исчерпан'
+                        : 'Осталось ${arenaBytes(limit - used)}',
+                    style: TextStyle(
+                      color: used >= limit ? colors.error : colors.primary,
+                    ),
+                  ),
                   Text('${arenaBytes(used)} / ${arenaBytes(limit)}'),
                   const SizedBox(height: 6),
                   LinearProgressIndicator(
@@ -1069,8 +1270,15 @@ class MobileSubscriptions extends StatelessWidget {
                   if (limit != null && limit > 0)
                     Text('Лимит · ${arenaBytes(limit)}'),
                 ],
-                if (sub.expires != null)
-                  Text('До ${arenaDate(sub.expires!.toLocal())}'),
+                if (expires != null)
+                  Text(
+                    expired
+                        ? 'Срок истёк · ${arenaDate(expires)}'
+                        : expires.difference(now).inDays == 0
+                        ? 'Менее суток · до ${arenaDate(expires)}'
+                        : 'До ${arenaDate(expires)}',
+                    style: expired ? TextStyle(color: colors.error) : null,
+                  ),
                 if (sub.error.isNotEmpty)
                   Text(
                     _failure(sub.error),

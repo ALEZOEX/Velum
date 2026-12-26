@@ -121,6 +121,39 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('partial usage only shows the known limit', (tester) async {
+    final client = await mount(tester, richSubscription: true);
+    client.subscriptions[0] = client.subscriptions.single.copyWith(
+      download: 1 << 30,
+      total: 2 << 30,
+    );
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Лимит · 2.0 ГБ'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await go(tester, 1);
+    expect(find.text('Лимит · 2 ГБ'), findsOneWidget);
+    expect(find.text('50%'), findsNothing);
+    await tester.tap(find.byTooltip('Настройки подписок'));
+    await tester.pumpAndSettle();
+    expect(find.text('Лимит · 2.0 ГБ'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+
+    client.subscriptions[0] = client.subscriptions.single.copyWith(upload: 0);
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('1.0 ГБ из 2.0 ГБ'), findsOneWidget);
+    await go(tester, 1);
+    expect(find.text('1 ГБ / 2 ГБ'), findsOneWidget);
+    expect(find.text('50%'), findsOneWidget);
+    await go(tester, 0);
+    expect(find.text('1.0 ГБ / 2.0 ГБ'), findsOneWidget);
+    final progress = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(progress.value, 0.5);
+  });
+
   testWidgets('unverified proxy in the compact desktop layout', (tester) async {
     await mount(tester, size: const Size(480, 900));
     await expectLater(
