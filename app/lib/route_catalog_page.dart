@@ -45,6 +45,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
   Map<String, RouteDataset>? selection;
   bool batching = false;
   bool importing = false;
+  Object? _fileImport;
   bool stop = false;
   final results = <String>[];
 
@@ -60,6 +61,18 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     load();
+  }
+
+  @override
+  void didUpdateWidget(RouteCatalogPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(widget.client, oldWidget.client)) return;
+    // A native picker or write can still complete after a client switch.
+    if (_fileImport != null) {
+      _fileImport = null;
+      importing = batching = loading = false;
+    }
+    if (!loading && !batching) load();
   }
 
   @override
@@ -158,26 +171,38 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     FocusScope.of(context).unfocus();
     final client = widget.client;
     final session = client.diagnosticSession;
+    final operation = Object();
+    final selected = client.selected;
+    final server = client.profiles.elementAtOrNull(selected)?.fingerprint;
     final catalog = client.datasets;
     final route = ModalRoute.of(context);
     bool sameClient() =>
         mounted &&
-        widget.client == client &&
+        _fileImport == operation &&
         session == client.diagnosticSession;
-    bool current() => sameClient() && route?.isCurrent == true;
     const changed = FormatException(
       'Каталог или подключение изменились. Выберите файл заново.',
     );
+    bool current() {
+      if (!sameClient() || route?.isCurrent != true) return false;
+      if (client.selected != selected ||
+          client.profiles.elementAtOrNull(selected)?.fingerprint != server) {
+        throw changed;
+      }
+      return true;
+    }
+
     var installed = 0;
     var total = 0;
     setState(() {
+      _fileImport = operation;
       loading = true;
       error = null;
       results.clear();
     });
     try {
       final data = await pickGeoFile(android: client.androidVpn);
-      if (!current() || data == null) return;
+      if (data == null || !current()) return;
       final files = await matchGeoFiles(catalog, data);
       if (!mounted || !current()) return;
       if (!identical(catalog, client.datasets)) throw changed;
@@ -193,7 +218,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
           for (final file in pending) file.entry,
         ], files.length - pending.length),
       );
-      if (!current() || accepted != true) return;
+      if (accepted != true || !current()) return;
       if (!identical(catalog, client.datasets)) throw changed;
       setState(() {
         stop = false;
@@ -235,9 +260,10 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
         error = failure.message;
       }
     } finally {
-      if (mounted) {
+      if (mounted && _fileImport == operation) {
         setState(() {
           if (!sameClient()) results.clear();
+          _fileImport = null;
           importing = batching = loading = false;
         });
       }
