@@ -26,13 +26,31 @@ class MobileTraffic extends StatefulWidget {
 
 typedef _Point = ({int time, int down, int up});
 
-class _MobileTrafficState extends State<MobileTraffic> {
+class _MobileTrafficState extends State<MobileTraffic>
+    with WidgetsBindingObserver {
   final history = <_Point>[];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     record();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Background polls can still arrive after pausing. Wait for a new poll
+    // before showing rates when Android brings the app back.
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      setState(history.clear);
+    }
   }
 
   @override
@@ -47,6 +65,12 @@ class _MobileTrafficState extends State<MobileTraffic> {
   // Parents key this widget by live route session and counter source.
   // Uptime dates the observation. Android can return a cached measurement.
   void record() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      history.clear();
+      return;
+    }
     final now = widget.uptime;
     final rates = current;
     if (now == null || now < 0 || rates == null) {
@@ -71,7 +95,7 @@ class _MobileTrafficState extends State<MobileTraffic> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final rates = current;
+    final rates = history.lastOrNull;
     final appOnly = widget.appOnly;
     final bytes = widget.bytes;
     return Column(
@@ -93,8 +117,8 @@ class _MobileTrafficState extends State<MobileTraffic> {
                   spacing: 16,
                   children: [
                     for (final (label, rate) in [
-                      ('Приём', rates.$1),
-                      ('Отдача', rates.$2),
+                      ('Приём', rates.down),
+                      ('Отдача', rates.up),
                     ])
                       Text(
                         '$label ${arenaBytes(rate)}/с',
@@ -147,14 +171,14 @@ class _Trend extends StatelessWidget {
       final trend = switch (change) {
         1 => 'выше',
         -1 => 'ниже',
-        _ => 'такая же',
+        _ => 'такой же',
       };
       final title = '$label · пик ${arenaBytes(peak)}/с';
       return Semantics(
         container: true,
         excludeSemantics: true,
         label:
-            '$title. Сейчас скорость $trend, чем в начале интервала. '
+            '$title. За $span с скорость стала $trend. '
             'В начале ${arenaBytes(values.first)}/с, сейчас ${arenaBytes(values.last)}/с.',
         child: Column(
           children: [

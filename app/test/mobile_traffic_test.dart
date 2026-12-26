@@ -55,12 +55,27 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
+    expect(
+      find.bySemanticsLabel(RegExp('Отдача · пик 4 Б/с.*выше')),
+      findsOneWidget,
+    );
+
     for (var t = 7; t <= 64; t += 3) {
       await poll(t, 0);
     }
     expect(find.text('Замеры за последние 60 с'), findsOneWidget);
     expect(find.text('Приём · пик 20 Б/с'), findsOneWidget);
-    await poll(70, 50);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(graph, findsNothing);
+    expect(find.textContaining('/с'), findsNothing);
+    expect(find.textContaining('в сумме · 10000 Б'), findsOneWidget);
+    await poll(64, 0);
+    expect(find.text('Приём 0 Б/с'), findsOneWidget);
+    await poll(67, 10);
+    expect(graph, findsOneWidget);
+    await poll(72, 50);
     expect(graph, findsNothing);
     await poll(73, null);
     await poll(76, 80);
