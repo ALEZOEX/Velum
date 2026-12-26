@@ -270,7 +270,9 @@ func (s *service) observeEndpointAt(ctx context.Context, wallNow time.Time) {
 			pin.DNSErrors++
 			pin.dnsFailure = fmt.Sprintf("DNS endpoint недоступен: %v. Используется прежний закреплённый IP; маршруты сохранены", dnsErr)
 			pin.NextDNS = time.Now().Add(min(time.Minute, 5*time.Second*time.Duration(1<<min(pin.DNSErrors, 4))))
-			s.verified = false
+			// A pending check must not restore verification after a failed refresh.
+			pin.healthEpoch++
+			s.verified, s.latencyMs = false, nil
 		} else {
 			pin.DNSErrors = 0
 			pin.Answers = append([]netip.Addr(nil), answer.IPs...)

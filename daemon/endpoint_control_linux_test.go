@@ -273,11 +273,13 @@ func TestEndpointExplicitInterfaceLosesRoute(t *testing.T) {
 
 func TestEndpointLossDuringHealthCheckDiscardsResult(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		recover bool
+		name       string
+		recover    bool
+		dnsFailure bool
 	}{
-		{"unusable route", false},
-		{"uplink recovered before reply", true},
+		{name: "unusable route"},
+		{name: "uplink recovered before reply", recover: true},
+		{name: "DNS recovered before reply", recover: true, dnsFailure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, pin := observedEndpoint(t)
@@ -302,18 +304,31 @@ func TestEndpointLossDuringHealthCheckDiscardsResult(t *testing.T) {
 			go func() { reply <- endpointRequest(s, "/v1/check", map[string]any{}) }()
 			awaitF11(t, started, "core health request")
 			signature := pin.InterfaceSignature
-			if tc.recover {
+			if tc.dnsFailure {
+				pin.NextDNS = time.Now().Add(-time.Second)
+				s.endpointLookup = func(context.Context, string) (endpointAnswer, error) {
+					return endpointAnswer{}, errors.New("SERVFAIL")
+				}
+			} else if tc.recover {
 				pin.InterfaceSignature = "previous-link"
 			}
 			s.observeEndpoint(t.Context())
-			if !pin.NeedsReconnect {
+			if tc.dnsFailure {
+				if pin.DNSErrors != 1 || pin.NeedsReconnect {
+					t.Error("observer missed DNS failure or invalidated the live pin")
+				}
+				pin.NextDNS = time.Now().Add(-time.Second)
+				s.endpointLookup = func(context.Context, string) (endpointAnswer, error) {
+					return endpointAnswer{IPs: []netip.Addr{pin.IP}, TTL: time.Minute}, nil
+				}
+			} else if !pin.NeedsReconnect {
 				t.Error("observer missed the uplink failure")
 			}
 			if tc.recover {
 				pin.InterfaceSignature = signature
 				s.observeEndpoint(t.Context())
-				if pin.NeedsReconnect {
-					t.Error("observer missed uplink recovery")
+				if pin.NeedsReconnect || pin.DNSErrors != 0 {
+					t.Error("observer missed endpoint recovery")
 				}
 			}
 			close(release)
