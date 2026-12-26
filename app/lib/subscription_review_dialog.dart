@@ -1,7 +1,28 @@
 import 'package:flutter/material.dart';
 
+import 'client.dart';
 import 'subscription_agent.dart';
 import 'subscription_review.dart';
+
+/// Opened for a saved subscription. The same source object must survive both
+/// the comparison and its approval. No source URL or current header is shown.
+Future<void> reviewSubscription(
+  BuildContext context,
+  VelumClient client,
+  Subscription source,
+) async {
+  const defaults = Subscription(id: '', title: '', url: '');
+  if (client.updatingSubscriptions.contains(source.id)) return;
+  final saved = await showSubscriptionReview(
+    context,
+    customAgent: source.userAgent != defaults.userAgent,
+    fetch: (agent) => client.previewSubscription(source, userAgent: agent),
+  );
+  if (!saved || !context.mounted) return;
+  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+    const SnackBar(content: Text('Проверенный список серверов сохранён.')),
+  );
+}
 
 Future<bool> showSubscriptionReview(
   BuildContext context, {
