@@ -1,8 +1,15 @@
 """Run AppScope against synthetic PackageManager snapshots on the JVM, without Android."""
+from contextlib import redirect_stdout
+import importlib.util
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
 
 
 SOURCE = Path(__file__).resolve().parents[2] / 'app/android/app/src/main/kotlin/app/velum/AppScope.kt'
@@ -163,5 +170,132 @@ def main():
         print('PASS: AppScope')
 
 
+spec = importlib.util.spec_from_file_location(
+    'scope', Path(__file__).resolve().parents[1] / 'test-android-app-scope.py')
+scope = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(scope)
+
+
+def pcap(*frames, link=1):
+    header = struct.pack('<IHHIIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, link)
+    return BytesIO(header + b''.join(struct.pack('<IIII', 1, 0, len(frame), len(frame)) + frame
+                                     for frame in frames))
+
+
+def fixture(payload=b''):
+    frame = bytearray(54) + payload
+    frame[12:15] = b'\x08\x00\x45'
+    frame[16:18] = (40 + len(payload)).to_bytes(2, 'big')
+    frame[23] = 6
+    frame[30:34] = bytes([198, 51, 100, 10])
+    frame[36:38] = (18080).to_bytes(2, 'big')
+    frame[46:48] = bytes([0x50, 0x18 if payload else 2])
+    return frame
+
+
+RADIO = struct.pack('<BBHI5x', 0, 0, 13, 0x28)
+QOS = b'\x88\x01' + bytes(24)
+SNAP = b'\xaa\xaa\x03\0\0\0'
+
+
+def wifi(payload=b''):
+    header = b'\x88\x02' + bytes(24) if payload else QOS
+    return RADIO + header + SNAP + fixture(payload)[12:]
+
+
+class ScopeLabTest(unittest.TestCase):
+    def setUp(self):
+        block = patch('subprocess.Popen', side_effect=AssertionError('Offline tests only'))
+        block.start()
+        self.addCleanup(block.stop)
+
+    def test_only_direct_fixture_syn_in_current_phase(self):
+        syn = fixture()
+        unrelated = []
+        for offset, value in [(23, 17), (33, 11), (36, 0), (47, 18)]:
+            other = syn.copy()
+            other[offset] = value
+            unrelated.append(other)
+        stream = pcap(syn, fixture(b'first'), *unrelated, fixture(b'second'), syn, fixture(b'third'))
+        for token, expected in [(b'first', True), (b'second', False), (b'third', True)]:
+            self.assertIs(scope.read_phase(stream, token), expected)
+
+    def test_missing_marker_and_truncation_are_not_negative_evidence(self):
+        with patch.object(scope.time, 'monotonic', side_effect=[0, 1, 7]), \
+                patch.object(scope.time, 'sleep'), self.assertRaisesRegex(scope.vpn.Failure, 'marker'):
+            scope.read_phase(pcap(fixture(b'old')), b'new')
+        stream = pcap(b'old', b'new')
+        stream.getbuffer()[36:40] = struct.pack('<I', 20)
+        with self.assertRaisesRegex(scope.vpn.Failure, 'truncated'):
+            scope.read_phase(stream, b'new')
+
+    def test_netsim_wifi_direct_and_control_traffic(self):
+        beacon = RADIO + b'\x80' + bytes(23)
+        ack = RADIO + b'\xd4' + bytes(9)
+        null = RADIO + b'\xc8\x01' + bytes(24)
+        arp = RADIO + QOS + SNAP + b'\x08\x06' + bytes(28)
+        ipv6 = RADIO + QOS + SNAP + b'\x86\xdd' + bytes(40)
+        stream = pcap(wifi(), wifi(b'first'), beacon, ack, null, arp, ipv6, wifi(b'second'), link=127)
+        self.assertTrue(scope.read_phase(stream, b'first'))
+        self.assertFalse(scope.read_phase(stream, b'second'))
+
+    def test_invalid_wifi_frames_cannot_hide_a_direct_syn(self):
+        for end in (4, 13, 14, 25, 38, 39, 45, 46, 47, 66, 86):
+            with self.subTest(end=end), self.assertRaises(scope.vpn.Failure):
+                scope.read_phase(pcap(wifi()[:end], wifi(b'end'), link=127), b'end')
+        # Radiotap version, length and bitmap, reserved subtype, protected,
+        # four-address, fragmented, aggregated, bad SNAP, IPv4 and TCP headers.
+        for offset, value in [(0, 1), (2, 12), (4, 0), (13, 0x38), (14, 0x41),
+                              (14, 3), (35, 1), (37, 128), (39, 0), (47, 0), (79, 0)]:
+            bad = bytearray(wifi())
+            bad[offset] = value
+            with self.subTest(offset=offset, value=value), self.assertRaises(scope.vpn.Failure):
+                scope.read_phase(pcap(bad, wifi(b'end'), link=127), b'end')
+        with self.assertRaises(scope.vpn.Failure):
+            scope.read_phase(pcap(wifi(b'end'), link=105), b'end')
+
+    def test_isolation_precedes_any_guest_access(self):
+        with patch.object(scope.vpn, 'isolation', side_effect=scope.vpn.Failure('unsafe')), \
+                patch.object(scope.vpn, 'emulator') as emulator, self.assertRaises(scope.vpn.Failure):
+            scope.run(None)
+        emulator.assert_not_called()
+
+    def scenario(self, *, extra=False, omit=False, direct=True, shell=True):
+        server = SimpleNamespace(nonce=b'test', hits=[])
+        results = []
+
+        def probe(nonce, expect):
+            self.assertEqual(nonce, 'test')
+            results.append(expect)
+            if expect == 'allow' and not omit:
+                server.hits.extend(scope.BOTH)
+            if extra and len(results) == 3:
+                server.hits.append(scope.vpn.IPV4)
+
+        def http(address, nonce):
+            self.assertEqual(nonce, server.nonce)
+            if shell:
+                server.hits.append(address)
+
+        with patch.multiple(scope.vpn, http=http, shell=lambda *a, **k: None,
+                            active=lambda _: None, wait_ui=lambda *a: None, tap=lambda _: None), \
+                patch.object(scope.probe, 'check', probe), patch.object(scope, 'connect'), \
+                patch.object(scope, 'probe_uid', return_value='10121'), \
+                patch.object(scope, 'boundary', side_effect=[False, True, False, direct, False]), \
+                patch.object(scope, 'set_exclusion') as policy, redirect_stdout(StringIO()):
+            scope.exercise(server, None, '10121')
+        self.assertEqual(results, ['deny', 'allow', 'deny', 'allow'])
+        self.assertEqual([call.args for call in policy.call_args_list],
+                         [(True, '10121'), (False, '10121')])
+
+    def test_route_controls(self):
+        self.scenario()
+        for case, message in [({'extra': True}, 'probe SOCKS'), ({'omit': True}, 'probe SOCKS'),
+                              ({'direct': False}, 'direct IPv4'), ({'shell': False}, 'shell SOCKS')]:
+            with self.subTest(case=case), self.assertRaisesRegex(scope.vpn.Failure, message):
+                self.scenario(**case)
+
+
 if __name__ == '__main__':
     main()
+    unittest.main()
