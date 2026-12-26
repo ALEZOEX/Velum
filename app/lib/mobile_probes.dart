@@ -168,7 +168,9 @@ class MobileProbes extends ChangeNotifier {
   }
 
   void _clientChanged() {
-    if (!running && _results.isEmpty) return;
+    // Another listener may already have pruned the shared history.
+    // Recommendations belong to this page and still need validation.
+    if (!running && _results.isEmpty && _latest.isEmpty) return;
     final current = _targets(client.profiles);
     _results.removeWhere((address, _) => !current.contains(address));
     if (!running && _latest.isEmpty) return;
