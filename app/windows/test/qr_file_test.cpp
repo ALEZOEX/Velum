@@ -12,7 +12,10 @@ namespace fs = std::filesystem;
 int main() {
   const auto dir = fs::temp_directory_path() /
                    ("velum-qr-" + std::to_string(GetCurrentProcessId()));
-  if (!fs::create_directory(dir)) return 1;
+  if (!fs::create_directory(dir)) {
+    std::cerr << "Fixture directory already exists\n";
+    return 1;
+  }
   struct Cleanup {
     fs::path path;
     ~Cleanup() { fs::remove_all(path); }
@@ -24,15 +27,25 @@ int main() {
   // Only test bounded handle reads. PNG decoding is covered by Flutter.
   const std::string bytes(64, 'x');
   std::ofstream(file, std::ios::binary) << bytes;
-  const auto actual = ReadLocalQrFile(file.u8string());
-  if (std::string(actual.begin(), actual.end()) != bytes) return 2;
+  QrFileError error;
+  const auto fail = [&](const char* step, int code) {
+    std::cerr << "Failed check " << step << " (reader " << error.stage
+              << ", status 0x" << std::hex << error.code << ")\n";
+    return code;
+  };
+  const auto actual = ReadLocalQrFile(file.u8string(), &error);
+  if (std::string(actual.begin(), actual.end()) != bytes) {
+    return fail("ordinary local file", 2);
+  }
   for (const auto& invalid : {file.filename(), folder / "." / file.filename(),
                               folder / ".." / "source" / file.filename()}) {
-    if (!ReadLocalQrFile(invalid.u8string()).empty()) return 8;
+    if (!ReadLocalQrFile(invalid.u8string(), &error).empty()) {
+      return fail("relative or dot path", 8);
+    }
   }
   const auto other = dir / "test.txt";
   if (!fs::copy_file(file, other) || !ReadLocalQrFile(other.u8string()).empty()) {
-    return 9;
+    return fail("wrong extension", 9);
   }
 
   const auto link = dir / "link.png";
@@ -47,15 +60,24 @@ int main() {
   }
   if (!ReadLocalQrFile(link.u8string()).empty() ||
       !ReadLocalQrFile((parent / file.filename()).u8string()).empty()) {
-    return 4;
+    return fail("link rejection", 4);
   }
   auto stream = file;
   stream += L":extra.png";
-  if (!(std::ofstream(stream, std::ios::binary) << bytes)) return 5;
-  if (!ReadLocalQrFile(stream.u8string()).empty()) return 5;
+  if (!(std::ofstream(stream, std::ios::binary) << bytes)) {
+    return fail("stream fixture", 5);
+  }
+  if (!ReadLocalQrFile(stream.u8string(), &error).empty()) {
+    return fail("stream rejection", 5);
+  }
   fs::resize_file(file, 8 * 1024 * 1024);
-  if (ReadLocalQrFile(file.u8string()).size() != 8 * 1024 * 1024) return 6;
+  if (ReadLocalQrFile(file.u8string(), &error).size() != 8 * 1024 * 1024) {
+    return fail("exact size limit", 6);
+  }
   fs::resize_file(file, 8 * 1024 * 1024 + 1);
-  if (!ReadLocalQrFile(file.u8string()).empty()) return 7;
+  if (!ReadLocalQrFile(file.u8string(), &error).empty() ||
+      std::string(error.stage) != "size") {
+    return fail("oversized file", 7);
+  }
   return 0;
 }
