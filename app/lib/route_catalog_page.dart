@@ -115,11 +115,15 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
   }
 
   void showResult(RouteDataset entry) {
+    final result = error ?? 'Набор установлен и проверен.';
+    _showMessage('${entry.title} — $result');
+  }
+
+  void _showMessage(String message) {
     if (mounted && ModalRoute.isCurrentOf(context) == true) {
-      final result = error ?? 'Набор установлен и проверен.';
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('${entry.title} — $result')));
+        ..showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
@@ -172,7 +176,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
   // Each successful write returns new RouteDataset instances. Rebind by ID
   // only if the approval still refers to exactly the same revision.
   Future<void> importFiles() async {
-    if (loading || batching || selection != null) return;
+    if (loading || batching) return;
     FocusScope.of(context).unfocus();
     final client = widget.client;
     final session = client.diagnosticSession;
@@ -219,6 +223,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
         results
           ..clear()
           ..add('Все наборы из файла уже установлены.');
+        if (selection != null) _showMessage(results.single);
         return;
       }
       final accepted = await showDialog<bool>(
@@ -229,6 +234,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       if (accepted != true || !current()) return;
       if (!identical(catalog, client.datasets)) throw changed;
       setState(() {
+        selection = null;
         error = null;
         results.clear();
         stop = false;
@@ -269,6 +275,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
           );
         }
         error = failure.message;
+        if (selection != null) _showMessage(failure.message);
       }
     } finally {
       if (mounted && _fileImport == operation) {
@@ -686,15 +693,14 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     appBar: AppBar(
       title: const Text('Геобазы'),
       actions: [
-        if (selection == null)
-          SizedBox.square(
-            dimension: 48,
-            child: IconButton(
-              tooltip: 'Импорт геобаз из файла',
-              onPressed: loading ? null : importFiles,
-              icon: const Icon(Icons.file_open_outlined),
-            ),
+        SizedBox.square(
+          dimension: 48,
+          child: IconButton(
+            tooltip: 'Импорт геобаз из файла',
+            onPressed: loading ? null : importFiles,
+            icon: const Icon(Icons.file_open_outlined),
           ),
+        ),
         SizedBox.square(
           dimension: 48,
           child: IconButton(
@@ -721,7 +727,9 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
             minimum: const EdgeInsets.all(12),
             child: FilledButton(
               style: FilledButton.styleFrom(minimumSize: const Size.square(48)),
-              onPressed: selection!.isEmpty ? null : downloadRequired,
+              onPressed: loading || selection!.isEmpty
+                  ? null
+                  : downloadRequired,
               child: Text('Скачать выбранные (${selection!.length})'),
             ),
           ),

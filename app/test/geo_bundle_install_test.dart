@@ -130,6 +130,53 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('manual selection survives cancelling the picker and consent', (
+    tester,
+  ) async {
+    final catalog = _Catalog()..pick = () async => null;
+    await catalog.open(tester);
+    await tester.tap(find.byTooltip('Выбрать наборы'));
+    await tester.pumpAndSettle();
+    final first = find.byKey(const ValueKey(_first));
+    await tester.tap(first.hitTestable());
+    await tester.pumpAndSettle();
+
+    void checkSelection() {
+      expect(tester.widget<CheckboxListTile>(first).value, isTrue);
+      expect(find.text('Скачать выбранные (1)'), findsOneWidget);
+      expect(find.byTooltip('Отменить выбор').hitTestable(), findsOneWidget);
+      expect(_import.hitTestable(), findsOneWidget);
+      expect(catalog.writes, isEmpty);
+    }
+
+    checkSelection();
+    await tester.tap(_import);
+    await tester.pumpAndSettle();
+    expect(catalog.picks, 1);
+    checkSelection();
+
+    catalog.pick = () async => _bundle(corrupt: true);
+    await tester.tap(_import);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Файл не совпадает'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    checkSelection();
+
+    catalog.pick = () async => _bundle();
+    await tester.tap(_import);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Установить (2)').hitTestable(), findsOneWidget);
+    expect(catalog.writes, isEmpty);
+    await _tap(tester, 'Отмена');
+    checkSelection();
+
+    await tester.tap(find.byTooltip('Отменить выбор'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Выбрать наборы').hitTestable(), findsOneWidget);
+    expect(_import.hitTestable(), findsOneWidget);
+  });
+
   testWidgets('cancelling the preview leaves both datasets untouched', (
     tester,
   ) async {
