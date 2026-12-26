@@ -70,3 +70,36 @@ func TestDirectExclusionsFollowTrafficRulesWithoutChangingDNSOrTUN(t *testing.T)
 		t.Errorf("direct exclusions must stay inside TUN: %#v", tun)
 	}
 }
+
+func TestDNSIPv6AuthorityBeforeApplyingRoutes(t *testing.T) {
+	// In a URL, the final IPv6 component must not be interpreted as a
+	// port on a different resolver. A bare address remains supported.
+	for _, platform := range []string{"android", "linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			settings := profile.ConnectionSettings{RouteMode: "rules", Rules: []profile.RouteRule{
+				{Type: "domainExact", Value: "login.example.org", Action: "block"},
+				{Type: "domain", Value: "example.org", Action: "direct"},
+			}}
+			build := func(remote, direct string) (map[string]any, error) {
+				settings.DNS, settings.DirectDNS = remote, direct
+				return profile.BuildConfigForOS(map[string]any{"tag": "proxy"}, true, "", settings, platform)
+			}
+			const ambiguous = "udp://2001:db8::1:2"
+			for _, pair := range [][2]string{{ambiguous, ""}, {"", ambiguous}} {
+				if cfg, err := build(pair[0], pair[1]); err == nil || cfg != nil {
+					t.Errorf("accepted ambiguous resolver %q: %#v", pair, cfg["dns"])
+				}
+			}
+			cfg, err := build("2001:db8::1:2", "udp://[2001:db8::1]:2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			servers := cfg["dns"].(map[string]any)["servers"].([]any)
+			remote, direct := servers[0].(map[string]any), servers[1].(map[string]any)
+			if remote["server"] != "2001:db8::1:2" || remote["server_port"] != 53 ||
+				direct["server"] != "2001:db8::1" || direct["server_port"] != 2 {
+				t.Fatalf("wrong resolver endpoints: %#v", servers)
+			}
+		})
+	}
+}
