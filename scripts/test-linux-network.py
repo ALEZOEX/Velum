@@ -152,6 +152,77 @@ def dns_name(host):
     return b''.join(bytes([len(part)]) + part.encode('ascii') for part in host.split('.')) + b'\0'
 
 
+def overlap_query(label):
+    # Different questions avoid the DNS client's cache and in-flight coalescing.
+    return (b'V' + label.encode('ascii') + struct.pack('!HHHHH', 0x100, 1, 0, 0, 0)
+            + dns_name(f'overlap-{label}.velum.test') + struct.pack('!HH', 1, 1))
+
+
+class OverlapResolver(socketserver.BaseRequestHandler):
+    def handle(self):
+        query, udp = self.request
+        folder = self.server.folder
+        with (folder / 'queries').open('a') as log:
+            print(query.hex(), *self.client_address, file=log)
+        if query[12:] != overlap_query('b')[12:]:
+            return  # A deliberately expires.
+        wait_for((folder / 'release').exists)
+        answer = (query[:2] + struct.pack('!HHHHH', 0x8180, 1, 1, 0, 0) + query[12:]
+                  + b'\xc0\x0c' + struct.pack('!HHIH', 1, 1, 30, 4) + socket.inet_aton('198.19.0.2'))
+        udp.sendto(answer, self.client_address)
+
+
+def check_dns_overlap(api, folder, baseline):
+    folder = folder / 'dns-overlap'
+    receipts = folder / 'queries'
+
+    def received(label):
+        lines = receipts.read_text().splitlines()
+        index = 0 if label == 'a' else 1
+        if len(lines) <= index:
+            return False
+        data, host, port = lines[index].split()
+        query = bytes.fromhex(data)
+        assert host == '1.1.1.1' and query[12:] == overlap_query(label)[12:], lines
+        return port, query[:2]
+
+    def expired():
+        return any('exchange failed for overlap-a.velum.test' in entry['message']
+                   and 'context deadline exceeded' in entry['message'] for entry in api('logs')['entries'])
+
+    result = api('connect', {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
+                             'settings': {'dns': 'udp://1.1.1.1:5353'}})
+    assert result['state'] == 'running', result
+    target = ('192.0.2.53', 53)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as a, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as b:
+        start = time.monotonic()
+        a.sendto(overlap_query('a'), target)
+        port_a, id_a = wait_for(lambda: received('a'))
+        # The pinned core's DNS timeout is 10s. Give B half that budget after A expires.
+        time.sleep(5)
+        query = overlap_query('b')
+        b.sendto(query, target)
+        port_b, id_b = wait_for(lambda: received('b'))
+        assert port_b == port_a and id_b != id_a, 'Expected two IDs on one upstream UDP socket'
+        assert time.monotonic() - start < 10, 'B arrived too late to overlap A'
+        wait_for(expired)
+        assert time.monotonic() - start >= 9, 'A failed before its expected DNS deadline'
+        (folder / 'release').touch()
+        b.settimeout(5)
+        try:
+            answer, sender = b.recvfrom(4096)
+        except socket.timeout as error:
+            raise AssertionError('No UDP DNS answer for B after A timed out') from error
+        assert sender == target and answer[:2] == query[:2], 'Wrong sender or DNS ID for B'
+        assert answer[2:8] == struct.pack('!HHH', 0x8180, 1, 1), answer.hex()
+        assert answer[12:len(query)] == query[12:] and answer.endswith(socket.inet_aton('198.19.0.2')), answer.hex()
+        assert len(receipts.read_text().splitlines()) == 2, 'Unexpected UDP DNS retry'
+    assert api('disconnect', {})['state'] == 'disconnected'
+    wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
+    assert routing_snapshot() == baseline, 'Policy rules/routes changed after UDP DNS overlap'
+    print('PASS Hysteria2 UDP DNS: B answered on the shared socket after A timed out', flush=True)
+
+
 def geo_ipv6_probe(dataset):
     # Choose from the daemon-verified catalog so an update cannot silently
     # turn the AAAA-only match into another negative control.
@@ -776,6 +847,11 @@ def peer(folder):
             echo.receipts = folder / 'udp.log'
             servers.append(echo)
             threading.Thread(target=echo.serve_forever, daemon=True).start()
+        if (folder / 'dns-overlap').is_dir():
+            resolver = socketserver.ThreadingUDPServer(('1.1.1.1', 5353), OverlapResolver)
+            resolver.folder = folder / 'dns-overlap'
+            servers.append(resolver)
+            threading.Thread(target=resolver.serve_forever, daemon=True).start()
         dns = http.server.ThreadingHTTPServer(('1.1.1.1', 443), DoH)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(folder / 'cert.pem', folder / 'key.pem')
@@ -1058,7 +1134,7 @@ def check_reality_sni(folder, api, vision, xhttp, baseline):
 
 
 def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_geosites=(), *, import_geo_api=False,
-             example_profiles=False):
+             example_profiles=False, dns_overlap=False):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -1066,6 +1142,8 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
     run('mount', '-t', 'tmpfs', '-o', 'mode=0755', 'tmpfs', '/run')
     with tempfile.TemporaryDirectory(prefix='velum-network-') as tmp:
         folder = Path(tmp)
+        if dns_overlap:
+            (folder / 'dns-overlap').mkdir()
         if sni_only:
             (folder / 'sni-only').touch()
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', str(folder / 'key.pem'), '-out', str(folder / 'cert.pem'), '-days', '1', '-subj', '/CN=Velum network test', '-addext', 'subjectAltName=DNS:localhost,IP:198.18.0.2,IP:1.1.1.1'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1155,6 +1233,8 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
             wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
             assert routing_snapshot() == baseline, 'Policy rules/routes not restored: extra=' + str(set(routing_snapshot())-set(baseline)) + '; missing=' + str(set(baseline)-set(routing_snapshot()))
             print('PASS disconnect: TUN removed, IPv4/IPv6 policy rules restored', flush=True)
+            if dns_overlap:
+                check_dns_overlap(api, folder, baseline)
             if not import_geo_api:
                 datasets = prepare_geo(api, folder, geo_dir, game_geosites)
             if geo_dir:
@@ -1286,6 +1366,7 @@ def main(argv):
         return peer(Path(argv[1]))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--dns-overlap', action='store_true', help='check concurrent UDP DNS over Hysteria2 across a query timeout')
     parser.add_argument('--sni-only', action='store_true', help='verify Reality ClientHello SNI and HTTP delivery for Vision and XHTTP')
     parser.add_argument('--geo-dir', type=Path, help='verified offline catalog cache for real GeoIP/GeoSite packet tests')
     parser.add_argument('--import-geo-api', action='store_true',
@@ -1309,10 +1390,12 @@ def main(argv):
         parser.error('--switch-cycles must be a positive integer')
     if args.soak_cycles is not None and args.soak_cycles < 1:
         parser.error('--soak-cycles must be a positive integer')
-    if args.sni_only and (args.geo_dir or args.switch_cycles or args.soak_cycles):
-        parser.error('--sni-only cannot be combined with --geo-dir, --switch-cycles or --soak-cycles')
+    if args.sni_only and (args.dns_overlap or args.geo_dir or args.switch_cycles or args.soak_cycles):
+        parser.error('--sni-only cannot be combined with --dns-overlap, --geo-dir, --switch-cycles or --soak-cycles')
     if args.isolated:
         options = {'import_geo_api': True} if args.import_geo_api else {}
+        if args.dns_overlap:
+            options['dns_overlap'] = True
         if args.example_profiles:
             options['example_profiles'] = True
         return isolated(args.switch_cycles or 0, args.geo_dir, args.sni_only, args.soak_cycles or 0,
@@ -1327,6 +1410,9 @@ def main(argv):
     command = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork',
                '--mount-proc', '--kill-child=KILL', sys.executable, str(Path(__file__).resolve()), '--isolated']
     timeout = 90
+    if args.dns_overlap:
+        command.append('--dns-overlap')
+        timeout += 2 * API_TIMEOUT + 25  # Connect, overlapping DNS deadlines, disconnect and cleanup
     if args.sni_only:
         command.append('--sni-only')
     if args.geo_dir:
