@@ -46,6 +46,9 @@ Map<String, String> validateRouteFeeds(Object? raw, RoutingProfiles profiles) {
 }
 
 const _maxBytes = 1024 * 1024;
+const _incomplete = FormatException(
+  'Сервер вернул неполный профиль маршрутизации.',
+);
 const _tooLarge = FormatException('Профиль больше 1 МиБ.');
 // VelumClient owns the connection timeout and the overall 15-second deadline.
 const _idleTimeout = Duration(seconds: 10);
@@ -68,8 +71,10 @@ Future<String> readRoutingResponse(
   int code,
   Stream<List<int>> stream, {
   int contentLength = -1,
+  bool hasRange = false,
+  bool decompressed = false,
 }) async {
-  if (code != HttpStatus.ok || contentLength > _maxBytes) {
+  if (code != HttpStatus.ok || hasRange || contentLength > _maxBytes) {
     // Don't drain an untrusted, potentially unbounded error response.
     await _transport(() => stream.listen(null).cancel());
     if (code == HttpStatus.notModified) {
@@ -84,6 +89,7 @@ Future<String> readRoutingResponse(
             : 'Сервер вернул HTTP $code.',
       );
     }
+    if (hasRange) throw _incomplete;
     throw _tooLarge;
   }
 
@@ -98,6 +104,9 @@ Future<String> readRoutingResponse(
     return true;
   });
   if (!complete) throw _tooLarge;
+  if (!decompressed && contentLength >= 0 && bytes.length != contentLength) {
+    throw _incomplete;
+  }
   try {
     return utf8.decode(bytes.takeBytes());
   } on FormatException {
@@ -107,16 +116,31 @@ Future<String> readRoutingResponse(
 
 Future<String> fetchRoutingSource(HttpClient http, Uri url) async {
   final source = routeFeedUrl(url.toString());
-  final (response, status, length) = await _transport(() async {
-    final request = await http.getUrl(source);
-    request.followRedirects = false;
-    try {
-      final response = await request.close().timeout(_idleTimeout);
-      return (response, response.statusCode, response.contentLength);
-    } on TimeoutException {
-      request.abort();
-      rethrow;
-    }
-  });
-  return readRoutingResponse(status, response, contentLength: length);
+  final (response, status, length, hasRange, decompressed) = await _transport(
+    () async {
+      final request = await http.getUrl(source);
+      request.followRedirects = false;
+      try {
+        final response = await request.close().timeout(_idleTimeout);
+        return (
+          response,
+          response.statusCode,
+          response.contentLength,
+          response.headers[HttpHeaders.contentRangeHeader] != null,
+          response.compressionState ==
+              HttpClientResponseCompressionState.decompressed,
+        );
+      } on TimeoutException {
+        request.abort();
+        rethrow;
+      }
+    },
+  );
+  return readRoutingResponse(
+    status,
+    response,
+    contentLength: length,
+    hasRange: hasRange,
+    decompressed: decompressed,
+  );
 }
