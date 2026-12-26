@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'geo_file_picker.dart';
 import 'live_routes.dart';
 import 'route_catalog_page.dart';
 import 'route_dialogs.dart';
@@ -24,6 +25,7 @@ class ArenaRouting extends StatefulWidget {
 class _ArenaRoutingState extends State<ArenaRouting> {
   VelumClient get client => widget.client;
   bool saving = false;
+  bool pickingProfile = false;
   bool get locked =>
       saving ||
       client.busy ||
@@ -508,8 +510,20 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     );
   }
 
-  Future<void> profileAction(String action) async {
+  Future<void> profileAction(String selection) async {
+    if (!mounted || pickingProfile) return;
+    final fromFile = selection == 'importFile';
+    final action = fromFile ? 'import' : selection;
     final before = profiles;
+    final owner = client;
+    bool current() =>
+        mounted &&
+        identical(client, owner) &&
+        identical(source, client.settings) &&
+        before == profiles &&
+        !locked &&
+        (ModalRoute.of(context)?.isCurrent ?? true);
+
     final active = before.active;
     if (action == 'subscribe') return fetchPolicy(before);
     if (action == 'export') return exportRouteProfile(context, active);
@@ -569,24 +583,51 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     }
     RouteProfile? imported;
     if (action == 'import') {
+      if (!current()) return;
       late RoutingImportPreview preview;
-      final accepted = await routeText(
-        context,
-        'Импорт профиля',
-        'JSON или ссылка',
-        lines: 5,
-        info: 'Вставьте профиль Velum, Happ или INCY. Профиль сохранится без активации.',
-        action: 'Продолжить',
-        validate: (text) {
-          preview = previewRoutingImport(
-            text,
-            android: client.androidVpn,
-            catalog: client.routeCatalog,
+      String validate(String text) {
+        preview = previewRoutingImport(
+          text,
+          android: owner.androidVpn,
+          catalog: owner.routeCatalog,
+        );
+        return text;
+      }
+
+      if (fromFile) {
+        final String? text;
+        setState(() => pickingProfile = true);
+        try {
+          text = await pickRoutingProfileFile(android: client.androidVpn);
+        } on FormatException catch (error) {
+          if (current()) message(error.message);
+          return;
+        } finally {
+          if (mounted) setState(() => pickingProfile = false);
+        }
+        if (!current() || text == null) return;
+        try {
+          validate(text);
+        } on FormatException {
+          // Rule errors may contain private identifiers from the file.
+          message(
+            'Проверьте JSON профиля и установите нужные наборы в разделе «Геобазы».',
           );
-          return text;
-        },
-      );
-      if (accepted == null || !mounted) return;
+          return;
+        }
+      } else {
+        final accepted = await routeText(
+          context,
+          'Импорт профиля',
+          'JSON или ссылка',
+          lines: 5,
+          info: 'Вставьте профиль Velum, Happ или INCY. Профиль сохранится без активации.',
+          action: 'Продолжить',
+          validate: validate,
+        );
+        if (accepted == null || !current()) return;
+      }
+      if (!mounted) return;
       final review = preview.review;
       if (review != null &&
           !await reviewExternalRules(
@@ -597,7 +638,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           )) {
         return;
       }
-      if (!mounted || locked || before != profiles) return;
+      if (!mounted || !current()) return;
       imported = preview.profile;
     }
     final rename = action == 'rename';
@@ -632,6 +673,20 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       },
     );
     if (name == null) return;
+    if (imported != null) {
+      if (!current()) return;
+      // The installed datasets may have changed during review.
+      try {
+        routeRules(
+          imported.rules,
+          android: client.androidVpn,
+          catalog: client.routeCatalog,
+        );
+      } on FormatException {
+        message('Проверьте доступность нужных наборов в разделе «Геобазы».');
+        return;
+      }
+    }
     final next = switch (action) {
       'import' => before.add(imported!.copyWith(name: name)),
       'rename' => before.update(active.copyWith(name: name)),
@@ -686,6 +741,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
               ),
               PopupMenuButton<String>(
                 tooltip: 'Действия с профилем',
+                enabled: !pickingProfile,
                 onSelected: profileAction,
                 itemBuilder: (_) => [
                   for (final entry in const {
@@ -694,6 +750,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                     'copy': 'Дублировать',
                     'lan': 'Добавить Bypass LAN',
                     'import': 'Импорт JSON или ссылки',
+                    'importFile': 'Импорт из файла',
                     'export': 'Экспорт JSON',
                     'subscribe': 'Подписка на правила',
                     'share': 'Экспорт в Happ / INCY',

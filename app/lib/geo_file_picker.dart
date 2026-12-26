@@ -1,20 +1,38 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 
-const _maxBytes = 2 * 1024 * 1024;
+const _profileLimit = 1024 * 1024;
 const _invalidFile = FormatException(
   'Не удалось прочитать файл. Выберите локальный файл .json до 2 МиБ.',
 );
 
-Future<Uint8List?> pickGeoFile({required bool android}) async {
+Future<Uint8List?> pickGeoFile({required bool android}) =>
+    _pickLocalJson(android, 2 * 1024 * 1024);
+
+Future<String?> pickRoutingProfileFile({required bool android}) async {
+  try {
+    final bytes = await _pickLocalJson(android, _profileLimit);
+    if (bytes == null) return null;
+    final text = utf8.decode(bytes);
+    if (text.trimLeft().startsWith('{')) return text;
+  } on FormatException {
+    // Don't expose the decoder's input or the underlying picker error.
+  }
+  throw const FormatException(
+    'Выберите локальный файл профиля .json в UTF-8 до 1 МиБ.',
+  );
+}
+
+Future<Uint8List?> _pickLocalJson(bool android, int maxBytes) async {
   try {
     if (android) {
       final bytes = await const MethodChannel('app.velum/vpn')
           .invokeMethod<Uint8List>('pickGeo');
       if (bytes == null) return null;
-      if (bytes.isEmpty || bytes.length > _maxBytes) throw _invalidFile;
+      if (bytes.isEmpty || bytes.length > maxBytes) throw _invalidFile;
       return bytes;
     }
 
@@ -24,14 +42,14 @@ Future<Uint8List?> pickGeoFile({required bool android}) async {
       ],
     );
     if (selection == null) return null;
-    return await _readLocalFile(selection.path);
+    return await _readLocalFile(selection.path, maxBytes);
   } catch (_) {
     // Platform and filesystem errors may contain private paths or provider data.
     throw _invalidFile;
   }
 }
 
-Future<Uint8List> _readLocalFile(String path) async {
+Future<Uint8List> _readLocalFile(String path, int maxBytes) async {
   final file = File(path);
   if (!file.isAbsolute ||
       !path.toLowerCase().endsWith('.json') ||
@@ -55,7 +73,7 @@ Future<Uint8List> _readLocalFile(String path) async {
   if (stat.type != FileSystemEntityType.file ||
       (!Platform.isWindows && (stat.mode & 0xf000) != 0x8000) ||
       stat.size <= 0 ||
-      stat.size > _maxBytes) {
+      stat.size > maxBytes) {
     throw _invalidFile;
   }
 
