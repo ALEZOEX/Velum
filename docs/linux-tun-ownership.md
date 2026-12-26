@@ -90,6 +90,12 @@ signal request, with its spawning OS thread pinned for its lifetime. The
 supervisor deliberately has no Pdeathsig. Pipe-draining waits are bounded even
 if a stopped orphan core holds inherited log pipes.
 
+The daemon closes the supervisor's input pipe before sending SIGINT.
+EOF cancels the work context. Signal handlers stay registered until the
+supervisor has waited for the child and finished journal cleanup, so SIGINT
+or a service-wide SIGTERM during that interval cannot restore the default
+termination action. SIGKILL still requires independent recovery.
+
 | Event | Recovery |
 | --- | --- |
 | Disconnect / SIGTERM | Supervisor stops the core, closes the TUN and cleans exact journal objects. Repeated disconnect is a no-op. |
@@ -161,7 +167,14 @@ lost ACK, definite EEXIST, modified identities, exclusive duplicate rejection,
 corrupt journal, unmarked residual refusal, core SIGKILL, daemon SIGTERM/SIGKILL,
 separate recovery after simultaneous supervisor/core death, live-core lease,
 and reconnection. Snapshots include complete IPv4/IPv6 rules and all route tables;
-foreign VPN sentinels at priorities9000/table2022 survive.
+foreign VPN sentinels at priority 9000 and table 2022 survive.
+
+CI runs `scripts/test-linux-network.py --switch-cycles 2 --soak-cycles 10`
+with pinned GeoIP and GeoSite fixtures. Each extra cycle opens Vision,
+switches to XHTTP, verifies traffic in both cases and disconnects. The
+fixture checks for orphaned children, zombies and new open file descriptors
+in the idle daemon. The initial reference is taken after a full warm-up.
+Use a higher cycle count for long runs. Memory deltas are observations.
 
 Data-plane tests confirm IPv4/IPv6 TCP and UDP/TCP DNS interception via a local
 SOCKS fixture. A separate two-namespace test confirms actual Hysteria2, Reality +

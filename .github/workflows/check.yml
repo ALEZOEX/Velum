@@ -108,8 +108,8 @@ jobs:
       - name: Stage pinned GeoIP and GeoSite fixtures before isolation
         working-directory: daemon
         run: go run ./internal/geofixture "$RUNNER_TEMP/velum-geo"
-      - name: Full dual-stack data plane, ordered routes, DNS, Vision and XHTTP
-        run: python3 scripts/test-linux-network.py --switch-cycles 2 --geo-dir "$RUNNER_TEMP/velum-geo" > network.log 2>&1
+      - name: Dual-stack traffic, DNS, Vision, XHTTP and cleanup after repeated switches
+        run: python3 -IB scripts/test-linux-network.py --switch-cycles 2 --soak-cycles 10 --geo-dir "$RUNNER_TEMP/velum-geo" > network.log 2>&1
       - name: Check positive and negative Reality SNI with Vision and XHTTP
         run: python3 -I scripts/test-linux-network.py --sni-only
       - name: Verify the independent output guard inside disposable namespaces
