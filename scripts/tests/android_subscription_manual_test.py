@@ -90,7 +90,7 @@ class ManualTests(unittest.TestCase):
                           'Проверить ответ подписки', 'Проверить', 'Сохранить'])
         lab.ui.assert_any_call(lab.SCHEDULE['NOTICE'], timeout=60)
         self.assertEqual(lab.control.call_args_list.count(call(*lab.SCHEDULE['SUMMARY'])), 2)
-        warning = call('После сохранения серверов станет меньше.')
+        warning = call('После сохранения серверов станет меньше — 2 вместо 188.')
         self.assertEqual(lab.control.call_args_list.count(warning), 2)
         self.assertEqual(lab.UPGRADE['launch'].call_args_list, [call('South188'), call('North001')])
         self.assertEqual(lab.UPGRADE['guard'].call_args_list, [call(installed=True)] * 3)

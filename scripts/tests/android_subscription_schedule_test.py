@@ -110,7 +110,7 @@ class ScheduleTests(unittest.TestCase):
         lab.control.assert_any_call(lab.NOTICE)
         lab.HTTPS['wait_subscription'].assert_called_once_with(188)
         lab.control.assert_any_call(*lab.SUMMARY)
-        lab.control.assert_any_call('После сохранения серверов станет меньше.')
+        lab.control.assert_any_call('После сохранения серверов станет меньше — 2 вместо 188.')
         lab.tap.assert_any_call('Отмена')
         self.assertNotIn(call('Обновить'), lab.tap.call_args_list)
 

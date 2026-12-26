@@ -89,7 +89,7 @@ def compare(server, small, expected):
     tap(check)
     x, y = LAB['control_center'](control(*SUMMARY))
     shell(f'input swipe {x} {y} {x} {y // 3} 400')
-    control('После сохранения серверов станет меньше.')
+    control('После сохранения серверов станет меньше — 2 вместо 188.')
     consumed(server)
     require(snapshot(COUNT - 1, COUNT, ERROR) == expected, 'Preview modified subscription')
     tap(control('Отмена'))
