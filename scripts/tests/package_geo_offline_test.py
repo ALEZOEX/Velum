@@ -100,6 +100,19 @@ class OfflineGeoTest(unittest.TestCase):
                         package(self.bundle, self.license, self.output)
                     self.assertFalse(self.output.exists())
 
+    def test_rules_cannot_be_shadowed_or_augmented(self):
+        name = next(iter(GEO['PROFILES']))
+        original = GEO['offline_file'](name)
+        for extra in (b'"rules":[]', b'"exclusions":["example.invalid"]', b'"name":""'):
+            def modified_file(path):
+                return b'{' + extra + b',' + original[1:] if path == name else GEO['offline_file'](path)
+
+            with self.subTest(extra=extra), patch.dict(
+                package.__globals__, {'offline_file': modified_file}
+            ), self.assertRaises(ValueError):
+                package(self.bundle, self.license, self.output)
+            self.assertFalse(self.output.exists())
+
     def test_missing_profile_dependency(self):
         _, pins = GEO['catalog']()
         index = list(pins).index('geosite:riot')

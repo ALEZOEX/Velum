@@ -84,6 +84,12 @@ def offline_file(name):
 
 
 def verify_profiles(files, pins):
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(pairs) != len(fields):
+            raise ValueError('Duplicate routing profile field')
+        return fields
+
     for name, sites in PROFILES.items():
         rules = [{'type': 'geosite', 'value': site, 'action': 'proxy'} for site in sites]
         rules.append({'type': 'geoip', 'value': 'ru', 'action': 'direct'})
@@ -91,9 +97,11 @@ def verify_profiles(files, pins):
             dependency = f"{rule['type']}:{rule['value']}"
             if dependency not in pins:
                 raise ValueError(f'{name} requires {dependency}')
-        profile = json.loads(files[name].decode('utf-8'))
-        if (not isinstance(profile, dict) or profile.get('format') != 'velum-routing'
-                or profile.get('routeMode') != 'rules' or profile.get('rules') != rules):
+        profile = json.loads(files[name].decode('utf-8'), object_pairs_hook=unique_fields)
+        if (not isinstance(profile, dict) or set(profile) != {'format', 'name', 'routeMode', 'rules'}
+                or not isinstance(profile['name'], str) or not profile['name'].strip()
+                or profile['format'] != 'velum-routing' or profile['routeMode'] != 'rules'
+                or profile['rules'] != rules):
             raise ValueError(f'Unexpected routing profile in {name}')
 
 
