@@ -222,11 +222,13 @@ Iterable<_GroupLink> _recordLinks(_Object raw) sync* {
   _require(count > 0 && items.length - count <= 2);
   final tags = <String>{};
   for (final extra in items.skip(count)) {
-    final item = _fields(extra, 'tag protocol settings');
-    _require(
-      ['freedom', 'blackhole'].contains(item['protocol']) &&
-          (item['settings'] == null || (item['settings'] as Map).isEmpty),
-    );
+    final item = _fields(extra, 'tag protocol settings streamSettings mux');
+    _require(['freedom', 'blackhole'].contains(item['protocol']));
+    // Empty StreamConfig defaults to TCP and empty MuxConfig stays disabled.
+    for (final key in ['settings', 'streamSettings', 'mux']) {
+      final value = item[key];
+      _require(value == null || value is _Object && value.isEmpty);
+    }
     if (count > 1) {
       final tag = _text(item['tag']).trim();
       _require(tag.isEmpty || tags.add(tag));
