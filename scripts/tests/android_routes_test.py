@@ -129,12 +129,13 @@ class RoutesTest(unittest.TestCase):
             with self.assertRaises(Failure):
                 routes.witness(observed.copy, {key}, blocked, lambda: observed.update(delta))
 
-    def exercise(self, rules, denial=b'RESET\n', leak=False, geo=False, geo_leak=False):
+    def exercise(self, rules, denial=b'RESET\n', leak=False, geo=False, geo_leak=False,
+                 ip_leak=None, isolation=None, tunnels=(b'tun0',)):
         domains = DOMAINS
         blocked_names = {'sub.route.test'}
         if geo:
             peer = runpy.run_path(str(routes.HERE / 'test-android-route-peer.py'))
-            peer['enable_geo']()
+            geo = peer['enable_geo']()
             domains = peer['DOMAINS']
             blocked_names.update(('store.epicgames.com', 'epicgames-download1.akamaized.net'))
         observed = Counter()
@@ -152,9 +153,10 @@ class RoutesTest(unittest.TestCase):
                 return b'DATA\n' + SINKS[address] + data
             host = data.split(b'Host: ')[-1].split(b'\r\n')[0].decode()
             deny = protocol == 'TCP' and (port == 18081 or host in blocked_names or
+                    (geo and address in ('2.16.21.17', '2001:470:5:5c::17')) or
                     (address in ('198.51.100.10', '2001:db8::10') and b'Host: route.test' not in data))
             if rules and deny:
-                if leak or (geo_leak and host == 'store.epicgames.com'):
+                if leak or address == ip_leak or (geo_leak and host == 'store.epicgames.com'):
                     observed[protocol, address, port] += 1
                 if isinstance(denial, Exception):
                     raise denial
@@ -162,7 +164,9 @@ class RoutesTest(unittest.TestCase):
             observed[protocol, address, port] += 1
             return b'DATA\n' + data
 
-        with patch.object(routes, 'exchange', exchange), redirect_stdout(StringIO()):
+        with (patch.object(routes, 'exchange', exchange), redirect_stdout(StringIO()),
+              patch.dict(routes.PREP['PEER'], isolation=isolation or Mock()),
+              patch.dict(routes.LAB, tunnels=Mock(return_value=tunnels))):
             routes.traffic(observed.copy, domains, rules, SINKS, geo)
         return observed
 
@@ -180,6 +184,24 @@ class RoutesTest(unittest.TestCase):
             self.assertEqual((before[key], after[key]), (8, 5))
         with self.assertRaisesRegex(Failure, 'peer counters'):
             self.exercise(True, geo=True, geo_leak=True)
+
+    def test_geoip_country_block_between_adjacent_proxy_controls(self):
+        baseline = self.exercise(False)
+        before = self.exercise(False, geo=True)
+        guard = Mock()
+        after = self.exercise(True, geo=True, isolation=guard)
+        self.assertEqual(guard.call_count, 6)
+        for match, miss in (('2.16.21.17', '2.16.22.17'), ('2001:470:5:5c::17', '2001:470:5:5d::17')):
+            for address, expected in ((match, (1, 0)), (miss, (2, 2))):
+                key = ('TCP', address, 18080)
+                self.assertNotIn(key, baseline)
+                self.assertEqual((before[key], after[key]), expected)
+            with self.assertRaisesRegex(Failure, 'peer counters'):
+                self.exercise(True, geo=True, ip_leak=match)
+        with self.assertRaisesRegex(Failure, 'VPN tunnel'):
+            self.exercise(True, geo=True, tunnels=())
+        with self.assertRaisesRegex(Failure, 'lost isolation'):
+            self.exercise(True, geo=True, isolation=Mock(side_effect=[None, Failure('lost isolation')]))
 
     def test_same_probes_before_and_after_policy(self):
         global_hits, rules_hits = self.exercise(False), self.exercise(True, b'EOF\n')

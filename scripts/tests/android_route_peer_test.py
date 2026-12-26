@@ -1,12 +1,13 @@
 """Offline route peer tests. Run inside unshare -Urn with lo up for socket tests."""
 from collections import Counter
+from io import BytesIO
 import ipaddress
 from pathlib import Path
 import runpy
 import socket
 import struct
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 lab = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'test-android-route-peer.py'))
@@ -58,6 +59,35 @@ class RoutePeerTests(unittest.TestCase):
             self.assertEqual(key[1], 'store.epicgames.com')
             self.assertTrue(reply.endswith(ipaddress.ip_address(address).packed))
         self.assertIsNone(geo['datagram'](question(name=name.replace(b'store', b'other'))))
+
+    def test_geoip_only_echoes_opted_in_tcp_metadata(self):
+        geo = runpy.run_path(lab['__file__'])
+        handler = object.__new__(geo['RoutePeer'])
+        handler.client_address = (peer.HOST, 12345)
+        allowed_ips = {'2.16.21.17', '2.16.22.17', '2001:470:5:5c::17', '2001:470:5:5d::17'}
+        for enabled in (False, True):
+            if enabled:
+                geo['enable_geo']()
+            for address in allowed_ips | {'2.16.21.18', '2001:470:5:5c::18'}:
+                ip = ipaddress.ip_address(address)
+                target = (b'\x01' if ip.version == 4 else b'\x04') + ip.packed
+                for port in (18080, 18081):
+                    dest = target + struct.pack('!H', port)
+                    self.assertIsNone(geo['datagram'](b'\0\0\0' + dest + b'line\n'))
+                    handler.rfile = BytesIO(b'\x05\x01\0\x05\x01\0' + dest + b'line\n')
+                    handler.wfile = BytesIO()
+                    handler.server = Mock()
+                    with (patch.object(geo['peer'], 'isolated', return_value=True),
+                          patch.object(socket, 'socket') as dial):
+                        handler.handle()
+                        dial.assert_not_called()
+                    allowed = enabled and port == 18080 and address in allowed_ips
+                    self.assertEqual(handler.wfile.getvalue()[3], 0 if allowed else 2)
+                    self.assertEqual(handler.wfile.getvalue()[12:], b'line\n' if allowed else b'')
+                    if allowed:
+                        handler.server.record.assert_called_once_with(('TCP', address, port))
+                    else:
+                        handler.server.record.assert_not_called()
 
     def test_udp_allowlist_and_malformed_requests(self):
         for host, address in TARGETS:
