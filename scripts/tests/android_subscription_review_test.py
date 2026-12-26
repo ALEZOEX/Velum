@@ -31,7 +31,7 @@ class ReviewTests(unittest.TestCase):
         self.enterContext(patch.object(lab, 'control', side_effect=self.control))
         self.enterContext(patch.object(lab, 'tap', side_effect=self.tap))
         self.enterContext(patch.dict(lab.HTTPS, import_url=lambda: self.request('Velum/0.2'),
-                                     hide_keyboard=Mock(), home=Mock()))
+                                     hide_keyboard=Mock(), home=Mock(), wait_subscription=Mock()))
         self.enterContext(patch.dict(lab.UPGRADE, guard=Mock(), launch=Mock()))
         self.enterContext(patch.dict(lab.X, select_by_sni=Mock()))
         self.snapshot = self.enterContext(patch.object(lab, 'snapshot', side_effect=[
@@ -77,6 +77,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.shell.call_args_list.count(call('input text Fixture/1.0')), 2)
         self.assertEqual(self.shell.call_args_list.count(call('input swipe 100 400 100 133 400')), 2)
         lab.UPGRADE['launch'].assert_called_once_with('South188')
+        self.assertEqual(lab.HTTPS['wait_subscription'].call_args_list, [call(2)] * 3 + [call(188)])
 
     def test_stale_preview_without_a_fresh_request_fails(self):
         lab.tap.side_effect = None

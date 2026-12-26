@@ -30,7 +30,7 @@ def fetch(server, small, button):
 
 
 def review(server, small, expected, *, save):
-    control(HTTPS['TITLE'], f'Серверы · {COUNT}')
+    HTTPS['wait_subscription'](COUNT)
     control(SCHEDULE['NOTICE'])
     tap(control('Проверить ответ подписки'))
     fetch(server, small, control('Проверить'))
@@ -40,7 +40,7 @@ def review(server, small, expected, *, save):
     consumed(server)
     require(snapshot(COUNT - 1, COUNT, ERROR) == expected, 'Preview modified subscription')
     tap(control('Сохранить' if save else 'Отмена'))
-    control(HTTPS['TITLE'], f'Серверы · {2 if save else COUNT}')
+    HTTPS['wait_subscription'](2 if save else COUNT)
     if not save:
         control(SCHEDULE['NOTICE'])
     HTTPS['home'](FIRST if save else LAST)
@@ -57,7 +57,7 @@ def exercise(server, small):
     expected = rows, dict(sub, error=ERROR)
 
     tap(ui('Подписки', LAST, 'Подключить VPN', unique=True))
-    control(HTTPS['TITLE'], f'Серверы · {COUNT}')
+    HTTPS['wait_subscription'](COUNT)
     fetch(server, small, control('Обновить'))
     # The card and a transient SnackBar can both show the same warning.
     ui(SCHEDULE['NOTICE'], timeout=60)

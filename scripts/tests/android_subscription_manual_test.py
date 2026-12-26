@@ -31,7 +31,8 @@ class ManualTests(unittest.TestCase):
         for func in (lab.X['check_store'], lab.SCHEDULE['stop']):
             self.enterContext(patch.dict(func.__globals__, shell=self.shell))
         self.enterContext(patch.dict(lab.X, select_by_sni=self.select))
-        self.enterContext(patch.dict(lab.HTTPS, import_url=self.request, home=Mock()))
+        self.enterContext(patch.dict(lab.HTTPS, import_url=self.request, home=Mock(),
+                                     wait_subscription=Mock()))
         self.enterContext(patch.dict(lab.UPGRADE, guard=Mock(), launch=Mock()))
         self.enterContext(patch.object(lab, 'ui', return_value='Подписки'))
         self.enterContext(patch.object(lab, 'control', side_effect=self.control))
@@ -83,6 +84,7 @@ class ManualTests(unittest.TestCase):
     def test_manual_warning_cancel_restart_and_approve(self):
         self.exercise()
         self.assertEqual(self.requests, [188, 2, 2, 2])
+        self.assertEqual(lab.HTTPS['wait_subscription'].call_args_list, [call(188)] * 4 + [call(2)])
         self.assertEqual([c.args[0] for c in lab.tap.call_args_list if c.args[0] != 'Подписки'],
                          ['Обновить', 'Проверить ответ подписки', 'Проверить', 'Отмена',
                           'Проверить ответ подписки', 'Проверить', 'Сохранить'])

@@ -74,7 +74,7 @@ def wait_for_refresh(server, expected):
 
 def compare(server, small, expected):
     tap(ui('Подписки', LAST, 'Подключить VPN', unique=True))
-    control(HTTPS['TITLE'], f'Серверы · {COUNT}')
+    HTTPS['wait_subscription'](COUNT)
     control(NOTICE)
     tap(control('Проверить ответ подписки'))
     tap(control())

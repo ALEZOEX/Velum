@@ -169,10 +169,23 @@ def snapshot(selected, count, error='', *, agent=DEFAULT_AGENT):
     return rows, sub
 
 
+def wait_subscription(count):
+    # This fixture has one subscription. Flutter may expose the count button
+    # separately from its title, but both must be present in the same dump.
+    expected = f'Серверы · {count}'
+    for nodes in X['app_screens']():
+        lines = [line for node in nodes for line in X['label_lines'](node)]
+        if TITLE in lines and expected in lines:
+            require(lines.count(TITLE) == 1
+                    and sum(line.startswith('Серверы · ') for line in lines) == 1,
+                    'Ambiguous subscription details')
+            return
+    raise LAB['Failure']('Missing subscription title or expected server count')
+
+
 def refresh(current, count):
     tap(ui('Подписки', current, 'Подключить VPN', unique=True))
-    # Flutter combines the provider name and count into one multiline node.
-    X['control'](TITLE, f'Серверы · {count}')
+    wait_subscription(count)
     tap(ui('Обновить', TITLE, unique=True))
 
 
@@ -209,7 +222,7 @@ def exercise(agent):
           flush=True)
 
     refresh(SECOND, 2)
-    X['control'](TITLE, f'Серверы · {COUNT}')
+    wait_subscription(COUNT)
     home(SECOND)
     rows, updated = snapshot(1, COUNT, agent=agent)
     require(rows[:2] == initial and provider['id'] == updated['id']
@@ -228,7 +241,7 @@ def exercise(agent):
             'Stored subscription changed on restart')
     refresh(LAST, COUNT)
     ui('Обновление не удалось. Сервер вернул HTTP 503. Прежний список сохранён.', timeout=60)
-    X['control'](TITLE, f'Серверы · {COUNT}')
+    wait_subscription(COUNT)
     home(LAST)
     require(snapshot(COUNT - 1, COUNT, ERROR, agent=agent) == (rows, dict(updated, error=ERROR)),
             'Failed refresh modified the last successful snapshot')

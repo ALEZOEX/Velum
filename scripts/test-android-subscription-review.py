@@ -31,7 +31,7 @@ def consumed(server):
 
 
 def compare(server, full, before, *, save):
-    control(HTTPS['TITLE'], 'Серверы · 2')
+    HTTPS['wait_subscription'](2)
     tap(control('Проверить ответ подписки'))
     tap(control())
     require(control().get('focused') == 'true', 'Review User-Agent input has no focus')
@@ -50,7 +50,7 @@ def compare(server, full, before, *, save):
     consumed(server)
     require(snapshot(1, 2) == before, 'Preview modified saved subscription')
     tap(action)
-    control(HTTPS['TITLE'], f'Серверы · {COUNT if save else 2}')
+    HTTPS['wait_subscription'](COUNT if save else 2)
     consumed(server)
 
 

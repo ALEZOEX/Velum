@@ -90,6 +90,28 @@ class HttpsTests(unittest.TestCase):
             request.send_response.assert_called_once_with((200, 200, 503)[index])
             self.assertEqual(len(request.server.steps), 2 - index)
 
+    def test_subscription_title_and_count_share_one_dump(self):
+        title = '<node package="app.velum" content-desc="VelumLab"/>'
+        count = '<node package="app.velum" text="Серверы · 188"/>'
+        merged = '<node package="app.velum" content-desc="VelumLab&#10;Серверы · 188"/>'
+        for valid in (merged, title + count):
+            dumps = [title, count, title.replace('VelumLab', 'VelumLab2') + count,
+                     title + count.replace('188', '1880'), title + count.replace('app.velum', 'other'),
+                     valid]
+            shell = Mock(side_effect=[f'<hierarchy>{xml}</hierarchy>'.encode() for xml in dumps])
+            with self.subTest(valid=valid), patch.dict(lab.X['app_screens'].__globals__, shell=shell):
+                lab.wait_subscription(188)
+                self.assertEqual(shell.call_count, len(dumps))
+
+    def test_reject_ambiguous_subscription_details(self):
+        title = '<node package="app.velum" content-desc="VelumLab"/>'
+        count = '<node package="app.velum" text="Серверы · 2"/>'
+        for extra in (title, count, count.replace('2', '188')):
+            xml = f'<hierarchy>{title}{count}{extra}</hierarchy>'.encode()
+            with patch.dict(lab.X['app_screens'].__globals__, shell=Mock(side_effect=[xml])):
+                with self.assertRaisesRegex(Failure, 'Ambiguous'):
+                    lab.wait_subscription(2)
+
     def test_mobile_form_only_enters_agent_on_opt_in(self):
         node = {'enabled': 'true', 'bounds': '[0,200][100,300]'}
         form = """<hierarchy>
