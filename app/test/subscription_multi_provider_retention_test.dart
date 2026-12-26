@@ -151,9 +151,20 @@ void main() {
     },
   );
 
-  for (final operation in ['refresh', 'apply']) {
+  test('local duplicates do not need free slots', () async {
+    await client.importText(_row(100));
+    expect(client.profiles, hasLength(500));
+  });
+
+  for (final operation in [
+    'refresh',
+    'apply',
+    'HTTPS reimport',
+    'new HTTPS import',
+    'local import',
+  ]) {
     test(
-      'rejected 501st profile in A during $operation leaves the pending review of B usable',
+      'rejected 501st profile during $operation leaves the pending review of B usable',
       () async {
         await serve(() async {
           feeds[_b] = feeds[_b]!.reversed.toList();
@@ -161,11 +172,19 @@ void main() {
             client.subscriptions.last,
           );
           feeds[_a]!.add(_row(500));
-          final pending = operation == 'apply'
-              ? await client.previewSubscription(client.subscriptions.first)
-              : null;
+          const third = 'https://provider.invalid/c';
+          feeds[third] = [_row(500)];
           await expectLater(
-            pending == null ? client.updateSubscription(a) : pending.apply(),
+            switch (operation) {
+              'refresh' => client.updateSubscription(a),
+              'apply' => (await client.previewSubscription(
+                client.subscriptions.first,
+              )).apply(),
+              'HTTPS reimport' => client.importText(_a),
+              'new HTTPS import' => client.importText(third),
+              'local import' => client.importText('${_row(100)}\n${_row(500)}'),
+              _ => throw StateError(operation),
+            },
             throwsA(
               isA<FormatException>().having(
                 (e) => e.message,
@@ -176,6 +195,7 @@ void main() {
           );
           expect(client.profiles, hasLength(500));
           expect(client.filteredProfiles(subscriptionId: a), hasLength(188));
+          expect(client.subscriptions, hasLength(2));
           await review.apply();
           expect(
             client

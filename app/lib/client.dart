@@ -744,27 +744,29 @@ class VelumClient extends ChangeNotifier {
           } else if (subscriptions.length >= 100) {
             throw const FormatException('Лимит — 100 подписок.');
           }
+          _checkSubscriptionCapacity(id, fetched.profiles.length);
         },
       );
       lastImportSummary = fetched.subscription.importSummary;
     } else {
       final parsed = parseSubscription(payload);
-      var imported = 0;
-      await _mutate(() {
-        final identities = profiles
-            .where((p) => p.subscriptionId == null)
-            .map(parsed.identity)
-            .toSet();
-        final before = profiles.length;
-        profiles.addAll(
-          parsed.profiles.where((p) => identities.add(parsed.identity(p))),
-        );
-        imported = profiles.length - before;
-        if (profiles.length > maxProfiles) {
-          throw const FormatException('Лимит — 500 профилей.');
-        }
-      });
-      lastImportSummary = parsed.summary(imported: imported);
+      late final List<Profile> additions;
+      await _mutate(
+        () => profiles.addAll(additions),
+        validate: () {
+          final identities = profiles
+              .where((p) => p.subscriptionId == null)
+              .map(parsed.identity)
+              .toSet();
+          additions = parsed.profiles
+              .where((p) => identities.add(parsed.identity(p)))
+              .toList();
+          if (profiles.length + additions.length > maxProfiles) {
+            throw const FormatException('Лимит — 500 профилей.');
+          }
+        },
+      );
+      lastImportSummary = parsed.summary(imported: additions.length);
     }
     message = '';
     notifyListeners();
