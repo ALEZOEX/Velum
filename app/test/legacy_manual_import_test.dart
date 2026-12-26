@@ -104,7 +104,7 @@ void main() {
       final manualRows = List.generate(188, _link);
       final rows = List.generate(
         188,
-        (i) => _link(i % 2).split("#").first + "#Node-$i",
+        (i) => '${_link(i % 2).split('#').first}#Node-$i',
       );
       final http = _Feeds({
         urls.first: rows.reversed.join('\n'),
