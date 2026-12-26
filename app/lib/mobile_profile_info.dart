@@ -4,13 +4,25 @@ import 'client.dart';
 import 'wireguard.dart';
 
 /// Describe the supplied settings, not the result of a network handshake.
-String mobileTransport(Profile profile) {
+String mobileTransport(Profile profile, {bool details = false}) {
   if (profile.wireGuard) return 'WireGuard · UDP';
   final uri = Uri.parse(profile.uri);
-  final fields = uri.queryParameters;
   final parts = [profile.protocol];
-  if (uri.scheme == 'vless' || uri.scheme == 'vmess' && !isVmessJson(uri)) {
-    switch (fields['type']) {
+  if (uri.scheme == 'trojan' && !details) return profile.protocol;
+  if (const {'vless', 'vmess', 'trojan'}.contains(uri.scheme)) {
+    final fields = uri.queryParameters;
+    Object? type = fields['type'];
+    Object? security = fields['security'];
+    if (isVmessJson(uri)) {
+      try {
+        final data = decodeVmessJson(profile.uri);
+        type = data['net'];
+        security = data['tls'];
+      } on FormatException {
+        return profile.protocol;
+      }
+    }
+    switch (type) {
       case 'xhttp' || 'splithttp':
         parts.add('XHTTP');
       case null || '' || 'tcp' || 'raw':
@@ -19,12 +31,30 @@ String mobileTransport(Profile profile) {
         parts.add('WS');
       case 'grpc':
         parts.add('gRPC');
+      case 'httpupgrade':
+        parts.add('HTTPUpgrade');
     }
-    if (fields['security'] == 'reality') parts.add('REALITY');
-    if (fields['security'] == 'tls') parts.add('TLS');
+    if (security == 'reality') parts.add('REALITY');
+    if (security == 'tls' ||
+        uri.scheme == 'trojan' && (security == null || security == '')) {
+      parts.add('TLS');
+    }
     if (fields['flow'] == 'xtls-rprx-vision') parts.add('VISION');
   }
   return parts.join(' · ');
+}
+
+// Imported labels and legacy VMess addresses may contain entire share links.
+final _sensitive = RegExp(
+  r'://|(?:private[ _-]?key|presharedkey|password|token|secret|authorization)\s*[:=]|BEGIN .*PRIVATE KEY',
+  caseSensitive: false,
+);
+
+String _endpoint(Profile profile) {
+  final host = profile.server;
+  if (!Profile.validServerName(host)) return 'Некорректный адрес';
+  final address = host.contains(':') ? '[$host]' : host;
+  return '$address:${profile.port}';
 }
 
 class MobileProfileInfo extends StatelessWidget {
@@ -65,7 +95,6 @@ Future<bool?> showProfileInfo(
   Profile profile, {
   VelumClient? picker,
 }) {
-  final host = profile.server;
   final sni = profile.sni;
   return showModalBottomSheet<bool>(
     context: context,
@@ -79,14 +108,16 @@ Future<bool?> showProfileInfo(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(profile.name, style: Theme.of(context).textTheme.titleLarge),
+            Text(
+              _sensitive.hasMatch(profile.name)
+                  ? profile.protocol
+                  : profile.name,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
             const SizedBox(height: 12),
             for (final (label, text) in [
-              ('Протокол и транспорт', mobileTransport(profile)),
-              (
-                'Адрес сервера',
-                '${host.contains(":") ? "[$host]" : host}:${profile.port}',
-              ),
+              ('Протокол и транспорт', mobileTransport(profile, details: true)),
+              ('Адрес сервера', _endpoint(profile)),
               if (!profile.wireGuard)
                 (
                   'SNI из профиля',
