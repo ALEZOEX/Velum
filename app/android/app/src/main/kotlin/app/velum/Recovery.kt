@@ -194,17 +194,24 @@ internal class SocketRoute<T : Any> {
 
 // Network loss and binder revocation can precede delivery without advancing
 // the generation. Read both consent and status on the main looper.
-internal fun connectReply(
-    accepted: Boolean, error: String, current: () -> Boolean, status: () -> String,
+internal fun <S : Any> connectReply(
+    accepted: Boolean, error: String, current: () -> Boolean,
+    snapshot: () -> S, status: (S) -> String,
     success: (String) -> Unit, failure: (String) -> Unit
 ): Runnable = Runnable {
-    val result = if (accepted && current()) status() else null
-    // A binder revoke can also arrive while status is being encoded.
-    when {
-        !current() -> failure("Подключение отменено.")
-        result == null -> failure(error)
-        else -> success(result)
+    val cancelled = "Подключение отменено."
+    if (!accepted) return@Runnable failure(if (current()) error else cancelled)
+    // An uplink loss can replace the snapshot while traffic is encoded.
+    // Retry once without spinning on the main looper during a network flap.
+    repeat(2) {
+        if (!current()) return@Runnable failure(cancelled)
+        val session = snapshot()
+        val result = status(session)
+        val unchanged = session === snapshot()
+        if (!current()) return@Runnable failure(cancelled)
+        if (unchanged) return@Runnable success(result)
     }
+    failure("Состояние VPN изменилось. Проверьте подключение.")
 }
 
 /** Ignore redundant network callbacks that would postpone a queued retry. */
