@@ -41,7 +41,58 @@ class _Client extends VelumClient {
   }
 }
 
+class _SavingClient extends VelumClient {
+  _SavingClient(Directory directory) : super(directory: directory);
+
+  @override
+  RouteCatalog routeCatalog = {
+    'geoip': {'local'},
+  };
+
+  @override
+  Future<void> refreshRouteCatalog({String? install}) async {
+    routeCatalog.remove('geosite');
+  }
+}
+
 void main() {
+  for (final active in [
+    const RouteProfile('Plain', 'rules', []),
+    const RouteProfile('Geo', 'rules', [
+      {'type': 'geoip', 'value': 'local', 'action': 'proxy'},
+    ]),
+  ]) {
+    test('lost dataset at save keeps Feed with ${active.name} active', () async {
+      final directory = await Directory.systemTemp.createTemp('velum-geo-feed');
+      final client = _SavingClient(directory);
+      addTearDown(() async {
+        client.dispose();
+        await directory.delete(recursive: true);
+      });
+      await client.saveSettings({
+        ...RoutingProfiles(active, [_old]).patch(),
+        'routeFeeds': {'Feed': 'https://feed.invalid/source'},
+      });
+      final before = client.exportBackup();
+      final file = File('${directory.path}/profiles.json');
+      final saved = await file.readAsString();
+      const candidate = RouteProfile('Feed', 'rules', [
+        {'type': 'geosite', 'value': 'sample', 'action': 'direct'},
+      ]);
+      client.routeCatalog['geosite'] = {'sample'};
+      routeRules(candidate.rules, android: false, catalog: client.routeCatalog);
+      await expectLater(
+        client.saveSettings({
+          ...RoutingProfiles(active, [candidate]).patch(),
+          'routeFeeds': client.routeFeeds,
+        }),
+        throwsFormatException,
+      );
+      expect(client.exportBackup(), before);
+      expect(await file.readAsString(), saved);
+    });
+  }
+
   Future<_Client> start(WidgetTester tester) async {
     final client = _Client();
     addTearDown(client.dispose);
