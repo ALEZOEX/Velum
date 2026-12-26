@@ -8,6 +8,8 @@ fixtures from test-android-geo-import.py. For --bundle FILE, supply all 45
 files in DIR and the JSON exported by geoexport --bundle in catalog.go order.
 With --bundle, add --routing-profile docs/examples/routing/games-proxy-ru-direct.json
 to check the saved profile and active default after a further restart.
+Add --apply-routing-profile to confirm direct access, check the selection
+after restart and restore the default. This checks UI state only, not traffic.
 Only the candidate is installed.
 Use a trusted x86_64 alpha.5 release as the signing reference. Pass --preview
 only for the private 19000 preview. No VPN or downloads. Discard the AVD.
@@ -87,9 +89,32 @@ def verified_profile(path):
     return data
 
 
+def exercise_selection(name):
+    UPGRADE['guard'](installed=True)
+    tap(ui(name, 'Выбор профиля', 'Основной', unique=True))
+    CATALOG['control']('Правил в работе — 3. Напрямую — 1. Проверьте правила до подключения.')
+    tap(ui('Выбрать профиль', 'Разрешить прямой выход?', 'Отмена', unique=True))
+    CATALOG['control'](name, 'Выбор профиля · 2')
+
+    # The shared restart_editor helper requires the default to be active.
+    UPGRADE['guard'](installed=True)
+    shell('am force-stop app.velum')
+    shell('am start -W -n app.velum/.MainActivity', timeout=45)
+    tap(ui('Настройки', 'Добавить сервер', unique=True, timeout=90))
+    tap(ui('Профили маршрутизации', 'Приложения VPN', unique=True))
+    ui('Действия с профилем', 'Готовые режимы', unique=True)
+    tap(CATALOG['control'](name, 'Выбор профиля · 2'))
+    tap(ui('Основной', 'Выбор профиля', name, unique=True))
+    CATALOG['control']('Основной', 'Выбор профиля · 2')
+    tap(ROUTING['restart_editor'](2))
+    ui('Выбор профиля', 'Основной', name)
+
+
 def run(args):
     require(args.disposable, 'Requires --disposable')
     profile = getattr(args, 'routing_profile', None)
+    apply_profile = getattr(args, 'apply_routing_profile', False)
+    require(not apply_profile or profile is not None, '--apply-routing-profile requires --routing-profile')
     if profile is not None:
         require(args.bundle is not None, '--routing-profile requires --bundle')
         profile_data = verified_profile(profile)
@@ -121,8 +146,13 @@ def run(args):
             ROUTING['restart_editor'](1)
             ROUTING['import_profile'](profile_data)
             tap(ROUTING['restart_editor'](2))
-            ui('Выбор профиля', 'Основной', json.loads(profile_data)['name'])
-            result += ' and saved Steam/Epic/RU profile with default still active'
+            name = json.loads(profile_data)['name']
+            ui('Выбор профиля', 'Основной', name)
+            if apply_profile:
+                exercise_selection(name)
+                result += ' and Steam/Epic/RU UI selection persisted, default restored'
+            else:
+                result += ' and saved Steam/Epic/RU profile with default still active'
     else:
         check_installed()
         result = 'GeoIP ru and GeoSite epicgames'
@@ -139,6 +169,8 @@ if __name__ == '__main__':
     parser.add_argument('--bundle', type=Path, help='Full geoexport JSON in active catalog order')
     parser.add_argument('--routing-profile', type=Path,
                         help='Pinned games-proxy-ru-direct.json example (requires --bundle)')
+    parser.add_argument('--apply-routing-profile', action='store_true',
+                        help='Select the imported profile offline and restore default (requires --routing-profile)')
     parser.add_argument('--preview', action='store_true', help='Require the private preview instead of alpha.6')
     try:
         run(parser.parse_args())
