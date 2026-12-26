@@ -6,7 +6,8 @@ Run python3 -IB scripts/test-android-signed-geo-preset.py --disposable
 on a fresh isolated English AOSP 34 VelumLab as in test-android-preserve.py.
 Use trusted x86_64 releases and the 45 public files and geoexport JSON from
 test-android-signed-geo.py. Only the candidate is installed. No routing file,
-VPN traffic or downloads. Discard the AVD afterwards.
+VPN traffic or downloads. Add --selected-import on preview.4 to open the
+file picker with all six missing datasets selected. Discard the AVD afterwards.
 """
 from pathlib import Path
 import runpy
@@ -57,7 +58,7 @@ def open_geo():
     require(lines[1:2] == [''] and sorted(lines[2:8]) == sorted(MISSING['REQUIRED'].values())
             and lines[8:9] == [''], 'Unexpected missing Geo datasets')
     tap(ui('Открыть геобазы', 'Нужны геобазы', notice, unique=True))
-    ui(MISSING['SELECT'], MISSING['HEADER'], BUNDLE['IMPORT'], unique=True)
+    return ui(MISSING['SELECT'], MISSING['HEADER'], BUNDLE['IMPORT'], unique=True)
 
 
 def run(args):
@@ -69,7 +70,11 @@ def run(args):
 
     ROUTING['restart_editor'](1)
     choose_preset()
-    open_geo()
+    select = open_geo()
+    if args.selected_import:
+        tap(select)
+        # Require the file action and the active six-row selection together.
+        ui(BUNDLE['IMPORT'], MISSING['COUNT'], MISSING['CANCEL'], unique=True)
     UPGRADE['guard'](installed=True)
     BUNDLE['import_bundle'](bundle, cancel_first=False)
     tap(ui('Продолжить импорт профиля', BUNDLE['IMPORT'], unique=True))
@@ -84,7 +89,8 @@ def run(args):
     CATALOG['open_catalog']()
     CATALOG['exercise_all']()
     UPGRADE['guard'](installed=True)
-    print(f'PASS signed versionCode={code} built-in five-game preset saved inactive, '
+    mode = ' (file import with six selected)' if args.selected_import else ''
+    print(f'PASS signed versionCode={code}{mode} built-in five-game preset saved inactive, '
           'selection persisted, default restored and 45 Geo datasets installed', flush=True)
 
 
@@ -92,6 +98,8 @@ if __name__ == '__main__':
     parser = SIGNED['SIGNED']['signed_parser'](__doc__)
     parser.add_argument('--catalog', type=Path, required=True)
     parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--selected-import', action='store_true',
+                        help='Select the six missing datasets before importing the full file.')
     try:
         run(parser.parse_args())
     except LAB['Failure'] as error:
