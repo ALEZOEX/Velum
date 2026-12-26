@@ -89,6 +89,7 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: |
+          python3 -IB scripts/tests/linux_wireguard_tun_test.py
           VELUM_WG_CORE="$PWD/bin/sing-box" GOFLAGS=-race bash scripts/test-linux-wireguard.sh
           python3 -I scripts/test-linux-wireguard-tun.py
       - name: Test the disposable Android WireGuard peer and its packet counters on Linux
