@@ -14,11 +14,13 @@ class ArenaServers extends StatefulWidget {
     required this.onInspect,
     required this.onSubscriptions,
     this.onQr,
+    this.initialSubscriptionId,
   });
   final VelumClient client;
   final VoidCallback onImport, onSubscriptions;
   final ValueChanged<int> onInspect;
   final VoidCallback? onQr;
+  final String? initialSubscriptionId;
   @override
   State<ArenaServers> createState() => _ArenaServersState();
 }
@@ -30,6 +32,7 @@ class _ArenaServersState extends State<ArenaServers> {
   final details = Expando<_ServerDetails>();
   ShortcutRegistryEntry? findShortcut;
   String filter = 'Все', sort = 'none';
+  late String? subscriptionId = widget.initialSubscriptionId;
   String? transport;
   final collapsed = <String>{};
   final collapsedResults = <String>{};
@@ -81,6 +84,7 @@ class _ArenaServersState extends State<ArenaServers> {
 
   void _resetFilters() {
     filter = 'Все';
+    subscriptionId = null;
     transport = null;
     _clearSearch();
   }
@@ -341,10 +345,16 @@ class _ArenaServersState extends State<ArenaServers> {
       final query = search.text.trim().toLowerCase();
       final terms = query.isEmpty ? <String>[] : query.split(RegExp(r'\s+'));
       final filtering =
-          terms.isNotEmpty || filter != 'Все' || transport != null;
+          subscriptionId != null ||
+          terms.isNotEmpty ||
+          filter != 'Все' ||
+          transport != null;
       final folded = filtering ? collapsedResults : collapsed;
       final list = client.profiles.indexed.where((entry) {
         final profile = entry.$2;
+        if (subscriptionId != null && profile.subscriptionId != subscriptionId) {
+          return false;
+        }
         if (filter != 'Все' &&
             !(filter == 'Избранное'
                 ? profile.favorite
