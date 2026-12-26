@@ -254,6 +254,10 @@ String _link(_Object out, {_Object? record, String? label}) {
     host: server,
     port: port,
     queryParameters: query,
-    fragment: label == null ? name : Uri.encodeComponent(name),
+    // JSON names are literal. Uri preserves existing %XX escapes, so protect
+    // '%' without changing the URI (and ID) of other single-profile names.
+    fragment: label == null
+        ? name.replaceAll('%', '%25')
+        : Uri.encodeComponent(name),
   ).toString();
 }
