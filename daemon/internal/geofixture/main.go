@@ -20,19 +20,34 @@ func fixtureArgs(args []string) (string, []string, error) {
 		args = args[1:]
 	}
 	if len(args) != 1 || !filepath.IsAbs(args[0]) {
-		return "", nil, fmt.Errorf("usage: geofixture [--games] ABSOLUTE_PRIVATE_CACHE")
+		return "", nil, fmt.Errorf("usage: geofixture [--cache-paths] [--games] ABSOLUTE_PRIVATE_CACHE")
 	}
 	return args[0], ids, nil
 }
 
 func main() {
-	dir, ids, err := fixtureArgs(os.Args[1:])
+	args := os.Args[1:]
+	pathsOnly := len(args) > 0 && args[0] == "--cache-paths"
+	if pathsOnly {
+		args = args[1:]
+	}
+	dir, ids, err := fixtureArgs(args)
 	if err != nil {
 		log.Fatal(err)
 	}
 	cache, err := geodata.New(dir)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if pathsOnly {
+		paths, err := cachePaths(dir, ids)
+		if err != nil {
+			log.Fatal(err)
+		}
+		for _, path := range paths {
+			fmt.Println(path)
+		}
+		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -45,6 +60,19 @@ func main() {
 		}
 		fmt.Println("Verified", id, geodata.Version)
 	}
+}
+
+// List only the current pins. Never archive the directory or a glob.
+func cachePaths(dir string, ids []string) ([]string, error) {
+	paths := make([]string, 0, len(ids))
+	for _, id := range ids {
+		entry, ok := geodata.Lookup(id)
+		if !ok {
+			return nil, geodata.ErrUnknown
+		}
+		paths = append(paths, filepath.Join(dir, entry.SHA256+".json"))
+	}
+	return paths, nil
 }
 
 // All fixtures, including any waits and retries, share main's deadline.
