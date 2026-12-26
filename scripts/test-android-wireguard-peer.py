@@ -38,7 +38,8 @@ RECORDS = {kind: ipaddress.ip_address(row[0]).packed for kind, row in zip((1, 28
 SERVICES = (('http', 'tcp', 19808), ('udp', 'udp', 19809), ('dns', 'udp', 53))
 REJECTIONS = frozenset(
     f'{service}{version}/{reason}/{data}' for service, _, _ in SERVICES for version in ('4', '6')
-    for reason in ('source-mismatch', 'peer-exited', 'no-socket', 'wrong-state', 'socket-gone', 'no-peer-fd')
+    for reason in ('source-mismatch', 'peer-exited', 'no-socket', 'wrong-state', 'socket-gone', 'no-peer-fd',
+                   'unmarked-syn')
     for data in ('payload', 'closed', 'pending', 'socket-error', 'empty-datagram'))
 NS_GET_USERNS = 0xb701
 PR_SET_PDEATHSIG = 1
@@ -91,6 +92,25 @@ def atomic_write(path, data):
         Path(temp).unlink(missing_ok=True)
 
 
+@contextlib.contextmanager
+def accept_peer_marks():
+    # This sysctl belongs to the disposable netns, not the runner. The
+    # unmodified emulator and its NAT cannot supply a host socket mark.
+    isolation()
+    knob = Path('/proc/sys/net/ipv4/tcp_fwmark_accept')
+    old = knob.read_text().strip()
+    require(old in ('0', '1'), 'Unexpected TCP mark policy')
+    try:
+        if old != '1':
+            knob.write_text('1')
+        require(knob.read_text().strip() == '1', 'No SYN mark inheritance in private namespace')
+        yield
+    finally:
+        if old != '1':
+            knob.write_text(old)
+            require(knob.read_text().strip() == old, 'Private SYN mark policy not restored')
+
+
 def profiles(core, ports):
     private, public = keypair(core)
     client, client_public = keypair(core)
@@ -117,7 +137,8 @@ def profiles(core, ports):
             'address': addresses, 'private_key': private,
             'peers': [{'public_key': client_public, 'pre_shared_key': psk, 'allowed_ips': allowed}],
         }],
-        'outbounds': [{'type': 'direct', 'tag': 'fixture'}],
+        'outbounds': [{'type': 'direct', 'tag': 'fixture',
+                       'routing_mark': secrets.randbelow(0x7fffffff) + 1}],
         'route': {'rules': rules + [{'action': 'reject'}]},
     }
     profile = (f'[Interface]\nPrivateKey={client}\nAddress={",".join(allowed)}\nDNS={HOSTS[0][0]}\n'
@@ -203,7 +224,7 @@ def listening(child):
     return False
 
 
-def receiver(child, sock, name, counts, folder):
+def receiver(child, sock, name, counts, folder, peer_mark):
     host, port = sock.getsockname()[:2]
     version = '6' if ':' in host else '4'
     network = 'tcp' if name == 'http' else 'udp'
@@ -222,8 +243,17 @@ def receiver(child, sock, name, counts, folder):
         reason = 'source-mismatch' if source[0] != host else socket_check(
             child, network + ('6' if version == '6' else ''),
             proc_endpoint(*source[:2]), proc_endpoint(host, port), '01')
+        if network == 'tcp' and (not peer_mark or stream.getsockopt(socket.SOL_SOCKET, socket.SO_MARK) != peer_mark):
+            reason = 'unmarked-syn'
         if reason != 'peer':
             status = pending_data(stream) if network == 'tcp' else ('payload' if data else 'empty-datagram')
+            # A delayed SYN may have no live fd by accept(). Require the
+            # peer's SYN mark, expected source and EOF without a single byte.
+            # Payload *always* needs the live descriptor check above.
+            if (status == 'closed' and reason in ('no-socket', 'wrong-state', 'socket-gone')
+                    and child.poll() is None):
+                count('empty' + version)
+                return
             key = f'{name}{version}/{reason}/{status}'
             rejected = counts.setdefault('rejectedByReason', {})
             rejected[key] = rejected.get(key, 0) + 1
@@ -234,6 +264,8 @@ def receiver(child, sock, name, counts, folder):
             while b'\r\n\r\n' not in request:
                 chunk = stream.recv(4096 - len(request))
                 if not chunk:
+                    if not request:
+                        count('empty' + version)
                     return
                 request += chunk
             match = re.fullmatch(rb'GET /([46])-([0-9a-f]{32}) HTTP/1\.1', request.split(b'\r\n', 1)[0])
@@ -308,6 +340,8 @@ def serve(core, folder):
                 ports[host, name] = sock.getsockname()[1]
                 selector.register(sock, selectors.EVENT_READ, name)
         config, profile = profiles(core, ports)
+        stack.enter_context(accept_peer_marks())
+        peer_mark = config['outbounds'][0]['routing_mark']
         child = start_core(core, folder)
         stack.callback(stop_core, child)
         with child.stdin:
@@ -318,7 +352,8 @@ def serve(core, folder):
             time.sleep(0.05)
         if stopping:
             return
-        counts = dict(http4=0, http6=0, udp4=0, udp6=0, dnsA=0, dnsAAAA=0, rejected=0, peerPid=child.pid)
+        counts = dict(http4=0, http6=0, udp4=0, udp6=0, dnsA=0, dnsAAAA=0,
+                      empty4=0, empty6=0, rejected=0, peerPid=child.pid)
         atomic_write(folder / 'counters.json', json.dumps(counts).encode('ascii'))
         stack.callback((folder / PROFILE).unlink, missing_ok=True)
         atomic_write(folder / PROFILE, profile)
@@ -327,7 +362,7 @@ def serve(core, folder):
             require(child.poll() is None, 'Peer stopped unexpectedly')
             for key, _ in selector.select(0.2):
                 try:
-                    receiver(child, key.fileobj, key.data, counts, folder)
+                    receiver(child, key.fileobj, key.data, counts, folder, peer_mark)
                 except (ConnectionError, TimeoutError):
                     continue
 
