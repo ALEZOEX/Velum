@@ -1,6 +1,8 @@
 import 'dart:convert';
 
-import 'models.dart' show Profile;
+import 'package:flutter/widgets.dart' show StringCharacters;
+
+import 'models.dart' show Profile, stableId;
 
 const _limit = 500;
 const _countError = FormatException('Допустимо от 1 до $_limit профилей.');
@@ -63,6 +65,19 @@ List<String> xrayLinksFromJson(Object? decoded) {
 
 typedef _GroupLink = ({String uri, String group, String tag});
 
+// Two independently valid names can overflow the saved title on refresh.
+// Leave space for the separator and a collision suffix up to " (500)".
+String _compactPart(String value) {
+  if (value.length <= 95) return value;
+  final suffix = '…${stableId(value)}';
+  final prefix = StringBuffer();
+  for (final cluster in value.characters) {
+    if (prefix.length + cluster.length + suffix.length > 95) break;
+    prefix.write(cluster);
+  }
+  return '$prefix$suffix';
+}
+
 // Tags are local to each Xray configuration. Qualify only those reused
 // across named groups, keeping legacy URIs for unambiguous records.
 List<String> _distinguishGroups(List<_GroupLink> links) {
@@ -87,14 +102,16 @@ List<String> _distinguishGroups(List<_GroupLink> links) {
         });
   for (final link in collisions) {
     final uri = Uri.parse(link.uri);
-    final label = '${link.group} · ${link.tag}';
+    var label = '${link.group} · ${link.tag}';
     for (var n = 1; ; n++) {
-      final name = n == 1 ? label : '$label ($n)';
-      if (name.length > 200) {
-        throw const FormatException(
-          'Имя сервера вместе с группой длиннее 200 символов.',
-        );
+      final suffix = n == 1 ? '' : ' ($n)';
+      if (label.length + suffix.length > 200) {
+        if (link.group.length > 200) {
+          throw const FormatException('Имя группы длиннее 200 символов.');
+        }
+        label = '${_compactPart(link.group)} · ${_compactPart(link.tag)}';
       }
+      final name = '$label$suffix';
       final candidate = uri
           .replace(fragment: Uri.encodeComponent(name))
           .toString();
