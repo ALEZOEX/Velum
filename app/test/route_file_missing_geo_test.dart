@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,11 +12,27 @@ class _Client extends VelumClient {
   _Client({required super.request})
     : super.android(directory: Directory('unused'));
 
+  int saves = 0;
+
+  void changeProfile() {
+    settings = {...settings, 'routeProfile': 'Other'};
+    notifyListeners();
+  }
+
   @override
   Future<void> saveSettings(Map<String, dynamic> value) async {
+    saves++;
     settings = {...settings, ...value};
     notifyListeners();
   }
+}
+
+enum _Change {
+  catalogClosed,
+  installedSetLost,
+  profileSwitched,
+  vpnStarted,
+  setLostDuringReview,
 }
 
 void main() {
@@ -29,11 +46,12 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<VelumClient> pick(
+  Future<_Client> pick(
     WidgetTester tester,
     String text, {
     Set<String> installed = const {},
     bool retry = false,
+    Future<void>? catalogRead,
   }) async {
     final requests = <String>[];
     final client = _Client(
@@ -44,6 +62,7 @@ void main() {
           expect(installed.add(body['id'] as String), isTrue);
         }
         requests.add('$method $body');
+        if (catalogRead != null && requests.length == 2) await catalogRead;
         return {
           'entries': [
             for (final id in [
@@ -75,7 +94,8 @@ void main() {
       expect(requests, isNotEmpty);
       if (retry) return;
       expect(requests, everyElement('geodata null'));
-      expect(jsonEncode(client.settings), before);
+      expect(client.saves, 0);
+      if (catalogRead == null) expect(jsonEncode(client.settings), before);
     });
     const picker = MethodChannel('app.velum/vpn');
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -154,6 +174,68 @@ void main() {
     expect(client.settings['routeProfile'], profile['name']);
     expect(client.settings['rules'], profile['rules']);
   });
+
+  for (final change in _Change.values) {
+    testWidgets('delayed catalog cannot commit import after ${change.name}', (
+      tester,
+    ) async {
+      final read = Completer<void>();
+      final installed = {'geoip:ru', 'geosite:steam'};
+      final client = await pick(
+        tester,
+        sample,
+        installed: installed,
+        catalogRead: read.future,
+      );
+      final resume = find.text('Продолжить импорт профиля');
+      await tester.ensureVisible(find.text('Открыть геобазы'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Открыть геобазы'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byTooltip('Обновить список'), findsOneWidget);
+      expect(resume, findsNothing);
+
+      switch (change) {
+        case _Change.catalogClosed:
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+          expect(find.byTooltip('Обновить список'), findsNothing);
+        case _Change.installedSetLost:
+          installed.remove('geoip:ru');
+        case _Change.profileSwitched:
+          client.changeProfile();
+        case _Change.vpnStarted:
+          client.state = 'running';
+        case _Change.setLostDuringReview:
+          break;
+      }
+      final before = jsonEncode(client.settings);
+      installed.add('geosite:epicgames');
+      read.complete();
+      await tester.pumpAndSettle();
+      expect(client.routeCatalog['geosite'], contains('epicgames'));
+      expect(find.text('Имя нового профиля'), findsNothing);
+      if (change == _Change.catalogClosed || change == _Change.vpnStarted) {
+        expect(resume, findsNothing);
+      } else {
+        await tap(tester, resume);
+        if (change == _Change.setLostDuringReview) {
+          expect(find.text('Имя нового профиля'), findsOneWidget);
+          installed.remove('geoip:ru');
+          await client.refreshRouteCatalog();
+          await tap(tester, find.text('Сохранить'));
+        } else if (change == _Change.installedSetLost) {
+          expect(
+            find.textContaining('Не все геобазы доступны'),
+            findsOneWidget,
+          );
+        }
+        expect(find.text('Имя нового профиля'), findsNothing);
+      }
+      expect(jsonEncode(client.settings), before);
+    });
+  }
 
   testWidgets('installed dependencies are omitted and cancel is safe', (
     tester,
