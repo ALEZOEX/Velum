@@ -415,6 +415,13 @@ def check_legacy_upgrade(journal):
     print('PASS legacy guard migration and interruption on both sides of revoke-tun, uplink remains locked', flush=True)
 
 
+def check_filter(api, journal, state, expected):
+    before = journal.read_bytes(), table(SYSTEM_TABLE), network.routing_snapshot()
+    result = api('guard/verify')
+    assert (journal.read_bytes(), table(SYSTEM_TABLE), network.routing_snapshot()) == before
+    assert result == {'state': state, 'filter': expected}, result
+
+
 def check_pending_reconnect(api, daemon, journal):
     # allow-tun reached the kernel, but the administrator's journal still
     # needs recovery. Reject a replacement without discarding the live TUN.
@@ -425,6 +432,7 @@ def check_pending_reconnect(api, daemon, journal):
     assert 'pending' in json.loads(pending)
     policy = table(SYSTEM_TABLE)
     routes = network.routing_snapshot()
+    check_filter(api, journal, 'unconfirmed', 'unconfirmed')
     assert network.http_proof(ORIGIN, 'pending-before')['peer'] == ORIGIN
     try:
         api('reconnect', {})
@@ -500,7 +508,7 @@ def check_live_plan(api, journal):
     print('PASS missing live IPv4 rule or IPv6 route invalidates selection without editing the lock', flush=True)
 
 
-def check_session_change(api):
+def check_session_change(api, journal):
     require_lab()
     assert api('guard') == {'state': 'selected'}
     previous = tun_group()
@@ -511,12 +519,14 @@ def check_session_change(api):
             expect_drop(lambda: probe.sendto(b'group-lost', (ORIGIN, 8080)), 'tun_')
         assert not system_guard('status')['tunPresent']
         assert api('guard') == {'state': 'stale'}
+        check_filter(api, journal, 'stale', 'match')
     finally:
         run('ip', 'link', 'set', 'dev', 'velum0', 'group', str(previous))
     assert system_guard('status')['tunPresent']
     assert api('reconnect', {})['state'] == 'running'
     assert tun_group() != previous
     assert api('guard') == {'state': 'stale'}
+    check_filter(api, journal, 'stale', 'match')
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         expect_drop(lambda: probe.sendto(b'reconnected', (ORIGIN, 8080)), 'tun_')
     check_forced_uplink()
@@ -631,6 +641,7 @@ def check_system_guard(start_daemon, api, established, baseline):
             if server == ENDPOINT:
                 check_guard_paths(api, journal, request, baseline)
             assert api('guard') == {'state': 'pinned'}
+            check_filter(api, journal, 'pinned', 'match')
             result = api('connect', request)
             assert result['state'] == 'running', result
             ctl('disable', reject=True)
@@ -655,7 +666,16 @@ def check_system_guard(start_daemon, api, established, baseline):
                 check_live_plan(api, journal)
             else:
                 assert ctl('allow-tun')['tunPresent']
-                check_session_change(api)
+                check_session_change(api, journal)
+            check_filter(api, journal, 'selected', 'match')
+            # A foreign chain leaves both the ownership journal and TUN selection intact.
+            run('nft', 'add', 'chain', 'inet', SYSTEM_TABLE, 'late_writer')
+            try:
+                assert api('guard') == {'state': 'selected'}
+                check_filter(api, journal, 'selected', 'mismatch')
+            finally:
+                run('nft', 'delete', 'chain', 'inet', SYSTEM_TABLE, 'late_writer')
+            check_filter(api, journal, 'selected', 'match')
             assert network.http_proof(ORIGIN, 'locked')['peer'] == ORIGIN
             assert network.http_proof(ORIGIN6, 'locked')['peer'] == ORIGIN6
             check_dns()
@@ -689,6 +709,13 @@ def check_system_guard(start_daemon, api, established, baseline):
     ctl(*change6, crash='after')
     state = ctl('recover')
     assert state['endpoint'] == ORIGIN6 and state['uplinkPresent']
+    daemon = start_daemon()
+    try:
+        wait_for(lambda: api('status'), daemon)
+        assert api('guard') == {'state': 'pinned'}
+        check_filter(api, journal, 'pinned', 'match')
+    finally:
+        network.stop(daemon)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as revoked:
         revoked.settimeout(.2)
         expect_drop(lambda: revoked.connect((ORIGIN, 8080)))
