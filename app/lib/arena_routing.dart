@@ -8,6 +8,7 @@ import 'route_exchange.dart';
 import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_preset.dart';
+import 'route_preset_list.dart';
 import 'route_rules.dart';
 
 class ArenaRouting extends StatefulWidget {
@@ -174,6 +175,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                   RoutePreset.tunnel => Icons.shield_outlined,
                   RoutePreset.except => Icons.call_split,
                   RoutePreset.only => Icons.filter_alt_outlined,
+                  RoutePreset.list => Icons.playlist_add,
                 }),
                 title: Text(item.title),
                 subtitle: Text(item.hint),
@@ -184,8 +186,18 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       ),
     );
     if (!mounted || preset == null || locked) return;
-    var input = '';
-    if (preset != RoutePreset.tunnel) {
+    if (before.others.length >= 49) {
+      message('Допускается до 50 профилей маршрутизации.');
+      return;
+    }
+    late final List<RouteRule> rules;
+    if (preset == RoutePreset.list) {
+      final rows = await editRouteList(context);
+      if (rows == null || !mounted || locked) return;
+      rules = rows;
+    } else if (preset == RoutePreset.tunnel) {
+      rules = preset.expand('');
+    } else {
       final values = await routeText(
         context,
         preset.title,
@@ -198,17 +210,22 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           return v;
         },
       );
-      if (values == null || !mounted) return;
-      input = values;
+      if (values == null || !mounted || locked) return;
+      rules = preset.expand(values);
     }
-    final rules = preset.expand(input);
+    final info = preset == RoutePreset.list
+        ? routeListSummary(rules)
+        : preset.hint;
     final name = await routeText(
       context,
       'Новый профиль',
       'Имя профиля',
       initial: preset.title,
+      action: preset == RoutePreset.list && rules.first['action'] == 'direct'
+          ? 'Разрешить и сохранить'
+          : 'Сохранить',
       info:
-          '${preset.hint} Будет выбран при следующем подключении. Предыдущий профиль сохранится.',
+          '$info Новый профиль будет выбран при следующем подключении. Предыдущий профиль сохранится.',
       validate: (v) {
         final n = routeProfileName(v);
         if ([
@@ -220,12 +237,15 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         return n;
       },
     );
-    if (name != null) {
-      await save(
-        before.select(RouteProfile(name, 'rules', rules)),
-        original: before,
-      );
+    if (!mounted || name == null) return;
+    if (locked) {
+      message('Профиль не сохранён. Отключитесь и повторите действие.');
+      return;
     }
+    await save(
+      before.select(RouteProfile(name, 'rules', rules)),
+      original: before,
+    );
   }
 
   Future<void> pickProfile() async {
@@ -440,8 +460,13 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       );
       if (!mounted || format == null) return;
       try {
-        final link = format == 'Happ' ? exportHapp(active) : exportIncy(active);
-        return await exportRouteProfile(context, active, link: link);
+        return await exportRouteProfile(
+          context,
+          active,
+          format: format == 'Happ'
+              ? RouteExportFormat.happ
+              : RouteExportFormat.incy,
+        );
       } on FormatException catch (e) {
         message(e.message);
         return;
@@ -726,17 +751,11 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             ),
           ],
         ),
-        Text(
-          profiles.active.rules.isEmpty
-              ? 'Правил пока нет'
-              : 'Правила · ${profiles.active.rules.length}',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
       ],
     );
   }
 
-  Widget ruleRow(int i, double width) {
+  Widget ruleRow(int i, double width, bool filtered) {
     final rules = profiles.active.rules;
     final rule = rules[i], type = rule['type']!, action = rule['action']!;
     final missing =
@@ -788,12 +807,12 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         button(
           Icons.arrow_upward,
           'Поднять правило',
-          i == 0 ? null : () => changeOrder(i, -1),
+          filtered || i == 0 ? null : () => changeOrder(i, -1),
         ),
         button(
           Icons.arrow_downward,
           'Опустить правило',
-          i == rules.length - 1 ? null : () => changeOrder(i, 1),
+          filtered || i == rules.length - 1 ? null : () => changeOrder(i, 1),
         ),
         button(Icons.edit_outlined, 'Изменить правило', () => editRule(i)),
         button(
@@ -804,6 +823,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       ],
     );
     return Card(
+      key: ValueKey(i),
       margin: const EdgeInsets.only(top: 10),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
@@ -848,20 +868,153 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 820),
           child: LayoutBuilder(
-            builder: (context, bounds) => ListView.builder(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                8,
-                16,
-                client.androidVpn ? 24 : 112,
-              ),
-              itemCount: profiles.active.rules.length + 1,
-              itemBuilder: (context, index) =>
-                  index == 0 ? header() : ruleRow(index - 1, bounds.maxWidth),
+            builder: (context, bounds) => _RuleList(
+              key: ValueKey(profiles.active.name),
+              profiles: profiles,
+              header: header(),
+              bottomPadding: client.androidVpn ? 24 : 112,
+              row: (index, filtered) =>
+                  ruleRow(index, bounds.maxWidth, filtered),
             ),
           ),
         ),
       );
     },
   );
+}
+
+class _RuleList extends StatefulWidget {
+  const _RuleList({
+    super.key,
+    required this.profiles,
+    required this.header,
+    required this.bottomPadding,
+    required this.row,
+  });
+
+  final RoutingProfiles profiles;
+  final Widget header;
+  final double bottomPadding;
+  final Widget Function(int index, bool filtered) row;
+
+  @override
+  State<_RuleList> createState() => _RuleListState();
+}
+
+class _RuleListState extends State<_RuleList> {
+  final search = TextEditingController();
+  String action = '';
+
+  @override
+  void didUpdateWidget(_RuleList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.profiles.active.rules.isEmpty) reset();
+  }
+
+  void reset() {
+    search.clear();
+    action = '';
+  }
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  Widget filters() => Row(
+    children: [
+      Expanded(
+        child: TextField(
+          controller: search,
+          textInputAction: TextInputAction.search,
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            labelText: 'Поиск правил',
+            prefixIcon: search.text.isEmpty ? const Icon(Icons.search) : null,
+            suffixIcon: search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Очистить поиск',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(search.clear),
+                  ),
+          ),
+        ),
+      ),
+      PopupMenuButton<String>(
+        tooltip: 'Фильтр по действию',
+        icon: Icon(action.isEmpty ? Icons.filter_list : Icons.filter_alt),
+        onSelected: (value) => setState(() => action = value),
+        itemBuilder: (_) => [
+          for (final entry in const {
+            '': 'Все действия',
+            ...routeActions,
+          }.entries)
+            CheckedPopupMenuItem(
+              value: entry.key,
+              checked: entry.key == action,
+              child: Text(entry.value),
+            ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final rules = widget.profiles.active.rules;
+    final query = search.text.trim().toLowerCase();
+    final filtered = query.isNotEmpty || action.isNotEmpty;
+    final actionLabel = action.isEmpty ? '' : ' · ${routeActions[action]}';
+    // Keep diagnostics, edits and deletes indexed into the complete profile.
+    final visible = [
+      for (final (i, rule) in rules.indexed)
+        if ((action.isEmpty || action == rule['action']) &&
+            (query.isEmpty ||
+                query == rule['action'] ||
+                query == routeActions[rule['action']]!.toLowerCase() ||
+                (!widget.profiles.invalidRows.contains(i) &&
+                    rule['value']!.toLowerCase().contains(query))))
+          i,
+    ];
+    return ListView.builder(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: EdgeInsets.fromLTRB(16, 8, 16, widget.bottomPadding),
+      itemCount: visible.length + 1,
+      itemBuilder: (context, index) {
+        if (index != 0) return widget.row(visible[index - 1], filtered);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            widget.header,
+            if (rules.length > 1 || filtered) filters(),
+            Text(
+              rules.isEmpty
+                  ? 'Правил пока нет'
+                  : filtered
+                  ? 'Найдено ${visible.length} из ${rules.length}$actionLabel'
+                  : 'Правила · ${rules.length}',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            if (filtered)
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  const Text('Изменить порядок можно в полном списке.'),
+                  TextButton(
+                    onPressed: () => setState(reset),
+                    child: const Text('Сбросить фильтры'),
+                  ),
+                ],
+              ),
+          ],
+        );
+      },
+    );
+  }
 }

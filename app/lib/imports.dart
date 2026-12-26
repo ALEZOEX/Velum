@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'models.dart';
+import 'sip008.dart';
 import 'xray_subscription.dart';
 
 const maxImportBytes = 1024 * 1024;
@@ -11,6 +12,19 @@ final _lineBreaks = RegExp(r'[\r\n\u0085\u2028\u2029]+');
 // leading HTTPS link. A list must never become a subscription request.
 Uri? singleImportUri(String payload) =>
     _lineBreaks.hasMatch(payload) ? null : Uri.tryParse(payload);
+
+// A labelled HTTPS proxy with an explicit port is a local profile.
+// The preview and the actual import must agree on when a request is made.
+Uri? subscriptionSource(String payload) {
+  final uri = singleImportUri(payload);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.userInfo.isNotEmpty ||
+      (hasProfilePort(payload, uri) && uri.fragment.isNotEmpty)) {
+    return null;
+  }
+  return uri;
+}
 
 bool _isJson(String value) => value.startsWith('[') || value.startsWith('{');
 
@@ -223,14 +237,32 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
     }
   }
   final json = _isJson(payload);
-  final lines = json
-      ? xrayLinks(payload)
-      : payload
-            .split(_lineBreaks)
-            .map((s) => s.trim())
-            .where((s) => s.isNotEmpty && !s.startsWith('#'))
-            .take(maxProfiles + 1)
-            .toList();
+  final List<String> lines;
+  final SubscriptionFormat format;
+  if (json) {
+    final decoded = decodeSubscriptionJson(payload);
+    if (decoded is Map<String, dynamic> && decoded.containsKey('servers')) {
+      lines = sip008Links(decoded, limit: maxProfiles);
+      format = encoded
+          ? SubscriptionFormat.encodedSip008
+          : SubscriptionFormat.sip008;
+    } else {
+      lines = xrayLinksFromJson(decoded);
+      format = encoded
+          ? SubscriptionFormat.encodedXray
+          : SubscriptionFormat.xray;
+    }
+  } else {
+    lines = payload
+        .split(_lineBreaks)
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty && !s.startsWith('#'))
+        .take(maxProfiles + 1)
+        .toList();
+    format = encoded
+        ? SubscriptionFormat.encodedLinks
+        : SubscriptionFormat.links;
+  }
   if (lines.isEmpty || lines.length > maxProfiles) {
     throw const FormatException('Допустимо от 1 до 500 профилей.');
   }
@@ -238,12 +270,7 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
     <Profile>[],
     lines.length,
     json || subscriptionId != null,
-    switch ((json, encoded)) {
-      (true, true) => SubscriptionFormat.encodedXray,
-      (true, false) => SubscriptionFormat.xray,
-      (false, true) => SubscriptionFormat.encodedLinks,
-      (false, false) => SubscriptionFormat.links,
-    },
+    format,
   );
   final identities = <String>{};
   for (final (index, line) in lines.indexed) {

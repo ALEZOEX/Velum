@@ -380,6 +380,8 @@ void main() {
   testWidgets(
     'explicit import adds an inactive profile and export excludes settings',
     (tester) async {
+      // The export dialog hides even the plaintext preview without focus.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await mount(tester);
       await action(tester, 'Импорт JSON или ссылки');
       const label = 'JSON или ссылка';
@@ -415,6 +417,7 @@ void main() {
       );
       await action(tester, 'Экспорт JSON');
       expect(copied, isNull);
+      expect(find.text('Показать QR-код'), findsOneWidget);
       await button(tester, 'Скопировать JSON');
       expect(jsonDecode(copied!), sample);
       await action(tester, 'Переименовать');

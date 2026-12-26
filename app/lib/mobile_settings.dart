@@ -8,6 +8,7 @@ import 'mobile_routing.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
 import 'mobile_app_scope.dart';
+import 'mobile_diagnostics.dart';
 
 class MobileSettings extends StatelessWidget {
   const MobileSettings({super.key, required this.client});
@@ -174,6 +175,18 @@ class MobileSettings extends StatelessWidget {
                   );
                 }
               },
+            ),
+          if (client.androidVpn)
+            ListTile(
+              title: const Text('Диагностика соединения'),
+              subtitle: const Text('Состояние VPN и счётчики трафика'),
+              trailing: const ArenaGlyph('ChevronRight', size: 20),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => MobileDiagnostics(client: client),
+                ),
+              ),
             ),
         ]),
         AndroidProtection(client: client),

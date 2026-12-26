@@ -99,6 +99,20 @@ Uri? _httpsUrl(Object? value) {
   return uri;
 }
 
+// Uri accepts IP literals and escapes invalid characters in a host. The
+// clipboard formats carry a DNS name here and its address in a separate field.
+final _hostLabel = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+
+String? _dnsName(String host) {
+  final name = host.endsWith('.') ? host.substring(0, host.length - 1) : host;
+  if (name.length > 253 ||
+      RegExp(r'^[0-9.]+$').hasMatch(name) ||
+      !name.split('.').every(_hostLabel.hasMatch)) {
+    return null;
+  }
+  return name;
+}
+
 // Happ 4.3.0 (318) fills in two DoH resolvers, their host overrides and two
 // geofile URLs even for a rules-only link. Only recognize that complete shape.
 // These fields are inert. Never fetch, display, or persist their values.
@@ -120,14 +134,15 @@ bool _happClipboardSettings(Map<String, dynamic> data) {
   }
   final names = <String>{};
   for (final prefix in ['Remote', 'Domestic']) {
-    final name = _httpsUrl(data['${prefix}DNSDomain'])?.host;
+    final host = _httpsUrl(data['${prefix}DNSDomain'])?.host;
+    final name = host == null ? null : _dnsName(host);
     final ip = data['${prefix}DNSIP'];
     if (data['${prefix}DNSType'] != 'DoH' ||
         name == null ||
         !names.add(name) ||
         ip is! String ||
         InternetAddress.tryParse(ip)?.type != InternetAddressType.IPv4 ||
-        hosts[name] != ip) {
+        hosts[host] != ip) {
       return false;
     }
   }
@@ -196,7 +211,7 @@ bool _incyClipboardSettings(Map<String, dynamic> data) {
       ipv4(domestic) &&
       // Both forms of the DoH endpoint use the same path and HTTPS port.
       resolver != null &&
-      InternetAddress.tryParse(resolver.host) == null &&
+      _dnsName(resolver.host) != null &&
       resolver.port == 443 &&
       resolver.path == '/dns-query' &&
       data['RemoteDns'] == 'https://$remote/dns-query' &&

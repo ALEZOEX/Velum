@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'client.dart';
 import 'arena_icons.dart';
 import 'arena_orb.dart';
+import 'arena_traffic.dart';
 import 'rotating_refresh.dart';
 import 'network_mode_control.dart';
 
@@ -503,11 +504,12 @@ class _ArenaConnectionState extends State<ArenaConnection> {
   );
   List<Widget> _metadata(Subscription subscription) {
     final total = subscription.total;
-    final used = (subscription.upload ?? 0) + (subscription.download ?? 0);
+    final used = subscription.usedBytes;
+    final showUsage = total != null && (total > 0 || used != null);
     final hasLinks =
         subscription.supportUrl != null || subscription.webpageUrl != null;
     return [
-      if (subscription.expires != null || total != null)
+      if (subscription.expires != null || showUsage)
         Padding(
           padding: const EdgeInsets.only(top: 12),
           child: Wrap(
@@ -521,9 +523,11 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                       ? 'Срок истёк'
                       : 'Осталось ${subscription.expires!.difference(DateTime.now()).inDays + 1} дн.',
                 ),
-              if (total != null)
+              if (showUsage)
                 Text(
-                  '${arenaBytes(used)} / ${arenaBytes(total)}',
+                  used == null
+                      ? 'Лимит · ${arenaBytes(total)}'
+                      : '${arenaBytes(used)} / ${arenaBytes(total)}',
                   style: TextStyle(
                     fontSize: 11,
                     fontFamily: 'ArenaMono',
@@ -533,7 +537,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
             ],
           ),
         ),
-      if (total != null && total > 0)
+      if (used != null && total != null && total > 0)
         Padding(
           padding: const EdgeInsets.only(top: 6),
           child: LinearProgressIndicator(
@@ -912,35 +916,11 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     );
   }
 
-  Widget _rate(String glyph, String direction, int value) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Semantics(
-        label: direction,
-        child: ArenaGlyph(glyph, color: acid, size: 14),
-      ),
-      const SizedBox(width: 4),
-      label('${arenaBytes(value)}/с', color: acid),
-    ],
-  );
-
   Widget _orb() => Column(
     children: [
       const SizedBox(height: 4),
       if (running) ...[
-        Wrap(
-          spacing: 24,
-          runSpacing: 8,
-          alignment: WrapAlignment.center,
-          children: [
-            if (client.uploadRate case final int value)
-              _rate('ArrowUp', 'Отправка', value),
-            if (client.status['uptimeSeconds'] != null)
-              label(arenaDuration(client.uptimeSeconds)),
-            if (client.downloadRate case final int value)
-              _rate('ArrowDown', 'Приём', value),
-          ],
-        ),
+        ArenaTraffic(client: client),
         const SizedBox(height: 12),
       ],
       Semantics(

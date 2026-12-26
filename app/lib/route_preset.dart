@@ -1,11 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'route_profiles.dart';
 import 'route_rules.dart';
 
-/// Presets expand into ordinary, ordered rules. No hidden defaults or new
-/// wire fields. A final transport pair takes precedence over legacy direct
-/// exclusions, which remain intact when the user goes back to another profile.
+/// The list preset leaves unmatched traffic to the user's exclusions and
+/// default route. The other presets end in two explicit transport rules
+/// that take precedence over exclusions without changing them.
 enum RoutePreset {
   tunnel(
     'Весь трафик через VPN',
@@ -18,13 +19,18 @@ enum RoutePreset {
   only(
     'Только выбранные через VPN',
     'Укажите IP или CIDR. Остальной TCP и UDP пойдёт напрямую. DNS остаётся через VPN.',
+  ),
+  list(
+    'Правила из списка',
+    'Домены и сети CIDR. Выберите прокси, прямой выход или блокировку.',
   );
 
   const RoutePreset(this.title, this.hint);
   final String title;
   final String hint;
 
-  List<RouteRule> expand(String input) {
+  List<RouteRule> expand(String input, {String listAction = 'proxy'}) {
+    if (this == list) return parseRouteList(input, listAction).rules;
     final values = input
         .split(RegExp(r'[,\s]+'))
         .where((s) => s.isNotEmpty)
@@ -64,6 +70,63 @@ enum RoutePreset {
         },
     ];
   }
+}
+
+/// Parse the entire paste before exposing any rules to the editor. Domain
+/// normalization and the accepted address families follow the rule editor.
+({List<RouteRule> rules, int duplicates}) parseRouteList(
+  String input,
+  String action,
+) {
+  const maxBytes = 1024 * 1024;
+  if (input.length > maxBytes || utf8.encode(input).length > maxBytes) {
+    throw const FormatException('Список больше 1 МБ.');
+  }
+  final rules = <RouteRule>[];
+  final seen = <String>{};
+  var duplicates = 0;
+  for (final (index, line) in LineSplitter.split(input).indexed) {
+    final value = line.trim();
+    if (value.isEmpty) continue;
+    try {
+      final network = value.contains('/');
+      final rule = validateRouteRule({
+        'type': network ? 'cidr' : 'domain',
+        'value': value,
+        'action': action,
+      }, android: true);
+      if (network) {
+        final parts = value.split('/');
+        final bytes = InternetAddress(parts.first).rawAddress;
+        final prefix = int.parse(parts.last);
+        // Never silently widen a pasted host address into a whole network.
+        for (var i = prefix ~/ 8; i < bytes.length; i++) {
+          final hostBits = (8 * (i + 1) - prefix).clamp(0, 8);
+          if (bytes[i] & ((1 << hostBits) - 1) != 0) {
+            throw const FormatException(
+              'Укажите начало сети CIDR, например 192.0.2.0/24.',
+            );
+          }
+        }
+        final address = InternetAddress.fromRawAddress(bytes).address;
+        rule['value'] = '$address/$prefix';
+      }
+      if (!seen.add(rule['value']!)) {
+        duplicates++;
+        continue;
+      }
+      if (rules.length == 500) {
+        throw const FormatException('В профиле допускается до 500 правил.');
+      }
+      rules.add(rule);
+    } on FormatException catch (e) {
+      throw FormatException('Строка ${index + 1}. ${e.message}');
+    }
+  }
+  if (rules.isEmpty) {
+    throw const FormatException('Введите домен или сеть CIDR.');
+  }
+  return (rules: rules, duplicates: duplicates);
 }
 
 bool hasBroadDirect(Iterable<dynamic> rows) => rows.any((r) {

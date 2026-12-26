@@ -168,6 +168,7 @@ void main() {
   ) async {
     await mount(t);
     await tap(t, find.byType(NavigationDestination).at(2));
+    expect(find.text('Осталось 1.5 ГБ'), findsOneWidget);
     expect(
       t
           .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))

@@ -1,9 +1,7 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 
 import 'client.dart';
+import 'profile_qr_dialog.dart';
 
 class MobileProfileQr extends StatefulWidget {
   const MobileProfileQr({
@@ -20,9 +18,7 @@ class MobileProfileQr extends StatefulWidget {
 }
 
 class _MobileProfileQrState extends State<MobileProfileQr> {
-  late final AppLifecycleListener lifecycle;
-  QrCode? code;
-  String? error;
+  bool invalid = false;
 
   int get currentIndex {
     final index = widget.client.indexOf(widget.profile);
@@ -37,22 +33,8 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
   @override
   void initState() {
     super.initState();
-    lifecycle = AppLifecycleListener(
-      onStateChange: (state) {
-        if (state != AppLifecycleState.resumed && code != null) {
-          setState(() => code = null);
-        }
-      },
-    );
     widget.client.addListener(checkProfile);
     checkProfile();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // A second dialog can cover this one without pausing the app.
-    if (ModalRoute.isCurrentOf(context) != true) code = null;
   }
 
   @override
@@ -64,8 +46,7 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
       widget.client.addListener(checkProfile);
     }
     if (changedClient || oldWidget.profile != widget.profile) {
-      code = null;
-      error = null;
+      invalid = false;
       checkProfile();
     }
   }
@@ -73,71 +54,39 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
   @override
   void dispose() {
     widget.client.removeListener(checkProfile);
-    lifecycle.dispose();
     super.dispose();
   }
 
   void checkProfile() {
-    if (error == null && currentIndex < 0) {
-      setState(() {
-        code = null;
-        error = 'Профиль изменился или удалён. Выберите сервер заново.';
-      });
-    }
+    if (!invalid && currentIndex < 0) setState(() => invalid = true);
   }
 
-  void reveal() {
-    if (!mounted ||
-        ModalRoute.isCurrentOf(context) != true ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-        code != null ||
-        error != null) {
-      return;
-    }
+  String? export() {
     final index = currentIndex;
-    if (index < 0) return checkProfile();
-    try {
-      final data = utf8.encode(widget.client.exportProfile(index));
-      // QR version 40-L, byte mode. qr_flutter can defer overflow until paint.
-      if (data.length > 2953) {
-        setState(() => error = 'Профиль слишком длинный для QR-кода.');
-        return;
-      }
-      final qr = QrCode.fromUint8List(
-        data: data,
-        errorCorrectLevel: QrErrorCorrectLevel.L,
-      );
-      setState(() => code = qr);
-    } catch (_) {
-      setState(() => error = 'Не удалось создать QR-код.');
-    }
+    if (index >= 0) return widget.client.exportProfile(index);
+    checkProfile();
+    return null;
   }
-
-  Widget image(QrCode qr) => LayoutBuilder(
-    builder: (context, bounds) {
-      // qr_flutter rounds modules to half a logical pixel. Round down
-      // to keep a white border of four modules on each side.
-      final modules = qr.moduleCount + 8;
-      final unit = (2 * bounds.biggest.shortestSide / modules).floor() / 2;
-      if (unit == 0) return const Text('Увеличьте окно для показа QR-кода.');
-      return Center(
-        heightFactor: 1,
-        child: QrImageView.withQr(
-          qr: qr,
-          size: modules * unit,
-          padding: EdgeInsets.all(4 * unit),
-          backgroundColor: Colors.white,
-          semanticsLabel: 'QR-код профиля',
-        ),
-      );
-    },
-  );
 
   @override
   Widget build(BuildContext context) {
-    if (ModalRoute.isActiveOf(context) == false) return const SizedBox.shrink();
-    final qr = code;
-    final confirm = qr == null && error == null;
+    if (invalid) {
+      return prompt(
+        context,
+        null,
+        'Профиль изменился или удалён. Выберите сервер заново.',
+      );
+    }
+    return ProfileQrDialog(
+      key: ValueKey((widget.client, widget.profile)),
+      load: export,
+      semanticsLabel: 'QR-код профиля',
+      prompt: prompt,
+    );
+  }
+
+  Widget prompt(BuildContext context, VoidCallback? reveal, String? error) {
+    final confirm = reveal != null;
     final close = TextButton(
       style: TextButton.styleFrom(minimumSize: const Size.square(48)),
       onPressed: () {
@@ -147,50 +96,31 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
       },
       child: Text(confirm ? 'Отмена' : 'Закрыть'),
     );
-    final dialog = Dialog(
+    return Dialog(
       insetPadding: const EdgeInsets.all(12),
       constraints: const BoxConstraints(maxWidth: 420),
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: qr != null
-            ? Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(child: image(qr)),
-                  const SizedBox(height: 8),
-                  close,
-                ],
-              )
-            : SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      confirm ? 'Показать QR-код?' : 'QR-код недоступен',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      error ?? 'Код содержит данные доступа к серверу. Любой, кто его отсканирует, сможет подключиться.',
-                    ),
-                    const SizedBox(height: 16),
-                    if (confirm)
-                      FilledButton(
-                        onPressed: reveal,
-                        child: const Text('Показать'),
-                      ),
-                    close,
-                  ],
-                ),
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                confirm ? 'Показать QR-код?' : 'QR-код недоступен',
+                style: Theme.of(context).textTheme.titleLarge,
               ),
+              const SizedBox(height: 12),
+              Text(
+                error ?? 'Код содержит данные доступа к серверу. Любой, кто его отсканирует, сможет подключиться.',
+              ),
+              const SizedBox(height: 16),
+              if (confirm)
+                FilledButton(onPressed: reveal, child: const Text('Показать')),
+              close,
+            ],
+          ),
+        ),
       ),
-    );
-    return PopScope(
-      onPopInvokedWithResult: (popped, _) {
-        // The route stays mounted during the exit animation, including Back.
-        if (popped && code != null) setState(() => code = null);
-      },
-      child: dialog,
     );
   }
 }

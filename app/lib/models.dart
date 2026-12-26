@@ -214,7 +214,9 @@ enum SubscriptionFormat {
   links('Ссылки'),
   encodedLinks('Ссылки в Base64'),
   xray('JSON Xray'),
-  encodedXray('JSON Xray в Base64');
+  encodedXray('JSON Xray в Base64'),
+  sip008('JSON SIP008'),
+  encodedSip008('JSON SIP008 в Base64');
 
   const SubscriptionFormat(this.label);
   final String label;
@@ -257,12 +259,27 @@ class Subscription {
   final String? supportUrl;
   final String? webpageUrl;
   final String? announceText;
+  int? get usedBytes {
+    final sent = upload;
+    final received = download;
+    // Missing, invalid or overflowing counters cannot prove available quota.
+    if (sent == null ||
+        received == null ||
+        sent < 0 ||
+        received < 0 ||
+        sent > 0x7fffffffffffffff - received) {
+      return null;
+    }
+    return sent + received;
+  }
+
   Subscription copyWith({
     String? title,
     String? userAgent,
     bool? autoUpdate,
     int? intervalMinutes,
     DateTime? lastUpdated,
+    bool replaceUserInfo = false,
     int? upload,
     int? download,
     int? total,
@@ -281,10 +298,10 @@ class Subscription {
     autoUpdate: autoUpdate ?? this.autoUpdate,
     intervalMinutes: intervalMinutes ?? this.intervalMinutes,
     lastUpdated: lastUpdated ?? this.lastUpdated,
-    upload: upload ?? this.upload,
-    download: download ?? this.download,
-    total: total ?? this.total,
-    expires: expires ?? this.expires,
+    upload: replaceUserInfo ? upload : upload ?? this.upload,
+    download: replaceUserInfo ? download : download ?? this.download,
+    total: replaceUserInfo ? total : total ?? this.total,
+    expires: replaceUserInfo ? expires : expires ?? this.expires,
     error: error ?? this.error,
     importSummary: importSummary ?? this.importSummary,
     importFormat: importFormat ?? this.importFormat,

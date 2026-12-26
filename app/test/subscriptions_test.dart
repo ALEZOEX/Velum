@@ -21,6 +21,7 @@ void main() {
   late String body;
   late String userAgent;
   late int status;
+  String? userInfo;
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('velum-subscription-');
@@ -59,6 +60,7 @@ void main() {
     body =
         'trojan://pass@192.0.2.1:443#First\ntrojan://pass@192.0.2.2:443#Second';
     status = 200;
+    userInfo = 'upload=10; download=20; total=1024; expire=2000000000';
     userAgent = '';
     requests = server.listen((request) async {
       userAgent = request.headers.value(HttpHeaders.userAgentHeader) ?? '';
@@ -67,11 +69,10 @@ void main() {
         'profile-title',
         'base64:${base64.encode(utf8.encode('Test subscription'))}',
       );
-      request.response.headers.set(
-        'subscription-userinfo',
-        'upload=10; download=20; total=1024; expire=2000000000',
-      );
-      request.response.write(body);
+      if (userInfo != null) {
+        request.response.headers.set('subscription-userinfo', userInfo!);
+      }
+      if (status != HttpStatus.notModified) request.response.write(body);
       await request.response.close();
     });
   });
@@ -80,6 +81,69 @@ void main() {
     await requests.cancel();
     await directory.delete(recursive: true);
   });
+  test('only a successful refresh replaces the entire usage snapshot', () async {
+    VelumClient android() => VelumClient.android(
+      directory: Directory('${directory.path}/usage'),
+      request: (_, _) async => {'state': 'disconnected'},
+    );
+    final client = android();
+    addTearDown(client.dispose);
+    final source = 'https://127.0.0.1:${server.port}/usage';
+    await HttpOverrides.runWithHttpOverrides(() async {
+      await client.importText(source);
+      await client.select(1);
+      final chosen = client.profiles[client.selected].id;
+      final initial = client.subscriptions.single;
+      final id = initial.id;
+      expect(initial.expires?.millisecondsSinceEpoch, 2000000000000);
+      await client.configureSubscription(
+        id,
+        title: 'Before',
+        userAgent: 'Custom',
+        autoUpdate: true,
+        intervalMinutes: 45,
+      );
+      userInfo = 'download=0; upload=-1; total=bad; expire=0';
+      for (status in [304, 403]) {
+        await expectLater(client.updateSubscription(id), throwsFormatException);
+        final cached = client.subscriptions.single;
+        expect(cached.error, contains('HTTP $status'));
+        expect(cached.lastUpdated, initial.lastUpdated);
+        expect(cached.expires, initial.expires);
+        expect((cached.upload, cached.download, cached.total), (10, 20, 1024));
+      }
+
+      status = 200;
+      await client.updateSubscription(id);
+      final partial = client.subscriptions.single;
+      expect(partial.error, isEmpty);
+      expect(partial.expires, isNull);
+      expect((partial.upload, partial.download, partial.total), (null, 0, null));
+
+      userInfo = 'upload=4; total=600; expire=1700000000';
+      await client.updateSubscription(id);
+      final expired = client.subscriptions.single;
+      expect(expired.expires?.millisecondsSinceEpoch, 1700000000000);
+      expect((expired.upload, expired.download, expired.total), (4, null, 600));
+
+      userInfo = null;
+      final refresh = client.importText(source);
+      await client.configureSubscription(id, title: 'Personal');
+      await refresh;
+      final restarted = android();
+      addTearDown(restarted.dispose);
+      await restarted.initialize();
+      final saved = restarted.subscriptions.single;
+      expect((saved.upload, saved.download, saved.total), (null, null, null));
+      expect(saved.expires, isNull);
+      expect(saved.title, 'Personal');
+      expect(saved.userAgent, 'Custom');
+      expect(saved.autoUpdate, isTrue);
+      expect(saved.intervalMinutes, 45);
+      expect(restarted.profiles[restarted.selected].id, chosen);
+    }, _TrustedTestClient(trustedContext));
+  });
+
   test('HTTPS refresh replaces group atomically and preserves favorite/custom name', () async {
     final client = VelumClient(
       directory: Directory('${directory.path}/client'),

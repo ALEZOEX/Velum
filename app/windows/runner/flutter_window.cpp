@@ -3,10 +3,35 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <atomic>
 #include <optional>
 #include <string>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "qr_file.h"
+
+struct QrRead {
+  std::string path;
+  std::vector<uint8_t> bytes;
+  std::atomic<bool> done{false};
+};
+
+namespace {
+
+constexpr UINT_PTR kQrTimer = 0x564c;
+
+// Only the platform thread owns the reply. A slow read may outlive the
+// window, so the worker owns only the path and the output buffer.
+void CALLBACK ReadQr(PTP_CALLBACK_INSTANCE, void* context) {
+  std::unique_ptr<std::shared_ptr<QrRead>> owner(
+      static_cast<std::shared_ptr<QrRead>*>(context));
+  auto& read = **owner;
+  read.bytes = ReadLocalQrFile(read.path);
+  read.done = true;
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -41,6 +66,25 @@ bool FlutterWindow::OnCreate() {
         HWND window = GetHandle();
         if (window == nullptr) {
           result->Error("window", "window is not available");
+          return;
+        }
+        if (method == "readLocalQrFile") {
+          const auto* path = std::get_if<std::string>(call.arguments());
+          if (!path || qr_read_ || !SetTimer(window, kQrTimer, 30, nullptr)) {
+            result->Error("qr");
+            return;
+          }
+          auto read = std::make_shared<QrRead>();
+          read->path = *path;
+          auto* context = new std::shared_ptr<QrRead>(read);
+          if (!TrySubmitThreadpoolCallback(ReadQr, context, nullptr)) {
+            delete context;
+            KillTimer(window, kQrTimer);
+            result->Error("qr");
+            return;
+          }
+          qr_read_ = std::move(read);
+          qr_result_ = std::move(result);
           return;
         }
         if (method == "minimize") {
@@ -89,6 +133,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (qr_read_) {
+    if (GetHandle()) KillTimer(GetHandle(), kQrTimer);
+    qr_read_.reset();
+    qr_result_.reset();
+  }
   if (window_channel_) {
     window_channel_->SetMethodCallHandler(nullptr);
     window_channel_ = nullptr;
@@ -104,6 +153,19 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_TIMER && wparam == kQrTimer && qr_read_) {
+    if (qr_read_->done) {
+      KillTimer(hwnd, kQrTimer);
+      auto read = std::move(qr_read_);
+      auto reply = std::move(qr_result_);
+      if (read->bytes.empty()) {
+        reply->Error("qr");
+      } else {
+        reply->Success(flutter::EncodableValue(std::move(read->bytes)));
+      }
+    }
+    return 0;
+  }
   // Intercept before plugins/default window handling can destroy the HWND.
   if (message == WM_CLOSE) {
     if (!close_authorized_) {

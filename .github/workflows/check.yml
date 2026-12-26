@@ -200,6 +200,26 @@ jobs:
           path: ${{ runner.temp }}/velum-f1-scm-results.json
           if-no-files-found: warn
 
+  windows-native:
+    name: Windows desktop / QR file handles
+    runs-on: windows-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise local files, reparse points, streams and size limits
+        shell: pwsh
+        run: |
+          $build = Join-Path $env:RUNNER_TEMP 'velum-qr-native'
+          cmake -S app/windows/test -B $build -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot configure QR handle tests' }
+          cmake --build $build --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot build QR handle tests' }
+          ctest --test-dir $build -C Release --no-tests=error --output-on-failure
+
   flutter-windows:
     name: Flutter / Windows
     runs-on: windows-latest
