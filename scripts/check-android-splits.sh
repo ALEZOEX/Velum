@@ -2,9 +2,10 @@
 # The four-argument check also runs on unsigned CI artifacts. After signing,
 # supply trusted prior releases with --previous to check upgrade continuity.
 set -euo pipefail
-if [[ ($# != 4 && ($# != 7 || $5 != --previous || -z $6 || -z $7)) ||
+if [[ ($# != 4 && (($# != 7 && $# != 9) || $5 != --previous || -z $6 || -z $7)) ||
+      ($# == 9 && ($8 != --previous-universal || -z $9)) ||
       ! $1 =~ ^[1-9][0-9]{0,8}$ ]]; then
-  echo "usage: $0 base-code version-name arm64.apk x86_64.apk [--previous old-arm64.apk old-x86_64.apk]" >&2
+  echo "usage: $0 base-code version-name arm64.apk x86_64.apk [--previous old-arm64.apk old-x86_64.apk [--previous-universal old.apk]]" >&2
   exit 2
 fi
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -22,12 +23,19 @@ version_code() {
   [[ ${info%%$'\n'*} =~ $package ]] || fail "$apk: expected app.velum with a numeric versionCode"
   local code=${BASH_REMATCH[1]} version=${BASH_REMATCH[2]}
   [[ $# == 2 || $version == "$3" ]] || fail "$apk: unexpected versionName"
-  [[ $(grep '^native-code:' <<<"$info") == "native-code: '$abi'" ]] || fail "$apk: expected only $abi"
+  local native
+  native=$(grep '^native-code:' <<<"$info") || fail "$apk: missing ABI list"
+  if [[ $abi == universal ]]; then
+    [[ $native == "native-code: 'arm64-v8a' 'x86_64'" ||
+       $native == "native-code: 'x86_64' 'arm64-v8a'" ]] || fail "$apk: expected both supported ABIs"
+  else
+    [[ $native == "native-code: '$abi'" ]] || fail "$apk: expected only $abi"
+  fi
   if grep -q '^application-debuggable' <<<"$info"; then fail "$apk: debuggable package"; fi
   printf '%s\n' "$code"
 }
 
-# Pin all four APKs to one verified signing certificate, including across ABIs.
+# Pin all supplied APKs to one verified signing certificate, including across ABIs.
 certificate=''
 check_signer() {
   local apk=$1 report digests
@@ -47,7 +55,8 @@ check() {
   [[ $code == "$expected" ]] || fail "$apk: expected versionCode=$expected"
   if [[ -n $previous ]]; then
     old=$(version_code "$abi" "$previous")
-    (( code > old )) || fail "$apk: versionCode=$code must exceed $old for $abi"
+    # For the same ABI the Flutter offset cancels (docs/releasing.md).
+    (( code >= old + 5000 )) || fail "$apk: versionCode=$code must exceed $old by at least 5000 for $abi"
     check_signer "$previous"
     check_signer "$apk"
   fi
@@ -55,6 +64,13 @@ check() {
 }
 check arm64-v8a "$3" "$(($1+2000))" "$2" "${6:-}"
 check x86_64 "$4" "$(($1+4000))" "$2" "${7:-}"
-if [[ $# == 7 ]]; then
+if [[ $# == 9 ]]; then
+  old=$(version_code universal "$9")
+  # The universal versionCode has no ABI offset.
+  (( $1 >= old + 5000 )) || fail "$9: base code must exceed $old by at least 5000"
+  check_signer "$9"
+  echo "Verified previous universal APK"
+fi
+if [[ $# -ge 7 ]]; then
   echo "Verified matching signing certificates and increasing version codes for both ABIs"
 fi
