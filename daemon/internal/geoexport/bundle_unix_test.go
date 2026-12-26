@@ -119,3 +119,31 @@ func TestBundleRequiresVerifiedSources(t *testing.T) {
 		t.Fatal("partial output", names, err)
 	}
 }
+
+func TestFullCatalogArguments(t *testing.T) {
+	entries := geodata.Catalog()
+	args, bundle, err := exportArgs([]string{"--bundle", "--all", "/cache", "/out"})
+	if err != nil || !bundle || len(args) != len(entries)+2 || args[0] != "/cache" || args[1] != "/out" {
+		t.Fatal(args, bundle, err)
+	}
+	for i, entry := range entries {
+		if args[i+2] != entry.ID {
+			t.Fatalf("item %d: got %s, want %s", i, args[i+2], entry.ID)
+		}
+	}
+	for _, invalid := range [][]string{
+		{"--all", "/cache", "/out"},
+		{"--all", "--bundle", "/cache", "/out"},
+		{"--bundle", "--all", "/cache"},
+		{"--bundle", "--all", "/cache", "/out", entries[0].ID},
+		{"--bundle", "--all", "--all", "/cache", "/out"},
+		{"--bundle", "/cache", "/out", "--all"},
+		{"--bundle", "/cache", "/out", entries[0].ID, "--all"},
+		{"--bundle", "--all", "relative", "/out"},
+		{"--bundle", "--all", "/cache", "--unknown"},
+	} {
+		if _, _, err := exportArgs(invalid); err == nil {
+			t.Fatalf("accepted %q", invalid)
+		}
+	}
+}

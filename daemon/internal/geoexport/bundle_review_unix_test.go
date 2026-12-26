@@ -47,10 +47,14 @@ func TestReviewedCatalogBundle(t *testing.T) {
 		ids = append(ids, entry.ID)
 	}
 
-	export := func() []byte {
+	export := func(explicit bool) []byte {
 		t.Helper()
 		out, _ := privateDir(t)
-		if err := run(append([]string{"--bundle", path, out}, ids...)); err != nil {
+		args := []string{"--bundle", "--all", path, out}
+		if explicit {
+			args = append([]string{"--bundle", path, out}, ids...)
+		}
+		if err := run(args); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(filepath.Join(out, bundleName))
@@ -59,8 +63,8 @@ func TestReviewedCatalogBundle(t *testing.T) {
 		}
 		return data
 	}
-	raw := export()
-	if len(raw) > 2<<20 || !bytes.Equal(raw, export()) {
+	raw := export(false)
+	if len(raw) > 2<<20 || !bytes.Equal(raw, export(true)) {
 		t.Fatal("full bundle exceeds the app limit or is not reproducible")
 	}
 	var items []string
@@ -79,7 +83,7 @@ func TestReviewedCatalogBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _ := privateDir(t)
-	if err := run(append([]string{"--bundle", path, out}, ids...)); !errors.Is(err, geodata.ErrIntegrity) {
+	if err := run([]string{"--bundle", "--all", path, out}); !errors.Is(err, geodata.ErrIntegrity) {
 		t.Fatalf("corrupted final entry: %v", err)
 	}
 	if names, err := os.ReadDir(out); err != nil || len(names) != 0 {

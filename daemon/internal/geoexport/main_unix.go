@@ -51,26 +51,44 @@ func directory(path string) (*os.File, error) {
 	return dir, nil
 }
 
-func run(args []string) error {
+func exportArgs(args []string) ([]string, bool, error) {
+	const usage = "usage: geoexport [--bundle] /absolute/cache /absolute/output ID [ID ...] or geoexport --bundle --all /absolute/cache /absolute/output"
 	bundle := len(args) > 0 && args[0] == "--bundle"
 	if bundle {
 		args = args[1:]
+		if len(args) > 0 && args[0] == "--all" {
+			if len(args) != 3 {
+				return nil, false, errors.New(usage)
+			}
+			args = []string{args[1], args[2]}
+			for _, entry := range geodata.Catalog() {
+				args = append(args, entry.ID)
+			}
+		}
 		if len(args) > 2+maxBundleItems {
-			return errors.New("too many catalog IDs for bundle")
+			return nil, false, errors.New("too many catalog IDs for bundle")
 		}
 	}
-	if len(args) < 3 {
-		return errors.New("usage: geoexport [--bundle] /absolute/cache /absolute/output ID [ID ...]")
-	}
-	if os.Geteuid() == 0 || args[1] == args[0] || strings.HasPrefix(args[1], args[0]+"/") {
-		return errors.New("run unprivileged with an output directory outside the cache")
+	if len(args) < 3 || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[1]) {
+		return nil, false, errors.New(usage)
 	}
 	seen := make(map[string]bool)
 	for _, id := range args[2:] {
 		if _, ok := geodata.Lookup(id); !ok || seen[id] {
-			return errors.New("unknown or duplicate catalog ID")
+			return nil, false, errors.New("unknown or duplicate catalog ID")
 		}
 		seen[id] = true
+	}
+	return args, bundle, nil
+}
+
+func run(args []string) error {
+	args, bundle, err := exportArgs(args)
+	if err != nil {
+		return err
+	}
+	if os.Geteuid() == 0 || args[1] == args[0] || strings.HasPrefix(args[1], args[0]+"/") {
+		return errors.New("run unprivileged with an output directory outside the cache")
 	}
 	cache, err := directory(args[0])
 	if err != nil {
