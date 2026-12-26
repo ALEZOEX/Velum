@@ -36,6 +36,7 @@ class _MobileServersState extends State<MobileServers> {
   final searchIndex = Expando<String>();
   String query = '';
   bool favorites = false;
+  bool choosing = false;
   String sort = 'name';
   String? subscriptionId;
 
@@ -121,6 +122,7 @@ class _MobileServersState extends State<MobileServers> {
       );
     }
     final stats = probes.summary(profiles);
+    final best = widget.quickPick ? null : probes.best(profiles);
     final running = probes.running;
     final results = stats.answered + stats.failed;
     return Padding(
@@ -160,6 +162,7 @@ class _MobileServersState extends State<MobileServers> {
                       content: const Text(
                         'В текущем списке проверяется каждая пара адреса и порта. Профили на одном адресе и порту получают общий результат даже при разных SNI.\n\n'
                         'Velum замеряет время открытия TCP-соединения, включая поиск адреса через DNS. Лимит на адрес — 3 секунды. Учётные данные не отправляются. В быстром выборе видны последние замеры за этот сеанс.\n\n'
+                        '«Выбрать по пингу TCP» предлагает сервер с наименьшей задержкой среди видимых профилей последней завершённой проверки. Выбор меняется только по нажатию.\n\n'
                         'Успешное соединение не гарантирует работу VPN. Hysteria 2 и WireGuard используют UDP и пропускаются. Для проверки одного сервера откройте его меню.',
                       ),
                       actions: [
@@ -207,6 +210,38 @@ class _MobileServersState extends State<MobileServers> {
                   ? 'Замеров пока нет. При выключенном VPN нажмите «Пинг TCP» на вкладке «Серверы».'
                   : 'Нажмите «Пинг TCP», чтобы отсортировать серверы по задержке.',
             ),
+          if (best != null)
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                onPressed: choosing || best == client.profiles[client.selected]
+                    ? null
+                    : () {
+                        if (probes.best(profiles) == best &&
+                            client.profiles.contains(best)) {
+                          choose(best);
+                        }
+                      },
+                child: Column(
+                  children: [
+                    Text(
+                      best == client.profiles[client.selected]
+                          ? 'Уже выбран · лучший пинг TCP'
+                          : 'Выбрать по пингу TCP',
+                      textAlign: TextAlign.center,
+                    ),
+                    Text(
+                      best.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (!widget.quickPick &&
               !running &&
               probes.allowed &&
@@ -239,18 +274,21 @@ class _MobileServersState extends State<MobileServers> {
 
   Future<void> choose(Profile profile) async {
     final index = client.indexOf(profile);
-    if (index < 0 ||
+    if (choosing ||
+        index < 0 ||
         client.profiles[index].uri != profile.uri ||
         client.profileSelectionLocked) {
       return;
     }
     if (index != client.selected || client.activeProfileMismatch) {
+      setState(() => choosing = true);
       final ok = await runMobileAction(
         context,
         () => client.activateProfile(index),
         command: client.running ? client : null,
       );
       if (!mounted) return;
+      setState(() => choosing = false);
       if (!ok) {
         // The current search may hide the server Android kept running.
         if (client.running &&
@@ -552,7 +590,7 @@ class _MobileServersState extends State<MobileServers> {
                       ),
                       selected: selected,
                       selectedTileColor: colors.primary.withValues(alpha: .06),
-                      enabled: !client.profileSelectionLocked,
+                      enabled: !choosing && !client.profileSelectionLocked,
                       onTap: () => choose(profile),
                       title: Text(
                         profile.name,
