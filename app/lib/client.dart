@@ -525,10 +525,14 @@ class VelumClient extends ChangeNotifier {
           (a, b) => (a.latencyMs ?? 1 << 30).compareTo(b.latencyMs ?? 1 << 30),
         );
       case 'protocol':
-        result.sort(
-          (a, b) =>
-              '${a.protocol} ${a.name}'.compareTo('${b.protocol} ${b.name}'),
-        );
+        // Reading protocol parses the URI. Do it once per visible profile.
+        if (result.length > 1) {
+          final keys = Map<Profile, String>.identity();
+          for (final profile in result) {
+            keys[profile] = '${profile.protocol} ${profile.name}';
+          }
+          result.sort((a, b) => keys[a]!.compareTo(keys[b]!));
+        }
       case 'original':
         break;
       default:
