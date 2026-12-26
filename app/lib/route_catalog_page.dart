@@ -584,6 +584,27 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     );
   }
 
+  Widget autoUpdate() => SwitchListTile.adaptive(
+    contentPadding: EdgeInsets.zero,
+    title: const Text('Автообновление геобаз'),
+    subtitle: const Text('Раз в сутки для установленных наборов.'),
+    value: widget.client.settings['geoAutoUpdate'] == true,
+    onChanged: loading
+        ? null
+        : (enabled) async {
+            try {
+              await widget.client.saveSettings({'geoAutoUpdate': enabled});
+              if (enabled) {
+                await widget.client.checkGeoUpdates();
+              }
+            } catch (_) {
+              if (mounted) {
+                setState(() => error = 'Не удалось сохранить настройку.');
+              }
+            }
+          },
+  );
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -636,6 +657,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
           child: ListenableBuilder(
             listenable: widget.client,
             builder: (context, _) {
+              final compact = MediaQuery.sizeOf(context).width < 600;
               final chosen = selection;
               final catalog = chosen == null
                   ? widget.client.datasets
@@ -679,33 +701,19 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                     spacing: 10,
                     children: [
                       const Text('Наборы GeoIP и GeoSite'),
-                      SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Автообновление геобаз'),
-                        subtitle: const Text(
-                          'Раз в сутки для установленных наборов.',
+                      if (compact) ...[
+                        FilledButton.tonal(
+                          onPressed: loading ? null : importFiles,
+                          child: const Text(
+                            'Импорт из файла',
+                            textAlign: TextAlign.center,
+                          ),
                         ),
-                        value: widget.client.settings['geoAutoUpdate'] == true,
-                        onChanged: loading
-                            ? null
-                            : (enabled) async {
-                                try {
-                                  await widget.client.saveSettings({
-                                    'geoAutoUpdate': enabled,
-                                  });
-                                  if (enabled) {
-                                    await widget.client.checkGeoUpdates();
-                                  }
-                                } catch (_) {
-                                  if (mounted) {
-                                    setState(
-                                      () => error =
-                                          'Не удалось сохранить настройку.',
-                                    );
-                                  }
-                                }
-                              },
-                      ),
+                        const Text(
+                          'Офлайн-установка одного набора или проверенного пакета.',
+                        ),
+                      ],
+                      if (!compact) autoUpdate(),
                       if (widget.client.geoUpdateError.isNotEmpty)
                         Text(
                           widget.client.geoUpdateError,
@@ -714,8 +722,13 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                           ),
                         ),
                       ExpansionTile(
-                        title: const Text('Источник и хранение'),
+                        title: Text(
+                          compact
+                              ? 'Обновления и хранение'
+                              : 'Источник и хранение',
+                        ),
                         children: [
+                          if (compact) autoUpdate(),
                           const Text(
                             'Наборы MetaCubeX/meta-rules-dat загружаются по запросу или при включённом автообновлении. Обновления применяются при следующем подключении. Версии и SHA-256 закреплены в каждой сборке Velum. Обновляйте приложение для получения новых версий.',
                           ),
