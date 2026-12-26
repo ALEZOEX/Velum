@@ -131,3 +131,40 @@ func TestImportInterfaceBroadcast(t *testing.T) {
 		})
 	}
 }
+
+func TestImportWireGuardLineEndings(t *testing.T) {
+	source := strings.NewReplacer(
+		"10.77.0.1, fd20::1", "fd20::1",
+		"192.0.2.1:51820", "[2001:DB8:0::1]:51820",
+		"0.0.0.0/0, ::/0", "fd20::/64",
+	).Replace(strings.TrimSuffix(config(), "\n"))
+	for _, tt := range []struct {
+		name, ending string
+		valid        bool
+	}{
+		{"no newline", "", true},
+		{"LF", "\n", true},
+		{"CRLF", "\r\n", true},
+		{"truncated CRLF", "\r", false},
+		{"bare CR after comment", " # comment\r", false},
+		{"extension in comment", " # Jc=4\r\n", true},
+		{"extension directive", "\r\nJc=4\r\n", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data := []byte(source + tt.ending)
+			raw := Scheme + "[2001:db8::1]:51820/" + base64.RawURLEncoding.EncodeToString(data)
+			imported, importErr := ImportBytes(data)
+			decoded, decodeErr := Decode(raw)
+			if !tt.valid {
+				if imported != nil || importErr == nil || decoded != nil || decodeErr == nil {
+					t.Fatal("invalid profile accepted at import or restore")
+				}
+				return
+			}
+			if importErr != nil || decodeErr != nil || imported.Authority() != decoded.Authority() ||
+				decoded.DNS()[0].String() != "fd20::1" || decoded.AllowedIPs()[0].String() != "fd20::/64" {
+				t.Fatal("valid IPv6 profile changed at import or restore")
+			}
+		})
+	}
+}

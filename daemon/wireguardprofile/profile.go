@@ -87,8 +87,12 @@ func Parse(data []byte) (*Profile, error) {
 	section := ""
 	seen := make(map[string]bool)
 	text := strings.TrimPrefix(string(data), "\ufeff")
-	for i, raw := range strings.Split(text, "\n") {
-		line := strings.TrimSuffix(raw, "\r")
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		// A CR is part of a line ending only when followed by LF.
+		if i < len(lines)-1 {
+			line = strings.TrimSuffix(line, "\r")
+		}
 		if strings.IndexFunc(line, func(r rune) bool { return r < 32 && r != '\t' || r == 127 }) != -1 {
 			return nil, fmt.Errorf("invalid WireGuard character on line %d", i+1)
 		}
