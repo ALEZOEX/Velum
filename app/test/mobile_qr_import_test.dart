@@ -223,6 +223,35 @@ void main() {
     },
   );
 
+  testWidgets('image failure explains limits and permits a camera retry', (
+    tester,
+  ) async {
+    select = () async =>
+        throw PlatformException(code: 'qr_invalid', message: subscription);
+    await open(tester);
+    expectPrivate();
+    expect(find.textContaining('8 МиБ'), findsOneWidget);
+    expect(find.textContaining('4096'), findsOneWidget);
+    expect(find.textContaining('8 388 608'), findsOneWidget);
+    expect(client.imports, isEmpty);
+
+    camera = true;
+    const link = '$subscription%2Fpart%3D&key=a+b';
+    select = () async => link;
+    final scan = find.text('Сканировать камерой');
+    await tester.ensureVisible(scan);
+    await tester.pumpAndSettle();
+    await tester.tap(scan);
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    expectPrivate();
+    expect(find.textContaining('Не удалось прочитать QR-код'), findsNothing);
+    expect(client.imports, isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, 'Загрузить'));
+    await tester.pumpAndSettle();
+    expect(client.imports, [link]);
+  });
+
   testWidgets('late completion after dialog dismissal cannot import', (
     tester,
   ) async {
