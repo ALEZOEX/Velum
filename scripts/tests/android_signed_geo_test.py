@@ -20,6 +20,7 @@ CERT = b'Signer #1 certificate SHA-256 digest: ' + b'ab' * 32 + b'\n'
 OLD = b"package: name='app.velum' versionCode='14000' versionName='0.1.0-alpha.5'\nnative-code: 'x86_64'\n"
 NEW = OLD.replace(b'14000', b'24000').replace(b'alpha.5', b'alpha.6')
 PREVIEW = NEW.replace(b'24000', b'19000').replace(b'alpha.6', b'alpha.6-preview.1')
+PREVIEW2 = NEW.replace(b'24000', b'19001').replace(b'alpha.6', b'alpha.6-preview.2')
 
 
 class SignedGeoTests(unittest.TestCase):
@@ -141,6 +142,9 @@ class SignedGeoTests(unittest.TestCase):
                     (False, NEW, CERT.replace(b'ab', b'cd')),
                     (False, NEW + b'application-debuggable\n', CERT),
                     (False, PREVIEW, CERT), (True, NEW, CERT),
+                    (False, PREVIEW2, CERT), (True, PREVIEW2, CERT), (2, PREVIEW, CERT),
+                    (2, PREVIEW2.replace(b'19001', b'19000'), CERT),
+                    (2, PREVIEW2, CERT.replace(b'ab', b'cd')),
                     (False, NEW.replace(b'24000', b'19000'), CERT),
                     (True, PREVIEW.replace(b'19000', b'24000'), CERT)):
                 self.args.preview = preview
@@ -156,6 +160,13 @@ class SignedGeoTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'lab trust'):
             lab.run(self.args)
         self.tools.assert_not_called()
+
+    def test_preview_two_installs_only_the_requested_candidate(self):
+        self.args.preview = 2
+        self.tools.side_effect = [OLD, CERT, PREVIEW2, CERT]
+        with patch.dict(lab.UPGRADE, install=self.events.install, guard=self.events.guard):
+            lab.run(self.args)
+        self.events.install.assert_called_once_with(self.args.apk, 19001, replace=False)
 
     def test_preview_uses_same_signed_ui_path(self):
         self.args.preview = True

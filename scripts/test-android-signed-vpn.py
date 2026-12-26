@@ -4,11 +4,10 @@
 Use the private namespaces, paths and loopback addresses of the local
 test-android-prepare-ci.py lab, with an unlocked guest and port 19080 free.
 Run python3 -IB scripts/test-android-signed-vpn.py --disposable --previous
-alpha5.apk --apk candidate.apk --ndk "$NDK" [--preview]. Supply trusted APKs.
+alpha5.apk --apk candidate.apk --ndk "$NDK" [--preview [2]]. Supply trusted APKs.
 Only the candidate is installed. Discard the AVD on any exit. The built-in
 SOCKS peer replies locally and never forwards requests.
 """
-import argparse
 from pathlib import Path
 import runpy
 import subprocess
@@ -105,12 +104,8 @@ def run(args):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--disposable', action='store_true', required=True)
-    parser.add_argument('--previous', type=Path, required=True)
-    parser.add_argument('--apk', type=Path, required=True)
+    parser = SIGNED['SIGNED']['signed_parser'](__doc__)
     parser.add_argument('--ndk', type=Path, required=True)
-    parser.add_argument('--preview', action='store_true')
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], ROUTES['LAB']['Failure'],

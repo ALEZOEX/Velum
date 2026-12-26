@@ -4,7 +4,7 @@
 Run python3 -IB scripts/test-android-signed-subscription.py --disposable
 --previous old.apk --apk new.apk with trusted x86_64 release splits in the
 fresh isolated English AOSP 34 VelumLab described in test-android-preserve.py.
-Use --preview only for the local 19000 preview. Discard the AVD afterwards.
+Discard the AVD afterwards.
 Uses local synthetic Xray JSON, no VPN or HTTPS.
 """
 import argparse
@@ -23,6 +23,38 @@ require, shell = LAB['require'], LAB['shell']
 ui, tap, control = SUB['ui'], SUB['tap'], SUB['control']
 FIRST, LAST, SNI = SUB['FIRST'], SUB['LAST'], SUB['SNI']
 PREVIOUS_SELECTION = 'North187'
+CANDIDATES = {
+    0: ('0.1.0-alpha.6', 24000),
+    1: ('0.1.0-alpha.6-preview.1', 19000),
+    2: ('0.1.0-alpha.6-preview.2', 19001),
+}
+
+
+class PreviewAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if namespace.preview:
+            raise argparse.ArgumentError(self, 'specify --preview only once')
+        namespace.preview = 1 if values is None else int(values)
+
+
+def signed_parser(description):
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
+    parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--previous', type=Path, required=True)
+    parser.add_argument('--apk', type=Path, required=True)
+    parser.add_argument('--preview', action=PreviewAction, nargs='?', choices=['2'], metavar='2', default=0,
+                        help='Require private preview.1 (19000) or --preview 2 for preview.2 (19001). '
+                             'Omit for official alpha.6 (24000).')
+    return parser
+
+
+def verify_pair(previous, current, preview):
+    version, expected_code = CANDIDATES[preview]
+    old, signer = release(previous, '0.1.0-alpha.5')
+    code, current_signer = release(current, version)
+    require(old == 14000 and code == expected_code, 'Unexpected x86_64 version codes')
+    require(signer == current_signer, 'Signing certificate mismatch')
+    return old, code
 
 
 def release(apk, expected):
@@ -81,13 +113,7 @@ def choose(current, query, target, sni, transport, *, check_count):
 def run(args):
     require(args.disposable, 'Requires --disposable')
     previous, current = args.previous.resolve(strict=True), args.apk.resolve(strict=True)
-    old, signer = release(previous, '0.1.0-alpha.5')
-    version = '0.1.0-alpha.6-preview.1' if args.preview else '0.1.0-alpha.6'
-    new, next_signer = release(current, version)
-    if args.preview:
-        require(new == 19000, 'Unexpected preview version code')
-    require(old < new, 'Expected increasing version codes')
-    require(signer == next_signer, 'Signing certificate mismatch')
+    old, new = verify_pair(previous, current, args.preview)
     UPGRADE['install'](previous, old, replace=False)
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
@@ -108,11 +134,7 @@ def run(args):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--disposable', action='store_true', required=True)
-    parser.add_argument('--previous', type=Path, required=True)
-    parser.add_argument('--apk', type=Path, required=True)
-    parser.add_argument('--preview', action='store_true', help='Require the private preview instead of alpha.6')
+    parser = signed_parser(__doc__)
     try:
         run(parser.parse_args())
     except LAB['Failure'] as error:

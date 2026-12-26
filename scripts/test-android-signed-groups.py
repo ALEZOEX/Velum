@@ -4,10 +4,9 @@
 Run python3 -IB scripts/test-android-signed-groups.py --disposable --previous
 alpha5.apk --apk candidate.apk in a fresh isolated English AOSP 34 VelumLab
 as in test-android-preserve.py. The trusted alpha.5 APK is a signing reference
-only. Add --preview for the private 19000 preview. No network, VPN, test CA
-or private storage access. Discard the AVD afterwards.
+only. No network, VPN, test CA or private storage access. Discard the AVD
+afterwards.
 """
-import argparse
 from pathlib import Path
 import runpy
 import subprocess
@@ -45,11 +44,7 @@ def run(args):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--disposable', action='store_true', required=True)
-    parser.add_argument('--previous', type=Path, required=True)
-    parser.add_argument('--apk', type=Path, required=True)
-    parser.add_argument('--preview', action='store_true', help='Require the private preview instead of alpha.6')
+    parser = SIGNED['signed_parser'](__doc__)
     try:
         run(parser.parse_args())
     except (LAB['Failure'], GEO['LAB']['Failure']) as error:

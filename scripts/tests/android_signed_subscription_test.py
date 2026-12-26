@@ -36,6 +36,36 @@ class SignedSubscriptionTests(unittest.TestCase):
                                              side_effect=[self.old, CERT, self.new, CERT]))
         self.shell = self.enterContext(patch.object(signed, 'shell'))
 
+    def test_preview_cli_pins_exact_candidate(self):
+        parser = signed.signed_parser('test')
+        base = ['--disposable', '--previous', str(self.args.previous), '--apk', str(self.args.apk)]
+        candidates = [
+            ([], self.new, 24000),
+            (['--preview'], self.new.replace(b'alpha.6', b'alpha.6-preview.1').replace(b'24000', b'19000'), 19000),
+            (['--preview', '2'], self.new.replace(b'alpha.6', b'alpha.6-preview.2').replace(b'24000', b'19001'), 19001),
+        ]
+        for flags, _, expected in candidates:
+            args = parser.parse_args(base + flags)
+            for _, info, version in candidates:
+                for _, _, code in candidates:
+                    candidate = info.replace(str(version).encode(), str(code).encode())
+                    self.tools.side_effect = [self.old, CERT, candidate, CERT]
+                    with self.subTest(flags=flags, version=version, code=code):
+                        if expected == version == code:
+                            self.assertEqual(signed.verify_pair(args.previous, args.apk, args.preview), (14000, code))
+                        else:
+                            with self.assertRaises(Failure):
+                                signed.verify_pair(args.previous, args.apk, args.preview)
+
+    def test_rejects_invalid_preview_options(self):
+        parser = signed.signed_parser('test')
+        base = ['--disposable', '--previous', 'old.apk', '--apk', 'new.apk']
+        for flags in (['--prev'], ['--preview', '0'], ['--preview', '1'], ['--preview', '3'],
+                      ['--preview', '02'], ['--preview', '--preview', '2'], ['--preview', '2', '--preview']):
+            with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit) as error:
+                parser.parse_args(base + flags)
+            self.assertEqual(error.exception.code, 2)
+
     def test_requires_disposable_before_any_command(self):
         self.args.disposable = False
         with self.assertRaises(Failure):
@@ -73,6 +103,8 @@ class SignedSubscriptionTests(unittest.TestCase):
                 [self.old.replace(b'app.velum', b'app.other')],
                 [self.old.replace(b'x86_64', b'arm64-v8a')],
                 [self.new],
+                [self.old.replace(b'14000', b'13999'), CERT, self.new, CERT],
+                [self.old, CERT, self.new.replace(b'24000', b'24001'), CERT],
                 [self.old, CERT, self.new.replace(b'24000', b'14000'), CERT],
                 [self.old, CERT, self.new.replace(b'24000', b'13000'), CERT],
                 [self.old, CERT, self.new, CERT.replace(b'ab', b'cd')],
