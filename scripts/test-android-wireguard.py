@@ -18,8 +18,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LOCK = runpy.run_path(str(HERE / 'test-android-lockdown.py'))
-PEER = runpy.run_path(str(HERE / 'test-android-wireguard-peer.py'))
+PREP = runpy.run_path(str(HERE / 'test-android-prepare-ci.py'))
+LOCK, PEER = PREP['LOCK'], PREP['PEER']
 LAB = LOCK['lab']
 require, shell = LAB['require'], LAB['shell']
 PROBE = '/data/local/tmp/velum-wg-client'
@@ -34,6 +34,23 @@ def guard():
     require(shell('am get-current-user').strip() == b'0'
             and shell('getprop ro.product.cpu.abi').strip() == b'x86_64',
             'Expected the disposable x86_64 AVD with Android user 0')
+
+
+def local_guard():
+    # Reuse the local preparation checks that still apply after APK installation.
+    tmp = Path(os.environ.get('TMPDIR', ''))
+    PREP['local_environment'](os.environ, tmp)
+    PEER['isolation']()
+    usb = Path('/dev/bus/usb')
+    require(not usb.exists() or not any(usb.iterdir()), 'Hide USB devices in the lab mount namespace')
+    PREP['local_avd'](tmp)
+    require(LAB['adb']('devices').strip().splitlines() ==
+            [b'List of devices attached', b'emulator-5560\tdevice'],
+            'Expected one online VelumLab emulator')
+    guard()
+    require(shell('getprop sys.boot_completed').strip() == b'1'
+            and shell('pm list packages -3 -u').splitlines() == [b'package:app.velum'],
+            'Expected a booted AVD with only Velum installed')
 
 
 def witness(mode='', *, nonce=None):
@@ -332,8 +349,8 @@ def outage(folder):
 
 
 @contextlib.contextmanager
-def stage(root, core, guest_probe):
-    guard()
+def stage(root, core, guest_probe, check):
+    check()
     for path in (DOWNLOAD, PROBE):
         shell(f'test ! -e {path} && test ! -L {path}')
     folder = root / 'peer'
@@ -350,7 +367,7 @@ def stage(root, core, guest_probe):
         with contextlib.ExitStack() as stack:
             for src, dest in ((profile, DOWNLOAD), (guest_probe, PROBE)):
                 LAB['adb']('push', str(src), dest)
-                stack.callback(remove_fixture, dest)
+                stack.callback(remove_fixture, dest, check)
             shell(f'chmod 0700 {PROBE}')
             shell('am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE '
                   f'-d file://{DOWNLOAD} >/dev/null')
@@ -369,8 +386,8 @@ def stage(root, core, guest_probe):
                     'Disposable peer did not clean up')
 
 
-def remove_fixture(path):
-    guard()
+def remove_fixture(path, check):
+    check()
     require(path in (DOWNLOAD, PROBE), 'Unexpected guest file')
     shell(f'rm -f {path} && test ! -e {path}')
 
@@ -423,6 +440,36 @@ def import_from_downloads():
     select_profile(NAME)
 
 
+def reboot(folder, before):
+    boot_id = 'cat /proc/sys/kernel/random/boot_id'
+    pattern = rb'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+    local_guard()
+    previous = shell(boot_id).strip()
+    require(re.fullmatch(pattern, previous), 'Missing initial guest boot ID')
+    LAB['expect_tunnels'](1)
+    LAB['adb']('reboot')
+
+    def restarted():
+        try:
+            current = shell(boot_id, timeout=5).strip()
+            return (current != previous and re.fullmatch(pattern, current)
+                    and shell('getprop sys.boot_completed', timeout=5).strip() == b'1')
+        except (LAB['Failure'], subprocess.TimeoutExpired):
+            return False  # adbd may disappear during reboot.
+
+    LOCK['wait_until'](restarted, 180, 'Missing completed guest boot with a distinct ID')
+    local_guard()
+    LOCK['wait_restart'](None)
+    LOCK['wait_until'](LOCK['ready_networks'], 60, 'Missing VPN on Wi-Fi with emulated mobile after reboot')
+    after = transmit(folder, require_dns=True)
+    changes(before, after)
+    local_guard()
+    print('PASS new guest boot ID, Always-on and Lockdown, same WireGuard peer before GUI', flush=True)
+    shell('input keyevent KEYCODE_WAKEUP')
+    shell('wm dismiss-keyguard')
+    shell('input keyevent KEYCODE_HOME')
+
+
 def crash(folder):
     guard()
     pid = shell('pidof app.velum').strip()
@@ -471,10 +518,11 @@ def hspa_handover(folder):
 
     LAB['cellular_cycle'](None, traffic=transfer, hspa=True)
     print('PASS WireGuard Wi-Fi to HSPA and back with fresh DNS A and AAAA', flush=True)
+    return previous
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--core', type=Path, required=True, help='Pinned desktop sing-box fixture binary')
     parser.add_argument('--ndk', type=Path, required=True, help='Pinned NDK root')
     handover = parser.add_mutually_exclusive_group()
@@ -482,10 +530,13 @@ def main():
     handover.add_argument('--hspa-handover', action='store_true',
                           help='Require an HSPA modem and fresh peer DNS on Wi-Fi, mobile and Wi-Fi again')
     parser.add_argument('--outage', action='store_true', help='Temporarily disable both guest uplinks')
+    parser.add_argument('--reboot', action='store_true',
+                        help='Reboot only a fresh local VelumLab prepared with --disposable-local')
     parser.add_argument('--crash', action='store_true')
     parser.add_argument('--force-stop', action='store_true')
     args = parser.parse_args()
-    guard()
+    check = local_guard if args.reboot else guard
+    check()
     if args.hspa_handover:
         LAB['require_hspa']()
     LOCK['both']()
@@ -496,12 +547,14 @@ def main():
         clang = args.ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang'
         subprocess.run([clang, '-std=c17', '-O2', '-Werror', '-Wall', '-Wextra',
                         HERE / 'testdata/android-wireguard-client.c', '-o', guest], check=True)
-        with stage(root, args.core.resolve(strict=True), guest) as folder:
+        with stage(root, args.core.resolve(strict=True), guest, check) as folder:
             import_from_downloads()
             if args.hspa_handover:
-                hspa_handover(folder)
+                before = hspa_handover(folder)
             else:
-                transmit(folder, require_dns=True)
+                before = transmit(folder, require_dns=True)
+            if args.reboot:
+                reboot(folder, before)
             if args.handover:
                 LAB['cellular_cycle'](None, traffic=lambda: transmit(folder))
             if args.outage:
