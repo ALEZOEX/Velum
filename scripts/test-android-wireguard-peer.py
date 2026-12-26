@@ -243,20 +243,17 @@ def receiver(child, sock, name, counts, folder, peer_mark):
         reason = 'source-mismatch' if source[0] != host else socket_check(
             child, network + ('6' if version == '6' else ''),
             proc_endpoint(*source[:2]), proc_endpoint(host, port), '01')
-        if network == 'tcp':
-            if not peer_mark or stream.getsockopt(socket.SOL_SOCKET, socket.SO_MARK) != peer_mark:
-                reason = 'unmarked-syn'
-            elif (reason in ('no-socket', 'wrong-state', 'socket-gone')
-                  and child.poll() is None and pending_data(stream) == 'closed'):
-                # The guest can abandon a connect while offline. After the
-                # uplink returns its delayed SYN can create an empty flow
-                # that has already closed by accept(). The original SYN
-                # must have the peer's per-run mark. An empty FIN never
-                # counts towards HTTP delivery and never gets a reply.
-                count('empty' + version)
-                return
+        if network == 'tcp' and (not peer_mark or stream.getsockopt(socket.SOL_SOCKET, socket.SO_MARK) != peer_mark):
+            reason = 'unmarked-syn'
         if reason != 'peer':
             status = pending_data(stream) if network == 'tcp' else ('payload' if data else 'empty-datagram')
+            # A delayed SYN may have no live fd by accept(). Require the
+            # peer's SYN mark, expected source and EOF without a single byte.
+            # Payload *always* needs the live descriptor check above.
+            if (status == 'closed' and reason in ('no-socket', 'wrong-state', 'socket-gone')
+                    and child.poll() is None):
+                count('empty' + version)
+                return
             key = f'{name}{version}/{reason}/{status}'
             rejected = counts.setdefault('rejectedByReason', {})
             rejected[key] = rejected.get(key, 0) + 1
@@ -267,6 +264,8 @@ def receiver(child, sock, name, counts, folder, peer_mark):
             while b'\r\n\r\n' not in request:
                 chunk = stream.recv(4096 - len(request))
                 if not chunk:
+                    if not request:
+                        count('empty' + version)
                     return
                 request += chunk
             match = re.fullmatch(rb'GET /([46])-([0-9a-f]{32}) HTTP/1\.1', request.split(b'\r\n', 1)[0])

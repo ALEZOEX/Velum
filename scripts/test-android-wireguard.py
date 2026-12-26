@@ -77,6 +77,10 @@ def witness(mode=''):
 
 def peer_delta(before, after):
     keys = ('http4', 'http6', 'udp4', 'udp6', 'dnsA', 'dnsAAAA')
+    # Older saved evidence only has delivery counters. Never allow a
+    # partial pair, a disappearing counter or a decrease within a run.
+    if any(isinstance(s, dict) and ('empty4' in s or 'empty6' in s) for s in (before, after)):
+        keys += ('empty4', 'empty6')
     for sample in before, after:
         require(isinstance(sample, dict), 'Invalid peer counter snapshot')
         for key in (*keys, 'peerPid', 'rejected'):
@@ -120,6 +124,8 @@ def http_received(before, after, key, nonce):
 
 def check_counters(before, after, *, require_dns, nonce):
     for key, delta in changes(before, after).items():
+        if key in ('empty4', 'empty6'):
+            continue
         if require_dns or not key.startswith('dns'):
             require(delta > 0, 'No peer traffic for ' + key)
         if key.startswith('http'):

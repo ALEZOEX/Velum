@@ -159,15 +159,18 @@ class FixtureTests(unittest.TestCase):
                 read.side_effect = snapshots
                 self.assertEqual(peer.socket_check(child, 'tcp', 'local', 'remote', '01'), expected)
 
-    def http(self, request, reason='peer'):
+    def http(self, request, reason='peer', *, mark=1741, exit_status=None):
         sock, stream = Mock(), MagicMock()
+        child = Mock()
+        child.poll.return_value = exit_status
         sock.getsockname.return_value = ('127.0.0.1', 12345)
         sock.accept.return_value = stream, ('127.0.0.1', 12346)
+        stream.getsockopt.return_value = mark
         stream.recv.side_effect = [request, b'']
-        counts = dict(http4=0, rejected=0)
+        counts = dict(http4=0, empty4=0, rejected=0)
         with patch.object(peer, 'socket_check', return_value=reason), \
                 patch.object(peer, 'atomic_write') as publish:
-            peer.receiver(Mock(), sock, 'http', counts, Path('/unused'))
+            peer.receiver(child, sock, 'http', counts, Path('/unused'), 1741)
         if publish.called:
             self.assertEqual(json.loads(publish.call_args.args[1]), counts)
         return counts, stream
@@ -176,7 +179,7 @@ class FixtureTests(unittest.TestCase):
         nonce = b'0123456789abcdef' * 2
         request = b'GET /4-' + nonce + b' HTTP/1.1\r\nHost: localhost\r\n\r\n'
         counts, stream = self.http(request)
-        self.assertEqual(counts, dict(http4=1, rejected=0, http4Ids=[nonce.decode()]))
+        self.assertEqual(counts, dict(http4=1, empty4=0, rejected=0, http4Ids=[nonce.decode()]))
         stream.sendall.assert_called_once_with(
             b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n'
             b'Connection: close\r\nX-Velum-Probe: 4-' + nonce +
@@ -184,18 +187,50 @@ class FixtureTests(unittest.TestCase):
         for bad in [request.replace(b'4-', b'6-'), request.replace(nonce, nonce[:-1]),
                     request.replace(nonce, b'g' * 32), b'GET / HTTP/1.1\r\n\r\n']:
             counts, stream = self.http(bad)
-            self.assertEqual(counts, dict(http4=0, rejected=0))
+            self.assertEqual(counts, dict(http4=0, empty4=0, rejected=0))
             stream.sendall.assert_not_called()
 
     def test_socket_rejection_never_counts_as_delivery_or_echoes_data(self):
-        for reason, data, status in (('no-socket', b'', 'closed'), ('no-peer-fd', b'private', 'payload'),
+        for reason, data, status in (('no-peer-fd', b'', 'closed'), ('no-peer-fd', b'private', 'payload'),
+                                     ('source-mismatch', b'', 'closed'), ('peer-exited', b'', 'closed'),
+                                     ('wrong-state', b'x', 'payload'),
                                      ('socket-gone', BlockingIOError(), 'pending'),
                                      ('wrong-state', ConnectionResetError(), 'socket-error')):
             counts, stream = self.http(data, reason)
             key = f'http4/{reason}/{status}'
             self.assertIn(key, peer.REJECTIONS)
-            self.assertEqual(counts, dict(http4=0, rejected=1, rejectedByReason={key: 1}))
+            self.assertEqual(counts, dict(http4=0, empty4=0, rejected=1, rejectedByReason={key: 1}))
+            stream.recv.assert_called_once_with(1, socket.MSG_PEEK)
             stream.sendall.assert_not_called()
+
+    def test_only_live_peer_with_matching_syn_mark_can_account_for_empty_close(self):
+        for reason in ('no-socket', 'wrong-state', 'socket-gone', 'peer'):
+            counts, stream = self.http(b'', reason)
+            self.assertEqual(counts, dict(http4=0, empty4=1, rejected=0))
+            stream.sendall.assert_not_called()
+        counts, stream = self.http(b'', 'no-socket', exit_status=1)
+        self.assertEqual(counts['rejected'], 1)
+        self.assertEqual(counts['empty4'], 0)
+        stream.sendall.assert_not_called()
+        for reason, data, mark in [('no-socket', b'', 0), ('wrong-state', b'', 1742),
+                                   ('peer', b'GET /4-' + b'a' * 32 + b' HTTP/1.1\r\n\r\n', 0)]:
+            counts, stream = self.http(data, reason, mark=mark)
+            status = 'payload' if data else 'closed'
+            self.assertEqual(counts, dict(http4=0, empty4=0, rejected=1,
+                                          rejectedByReason={f'http4/unmarked-syn/{status}': 1}))
+            stream.sendall.assert_not_called()
+
+    def test_tcp_mark_policy_is_confined_and_reverted_even_on_failure(self):
+        with patch.object(peer, 'isolation', side_effect=peer.Failure('outside')), \
+                patch.object(Path, 'write_text') as write, self.assertRaises(peer.Failure):
+            with peer.accept_peer_marks():
+                self.fail('unexpected entry')
+        write.assert_not_called()
+        with patch.object(peer, 'isolation'), patch.object(Path, 'read_text', side_effect=['0', '1', '0']), \
+                patch.object(Path, 'write_text') as write, self.assertRaisesRegex(RuntimeError, 'fixture'):
+            with peer.accept_peer_marks():
+                raise RuntimeError('fixture')
+        self.assertEqual([c.args[0] for c in write.call_args_list], ['1', '0'])
 
     def test_failed_publication_leaves_no_temporary_file(self):
         with tempfile.TemporaryDirectory() as root:
@@ -238,6 +273,8 @@ class IsolatedTests(unittest.TestCase):
         self.profile = self.folder / peer.PROFILE
         self.cli = subprocess.Popen([sys.executable, '-IB', SCRIPT, '--core', CORE, '--out', self.folder],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cli.stdout.close)
+        self.addCleanup(self.cli.stderr.close)
         self.addCleanup(peer.stop_core, self.cli)
         wait_for(lambda: self.profile.exists() or self.cli.poll() is not None)
         self.assertIsNone(self.cli.poll())
@@ -260,6 +297,48 @@ class IsolatedTests(unittest.TestCase):
     def test_cli_death_releases_peer(self):
         self.cli.kill()
         self.check_output()
+
+    def test_inherited_mark_identifies_empty_fin_but_never_licenses_stale_payload(self):
+        # A controlled sender closes before accept. Its fd is already gone,
+        # so these checks exercise the kernel mark, not a mocked getsockopt.
+        sender = SimpleNamespace(pid=os.getpid(), poll=lambda: None)
+        mark = secrets.randbelow(0x7fffffff) + 1
+        for family, host, version in [(socket.AF_INET, '127.0.0.1', '4'), (socket.AF_INET6, '::1', '6')]:
+            with socket.socket(family, socket.SOCK_STREAM) as listener:
+                listener.bind((host, 0))
+                listener.settimeout(1)
+                listener.listen(1)
+                request = b'GET /' + version.encode() + b'-' + b'a' * 32 + b' HTTP/1.1\r\n\r\n'
+                for data in (b'', request):
+                    with socket.socket(family, socket.SOCK_STREAM) as client:
+                        client.settimeout(1)
+                        client.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, mark)
+                        client.connect(listener.getsockname())
+                        if data:
+                            client.sendall(data)
+                        client.shutdown(socket.SHUT_WR)
+                    counts = dict(http4=0, http6=0, rejected=0, empty4=0, empty6=0)
+                    with tempfile.TemporaryDirectory() as output:
+                        peer.receiver(sender, listener, 'http', counts, Path(output), mark)
+                    self.assertEqual(counts['http' + version], 0)
+                    self.assertEqual(counts['empty' + version], int(not data))
+                    self.assertEqual(counts['rejected'], int(bool(data)))
+
+    def test_unmarked_direct_empty_handshakes_are_rejected_in_both_families(self):
+        proc = Path('/proc') / str(self.cli.pid)
+        fds = {os.readlink(fd) for fd in (proc / 'fd').iterdir()}
+        for suffix, host in [('', '127.0.0.1'), ('6', '::1')]:
+            rows = (proc / 'net' / ('tcp' + suffix)).read_text().splitlines()[1:]
+            port, = [int(f[1].split(':')[1], 16) for f in map(str.split, rows)
+                     if f[3] == '0A' and 'socket:[' + f[9] + ']' in fds]
+            with socket.create_connection((host, port), timeout=1):
+                pass
+        wait_for(lambda: self.counts()['rejected'] == 2)
+        counts = self.counts()
+        self.assertEqual(counts['empty4'] + counts['empty6'] + counts['http4'] + counts['http6'], 0)
+        for v in ('4', '6'):
+            self.assertTrue(any(k.startswith('http' + v + '/unmarked-syn/')
+                                for k in counts['rejectedByReason']))
 
     def test_encrypted_delivery_and_direct_refusal(self):
         # Find the CLI's actual random loopback receivers, then address

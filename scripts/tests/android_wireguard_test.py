@@ -101,6 +101,16 @@ class PeerEvidence(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(Failure):
                 probe.check_counters(self.before, {**cached, key: value}, require_dns=False, nonce=NONCE)
 
+    def test_empty_connections_are_monotonic_and_never_traffic_proof(self):
+        before = dict(self.before, empty4=2, empty6=1)
+        after = dict(self.after, empty4=3, empty6=1)
+        probe.check_counters(before, after, require_dns=True, nonce=NONCE)
+        self.assertEqual(probe.changes(before, after)['empty4'], 1)
+        for invalid in [self.after, dict(after, http4=5), dict(after, empty6=False),
+                        dict(after, empty4=1), dict(after, empty6=-1)]:
+            with self.assertRaises(Failure):
+                probe.check_counters(before, invalid, require_dns=True, nonce=NONCE)
+
     def test_only_one_current_receipt_in_each_family_can_pass(self):
         old = 'b' * 32
         probe.check_counters(self.before, dict(self.after, http4=7, http4Ids=[NONCE, old]),
@@ -207,7 +217,8 @@ class Outage(unittest.TestCase):
         else:
             samples.extend([self.restored, second or self.restored])
         samples.extend([self.restored, self.restored])
-        counts = dict(http4=0, http6=0, udp4=0, udp6=0, dnsA=0, dnsAAAA=0, peerPid=33, rejected=0)
+        counts = dict(http4=0, http6=0, udp4=0, udp6=0, dnsA=0, dnsAAAA=0,
+                      empty4=0, empty6=0, peerPid=33, rejected=0)
         nonces = {}
 
         def received(key, nonce):
@@ -363,7 +374,7 @@ class Outage(unittest.TestCase):
         self.assertEqual(self.events.count('traffic'), 1)
 
     def test_offline_delivery_and_changed_networks_fail_and_restore(self):
-        for args in ([dict(leak=k) for k in ('http4', 'http6', 'udp4', 'udp6', 'peerPid', 'rejected')]
+        for args in ([dict(leak=k) for k in ('http4', 'http6', 'udp4', 'udp6', 'empty4', 'empty6', 'peerPid', 'rejected')]
                      + [dict(offline=self.mobile), dict(offline=dict(VPN='43')),
                         dict(tunnels=[]), dict(tunnels=[b'tun1']), dict(tunnels=[b'tun0', b'tun1'])]):
             with self.subTest(args=args), self.assertRaises(Failure):
