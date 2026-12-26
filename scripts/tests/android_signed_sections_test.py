@@ -31,18 +31,42 @@ class SignedSectionsTests(unittest.TestCase):
                 self.assertEqual(direct, {'tag': 'direct', 'protocol': 'freedom',
                                           'settings': {}, 'streamSettings': {}, 'mux': {}})
 
+    def test_nested_labels_only_move_group_identity_to_outbound_names(self):
+        nested = lab['fixture'](nested_labels=True).split(b'\r\n\r\n')
+        original = lab['fixture']().split(b'\r\n\r\n')
+        for data, reference in zip(nested, original, strict=True):
+            self.assertTrue(data.endswith(b'='))
+            groups = json.loads(base64.b64decode(data, validate=True))
+            for group in groups:
+                self.assertEqual(group['remarks'], 'Lab')
+                tcp, xhttp, direct = group['outbounds']
+                self.assertEqual([tcp.pop('remarks'), xhttp.pop('remarks')], ['TCP', 'XHTTP'])
+                group['remarks'] = tcp.pop('name')
+                self.assertEqual(xhttp.pop('name'), group['remarks'])
+            self.assertEqual(groups, json.loads(base64.b64decode(reference, validate=True)))
+
     def test_signed_flow_uses_encoded_file_and_preview(self):
-        args = lab['SIGNED']['signed_parser']('test').parse_args(
-            ['--disposable', '--previous', 'alpha5.apk', '--apk', 'candidate.apk'])
+        self.check_flow([], 'Group001 · TCP', 'Group094 · XHTTP')
+
+    def test_nested_labels_survive_restart_and_both_sni_searches(self):
+        self.check_flow(['--nested-labels', '--preview', '4'],
+                        'Lab · TCP · Group001', 'Lab · XHTTP · Group094')
+
+    def check_flow(self, flags, first, last):
+        args = lab['section_parser']().parse_args(
+            ['--disposable', '--previous', 'alpha5.apk', '--apk', 'candidate.apk', *flags])
+        nested = '--nested-labels' in flags
+        self.assertEqual(args.nested_labels, nested)
+        code = lab['SIGNED']['CANDIDATES'][args.preview][1]
         e = Mock()
-        e.candidate.return_value = (args.apk, 24000)
+        e.candidate.return_value = (args.apk, code)
         e.shell.return_value = b''
         self.enterContext(patch('builtins.print'))
         self.enterContext(patch.dict(lab['GEO'], candidate=e.candidate))
         self.enterContext(patch.dict(probe['UPGRADE'], install=e.install, guard=e.guard, launch=e.launch))
         self.enterContext(patch.dict(lab['LAB'], control_center=lambda node: (100, 360)))
         # Patch only device boundaries, leaving the actual file and search helpers in place.
-        for helper in (lab['run'], probe['SUB']['import_file'].func, lab['SIGNED']['choose']):
+        for helper in (probe['run'], probe['SUB']['import_file'], lab['SIGNED']['choose']):
             self.enterContext(patch.dict(helper.__globals__, ui=e.ui, shell=e.shell, tap=e.tap,
                                          control=e.control, pick_file=e.pick))
         lab['run'](args)
@@ -50,17 +74,21 @@ class SignedSectionsTests(unittest.TestCase):
         name, = e.pick.call_args.args
         timeline = iter(e.mock_calls)
         for expected in [
-            call.candidate(args), call.install(args.apk, 24000, replace=False),
-            call.shell(f'cat >> /sdcard/Download/{name}', data=lab['fixture']()), call.pick(name),
+            call.candidate(args), call.install(args.apk, code, replace=False),
+            call.shell(f'cat >> /sdcard/Download/{name}', data=lab['fixture'](nested_labels=nested)),
+            call.pick(name),
             call.ui('JSON Xray в Base64 · новых профилей — 188 из 188', timeout=60),
+            call.ui(first, 'Подключить VPN', unique=True, timeout=60),
             call.shell('input text Group094%sxhttp.invalid && input keyevent ENTER'),
             call.ui('Профилей 1 из 188'),
-            call.control('Group094 · XHTTP', 'SNI · xhttp.invalid', 'VLESS · XHTTP · TLS'),
+            call.control(last, 'SNI · xhttp.invalid', 'VLESS · XHTTP · TLS'),
+            call.ui(last, 'Подключить VPN', unique=True),
             call.shell('am force-stop app.velum'), call.shell('pidof app.velum || true'),
-            call.launch('Group094 · XHTTP'),
+            call.launch(last),
             call.shell('input text Group001%stcp.invalid && input keyevent ENTER'),
             call.ui('Профилей 1 из 188'),
-            call.control('Group001 · TCP', 'SNI · tcp.invalid', 'VLESS · TCP · REALITY'),
+            call.control(first, 'SNI · tcp.invalid', 'VLESS · TCP · REALITY'),
+            call.ui(first, 'Подключить VPN', unique=True),
             call.guard(installed=True),
         ]:
             self.assertIn(expected, timeline)

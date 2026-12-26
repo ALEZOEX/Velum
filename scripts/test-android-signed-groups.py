@@ -22,24 +22,25 @@ require, shell, ui, tap = SUB['require'], SUB['shell'], SUB['ui'], SUB['tap']
 FIRST, LAST = 'Group001 · TCP', 'Group094 · XHTTP'
 
 
-def run(args):
+def run(args, *, fixture=GROUPS['fixture'], first=FIRST, last=LAST,
+        import_file=SUB['import_file']):
     require(args.disposable, 'Requires --disposable')
     apk, code = GEO['candidate'](args)
     UPGRADE['install'](apk, code, replace=False)
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
-    SUB['import_file'](data=GROUPS['fixture'](), first=FIRST)
+    import_file(data=fixture(), first=first)
     # Android input text decodes %s as a space. Each SNI alone matches 94 rows.
-    SIGNED['choose'](FIRST, 'Group094%sxhttp.invalid', LAST, 'xhttp.invalid',
+    SIGNED['choose'](first, 'Group094%sxhttp.invalid', last, 'xhttp.invalid',
                      'VLESS · XHTTP · TLS', check_count=True)
     UPGRADE['guard'](installed=True)
     shell('am force-stop app.velum')
     require(not shell('pidof app.velum || true').strip(), 'App still running')
-    UPGRADE['launch'](LAST)
-    SIGNED['choose'](LAST, 'Group001%stcp.invalid', FIRST, 'tcp.invalid',
+    UPGRADE['launch'](last)
+    SIGNED['choose'](last, 'Group001%stcp.invalid', first, 'tcp.invalid',
                      'VLESS · TCP · REALITY', check_count=True)
     UPGRADE['guard'](installed=True)
-    print(f'PASS signed versionCode={code} imported 94 Xray groups, retained {LAST} '
+    print(f'PASS signed versionCode={code} imported 94 Xray groups, retained {last} '
           'and found 1 of 188 by group and SNI after restart', flush=True)
 
 
