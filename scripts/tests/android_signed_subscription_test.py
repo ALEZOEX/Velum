@@ -24,7 +24,7 @@ class SignedSubscriptionTests(unittest.TestCase):
         self.enterContext(patch.dict('os.environ', ANDROID_HOME='/sdk'))
         self.enterContext(patch('builtins.print'))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.args = Namespace(disposable=True, previous=root / 'old.apk', apk=root / 'new.apk')
+        self.args = Namespace(disposable=True, preview=False, previous=root / 'old.apk', apk=root / 'new.apk')
         for path in (self.args.previous, self.args.apk):
             with zipfile.ZipFile(path, 'w') as archive:
                 for name in ('libapp.so', 'libflutter.so', 'libvelum.so'):
@@ -49,6 +49,21 @@ class SignedSubscriptionTests(unittest.TestCase):
                 signed.run(self.args)
             signed.LAB['adb'].assert_not_called()
         self.shell.assert_not_called()
+
+    def test_preview_requires_explicit_flag_version_and_monotonic_code(self):
+        preview = self.new.replace(b'alpha.6', b'alpha.6-preview.1').replace(b'24000', b'19000')
+        with patch.dict(signed.UPGRADE, install=Mock(side_effect=Failure('install reached'))) as env:
+            for enabled, info in [(False, preview), (True, self.new),
+                                  (True, preview.replace(b'19000', b'24000'))]:
+                self.args.preview = enabled
+                self.tools.side_effect = [self.old, CERT, info, CERT]
+                with self.subTest(enabled=enabled, info=info), self.assertRaises(Failure):
+                    signed.run(self.args)
+                env['install'].assert_not_called()
+            self.tools.side_effect = [self.old, CERT, preview, CERT]
+            with self.assertRaisesRegex(Failure, 'install reached'):
+                signed.run(self.args)
+            env['install'].assert_called_once_with(self.args.previous, 14000, replace=False)
 
     def test_reject_invalid_pair_before_installation(self):
         install = Mock()

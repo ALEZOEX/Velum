@@ -4,7 +4,8 @@
 Run python3 -IB scripts/test-android-signed-subscription.py --disposable
 --previous old.apk --apk new.apk with trusted x86_64 release splits in the
 fresh isolated English AOSP 34 VelumLab described in test-android-preserve.py.
-Discard the AVD afterwards. Uses local synthetic Xray JSON, no VPN or HTTPS.
+Use --preview only for the local 19000 preview. Discard the AVD afterwards.
+Uses local synthetic Xray JSON, no VPN or HTTPS.
 """
 import argparse
 import os
@@ -81,7 +82,10 @@ def run(args):
     require(args.disposable, 'Requires --disposable')
     previous, current = args.previous.resolve(strict=True), args.apk.resolve(strict=True)
     old, signer = release(previous, '0.1.0-alpha.5')
-    new, next_signer = release(current, '0.1.0-alpha.6')
+    version = '0.1.0-alpha.6-preview.1' if args.preview else '0.1.0-alpha.6'
+    new, next_signer = release(current, version)
+    if args.preview:
+        require(new == 19000, 'Unexpected preview version code')
     require(old < new, 'Expected increasing version codes')
     require(signer == next_signer, 'Signing certificate mismatch')
     UPGRADE['install'](previous, old, replace=False)
@@ -108,6 +112,7 @@ if __name__ == '__main__':
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--previous', type=Path, required=True)
     parser.add_argument('--apk', type=Path, required=True)
+    parser.add_argument('--preview', action='store_true', help='Require the private preview instead of alpha.6')
     try:
         run(parser.parse_args())
     except LAB['Failure'] as error:
