@@ -50,7 +50,7 @@ def configure_dns():
     tap(ui('VPN', unique=True))
 
 
-def exercise(snapshot):
+def exercise(snapshot, traffic):
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
     SUB['import_file'](data=b'socks5://10.0.2.2:19080#VelumLab', first=NAME,
@@ -66,9 +66,7 @@ def exercise(snapshot):
     LAB['active'](NAME)
     try:
         identity, before = ROUTES['connection']()
-        # The global-mode probes check random echo payloads, DNS transactions
-        # and a corresponding SOCKS counter change for every exchange.
-        ROUTES['traffic'](snapshot, PEER['DOMAINS'], False, {})
+        traffic(snapshot)
         current, after = ROUTES['connection']()
         require(current == identity and all(a > b for a, b in zip(after, before, strict=True)),
                 'VPN changed or TUN counters did not advance in both directions')
@@ -79,27 +77,35 @@ def exercise(snapshot):
         UPGRADE['guard'](installed=True)
 
 
-def run(args):
+def run_probe(args, *, source, peer_factory, traffic):
     require(args.disposable, 'Requires --disposable')
     PREP['guard'](disposable_local=True)
     apk, code = SIGNED['candidate'](args)
     clang = args.ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang'
     PEER['TARGETS'].update(ROUTES['ALIASES'])
-    with tempfile.TemporaryDirectory() as tmp, PEER['route_peer']() as snapshot:
+    with tempfile.TemporaryDirectory() as tmp, peer_factory() as snapshot:
         probe = Path(tmp) / 'probe'
         subprocess.run([clang, '-std=c17', '-O2', '-Werror', '-Wall', '-Wextra',
-                        '-x', 'c', '-', '-o', probe], input=ROUTES['SOURCE'].encode(),
+                        '-x', 'c', '-', '-o', probe], input=source.encode(),
                        check=True, timeout=60)
         UPGRADE['install'](apk, code, replace=False)
         path = ROUTES['CLIENT']
         shell(f'umask 077; set -C; : > {path}')
         try:
             shell(f'cat >> {path} && chmod 700 {path}', data=probe.read_bytes())
-            exercise(snapshot)
+            exercise(snapshot, traffic)
         finally:
             LAB['isolation']()
             LAB['emulator']()
             shell(f'rm -f {path} && test ! -e {path}')
+    return code
+
+
+def run(args):
+    def traffic(snapshot):
+        ROUTES['traffic'](snapshot, PEER['DOMAINS'], False, {})
+
+    code = run_probe(args, source=ROUTES['SOURCE'], peer_factory=PEER['route_peer'], traffic=traffic)
     print(f'PASS signed versionCode={code} TCP/UDP IPv4+IPv6, DNS A+AAAA, disconnected', flush=True)
 
 
