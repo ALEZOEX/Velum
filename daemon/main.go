@@ -581,7 +581,13 @@ func awaitCoreAPI(parent context.Context, address, secret string, coreDone, comp
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, target any) error {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 131072))
+	limit := int64(128 << 10)
+	if _, ok := target.(*ConnectRequest); ok {
+		// Reserve the desktop route profile import budget in addition to
+		// the URI and settings. Up to 500 rules can carry 1024 bytes each.
+		limit += 1 << 20
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if err := d.Decode(target); err != nil {
 		return errors.New("Некорректное тело запроса")
