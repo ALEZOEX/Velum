@@ -18,11 +18,13 @@ import zipfile
 REVIEW = runpy.run_path(str(Path(__file__).with_name('test-android-subscription-review.py')))
 HTTPS, LAB, UPGRADE, X = (REVIEW[key] for key in ('HTTPS', 'LAB', 'UPGRADE', 'X'))
 require, shell, tap, ui = (HTTPS[key] for key in ('require', 'shell', 'tap', 'ui'))
-control, snapshot, consumed = REVIEW['control'], REVIEW['snapshot'], REVIEW['consumed']
+control, consumed = REVIEW['control'], REVIEW['consumed']
 COUNT, LAST = HTTPS['COUNT'], HTTPS['LAST']
 ERROR = 'Автообновление получило меньше серверов (2 вместо 188). Проверьте ответ подписки.'
 NOTICE = ('Серверов в новом ответе меньше (2 вместо 188). Проверьте ответ подписки. '
           'Прежний список сохранён.')
+DECLINED = {'received': 2, 'imported': 2, 'format': 'xray'}
+DETAILS = ('Отклонённый ответ · JSON Xray', 'Распознано 2 · Дубликаты 0 · К импорту 2')
 SUMMARY = (
     'Ранее — 188 · Получено — 2',
     'К импорту — 2 · Дубликаты — 0',
@@ -30,6 +32,18 @@ SUMMARY = (
     'TCP — 1 · XHTTP — 1',
     'Формат — JSON Xray',
 )
+
+
+def snapshot(selected, count, error=''):
+    rows, sub = REVIEW['snapshot'](selected, count, error)
+    if error:
+        reply = sub.get('declinedReply')
+        # Python considers 2.0 equal to 2, but the store requires JSON integers.
+        require(reply == DECLINED and type(reply['received']) is int
+                and type(reply['imported']) is int, 'Unexpected declined reply')
+    else:
+        require('declinedReply' not in sub, 'Successful import retained declined reply')
+    return rows, sub
 
 
 def stop():
@@ -52,7 +66,7 @@ def schedule(imported):
           "cat >profiles.schedule && mv profiles.schedule profiles.json'",
           data=json.dumps(state, ensure_ascii=False, separators=(',', ':')).encode())
     require(X['check_store'](COUNT - 1, COUNT) == state, 'Schedule write did not round-trip')
-    return rows, dict(due, error=ERROR)
+    return rows, dict(due, error=ERROR, declinedReply=DECLINED)
 
 
 def wait_for_refresh(server, expected):
@@ -76,6 +90,7 @@ def compare(server, small, expected):
     tap(ui('Подписки', LAST, 'Подключить VPN', unique=True))
     HTTPS['wait_subscription'](COUNT)
     control(NOTICE)
+    control(*DETAILS)
     tap(control('Проверить ответ подписки'))
     tap(control())
     require(control().get('focused') == 'true', 'Review User-Agent input has no focus')
@@ -94,6 +109,7 @@ def compare(server, small, expected):
     require(snapshot(COUNT - 1, COUNT, ERROR) == expected, 'Preview modified subscription')
     tap(control('Отмена'))
     control(NOTICE)
+    control(*DETAILS)
     HTTPS['home'](LAST)
     require(snapshot(COUNT - 1, COUNT, ERROR) == expected, 'Cancellation modified subscription')
     consumed(server)

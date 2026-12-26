@@ -71,10 +71,11 @@ class ManualTests(unittest.TestCase):
             self.request()
         sub = self.state['subscriptions'][0]
         if target == 'Обновить':
-            sub['error'] = lab.ERROR
+            sub.update(error=lab.ERROR, declinedReply=dict(received=2, imported=2, format='xray'))
         if target == 'Сохранить':
             self.state['profiles'] = self.state['profiles'][:2]
             self.state['selected'] = 0
+            del sub['declinedReply']
             sub.update(error='', lastUpdated='2026-02-01T00:00:00.000Z',
                        importSummary='Импортировано 2 из 2. Пропущено дублей 0.')
 
@@ -91,10 +92,23 @@ class ManualTests(unittest.TestCase):
                          ['Обновить', 'Проверить ответ подписки', 'Проверить', 'Отмена',
                           'Проверить ответ подписки', 'Проверить', 'Сохранить'])
         self.assertEqual(lab.control.call_args_list.count(call(*lab.SCHEDULE['SUMMARY'])), 2)
+        details = call('Отклонённый ответ · JSON Xray', 'Распознано 2 · Дубликаты 0 · К импорту 2')
+        self.assertEqual(lab.control.call_args_list.count(details), 4)
         warning = call('После сохранения серверов станет меньше — 2 вместо 188.')
         self.assertEqual(lab.control.call_args_list.count(warning), 2)
         self.assertEqual(lab.UPGRADE['launch'].call_args_list, [call('South188'), call('North001')])
         self.assertEqual(lab.UPGRADE['guard'].call_args_list, [call(installed=True)] * 3)
+
+    def test_approval_must_clear_declined_reply(self):
+        def stale(target):
+            self.tap(target)
+            if target == 'Сохранить':
+                self.state['subscriptions'][0]['declinedReply'] = dict(
+                    received=2, imported=2, format='xray')
+
+        lab.tap.side_effect = stale
+        with self.assertRaisesRegex(Failure, 'retained declined reply'):
+            self.exercise()
 
     def test_disposable_and_isolation_required_before_install(self):
         with self.assertRaisesRegex(Failure, 'disposable'):
