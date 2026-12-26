@@ -14,8 +14,12 @@ final _full = _rows.join('\n');
 final _short = _rows.take(2).join('\n');
 
 class _Headers extends Fake implements HttpHeaders {
+  String? agent;
   @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    if (name == HttpHeaders.userAgentHeader) agent = value.toString();
+  }
+
   @override
   String? value(String name) => null;
 }
@@ -31,36 +35,44 @@ class _Response extends StreamView<List<int>>
 }
 
 class _Request extends Fake implements HttpClientRequest {
-  _Request(this.body);
+  _Request(this.body, this.requests);
   final Future<String> body;
+  final List<String>? requests;
   @override
   bool followRedirects = true;
   @override
-  final headers = _Headers();
+  final _Headers headers = _Headers();
   @override
-  Future<HttpClientResponse> close() async => _Response(await body);
+  Future<HttpClientResponse> close() async {
+    requests?.add(headers.agent!);
+    return _Response(await body);
+  }
 }
 
 class _Http extends Fake implements HttpClient {
-  _Http(this.body);
+  _Http(this.body, this.requests);
   final Future<String> body;
+  final List<String>? requests;
   @override
   Duration? connectionTimeout;
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     expect(url.toString(), _url);
-    return _Request(body);
+    return _Request(body, requests);
   }
 
   @override
   void close({bool force = false}) {}
 }
 
-Future<void> _serve(FutureOr<String> body, Future<void> Function() action) =>
-    HttpOverrides.runZoned(
-      action,
-      createHttpClient: (_) => _Http(Future.value(body)),
-    );
+Future<T> _serve<T>(
+  FutureOr<String> body,
+  Future<T> Function() action, {
+  List<String>? requests,
+}) => HttpOverrides.runZoned(
+  action,
+  createHttpClient: (_) => _Http(Future.value(body), requests),
+);
 
 void main() {
   late Directory directory;
@@ -80,6 +92,139 @@ void main() {
     await _serve(_full, () => client.importText(_url));
     id = client.subscriptions.single.id;
   });
+
+  test('compare two and 188 profiles and apply the exact response once', () async {
+    await _serve(_short, () => client.updateSubscription(id));
+    await client.select(1);
+    await client.toggleFavorite(1);
+    final old = client.subscriptions.single;
+    final path = File('${directory.path}/profiles.json');
+    final before = await path.readAsString();
+    final next = [
+      ..._rows.take(2),
+      for (int i = 3; i <= 188; i++)
+        'vless://00000000-0000-4000-8000-000000000001@edge.invalid:443'
+            '?security=tls&type=${i.isEven ? 'xhttp' : 'tcp'}&sni=host$i.invalid#Node-$i',
+      _rows.first,
+    ];
+    final requests = <String>[];
+    final review = await _serve(
+      next.join('\n'),
+      () => client.previewSubscription(old, userAgent: 'Fixture/1.0'),
+      requests: requests,
+    );
+    expect(await path.readAsString(), before);
+    expect(client.subscriptions.single, same(old));
+    expect(client.profiles, hasLength(2));
+    expect(review.current, 2);
+    expect(review.received, 189);
+    expect(review.imported, 188);
+    expect(review.withSni, 186);
+    expect(review.tcp, 95);
+    expect(review.xhttp, 93);
+    expect(review.duplicates, 1);
+    expect(review.userAgentChanged, isTrue);
+    expect(review.shrinks, isFalse);
+    expect(review.format, SubscriptionFormat.links);
+    final first = review.apply();
+    await expectLater(review.apply(), throwsFormatException);
+    await first;
+    expect(requests, ['Fixture/1.0']);
+    final restarted = open();
+    addTearDown(restarted.dispose);
+    await restarted.initialize();
+    expect(restarted.profiles, hasLength(188));
+    expect(restarted.profiles.last.sni, 'host188.invalid');
+    expect(restarted.selected, 1);
+    expect(restarted.profiles[1].favorite, isTrue);
+    expect(restarted.subscriptions.single.userAgent, 'Fixture/1.0');
+  });
+
+  test(
+    'discarding a smaller response preserves disk, agent and selection',
+    () async {
+      await client.select(187);
+      final path = File('${directory.path}/profiles.json');
+      final before = await path.readAsString();
+      final source = client.subscriptions.single;
+      final review = await _serve(
+        _short,
+        () => client.previewSubscription(source, userAgent: 'Fixture/1.0'),
+      );
+      expect(review.shrinks, isTrue);
+      expect(review.userAgentChanged, isTrue);
+      review.discard();
+      await expectLater(review.apply(), throwsFormatException);
+      expect(client.selected, 187);
+      expect(client.subscriptions.single, same(source));
+      expect(client.profiles, hasLength(188));
+      expect(await path.readAsString(), before);
+    },
+  );
+
+  test(
+    'preview errors and concurrent agent changes cannot mutate the feed',
+    () async {
+      final source = client.subscriptions.single;
+      final requests = <String>[];
+      await expectLater(
+        _serve(
+          _short,
+          () => client.previewSubscription(
+            source,
+            userAgent: 'Bearer credential',
+          ),
+          requests: requests,
+        ),
+        throwsFormatException,
+      );
+      expect(requests, isEmpty);
+      await expectLater(
+        _serve('invalid', () => client.previewSubscription(source)),
+        throwsFormatException,
+      );
+      expect(client.subscriptions.single, same(source));
+      final body = Completer<String>();
+      final pending = _serve(
+        body.future,
+        () => client.previewSubscription(source),
+      );
+      await expectLater(
+        client.previewSubscription(source),
+        throwsFormatException,
+      );
+      await client.configureSubscription(id, userAgent: 'Changed/2');
+      body.complete(_short);
+      await expectLater(pending, throwsFormatException);
+      expect(client.profiles, hasLength(188));
+      expect(client.subscriptions.single.userAgent, 'Changed/2');
+      expect(client.message, isEmpty);
+    },
+  );
+
+  test(
+    'approval cannot overwrite another refresh or re-added source',
+    () async {
+      for (final remove in [false, true]) {
+        final source = client.subscriptions.single;
+        final review = await _serve(
+          _short,
+          () => client.previewSubscription(source),
+        );
+        if (remove) {
+          await client.removeSubscription(id);
+          await _serve(_full, () => client.importText(_url));
+        } else {
+          await _serve(_full, () => client.updateSubscription(id));
+        }
+        final path = File('${directory.path}/profiles.json');
+        final before = await path.readAsString();
+        await expectLater(review.apply(), throwsFormatException);
+        expect(client.profiles, hasLength(188));
+        expect(await path.readAsString(), before);
+      }
+    },
+  );
 
   test(
     'an old refresh cannot overwrite the same URL after re-import',

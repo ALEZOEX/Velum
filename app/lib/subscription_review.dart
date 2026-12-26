@@ -1,0 +1,44 @@
+import 'models.dart';
+
+/// Only these aggregates may reach the comparison UI. The downloaded rows
+/// stay in a single-use callback, never in the log, clipboard or saved state.
+class SubscriptionReview {
+  SubscriptionReview({
+    required this.current,
+    required this.received,
+    required this.imported,
+    required this.withSni,
+    required this.tcp,
+    required this.xhttp,
+    required this.format,
+    required this.userAgentChanged,
+    required Future<void> Function() this._onApply,
+  });
+
+  final int current;
+  final int received;
+  final int imported;
+  final int withSni;
+  final int tcp;
+  final int xhttp;
+  final SubscriptionFormat format;
+  final bool userAgentChanged;
+
+  int get duplicates => received - imported;
+  bool get shrinks => imported < current;
+
+  Future<void> Function()? _onApply;
+
+  void discard() => _onApply = null;
+
+  Future<void> apply() {
+    final save = _onApply;
+    if (save == null) {
+      return Future.error(
+        const FormatException('Проверьте ответ подписки ещё раз.'),
+      );
+    }
+    discard();
+    return save();
+  }
+}

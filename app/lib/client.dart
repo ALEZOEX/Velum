@@ -13,8 +13,10 @@ import 'route_exchange.dart';
 import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
+import 'server_transport.dart';
 import 'subscription_agent.dart';
 import 'subscription_response.dart';
+import 'subscription_review.dart';
 import 'system_proxy.dart';
 import 'windows_service_install.dart';
 import 'wireguard.dart';
@@ -314,6 +316,7 @@ class VelumClient extends ChangeNotifier {
   final List<Subscription> subscriptions = [];
   String lastImportSummary = '';
   final Set<String> updatingSubscriptions = {};
+  final Set<String> _checkingSubscriptions = {};
   final List<Map<String, dynamic>> logs = [];
   Map<String, dynamic> settings = Map<String, dynamic>.from(defaultSettings);
   Map<String, dynamic> status = {};
@@ -706,7 +709,7 @@ class VelumClient extends ChangeNotifier {
         intervalMinutes: current.intervalMinutes,
       );
 
-  Future<({Subscription subscription, List<Profile> profiles})>
+  Future<({Subscription subscription, List<Profile> profiles, int received})>
   _fetchSubscription(Subscription subscription) async {
     final source = Uri.parse(subscription.url);
     if (_closing) throw StateError('Velum client is closing');
@@ -776,6 +779,7 @@ class VelumClient extends ChangeNotifier {
           ),
         ),
         profiles: parsed.profiles,
+        received: parsed.received,
       );
     } finally {
       _httpClients.remove(client);
@@ -929,6 +933,69 @@ class VelumClient extends ChangeNotifier {
     );
     final nextIndex = profiles.indexWhere((p) => p.id == chosen);
     selected = nextIndex < 0 ? 0 : nextIndex;
+  }
+
+  /// Compare a provider response with the saved list. No request or preview
+  /// changes the feed, even when testing a different User-Agent. Approval
+  /// commits the exact rows shown, without another network round trip.
+  Future<SubscriptionReview> previewSubscription(
+    Subscription source, {
+    String? userAgent,
+  }) async {
+    final id = source.id;
+    int currentIndex() {
+      final index = subscriptions.indexWhere((s) => identical(s, source));
+      if (_closing ||
+          _disposed ||
+          index < 0 ||
+          updatingSubscriptions.contains(id)) {
+        throw const FormatException(
+          'Подписка изменилась или обновляется. Проверьте ответ заново.',
+        );
+      }
+      return index;
+    }
+
+    currentIndex();
+    final invalid = validateSubscriptionAgent(userAgent);
+    if (invalid != null) throw FormatException(invalid);
+    if (!_checkingSubscriptions.add(id)) {
+      throw const FormatException('Проверка этой подписки уже идёт.');
+    }
+
+    try {
+      final agent = userAgent ?? source.userAgent;
+      final result = await _fetchSubscription(
+        source.copyWith(userAgent: agent),
+      );
+      currentIndex();
+      final count = profiles.where((p) => p.subscriptionId == id).length;
+      final transports = result.profiles.map(serverTransport).toList();
+      final age = Stopwatch()..start();
+      return SubscriptionReview(
+        current: count,
+        received: result.received,
+        imported: result.profiles.length,
+        withSni: result.profiles.where((p) => p.sni.isNotEmpty).length,
+        tcp: transports.where((t) => t.name == 'TCP').length,
+        xhttp: transports.where((t) => t.name == 'XHTTP').length,
+        format: result.subscription.importFormat!,
+        userAgentChanged: source.userAgent != agent,
+        onApply: () => _mutate(() {
+          // Queue behind edits and refreshes. A removed and re-added source
+          // with the same URL is a different subscription for this purpose.
+          final index = currentIndex();
+          if (age.elapsed > const Duration(minutes: 5) ||
+              profiles.where((p) => p.subscriptionId == id).length != count) {
+            throw const FormatException('Проверьте ответ подписки ещё раз.');
+          }
+          subscriptions[index] = result.subscription;
+          _replaceSubscriptionProfiles(id, result.profiles);
+        }),
+      );
+    } finally {
+      _checkingSubscriptions.remove(id);
+    }
   }
 
   Future<void> updateSubscription(String id) async {
