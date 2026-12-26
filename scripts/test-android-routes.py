@@ -4,7 +4,9 @@
 Use the local namespaces and AVD layout of test-android-prepare-ci.py:
 python3 -IB scripts/test-android-routes.py --disposable --apk app-debug.apk --ndk "$NDK"
 Add --geo-dir /absolute/cache for the pinned geoip:ru and geosite:epicgames
-SHA256.json files. GeoIP probes use numeric TUN destinations in the isolated lab only.
+SHA256.json files. Add --game-geosite riot xbox playstation to exercise extra
+pinned lists from the same directory. GeoIP probes use numeric TUN destinations
+in the isolated lab only.
 IPv4 direct is required. IPv6 direct is reported separately when the AVD
 has no working fec0::2 alias to host ::1 before the VPN starts. Add
 --require-ipv6-direct on a dual-stack lab to make that an explicit failure.
@@ -50,10 +52,33 @@ GEO = {
 }
 
 
-def geo_files(directory):
+GAME_GEOSITES = {'riot': 'riotgames.com', 'xbox': 'xbox.com', 'playstation': 'playstation.com'}
+GAME_FILES = {
+    'riot': ('c6c7155702db3a8a64c169c459a9c2b46865d7ed3be28276f113f1c58e07dc0c', 1540),
+    'xbox': ('4a5b2f48326453474c8599afd434b0ae8825250bc8bd0490754c6b27164c444e', 1166),
+    'playstation': ('a615b3ce1a8ea92b2e02c15d6bf053bf88eb7993b3c885bdcfc9005c81fd5e2f', 232),
+}
+
+
+def game_hosts(game):
+    domain = GAME_GEOSITES[game]
+    return f'fake{domain}', f'cdn.{domain}', f'allow.{domain}'
+
+
+def enable_games(peer, games):
+    # Use distinct documentation addresses after the existing Epic fixtures.
+    names = (name for game in games for name in game_hosts(game))
+    for number, name in enumerate(names, 20):
+        addresses = (f'198.51.100.{number}', f'2001:db8::{number}')
+        peer['DOMAINS'][name] = addresses
+        peer['TARGETS'].update((name, *addresses))
+
+
+def geo_files(directory, games=()):
     require(directory.is_absolute() and directory.is_dir(), 'Expected an absolute local geo cache')
     files = {}
-    for name, (digest, size) in GEO.items():
+    entries = GEO | {f'geosite:{game}': GAME_FILES[game] for game in games}
+    for name, (digest, size) in entries.items():
         path = directory / (digest + '.json')
         try:
             require(path.is_file(), 'Missing or unsafe fixture for ' + name)
@@ -230,7 +255,7 @@ def witness(snapshot, keys, blocked, operation):
             'Unexpected peer counters for ' + str(sorted(keys)))
 
 
-def traffic(snapshot, domains, rules, sinks, geo=()):
+def traffic(snapshot, domains, rules, sinks, geo=(), games=()):
     def dns(name, index, *, deny=False):
         blocked = rules and deny
         query = dns_query(name, (1, 28)[index])
@@ -295,9 +320,15 @@ def traffic(snapshot, domains, rules, sinks, geo=()):
                 dns(name, index, deny=True)
                 echo(outside, host=name, deny=True)
                 echo(outside, host=control)
+            for game in games:
+                control, match, exception = game_hosts(game)
+                # The exact proxy exception must win over the GeoSite block.
+                for name in (control, match, exception):
+                    dns(name, index, deny=name == match)
+                    echo(outside, host=name, deny=name == match)
 
 
-def profile(rules, geo=False):
+def profile(rules, geo=False, games=()):
     data = json.loads(LAB['profiles'](None)[0])
     data['profiles'] = data['profiles'][:1]
     data['settings'].update(routeMode='rules' if rules else 'global', rules=RULES.copy() if rules else [])
@@ -305,6 +336,12 @@ def profile(rules, geo=False):
         for name in GEO:
             kind, value = name.split(':')
             data['settings']['rules'].append({'type': kind, 'value': value, 'action': 'block'})
+        for game in games:
+            _, _, exception = game_hosts(game)
+            data['settings']['rules'].extend([
+                {'type': 'domainExact', 'value': exception, 'action': 'proxy'},
+                {'type': 'geosite', 'value': game, 'action': 'block'},
+            ])
     return data
 
 
@@ -316,8 +353,8 @@ def connection():
     return (network, name), LAB['counters']()[name]
 
 
-def phase(snapshot, domains, rules, sinks, geo=()):
-    data = profile(rules, geo)
+def phase(snapshot, domains, rules, sinks, geo=(), games=()):
+    data = profile(rules, geo, games)
     shell("run-as app.velum sh -c 'umask 077; mkdir -p no_backup && cat >no_backup/profiles.json'",
           data=json.dumps(data).encode())
     shell(PREP['START'])
@@ -334,7 +371,7 @@ def phase(snapshot, domains, rules, sinks, geo=()):
             and all(session['settings'].get(k) == v for k, v in data['settings'].items()),
             'Unexpected active routing settings')
     identity, initial = connection()
-    traffic(snapshot, domains, rules, sinks, geo)
+    traffic(snapshot, domains, rules, sinks, geo, games)
     current, final = connection()
     require(current == identity and all(a > b for a, b in zip(final, initial)),
             'VPN changed or TUN traffic did not advance in both directions')
@@ -351,8 +388,10 @@ def run(args):
     peer = runpy.run_path(str(HERE / 'test-android-route-peer.py'))
     # route_peer only echoes allowlisted requests. It never dials a destination.
     peer['TARGETS'].update(ALIASES)
-    files = geo_files(args.geo_dir) if args.geo_dir is not None else {}
+    games = tuple(dict.fromkeys(args.game_geosite))
+    files = geo_files(args.geo_dir, games) if args.geo_dir is not None else {}
     geo = peer['enable_geo']() if files else ()
+    enable_games(peer, games)
     adb = LAB['adb']
     with tempfile.TemporaryDirectory() as tmp, peer['route_peer']() as snapshot:
         client = Path(tmp) / 'probe'
@@ -385,7 +424,7 @@ def run(args):
                 if args.require_ipv6_direct:
                     require('fec0::2' in sinks, 'This run requires a direct IPv6 control')
                 for rules in (False, True):
-                    phase(snapshot, peer['DOMAINS'], rules, sinks, geo=geo)
+                    phase(snapshot, peer['DOMAINS'], rules, sinks, geo=geo, games=games)
             require(not any(server.accepted.is_set() for server in blocked),
                     'Direct connection reached blocked port 18081')
         finally:
@@ -400,16 +439,25 @@ def run(args):
         print('UNVERIFIED direct IPv6 (missing pre-VPN path)', flush=True)
 
 
-if __name__ == '__main__':
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--ndk', type=Path, required=True)
     parser.add_argument('--geo-dir', type=Path, help='absolute offline cache for GeoIP and GeoSite packet tests')
+    parser.add_argument('--game-geosite', nargs='+', choices=GAME_GEOSITES, default=(),
+                        help='extra GeoSite lists from --geo-dir for DNS and HTTP Host probes')
     parser.add_argument('--require-ipv6-direct', action='store_true',
                         help='fail if the pre-VPN IPv6 control fails to reach the isolated TCP sink')
+    args = parser.parse_args(argv)
+    if args.game_geosite and not args.geo_dir:
+        parser.error('--game-geosite requires --geo-dir')
+    return args
+
+
+if __name__ == '__main__':
     signal.signal(signal.SIGTERM, LAB['interrupt'])
     try:
-        run(parser.parse_args())
+        run(parse_args())
     except (LAB['Failure'], PREP['PEER']['Failure']) as error:
         raise SystemExit(str(error)) from None
