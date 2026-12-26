@@ -6,11 +6,15 @@ alpha5.apk --apk candidate.apk --catalog DIR in a fresh isolated English AOSP
 34 VelumLab as in test-android-preserve.py. Supply the two public SHA256.json
 fixtures from test-android-geo-import.py. For --bundle FILE, supply all 45
 files in DIR and the JSON exported by geoexport --bundle in catalog.go order.
+With --bundle, add --routing-profile docs/examples/routing/games-proxy-ru-direct.json
+to check the saved profile and active default after a further restart.
 Only the candidate is installed.
 Use a trusted x86_64 alpha.5 release as the signing reference. Pass --preview
 only for the private 19000 preview. No VPN or downloads. Discard the AVD.
 """
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -19,7 +23,8 @@ import zlib
 
 
 SIGNED = runpy.run_path(str(Path(__file__).with_name('test-android-signed-subscription.py')))
-BUNDLE = runpy.run_path(str(Path(__file__).with_name('test-android-geo-bundle.py')))
+ROUTING = runpy.run_path(str(Path(__file__).with_name('test-android-routing-file.py')))
+BUNDLE = ROUTING['GEO']
 GEO = BUNDLE['GEO']
 CHECK = runpy.run_path(str(Path(__file__).with_name('check-android-apk.py')))
 LAB, UPGRADE, CATALOG = GEO['LAB'], GEO['UPGRADE'], GEO['CATALOG']
@@ -72,8 +77,22 @@ def verified_bundle(path, directory):
     return data
 
 
+def verified_profile(path):
+    # Only the reviewed public example may be staged in shared Downloads.
+    require(not path.is_symlink() and path.is_file(), 'Expected a local routing example')
+    with path.open('rb') as source:
+        data = source.read(1025)
+    require(len(data) <= 1024 and hashlib.sha256(data).hexdigest() == ROUTING['EXAMPLE_SHA'],
+            'Unexpected routing example')
+    return data
+
+
 def run(args):
     require(args.disposable, 'Requires --disposable')
+    profile = getattr(args, 'routing_profile', None)
+    if profile is not None:
+        require(args.bundle is not None, '--routing-profile requires --bundle')
+        profile_data = verified_profile(profile)
     if args.bundle is not None:
         data = verified_bundle(args.bundle, args.catalog)
     else:
@@ -97,6 +116,13 @@ def run(args):
     if args.bundle is not None:
         CATALOG['exercise_all']()
         result = '45 installed Geo datasets'
+        if profile is not None:
+            # Release builds expose the active profile and saved names via UI only.
+            ROUTING['restart_editor'](1)
+            ROUTING['import_profile'](profile_data)
+            tap(ROUTING['restart_editor'](2))
+            ui('Выбор профиля', 'Основной', json.loads(profile_data)['name'])
+            result += ' and saved Steam/Epic/RU profile with default still active'
     else:
         check_installed()
         result = 'GeoIP ru and GeoSite epicgames'
@@ -111,6 +137,8 @@ if __name__ == '__main__':
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--catalog', type=Path, required=True)
     parser.add_argument('--bundle', type=Path, help='Full geoexport JSON in active catalog order')
+    parser.add_argument('--routing-profile', type=Path,
+                        help='Pinned games-proxy-ru-direct.json example (requires --bundle)')
     parser.add_argument('--preview', action='store_true', help='Require the private preview instead of alpha.6')
     try:
         run(parser.parse_args())
