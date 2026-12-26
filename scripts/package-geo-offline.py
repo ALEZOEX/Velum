@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import posixpath
 import re
 import zipfile
 
@@ -12,7 +13,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 LICENSE_SHA = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
 FILES = (
-    'LICENSE', 'NOTICE', 'docs/geodata.md', 'docs/examples/routing/README.md',
+    'LICENSE', 'NOTICE', 'docs/help/geo-quickstart-ru.md', 'docs/examples/routing/README.md',
     'docs/examples/routing/ru-direct.json',
     'docs/examples/routing/games-proxy-ru-direct.json',
     'docs/examples/routing/five-games-proxy-ru-direct.json',
@@ -63,19 +64,36 @@ def verify_bundle(path, pins):
     return raw
 
 
+def offline_file(name):
+    data = (ROOT / name).read_bytes()
+    if not name.endswith('.md'):
+        return data
+
+    # Keep checklists readable without a checkout. For references outside
+    # the archive, retain the label instead of shipping a broken link.
+    def link(match):
+        destination = match[2].partition('#')[0]
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(name), destination))
+        return match[0] if path in FILES else match[1]
+
+    return re.sub(r'\[([^\]]+)\]\(([^)]+)\)', link, data.decode()).encode()
+
+
 def package(bundle, upstream_license, output):
     revision, pins = catalog()
     data = verify_bundle(bundle, pins)
-    license_text = upstream_license.read_bytes()
+    with upstream_license.open('rb') as stream:
+        license_text = stream.read(128 * 1024)
     if digest(license_text) != LICENSE_SHA:
         raise ValueError('Unexpected MetaCubeX license SHA-256')
-    files = {name: (ROOT / name).read_bytes() for name in FILES}
+    files = {name: offline_file(name) for name in FILES}
     files['velum-geo-bundle.json'] = data
     files['MetaCubeX-LICENSE.txt'] = license_text
     files['README.md'] = f"""# Velum Geo для личной проверки
 
-Распакуйте архив. Отключитесь и импортируйте velum-geo-bundle.json в разделе
-«Маршрутизация → Геобазы». Инструкции и примеры — в [README](docs/examples/routing/README.md).
+Распакуйте архив. Отключитесь и импортируйте velum-geo-bundle.json в разделе «Геобазы».
+См. [инструкцию для Android](docs/help/geo-quickstart-ru.md) и
+[сравнение трёх профилей](docs/examples/routing/README.md).
 Все три профиля допускают прямые подключения с вашего IP к адресам GeoIP RU.
 
 [Источник 45 наборов](https://github.com/MetaCubeX/meta-rules-dat/tree/{revision}/geo)
@@ -89,7 +107,7 @@ LICENSE и NOTICE относятся к Velum. Перед распростран
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, 'w') as target:
         for name in sorted(files):
-            target.writestr(zipfile.ZipInfo(name), files[name])
+            target.writestr(zipfile.ZipInfo(name), files[name], compress_type=zipfile.ZIP_DEFLATED)
     with output.open('xb') as stream:
         stream.write(archive.getbuffer())
 
