@@ -1041,6 +1041,16 @@ class VelumClient extends ChangeNotifier {
     selected = nextIndex < 0 ? 0 : nextIndex;
   }
 
+  // Validate in the write queue before changing any rows. Rolling back a
+  // rejected replacement would recreate unrelated subscriptions and expire
+  // their pending reviews.
+  void _checkSubscriptionCapacity(String id, int incoming) {
+    final retained = profiles.where((p) => p.subscriptionId != id).length;
+    if (retained + incoming > maxProfiles) {
+      throw const FormatException('Лимит — 500 профилей.');
+    }
+  }
+
   /// Compare a provider response with the saved list. No request or preview
   /// changes the feed, even when testing a different User-Agent. Approval
   /// commits the exact rows shown, without another network round trip.
@@ -1107,6 +1117,7 @@ class VelumClient extends ChangeNotifier {
                   !listEquals(before, contents())) {
                 throw const FormatException('Проверьте ответ подписки ещё раз.');
               }
+              _checkSubscriptionCapacity(id, result.profiles.length);
             },
           );
         },
@@ -1154,22 +1165,30 @@ class VelumClient extends ChangeNotifier {
     try {
       final fetched = await _fetchSubscription(initial);
       if (_closing) return;
-      await _mutate(() {
-        final index = currentIndex();
-        if (index < 0) return;
-        final current = subscriptions[index];
-        warning = _subscriptionShrinkWarning(
-          id,
-          fetched.profiles.length,
-          automatic: automatic,
-        );
-        if (warning != null) {
-          subscriptions[index] = current.copyWith(error: warning);
-          return;
-        }
-        subscriptions[index] = _keepSettings(fetched.subscription, current);
-        _replaceSubscriptionProfiles(id, fetched.profiles);
-      });
+      late final int index;
+      await _mutate(
+        () {
+          if (index < 0) return;
+          final current = subscriptions[index];
+          warning = _subscriptionShrinkWarning(
+            id,
+            fetched.profiles.length,
+            automatic: automatic,
+          );
+          if (warning != null) {
+            subscriptions[index] = current.copyWith(error: warning);
+            return;
+          }
+          subscriptions[index] = _keepSettings(fetched.subscription, current);
+          _replaceSubscriptionProfiles(id, fetched.profiles);
+        },
+        validate: () {
+          index = currentIndex();
+          if (index >= 0) {
+            _checkSubscriptionCapacity(id, fetched.profiles.length);
+          }
+        },
+      );
       if (!automatic && warning != null) message = warning!;
     } catch (error) {
       if (_closing) return;

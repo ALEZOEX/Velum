@@ -151,35 +151,60 @@ void main() {
     },
   );
 
-  test(
-    'rejected 501st profile in A leaves the pending review of B usable',
-    () async {
-      await serve(() async {
-        feeds[_b] = feeds[_b]!.reversed.toList();
-        final review = await client.previewSubscription(
-          client.subscriptions.last,
-        );
-        feeds[_a]!.add(_row(500));
-        await expectLater(
-          client.updateSubscription(a),
-          throwsA(
-            isA<FormatException>().having(
-              (e) => e.message,
-              'limit',
-              contains('500'),
+  for (final operation in ['refresh', 'apply']) {
+    test(
+      'rejected 501st profile in A during $operation leaves the pending review of B usable',
+      () async {
+        await serve(() async {
+          feeds[_b] = feeds[_b]!.reversed.toList();
+          final review = await client.previewSubscription(
+            client.subscriptions.last,
+          );
+          feeds[_a]!.add(_row(500));
+          final pending = operation == 'apply'
+              ? await client.previewSubscription(client.subscriptions.first)
+              : null;
+          await expectLater(
+            pending == null ? client.updateSubscription(a) : pending.apply(),
+            throwsA(
+              isA<FormatException>().having(
+                (e) => e.message,
+                'limit',
+                contains('500'),
+              ),
             ),
-          ),
-        );
-        expect(client.profiles, hasLength(500));
-        expect(client.filteredProfiles(subscriptionId: a), hasLength(188));
-        await review.apply();
-        expect(
-          client
-              .filteredProfiles(subscriptionId: b, sort: 'original')
-              .map((p) => p.uri),
-          feeds[_b],
-        );
-      });
+          );
+          expect(client.profiles, hasLength(500));
+          expect(client.filteredProfiles(subscriptionId: a), hasLength(188));
+          await review.apply();
+          expect(
+            client
+                .filteredProfiles(subscriptionId: b, sort: 'original')
+                .map((p) => p.uri),
+            feeds[_b],
+          );
+        });
+      },
+    );
+  }
+
+  test(
+    'changing B settings still invalidates its review at capacity',
+    () async {
+      final before = feeds[_b]!;
+      feeds[_b] = before.reversed.toList();
+      final review = await serve(
+        () => client.previewSubscription(client.subscriptions.last),
+      );
+      await client.configureSubscription(b, userAgent: 'Fixture/2');
+      await expectLater(review.apply(), throwsFormatException);
+      expect(client.subscriptions.last.userAgent, 'Fixture/2');
+      expect(
+        client
+            .filteredProfiles(subscriptionId: b, sort: 'original')
+            .map((p) => p.uri),
+        before,
+      );
     },
   );
 }
