@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'wireguard.dart';
@@ -50,9 +53,115 @@ final _sensitive = RegExp(
   caseSensitive: false,
 );
 
-String _endpoint(Profile profile) {
+final _uuid = RegExp(
+  r'[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}',
+  caseSensitive: false,
+);
+
+bool _containsCredential(Uri uri, String value) {
+  if (_uuid.hasMatch(value)) return true;
+  if (uri.scheme != 'vless') return false;
+  return (uri.queryParametersAll['pbk'] ?? const <String>[]).any(
+    (key) => key.isNotEmpty && value.contains(key),
+  );
+}
+
+// Host is a separate HTTP authority, never a source of TLS identity. Avoid
+// parsing an arbitrary URL here: only accept a DNS name and an optional port.
+String _authority(Uri uri, String tlsName) {
+  final hosts = uri.queryParametersAll['host'] ?? const [''];
+  if (hosts.length != 1) return 'Host скрыт';
+  final host = hosts.single;
+  if (host.isEmpty) {
+    return tlsName.isEmpty ? 'Не задан' : 'Из настроек TLS · $tlsName';
+  }
+  final parts = host.split(':');
+  if (parts.length > 2 ||
+      !RegExp(r'\.[a-zA-Z][a-zA-Z0-9-]*\.?$').hasMatch(parts.first) ||
+      !Profile.validServerName(parts.first) ||
+      _containsCredential(uri, host)) {
+    return 'Host скрыт';
+  }
+  if (parts.length == 2) {
+    final digits = parts.last;
+    final port = int.tryParse(digits) ?? 0;
+    if (!RegExp(r'^\d{1,5}$').hasMatch(digits) || port < 1 || port > 65535) {
+      return 'Host скрыт';
+    }
+  }
+  return host;
+}
+
+String _defaultTlsName(Uri uri) {
+  if (uri.scheme != 'vless' ||
+      uri.queryParameters['security'] != 'tls' ||
+      !const {
+        null,
+        '',
+        'tcp',
+        'xhttp',
+        'splithttp',
+      }.contains(uri.queryParameters['type']) ||
+      !Profile.validServerName(uri.host) ||
+      _containsCredential(uri, uri.host) ||
+      uri.host == 'frommitm') {
+    return '';
+  }
+  // An empty Profile.sni can also mean invalid or conflicting names.
+  for (final entry in uri.queryParametersAll.entries) {
+    if (entry.value.length != 1) return '';
+    if (const {
+          'sni',
+          'servername',
+          'server_name',
+          'peer',
+        }.contains(entry.key.toLowerCase()) &&
+        entry.value.single.isNotEmpty) {
+      return '';
+    }
+  }
+  return uri.host;
+}
+
+class _CopySni extends StatefulWidget {
+  const _CopySni(this.name);
+  final String name;
+
+  @override
+  State<_CopySni> createState() => _CopySniState();
+}
+
+class _CopySniState extends State<_CopySni> {
+  bool? copied;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: switch (copied) {
+      true => 'SNI скопирован',
+      false => 'Не удалось скопировать SNI. Повторить',
+      null => 'Скопировать SNI',
+    },
+    icon: Icon(switch (copied) {
+      true => Icons.check,
+      false => Icons.refresh,
+      null => Icons.copy_outlined,
+    }),
+    onPressed: () async {
+      try {
+        await Clipboard.setData(ClipboardData(text: widget.name));
+        if (mounted) setState(() => copied = true);
+      } on PlatformException {
+        if (mounted) setState(() => copied = false);
+      }
+    },
+  );
+}
+
+String _endpoint(Profile profile, Uri uri) {
   final host = profile.server;
-  if (!Profile.validServerName(host)) return 'Некорректный адрес';
+  if (!Profile.validServerName(host) || _containsCredential(uri, host)) {
+    return 'Некорректный адрес';
+  }
   final address = host.contains(':') ? '[$host]' : host;
   return '$address:${profile.port}';
 }
@@ -63,7 +172,19 @@ class MobileProfileInfo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sni = profile.sni;
+    final uri = Uri.parse(profile.uri);
+    final name = profile.sni;
+    final server = profile.server;
+    final subtitle = switch (name) {
+      ''
+          when Profile.validServerName(server) &&
+              !_containsCredential(uri, server) =>
+        server,
+      '' => 'Некорректный адрес',
+      _ when _containsCredential(uri, name) => 'Имя скрыто',
+      _ when InternetAddress.tryParse(name) != null => 'TLS · $name',
+      _ => 'SNI · $name',
+    };
     final transport = mobileTransport(profile);
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -77,7 +198,7 @@ class MobileProfileInfo extends StatelessWidget {
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         Text(
-          sni.isEmpty ? profile.server : 'SNI · $sni',
+          subtitle,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -95,7 +216,28 @@ Future<bool?> showProfileInfo(
   Profile profile, {
   VelumClient? picker,
 }) {
-  final sni = profile.sni;
+  final uri = Uri.parse(profile.uri);
+  final name = profile.sni;
+  final sni = switch (name) {
+    '' => _defaultTlsName(uri),
+    _ when _containsCredential(uri, name) => '',
+    _ => name,
+  };
+  final ip = sni.isNotEmpty && InternetAddress.tryParse(sni) != null;
+  var sniLabel = 'SNI из профиля';
+  if (ip) {
+    sniLabel = 'IP-адрес для TLS';
+  } else if (name.isEmpty && sni.isNotEmpty) {
+    sniLabel = 'SNI из адреса сервера';
+  }
+  final xhttp =
+      uri.scheme == 'vless' &&
+      const {'xhttp', 'splithttp'}.contains(uri.queryParameters['type']);
+  final path = xhttp ? uri.queryParameters['path'] : null;
+  final hideTitle =
+      _sensitive.hasMatch(profile.name) ||
+      _containsCredential(uri, profile.name) ||
+      (path != null && path.length > 1 && profile.name.contains(path));
   return showModalBottomSheet<bool>(
     context: context,
     useSafeArea: true,
@@ -109,25 +251,32 @@ Future<bool?> showProfileInfo(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              _sensitive.hasMatch(profile.name)
-                  ? profile.protocol
-                  : profile.name,
+              hideTitle ? profile.protocol : profile.name,
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 12),
             for (final (label, text) in [
               ('Протокол и транспорт', mobileTransport(profile, details: true)),
-              ('Адрес сервера', _endpoint(profile)),
+              ('Адрес сервера', _endpoint(profile, uri)),
               if (!profile.wireGuard)
                 (
-                  'SNI из профиля',
+                  sniLabel,
                   sni.isEmpty ? 'Отдельное имя не задано или некорректно' : sni,
                 ),
+              if (xhttp) ('Host / :authority', _authority(uri, sni)),
             ]) ...[
-              Text(
-                label,
-                style: Theme.of(context).textTheme.labelLarge
-                    ?.copyWith(color: Theme.of(context).colorScheme.primary),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                  if (label == sniLabel && sni.isNotEmpty && !ip) _CopySni(sni),
+                ],
               ),
               SelectableText(text),
               const SizedBox(height: 14),
