@@ -46,11 +46,57 @@ class SignedGeoRoutingTests(unittest.TestCase):
             lab.run(self.args)
         self.assertFalse(self.events.mock_calls)
 
+    def test_selection_requires_explicit_pinned_profile_before_install(self):
+        self.args.apply_routing_profile = True
+        self.args.routing_profile = None
+        with self.assertRaisesRegex(Failure, 'requires --routing-profile'):
+            lab.run(self.args)
+        self.assertFalse(self.events.mock_calls)
+
+    def test_selection_checks_direct_consent_and_both_restarts(self):
+        self.args.apply_routing_profile = True
+        e = self.events
+        e.ui.side_effect = lambda target, *labels, **kwargs: target
+        lab.run(self.args)
+        name = 'Домены Steam и Epic через VPN. GeoIP RU напрямую'
+        self.assertFalse(any('run-as' in c.args[0] for c in e.shell.call_args_list))
+        timeline = iter(e.mock_calls)
+        for expected in [
+            call.ui('Выбор профиля', 'Основной', name), call.guard(installed=True),
+            call.tap(name),
+            call.control('Правил в работе — 3. Напрямую — 1. Проверьте правила до подключения.'),
+            call.ui('Выбрать профиль', 'Разрешить прямой выход?', 'Отмена', unique=True),
+            call.tap('Выбрать профиль'), call.control(name, 'Выбор профиля · 2'),
+            call.guard(installed=True), call.shell('am force-stop app.velum'),
+            call.shell('am start -W -n app.velum/.MainActivity', timeout=45),
+            call.tap('Настройки'), call.tap('Профили маршрутизации'),
+            call.control(name, 'Выбор профиля · 2'), call.tap('profile card'),
+            call.tap('Основной'), call.control('Основной', 'Выбор профиля · 2'),
+            call.guard(installed=True), call.shell('am force-stop app.velum'),
+            call.control('Основной', 'Выбор профиля · 2'), call.tap('profile card'),
+            call.ui('Выбор профиля', 'Основной', name), call.guard(installed=True),
+        ]:
+            self.assertIn(expected, timeline)
+
+    def test_selection_stops_without_direct_warning(self):
+        self.args.apply_routing_profile = True
+
+        def observe(target, *labels, **kwargs):
+            if 'Разрешить прямой выход?' in labels:
+                raise Failure('missing warning')
+            return target
+
+        self.events.ui.side_effect = observe
+        with self.assertRaisesRegex(Failure, 'missing warning'):
+            lab.run(self.args)
+        self.assertNotIn(call.tap('Выбрать профиль'), self.events.mock_calls)
+
     def test_signed_picker_persists_profile_and_keeps_default_active(self):
         lab.run(self.args)
         e = self.events
         e.install.assert_called_once_with('signed.apk', 24000, replace=False)
         self.assertFalse(any('run-as' in c.args[0] for c in e.shell.call_args_list))
+        self.assertFalse(any(c.args[0] == 'Выбрать профиль' for c in e.ui.call_args_list))
         geo, profile = (c.args[0] for c in e.pick.call_args_list)
         path = '/sdcard/Download/' + profile
         timeline = iter(e.mock_calls)
