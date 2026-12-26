@@ -1,0 +1,175 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_style.dart';
+import 'package:velum/client.dart';
+import 'package:velum/mobile_servers.dart';
+import 'package:velum/subscription_review.dart';
+
+class _Client extends VelumClient {
+  _Client()
+    : super.android(
+        directory: Directory('unused'),
+        request: (_, _) => fail('Unexpected platform call'),
+      );
+
+  final requests = <(Subscription, String?)>[];
+  int saves = 0;
+
+  @override
+  Future<void> updateSubscription(String id) async => fail('Unexpected update');
+
+  @override
+  Future<SubscriptionReview> previewSubscription(
+    Subscription source, {
+    String? userAgent,
+  }) async {
+    requests.add((source, userAgent));
+    return SubscriptionReview(
+      current: profiles.length,
+      received: 188,
+      imported: 188,
+      withSni: 188,
+      tcp: 188,
+      xhttp: 0,
+      format: SubscriptionFormat.xray,
+      userAgentChanged: userAgent != source.userAgent,
+      onApply: () async {
+        saves++;
+        subscriptions[0] = source.copyWith(userAgent: userAgent);
+        notifyListeners();
+      },
+    );
+  }
+}
+
+void main() {
+  const sub = Subscription(
+    id: 'a',
+    title: 'Север',
+    url: 'https://provider.invalid/private-token',
+    userAgent: 'Private/1',
+    importFormat: SubscriptionFormat.links,
+    importSummary: 'Импортировано 2 из 2. Пропущено дублей 0.',
+  );
+  final review = find.text('Проверить ответ подписки');
+  late _Client client;
+  setUp(() => client = _Client());
+  tearDown(() => client.dispose());
+
+  Future<void> mount(WidgetTester tester, Subscription source) async {
+    client.subscriptions.add(source);
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: arenaTheme(Brightness.dark),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: client,
+            builder: (_, _) => MobileSubscriptions(
+              client: client,
+              onImport: () => fail('Unexpected import'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder target) async {
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('compare twice and only apply the approved response', (
+    tester,
+  ) async {
+    final source = sub.copyWith(lastUpdated: DateTime.utc(2026));
+    client.profiles.addAll([
+      for (final port in [1080, 1081])
+        Profile(
+          'socks5://example.invalid:$port',
+          'Node',
+          subscriptionId: sub.id,
+        ),
+    ]);
+    await mount(tester, source);
+    expect(find.text('Серверы · 2'), findsOneWidget);
+    final button = find.widgetWithText(
+      OutlinedButton,
+      'Проверить ответ подписки',
+    );
+    expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
+
+    await tap(tester, review);
+    expect(client.requests, isEmpty);
+    expect(find.textContaining('Private/1'), findsNothing);
+    expect(find.textContaining('private-token'), findsNothing);
+    await tap(tester, find.text('Проверить'));
+    expect(client.requests.single, (source, null));
+    await tap(tester, find.text('Отмена'));
+    expect(client.saves, 0);
+    expect(client.subscriptions.single, same(source));
+
+    await tap(tester, review);
+    await tester.enterText(find.byType(TextField), 'Provider/2');
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Проверить'));
+    expect(client.requests.last, (source, 'Provider/2'));
+    expect(find.textContaining('Ранее — 2 · Получено — 188'), findsOneWidget);
+    expect(find.textContaining('К импорту — 188'), findsOneWidget);
+    expect(client.subscriptions.single, same(source));
+    expect(client.saves, 0);
+    await tap(tester, find.text('Сохранить'));
+    expect(client.requests, hasLength(2));
+    expect(client.saves, 1);
+    expect(client.subscriptions.single.userAgent, 'Provider/2');
+    expect(client.subscriptions.single.url, source.url);
+    expect(find.byType(Dialog), findsNothing);
+  });
+
+  testWidgets('offer review after a failure, disable during refresh', (
+    tester,
+  ) async {
+    await mount(tester, sub);
+    expect(review, findsNothing);
+    expect(find.text('Обновить'), findsOneWidget);
+    client.subscriptions[0] = sub.copyWith(error: 'HTTP 403');
+    client.updatingSubscriptions.add(sub.id);
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    final button = find.widgetWithText(
+      OutlinedButton,
+      'Проверить ответ подписки',
+    );
+    expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+    client.updatingSubscriptions.clear();
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    await tap(tester, review);
+    expect(find.byType(Dialog), findsOneWidget);
+    await tap(tester, find.text('Отмена'));
+    expect(client.requests, isEmpty);
+  });
+
+  testWidgets('no review for an insecure source', (tester) async {
+    await mount(
+      tester,
+      const Subscription(
+        id: 'b',
+        title: 'Юг',
+        url: 'http://example.invalid',
+        error: 'HTTP 403',
+      ),
+    );
+    expect(review, findsNothing);
+  });
+}

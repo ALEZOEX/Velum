@@ -11,6 +11,7 @@ import 'mobile_profile_info.dart';
 import 'mobile_server_copy.dart';
 import 'server_transport.dart';
 import 'subscription_agent.dart';
+import 'subscription_review_dialog.dart';
 
 typedef _Connection = ({String? protocol, String? transport});
 
@@ -916,6 +917,15 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         'Импортировано ${match[1]}. Пропущено дублей ${match[3]}.';
   }
 
+  bool _canReview(Subscription sub) {
+    if (sub.lastUpdated == null && sub.error.isEmpty) return false;
+    final uri = Uri.tryParse(sub.url);
+    return uri != null &&
+        uri.scheme == 'https' &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty;
+  }
+
   String _failure(String error, int count) {
     final reason = _failureReason(error);
     return count > 0 ? '$reason Прежний список сохранён.' : reason;
@@ -1398,6 +1408,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         final expires = sub.expires?.toLocal();
         final expired = expires?.isAfter(now) == false;
         final updating = client.updatingSubscriptions.contains(sub.id);
+        final canReview = _canReview(sub);
         final used = sub.usedBytes;
         final limit = sub.total;
         return MobileCard(
@@ -1446,6 +1457,21 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   icon: const Icon(Icons.refresh),
                   label: Text(updating ? 'Обновление…' : 'Обновить'),
                 ),
+                if (canReview) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                    ),
+                    onPressed: updating
+                        ? null
+                        : () => reviewSubscription(context, client, sub),
+                    child: const Text(
+                      'Проверить ответ подписки',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 if (sub.error.isNotEmpty)
                   Text(
@@ -1506,6 +1532,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   Text(
                     sub.importFormat == null
                         ? 'Учтены распознанные записи из ответа сервера. Состав списка может зависеть от формата подписки и User-Agent.'
+                        : canReview
+                        ? 'Если серверов меньше, чем ожидалось, уточните User-Agent у провайдера. '
+                              'Нажмите «Проверить ответ подписки», чтобы сравнить количество серверов до сохранения.'
                         : 'Velum загружает подписку по ссылке на этом устройстве. '
                               'Другому клиенту провайдер может вернуть иной формат или список серверов. '
                               'Уточните у провайдера нужную ссылку или User-Agent. '
