@@ -42,6 +42,63 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  testWidgets('Reopening the source restores the selected SNI and TCP order', (
+    t,
+  ) async {
+    final client = _Client();
+    addTearDown(client.dispose);
+    Widget screen({String? source}) => MaterialApp(
+      theme: arenaTheme(Brightness.dark),
+      home: Scaffold(
+        body: MobileServers(
+          client: client,
+          initialSubscriptionId: source,
+          onSelected: () {},
+          onImport: () => fail('Unexpected import'),
+        ),
+      ),
+    );
+
+    await t.pumpWidget(screen(source: 'feed'));
+    await t.tap(find.byTooltip('Сортировка'));
+    await t.pumpAndSettle();
+    await t.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'По задержке TCP'),
+    );
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'node187.invalid');
+    await t.pumpAndSettle();
+    await t.tap(find.text('№188'));
+    await t.pumpAndSettle();
+    expect(client.choices, [187]);
+
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(screen(source: 'feed'));
+    await t.pumpAndSettle();
+    expect(find.text('node187.invalid'), findsOneWidget);
+    expect(find.text('№188').hitTestable(), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle), findsOneWidget);
+    await t.tap(find.byTooltip('Сортировка'));
+    await t.pumpAndSettle();
+    expect(
+      t
+          .widget<CheckedPopupMenuItem<String>>(
+            find.widgetWithText(
+              CheckedPopupMenuItem<String>,
+              'По задержке TCP',
+            ),
+          )
+          .checked,
+      isTrue,
+    );
+
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(screen());
+    await t.pumpAndSettle();
+    expect(find.text('node187.invalid'), findsNothing);
+    expect(client.choices, [187]);
+  });
+
   testWidgets('Duplicate names keep their numbers across grouped searches', (
     t,
   ) async {
