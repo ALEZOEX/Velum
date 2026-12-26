@@ -633,6 +633,8 @@ def check_system_guard(start_daemon, api, established, baseline):
             assert api('guard') == {'state': 'pinned'}
             result = api('connect', request)
             assert result['state'] == 'running', result
+            ctl('disable', reject=True)
+            assert api('guard') == {'state': 'pinned'}
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
                 expect_drop(lambda: probe.sendto(b'unselected', (ORIGIN, 8080)), 'tun_')
             ctl(*rotate_to, reject=True)

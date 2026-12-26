@@ -1,4 +1,5 @@
 """Check guard ownership and interrupted upgrades with synthetic nft listings."""
+import fcntl
 import hashlib
 import json
 import tempfile
@@ -28,6 +29,7 @@ class GuardRecovery(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         for mock in (
             patch.object(guard, 'ROOT', Path(directory.name)),
+            patch.object(guard, 'TUN_ROOT', Path(directory.name) / 'tuns'),
             patch.object(guard, 'namespace', return_value='1-2'),
             patch.object(guard, 'boot', return_value='test-boot'),
             patch.object(guard, 'private_dir'),
@@ -136,6 +138,30 @@ class GuardRecovery(unittest.TestCase):
             self.manage('disable')
         with self.assertRaises(RuntimeError):
             self.split()
+        guard.nft.assert_not_called()
+
+    def test_disable_refuses_a_live_lease_even_if_tun_was_renamed_and_revoked(self):
+        guard.socket.if_nameindex.return_value = [(2, 'lab0'), (7, 'renamed0')]
+        self.path.write_bytes(encode(self.state(self.policy)))
+        guard.snapshot.return_value = listing(self.policy)
+        original = self.path.read_bytes()
+        folder = guard.TUN_ROOT / 'net-1-2'
+        folder.mkdir(parents=True)
+        with (folder / 'lock').open('xb') as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(RuntimeError, 'disconnect'):
+                self.manage('disable')
+        self.assertEqual(self.path.read_bytes(), original)
+        guard.nft.assert_not_called()
+
+    def test_split_refuses_more_specific_zones_on_the_uplink(self):
+        values = self.split_fixture()
+        for narrower in ('~vpn.corp.example', 'it.CORP.example', '~sub.it.corp.example.'):
+            values['domain', '2'] = 'Link 2 (lab0): ~corp.example ' + narrower
+            with self.subTest(zone=narrower), patch.object(
+                    guard, 'resolved', lambda *args: values.get(args, '')), self.assertRaisesRegex(
+                        RuntimeError, 'more specific'):
+                self.split()
         guard.nft.assert_not_called()
 
     def test_split_rereads_kernel_before_writing_and_verifies_actual_domains(self):

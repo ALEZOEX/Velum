@@ -190,6 +190,19 @@ class ResolvedWireTest(unittest.TestCase):
             with self.subTest(state=state), self.assertRaises(AssertionError):
                 check(Mock(return_value=state), 'f2uplink', None)
 
+    def test_guest_returns_uplink_to_baseline_even_if_guard_accepts_a_nested_zone(self):
+        trial = resolved['check_nested_zone']
+        vm, guard = Mock(), Mock()
+        zone = resolved['CORP']
+        with patch.dict(trial.__globals__, check_links=Mock(), check_split_guard=Mock()):
+            with self.assertRaisesRegex(AssertionError, 'partial DNS coverage'):
+                trial(vm, 'lab0', guard, 8)
+            self.assertEqual(vm.run.call_args_list, [
+                call('resolvectl', 'domain', 'lab0', '~' + zone, '~lab.' + zone),
+                call('resolvectl', 'domain', 'lab0', '~' + zone)])
+            guard.side_effect = RuntimeError('more specific domain')
+            trial(vm, 'lab0', guard, 8)
+
     def test_guarded_split_uses_packaged_cli_and_checks_both_links_before_strict_lookups(self):
         trial = resolved['guarded_split']
         vm, guard, lookup = Mock(), Mock(), Mock()

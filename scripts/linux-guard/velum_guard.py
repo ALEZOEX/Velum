@@ -12,10 +12,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 TABLE = 'velum_guard'
 ROOT = Path('/run/velum-guard')
+TUN_ROOT = Path('/run/velum-tun')
 ENV = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LC_ALL': 'C'}
 NS_GET_USERNS = 0xb701
 MAX_STATE = 16384
@@ -349,9 +351,30 @@ def uplink_present(policy, present):
     return path['source'] == policy['source'] and path['neighbor'] == policy['neighbor']
 
 
+def hold_idle_tun(held):
+    """Keep velumd from acquiring the exclusive namespace lease during unlock."""
+    try:
+        private_dir(TUN_ROOT)
+        folder = TUN_ROOT / ('net-' + namespace())
+        private_dir(folder)
+        lease = held.enter_context(open_private(folder / 'lock', 0))
+    except FileNotFoundError:
+        # A guard can be installed before the first connection. Do not
+        # create daemon state. Check again once the pending journal is
+        # durable, when new TUN preparations must reject it.
+        pass
+    else:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('disconnect velum0 before disabling the network lock (TUN lease in use)') from None
+    if any(name == 'velum0' for _, name in socket.if_nameindex()):
+        raise RuntimeError('disconnect velum0 before disabling the network lock')
+
+
 def velum_tun():
     # Match the nonpersistent FD-backed TUN against velumd's private F2 lease.
-    base = Path('/run/velum-tun')
+    base = TUN_ROOT
     private_dir(base)
     folder = base / ('net-' + namespace())
     private_dir(folder)
@@ -556,8 +579,13 @@ def route_domain(args, lock, active, original):
         return status
 
     def installed():
-        if suffix not in link_values('domain', policy['index'], policy['interface']):
+        uplink = link_values('domain', policy['index'], policy['interface'])
+        if suffix not in uplink:
             raise RuntimeError('missing route-only domain on the selected uplink')
+        # resolved prefers longer matches, including ordinary search domains.
+        # A peer for ~corp.example cannot cover ~internal.corp.example.
+        if any(item.removeprefix('~').rstrip('.').lower().endswith('.' + domain) for item in uplink):
+            raise RuntimeError('more specific domain on the selected uplink, refusing partial DNS coverage')
         index = tun['index']
         servers = link_values('dns', index, 'velum0')
         if (servers not in (['172.28.0.2'], ['172.28.0.2', 'fdfe:7665:6c75::2'])
@@ -605,6 +633,11 @@ def transaction(objects, target):
 
 
 def manage(args, lock):
+    with ExitStack() as held:
+        return manage_locked(args, lock, held)
+
+
+def manage_locked(args, lock, held):
     state, original = read_journal()
     active = state['active']
     objects = snapshot(lock)
@@ -656,8 +689,7 @@ def manage(args, lock):
         # Never turn a tied resolver route into an unguarded parallel query.
         # revoke-tun does not remove per-link DNS, so also check the device
         # when the policy no longer selects it.
-        if any(name == 'velum0' for _, name in socket.if_nameindex()):
-            raise RuntimeError('disconnect velum0 before disabling the network lock')
+        hold_idle_tun(held)
         target = None
     if target:
         target['nonce'] = secrets.token_hex(16)
@@ -676,6 +708,8 @@ def manage(args, lock):
             raise RuntimeError('uplink changed during preparation')
         if journal_bytes(snapshot(lock)) != journal_bytes(objects):
             raise RuntimeError('table changed during preparation, refusing operation')
+        if args.operation == 'disable':
+            hold_idle_tun(held)
         require_journal(pending)
         # One atomic batch. Deletion is by the verified table handle only.
         nft(lock, '-f', '-', commands=commands)

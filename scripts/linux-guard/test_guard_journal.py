@@ -1,4 +1,5 @@
 """Simulate journal races without invoking nft, ip or the privileged CLI."""
+import fcntl
 import hashlib
 import tempfile
 import unittest
@@ -83,6 +84,7 @@ class JournalChanges(unittest.TestCase):
         # only host identity, root ownership checks and the kernel interfaces.
         for mock in (
             patch.object(guard, 'ROOT', Path(directory.name)),
+            patch.object(guard, 'TUN_ROOT', Path(directory.name) / 'tuns'),
             patch.object(guard, 'namespace', return_value='1-2'),
             patch.object(guard, 'boot', return_value='test-boot'),
             patch.object(guard, 'private_dir'),
@@ -202,6 +204,38 @@ class JournalChanges(unittest.TestCase):
                 guard.manage(SimpleNamespace(operation='enable'), 0)
         self.assertFalse(self.commits)
         self.assertEqual(self.path.read_bytes(), b'')
+
+    def test_disable_holds_lease_through_commit_and_releases_it(self):
+        folder = guard.TUN_ROOT / 'net-1-2'
+        folder.mkdir(parents=True)
+        phases = []
+        with (folder / 'lock').open('xb') as contender:
+            def ensure_locked(lock, *args, commands=None):
+                if commands:
+                    phases.append(args)
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self.nft(lock, *args, commands=commands)
+            with patch.object(guard, 'nft', ensure_locked):
+                guard.manage(SimpleNamespace(operation='disable'), 0)
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(phases, [('-c', '-f', '-'), ('-f', '-')])
+
+    def test_disable_rechecks_a_lease_created_during_dry_run(self):
+        folder = guard.TUN_ROOT / 'net-1-2'
+        def acquire_during_dry_run(lock, *args, commands=None):
+            if args == ('-c', '-f', '-'):
+                folder.mkdir(parents=True)
+                owner = (folder / 'lock').open('xb')
+                self.addCleanup(owner.close)
+                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return self.nft(lock, *args, commands=commands)
+        with patch.object(guard, 'nft', acquire_during_dry_run), self.assertRaisesRegex(
+                RuntimeError, 'disconnect'):
+            guard.manage(SimpleNamespace(operation='disable'), 0)
+        self.assertFalse(self.commits)
+        self.assertEqual(guard.manage(SimpleNamespace(operation='recover'), 0)['state'], 'locked')
+        self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_unchanged_disable(self):
         self.assertEqual(guard.manage(SimpleNamespace(operation='disable'), 0), {'state': 'disabled'})

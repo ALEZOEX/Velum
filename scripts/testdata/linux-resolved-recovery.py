@@ -533,6 +533,23 @@ def check_split_guard(guard, link, index):
         assert socket.if_nametoindex('velum0') == index
 
 
+def check_nested_zone(vm, link, guard, index):
+    # Only the disposable guest fixture may change its synthetic uplink.
+    # The independent positive path below must not write to this interface.
+    check_split_guard(guard, link, index)
+    check_links(vm, link, True)
+    vm.run('resolvectl', 'domain', link, '~' + CORP, '~lab.' + CORP)
+    try:
+        guard('route-domain', '--domain', CORP, '--confirm-vpn-dns')
+    except RuntimeError as error:
+        assert 'more specific domain' in str(error), error
+    else:
+        raise AssertionError('guard silently accepted partial DNS coverage')
+    finally:
+        vm.run('resolvectl', 'domain', link, '~' + CORP)
+    check_links(vm, link, True)
+
+
 def guarded_split(vm, link, guard, index, *, publish):
     # Exercise the administrator CLI shipped in this archive. A physical
     # domain can cause parallel attempts, so the guard must outlive the TUN.
@@ -647,6 +664,7 @@ def test_resolved(vm, bundle):
         original = vm.invocation(), socket.if_nametoindex('velum0')
         if split_recovery:
             no_physical_dns(vm, wire, 'locked control before adding the TUN split domain')
+            check_nested_zone(vm, link, guard, original[1])
             guarded_split(vm, link, guard, original[1], publish=True)
             results.append('locked-wireguard-split-a-aaaa')
 
