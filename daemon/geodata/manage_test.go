@@ -536,3 +536,52 @@ func TestManageInventoryDuringDownload(t *testing.T) {
 		}
 	}
 }
+
+func TestConcurrentUpgradeAfterFailedDownload(t *testing.T) {
+	first, next, old := migration(t)
+	second, err := New(first.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	// Either handle may win the install slot. Fail the first download and
+	// check what a new connection would see before the retry can publish.
+	var calls atomic.Int32
+	download := transport(func(req *http.Request) (*http.Response, error) {
+		switch calls.Add(1) {
+		case 1:
+			return reply(nextBody[:len(nextBody)/2]), nil
+		case 2:
+			if _, active, err := first.active(req.Context(), next, old); err != nil || active != old.Entry {
+				t.Errorf("after failed download: active=%v err=%v", active, err)
+			}
+			return reply(nextBody), nil
+		default:
+			return nil, ErrDownload
+		}
+	})
+	first.client.Transport, second.client.Transport = download, download
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for _, store := range []*Store{first, second} {
+		go func() {
+			<-start
+			done <- store.update(ctx, next)
+		}()
+	}
+	close(start)
+	a, b := <-done, <-done
+	if !((a == ErrIntegrity && b == nil) || (a == nil && b == ErrIntegrity)) || calls.Load() != 2 {
+		t.Fatalf("updates: %v, %v; downloads=%d", a, b, calls.Load())
+	}
+	for _, store := range []*Store{first, second} {
+		if _, active, err := store.active(ctx, next, old); err != nil || active != next.Entry {
+			t.Fatalf("after retry: active=%v err=%v", active, err)
+		}
+		if _, err := store.load(ctx, old); err != nil {
+			t.Fatalf("rollback unavailable: %v", err)
+		}
+	}
+}
