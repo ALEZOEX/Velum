@@ -59,17 +59,17 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
       );
     }
     final header = response.headers.value;
-    // We never request ranges. Even a 200 response can describe a fragment
-    // whose Content-Length matches a syntactically valid subset of the feed.
-    if (header(HttpHeaders.contentRangeHeader) != null) {
+    final int? length;
+    try {
+      // A 200 response can still describe a fragment of the feed.
+      if (header(HttpHeaders.contentRangeHeader) != null) throw _incomplete;
+      final declared = header(HttpHeaders.contentLengthHeader);
+      length = declared == null ? null : int.parse(declared);
+      if (length != null && length > maxImportBytes) throw _tooLarge;
+    } catch (_) {
+      // Reading repeated transport headers can itself throw before we listen.
       await response.listen(null).cancel();
-      throw _incomplete;
-    }
-    final declared = header(HttpHeaders.contentLengthHeader);
-    final length = declared == null ? null : int.parse(declared);
-    if (length != null && length > maxImportBytes) {
-      await response.listen(null).cancel();
-      throw _tooLarge;
+      rethrow;
     }
 
     // Content-Length may be missing or describe the compressed payload.
