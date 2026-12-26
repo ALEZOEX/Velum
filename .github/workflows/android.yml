@@ -69,6 +69,7 @@ jobs:
           python3 -IB scripts/tests/android_signed_geo_traffic_test.py
           python3 -IB scripts/tests/android_signed_groups_test.py
           python3 -IB scripts/tests/android_signed_vpn_test.py
+          python3 -IB scripts/tests/android_signed_dns_overlap_test.py
       - name: Check routing witnesses and Vision controls without ADB
         run: |
           python3 -IB scripts/tests/android_vision_test.py
