@@ -66,15 +66,31 @@ class XHTTPRunnerTest(unittest.TestCase):
         with self.assertRaises(vpn.Failure):
             vpn.profiles(None, hy2=True, xhttp=self.fixture)
 
-    def test_scrolling_requires_the_named_xhttp_row_before_tapping(self):
-        anchor = {'bounds': '[40,682][680,902]', 'enabled': 'true'}
-        with patch.object(vpn, 'wait_ui', side_effect=['tab', anchor, vpn.Failure('missing')]) as ui, \
-                patch.object(vpn, 'tap') as tap, patch.object(vpn, 'shell') as shell:
-            with self.assertRaisesRegex(vpn.Failure, 'missing'):
-                vpn.switch('VelumXHTTP')
-            shell.assert_called_once_with('input swipe 360 792 360 396 400')
-            self.assertEqual(ui.call_args, call('VelumXHTTP', 'VelumLab', unique=True))
-            tap.assert_called_once_with('tab')
+    def test_scroll_requires_the_named_transport_row_before_tapping(self):
+        # The second row is fully visible on the 360 x 640 dp AVD. The
+        # third may be clipped and the fourth absent from the UI hierarchy.
+        anchor = {'bounds': '[0,816][720,976]', 'enabled': 'true'}
+        for name in ('Vision', 'VelumXHTTP', 'VelumHY2'):
+            with self.subTest(name=name), patch.object(
+                    vpn, 'wait_ui', side_effect=['tab', anchor, vpn.Failure('missing')]) as ui, \
+                    patch.object(vpn, 'tap') as tap, patch.object(vpn, 'shell') as shell:
+                with self.assertRaisesRegex(vpn.Failure, 'missing'):
+                    vpn.switch(name)
+                shell.assert_called_once_with('input swipe 360 896 360 448 400')
+                self.assertEqual(ui.call_args_list, [
+                    call('Серверы'), call('VelumBackup', 'Rejected', unique=True),
+                    call(name, 'VelumLab', unique=True),
+                ])
+                tap.assert_called_once_with('tab')
+
+    def test_switch_taps_only_the_row_found_after_scroll(self):
+        anchor = {'bounds': '[0,816][720,976]', 'enabled': 'true'}
+        for name in ('Vision', 'VelumXHTTP', 'VelumHY2'):
+            with self.subTest(name=name), patch.object(vpn, 'wait_ui', side_effect=['tab', anchor, name]), \
+                    patch.object(vpn, 'tap') as tap, patch.object(vpn, 'shell') as shell:
+                vpn.switch(name)
+                shell.assert_called_once()
+                self.assertEqual(tap.call_args_list, [call('tab'), call(name)])
 
     def test_reject_foreign_transport_invalid_reality_and_shared_response(self):
         for old, new in [('10.0.2.2', '127.0.0.1'), ('19447', '19444'), ('type=xhttp', 'type=tcp'),

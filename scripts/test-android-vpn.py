@@ -259,9 +259,11 @@ def active(name, *extra):
 
 def switch(name):
     tap(wait_ui('Серверы'))
-    if name == 'VelumXHTTP':
-        # The fourth row may be below the 360 x 640 dp AVD viewport.
-        x, y = control_center(wait_ui('VelumLab', unique=True))
+    if name in ('Vision', 'VelumXHTTP', 'VelumHY2'):
+        # Flutter lists expose only visible rows to uiautomator. Anchor
+        # on the second fixture and require its neighbour so we cannot
+        # swipe the similarly named current profile on the home screen.
+        x, y = control_center(wait_ui('VelumBackup', 'Rejected', unique=True))
         shell(f'input swipe {x} {y} {x} {y // 2} 400')
         tap(wait_ui(name, 'VelumLab', unique=True))
         return

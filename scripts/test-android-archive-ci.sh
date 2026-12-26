@@ -97,7 +97,7 @@ engine=$!
 boot() {
     local limit=$((SECONDS + 210))
     until [[ $(device shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; do
-        if ! kill -0 "$engine" "$peer" || ((SECONDS > limit)); then
+        if ! kill -0 "$engine" || ! kill -0 "$peer" || ((SECONDS > limit)); then
             echo 'Emulator boot failed or a fixture exited.'
             grep -aE '^ERROR|^FATAL' "$LAB/emu.log" | cut -c1-160 | tail -6 || true
             return 1
@@ -127,7 +127,7 @@ if [[ "$SCENARIO" != wireguard ]]; then
     transport=$!
     limit=$((SECONDS + 45))
     until test -s "$LAB/transport.json"; do
-        if ! kill -0 "$transport" "$peer" "$engine" || ((SECONDS > limit)); then
+        if ! kill -0 "$transport" || ! kill -0 "$peer" || ! kill -0 "$engine" || ((SECONDS > limit)); then
             echo 'Transport fixture did not publish its profile' >&2
             exit 1
         fi
@@ -135,7 +135,8 @@ if [[ "$SCENARIO" != wireguard ]]; then
     done
     python3 -uIB scripts/test-android-vpn.py --disposable --apk dist/velum-android-debug.apk \
         "$option" "$LAB/transport.json" --cellular-cycle
-    kill -0 "$transport" "$peer" "$engine"
+    # Bash succeeds for a list of PIDs if any one of them is alive.
+    for pid in "$transport" "$peer" "$engine"; do kill -0 "$pid"; done
     kill -TERM "$transport"
     wait "$transport"
     exit 0
