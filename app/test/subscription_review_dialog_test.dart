@@ -6,17 +6,18 @@ import 'package:velum/models.dart';
 import 'package:velum/subscription_review.dart';
 import 'package:velum/subscription_review_dialog.dart';
 
-SubscriptionReview _sample(Future<void> Function() save) => SubscriptionReview(
-  current: 5,
-  received: 4,
-  imported: 3,
-  withSni: 1,
-  tcp: 2,
-  xhttp: 1,
-  format: SubscriptionFormat.encodedXray,
-  userAgentChanged: true,
-  onApply: save,
-);
+SubscriptionReview _sample(Future<void> Function() save, {int current = 5}) =>
+    SubscriptionReview(
+      current: current,
+      received: 4,
+      imported: 3,
+      withSni: 1,
+      tcp: 2,
+      xhttp: 1,
+      format: SubscriptionFormat.encodedXray,
+      userAgentChanged: true,
+      onApply: save,
+    );
 
 Future<void> _open(
   WidgetTester tester,
@@ -109,6 +110,7 @@ void main() {
       );
     }
     await _tap(tester, 'Сохранить');
+    await _tap(tester, 'Заменить список');
     expect(saves, 1);
     expect(results, [true]);
     expect(tester.takeException(), isNull);
@@ -183,13 +185,15 @@ void main() {
         return save.future;
       });
     }, results);
-    for (final label in ['Проверить', 'Сохранить']) {
+    for (final label in ['Проверить', 'Сохранить', 'Заменить список']) {
       await tester.pumpAndSettle();
+      expect(saves, 0);
       final target = find.text(label);
       await tester.ensureVisible(target);
       await tester.pumpAndSettle();
+      final position = tester.getCenter(target);
       await tester.tap(target);
-      await tester.tap(target);
+      await tester.tapAt(position);
     }
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -202,12 +206,100 @@ void main() {
     expect(results, [true]);
   });
 
+  testWidgets('a second tap landing on the replacement button is ignored', (
+    tester,
+  ) async {
+    final results = <bool>[];
+    await _open(
+      tester,
+      (_) async => _sample(() async => fail('early')),
+      results,
+    );
+    await _tap(tester, 'Проверить');
+    final save = find.text('Сохранить');
+    await tester.ensureVisible(save);
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Заменить список'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await _tap(tester, 'Вернуться');
+    await _tap(tester, 'Отмена');
+    expect(results, [false]);
+  });
+
+  testWidgets('equal and growing lists still save immediately', (tester) async {
+    for (final current in [3, 2]) {
+      final results = <bool>[];
+      await _open(
+        tester,
+        (_) async => _sample(() async {}, current: current),
+        results,
+      );
+      await _tap(tester, 'Проверить');
+      await _tap(tester, 'Сохранить');
+      expect(results, [true]);
+    }
+  });
+
+  testWidgets('dismissing confirmation keeps the exact pending preview', (
+    tester,
+  ) async {
+    final results = <bool>[];
+    var requests = 0;
+    var saves = 0;
+    await _open(tester, (_) async {
+      requests++;
+      return _sample(() async {
+        saves++;
+      });
+    }, results);
+    await _tap(tester, 'Проверить');
+    for (final dismiss in [
+      () => _tap(tester, 'Вернуться'),
+      () => tester.binding.handlePopRoute(),
+      () => tester.tapAt(const Offset(2, 2)),
+    ]) {
+      await _tap(tester, 'Сохранить');
+      expect(find.text('Было 5, останется 3.'), findsOneWidget);
+      await dismiss();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.textContaining('К импорту — 3'), findsOneWidget);
+      expect(results, isEmpty);
+      expect(saves, 0);
+    }
+    await _tap(tester, 'Сохранить');
+    await _tap(tester, 'Заменить список');
+    expect(results, [true]);
+    expect(requests, 1);
+    expect(saves, 1);
+  });
+
+  testWidgets('a detached preview cannot be approved', (tester) async {
+    final results = <bool>[];
+    final preview = _sample(() async => fail('detached'));
+    await _open(tester, (_) async => preview, results);
+    await _tap(tester, 'Проверить');
+    final context = tester.element(find.byType(TextField));
+    final route = ModalRoute.of(context)!;
+    await _tap(tester, 'Сохранить');
+    Navigator.of(context).removeRoute(route);
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Заменить список');
+    expect(results, [false]);
+    await expectLater(preview.apply(), throwsFormatException);
+  });
+
   testWidgets('saving closes only its own dialog when covered', (tester) async {
     final results = <bool>[];
     final save = Completer<void>();
     await _open(tester, (_) async => _sample(() => save.future), results);
     await _tap(tester, 'Проверить');
     await _tap(tester, 'Сохранить');
+    await _tap(tester, 'Заменить список');
     unawaited(
       showDialog<void>(
         context: tester.element(find.byType(TextField)),
@@ -243,9 +335,11 @@ void main() {
     expect(find.textContaining('sensitive'), findsNothing);
     await _tap(tester, 'Проверить');
     await _tap(tester, 'Сохранить');
+    await _tap(tester, 'Заменить список');
     expect(find.text('Проверьте ответ подписки ещё раз.'), findsOneWidget);
     await _tap(tester, 'Проверить');
     await _tap(tester, 'Сохранить');
+    await _tap(tester, 'Заменить список');
     expect(find.textContaining('Не удалось сохранить'), findsOneWidget);
     expect(find.textContaining('sensitive'), findsNothing);
     expect(find.text('Сохранить'), findsNothing);

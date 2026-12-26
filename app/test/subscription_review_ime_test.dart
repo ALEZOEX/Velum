@@ -82,6 +82,10 @@ void main() {
       expect(saves, 0);
 
       await tapAfterScrolling(find.text(action));
+      if (save) {
+        expect(saves, 0);
+        await tapAfterScrolling(find.text('Заменить список'));
+      }
       expect(find.byType(Dialog), findsNothing);
       expect(await result, save);
       expect(agents, ['Provider/2']);

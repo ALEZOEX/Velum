@@ -55,6 +55,20 @@ void main() {
       expect(current, 188);
       await tester.tap(find.text(action));
       await tester.pumpAndSettle();
+      if (save) {
+        expect(current, 188);
+        expect(
+          find.text('Заменить список серверов?').hitTestable(),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Было 188, останется 2.').hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.text('Вернуться').hitTestable(), findsOneWidget);
+        await tester.tap(find.text('Заменить список'));
+        await tester.pumpAndSettle();
+      }
       expect(await result, save);
       expect(current, save ? 2 : 188);
     });

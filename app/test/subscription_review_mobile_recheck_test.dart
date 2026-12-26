@@ -79,6 +79,8 @@ void main() {
         expect(applied, isEmpty);
       }
       await tap(find.text('Сохранить'), -100);
+      expect(applied, isEmpty);
+      await tap(find.text('Заменить список'), -100);
       expect(await result, isTrue);
       expect(applied, [2]);
     },
