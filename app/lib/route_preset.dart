@@ -14,11 +14,13 @@ enum RoutePreset {
   ),
   except(
     'Выбранные напрямую',
-    'Укажите домены, IP или CIDR. Остальное через VPN.',
+    'Укажите домены, IP или CIDR. Для них соединения пойдут напрямую и могут раскрыть ваш IP. '
+    'Это касается и DNS для выбранных доменов и поддоменов. Остальной трафик TCP и UDP пойдёт через VPN.',
   ),
   only(
     'Только выбранные через VPN',
-    'Укажите IP или CIDR. Остальной TCP и UDP пойдёт напрямую. DNS остаётся через VPN.',
+    'Укажите IP или CIDR для VPN. Остальной трафик TCP и UDP пойдёт напрямую и может раскрыть ваш IP. '
+    'Перехваченные DNS-запросы пойдут через VPN.',
   ),
   list(
     'Правила из списка',
@@ -143,11 +145,22 @@ bool hasBroadDirect(Iterable<dynamic> rows) => rows.any((r) {
 String routeImpact(RouteProfile p, String exclusions) {
   final rows = p.mode == 'rules' ? p.rules : <RouteRule>[];
   final direct = rows.where((r) => r['action'] == 'direct');
+  final directFallback = switch (rows) {
+    [
+      ...,
+      {'type': 'protocol', 'value': 'tcp', 'action': 'direct'},
+      {'type': 'protocol', 'value': 'udp', 'action': 'direct'},
+    ] => true,
+    _ => false,
+  };
   return [
     'Правил в работе — ${rows.length}.',
-    if (hasBroadDirect(rows)) 'Прямое правило охватывает целую сеть, транспорт или все порты. Соединения могут раскрыть ваш IP.',
+    if (directFallback)
+      'Если предыдущие правила не сработают, трафик TCP и UDP пойдёт напрямую. Это может раскрыть ваш IP.'
+    else if (hasBroadDirect(rows))
+      'Прямое правило охватывает целую сеть, транспорт или все порты. Соединения могут раскрыть ваш IP.',
     if (direct.isNotEmpty) 'Напрямую — ${direct.length}.',
-    if (exclusions.trim().isNotEmpty)
+    if (!directFallback && exclusions.trim().isNotEmpty)
       'После правил проверяются общие прямые исключения.',
   ].join(' ');
 }
