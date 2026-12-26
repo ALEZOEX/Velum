@@ -8,6 +8,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import runpy
 import secrets
 import subprocess
@@ -35,7 +36,7 @@ def guard():
             'Expected the disposable x86_64 AVD with Android user 0')
 
 
-def witness(mode=''):
+def witness(mode='', *, nonce=None):
     choices = {
         '': tuple(label + ' PASS' for label in TRAFFIC),
         'system-dns': ('SYSTEM-DNS PASS',),
@@ -43,7 +44,11 @@ def witness(mode=''):
     }
     require(mode in choices or mode in ('outage', 'early-http4'), 'Unknown guest probe')
     # Do not echo arbitrary subprocess or guest output, even on failure.
-    nonce = secrets.token_hex(16) if mode in ('', 'outage', 'early-http4') else None
+    if nonce is None and mode in ('', 'outage', 'early-http4'):
+        nonce = secrets.token_hex(16)
+    if nonce is not None:
+        require(mode in ('', 'outage', 'early-http4') and re.fullmatch('[0-9a-f]{32}', nonce),
+                'Invalid guest probe identifier')
     args = f"{mode or 'traffic'} {nonce}" if nonce else mode
     result = shell(f"{PROBE} {args}; printf '\\nRC=%s' \"$?\"", timeout=135)
     raw, sep, code = result.rpartition(b'\nRC=')
@@ -70,6 +75,11 @@ def witness(mode=''):
         expected = lines
     if not sep or code != b'0' or lines != expected:
         failed = [label.split()[0] for label in expected if label not in lines]
+        if not mode and lines and 'HTTP4' in failed:
+            reasons = ('TIMEOUT', 'FAIL connect', 'FAIL send', 'FAIL short-send', 'FAIL receive',
+                       'FAIL http-reply', 'FAIL permission', 'FAIL socket', 'FAIL socket-timeout')
+            reason = next((r for r in reasons if lines[0] == 'HTTP4 ' + r), 'unknown')
+            print('OBSERVED guest HTTP4', reason, flush=True)
         raise LAB['Failure']('Guest probe failed: ' + (', '.join(failed) or 'unexpected response'))
     print('PASS guest', mode or 'HTTP, UDP and DNS over IPv4 and IPv6', flush=True)
     return lines, nonce
@@ -136,16 +146,75 @@ def counters(folder):
     return json.loads((folder / 'counters.json').read_bytes())
 
 
+def network_sample():
+    # Optional diagnostics must never turn a failed probe into a different failure.
+    try:
+        return LAB['uplinks']()
+    except Exception:
+        return None
+
+
+def network_state(links):
+    if links is None:
+        return 'unavailable'
+    state = LAB['uplink_state'](links)
+    if links.get('under') == 'Null':
+        return state + ' under=null'
+    if 'under' not in links:
+        return state + ' under=missing'
+    return state + (' under=empty' if links['under'] == '[]' else ' under=specified')
+
+
+def same_uplink(links, after):
+    return any(name in links and links[name] == after.get(name)
+               and links.get('under') == after.get('under') == '[' + links[name] + ']'
+               for name in ('WIFI', 'MOBILE'))
+
+
+def diagnose_http4(folder, before, nonce, links, end=None):
+    # Reuse the failed check's snapshot if available. A concurrent receipt
+    # (or an empty connection) says nothing about this particular request.
+    receipt = rejected = 'unknown'
+    try:
+        if end is None:
+            end = counters(folder)
+        delta = peer_delta(before, end)
+        rejected = 'yes' if before['rejected'] or end['rejected'] else 'no'
+        if http_received(before, end, 'http4', nonce):
+            receipt = 'matched'
+        else:
+            receipt = 'other-only' if delta['http4'] else 'not-seen'
+    except Exception:
+        pass
+    after = network_sample()
+    identity = binding = 'unknown'
+    if links is not None and after is not None and 'VPN' in links:
+        identity = 'same' if links['VPN'] == after.get('VPN') else 'changed-or-missing'
+        binding = 'same' if same_uplink(links, after) else 'changed-or-unbound'
+    print('OBSERVED failed probe HTTP4 receipt=' + receipt, 'rejected=' + rejected,
+          'VPN=' + identity, 'uplink=' + binding,
+          'before', network_state(links), 'after', network_state(after), flush=True)
+    return end
+
+
 def transmit(folder, *, require_dns=False):
     guard()
     LAB['expect_tunnels'](1)
+    links = network_sample()
     before = counters(folder)
-    _, nonce = witness()
-    witness('system-dns')
-    # The mobile resolver and Android can cache answers on later requests.
-    after = counters(folder)
-    check_counters(before, after, require_dns=require_dns, nonce=nonce)
-    LAB['expect_tunnels'](1)
+    nonce = secrets.token_hex(16)
+    after = None
+    try:
+        witness(nonce=nonce)
+        witness('system-dns')
+        # The mobile resolver and Android can cache answers on later requests.
+        after = counters(folder)
+        check_counters(before, after, require_dns=require_dns, nonce=nonce)
+        LAB['expect_tunnels'](1)
+    except Exception:
+        with contextlib.suppress(Exception):
+            diagnose_http4(folder, before, nonce, links, after)
+        raise
     print('PASS responses from the same WireGuard peer', flush=True)
     return after
 
@@ -208,12 +277,21 @@ def outage(folder):
         start = counters(folder)
         started = time.monotonic()
         print(f'OBSERVED before first HTTP4 +{started - restore_started:.3f}s',
-              LAB['uplink_state'](links), flush=True)
+              network_state(links), flush=True)
+        first_nonce = secrets.token_hex(16)
         try:
-            (line,), first_nonce = witness('early-http4')
-        except LAB['Failure']:
-            # A failed guest read must not conceal a rejected socket.
-            changes(start, counters(folder))
+            (line,), _ = witness('early-http4', nonce=first_nonce)
+        except Exception as error:
+            end = None
+            with contextlib.suppress(Exception):
+                end = diagnose_http4(folder, start, first_nonce, links)
+            # Preserve both failures when a bad guest reply coincides with
+            # a verified peer rejection. Never format arbitrary exceptions.
+            if isinstance(error, LAB['Failure']) and end is not None:
+                try:
+                    changes(start, end)
+                except LAB['Failure'] as peer_error:
+                    raise LAB['Failure'](f'{error}. {peer_error}') from error
             raise
         elapsed = time.monotonic() - started
         end = counters(folder)
@@ -225,10 +303,8 @@ def outage(folder):
         after = observe()
         # Android can already expose a physical network while the VPN
         # has no underlying network or is still switching to Wi-Fi.
-        same = any(name in links and links[name] == after.get(name)
-                   and links.get('under') == after.get('under') == '[' + links[name] + ']'
-                   for name in uplinks)
-        print('OBSERVED after first HTTP4', LAB['uplink_state'](after),
+        same = same_uplink(links, after)
+        print('OBSERVED after first HTTP4', network_state(after),
               'same VPN uplink at both samples:', same, flush=True)
         check_rejections(start, end)
         require(line != 'HTTP4 PASS' or first_received, 'No matching peer request for first HTTP4')
