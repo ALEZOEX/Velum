@@ -207,6 +207,10 @@ func (s *service) prepareEndpoint(ctx context.Context, req ConnectRequest) (*end
 	return pin, nil
 }
 func (s *service) observeEndpoint(ctx context.Context) {
+	s.observeEndpointAt(ctx, time.Now())
+}
+
+func (s *service) observeEndpointAt(ctx context.Context, wallNow time.Time) {
 	s.mu.Lock()
 	pin := s.endpoint
 	if pin == nil || s.cmd == nil || s.state != "running" {
@@ -241,7 +245,11 @@ func (s *service) observeEndpoint(ctx context.Context) {
 	}
 	var answer endpointAnswer
 	var dnsErr error
-	queried := message == "" && !next.IsZero() && !time.Now().Before(next)
+	// Linux monotonic time stops during suspend. Also check wall time so
+	// expired answers refresh on resume, retaining the monotonic deadline
+	// in case the wall clock moved backwards.
+	queried := message == "" && !next.IsZero() &&
+		(time.Until(next) <= 0 || !wallNow.Round(0).Before(next))
 	if queried {
 		dnsCtx, cancel := context.WithTimeout(pin.ctx, 2*time.Second)
 		stop := context.AfterFunc(ctx, cancel)
