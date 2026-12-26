@@ -42,7 +42,7 @@ void main() {
     );
     final profiles = [
       parseProfile(
-        'vless://hidden-user@[2001:db8::1]:443?security=reality&type=xhttp&sni=$front&host=unused.invalid#https%3A%2F%2Fhidden.invalid',
+        'vless://hidden-user@[2001:db8::1]:443?security=reality&type=xhttp&sni=$front&host=cdn.invalid#https%3A%2F%2Fhidden.invalid',
       ),
       parseProfile('vmess://$vmess'),
     ];
@@ -75,7 +75,10 @@ void main() {
       await t.tap(find.text(protocol));
       await t.pumpAndSettle();
       expect(find.textContaining('hidden'), findsNothing);
-      expect(find.textContaining('unused'), findsNothing);
+      expect(
+        find.text('cdn.invalid'),
+        protocol == 'VLESS' ? findsOneWidget : findsNothing,
+      );
       for (final value in [transport, endpoint, sni]) {
         final field = find.byWidgetPredicate(
           (w) => w is SelectableText && w.data == value,
