@@ -110,6 +110,32 @@ void main() {
 
   Future<bool> importFile() => client.importWireGuardFile(current: () => true);
 
+  test('rejected directives preserve the selected WireGuard profile', () async {
+    await prepareClient();
+    await importFile();
+    source = 'PostUp = synthetic-command\n$config';
+    validate = () => throw PlatformException(code: 'invalid', message: source);
+    final previous = client.profiles.single;
+    final selected = client.selected;
+    final file = File('${directory.path}/profiles.json');
+    final before = file.readAsStringSync();
+    await expectLater(
+      importFile(),
+      throwsA(
+        isA<FormatException>()
+            .having((error) => error.source, 'source', isNull)
+            .having(
+              (error) => error.message,
+              'message',
+              isNot(contains('synthetic')),
+            ),
+      ),
+    );
+    expect(client.profiles.single == previous, isTrue);
+    expect(client.selected, selected);
+    expect(file.readAsStringSync() == before, isTrue);
+  });
+
   test('dismissal while queued discards an already validated file', () async {
     await prepareClient();
     await importFile();
