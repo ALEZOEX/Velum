@@ -82,7 +82,8 @@ String _text(Object? value) {
   return text;
 }
 
-const _outboundKeys = 'tag remarks name protocol settings streamSettings mux';
+const _outboundKeys =
+    'tag remarks name protocol settings streamSettings mux targetStrategy';
 
 Iterable<String> _recordLinks(_Object raw) sync* {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
@@ -123,6 +124,7 @@ Iterable<String> _recordLinks(_Object raw) sync* {
 
 String _link(_Object out, {_Object? record, String? label}) {
   _require(out['protocol'] == 'vless');
+  _require(['', 'asis'].contains(_text(out['targetStrategy']).toLowerCase()));
   if (out['mux'] != null) {
     final mux = _fields(
       out['mux'],
@@ -185,8 +187,8 @@ String _link(_Object out, {_Object? record, String? label}) {
   final config = _fields(
     stream['${security}Settings'] ?? <String, dynamic>{},
     reality
-        ? 'serverName fingerprint publicKey password shortId show spiderX'
-        : 'serverName fingerprint alpn allowInsecure',
+        ? 'serverName fingerprint publicKey password shortId show spiderX mldsa65Verify'
+        : 'serverName fingerprint alpn allowInsecure disableSystemRoot enableSessionResumption',
   );
   _require(stream[reality ? 'tlsSettings' : 'realitySettings'] == null);
   add('sni', config['serverName']);
@@ -194,6 +196,8 @@ String _link(_Object out, {_Object? record, String? label}) {
   _require(sni == null || Profile.validServerName(sni));
   add('fp', config['fingerprint']);
   if (reality) {
+    // Xray only enables additional verification for a non-empty key.
+    _require(_text(config['mldsa65Verify']).isEmpty);
     final publicKey = _text(config['publicKey']);
     final password = _text(config['password']);
     final key = password.isEmpty ? publicKey : password;
@@ -211,7 +215,13 @@ String _link(_Object out, {_Object? record, String? label}) {
     add('pbk', key);
     add('sid', config['shortId']);
   } else {
-    _require((config['allowInsecure'] ?? false) == false);
+    for (final option in [
+      'allowInsecure',
+      'disableSystemRoot',
+      'enableSessionResumption',
+    ]) {
+      _require((config[option] ?? false) == false);
+    }
     // This Xray placeholder requires an inbound MITM context. Treating it as
     // a literal or falling back to the pinned IP changes the TLS identity.
     _require(sni?.toLowerCase() != 'frommitm');
