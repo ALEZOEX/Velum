@@ -12,6 +12,10 @@
 - [sing-box v1.12.12](https://github.com/SagerNet/sing-box/tree/v1.12.12)
   включает условие об использовании названия и упоминании связи с проектом.
   Полный текст находится в `licenses/github.com/sagernet/sing-box@v1.12.12/LICENSE`.
+  Скрипт `scripts/dns_transport_compat.py` меняет временную копию sing-box.
+  Отмена одного DNS-запроса сохраняет общий UDP-сокет для остальных запросов.
+  При сбросе сети или завершении работы транспорт закрывает сокет.
+  Изменённый файл лежит в `modified/github.com/sagernet/sing-box@v1.12.12/dns/transport/udp.go`.
 - Для [wireguard-go v0.0.1-beta.7](https://github.com/SagerNet/wireguard-go/tree/v0.0.1-beta.7)
   в архиве есть `licenses/github.com/sagernet/wireguard-go@v0.0.1-beta.7/LICENSE`.
   Перед копированием очередного IP-адреса сборка восстанавливает длину

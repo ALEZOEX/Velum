@@ -38,6 +38,7 @@ class AndroidNoticesTest(unittest.TestCase):
         self.files = {name: b'Go' for name in ('daemon/wireguardprofile/profile.go',
                                                'daemon/wireguardprofile/desktop.go',
                                                'scripts/android-xray/session.go',
+                                               'scripts/dns_transport_compat.py',
                                                'scripts/wireguard_compat.py')}
         self.mod = {'Require': [], 'Replace': []}
         self.sums = []
@@ -50,6 +51,9 @@ class AndroidNoticesTest(unittest.TestCase):
                         'transport/internet/splithttp/velum_session.go')
         self.add_module(BOX, 'v1.12.12', {'Path': str(self.folder / 'sing-box')},
                         'transport/wireguard/endpoint.go')
+        self.dns = self.folder / 'sing-box/dns/transport/udp.go'
+        self.dns.parent.mkdir(parents=True)
+        self.dns.write_bytes(b'patched DNS')
         self.add_module('velum/daemon', 'v0.0.0', {'Path': '../daemon'})
         self.files['mobile/xray.sum'] = ''.join(self.sums).encode()
         self.builds = {}
@@ -83,6 +87,8 @@ class AndroidNoticesTest(unittest.TestCase):
         archive.parent.mkdir(parents=True, exist_ok=True)
         name = f'{path}@{version}/LICENSE' + ('.md' if path == QPACK else '')
         members = {name: b'terms'}
+        if path == BOX:
+            members[f'{path}@{version}/dns/transport/udp.go'] = b'upstream DNS'
         if path == WG:
             members[f'{path}@{version}/{changed}'] = b'upstream Go'
         line = ''
@@ -122,10 +128,17 @@ class AndroidNoticesTest(unittest.TestCase):
         self.assertEqual(self.files[f'modified/{WG}@v0.0.1-beta.7/conn/bind_std.go'], b'Go')
         self.assertIn(b'conn/bind_std.go', self.files['NOTICE'])
         self.assertIn('scripts/wireguard_compat.py', notices.SOURCES)
+        self.assertIn('scripts/dns_transport_compat.py', notices.SOURCES)
+        self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/dns/transport/udp.go'], b'patched DNS')
         self.assertNotIn(b'velum/qpack051', self.files['NOTICE'])
         self.assertNotIn(b'/build/tmp', self.files['NOTICE'])
         self.assertIn(f'modified/{XRAY}@{XRAY_VERSION}/transport/internet/splithttp/velum_session.go',
                       self.files)
+
+    def test_reject_unchanged_dns_even_with_modified_wireguard_adapter(self):
+        self.dns.write_bytes(b'upstream DNS')
+        with self.assertRaisesRegex(ValueError, 'Missing Android engine.*dns/transport/udp.go'):
+            self.collect()
 
     def test_reject_unchanged_wireguard_source(self):
         (self.folder / 'wireguard-go/conn/bind_std.go').write_bytes(b'upstream Go')

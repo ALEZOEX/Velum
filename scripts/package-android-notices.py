@@ -25,7 +25,8 @@ SOURCES = (
     'LICENSE', 'mobile', 'daemon/go.mod', 'daemon/go.sum', 'daemon/profile', 'daemon/geodata',
     'daemon/wireguardprofile', 'daemon/routediag',
     'scripts/android-engine-mod.py', 'scripts/android-xray', 'scripts/build-android-core.sh',
-    'scripts/package-android-notices.py', 'scripts/wireguard_compat.py', 'docs/android-licenses.md',
+    'scripts/package-android-notices.py', 'scripts/wireguard_compat.py',
+    'scripts/dns_transport_compat.py', 'docs/android-licenses.md',
     'app/android/app/src/main/assets/licenses/zxing-core',
     'app/assets/fonts/LICENSE', 'app/assets/icons/LICENSE',
 )
@@ -166,6 +167,8 @@ def collect(files, folder):
         f'licenses/{WIREGUARD}/LICENSE',
         f"modified/{WIREGUARD}/{WG['SOURCE']}",
         'scripts/wireguard_compat.py',
+        'scripts/dns_transport_compat.py',
+        'modified/github.com/sagernet/sing-box@v1.12.12/dns/transport/udp.go',
         'modified/github.com/sagernet/sing-box@v1.12.12/transport/wireguard/endpoint.go',
         'daemon/wireguardprofile/profile.go',
         'daemon/wireguardprofile/desktop.go',
@@ -181,6 +184,9 @@ The Android library embeds sing-box v1.12.12, SagerNet wireguard-go
 {WG['VERSION']} and Xray-core v26.10.31.
 Velum modifies wireguard-go's {WG['SOURCE']} to resize a pooled UDP
 address before copying the new IP when switching address families.
+Velum modifies sing-box's dns/transport/udp.go so cancelling one DNS query
+keeps other queries on the shared UDP socket alive. Network reset and
+shutdown close the socket.
 Velum is independent of SagerNet and XTLS. See the sing-box LICENSE for
 the additional condition on names and association. Xray-core uses MPL 2.0.
 See docs/android-licenses.md for the pinned upstream links and local changes.
