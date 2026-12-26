@@ -21,7 +21,7 @@ int main() {
     ~Cleanup() { fs::remove_all(path); }
   } cleanup{dir};
 
-  const auto folder = dir / "source";
+  const auto folder = dir / "source.png";
   const auto file = folder / L"test-\u0412\u0435\u043b\u0443\u043c.PNG";
   fs::create_directory(folder);
   // Only test bounded handle reads. PNG decoding is covered by Flutter.
@@ -38,10 +38,14 @@ int main() {
     return fail("ordinary local file", 2);
   }
   for (const auto& invalid : {file.filename(), folder / "." / file.filename(),
-                              folder / ".." / "source" / file.filename()}) {
+                              folder / ".." / folder.filename() / file.filename()}) {
     if (!ReadLocalQrFile(invalid.u8string(), &error).empty()) {
       return fail("relative or dot path", 8);
     }
+  }
+  if (!ReadLocalQrFile(folder.u8string(), &error).empty() ||
+      !ReadLocalQrFile((file / file.filename()).u8string(), &error).empty()) {
+    return fail("wrong type for parent or leaf", 10);
   }
   const auto other = dir / "test.txt";
   if (!fs::copy_file(file, other) || !ReadLocalQrFile(other.u8string()).empty()) {

@@ -9,13 +9,14 @@ namespace {
 
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
 
-bool IsLocalDiskEntry(HANDLE handle) {
+bool IsLocalDiskEntry(HANDLE handle, bool directory) {
   BY_HANDLE_FILE_INFORMATION info{};
   constexpr DWORD excluded =
       FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
       FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
   return GetFileType(handle) == FILE_TYPE_DISK &&
          GetFileInformationByHandle(handle, &info) &&
+         ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) == directory &&
          (info.dwFileAttributes & excluded) == 0;
 }
 
@@ -62,7 +63,7 @@ std::vector<uint8_t> ReadLocalQrFile(const std::string& path, QrFileError* error
       nullptr);
   if (root == INVALID_HANDLE_VALUE) return reject("root", GetLastError());
   Handle entry(root, CloseHandle);
-  if (!IsLocalDiskEntry(root)) return reject("root attributes");
+  if (!IsLocalDiskEntry(root, true)) return reject("root attributes");
 
   // NtOpenFile takes a directory handle. Open exactly one child at a time,
   // so a replaced ancestor can never redirect a subsequent open.
@@ -85,15 +86,17 @@ std::vector<uint8_t> ReadLocalQrFile(const std::string& path, QrFileError* error
     HANDLE child = nullptr;
     const auto access = FILE_READ_ATTRIBUTES | SYNCHRONIZE |
                         (last ? FILE_READ_DATA : FILE_TRAVERSE);
+    // FILE_DIRECTORY_FILE restricts the allowed options on NtOpenFile.
+    // Keep no-follow and no-recall on every component. Check its type on
+    // the returned handle before using it as a parent or reading any data.
     const auto options = FILE_OPEN_REPARSE_POINT | FILE_OPEN_NO_RECALL |
-                         FILE_SYNCHRONOUS_IO_NONALERT |
-                         (last ? FILE_NON_DIRECTORY_FILE : FILE_DIRECTORY_FILE);
+                         FILE_SYNCHRONOUS_IO_NONALERT;
     const auto rc = NtOpenFile(&child, access, &attributes, &status,
                                last ? FILE_SHARE_READ : sharing, options);
     if (rc != 0) return reject(last ? "open file" : "open folder",
                                static_cast<uint32_t>(rc));
     entry.reset(child);
-    if (!IsLocalDiskEntry(child)) {
+    if (!IsLocalDiskEntry(child, !last)) {
       return reject(last ? "file attributes" : "folder attributes");
     }
     if (last) break;
