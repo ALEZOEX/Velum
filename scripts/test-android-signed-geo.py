@@ -11,10 +11,9 @@ to check the saved profile and active default after a further restart.
 Add --apply-routing-profile to confirm direct access, check the selection
 after restart and restore the default. This checks UI state only, not traffic.
 Only the candidate is installed.
-Use a trusted x86_64 alpha.5 release as the signing reference. Pass --preview
-only for the private 19000 preview. No VPN or downloads. Discard the AVD.
+Use a trusted x86_64 alpha.5 release as the signing reference.
+No VPN or downloads. Discard the AVD.
 """
-import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -42,12 +41,10 @@ def candidate(args):
     previous, current = args.previous.resolve(strict=True), args.apk.resolve(strict=True)
     for path in (previous, current):
         CHECK['check_apk'](path, release=True, abi='x86_64')
-    old, signer = SIGNED['release'](previous, '0.1.0-alpha.5')
-    version = '0.1.0-alpha.6-preview.1' if args.preview else '0.1.0-alpha.6'
-    code, current_signer = SIGNED['release'](current, version)
-    require(old == 14000 and code == (19000 if args.preview else 24000),
-            'Unexpected x86_64 version codes')
-    require(signer == current_signer, 'Signing certificate mismatch')
+    try:
+        _, code = SIGNED['verify_pair'](previous, current, args.preview)
+    except SIGNED['LAB']['Failure'] as error:
+        raise LAB['Failure'](str(error)) from error
     return current, code
 
 
@@ -161,20 +158,16 @@ def run(args):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--disposable', action='store_true', required=True)
-    parser.add_argument('--previous', type=Path, required=True)
-    parser.add_argument('--apk', type=Path, required=True)
+    parser = SIGNED['signed_parser'](__doc__)
     parser.add_argument('--catalog', type=Path, required=True)
     parser.add_argument('--bundle', type=Path, help='Full geoexport JSON in active catalog order')
     parser.add_argument('--routing-profile', type=Path,
                         help='Pinned games-proxy-ru-direct.json example (requires --bundle)')
     parser.add_argument('--apply-routing-profile', action='store_true',
                         help='Select the imported profile offline and restore default (requires --routing-profile)')
-    parser.add_argument('--preview', action='store_true', help='Require the private preview instead of alpha.6')
     try:
         run(parser.parse_args())
-    except (LAB['Failure'], SIGNED['LAB']['Failure']) as error:
+    except LAB['Failure'] as error:
         parser.exit(1, f'FAIL {error}\n')
     except (OSError, EOFError, ValueError, TypeError, KeyError, RuntimeError,
             subprocess.SubprocessError, zipfile.BadZipFile, zlib.error) as error:
