@@ -14,6 +14,8 @@ class GuardDialog extends StatefulWidget {
 class _GuardDialogState extends State<GuardDialog> {
   late (int, int) _session;
   late Future<GuardJournal> _journal;
+  GuardFilter? _filter;
+  bool _checking = false;
 
   @override
   void initState() {
@@ -22,6 +24,8 @@ class _GuardDialogState extends State<GuardDialog> {
   }
 
   void _load() {
+    _checking = false;
+    _filter = null;
     _session = widget.client.diagnosticSession;
     _journal = widget.client.guardJournal();
   }
@@ -32,6 +36,41 @@ class _GuardDialogState extends State<GuardDialog> {
     if (oldWidget.client != widget.client) _load();
   }
 
+  Future<void> _verify(GuardJournal state) async {
+    if (_checking || _session != widget.client.diagnosticSession) return;
+    final route = ModalRoute.of(context);
+    final journal = _journal;
+    setState(() {
+      _checking = true;
+      _filter = null;
+    });
+    final result = await widget.client.verifyGuard(state);
+    if (!mounted ||
+        route?.isActive == false ||
+        journal != _journal ||
+        _session != widget.client.diagnosticSession) {
+      return;
+    }
+    setState(() {
+      _checking = false;
+      _filter = result;
+    });
+  }
+
+  String _filterDescription() {
+    if (_checking) return 'Сверяем таблицу nftables…';
+    return switch (_filter) {
+      GuardFilter.match =>
+        'При последней сверке таблица nftables совпала с журналом.',
+      GuardFilter.mismatch =>
+        'При последней сверке таблица nftables отличалась от журнала.',
+      GuardFilter.unavailable => 'Сверка таблицы nftables недоступна.',
+      GuardFilter.unconfirmed =>
+        'Не удалось подтвердить совпадение таблицы nftables с журналом.',
+      _ => 'Velum сравнит таблицу nftables с журналом без проверки трафика.',
+    };
+  }
+
   String _description(GuardJournal state) {
     final message = switch (state) {
       GuardJournal.absent => 'Для текущей сети в журнале нет записи.',
@@ -39,8 +78,7 @@ class _GuardDialogState extends State<GuardDialog> {
       GuardJournal.selected =>
         'Туннель совпадает с записью. Блокировка трафика не проверялась.',
       GuardJournal.stale => 'Прежний туннель исчез или сменился.',
-      GuardJournal.unconfirmed =>
-        'Не удалось подтвердить состояние. Проверьте службу, журнал и маршруты Velum.',
+      GuardJournal.unconfirmed => 'Не удалось подтвердить состояние. Проверьте службу, журнал и маршруты Velum.',
     };
     if ((state == GuardJournal.pinned || state == GuardJournal.stale) &&
         widget.client.running &&
@@ -59,6 +97,13 @@ class _GuardDialogState extends State<GuardDialog> {
         future: changed ? null : _journal,
         builder: (context, snapshot) {
           final loading = snapshot.connectionState == ConnectionState.waiting;
+          final state = snapshot.data ?? GuardJournal.unconfirmed;
+          final canVerify =
+              !changed &&
+              !loading &&
+              state != GuardJournal.absent &&
+              state != GuardJournal.unconfirmed &&
+              _filter != GuardFilter.journalChanged;
           return AlertDialog(
             scrollable: true,
             title: const Text('Сетевой фильтр Linux'),
@@ -79,16 +124,29 @@ class _GuardDialogState extends State<GuardDialog> {
                           ? 'Подключение изменилось. Обновите данные.'
                           : loading
                           ? 'Читаем журнал…'
-                          : _description(
-                              snapshot.data ?? GuardJournal.unconfirmed,
-                            ),
+                          : _filter == GuardFilter.journalChanged
+                          ? 'Состояние журнала изменилось. Обновите данные.'
+                          : _description(state),
                       style: Theme.of(context).textTheme.titleSmall,
                     ),
                   ),
                   const SizedBox(height: 16),
-                  const Text(
-                    'Чтобы проверить правила nftables, попросите администратора выполнить команду status утилиты velum_guard.py.',
-                  ),
+                  if (canVerify) ...[
+                    TextButton(
+                      onPressed: _checking ? null : () => _verify(state),
+                      child: const Text('Сверить фильтр'),
+                    ),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(_filterDescription()),
+                    ),
+                  ],
+                  if (!canVerify ||
+                      _filter == GuardFilter.unavailable ||
+                      _filter == GuardFilter.unconfirmed)
+                    const Text(
+                      'Чтобы проверить правила nftables, попросите администратора выполнить команду status утилиты velum_guard.py.',
+                    ),
                 ],
               ),
             ),

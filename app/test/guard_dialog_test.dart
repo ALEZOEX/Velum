@@ -23,6 +23,9 @@ void main() {
     final requests = <(String, Object?)>[];
     final client = _LinuxClient((path, body) async {
       requests.add((path, body));
+      if (path == 'guard/verify') {
+        return {'state': 'selected', 'filter': 'match'};
+      }
       return {'state': requests.length == 1 ? 'absent' : 'selected'};
     });
     addTearDown(client.dispose);
@@ -56,9 +59,23 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(find.textContaining('совпадает'), findsOneWidget);
-    expect(find.textContaining('Блокировка трафика не проверялась'), findsOneWidget);
+    expect(
+      find.textContaining('Блокировка трафика не проверялась'),
+      findsOneWidget,
+    );
     expect(find.textContaining('nftables'), findsOneWidget);
     expect(requests, [('guard', null), ('guard', null)]);
+    final verify = find.text('Сверить фильтр');
+    await tester.ensureVisible(verify);
+    await tester.pumpAndSettle();
+    await tester.tap(verify);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('совпала с журналом'), findsOneWidget);
+    expect(requests, [
+      ('guard', null),
+      ('guard', null),
+      ('guard/verify', null),
+    ]);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byType(GuardDialog), findsNothing);
@@ -134,6 +151,169 @@ void main() {
     }
   });
 
+  testWidgets('a refresh invalidates pending and visible filter results', (
+    tester,
+  ) async {
+    final pending = Completer<Map<String, dynamic>>();
+    var checks = 0;
+    final client = _LinuxClient((path, body) async {
+      if (path == 'guard') return {'state': 'pinned'};
+      if (++checks == 1) return pending.future;
+      return {'state': 'pinned', 'filter': 'mismatch'};
+    });
+    addTearDown(client.dispose);
+    await tester.pumpWidget(MaterialApp(home: GuardDialog(client: client)));
+    await tester.pumpAndSettle();
+    final verify = find.text('Сверить фильтр');
+    final refresh = find.text('Обновить');
+    await tester.tap(verify);
+    await tester.pumpAndSettle();
+    await tester.tap(verify);
+    expect(checks, 1);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    await tester.tap(verify);
+    await tester.pumpAndSettle();
+    pending.complete({'state': 'pinned', 'filter': 'match'});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('отличалась'), findsOneWidget);
+    expect(find.textContaining('совпала'), findsNothing);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('отличалась'), findsNothing);
+    expect(checks, 2);
+  });
+
+  testWidgets('discard verification on session change and close', (
+    tester,
+  ) async {
+    var session = 1;
+    final checks = <Completer<Map<String, dynamic>>>[];
+    final client = _LinuxClient((path, body) async {
+      if (path == 'status') {
+        return {
+          'state': 'running',
+          'mode': 'tun',
+          'connectedAt': 'session-$session',
+        };
+      }
+      if (path == 'guard') return {'state': 'stale'};
+      checks.add(Completer());
+      return checks.last.future;
+    });
+    addTearDown(client.dispose);
+    await client.refresh();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => GuardDialog(client: client),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(String text) async {
+      await tester.tap(find.text(text));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Open');
+    await tap('Сверить фильтр');
+    session++;
+    await client.refresh();
+    checks.single.complete({'state': 'stale', 'filter': 'match'});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Подключение изменилось'), findsOneWidget);
+    expect(find.textContaining('совпала'), findsNothing);
+    await tap('Обновить');
+    await tap('Сверить фильтр');
+    await tester.tap(find.text('Закрыть'));
+    checks[1].complete({'state': 'stale', 'filter': 'match'});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('совпала'), findsNothing);
+    await tap('Open');
+    expect(find.textContaining('совпала'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'older daemon, malformed reply and changed journal never confirm a match',
+    (tester) async {
+      var count = 0;
+      final client = _LinuxClient((path, body) async {
+        if (path == 'guard') return {'state': 'selected'};
+        return switch (++count) {
+          1 => {'state': 'selected', 'filter': 'match'},
+          2 => throw const FormatException('private'),
+          3 => {'state': 'selected', 'filter': 'match', 'extra': 'private'},
+          4 => {'state': 'selected', 'filter': 'private'},
+          5 => {'state': 'selected', 'filter': 'unconfirmed'},
+          6 => {'state': 'selected', 'filter': 'unavailable'},
+          _ => {'state': 'stale', 'filter': 'match'},
+        };
+      });
+      addTearDown(client.dispose);
+      await tester.pumpWidget(MaterialApp(home: GuardDialog(client: client)));
+      await tester.pumpAndSettle();
+      for (final message in [
+        'совпала',
+        'недоступна',
+        'Не удалось',
+        'Не удалось',
+        'Не удалось',
+        'недоступна',
+        'журнала изменилось',
+      ]) {
+        await tester.tap(find.text('Сверить фильтр'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining(message), findsOneWidget);
+        expect(find.textContaining('private'), findsNothing);
+        if (count > 1) expect(find.textContaining('совпала'), findsNothing);
+      }
+      expect(find.textContaining('Туннель совпадает'), findsNothing);
+      expect(find.text('Сверить фильтр'), findsNothing);
+    },
+  );
+
+  test(
+    'verify only known journal entries and reject malformed matches',
+    () async {
+      var calls = 0;
+      var reply = <String, dynamic>{};
+      final client = _LinuxClient((_, _) async {
+        calls++;
+        return reply;
+      });
+      addTearDown(client.dispose);
+      for (final state in [GuardJournal.absent, GuardJournal.unconfirmed]) {
+        reply = {'state': state.name, 'filter': 'match'};
+        expect(await client.verifyGuard(state), GuardFilter.unconfirmed);
+      }
+      expect(calls, 0);
+      for (final state in [
+        GuardJournal.pinned,
+        GuardJournal.selected,
+        GuardJournal.stale,
+      ]) {
+        reply = {'state': state.name, 'filter': 'match'};
+        expect(await client.verifyGuard(state), GuardFilter.match);
+      }
+      for (final state in [null, 1, 'unknown', 'SELECTED']) {
+        reply = {'state': state, 'filter': 'match'};
+        expect(
+          await client.verifyGuard(GuardJournal.selected),
+          GuardFilter.unconfirmed,
+        );
+      }
+    },
+  );
+
   test('discard a journal response after client disposal', () async {
     final pending = Completer<Map<String, dynamic>>();
     final client = _LinuxClient((_, _) => pending.future);
@@ -155,6 +335,10 @@ void main() {
     addTearDown(client.dispose);
     expect(client.supportsGuardJournal, isFalse);
     expect(await client.guardJournal(), GuardJournal.unconfirmed);
+    expect(
+      await client.verifyGuard(GuardJournal.selected),
+      GuardFilter.unconfirmed,
+    );
     expect(called, isFalse);
   });
 }

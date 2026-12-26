@@ -67,6 +67,8 @@ class WindowsServiceUnavailable extends FormatException {
 
 enum GuardJournal { absent, pinned, selected, stale, unconfirmed }
 
+enum GuardFilter { match, mismatch, unavailable, unconfirmed, journalChanged }
+
 enum LinuxServiceState {
   notInstalled,
   installedStopped,
@@ -1713,7 +1715,8 @@ class VelumClient extends ChangeNotifier {
         throw const FormatException('Токен службы не совпадает.');
       }
       // Guard errors must never be applied as a daemon connection status.
-      if (path == 'guard' && response.statusCode != HttpStatus.ok) {
+      if ((path == 'guard' || path == 'guard/verify') &&
+          response.statusCode != HttpStatus.ok) {
         throw const FormatException('Диагностика фильтра недоступна.');
       }
       final bytes = <int>[];
@@ -1988,6 +1991,37 @@ class VelumClient extends ChangeNotifier {
       // Older daemons may not support this endpoint. Never expose raw errors.
     }
     return GuardJournal.unconfirmed;
+  }
+
+  Future<GuardFilter> verifyGuard(GuardJournal journal) async {
+    if (!supportsGuardJournal ||
+        journal == GuardJournal.absent ||
+        journal == GuardJournal.unconfirmed) {
+      return GuardFilter.unconfirmed;
+    }
+    final session = diagnosticSession;
+    try {
+      final data = await _request('guard/verify');
+      if (session != diagnosticSession || data.length != 2) {
+        return GuardFilter.unconfirmed;
+      }
+      if (!GuardJournal.values.any((value) => value.name == data['state']) ||
+          data['filter'] is! String) {
+        return GuardFilter.unconfirmed;
+      }
+      if (data['state'] != journal.name) {
+        return GuardFilter.journalChanged;
+      }
+      return switch (data['filter']) {
+        'match' => GuardFilter.match,
+        'mismatch' => GuardFilter.mismatch,
+        'unavailable' => GuardFilter.unavailable,
+        _ => GuardFilter.unconfirmed,
+      };
+    } catch (_) {
+      // The daemon may support the journal but not verification.
+      return GuardFilter.unavailable;
+    }
   }
 
   /// Shared by pending requests and snapshots already visible in the dialog.
