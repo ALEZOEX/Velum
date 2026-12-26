@@ -155,6 +155,14 @@ internal class SocketRoute<T : Any> {
 
     fun clear() { target = null }
 
+    // Only a paused, still-owned TUN needs an explicit empty uplink.
+    // Android may reject the update during revocation. Never block teardown.
+    fun stop(retainOwnedTunnel: Boolean, withdraw: () -> Boolean): Boolean {
+        clear()
+        if (!retainOwnedTunnel) return true
+        return try { withdraw() } catch (_: RuntimeException) { false }
+    }
+
     inline fun protect(bind: (T) -> Boolean): Boolean {
         val route = target ?: return false
         return bind(route) && target === route
