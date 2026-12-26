@@ -92,6 +92,59 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('Android finds a rule by type and action without reordering', (
+    tester,
+  ) async {
+    final rules = [
+      for (var i = 0; i < 498; i++)
+        {'type': 'domain', 'value': 'host$i.invalid', 'action': 'proxy'},
+      {'type': 'domainExact', 'value': 'host498.invalid', 'action': 'block'},
+      {'type': 'domainExact', 'value': 'host499.invalid', 'action': 'proxy'},
+    ];
+    client.settings = {
+      ...client.settings,
+      'routeMode': 'rules',
+      'rules': rules,
+    };
+    await mount(tester, compact: true, scale: 1.5);
+    await tap(tester, find.text('Маршрутизация'));
+    final search = find.byType(TextField);
+    await tap(tester, search);
+    await tester.enterText(search, ' ТОЧНЫЙ ДОМЕН ');
+    await tester.pumpAndSettle();
+    expect(find.text('Найдено 2 из 500'), findsOneWidget);
+    await tap(tester, find.byTooltip('Фильтр по действию'));
+    await tap(
+      tester,
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Через прокси'),
+    );
+    expect(find.text('Найдено 1 из 500 · Через прокси'), findsOneWidget);
+    await tester.enterText(search, '№499');
+    await tester.pumpAndSettle();
+    expect(find.text('Найдено 0 из 500 · Через прокси'), findsOneWidget);
+    await tester.enterText(search, '№500');
+    await tester.pumpAndSettle();
+    expect(find.text('Найдено 1 из 500 · Через прокси'), findsOneWidget);
+    expect(client.saves, isEmpty);
+    final edit = find.byTooltip('Изменить правило №500');
+    await tester.scrollUntilVisible(
+      edit,
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tap(tester, edit);
+    final field = find.byKey(const ValueKey('Точный домен'));
+    await tester.ensureVisible(field);
+    await tester.enterText(field, 'renamed.invalid');
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Сохранить'));
+    expect(client.saves.single['rules'], [
+      ...rules.take(499),
+      {...rules.last, 'value': 'renamed.invalid'},
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the existing picker and switch update the saved summary', (
     tester,
   ) async {
