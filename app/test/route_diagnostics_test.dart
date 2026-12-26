@@ -157,6 +157,87 @@ void main() {
     expect(() => previewDns([], 'wrong domain'), throwsFormatException);
   });
 
+  test('only confirmed matches are listed when the first rule is known', () {
+    final subnet = rule('cidr', '192.0.2.0/24');
+    final address = rule('ip', '192.0.2.15', 'proxy');
+    final geo = rule('geoip', 'ru', 'direct');
+    final matches = <int>[];
+    String check(List<RouteRule> rules) =>
+        previewRoute(rules, ip: '192.0.2.15', onMatch: matches.add);
+
+    expect(check([geo, subnet, address]), contains('геобаз'));
+    expect(matches, isEmpty);
+    expect(check([direct, subnet, address]), contains('укажите домен'));
+    expect(matches, isEmpty);
+    expect(check([subnet, geo, direct, address]), 'Правило №1 · Блокировать');
+    expect(matches, [0, 3]);
+  });
+
+  testWidgets('narrow preview updates overlaps after edits and reordering', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 480));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = VelumClient();
+    addTearDown(client.dispose);
+    final exact = rule('domainExact', 'api.example.org');
+    var rules = [direct, exact];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showRoutePreview(
+              context,
+              client,
+              RouteProfile('Lab', 'rules', rules),
+            ),
+            child: const Text('Preview'),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(String label) async {
+      final button = find.text(label);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> enter(String domain) async {
+      final field = find.byKey(const ValueKey('Домен'));
+      await tester.ensureVisible(field);
+      await tester.enterText(field, domain);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Preview');
+    await enter('API.example.org');
+    await tap('Проверить');
+    expect(find.text('Правило №1 · Напрямую').hitTestable(), findsOneWidget);
+    expect(find.text('Домен и поддомены · example.org'), findsOneWidget);
+    const later = '№2 · Точный домен · api.example.org · Блокировать';
+    expect(find.text(later), findsOneWidget);
+    await enter('www.example.org');
+    expect(find.text(later), findsNothing);
+    expect(find.text('Правило №1 · Напрямую'), findsNothing);
+    await tap('Проверить');
+    expect(find.text('Правило №1 · Напрямую'), findsOneWidget);
+    expect(find.text(later), findsNothing);
+    await tap('Отмена');
+
+    rules = [exact, direct];
+    await tap('Preview');
+    await enter('api.example.org');
+    await tap('Проверить');
+    expect(find.text('Правило №1 · Блокировать').hitTestable(), findsOneWidget);
+    expect(find.text('Точный домен · api.example.org'), findsOneWidget);
+    expect(
+      find.text('№2 · Домен и поддомены · example.org · Напрямую'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('global skips stored rules but still checks direct exclusions', (
     tester,
   ) async {

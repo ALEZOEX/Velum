@@ -260,6 +260,13 @@ Future<void> showRoutePreview(
 ) {
   final values = <String, String>{};
   String? result, dns, error;
+  final resultKey = GlobalKey();
+  var matches = <int>[];
+  String condition(int index) {
+    final rule = profile.rules[index];
+    return "${routeTypes[rule['type']]} · ${rule['value']}";
+  }
+
   final enabled = profile.mode == 'rules';
   return showDialog<void>(
     context: context,
@@ -270,6 +277,7 @@ Future<void> showRoutePreview(
           if (result != null || error != null) {
             refresh(() {
               result = null;
+              matches = [];
               dns = null;
               error = null;
             });
@@ -306,13 +314,32 @@ Future<void> showRoutePreview(
                 change: (v) => change('process', v),
               ),
             if (result != null)
-              Text(result!, style: Theme.of(context).textTheme.titleMedium),
+              Text(
+                result!,
+                key: resultKey,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            if (matches.isNotEmpty) Text(condition(matches.first)),
+            if (matches.length > 1) ...[
+              Text(
+                'Правило №${matches.first + 1} совпало первым. '
+                'Эти правила тоже подходят, но стоят ниже и не меняют маршрут.',
+              ),
+              for (final index in matches.skip(1).take(3))
+                Text(
+                  '№${index + 1} · ${condition(index)} · '
+                  "${routeActions[profile.rules[index]['action']]}",
+                ),
+              if (matches.length > 4)
+                Text('Ещё совпадений ниже · ${matches.length - 4}'),
+            ],
             if (dns != null) Text(dns!),
             if (error != null) _error(context, error!),
           ],
           'Проверить',
           () {
             try {
+              final confirmed = <int>[];
               final message = previewRoute(
                 enabled ? profile.rules : [],
                 domain: values['domain'] ?? '',
@@ -322,6 +349,7 @@ Future<void> showRoutePreview(
                 transport: values['transport'] ?? '',
                 process: values['process'] ?? '',
                 exclusions: client.exclusions,
+                onMatch: confirmed.add,
               );
               final domain = values['domain']?.trim() ?? '';
               final resolution = domain.isEmpty
@@ -329,8 +357,14 @@ Future<void> showRoutePreview(
                   : previewDns(enabled ? profile.rules : [], domain);
               refresh(() {
                 result = message;
+                matches = confirmed;
                 dns = resolution;
                 error = null;
+              });
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (resultKey.currentContext case final target?) {
+                  Scrollable.ensureVisible(target);
+                }
               });
             } on FormatException catch (e) {
               refresh(() => error = e.message);

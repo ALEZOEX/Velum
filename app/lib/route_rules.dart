@@ -360,6 +360,8 @@ String previewDns(List<RouteRule> rules, String domain) {
   return 'DNS · через прокси по умолчанию. Прямые исключения не меняют DNS.';
 }
 
+// When the first matching rule is certain, onMatch receives its index and
+// then the indices of other conditions satisfied by the supplied probe.
 String previewRoute(
   List<RouteRule> rules, {
   String domain = '',
@@ -369,6 +371,7 @@ String previewRoute(
   String protocol = '',
   String process = '',
   String exclusions = '',
+  void Function(int index)? onMatch,
 }) {
   final probes = <_Criterion>[];
   for (final entry in [
@@ -438,6 +441,14 @@ String previewRoute(
     } else if (missingField(criterion) case final field?) {
       pending[action] ??= 'Для правила №$number укажите $field.';
     } else if (probes.any(criterion.covers)) {
+      if (onMatch != null && pending.isEmpty) {
+        onMatch(index);
+        // Later conditions explain overlaps only. Missing fields and geobases
+        // cannot affect this decision and never count as confirmed matches.
+        for (var i = index + 1; i < rules.length; i++) {
+          if (probes.any(_Criterion.rule(rules[i]).covers)) onMatch(i);
+        }
+      }
       return result(
         action,
         'Правило №$number · ${routeActions[action]}',
