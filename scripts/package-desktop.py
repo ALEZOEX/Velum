@@ -148,7 +148,7 @@ def files_for(target, bundle, binaries):
     for name in ('LICENSE', 'NOTICE', 'README.md', 'docs/packaging.md',
                  'docs/README.md', 'docs/product.md', 'docs/design.md',
                  'docs/subscription-import.md',
-                 'docs/help/subscription-count-ru.md',
+                 'docs/help/subscription-count-ru.md', 'docs/help/geo-quickstart-ru.md',
                  'docs/architecture.md', 'docs/adr/0001-runtime-ownership.md',
                  'docs/feature-matrix.md', 'docs/roadmap.md', 'docs/development.md',
                  'docs/testing.md', 'docs/releasing.md', 'docs/security.md',

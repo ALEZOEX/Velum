@@ -99,6 +99,7 @@ class PackageTest(unittest.TestCase):
                         docs = {name: archive.read(name) for name in archive.namelist()
                                 if name.endswith('.md') or name.startswith('docs/examples/')}
                 self.assertIn('docs/README.md', docs)
+                self.assertIn('docs/help/geo-quickstart-ru.md', docs)
                 self.assertIn('docs/sip008.md', docs)
                 self.assertIn('docs/adr/0007-offline-geo.md', docs)
                 self.assertEqual({name for name in docs if name.startswith('docs/examples/')},
