@@ -445,15 +445,54 @@ def check_geo_recovery(api, file, tcp, target, direct, import_geo_api=False):
     print('PASS GeoSite integrity rejection, retained TCP routes and reversed routes after repair', flush=True)
 
 
-def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False):
+def check_example_dns(folder, host, address):
+    # The peer owns both the DoH endpoint and this synthetic RU destination.
+    log = folder / 'doh.log'
+    offset = log.stat().st_size
+    question = dns_name(host) + struct.pack('!HH', 1, 1)
+    query = b'EX' + struct.pack('!HHHHH', 0x100, 1, 0, 0, 0) + question
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns:
+        dns.settimeout(8)
+        dns.sendto(query, ('192.0.2.53', 53))
+        answer = dns.recv(4096)
+    assert answer[:2] == b'EX' and answer[2] & 0x80 and answer[3] & 15 == 0, answer.hex()
+    assert answer[4:8] == struct.pack('!HH', 1, 1) and answer.startswith(question, 12), answer.hex()
+    assert b'\x00\x04' + ipaddress.ip_address(address).packed in answer[12 + len(question):], answer.hex()
+    events = [line.split() for line in log.read_bytes()[offset:].decode().splitlines()]
+    assert events == [[question.hex(), '/dns-query', '1.1.1.1']], events
+
+
+def check_example_profiles(folder, policy, tcp, udp):
+    examples = ROOT / 'docs/examples/routing'
+    ru, outside, direct = '2.16.20.1', '198.19.0.2', '198.18.0.1'
+    epic = 'geoblock.epicgames.com'
+    for filename, game_source in [('ru-direct.json', direct), ('games-proxy-ru-direct.json', ru)]:
+        profile = json.loads((examples / filename).read_text(encoding='utf-8'))
+        assert profile['format'] == 'velum-routing' and profile['routeMode'] == 'rules', filename
+        settings = {key: profile[key] for key in ('routeMode', 'rules')}
+        label = f'{filename} TCP Epic/Steam peer={game_source}, numeric RU direct, non-RU proxy, UDP and proxy DoH'
+        with policy(label, settings=settings):
+            # Probe by numeric destination before DNS can associate an IP with a name.
+            tcp(direct, ru, ru)
+            tcp(game_source, ru, epic)
+            tcp(game_source, ru, 'steamcommunity.com')
+            tcp(direct, ru, 'fakeepicgames.com')
+            tcp(outside, outside, outside)
+            udp(direct, address=ru)
+            udp(outside, address=outside)
+            check_example_dns(folder, epic, ru)
+
+
+def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *, example_profiles=False):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
     blocked = []
 
     @contextlib.contextmanager
-    def policy(label, *rules):
-        settings = {'routeMode': 'rules', 'rules': [
-            {'type': kind, 'value': value, 'action': action} for kind, value, action in rules]}
+    def policy(label, *rules, settings=None):
+        if settings is None:
+            settings = {'routeMode': 'rules', 'rules': [
+                {'type': kind, 'value': value, 'action': action} for kind, value, action in rules]}
         request = {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost', 'settings': settings}
         before = reverse_path_drops()
         assert api('connect', request)['state'] == 'running'
@@ -532,6 +571,9 @@ def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api
     assert api('disconnect', {})['state'] == 'disconnected'
     assert routing_snapshot() == baseline, 'preset switch leaked a route or policy rule'
     print('PASS same-server policy replacements, TCP/UDP IPv4/IPv6 source addresses', flush=True)
+
+    if example_profiles:
+        check_example_profiles(folder, policy, tcp, udp)
 
     if datasets:
         with policy('GeoIP UDP block before port direct',
@@ -958,7 +1000,8 @@ def check_reality_sni(folder, api, vision, xhttp, baseline):
             print(f'PASS {path}: {engine} ClientHello SNI={name}, origin reached={reached}', flush=True)
 
 
-def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_geosites=(), *, import_geo_api=False):
+def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_geosites=(), *, import_geo_api=False,
+             example_profiles=False):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -1028,7 +1071,8 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
                 return check_reality_sni(folder, api, vless, xhttp + '&host=http-only.invalid', baseline)
             if import_geo_api:
                 assert api('status')['state'] == 'disconnected'
-                datasets = prepare_geo(api, folder, geo_dir, game_geosites, import_geo_api=True)
+                imports = [*game_geosites, 'steam'] if example_profiles else game_geosites
+                datasets = prepare_geo(api, folder, geo_dir, imports, import_geo_api=True)
                 assert api('status')['state'] == 'disconnected' and routing_snapshot() == baseline
                 print('PASS offline Geo API import before first tunnel:', ', '.join(datasets), flush=True)
             result = api('connect', {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost'})
@@ -1060,7 +1104,7 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
                 (folder / 'geo-aaaa').write_text(geo_ipv6_probe(datasets['geoip:ru']))
                 check_domain_dns(api, folder, geo=True)
             check_mixed_destinations(api, folder, baseline, geo=bool(datasets), game_geosites=game_geosites)
-            check_destination_rules(api, folder, baseline, datasets, import_geo_api)
+            check_destination_rules(api, folder, baseline, datasets, import_geo_api, example_profiles=example_profiles)
             before_dns_rpf = reverse_path_drops()
             try:
                 check_domain_dns(api, folder)
@@ -1189,6 +1233,8 @@ def main(argv):
     parser.add_argument('--geo-dir', type=Path, help='verified offline catalog cache for real GeoIP/GeoSite packet tests')
     parser.add_argument('--import-geo-api', action='store_true',
                         help='import verified --geo-dir files via the daemon API before the first tunnel')
+    parser.add_argument('--example-profiles', action='store_true',
+                        help='test both routing examples with offline GeoIP RU and GeoSite Steam and Epic')
     parser.add_argument('--game-geosite', nargs='+', choices=GAME_GEOSITES, default=(),
                         help='also test selected gaming GeoSite sets from --geo-dir')
     parser.add_argument('--switch-cycles', type=int, metavar='N',
@@ -1198,6 +1244,8 @@ def main(argv):
     args = parser.parse_args(argv)
     if args.import_geo_api and not args.geo_dir:
         parser.error('--import-geo-api requires --geo-dir')
+    if args.example_profiles and not args.import_geo_api:
+        parser.error('--example-profiles requires --geo-dir and --import-geo-api')
     if args.game_geosite and not args.geo_dir:
         parser.error('--game-geosite requires --geo-dir')
     if args.switch_cycles is not None and args.switch_cycles < 1:
@@ -1208,6 +1256,8 @@ def main(argv):
         parser.error('--sni-only cannot be combined with --geo-dir, --switch-cycles or --soak-cycles')
     if args.isolated:
         options = {'import_geo_api': True} if args.import_geo_api else {}
+        if args.example_profiles:
+            options['example_profiles'] = True
         return isolated(args.switch_cycles or 0, args.geo_dir, args.sni_only, args.soak_cycles or 0,
                         args.game_geosite, **options)
     if not XRAY.is_file():
@@ -1228,6 +1278,9 @@ def main(argv):
     if args.import_geo_api:
         command.append('--import-geo-api')
         timeout += 2 * API_TIMEOUT
+    if args.example_profiles:
+        command.append('--example-profiles')
+        timeout += 5 * API_TIMEOUT + 2 * (7 * 4 + 8)  # Steam import, two policies and packet probes
     if args.game_geosite:
         command.extend(['--game-geosite', *args.game_geosite])
         timeout += 2 * API_TIMEOUT * len(args.game_geosite)
