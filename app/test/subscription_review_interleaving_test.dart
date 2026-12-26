@@ -169,4 +169,41 @@ void main() {
       }
     },
   );
+
+  test(
+    'a rejected live label collision in B preserves the open review of A',
+    () async {
+      final b = client.subscriptions.first;
+      await client.select(0);
+      final active = client.profiles.first;
+      client.state = 'running';
+      client.status['activeProfile'] = active.fingerprint;
+      final renamed = _rows.first.replaceFirst('#N0', '#New');
+      await _serve(
+        (_) => '$renamed\n${_rows[1]}',
+        () => client.updateSubscription(b.id),
+      );
+      expect(client.profiles.first.providerSuffix, '#New');
+      final body = Completer<String>();
+      final started = Completer<void>();
+      final preview = _serve((_) {
+        started.complete();
+        return body.future;
+      }, () => client.previewSubscription(client.subscriptions.last));
+      await started.future;
+      final calls = <String>[];
+      await _serve((url) {
+        calls.add(url);
+        return '$_two\n$renamed';
+      }, () => client.checkSubscriptionUpdates(now: due));
+      body.complete(_full);
+      expect(calls, [_b]);
+      expect(client.subscriptions.first.error, contains('Отключитесь'));
+      expect(client.activeProfileMismatch, isFalse);
+      final review = await preview;
+      await review.apply();
+      expect(client.profiles, hasLength(190));
+      expect(client.profiles[client.selected].id, active.id);
+    },
+  );
 }
