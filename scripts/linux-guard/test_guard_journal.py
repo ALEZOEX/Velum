@@ -90,6 +90,7 @@ class JournalChanges(unittest.TestCase):
             patch.object(guard, 'private_dir'),
             patch.object(guard, 'open_private', lambda path, limit: path.open('rb')),
             patch.object(guard, 'nft', self.nft),
+            patch.object(guard, 'ip', side_effect=self.tun_links),
             patch.object(guard.socket, 'if_nameindex', return_value=[(2, 'lab0')]),
         ):
             mock.start()
@@ -104,6 +105,10 @@ class JournalChanges(unittest.TestCase):
         self.path.write_bytes(self.original)
         self.stage = None
         self.commits = []
+
+    def tun_links(self, *args):
+        self.assertEqual(args, ('-d', 'link', 'show', 'type', 'tun'))
+        return []
 
     @staticmethod
     def with_handles(objects):
@@ -237,7 +242,18 @@ class JournalChanges(unittest.TestCase):
         self.assertEqual(guard.manage(SimpleNamespace(operation='recover'), 0)['state'], 'locked')
         self.assertEqual(self.path.read_bytes(), self.original)
 
+    def test_renamed_tun_found_on_recheck_preserves_guard(self):
+        renamed = dict(ifname='renamed0', ifalias='velum:' + 'b' * 32)
+        guard.ip.side_effect = [[], [renamed]]
+        with self.assertRaisesRegex(RuntimeError, 'disconnect'):
+            guard.manage(SimpleNamespace(operation='disable'), 0)
+        self.assertFalse(self.commits)
+        self.assertEqual(guard.manage(SimpleNamespace(operation='recover'), 0)['state'], 'locked')
+        self.assertEqual(self.path.read_bytes(), self.original)
+
     def test_unchanged_disable(self):
+        unrelated = [dict(ifname='other0', ifalias='foreign'), dict(ifname='other1')]
+        guard.ip.side_effect = [unrelated, unrelated]
         self.assertEqual(guard.manage(SimpleNamespace(operation='disable'), 0), {'state': 'disabled'})
         self.assertEqual(self.commits, [[{'delete': {'table': {'family': 'inet', 'handle': 1}}}]])
         self.assertFalse(self.path.exists())
