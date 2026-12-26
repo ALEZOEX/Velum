@@ -63,7 +63,7 @@ class _GuardDialogState extends State<GuardDialog> {
       GuardFilter.match =>
         'При последней сверке таблица nftables совпала с журналом.',
       GuardFilter.mismatch =>
-        'При последней сверке таблица nftables отличалась от журнала.',
+        'При последней сверке таблица nftables отличалась от журнала. Приостановите настройку до выяснения причин.',
       GuardFilter.unavailable =>
         'Сверка таблицы nftables недоступна. Попробуйте позже.',
       GuardFilter.unconfirmed =>
@@ -75,18 +75,18 @@ class _GuardDialogState extends State<GuardDialog> {
   String _description(GuardJournal state) {
     final message = switch (state) {
       GuardJournal.absent => 'Для текущей сети в журнале нет записи.',
-      GuardJournal.pinned => 'Журнал проверен. Туннель пока не выбран.',
+      GuardJournal.pinned => 'Сервер закреплён в журнале. Туннель пока не выбран.',
       GuardJournal.selected =>
-        'Туннель совпадает с записью. Блокировка трафика не проверялась.',
-      GuardJournal.stale => 'Прежний туннель исчез или сменился.',
+        'Туннель совпадает с записью. Маршруты Velum проверены.',
+      GuardJournal.stale => 'Прежний туннель или сеанс изменился либо исчез. Даже при совпадении правил разрешение относится к прежнему туннелю.',
       GuardJournal.unconfirmed => 'Не удалось подтвердить состояние. Проверьте службу, журнал и маршруты Velum.',
     };
     if ((state == GuardJournal.pinned || state == GuardJournal.stale) &&
         !_checking &&
-        (_filter == null || _filter == GuardFilter.match) &&
+        _filter == GuardFilter.match &&
         widget.client.running &&
         widget.client.mode == 'tun') {
-      return '$message Чтобы разрешить трафик через текущий туннель, администратору нужно проверить сеанс и выполнить allow-tun.';
+      return '$message Попросите администратора в локальной консоли проверить текущий сеанс и маршруты через velum_guard.py status. Только после проверки он может разрешить текущий туннель через allow-tun.';
     }
     return message;
   }
@@ -96,8 +96,9 @@ class _GuardDialogState extends State<GuardDialog> {
     listenable: widget.client,
     builder: (context, _) {
       final changed = _session != widget.client.diagnosticSession;
+      final journal = _journal;
       return FutureBuilder<GuardJournal>(
-        future: changed ? null : _journal,
+        future: changed ? null : journal,
         builder: (context, snapshot) {
           final loading = snapshot.connectionState == ConnectionState.waiting;
           final state = snapshot.data ?? GuardJournal.unconfirmed;
@@ -117,7 +118,7 @@ class _GuardDialogState extends State<GuardDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Фильтром управляет администратор. Здесь показана последняя проверка журнала и выбранного туннеля.',
+                    'Блокировка трафика не проверялась. Даже совпадение правил с журналом не подтверждает защиту сети.',
                   ),
                   const SizedBox(height: 16),
                   Semantics(
@@ -136,7 +137,11 @@ class _GuardDialogState extends State<GuardDialog> {
                   const SizedBox(height: 16),
                   if (canVerify) ...[
                     TextButton(
-                      onPressed: _checking ? null : () => _verify(state),
+                      onPressed: _checking
+                          ? null
+                          : () {
+                              if (journal == _journal) _verify(state);
+                            },
                       child: const Text('Сверить фильтр'),
                     ),
                     Semantics(
@@ -144,19 +149,25 @@ class _GuardDialogState extends State<GuardDialog> {
                       child: Text(_filterDescription()),
                     ),
                   ],
-                  if (!canVerify ||
+                  if ((!canVerify && !loading) ||
                       _filter == GuardFilter.mismatch ||
                       _filter == GuardFilter.unavailable ||
                       _filter == GuardFilter.unconfirmed)
                     const Text(
-                      'Чтобы проверить правила nftables, попросите администратора выполнить команду status утилиты velum_guard.py.',
+                      'Попросите администратора проверить правила nftables в локальной консоли командой velum_guard.py status.',
                     ),
                 ],
               ),
             ),
             actions: [
               TextButton(
-                onPressed: loading ? null : () => setState(_load),
+                onPressed: loading
+                    ? null
+                    : () {
+                        if (journal == _journal) {
+                          setState(_load);
+                        }
+                      },
                 child: const Text('Обновить'),
               ),
               TextButton(
