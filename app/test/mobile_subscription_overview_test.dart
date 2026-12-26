@@ -131,6 +131,57 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('search accounts for hidden servers and failed updates', (
+    t,
+  ) async {
+    client.profiles.addAll([
+      for (var i = 0; i < 188; i++)
+        Profile(
+          'socks5://fixture.invalid:${1080 + i}',
+          'Server $i',
+          subscriptionId: i < 105 ? 'a' : 'b',
+        ),
+      const Profile('socks5://manual.invalid:1080', 'Manual'),
+    ]);
+    final original = client.profiles.toList();
+    const timeout = 'Истекло время ожидания ответа подписки.';
+    await mount(t, [
+      north.copyWith(error: timeout, lastUpdated: DateTime.utc(2026, 12, 1)),
+      south.copyWith(error: ''),
+    ]);
+    expect(find.text('Серверов 188'), findsOneWidget);
+    expect(find.text('Серверы · 105'), findsOneWidget);
+    expect(
+      find.textContaining('$timeout Прежний список сохранён.'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Последнее успешное обновление'),
+      findsOneWidget,
+    );
+
+    await search(t, 'Юг');
+    expect(find.text('Серверы · 83'), findsOneWidget);
+    expect(
+      find.text('Скрыто поиском · серверов 105, ошибок 1'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Повторить обновление'), findsNothing);
+    await search(t, 'нет');
+    expect(find.text('Ничего не найдено'), findsOneWidget);
+    expect(
+      find.text('Скрыто поиском · серверов 188, ошибок 1'),
+      findsOneWidget,
+    );
+    await t.tap(find.byTooltip('Очистить поиск'));
+    await t.pumpAndSettle();
+    expect(find.text('Серверов 188'), findsOneWidget);
+    expect(find.textContaining('Скрыто поиском'), findsNothing);
+    expect(client.profiles, orderedEquals(original));
+    expect(client.requests, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('invalid or overflowing counters never imply available quota', (
     t,
   ) async {
@@ -168,6 +219,12 @@ void main() {
     expect(find.text('Лимит · 1 КБ'), findsOneWidget);
     expect(find.textContaining('Осталось'), findsNothing);
     await search(t, 'Юг');
+    await t.scrollUntilVisible(
+      find.text('Использовано · 1 КБ'),
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await t.pumpAndSettle();
     expect(find.text('Использовано · 1 КБ'), findsOneWidget);
     expect(find.text('Лимит исчерпан'), findsNothing);
     for (final total in [1024, 1023]) {

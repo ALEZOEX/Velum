@@ -932,6 +932,10 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         error == 'Подписка содержит повреждённый JSON.' ||
         error == 'Сервер вернул пустой ответ подписки.' ||
         error == 'Сервер вернул неполный ответ подписки.' ||
+        error == 'Истекло время ожидания ответа подписки.' ||
+        error == 'Ожидается подписка в UTF-8.' ||
+        error == 'Ожидается список ссылок или Base64-подписка.' ||
+        error == 'Лимит — 500 профилей.' ||
         error == 'Подписка больше 1 МБ.' ||
         error == 'Допустимо от 1 до 500 профилей.') {
       return error;
@@ -1242,7 +1246,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     MobileSubscriptions._title(s).toLowerCase().contains(query),
               )
               .toList();
-    final counts = {for (final sub in rows) sub.id: 0};
+    final counts = {for (final sub in all) sub.id: 0};
     for (final profile in client.profiles) {
       final id = profile.subscriptionId;
       if (id != null && counts.containsKey(id)) counts[id] = counts[id]! + 1;
@@ -1286,9 +1290,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: rows.isEmpty
-                  ? const Text('Ничего не найдено')
-                  : _overview(rows, counts, now),
+              child: _overview(rows, counts, now),
             ),
           ),
         ],
@@ -1306,9 +1308,13 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     DateTime now,
   ) {
     final total = client.subscriptions.length;
-    final servers = counts.values.fold(0, (a, b) => a + b);
+    final servers = rows.fold<int>(0, (n, sub) => n + counts[sub.id]!);
+    final hiddenServers = counts.values.fold(0, (a, b) => a + b) - servers;
     final expired = rows.where((s) => s.expires?.isAfter(now) == false).length;
     final failed = rows.where((s) => s.error.isNotEmpty).toList();
+    final hiddenErrors =
+        client.subscriptions.where((s) => s.error.isNotEmpty).length -
+        failed.length;
     final pending = failed
         .where((s) => !client.updatingSubscriptions.contains(s.id))
         .toList();
@@ -1316,20 +1322,30 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Wrap(
-          spacing: 12,
-          children: [
-            Text(
-              rows.length == total
-                  ? 'Подписок $total'
-                  : 'Подписок ${rows.length} из $total',
-            ),
-            Text('Серверов $servers'),
-            if (expired > 0) Text('Истекло $expired', style: warning),
-            if (failed.isNotEmpty)
-              Text('Ошибок ${failed.length}', style: warning),
-          ],
-        ),
+        if (rows.isEmpty)
+          const Text('Ничего не найдено')
+        else
+          Wrap(
+            spacing: 12,
+            children: [
+              Text(
+                rows.length == total
+                    ? 'Подписок $total'
+                    : 'Подписок ${rows.length} из $total',
+              ),
+              Text('Серверов $servers'),
+              if (expired > 0) Text('Истекло $expired', style: warning),
+              if (failed.isNotEmpty)
+                Text('Ошибок ${failed.length}', style: warning),
+            ],
+          ),
+        if (rows.length < total)
+          Text(
+            'Скрыто поиском · серверов $hiddenServers'
+            '${hiddenErrors > 0 ? ', ошибок $hiddenErrors' : ''}',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: hiddenErrors > 0 ? warning.color : null),
+          ),
         if (_retrying || pending.isNotEmpty)
           TextButton.icon(
             style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
@@ -1410,8 +1426,17 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   label: Text(updating ? 'Обновление…' : 'Обновить'),
                 ),
                 const SizedBox(height: 12),
-                if (sub.lastUpdated != null)
-                  Text('Обновлено ${arenaDate(sub.lastUpdated!.toLocal())}'),
+                if (sub.error.isNotEmpty)
+                  Text(
+                    _failure(sub.error, count),
+                    style: TextStyle(color: colors.error),
+                  ),
+                if (sub.lastUpdated case final updated?)
+                  Text(
+                    sub.error.isEmpty
+                        ? 'Обновлено ${arenaDate(updated.toLocal())}'
+                        : 'Последнее успешное обновление · ${arenaDate(updated.toLocal())}',
+                  ),
                 if (used != null && limit != null && limit > 0) ...[
                   const SizedBox(height: 12),
                   Text(
@@ -1449,11 +1474,6 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                         ? 'Менее суток · до ${arenaDate(expires)}'
                         : 'До ${arenaDate(expires)}',
                     style: expired ? TextStyle(color: colors.error) : null,
-                  ),
-                if (sub.error.isNotEmpty)
-                  Text(
-                    _failure(sub.error, count),
-                    style: TextStyle(color: colors.error),
                   ),
                 if (_importResult(sub) case final result?) ...[
                   const SizedBox(height: 8),
