@@ -127,6 +127,33 @@ func checkGeoCandidateUpgrade(t *testing.T, download func(*testing.T, source) ht
 				t.Fatalf("rollback: %v", err)
 			}
 
+			t.Run("rollback without cached predecessor", func(t *testing.T) {
+				// A build pinned to the original order must not discover the
+				// candidate, even when it is the only file left in the cache.
+				path := filepath.Join(reopened.dir, old.SHA256+".json")
+				original, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := reopened.Load(ctx, tc.id); err != ErrNotInstalled {
+					t.Fatalf("missing predecessor: %v", err)
+				}
+				reopened.client.Transport = candidateResponse(t, old, string(original))
+				if err := reopened.Update(ctx, tc.id); err != nil {
+					t.Fatal(err)
+				}
+				reopened.client.Transport = offline
+				if restored, err := reopened.Load(ctx, tc.id); err != nil || !reflect.DeepEqual(restored, before) {
+					t.Fatalf("restored predecessor: %v", err)
+				}
+				if current, entry, err := reopened.active(ctx, next, old); err != nil || entry != next.Entry || !reflect.DeepEqual(current, after) {
+					t.Fatalf("candidate after rollback: %+v, %v", entry, err)
+				}
+			})
+
 			for i, expr := range after.DomainRegex {
 				re := regexp.MustCompile(expr)
 				if !re.MatchString(tc.matches[i]) || re.MatchString(tc.miss) {
