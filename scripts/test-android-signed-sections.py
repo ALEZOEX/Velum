@@ -30,25 +30,39 @@ def section(groups):
     return base64.b64encode(raw)
 
 
-def fixture():
+def fixture(*, nested_labels=False):
     groups = json.loads(group_fixture())
     for group in groups:
+        if nested_labels:
+            for outbound in group['outbounds']:
+                outbound['name'] = group['remarks']
+                outbound['remarks'] = outbound['tag']
+            group['remarks'] = 'Lab'
         group['outbounds'].append({
             'tag': 'direct', 'protocol': 'freedom', 'settings': {}, 'streamSettings': {}, 'mux': {},
         })
     return section(groups[:1]) + b'\r\n\r\n' + section(groups[1:])
 
 
-# Only configure this private run_path instance. Keep the signed probe's
-# candidate checks, file cleanup, selection and restart sequence intact.
-PROBE['GROUPS']['fixture'] = fixture
-PROBE['SUB']['import_file'] = partial(
-    PROBE['SUB']['import_file'], preview='JSON Xray в Base64 · новых профилей — 188 из 188')
-run = PROBE['run']
+def run(args):
+    first, last = PROBE['FIRST'], PROBE['LAST']
+    if args.nested_labels:
+        first, last = 'Lab · TCP · Group001', 'Lab · XHTTP · Group094'
+    PROBE['run'](
+        args, first=first, last=last, fixture=partial(fixture, nested_labels=args.nested_labels),
+        import_file=partial(PROBE['SUB']['import_file'],
+                            preview='JSON Xray в Base64 · новых профилей — 188 из 188'))
+
+
+def section_parser():
+    parser = SIGNED['signed_parser'](__doc__)
+    parser.add_argument('--nested-labels', action='store_true',
+                        help='Put group identifiers in outbound names under repeated labels.')
+    return parser
 
 
 if __name__ == '__main__':
-    parser = SIGNED['signed_parser'](__doc__)
+    parser = section_parser()
     try:
         run(parser.parse_args())
     except (LAB['Failure'], GEO['LAB']['Failure']) as error:
