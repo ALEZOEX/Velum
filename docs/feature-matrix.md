@@ -42,25 +42,25 @@
 | Разрешение зоны физической сети через TUN без фильтра при более точном суффиксе в resolved | ? | P, тайм-аут A и AAAA, возможен выход через IPv4 | — | — |
 | [Порядок доменных правил DNS](adr/0004-dns-policy.md) для proxy, block и direct | ? | T | I | I |
 | DNS hijack и прямые CIDR, IPv4/IPv6 | ? | T | I | P |
-| Правила домен/CIDR, direct/proxy/block | H,I | T | I | P, блокировка IPv4 в AVD |
-| [Точный домен и поддомены](routing.md), включая DNS | ? | T, IPv4/IPv6 и A/AAAA | I | T, редактор и код ядра, без проверки пакетов |
+| Правила домен/CIDR, direct/proxy/block | H,I | T | I | T, TCP обоих семейств, UDP через прокси, AVD |
+| [Точный домен и поддомены](routing.md), включая DNS | ? | T, IPv4/IPv6 и A/AAAA | I | T, трафик и ответы A/AAAA в AVD |
 | Процесс по имени или пути, модель запуска Epic | ? | T, тестовый процесс | I, имя | N |
 | [Редактор и профили маршрутизации](routing.md), импорт и экспорт JSON, порядок, проверка конфликтов | H,I | T | I | T, виджеты |
 | Симуляция без полных данных и предупреждения о перекрытии | ? | T, Flutter | I | T, виджеты |
 | Порты и диапазоны назначения, TCP и UDP, HTTP и STUN | ? | T | I | I |
 | Распознавание TLS, QUIC и BitTorrent | ? | I | I | I |
-| GeoIP и GeoSite, проверка файлов и применение правил | H,I | T, RU и Epic, [обновление двух ревизий](geodata.md) | I | I |
+| GeoIP и GeoSite, проверка файлов и применение правил | H,I | T, RU, Epic, Riot, PlayStation, Xbox и [обновление двух ревизий](geodata.md) | I | T, фильтры каталога, пакеты GeoSite Epic в AVD |
 | Активные маршруты из ядра | ? | T | I | T, 1 → 0 потоков через прокси в AVD |
 | Импорт URI, Base64 и HTTPS-подписок | H,I | T | I | T, локальный HTTPS |
 | [Shadowsocks SIP008](sip008.md) | ? | T, разбор JSON в Dart | I | I |
 | Расход и лимит подписки по данным провайдера | ? | T, Flutter | T, виджет Android на Windows | T, виджет |
 | [Экспорт правил в QR](arena-flutter.md#импорт-qr-из-файла) для Velum, Happ и INCY | ? | T, виджеты | I | N |
-| VLESS из ограниченного JSON Xray и различение подписей | ? | T | I | T, 188 тестовых записей и отказ при неоднозначном JSON |
+| [VLESS из ограниченного JSON Xray и различение подписей](subscription-import.md) | ? | T | I | T, файл и HTTPS 2 → 188, сохранение списка после HTTP 503 в AVD |
 | Настройки подписки, интервал и User-Agent | ? | I | I | T, виджет |
 | Замер TCP при отключённом VPN, сортировка результатов | ? | T, Flutter | I | T, Flutter и два адреса в AVD |
 | Фильтр приложений через VpnService | ? | — | — | I |
 | SNI при VLESS Vision и XHTTP Reality | H,I | T, ClientHello и HTTP | I | T, конфигурация |
-| Поиск по SNI, транспорту и порту среди 188 профилей | ? | T, Flutter | I | T, Flutter |
+| Поиск по SNI, транспорту и порту среди 188 профилей | ? | T, Flutter | I | T, Flutter и выбор по SNI в AVD |
 | Скорости приёма и отдачи за последние замеры | ? | — | — | T, Kotlin и Flutter |
 | Избранное, группировка, поиск, сортировка, обновление подписок | ? | T | I | P |
 | [Показ QR профиля](android.md#qr-код-профиля) | H,I | I | I | T, виджет |
