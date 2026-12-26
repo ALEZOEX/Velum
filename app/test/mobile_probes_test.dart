@@ -22,12 +22,14 @@ class _Network {
   final calls = <(String, int)>[];
   final tasks = <Completer<Socket>>[];
   int cancelled = 0;
+  bool finishAfterCancel = false;
   Future<ConnectionTask<Socket>> connect(String host, int port) async {
     calls.add((host, port));
     final request = Completer<Socket>();
     tasks.add(request);
     return ConnectionTask.fromSocket(request.future, () {
       cancelled++;
+      if (finishAfterCancel) return;
       request.completeError(const SocketException('cancelled'));
     });
   }
@@ -302,6 +304,97 @@ void main() {
     await tester.pumpAndSettle();
     expect(network.calls, hasLength(4));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'refresh cancels a filtered batch even if an alias keeps the address',
+    (tester) async {
+      final rows = List.generate(
+        188,
+        (i) =>
+            parseProfile('socks5://node$i.invalid:1080', subscriptionId: 'sub'),
+      );
+      final alias = parseProfile('http://node0.invalid:1080#Other');
+      client.profiles
+        ..clear()
+        ..addAll([...rows, alias]);
+      final probes = MobileProbes(client, connect: network.connect);
+      addTearDown(probes.dispose);
+      network.finishAfterCancel = true;
+      final run = probes.start(rows);
+      await tester.pump();
+      expect(network.calls, hasLength(4));
+      client.profiles[0] = rows.first.copyWith(
+        uri: 'socks5://new.invalid:8080',
+      );
+      client.notifyListeners();
+      await tester.pump();
+      expect(probes.running, isFalse);
+      final lateSocket = _Socket();
+      network.tasks.first.complete(lateSocket);
+      for (final task in network.tasks.skip(1)) {
+        task.completeError(const SocketException('late failure'));
+      }
+      await tester.pump();
+      await run;
+      expect(lateSocket.destroyed, isTrue);
+      expect(network.cancelled, 4);
+      expect(network.calls, hasLength(4));
+      expect(probes.label(alias), isNull);
+      expect(probes.label(client.profiles.first), isNull);
+    },
+  );
+
+  testWidgets(
+    'refresh invalidates a finished row while another dial is pending',
+    (tester) async {
+      final probes = MobileProbes(client, connect: network.connect);
+      addTearDown(probes.dispose);
+      final run = probes.start(client.profiles);
+      network.tasks.first.complete(_Socket());
+      await tester.pump();
+      expect(probes.completed, 1);
+      final old = client.profiles.first;
+      client.profiles[0] = old.copyWith(uri: 'socks5://new.invalid:8080');
+      client.notifyListeners();
+      await tester.pump();
+      expect(probes.running, isFalse);
+      await run;
+      expect(network.cancelled, 1);
+      expect(probes.label(old), isNull);
+      expect(probes.label(client.profiles.first), isNull);
+      expect(probes.best(client.profiles), isNull);
+    },
+  );
+
+  test('VMess DNS case aliases share one measurement per port', () async {
+    final vmess = base64.encode(
+      utf8.encode(
+        jsonEncode({
+          'add': 'A.INVALID',
+          'port': '443',
+          'id': '00000000-0000-4000-8000-000000000001',
+        }),
+      ),
+    );
+    final rows = [
+      client.profiles.first,
+      parseProfile('vmess://$vmess'),
+      parseProfile('socks5://a.invalid:1080'),
+    ];
+    client.profiles
+      ..clear()
+      ..addAll(rows);
+    final probes = MobileProbes(client, connect: network.connect);
+    addTearDown(probes.dispose);
+    final run = probes.start(rows);
+    for (final task in network.tasks) {
+      task.complete(_Socket());
+    }
+    await run;
+    expect(network.calls, [('a.invalid', 443), ('a.invalid', 1080)]);
+    expect(probes.summary(rows), (total: 2, answered: 2, failed: 0));
+    expect(probes.label(rows.first), probes.label(rows[1]));
   });
 
   testWidgets('500 rows use four workers, timeout advances and cancel drains', (
