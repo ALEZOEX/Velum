@@ -166,10 +166,20 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       if (position == null) return;
       rules.insert(position, rule);
     } else if (action == _OrderAction.delete) {
+      final description = invalid.contains(index)
+          ? 'Старое правило с ошибкой.'
+          : rule['value']!;
+      final removesLastProxy =
+          before.active.mode == 'rules' &&
+          rule['action'] == 'proxy' &&
+          !rules.any((r) => r['action'] == 'proxy') &&
+          hasDirectFallback(rules);
       if (!await confirmRouteAction(
         context,
         'Удалить правило №${index + 1}?',
-        invalid.contains(index) ? 'Старое правило с ошибкой.' : rule['value']!,
+        removesLastProxy
+            ? '$description\n\nПравил для прокси не останется. Если другие правила не сработают, трафик TCP и UDP пойдёт напрямую. Это может раскрыть ваш IP.'
+            : description,
         'Удалить',
       )) {
         return;
