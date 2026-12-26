@@ -144,13 +144,16 @@ void main() {
     );
     await mount(tester, sub);
     expect(review, findsOneWidget);
-    client.subscriptions[0] = sub.copyWith(
-      error: 'Автообновление получило меньше серверов (2 вместо 188). Проверьте ответ подписки.',
-    );
-    client.notifyListeners();
-    await tester.pumpAndSettle();
-    expect(find.textContaining('2 вместо 188'), findsOneWidget);
-    expect(find.textContaining('Прежний список сохранён'), findsOneWidget);
+    for (final action in ['Автообновление', 'Обновление']) {
+      client.subscriptions[0] = sub.copyWith(
+        error: '$action получило меньше серверов (2 вместо 188). '
+            'Проверьте ответ подписки.',
+      );
+      client.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('2 вместо 188'), findsOneWidget);
+      expect(find.textContaining('Прежний список сохранён'), findsOneWidget);
+    }
     expect(client.requests, isEmpty);
     await tap(tester, review);
     expect(find.byType(Dialog), findsOneWidget);

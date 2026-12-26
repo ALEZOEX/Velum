@@ -942,7 +942,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
 
   String _failureReason(String error) {
     final shorter = RegExp(
-      r'^Автообновление получило меньше серверов \((\d{1,3} вместо \d{1,3})\)\. Проверьте ответ подписки\.$',
+      r'^(?:Автообновление|Обновление) получило меньше серверов \((\d{1,3} вместо \d{1,3})\)\. Проверьте ответ подписки\.$',
     ).firstMatch(error);
     if (shorter != null) {
       return 'Серверов в новом ответе меньше (${shorter[1]}). Проверьте ответ подписки.';
