@@ -57,8 +57,33 @@ func TestMobileReviewedSnapshots(t *testing.T) {
 			t.Fatalf("%s: %v", entry.ID, err)
 		}
 		want[entry.ID] = set
-		if err := os.WriteFile(filepath.Join(geoDir(base), entry.SHA256+".json"), data, 0600); err != nil {
+		// Follow the same offline request as Android. No direct fixture
+		// writes to the app cache, no downloader or remote inventory.
+		payload, err := json.Marshal(map[string]any{"id": entry.ID, "data": data})
+		if err != nil {
 			t.Fatal(err)
+		}
+		receipt, err := importGeodata(t.Context(), base, payload)
+		if err != nil {
+			t.Fatalf("offline import %s: %v", entry.ID, err)
+		}
+		var got struct {
+			Entries []struct {
+				ID, InstalledVersion, InstalledSHA256 string
+				Installed                             bool
+			}
+		}
+		if err := json.Unmarshal(receipt, &got); err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for _, row := range got.Entries {
+			if row.ID == entry.ID && row.Installed && row.InstalledVersion == entry.Version && row.InstalledSHA256 == entry.SHA256 {
+				found++
+			}
+		}
+		if found != 1 {
+			t.Fatalf("no unique installation receipt for %s", entry.ID)
 		}
 		settings.Rules = append(settings.Rules, profile.RouteRule{Type: kind, Value: name, Action: "direct"})
 		routeIDs = append(routeIDs, entry.ID)

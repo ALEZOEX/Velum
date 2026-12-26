@@ -23,6 +23,16 @@ ln -sT -- "$tmp" "$alias_path" || { echo "Android module path already occupied i
 python3 -I "$root/scripts/android-engine-mod.py" "$alias_path"
 # sing-box 1.12.12 links x/net/http2's original Transport.connPool.
 tags=with_utls,with_gvisor,with_quic,with_clash_api,with_wireguard,http2legacy
+if [[ ${1:-} == --test-geo ]]; then
+  # Use the same Xray / sing-box replacements as the shipped JNI engine.
+  [[ ${VELUM_GEO_SNAPSHOTS:-} == /* && -d $VELUM_GEO_SNAPSHOTS ]] || {
+    echo "Set VELUM_GEO_SNAPSHOTS to an absolute, reviewed snapshot directory" >&2
+    exit 2
+  }
+  go test -mod=readonly -modfile="$tmp/mobile.mod" -tags "$tags,velum_overlay,geo_review" \
+    -race -v -count=1 -run '^TestMobile(ReviewedSnapshots|GeoRejectedReplacement)$' .
+  exit
+fi
 if [[ ${1:-} == --test ]]; then
   # Test the actual private endpoint and peer state, without exporting them
   # to the app or modifying the shared module cache.
