@@ -25,6 +25,12 @@ for addresses in DOMAINS.values():
     TARGETS.update(addresses)
 
 
+# In-prefix and adjacent out-of-prefix SOCKS metadata for the pinned RU
+# 2.16.20.0/23 and 2001:470:5:5c::/64. Never open a socket to these IPs.
+GEOIP = (('2.16.21.17', '2.16.22.17'), ('2001:470:5:5c::17', '2001:470:5:5d::17'))
+GEO_TCP = set()
+
+
 def enable_geo():
     # Synthetic replies only. Never resolve these names outside the peer.
     for number, name in enumerate(('store.epicgames.com', 'epicgames-download1.akamaized.net',
@@ -32,6 +38,9 @@ def enable_geo():
         DOMAINS[name] = (f'198.51.100.{number}', f'2001:db8::{number}')
         TARGETS.add(name)
         TARGETS.update(DOMAINS[name])
+    for addresses in GEOIP:
+        GEO_TCP.update(addresses)
+    return GEOIP
 
 
 DNS = ('192.0.2.53', 53)
@@ -111,7 +120,8 @@ class RoutePeer(peer.Peer):
             if version != 5 or reserved:
                 return
             host, port = destination(self.rfile)
-            if command == 1 and host in TARGETS and port in (18080, 18081):
+            if command == 1 and ((host in TARGETS and port in (18080, 18081))
+                                 or (host in GEO_TCP and port == 18080)):
                 self.server.record(('TCP', host, port))
                 self.reply(0)
                 self.echo()

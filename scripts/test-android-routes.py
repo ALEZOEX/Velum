@@ -4,7 +4,7 @@
 Use the local namespaces and AVD layout of test-android-prepare-ci.py:
 python3 -IB scripts/test-android-routes.py --disposable --apk app-debug.apk --ndk "$NDK"
 Add --geo-dir /absolute/cache for the pinned geoip:ru and geosite:epicgames
-SHA256.json files. Only GeoSite receives positive match probes.
+SHA256.json files. GeoIP probes use numeric TUN destinations in the isolated lab only.
 IPv4 direct is required. IPv6 direct is reported separately when the AVD
 has no working fec0::2 alias to host ::1 before the VPN starts.
 Discard the AVD on any exit. No existing profile or external resolver is used.
@@ -223,7 +223,7 @@ def witness(snapshot, keys, blocked, operation):
             'Unexpected peer counters for ' + str(sorted(keys)))
 
 
-def traffic(snapshot, domains, rules, sinks, geo=False):
+def traffic(snapshot, domains, rules, sinks, geo=()):
     def dns(name, index, *, deny=False):
         blocked = rules and deny
         query = dns_query(name, (1, 28)[index])
@@ -272,6 +272,13 @@ def traffic(snapshot, domains, rules, sinks, geo=False):
             direct_probe(snapshot, alias, sinks[alias])
         echo(outside)
         if geo:
+            # Numeric destinations are confined to the guest TUN and the
+            # loopback-only lab even if the routing policy is broken.
+            match, miss = geo[index]
+            for address in (miss, match, miss):
+                PREP['PEER']['isolation']()
+                require(len(LAB['tunnels']()) == 1, 'Expected one VPN tunnel for GeoIP')
+                echo(address, deny=address == match)
             # Hold address and port constant across HTTP Host matches and
             # misses. The SOCKS echo must work both before and after denies.
             control = 'fakeepicgames.com'
@@ -302,7 +309,7 @@ def connection():
     return (network, name), LAB['counters']()[name]
 
 
-def phase(snapshot, domains, rules, sinks, geo=False):
+def phase(snapshot, domains, rules, sinks, geo=()):
     data = profile(rules, geo)
     shell("run-as app.velum sh -c 'umask 077; mkdir -p no_backup && cat >no_backup/profiles.json'",
           data=json.dumps(data).encode())
@@ -338,8 +345,7 @@ def run(args):
     # route_peer only echoes allowlisted requests. It never dials a destination.
     peer['TARGETS'].update(ALIASES)
     files = geo_files(args.geo_dir) if args.geo_dir is not None else {}
-    if files:
-        peer['enable_geo']()
+    geo = peer['enable_geo']() if files else ()
     adb = LAB['adb']
     with tempfile.TemporaryDirectory() as tmp, peer['route_peer']() as snapshot:
         client = Path(tmp) / 'probe'
@@ -370,7 +376,7 @@ def run(args):
                         deny.accepted.clear()
                         blocked.append(deny)
                 for rules in (False, True):
-                    phase(snapshot, peer['DOMAINS'], rules, sinks, geo=bool(files))
+                    phase(snapshot, peer['DOMAINS'], rules, sinks, geo=geo)
             require(not any(server.accepted.is_set() for server in blocked),
                     'Direct connection reached blocked port 18081')
         finally:
@@ -390,7 +396,7 @@ if __name__ == '__main__':
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--ndk', type=Path, required=True)
-    parser.add_argument('--geo-dir', type=Path, help='absolute offline cache for GeoSite packet tests')
+    parser.add_argument('--geo-dir', type=Path, help='absolute offline cache for GeoIP and GeoSite packet tests')
     signal.signal(signal.SIGTERM, LAB['interrupt'])
     try:
         run(parser.parse_args())
