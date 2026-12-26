@@ -99,6 +99,24 @@ Uri? _httpsUrl(Object? value) {
   return uri;
 }
 
+// Uri normalizes escaped host labels, backslashes and dot segments. Compare
+// the supplied endpoint before relying on its host for DnsHosts or INCY.
+Uri? _resolverUrl(Object? value, {String? requiredPath}) {
+  final uri = _httpsUrl(value);
+  if (uri == null || value is! String) return null;
+  const start = 'https://'.length;
+  final slash = value.indexOf('/', start);
+  if (slash < 0 ||
+      requiredPath != null && value.substring(slash) != requiredPath) {
+    return null;
+  }
+  final authority = value.substring(start, slash).toLowerCase();
+  if (authority != uri.authority && authority != '${uri.host}:443') {
+    return null;
+  }
+  return uri;
+}
+
 // Uri accepts IP literals and escapes invalid characters in a host. The
 // clipboard formats carry a DNS name here and its address in a separate field.
 final _hostLabel = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
@@ -134,7 +152,7 @@ bool _happClipboardSettings(Map<String, dynamic> data) {
   }
   final names = <String>{};
   for (final prefix in ['Remote', 'Domestic']) {
-    final host = _httpsUrl(data['${prefix}DNSDomain'])?.host;
+    final host = _resolverUrl(data['${prefix}DNSDomain'])?.host;
     final name = host == null ? null : _dnsName(host);
     final ip = data['${prefix}DNSIP'];
     if (data['${prefix}DNSType'] != 'DoH' ||
@@ -186,7 +204,10 @@ bool _incyClipboardSettings(Map<String, dynamic> data) {
   final created = data['createdAt'];
   final updated = data['updatedAt'];
   final remote = data['RemoteDNSIP'];
-  final resolver = _httpsUrl(data['RemoteDNSDomain']);
+  final resolver = _resolverUrl(
+    data['RemoteDNSDomain'],
+    requiredPath: '/dns-query',
+  );
   final domestic = data['DomesticDNSIP'];
   bool ipv4(Object? ip) =>
       ip is String &&
@@ -213,7 +234,6 @@ bool _incyClipboardSettings(Map<String, dynamic> data) {
       resolver != null &&
       _dnsName(resolver.host) != null &&
       resolver.port == 443 &&
-      resolver.path == '/dns-query' &&
       data['RemoteDns'] == 'https://$remote/dns-query' &&
       data['DomesticDns'] == domestic &&
       _geoFields.every((key) => _httpsUrl(data[key]) != null);
