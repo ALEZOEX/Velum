@@ -52,10 +52,18 @@ void main() {
       final prefix = utf8.encode(lines.take(2).join());
       final all = utf8.encode(lines.join());
       final gzipBody = GZipCodec(level: 0).encode(all);
+      final rest = gzip.encode(all.sublist(prefix.length));
+      final lead = gzip.encode(prefix);
       final path = request.uri.path;
       final compressed = path.startsWith('/gzip');
       final body = switch (path) {
         '/gzip' => gzipBody,
+        '/gzip-joined' => [...lead, ...rest],
+        '/gzip-leading-empty' => [...gzip.encode([]), ...lead, ...rest],
+        '/gzip-trailing-empty' => [...lead, ...rest, ...gzip.encode([])],
+        '/gzip-cut-second' => [...lead, ...rest.take(rest.length - 8)],
+        '/gzip-crc' => [...lead, ...rest]..[lead.length - 8] ^= 1,
+        '/gzip-cut-header' => [...lead, ...rest.take(4)],
         '/gzip-footer' => gzipBody.sublist(0, gzipBody.length - 8),
         // The gzip header and first uncompressed DEFLATE block header
         // take 10 + 5 bytes. Stop just after the second complete line.
@@ -75,6 +83,7 @@ void main() {
       };
       if (path != '/gzip-close') socket.write('Content-Length: $length\r\n');
       if (compressed) socket.write('Content-Encoding: gzip\r\n');
+      if (path == '/unknown') socket.write('Content-Encoding: unknown\r\n');
       socket.write('\r\n');
       socket.add(body);
       await socket.close();
@@ -95,9 +104,14 @@ void main() {
     }
   }
 
-  test('complete HTTPS gzip returns all servers', () async {
-    expect(const LineSplitter().convert(await fetch('gzip')), hasLength(188));
-  });
+  for (final path in ['gzip', 'gzip-joined', 'gzip-leading-empty', 'gzip-trailing-empty']) {
+    test('complete HTTPS $path returns all servers', () async {
+      final rows = const LineSplitter().convert(await fetch(path));
+      expect(rows, hasLength(188));
+      expect(rows.first, endsWith('#Server-0'));
+      expect(rows.last, endsWith('#Server-187'));
+    });
+  }
   for (final path in [
     'short',
     'partial',
@@ -105,6 +119,10 @@ void main() {
     'gzip-close',
     'gzip-short',
     'gzip-footer',
+    'gzip-cut-second',
+    'gzip-crc',
+    'gzip-cut-header',
+    'unknown',
   ]) {
     test('reject incomplete HTTPS subscription ($path)', () async {
       await expectLater(fetch(path), throwsFormatException);
