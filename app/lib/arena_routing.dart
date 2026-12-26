@@ -983,6 +983,7 @@ class _RuleListState extends State<_RuleList> {
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
             labelText: 'Поиск правил',
+            hintText: 'Значение, тип, №',
             prefixIcon: search.text.isEmpty ? const Icon(Icons.search) : null,
             suffixIcon: search.text.isEmpty
                 ? null
@@ -1024,10 +1025,14 @@ class _RuleListState extends State<_RuleList> {
       for (final (i, rule) in rules.indexed)
         if ((action.isEmpty || action == rule['action']) &&
             (query.isEmpty ||
+                query == '№${i + 1}' ||
                 query == rule['action'] ||
                 query == routeActions[rule['action']]!.toLowerCase() ||
                 (!widget.profiles.invalidRows.contains(i) &&
-                    rule['value']!.toLowerCase().contains(query))))
+                    (rule['value']!.toLowerCase().contains(query) ||
+                        routeTypes[rule['type']]!.toLowerCase().contains(
+                          query,
+                        )))))
           i,
     ];
     return ListView.builder(
