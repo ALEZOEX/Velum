@@ -215,6 +215,31 @@ class SubscriptionImport {
 List<Profile> parseSubscriptionBody(String input, {String? subscriptionId}) =>
     parseSubscription(input, subscriptionId: subscriptionId).profiles;
 
+Object? _decodeJsonFeed(String payload) {
+  try {
+    return decodeSubscriptionJson(payload);
+  } on FormatException {
+    // Providers can concatenate independent one-line Xray documents.
+    // Flatten only their top-level batches, then validate all rows together.
+    final documents = LineSplitter.split(payload)
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .take(maxProfiles + 1)
+        .toList();
+    if (documents.length < 2 || !documents.every(_isJson)) rethrow;
+    final rows = <Object?>[];
+    for (final document in documents) {
+      final decoded = decodeSubscriptionJson(document);
+      if (decoded is List && decoded.isEmpty) rethrow;
+      rows.addAll(decoded is List ? decoded : [decoded]);
+      if (rows.length > maxProfiles) {
+        throw const FormatException('Допустимо от 1 до 500 профилей.');
+      }
+    }
+    return rows;
+  }
+}
+
 SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
   if (utf8.encode(input).length > maxImportBytes) {
     throw const FormatException('Подписка больше 1 МБ.');
@@ -240,7 +265,7 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
   final List<String> lines;
   final SubscriptionFormat format;
   if (json) {
-    final decoded = decodeSubscriptionJson(payload);
+    final decoded = _decodeJsonFeed(payload);
     if (decoded is Map<String, dynamic> && decoded.containsKey('servers')) {
       lines = sip008Links(decoded, limit: maxProfiles);
       format = encoded
