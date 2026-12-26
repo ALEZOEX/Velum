@@ -32,6 +32,46 @@ void main() {
     'Служба не подтвердила профиль WireGuard.',
   );
 
+  test('rejected directives preserve the selected WireGuard profile', () async {
+    final directory = Directory.systemTemp.createTempSync('velum-wg-old-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final client = VelumClient(
+      directory: directory,
+      daemonRequest: (_, body) async {
+        if (body?['config'] == _source) return {'endpoint': _endpoint};
+        return decodeWireGuardReply(
+          400,
+          utf8.encode(
+            jsonEncode({
+              'error': 'Проверьте WireGuard .conf: один Interface и один Peer, ключи, Address и AllowedIPs. Команды и дополнительные параметры запрещены',
+            }),
+          ),
+        );
+      },
+    );
+    addTearDown(client.dispose);
+    await client.importWireGuard(_source);
+    final previous = client.profiles.single;
+    final selected = client.selected;
+    final file = File('${directory.path}/profiles.json');
+    final before = file.readAsStringSync();
+    await expectLater(
+      client.importWireGuard('PostUp = synthetic-command\n$_source'),
+      throwsA(
+        isA<FormatException>()
+            .having((error) => error.source, 'source', isNull)
+            .having(
+              (error) => error.message,
+              'message',
+              allOf(contains('PostUp'), isNot(contains('synthetic'))),
+            ),
+      ),
+    );
+    expect(client.profiles.single == previous, isTrue);
+    expect(client.selected, selected);
+    expect(file.readAsStringSync() == before, isTrue);
+  });
+
   test(
     'desktop backup preserves BOM, CRLF and fingerprint on revalidation',
     () async {

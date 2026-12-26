@@ -6,9 +6,13 @@ import 'models.dart';
 const wireGuardLimit = 64 * 1024;
 const wireGuardFileOnly =
     'Для WireGuard откройте «Добавить» и выберите локальный файл .conf.';
+const _unsupportedOptions =
+    'Velum не поддерживает команды PreUp, PostUp, PreDown, PostDown и параметр Table. '
+    'Попросите у администратора совместимый .conf. Не отправляйте исходный файл или ключи.';
 const wireGuardHint =
     'WireGuard · один пир с IP-адресом. DNS из файла пойдёт через туннель. '
-    'Трафик Velum вне AllowedIPs блокируется. Отключите прямые правила и исключения.';
+    'Трафик Velum вне AllowedIPs блокируется. Отключите прямые правила и исключения. '
+    '$_unsupportedOptions';
 const wireGuardSecret =
     'Ключи WireGuard скрыты. Для замены импортируйте новый .conf.';
 
@@ -44,8 +48,10 @@ Map<String, dynamic> decodeWireGuardReply(int status, List<int> bytes) {
   }
   if (data is! Map<String, dynamic> || data.length != 1) throw invalid;
   if (status == HttpStatus.ok && data['endpoint'] is String) return data;
+  const invalidConfig =
+      'Проверьте WireGuard .conf: один Interface и один Peer, ключи, Address и AllowedIPs. Команды и дополнительные параметры запрещены';
   const knownErrors = {
-    'Проверьте WireGuard .conf: один Interface и один Peer, ключи, Address и AllowedIPs. Команды и дополнительные параметры запрещены',
+    invalidConfig,
     'Для Endpoint WireGuard нужен IP-адрес вне служебной сети Velum и порт',
     'Укажите один DNS-сервер внутри AllowedIPs. Его адрес не должен совпадать с Address или Endpoint',
   };
@@ -53,6 +59,12 @@ Map<String, dynamic> decodeWireGuardReply(int status, List<int> bytes) {
   if (status == HttpStatus.badRequest &&
       error is String &&
       knownErrors.contains(error)) {
+    if (error == invalidConfig) {
+      throw const FormatException(
+        'Профиль не добавлен. Проверьте секции [Interface] и [Peer] '
+        '(по одной), ключи, Address и AllowedIPs. $_unsupportedOptions',
+      );
+    }
     throw FormatException(error);
   }
   throw invalid;
