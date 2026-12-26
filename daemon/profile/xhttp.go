@@ -27,13 +27,16 @@ func xhttpTransport(kind string) bool {
 
 // IsXHTTP selects the transport parser. ParseXHTTP validates the full link.
 func IsXHTTP(raw string) bool {
-	u, err := url.Parse(raw)
+	u, err := url.Parse(vlessEndpoint(raw))
 	return err == nil && xhttpTransport(u.Query().Get("type"))
 }
 
 // ParseXHTTP validates a VLESS link without DNS, sockets or a running core.
 func ParseXHTTP(raw string) (*XHTTPProfile, error) {
-	u, err := url.Parse(raw)
+	if len(raw) > maxLinkBytes {
+		return nil, errors.New("Ссылка слишком длинная")
+	}
+	u, err := url.Parse(vlessEndpoint(raw))
 	if err != nil || u.Scheme != "vless" {
 		return nil, errors.New("XHTTP поддерживается для VLESS-ссылок")
 	}

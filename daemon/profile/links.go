@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+const maxLinkBytes = 16384
+
 func decodeBase64(value string) ([]byte, error) {
 	value = strings.TrimSpace(value)
 	for _, encoding := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
@@ -36,9 +38,19 @@ func credential(u *url.URL) string {
 	}
 	return value
 }
+
+// VLESS labels are display-only. A literal percent in a provider's label
+// must not invalidate the endpoint. Keep all query validation unchanged.
+func vlessEndpoint(raw string) string {
+	if scheme, _, ok := strings.Cut(raw, "://"); ok && strings.EqualFold(scheme, "vless") {
+		raw, _, _ = strings.Cut(raw, "#")
+	}
+	return raw
+}
+
 func Outbound(raw string) (map[string]any, error) {
 	raw = strings.TrimSpace(raw)
-	if len(raw) > 16384 {
+	if len(raw) > maxLinkBytes {
 		return nil, errors.New("Ссылка слишком длинная")
 	}
 	if strings.HasPrefix(raw, "vmess://") && !strings.Contains(strings.Split(strings.TrimPrefix(raw, "vmess://"), "#")[0], "@") {
@@ -58,7 +70,7 @@ func Outbound(raw string) (map[string]any, error) {
 			}
 		}
 	}
-	u, err := url.Parse(raw)
+	u, err := url.Parse(vlessEndpoint(raw))
 	if err != nil || u.Hostname() == "" {
 		return nil, errors.New("Некорректная ссылка сервера")
 	}
