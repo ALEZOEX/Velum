@@ -239,7 +239,8 @@ int _jsonDocumentEnd(String payload, int start) {
 
 Object? _decodeJsonFeed(String payload) {
   const malformed = FormatException('Подписка содержит повреждённый JSON.');
-  final separator = RegExp(r'[ \t]*[\r\n][ \t\r\n]*');
+  // Independently encoded documents may each carry a leading UTF-8 BOM.
+  final separator = RegExp(r'[ \t]*[\r\n][ \t\r\n]*(?:\uFEFF[ \t\r\n]*)?');
   final rows = <Object?>[];
   var start = 0;
   while (true) {
