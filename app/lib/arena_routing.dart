@@ -15,6 +15,8 @@ import 'route_rules.dart';
 
 enum _OrderAction { up, down, move, delete }
 
+enum _ProfileInput { file, geoPreset }
+
 class ArenaRouting extends StatefulWidget {
   const ArenaRouting({super.key, required this.client, required this.onBack});
   final VelumClient client;
@@ -26,7 +28,8 @@ class ArenaRouting extends StatefulWidget {
 class _ArenaRoutingState extends State<ArenaRouting> {
   VelumClient get client => widget.client;
   bool saving = false;
-  bool pickingProfile = false;
+  _ProfileInput? pendingInput;
+  bool get pickingProfile => pendingInput != null;
   bool get locked =>
       saving ||
       client.busy ||
@@ -684,7 +687,9 @@ class _ArenaRoutingState extends State<ArenaRouting> {
 
       if (fromFile || geo != null) {
         final String? text;
-        setState(() => pickingProfile = true);
+        setState(() {
+          pendingInput = fromFile ? _ProfileInput.file : _ProfileInput.geoPreset;
+        });
         try {
           if (geo != null) {
             // Only inspect local data. Installation always needs a user action.
@@ -703,7 +708,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           }
           return;
         } finally {
-          if (mounted) setState(() => pickingProfile = false);
+          if (mounted) setState(() => pendingInput = null);
         }
         if (!current() || text == null) return;
         try {
@@ -926,13 +931,14 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           const Divider(height: 1),
           if (!locked)
             ListTile(
+              enabled: !pickingProfile,
               onTap: pickingProfile ? null : usePreset,
               leading: const Icon(Icons.tune),
               title: const Text('Готовые режимы'),
               subtitle: client.catalogAvailable
                   ? const Text('Списки, GeoIP и игровые сервисы')
                   : null,
-              trailing: pickingProfile
+              trailing: pendingInput == _ProfileInput.geoPreset
                   ? const SizedBox.square(
                       dimension: 20,
                       child: CircularProgressIndicator(

@@ -202,6 +202,9 @@ void main() {
       return pending.future;
     });
     await pick(tester);
+    final preset = find.widgetWithText(ListTile, 'Готовые режимы');
+    expect(tester.widget<ListTile>(preset).enabled, isFalse);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
     await tester.tap(find.byType(PopupMenuButton<String>).first);
     await tester.pumpAndSettle();
     expect(find.text('Импорт из файла'), findsNothing);
@@ -209,6 +212,7 @@ void main() {
     client.settings = {...client.settings};
     pending.complete(bytes);
     await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(preset).enabled, isTrue);
     expect(find.text('Имя нового профиля'), findsNothing);
     expect(client.saves, 0);
   });

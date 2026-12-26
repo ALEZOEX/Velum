@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -42,11 +43,17 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<_Client> open(WidgetTester tester, {required bool installed}) async {
+  Future<_Client> open(
+    WidgetTester tester, {
+    required bool installed,
+    Completer<void>? verification,
+  }) async {
     final unexpected = <String>[];
+    var reads = 0;
     final client = _Client(
       request: (method, body) async {
         if (method != 'geodata' || body != null) unexpected.add(method);
+        if (++reads == 2 && verification != null) await verification.future;
         return {
           'entries': [
             for (final rule in example['rules'] as List)
@@ -96,11 +103,41 @@ void main() {
       matching: find.byType(Scrollable),
     );
     await tester.scrollUntilVisible(find.text(title), 220, scrollable: list);
-    await tap(tester, title);
+    if (verification == null) {
+      await tap(tester, title);
+    } else {
+      await tester.ensureVisible(find.text(title));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(title).hitTestable());
+      await tester.pump();
+      expect(reads, 2);
+    }
     expect(client.saves, 0);
     expect(jsonEncode(client.settings), before);
     return client;
   }
+
+  testWidgets('a delayed Geo check cannot act on newer settings', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    final client = await open(tester, installed: true, verification: pending);
+    final presets = find.widgetWithText(ListTile, 'Готовые режимы');
+    expect(tester.widget<ListTile>(presets).enabled, isFalse);
+    expect(
+      find.descendant(
+        of: presets,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsOneWidget,
+    );
+    client.settings = {...client.settings};
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(presets).enabled, isTrue);
+    expect(find.text('Имя нового профиля'), findsNothing);
+    expect(client.saves, 0);
+  });
 
   testWidgets(
     'missing datasets can be dismissed without downloading or saving',
