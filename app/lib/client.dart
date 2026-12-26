@@ -1724,7 +1724,17 @@ class VelumClient extends ChangeNotifier {
           }
         }
       }
-      final previous = jsonDecode(jsonEncode(_document()));
+      // Capture the live revisions, not a round trip through the storage
+      // format. Profiles and subscriptions are immutable and writes replace
+      // the settings map. Recreating them on failure invalidates unrelated
+      // in-flight reviews and can even discard transient UI state.
+      final previous = <String, dynamic>{
+        'profiles': profiles.toList(),
+        'subscriptions': subscriptions.toList(),
+        'selected': selected,
+        'exclusions': exclusions,
+        'settings': settings,
+      };
       var changed = false;
       try {
         change();
@@ -1736,7 +1746,7 @@ class VelumClient extends ChangeNotifier {
         // On disk failure keep the current rules in memory, so the former
         // profile remains selectable and we can persist the new choice again.
         if (appliedRoute == null || !changed) {
-          _applyDocument(_validatedDocument(previous));
+          _applyDocument(previous);
         }
         if (appliedRoute != null) {
           _unsavedRoute = appliedRoute;
