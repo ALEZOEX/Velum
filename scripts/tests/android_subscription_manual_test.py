@@ -72,7 +72,7 @@ class ManualTests(unittest.TestCase):
         sub = self.state['subscriptions'][0]
         if target == 'Обновить':
             sub.update(error=lab.ERROR, declinedReply=dict(received=2, imported=2, format='xray'))
-        if target == 'Сохранить':
+        if target == 'Заменить список':
             self.state['profiles'] = self.state['profiles'][:2]
             self.state['selected'] = 0
             del sub['declinedReply']
@@ -90,19 +90,22 @@ class ManualTests(unittest.TestCase):
             call(188), call(188), call(2)])
         self.assertEqual([c.args[0] for c in lab.tap.call_args_list if c.args[0] != 'Подписки'],
                          ['Обновить', 'Проверить ответ подписки', 'Проверить', 'Отмена',
-                          'Проверить ответ подписки', 'Проверить', 'Сохранить'])
+                          'Проверить ответ подписки', 'Проверить', 'Сохранить', 'Вернуться',
+                          'Сохранить', 'Заменить список'])
         self.assertEqual(lab.control.call_args_list.count(call(*lab.SCHEDULE['SUMMARY'])), 2)
         details = call('Отклонённый ответ · JSON Xray', 'Распознано 2 · Дубликаты 0 · К импорту 2')
         self.assertEqual(lab.control.call_args_list.count(details), 4)
         warning = call('После сохранения серверов станет меньше — 2 вместо 188.')
-        self.assertEqual(lab.control.call_args_list.count(warning), 2)
+        self.assertEqual(lab.control.call_args_list.count(warning), 3)
+        for label in ('Заменить список серверов?', 'Было 188, останется 2.'):
+            self.assertEqual(lab.control.call_args_list.count(call(label)), 2)
         self.assertEqual(lab.UPGRADE['launch'].call_args_list, [call('South188'), call('North001')])
         self.assertEqual(lab.UPGRADE['guard'].call_args_list, [call(installed=True)] * 3)
 
     def test_approval_must_clear_declined_reply(self):
         def stale(target):
             self.tap(target)
-            if target == 'Сохранить':
+            if target == 'Заменить список':
                 self.state['subscriptions'][0]['declinedReply'] = dict(
                     received=2, imported=2, format='xray')
 
@@ -125,7 +128,7 @@ class ManualTests(unittest.TestCase):
         self.assertEqual(self.requests, [188])
 
     def test_reject_partial_update_before_approval(self):
-        for action in ('Обновить', 'Проверить', 'Отмена'):
+        for action in ('Обновить', 'Проверить', 'Отмена', 'Сохранить', 'Вернуться'):
             def change(target):
                 self.tap(target)
                 if target == action:
@@ -150,17 +153,21 @@ class ManualTests(unittest.TestCase):
     def test_reject_refetch_on_approval(self):
         def extra(target):
             self.tap(target)
-            if target == 'Сохранить':
+            if target == action:
                 self.request()
 
-        lab.tap.side_effect = extra
-        with self.assertRaisesRegex(Failure, 'request sequence'):
-            self.exercise()
+        for action in ('Сохранить', 'Вернуться', 'Заменить список'):
+            self.state = store()
+            self.server.steps = [lab.HTTPS['responses']()[1]]
+            self.server.unexpected = False
+            lab.tap.side_effect = extra
+            with self.subTest(action=action), self.assertRaisesRegex(Failure, 'request sequence'):
+                self.exercise()
 
     def test_reject_changed_identity_on_approval(self):
         def replace(target):
             self.tap(target)
-            if target == 'Сохранить':
+            if target == 'Заменить список':
                 self.state['profiles'][0]['id'] = 'new'
 
         lab.tap.side_effect = replace
