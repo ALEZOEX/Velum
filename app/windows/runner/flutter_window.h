@@ -10,6 +10,8 @@
 
 #include "win32_window.h"
 
+struct QrRead;
+
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
  public:
@@ -25,6 +27,8 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  std::shared_ptr<QrRead> qr_read_;
+  std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> qr_result_;
   bool close_authorized_ = false;
   // The project to run.
   flutter::DartProject project_;

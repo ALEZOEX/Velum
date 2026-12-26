@@ -39,12 +39,14 @@ Future<Uint8List> _readImage(String path) async {
   final jpeg = lower.endsWith('.jpg') || lower.endsWith('.jpeg');
   final webp = lower.endsWith('.webp');
   if (Platform.isWindows) {
-    if (!png ||
-        await const MethodChannel('velum/window')
-                .invokeMethod<bool>('isLocalQrFile', path) !=
-            true) {
+    if (!png) throw _invalid;
+    final bytes = await const MethodChannel('velum/window')
+        .invokeMethod<Uint8List>('readLocalQrFile', path);
+    if (bytes == null || bytes.length < 33 || bytes.length > 8 * 1024 * 1024) {
       throw _invalid;
     }
+    _checkPng(bytes, ByteData.sublistView(bytes));
+    return bytes;
   } else if (!Platform.isLinux || !(png || jpeg || webp)) {
     throw _invalid;
   }
@@ -52,7 +54,7 @@ Future<Uint8List> _readImage(String path) async {
       FileSystemEntityType.file) {
     throw _invalid;
   }
-  final maxBytes = (Platform.isWindows ? 8 : 16) * 1024 * 1024;
+  const maxBytes = 16 * 1024 * 1024;
   final file = await File(path).open();
   try {
     final length = await file.length();

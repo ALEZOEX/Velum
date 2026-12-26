@@ -67,9 +67,9 @@ void main() {
     file = File('${directory.path}/private.png');
     if (Platform.isWindows) {
       messenger.setMockMethodCallHandler(channel, (call) async {
-        expect(call.method, 'isLocalQrFile');
+        expect(call.method, 'readLocalQrFile');
         expect(call.arguments, file.path);
-        return true;
+        return await file.exists() ? await file.readAsBytes() : null;
       });
     }
   });
@@ -84,6 +84,21 @@ void main() {
       expect(await readDesktopQr(file.path), _profile);
     }
   });
+
+  test(
+    'Windows decodes only native bytes even if the path is replaced',
+    () async {
+      final original = await _png([_profile]);
+      await file.writeAsBytes(await _png([_feed]));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'readLocalQrFile');
+        expect(call.arguments, file.path);
+        return original;
+      });
+      expect(await readDesktopQr(file.path), _profile);
+    },
+    skip: !Platform.isWindows,
+  );
 
   test('accepts 4096 pixels and rejects a wider valid PNG', () async {
     await file.writeAsBytes(await _png([_profile], width: 4096));
@@ -134,7 +149,7 @@ void main() {
       await invalid(link.path);
     }
     if (Platform.isWindows) {
-      messenger.setMockMethodCallHandler(channel, (_) async => false);
+      messenger.setMockMethodCallHandler(channel, (_) async => null);
       await invalid(file.path);
     }
   });
