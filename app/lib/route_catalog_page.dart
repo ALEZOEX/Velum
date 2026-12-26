@@ -305,6 +305,26 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
           children: [
             Text(entry.title, style: Theme.of(context).textTheme.titleMedium),
             Text('Правил: ${entry.count} · ${entry.size} байт'),
+            if (entry.issue case final issue?)
+              Text(issue.message, style: TextStyle(color: colors.error)),
+            if (entry.installed && !entry.updateAvailable)
+              Text(
+                'Установлен и проверен',
+                style: TextStyle(color: colors.primary),
+              )
+            else if (entry.canInstall)
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(minimumSize: const Size.square(48)),
+                onPressed: loading ? null : () => load(entry),
+                icon: const Icon(Icons.download),
+                label: Text(
+                  entry.updateAvailable
+                      ? 'Обновить'
+                      : entry.issue == DatasetIssue.integrity
+                      ? 'Скачать заново'
+                      : 'Скачать',
+                ),
+              ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               title: const Text('Версия и SHA-256'),
@@ -319,25 +339,6 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                 ),
               ],
             ),
-            if (entry.issue case final issue?)
-              Text(issue.message, style: TextStyle(color: colors.error)),
-            if (entry.installed && !entry.updateAvailable)
-              Text(
-                'Установлен и проверен',
-                style: TextStyle(color: colors.primary),
-              )
-            else if (entry.canInstall)
-              OutlinedButton.icon(
-                onPressed: loading ? null : () => load(entry),
-                icon: const Icon(Icons.download),
-                label: Text(
-                  entry.updateAvailable
-                      ? 'Обновить'
-                      : entry.issue == DatasetIssue.integrity
-                      ? 'Скачать заново'
-                      : 'Скачать',
-                ),
-              ),
           ],
         ),
       ),

@@ -73,6 +73,37 @@ Future<void> select(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('a damaged file can be retried above the phone navigation bar', (
+    tester,
+  ) async {
+    final client = VelumClient.android(
+      directory: Directory('unused'),
+      request: (_, _) async => {
+        'entries': [(inventory()['entries'] as List).last],
+      },
+    );
+    addTearDown(client.dispose);
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 48, bottom: 48);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: arenaTheme(Brightness.dark),
+        home: RouteCatalogPage(client: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final retry = find.text('Скачать заново');
+    final action = find.ancestor(of: retry, matching: find.byType(OutlinedButton));
+    expect(tester.getBottomLeft(action).dy, lessThanOrEqualTo(592));
+    expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
+    expect(retry.hitTestable(), findsOneWidget);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.text('Скачать GeoSite · steam?'), findsOneWidget);
+  });
+
   testWidgets('search and status filter keep the verified catalog intact', (
     tester,
   ) async {
