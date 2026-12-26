@@ -522,7 +522,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
   }
 
   // Diagnose only. Never return a profile validated against uninstalled data.
-  List<RouteDataset> _missingFileDatasets(String text) {
+  List<RouteDataset> _requiredFileDatasets(String text) {
     final entries = client.datasets;
     if (!entries.any((entry) => !entry.installed && entry.canInstall)) {
       return [];
@@ -542,11 +542,13 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       );
       final ids = {
         for (final rule in preview.profile.rules)
-          "${rule['type']}:${rule['value']}",
+          if (rule['type'] == 'geoip' || rule['type'] == 'geosite')
+            "${rule['type']}:${rule['value']}",
       };
+      // Recheck even the datasets already installed when the file was read.
       return [
         for (final entry in entries)
-          if (!entry.installed && ids.contains(entry.id)) entry,
+          if (ids.contains(entry.id)) entry,
       ];
     } on FormatException {
       return [];
@@ -653,7 +655,8 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           validate(text);
         } on FormatException {
           // Only show trusted catalog names, never raw errors from the file.
-          final missing = _missingFileDatasets(text);
+          final required = _requiredFileDatasets(text);
+          final missing = required.where((entry) => !entry.installed);
           if (missing.isEmpty) {
             message(
               'Профиль не импортирован. Активный профиль не изменён. '
@@ -678,11 +681,20 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             MaterialPageRoute<bool>(
               builder: (_) => RouteCatalogPage(
                 client: owner,
-                importIds: missing.map((entry) => entry.id).toSet(),
+                importIds: required.map((entry) => entry.id).toSet(),
               ),
             ),
           );
-          if (resume != true || !current()) return;
+          if (resume != true || !mounted) return;
+          if (!current()) {
+            if (identical(client, owner) &&
+                (ModalRoute.of(context)?.isCurrent ?? true)) {
+              message(
+                'Настройки изменились. Повторите импорт с актуальным профилем.',
+              );
+            }
+            return;
+          }
           // Use the original bounded text, never reopen a potentially
           // replaced file. Revalidate every rule with the current catalog.
           try {

@@ -218,6 +218,14 @@ void main() {
       expect(find.text('Имя нового профиля'), findsNothing);
       if (change == _Change.catalogClosed || change == _Change.vpnStarted) {
         expect(resume, findsNothing);
+      } else if (change == _Change.installedSetLost) {
+        expect(resume, findsNothing);
+        expect(find.text('Выбрать для импорта (1)'), findsOneWidget);
+        installed.add('geoip:ru');
+        await tap(tester, find.byTooltip('Обновить список'));
+        await tap(tester, resume);
+        expect(find.text('Имя нового профиля'), findsOneWidget);
+        await tap(tester, find.text('Отмена'));
       } else {
         await tap(tester, resume);
         if (change == _Change.setLostDuringReview) {
@@ -225,9 +233,9 @@ void main() {
           installed.remove('geoip:ru');
           await client.refreshRouteCatalog();
           await tap(tester, find.text('Сохранить'));
-        } else if (change == _Change.installedSetLost) {
+        } else if (change == _Change.profileSwitched) {
           expect(
-            find.textContaining('Не все геобазы доступны'),
+            find.textContaining('Настройки изменились'),
             findsOneWidget,
           );
         }
