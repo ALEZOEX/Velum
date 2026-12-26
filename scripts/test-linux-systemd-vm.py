@@ -27,6 +27,7 @@ GUARD_SCENARIOS = [
     'wireguard-enable-http-udp-ipv4-ipv6-dns',
     'lock-survived-cgroup-sigkill-and-restart',
     'wireguard-set-endpoint-http-udp-ipv4-ipv6-dns',
+    'systemd-guard-verify-read-only-across-sessions',
     'lock-survived-uninstall-explicit-unlock-and-foreign-resources',
 ]
 RESOLVED_SCENARIOS = [

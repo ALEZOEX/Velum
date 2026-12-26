@@ -16,6 +16,7 @@ import sys
 import urllib.request
 
 ROOT = Path('/mnt/velum-f2')
+GUARD_RUNTIME = Path('/run/velum-guard')
 PEER = 'velum-lab'
 UPLINK = 'f2uplink'
 ENDPOINTS = ('198.18.0.2', '198.18.0.3')
@@ -216,6 +217,37 @@ def connect(api, profile, ip):
     assert status['activeProfile'] == active and status['state'] == 'running'
 
 
+def journal_snapshot(paths):
+    # Detect even a rewrite with identical contents, ignoring read access time.
+    result = {}
+    for path in paths:
+        info = path.stat()
+        result[path] = (info.st_ino, info.st_ctime_ns, hashlib.sha256(path.read_bytes()).digest())
+    return result
+
+
+def verify_guard(vm, api, state, *, connected=False):
+    def snapshot():
+        guard = journal_snapshot(GUARD_RUNTIME.glob('net-*.json'))
+        tun = journal_snapshot(vm.RUNTIME.glob('net-*/journal.json'))
+        assert len(guard) == int(state != 'absent')
+        assert vm.TUN.exists() == connected and len(tun) == int(connected)
+        # Keep handles, omit traffic counters. Include the foreign table and
+        # catch unexpected table creation even before the first enable.
+        rules = vm.run('nft', '-jans', 'list', 'ruleset')
+        return vm.invocation(), guard, tun, rules, vm.snapshot()
+
+    before = snapshot()
+    observed = api('guard/verify')
+    assert snapshot() == before, f'Guard verification changed guest state ({state})'
+    # The packaged systemd service must be able to read nft itself. A root
+    # CLI status check alone would miss a sandbox or capability regression.
+    expected = 'unconfirmed' if state == 'absent' else 'match'
+    if observed == {'state': state, 'filter': 'unavailable'}:
+        raise AssertionError(f'Service could not inspect the guard filter ({state})')
+    assert observed == {'state': state, 'filter': expected}, f'Expected guard {state}/{expected}'
+
+
 def test_guard(vm, bundle):
     vm.require_disposable_vm()
     assert Path(__file__).resolve().parent == ROOT and (bundle / 'bin/xray').is_file()
@@ -231,6 +263,7 @@ def test_guard(vm, bundle):
         proof(ENDPOINTS[0], ENDPOINTS[0])
         proof('fd00:18::2', 'fd00:18::2')
         baseline, nft = vm.snapshot(), foreign()
+        verify_guard(vm, api, 'absent')
         for ip in ENDPOINTS:
             # A wildcard peer socket can otherwise respond from the first
             # address, which is deliberately no longer the permitted endpoint.
@@ -242,8 +275,11 @@ def test_guard(vm, bundle):
             assert state['state'] == 'locked' and state['endpoint'] == ip and not state['tunPresent']
             retired = ENDPOINTS[0] if ip != ENDPOINTS[0] else None
             blocked(retired)
+            verify_guard(vm, api, 'pinned')
             connect(api, profile, ip)
+            verify_guard(vm, api, 'pinned', connected=True)
             assert guard('allow-tun')['tunPresent']
+            verify_guard(vm, api, 'selected', connected=True)
             tunnel_proof()
             blocked(retired)
             results.append('wireguard-' + cmd[0] + '-http-udp-ipv4-ipv6-dns')
@@ -253,12 +289,16 @@ def test_guard(vm, bundle):
                 vm.wait(lambda: not vm.TUN.exists())
                 blocked()
                 vm.wait(lambda: vm.invocation() != previous and ready())
+                verify_guard(vm, api, 'stale')
                 assert guard('recover')['state'] == 'locked'
+                verify_guard(vm, api, 'stale')
                 blocked()
                 results.append('lock-survived-cgroup-sigkill-and-restart')
             else:
                 assert api('disconnect', {})['state'] == 'disconnected'
                 vm.wait(ready)
+                verify_guard(vm, api, 'stale')
+                results.append('systemd-guard-verify-read-only-across-sessions')
                 vm.run(vm.BASE / 'uninstall-service.sh')
                 assert not any(path.exists() for path in (vm.BASE, vm.CONFIG, vm.UNIT, vm.POLICY))
                 blocked()
