@@ -1,0 +1,13 @@
+{
+  "format": "velum-routing",
+  "name": "Домены пяти игровых сервисов через VPN. GeoIP RU напрямую",
+  "routeMode": "rules",
+  "rules": [
+    {"type": "geosite", "value": "epicgames", "action": "proxy"},
+    {"type": "geosite", "value": "steam", "action": "proxy"},
+    {"type": "geosite", "value": "riot", "action": "proxy"},
+    {"type": "geosite", "value": "xbox", "action": "proxy"},
+    {"type": "geosite", "value": "playstation", "action": "proxy"},
+    {"type": "geoip", "value": "ru", "action": "direct"}
+  ]
+}
