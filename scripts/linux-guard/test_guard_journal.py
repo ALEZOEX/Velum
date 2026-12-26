@@ -158,7 +158,8 @@ class JournalChanges(unittest.TestCase):
                                  interface='lab0', protocol='tcp', port=8080)
         link = dict(ifname='lab0', ifindex=2, flags=['UP', 'LOWER_UP'], link_type='ether')
         route = dict(dev='lab0', prefsrc='fd00:18::1', gateway='fe80::2')
-        with patch.object(guard, 'ip', side_effect=[[link], [route], [dict(route, gateway='fe80::3')]]):
+        # The idle TUN scan must precede the initial endpoint lookup.
+        with patch.object(guard, 'ip', side_effect=[[], [link], [route], [dict(route, gateway='fe80::3')]]):
             with self.assertRaisesRegex(RuntimeError, 'uplink changed'):
                 guard.manage(switch, 0)
         self.assertFalse(self.commits)

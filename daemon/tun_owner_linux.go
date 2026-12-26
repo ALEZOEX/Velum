@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -418,7 +419,7 @@ func tunGuardGroups(record *guardRecord, objects []tunObject) (map[uint32]bool, 
 	return reservedTUNGroups(previous, links, objects)
 }
 
-func newTUNJournal(l *tunLease) (*tunJournal, error) {
+func newTUNJournal(ctx context.Context, l *tunLease) (*tunJournal, error) {
 	all, e := tunAllObjects()
 	if e != nil {
 		return nil, e
@@ -427,6 +428,14 @@ func newTUNJournal(l *tunLease) (*tunJournal, error) {
 	guard, e := readTUNGuard(l.namespace, boot)
 	if e != nil {
 		return nil, fmt.Errorf("TUN guard: %w", e)
+	}
+	// Recheck after teardown under the F2 lease, before creating any
+	// interface or granting a fresh group. Independent firewall managers
+	// do not share the CLI lock.
+	if guard != nil {
+		if err := requireGuardTable(ctx, guard, readGuardReceipt, readTUNGuard); err != nil {
+			return nil, fmt.Errorf("TUN guard: %w", err)
+		}
 	}
 	reserved, e := tunGuardGroups(guard, all)
 	if e != nil {

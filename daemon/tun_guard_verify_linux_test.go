@@ -15,6 +15,55 @@ import (
 	"time"
 )
 
+func TestGuardHandoverRequiresTheActualFilterAndSameRecord(t *testing.T) {
+	expected := &guardRecord{Checksum: "first", Boot: "boot", Namespace: "net"}
+	expected.Active.Receipt = "receipt"
+	for _, tt := range []struct {
+		name, digest, generation string
+		readErr, reloadErr       bool
+		cancel, pass             bool
+	}{
+		{name: "unchanged", digest: "receipt", generation: "first", pass: true},
+		{name: "foreign writer", digest: "different", generation: "first"},
+		{name: "missing table", readErr: true, generation: "first"},
+		{name: "changed policy", digest: "receipt", generation: "other"},
+		{name: "deleted journal", digest: "receipt"},
+		{name: "unreadable journal", digest: "receipt", reloadErr: true},
+		{name: "cancelled dump", digest: "receipt", generation: "first", cancel: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := requireGuardTable(ctx, expected, func(dump context.Context) (string, error) {
+				if _, ok := dump.Deadline(); !ok {
+					t.Fatal("unbounded nft query")
+				}
+				if tt.cancel {
+					cancel()
+				}
+				if tt.readErr {
+					return "", errors.New("private listing")
+				}
+				return tt.digest, nil
+			}, func(ns, boot string) (*guardRecord, error) {
+				if ns != expected.Namespace || boot != expected.Boot {
+					t.Fatal("different boot or namespace")
+				}
+				if tt.reloadErr {
+					return nil, errors.New("private journal")
+				}
+				if tt.generation == "" {
+					return nil, nil
+				}
+				return &guardRecord{Checksum: tt.generation}, nil
+			})
+			if (err == nil) != tt.pass || err != nil && strings.Contains(err.Error(), "private") {
+				t.Fatalf("unexpected handover result: %v", err)
+			}
+		})
+	}
+}
+
 func TestGuardReceiptRejectsAmbiguousListings(t *testing.T) {
 	const table = `{"table":{"name":"velum_guard","handle":9007199254740993,"family":"inet","comment":"a:b, c\\\"x"}}`
 	const valid = `{"nftables":[{"metainfo":{"json_schema_version":1}},` + table + `]}`

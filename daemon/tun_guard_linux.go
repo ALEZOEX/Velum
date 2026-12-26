@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,8 +21,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The CLI owns nftables. The daemon only reads its private journal, both
-// to prepare a fresh device group and to veto incompatible handovers.
+// The CLI owns nftables. The daemon reads its private journal and checks
+// the corresponding table before a handover. It never writes firewall rules.
 // Keep keys in ASCII order to match velum_guard.py:journal_bytes (v2).
 type guardSelection struct {
 	Group   uint32 `json:"group"`
@@ -220,19 +221,36 @@ func (p guardPolicy) validatePath() error {
 	return nil
 }
 
-// Validate while the old connection is still usable. The supervisor reads
-// the guard again before assigning the fresh TUN device group. No check here
-// enables a path or substitutes for the CLI's actual nftables verification.
-func checkTUNGuardBeforeTeardown(req ConnectRequest, iface string, replacing bool) error {
+// Validate while the old connection is still usable. Take the CLI namespace
+// lock even before the first journal exists. Otherwise enable could run
+// between reading an empty slot and acquiring the next TUN lease.
+// Neither side waits for a lock. Disconnect never requires this lease.
+func prepareTUNGuard(ctx context.Context, req ConnectRequest, iface string, replacing bool) (io.Closer, error) {
 	if replacing && req.endpoint != nil {
 		if _, err := tunResolverUID(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	ns, err := tunNamespace()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	lock, err := os.Open("/proc/self/ns/net")
+	if err != nil {
+		return nil, err
+	}
+	if err = unix.Flock(int(lock.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, errors.New("фильтр занят, повторите подключение после завершения настройки")
+	}
+	if err = validateGuardRequest(ctx, ns, req, iface, replacing); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+func validateGuardRequest(ctx context.Context, ns string, req ConnectRequest, iface string, replacing bool) error {
 	r, err := readTUNGuard(ns, tunBoot())
 	if err != nil || r == nil {
 		return err
@@ -245,9 +263,11 @@ func checkTUNGuardBeforeTeardown(req ConnectRequest, iface string, replacing boo
 		return err
 	}
 	if replacing {
-		_, err = tunGuardGroups(r, nil)
+		if _, err = tunGuardGroups(r, nil); err != nil {
+			return err
+		}
 	}
-	return err
+	return requireGuardTable(ctx, r, readGuardReceipt, readTUNGuard)
 }
 
 func (t guardSelection) matchesLink(links []netlink.Link) bool {

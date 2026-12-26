@@ -144,6 +144,21 @@ class GuardRecovery(unittest.TestCase):
             self.split()
         guard.nft.assert_not_called()
 
+    def test_enable_and_rotate_require_an_idle_lease_even_before_the_link_exists(self):
+        folder = guard.TUN_ROOT / 'net-1-2'
+        folder.mkdir(parents=True)
+        with (folder / 'lock').open('xb') as owner, patch.object(guard, 'endpoint', return_value=self.policy):
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for operation in ('enable', 'set-endpoint'):
+                if operation == 'set-endpoint':
+                    self.path.write_bytes(encode(self.state(self.policy)))
+                original = self.path.read_bytes() if self.path.exists() else None
+                guard.snapshot.return_value = listing(self.policy) if original else []
+                with self.subTest(operation=operation), self.assertRaisesRegex(RuntimeError, 'disconnect'):
+                    self.manage(operation)
+                self.assertEqual(self.path.read_bytes() if self.path.exists() else None, original)
+                guard.nft.assert_not_called()
+
     def test_disable_refuses_a_live_lease_even_if_tun_was_renamed_and_revoked(self):
         guard.socket.if_nameindex.return_value = [(2, 'lab0'), (7, 'renamed0')]
         self.path.write_bytes(encode(self.state(self.policy)))

@@ -19,9 +19,32 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Verification is an explicit, read-only request. Never run nft while polling
+// Interactive verification is a read-only request. Never run nft while polling
 // status. A second request must not queue behind a slow kernel dump.
 var guardInspection = make(chan struct{}, 1)
+
+// Handover checks are serialized by the lifecycle owner and do not contend
+// with the interactive inspection slot. A busy GUI must not veto a switch.
+// Bind the actual table to the exact record used for endpoint validation.
+func requireGuardTable(ctx context.Context, expected *guardRecord, read func(context.Context) (string, error), reload func(string, string) (*guardRecord, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	receipt, err := read(ctx)
+	if ctx.Err() != nil || err != nil {
+		return errors.New("не удалось проверить таблицу сетевого фильтра")
+	}
+	if receipt == "" || receipt != expected.Active.Receipt {
+		return errors.New("таблица сетевого фильтра не совпадает с журналом")
+	}
+	actual, err := reload(expected.Namespace, expected.Boot)
+	if err != nil || actual == nil || actual.Checksum != expected.Checksum {
+		return errors.New("настройки сетевого фильтра изменились во время проверки")
+	}
+	return ctx.Err()
+}
 
 func verifyTUNGuard(ctx context.Context) (string, string) {
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)

@@ -30,7 +30,7 @@ func runF2Cases(t *testing.T, core, daemon string, uplink *netlink.Dummy, baseli
 		defer lease.close()
 		mustF2(t, lease.recover())
 		for _, stage := range []string{"before-link", "lost-ack", "complete"} {
-			j, err := newTUNJournal(lease)
+			j, err := newTUNJournal(t.Context(), lease)
 			mustF2(t, err)
 			j.Objects = tunResolverRules(989, j.Mark)
 			// Only UID 0 is mapped in this unprivileged user namespace.
@@ -560,7 +560,7 @@ func f2OwnedPlan(t *testing.T) (*tunLease, *os.File, *tunJournal) {
 	mustF2(t, lease.recover())
 	cfg := tunTestConfig(t, true)
 	mustF2(t, checkTUNWithLease(cfg))
-	j, e := newTUNJournal(lease)
+	j, e := newTUNJournal(t.Context(), lease)
 	mustF2(t, e)
 	in, _ := linuxTUNInbound(cfg)
 	tun, index, e := createOwnedTUN(in, j)

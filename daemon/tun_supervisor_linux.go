@@ -153,7 +153,7 @@ func superviseTUN(core, path string) (result error) {
 	if e = os.WriteFile(path, b, 0600); e != nil {
 		return e
 	}
-	journal, e := newTUNJournal(lease)
+	journal, e := newTUNJournal(ctx, lease)
 	if e != nil {
 		return e
 	}

@@ -377,6 +377,30 @@ def check_guard_paths(api, journal, request, baseline):
         assert table(SYSTEM_TABLE) == original and journal.read_bytes() == saved
     print('PASS daemon and CLI reject links to the guard journal and its directory', flush=True)
 
+    def must_refuse_start():
+        snapshot = table(SYSTEM_TABLE)
+        try:
+            api('connect', request)
+        except urllib.error.HTTPError as error:
+            assert error.code == 400 and 'guard' in json.load(error)['error'], error
+        else:
+            raise AssertionError('daemon started with a busy or unverified guard')
+        assert network.routing_snapshot() == baseline
+        assert 'velum0' not in dict(socket.if_nameindex()).values()
+        assert table(SYSTEM_TABLE) == snapshot and journal.read_bytes() == saved
+
+    with open('/proc/self/ns/net', 'rb', buffering=0) as writer:
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        must_refuse_start()
+    run('nft', 'add', 'chain', 'inet', SYSTEM_TABLE, 'before_tun')
+    try:
+        check_filter(api, journal, 'pinned', 'mismatch')
+        must_refuse_start()
+    finally:
+        run('nft', 'delete', 'chain', 'inet', SYSTEM_TABLE, 'before_tun')
+    assert table(SYSTEM_TABLE) == original
+    print('PASS busy CLI and modified guard both refuse startup before creating TUN', flush=True)
+
 
 def tun_group():
     link, = json.loads(run('ip', '-j', '-N', 'link', 'show', 'dev', 'velum0'))
@@ -446,33 +470,36 @@ def check_filter(api, journal, state, expected):
     assert result == {'state': state, 'filter': expected}, result
 
 
-def check_pending_reconnect(api, daemon, journal):
-    # allow-tun reached the kernel, but the administrator's journal still
-    # needs recovery. Reject a replacement without discarding the live TUN.
+def check_refused_reconnect(api, daemon, journal, reason):
+    # Neither a pending transaction nor a table that differs from its last
+    # receipt permits discarding the live TUN for a new connection.
     core = client_core(daemon)
     index = socket.if_nametoindex('velum0')
     current = api('status')
     pending = journal.read_bytes()
-    assert 'pending' in json.loads(pending)
+    assert ('pending' in json.loads(pending)) == (reason == 'pending')
     policy = table(SYSTEM_TABLE)
     routes = network.routing_snapshot()
-    check_filter(api, journal, 'unconfirmed', 'unconfirmed')
-    assert network.http_proof(ORIGIN, 'pending-before')['peer'] == ORIGIN
+    if reason == 'pending':
+        check_filter(api, journal, 'unconfirmed', 'unconfirmed')
+    else:
+        check_filter(api, journal, 'selected', 'mismatch')
+    assert network.http_proof(ORIGIN, reason + '-before')['peer'] == ORIGIN
     try:
         api('reconnect', {})
     except urllib.error.HTTPError as error:
         refused = json.load(error)
         assert error.code == 400 and 'guard' in refused['error'], refused
     else:
-        raise AssertionError('daemon replaced a live TUN during an unfinished guard transaction')
+        raise AssertionError(f'daemon replaced a live TUN with a {reason} guard')
     assert refused['state'] == 'running', refused
     for key in ('activeProfile', 'connectedAt'):
         assert refused[key] == current[key], key
     assert socket.if_nametoindex('velum0') == index and client_core(daemon) == core
     assert journal.read_bytes() == pending and table(SYSTEM_TABLE) == policy
     assert network.routing_snapshot() == routes
-    assert network.http_proof(ORIGIN, 'pending-after')['peer'] == ORIGIN
-    print('PASS pending guard transaction preserves live TUN and HTTP on rejected reconnect', flush=True)
+    assert network.http_proof(ORIGIN, reason + '-after')['peer'] == ORIGIN
+    print(f'PASS {reason} guard preserves live TUN and HTTP on rejected reconnect', flush=True)
 
 
 def check_guarded_handover(api, daemon, journal, request):
@@ -683,7 +710,7 @@ def check_system_guard(start_daemon, api, established, baseline):
                     run('ip', 'link', 'set', 'dev', 'velum0', 'alias', link['ifalias'])
                 ctl('allow-tun', crash='after')
                 assert api('guard') == {'state': 'unconfirmed'}
-                check_pending_reconnect(api, daemon, journal)
+                check_refused_reconnect(api, daemon, journal, 'pending')
                 assert ctl('recover')['tunPresent']
                 check_legacy_upgrade(journal)
                 check_guarded_handover(api, daemon, journal, request)
@@ -696,7 +723,7 @@ def check_system_guard(start_daemon, api, established, baseline):
             run('nft', 'add', 'chain', 'inet', SYSTEM_TABLE, 'late_writer')
             try:
                 assert api('guard') == {'state': 'selected'}
-                check_filter(api, journal, 'selected', 'mismatch')
+                check_refused_reconnect(api, daemon, journal, 'modified')
             finally:
                 run('nft', 'delete', 'chain', 'inet', SYSTEM_TABLE, 'late_writer')
             check_filter(api, journal, 'selected', 'match')
@@ -860,6 +887,20 @@ def check_guard(folder, bindir):
             try:
                 wait_for(lambda: api('status'), daemon)
                 assert api('guard') == {'state': 'absent'}
+                if phase == 'startup':
+                    # The CLI may be installing its first guard. No journal
+                    # exists yet, but starting a TUN must already be excluded.
+                    with open('/proc/self/ns/net', 'rb', buffering=0) as writer:
+                        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        try:
+                            api('connect', {'uri': f'hy2://velum-local-test@{server}:8443?sni=localhost'})
+                        except urllib.error.HTTPError as error:
+                            assert error.code == 400 and 'guard' in json.load(error)['error'], error
+                        else:
+                            raise AssertionError('daemon raced first guard installation before journal creation')
+                    assert network.routing_snapshot() == baseline
+                    assert 'velum0' not in dict(socket.if_nameindex()).values()
+                    print('PASS initial guard setup excludes TUN startup before a journal exists', flush=True)
                 result = api('connect', {'uri': f'hy2://velum-local-test@{server}:8443?sni=localhost'})
                 assert result['state'] == 'running', result
                 index = socket.if_nametoindex('velum0')

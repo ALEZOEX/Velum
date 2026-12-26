@@ -352,7 +352,7 @@ def uplink_present(policy, present):
 
 
 def hold_idle_tun(held):
-    """Keep velumd from acquiring the exclusive namespace lease during unlock."""
+    """Keep velumd from acquiring the exclusive F2 lease during guard changes."""
     try:
         private_dir(TUN_ROOT)
         folder = TUN_ROOT / ('net-' + namespace())
@@ -367,14 +367,14 @@ def hold_idle_tun(held):
         try:
             fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RuntimeError('disconnect velum0 before disabling the network lock (TUN lease in use)') from None
+            raise RuntimeError('disconnect velum0 before changing the network lock (TUN lease in use)') from None
     if any(name == 'velum0' for _, name in socket.if_nameindex()):
-        raise RuntimeError('disconnect velum0 before disabling the network lock')
+        raise RuntimeError('disconnect velum0 before changing the network lock')
     # A renamed device can outlive the daemon lease. Revoking the TUN
     # rule removes its index from the guard journal, but not its DNS routes.
     for link in ip('-d', 'link', 'show', 'type', 'tun'):
         if re.fullmatch('velum:[a-f0-9]{32}', link.get('ifalias', '')):
-            raise RuntimeError('disconnect the renamed Velum TUN before disabling the network lock')
+            raise RuntimeError('disconnect the renamed Velum TUN before changing the network lock')
 
 
 def velum_tun():
@@ -674,6 +674,8 @@ def manage_locked(args, lock, held):
             raise RuntimeError('enable requires an empty slot and set-endpoint requires an active guard')
         if any(name == 'velum0' for _, name in socket.if_nameindex()):
             raise RuntimeError('disconnect the current tunnel before changing the endpoint')
+        if args.operation != 'plan':
+            hold_idle_tun(held)
         target = endpoint(args)
         if current and (current['interface'], current['index']) != (target['interface'], target['index']):
             raise RuntimeError('uplink identity changed')
@@ -720,7 +722,7 @@ def manage_locked(args, lock, held):
             raise RuntimeError('uplink changed during preparation')
         if journal_bytes(snapshot(lock)) != journal_bytes(objects):
             raise RuntimeError('table changed during preparation, refusing operation')
-        if args.operation == 'disable':
+        if args.operation in ('enable', 'set-endpoint', 'disable'):
             hold_idle_tun(held)
         require_journal(pending)
         # One atomic batch. Deletion is by the verified table handle only.

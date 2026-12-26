@@ -390,8 +390,12 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		}
 	}
 	if tun || s.tunActive {
-		if err = checkTUNGuardBeforeTeardown(req, activeInterface, s.cmd != nil); err != nil {
-			return fmt.Errorf("TUN guard: %w", err)
+		guard, guardErr := prepareTUNGuard(opCtx, req, activeInterface, s.cmd != nil)
+		if guardErr != nil {
+			return fmt.Errorf("TUN guard: %w", guardErr)
+		}
+		if guard != nil {
+			defer guard.Close()
 		}
 	}
 	if err := opCtx.Err(); err != nil {
