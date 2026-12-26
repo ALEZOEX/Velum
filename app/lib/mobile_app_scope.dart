@@ -192,7 +192,8 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     // Keep the search and first results in view, even when the policy
     // explanation takes up most of a short screen.
     final top = settings.currentContext?.size?.height;
-    if (top != null && scroll.hasClients &&
+    if (top != null &&
+        scroll.hasClients &&
         (scroll.offset > top || searchField.text.trim().isNotEmpty)) {
       scroll.jumpTo(top.clamp(0.0, scroll.position.maxScrollExtent));
     }
@@ -331,6 +332,11 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     final count = (next.length - original.length).abs();
     if (count == 0 || next.length > limit) return;
     final outside = check == (originalMode == 'except');
+    final title = outside
+        ? 'Вне VPN?'
+        : check
+        ? 'Выбрать найденные?'
+        : 'Снять отметки?';
     final route = outside
         ? 'Эти приложения окажутся вне VPN. Трафик может идти напрямую, без правил и DNS Velum.'
         : 'Эти приложения будут использовать VPN.';
@@ -341,7 +347,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
-        title: Text(check ? 'Выбрать найденные?' : 'Снять отметки?'),
+        title: Text(title),
         content: Text(
           'Изменений по фильтру — $count. Режим «${choices[originalMode]}».\n'
           '$route\n\n$note',

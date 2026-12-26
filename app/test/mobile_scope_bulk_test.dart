@@ -169,10 +169,43 @@ void main() {
     ]);
   });
 
-  testWidgets('Removing all matches leaves an empty draft, never all apps', (t) async {
+  testWidgets('New matches do not inherit an exception after refresh', (
+    t,
+  ) async {
+    await start(t, mode: 'except');
+    await search(t, 'Chat');
+    await tap(t, select);
+    await tap(t, find.text('Выбрать'));
+    apps.add({'name': 'org.c', 'label': 'Chat', 'id': '10004:three'});
+    await tap(t, find.byTooltip('Обновить список'));
+    expect(find.text('Найдено 3'), findsOneWidget);
+    await tap(t, select);
+    expect(find.textContaining('Изменений по фильтру — 1'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(writes, isEmpty);
+    await tap(t, save);
+    expect(writes, [
+      {
+        'mode': 'except',
+        'identities': {
+          'org.mail': '10001:mail',
+          'org.a': '10002:one',
+          'org.b': '10003:two',
+        },
+      },
+    ]);
+  });
+
+  testWidgets('Removing all matches leaves an empty draft, never all apps', (
+    t,
+  ) async {
     await start(t, mode: 'except');
     await tap(t, clear);
-    expect(find.textContaining('выберите хотя бы одно приложение'), findsOneWidget);
+    expect(
+      find.textContaining('выберите хотя бы одно приложение'),
+      findsOneWidget,
+    );
     await tap(t, find.text('Снять'));
     expect(find.text('Выбрано 0 из 128'), findsOneWidget);
     expect(t.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
@@ -190,6 +223,7 @@ void main() {
     await tap(t, find.text('Выбрать'));
     expect(find.textContaining('Выбрано 3/128'), findsOneWidget);
     await tap(t, find.byTooltip('Снять отметки у найденных'));
+    expect(find.text('Вне VPN?').hitTestable(), findsOneWidget);
     await tap(t, find.text('Снять'));
     expect(find.textContaining('Выбрано 1/128'), findsOneWidget);
     expect(t.takeException(), isNull);
