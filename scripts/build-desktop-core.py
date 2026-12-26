@@ -13,6 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 WG = runpy.run_path(str(ROOT / 'scripts/wireguard_compat.py'))
+DNS = runpy.run_path(str(ROOT / 'scripts/dns_transport_compat.py'))
 BOX = 'github.com/sagernet/sing-box'
 VERSION = 'v1.12.12'
 CHECKSUM = 'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y='
@@ -79,7 +80,7 @@ def main():
                         help='Build the isolated Windows gVisor fixture without automatic firewall changes')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--output', type=Path)
-    action.add_argument('--test', action='store_true', help='Only run the native address reuse regression')
+    action.add_argument('--test', action='store_true', help='Run the WireGuard address and UDP DNS regressions')
     args = parser.parse_args()
     windows = args.target == 'windows'
     if args.wfp_lab and (not windows or not args.output or args.output.name != 'sing-box-wfp-lab.exe'):
@@ -88,6 +89,7 @@ def main():
     env = dict(ENV, GOOS=args.target)
     with tempfile.TemporaryDirectory(prefix='velum-core-') as tmp:
         box = verified_copy(Path(tmp), 'sing-box', BOX, VERSION, CHECKSUM)
+        DNS['patch_dns_transport'](box)
         if not windows:
             linux_fd_adapter(box)
         wg = patched_module(box, env, WG, 'velum-wireguard-go', 'patch_wireguard')
@@ -99,6 +101,10 @@ def main():
                             wg / 'conn/velum_addr_test.go')
             subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
                             '^TestVelumPooledDestination$', WG['MODULE'] + '/conn'],
+                           cwd=box, env=env, check=True)
+            # Run the same public transport contracts with desktop dependencies.
+            udp_tests = [ROOT / 'mobile' / name for name in ('dns_cancel_test.go', 'dns_transport_close_test.go')]
+            subprocess.run(['go', 'test', '-mod=readonly', '-count=1', *udp_tests],
                            cwd=box, env=env, check=True)
             return
         output.parent.mkdir(parents=True, exist_ok=True)

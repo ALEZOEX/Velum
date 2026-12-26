@@ -10,6 +10,7 @@ import sys
 
 
 WG = runpy.run_path(str(Path(__file__).resolve().with_name('wireguard_compat.py')))
+DNS = runpy.run_path(str(Path(__file__).resolve().with_name('dns_transport_compat.py')))
 BUILD_DIR = './.velum-android-modules'
 
 
@@ -183,6 +184,7 @@ if __name__ == '__main__':
     WG['patch_wireguard'](private_copy(WG['MODULE'], WG['VERSION'], WG['CHECKSUM']))
     box = private_copy('github.com/sagernet/sing-box', 'v1.12.12',
                        'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
+    DNS['patch_dns_transport'](box)
     endpoint = box / 'transport/wireguard/endpoint.go'
     endpoint.write_bytes(android_wireguard(endpoint.read_bytes()))
     patch('sing-tun', 'v0.7.3', 'h1:MFnAir+l24ElEyxdfwtY8mqvUUL9nPnL9TDYLkOmVes=',

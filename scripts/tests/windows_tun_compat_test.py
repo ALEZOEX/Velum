@@ -75,10 +75,13 @@ class WindowsCoreBuildTest(unittest.TestCase):
         for output, flags in [(self.lab, ['--wfp-lab']), (self.release, [])]:
             argv = ['build', '--target', 'windows', '--output', output, *flags]
             patch = mock.Mock()
+            dns_patch = mock.Mock()
             with self.subTest(output=output), mock.patch('sys.argv', argv), mock.patch.dict(
                     self.main.__globals__, verified_copy=mock.Mock(return_value=self.directory),
+                    DNS={'patch_dns_transport': dns_patch},
                     patched_module=patch), mock.patch('subprocess.run') as run, mock.patch('builtins.print'):
                 self.main()
+                dns_patch.assert_called_once_with(self.directory)
                 command, = run.call_args.args
                 self.assertIn('with_gvisor', command[command.index('-tags') + 1].split(','))
                 self.assertEqual(command[command.index('-o') + 1], output)
