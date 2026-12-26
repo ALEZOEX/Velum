@@ -6,6 +6,7 @@ in the fresh isolated AVD with the debug-only entry point described in
 test-android-subscription-https.py. Discard the lab build and AVD afterwards.
 """
 import argparse
+import base64
 import gzip
 import json
 from pathlib import Path
@@ -21,12 +22,19 @@ require, shell, snapshot = HTTPS['require'], HTTPS['shell'], HTTPS['snapshot']
 COUNT = 188
 
 
-def chunks():
+def chunks(*, encoded=False):
     rows = json.loads(X['fixture']())
     require(len(rows) == COUNT, 'Expected 188 synthetic Xray profiles')
     empty = gzip.compress(b'', mtime=0)
-    first = gzip.compress(json.dumps(rows[:2]).encode() + b'\n', mtime=0)
-    last = gzip.compress(json.dumps(rows[2:]).encode(), mtime=0)
+    left, right = (json.dumps(part).encode() for part in (rows[:2], rows[2:]))
+    if encoded:
+        # A visible padding boundary distinguishes separately encoded lists
+        # from a single Base64 document with MIME line wrapping.
+        if len(left) % 3 == 0:
+            left += b' '
+        left, right = base64.encodebytes(left), base64.encodebytes(right)
+    first = gzip.compress(left + b'\n', mtime=0)
+    last = gzip.compress(right, mtime=0)
     # End both chunks on the first byte of the next gzip magic number.
     return empty + first[:1], first[1:] + last[:1], last[1:]
 
@@ -43,7 +51,7 @@ class Members(HTTPS['Fixture']):
             return
         parts = server.steps.pop(0)
         self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Type', getattr(server, 'payload_type', 'application/json'))
         self.send_header('profile-title', HTTPS['TITLE'])
         self.send_header('Content-Encoding', 'gzip')
         self.send_header('Transfer-Encoding', 'chunked')
@@ -59,7 +67,10 @@ class Members(HTTPS['Fixture']):
 
 def run(args):
     HTTPS['install_lab'](args)
-    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[chunks()]) as server:
+    encoded = args.base64_sections
+    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[chunks(encoded=encoded)]) as server:
+        if encoded:
+            server.payload_type = 'text/plain'
         server.RequestHandlerClass = Members
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
         HTTPS['import_url']()
@@ -75,7 +86,8 @@ def run(args):
         require(snapshot(COUNT - 1, COUNT) == saved, 'Restart changed subscription data')
         UPGRADE['guard'](installed=True)
         REVIEW['consumed'](server)
-    print('PASS chunked HTTPS gzip (empty + 2 + 186), 188 profiles and last XHTTP '
+    kind = 'Base64 sections' if encoded else 'JSON'
+    print(f'PASS chunked HTTPS gzip (empty + 2 + 186), {kind}, 188 profiles and last XHTTP '
           'selection by SNI retained after restart', flush=True)
 
 
@@ -83,6 +95,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--apk', type=Path, required=True)
+    parser.add_argument('--base64-sections', action='store_true')
     try:
         run(parser.parse_args())
     except LAB['Failure'] as error:

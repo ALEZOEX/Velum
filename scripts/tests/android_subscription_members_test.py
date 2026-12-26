@@ -1,5 +1,6 @@
 """Offline checks for the chunked Android HTTPS gzip lab."""
 from argparse import Namespace
+import base64
 from contextlib import contextmanager
 import gzip
 import http.client
@@ -73,9 +74,22 @@ class MembersTests(unittest.TestCase):
         self.assertEqual(self.request().status, 200)
         self.assertEqual(self.request().status, 400)
 
+    def test_folded_base64_documents_keep_a_visible_boundary(self):
+        self.server.steps = [lab.chunks(encoded=True)]
+        self.server.payload_type = 'text/plain'
+        response = self.request()
+        self.assertEqual(response.getheader('Content-Type'), 'text/plain')
+        sections = gzip.decompress(response.read()).strip().split(b'\n\n')
+        self.assertEqual(len(sections), 2)
+        self.assertTrue(sections[0].endswith(b'='))
+        rows = [json.loads(base64.b64decode(b''.join(part.splitlines()), validate=True))
+                for part in sections]
+        self.assertEqual(list(map(len, rows)), [2, 186])
+        self.assertEqual(rows[0] + rows[1], json.loads(lab.X['fixture']()))
+
     def test_requires_disposable(self):
         with self.assertRaisesRegex(Failure, 'disposable'):
-            lab.run(Namespace(disposable=False))
+            lab.run(Namespace(disposable=False, base64_sections=False))
 
     @contextmanager
     def provider(self, agent, *, steps):
@@ -100,7 +114,7 @@ class MembersTests(unittest.TestCase):
                 patch.dict(lab.UPGRADE, guard=Mock(), launch=launch), \
                 patch.dict(lab.HTTPS, install_lab=Mock(), local_provider=self.provider,
                            import_url=import_url):
-            lab.run(Namespace(disposable=True))
+            lab.run(Namespace(disposable=True, base64_sections=False))
         self.assertFalse(states)
         shell.assert_any_call('input text front188.invalid && input keyevent ENTER')
         ui.assert_any_call('Профилей 1 из 188')
