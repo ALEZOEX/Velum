@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
+import 'package:velum/mobile_servers.dart';
+import 'package:velum/subscription_review_dialog.dart';
 
 const _url = 'https://feed.invalid/list';
 
@@ -65,6 +68,86 @@ String _link(int index) {
 }
 
 void main() {
+  testWidgets('Mixed preview counts agree with the saved subscription card', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync('velum-counts-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    const source = Subscription(id: 'mixed', title: 'Mixed', url: _url);
+    final client = VelumClient.android(
+      directory: directory,
+      request: (_, _) => fail('Unexpected platform call'),
+    )..subscriptions.add(source);
+    addTearDown(client.dispose);
+
+    // Label-only variants count separately. Transport names in labels and
+    // repeated endpoints do not change the transport or add an explicit SNI.
+    final rows = [
+      for (var i = 0; i < 180; i++)
+        if (i < 90)
+          _link(i).replaceFirst('type=xhttp', 'type=tcp')
+        else
+          _link(i),
+      for (final port in [1080, 1081, 1082, 1083])
+        'socks5://proxy.invalid:$port#Telegram-XHTTP',
+      'https://proxy.invalid:443#Telegram-SNI',
+      'http://proxy.invalid:8080#Telegram-TCP',
+    ];
+    final body = [...rows, rows.first, rows.last].join('\n');
+    final review = (await tester.runAsync(
+      () => HttpOverrides.runZoned(
+        () => client.previewSubscription(source),
+        createHttpClient: (_) => _Http(body),
+      ),
+    ))!;
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final dialog = showSubscriptionReview(
+      tester.element(find.byType(Scaffold)),
+      customAgent: false,
+      fetch: (_) async => review,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Проверить'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining(
+        'Ранее — 0 · Получено — 188\n'
+        'К импорту — 186 · Дубликаты — 2\n'
+        'С SNI — 180\n'
+        'TCP — 96 · XHTTP — 90\n',
+      ),
+      findsOneWidget,
+    );
+    expect(client.profiles, isEmpty);
+    // The approval writes the reviewed rows to the temporary directory.
+    final save = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Сохранить'),
+    );
+    await tester.runAsync(() async => save.onPressed!());
+    expect(await dialog, isTrue);
+    await tester.pumpAndSettle();
+    expect(client.profiles.map((profile) => profile.uri), rows);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MobileSubscriptions(
+            client: client,
+            onImport: () => fail('Unexpected import'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Серверы · 186'), findsOneWidget);
+    expect(
+      find.text(
+        'Распознано записей в ответе провайдера · 188\n'
+        'Импортировано 186. Пропущено дублей 2.',
+      ),
+      findsOneWidget,
+    );
+  });
+
   test(
     'Shared endpoints retain 188 identities through refresh and restart',
     () async {
