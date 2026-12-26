@@ -604,9 +604,23 @@ python3 -IB scripts/test-android-signed-subscription.py --disposable \
   --previous "$alpha5" --apk "$candidate"
 ```
 
-Для локальной сборки `0.1.0-alpha.6-preview.1` добавьте `--preview` к
-командам для подписанного APK. Проверяется код x86_64 19000 вместо
-24000 для alpha.6. Это позволяет обновить preview до alpha.6.
+Для локальной сборки добавьте к подписанным сценариям флаг нужной версии.
+Код x86_64 для `--preview` равен 19000, для `--preview 2` — 19001,
+для `--preview 3` — 19002. Без флага ожидается alpha.6 с кодом 24000.
+Для проверки обновления между двумя локальными версиями есть отдельный
+скрипт. Без флага он проверяет переход с первой на вторую версию.
+
+```bash
+python3 -IB scripts/test-android-signed-refresh.py --disposable \
+  --previous "$preview2" --apk "$preview3" --preview 3
+python3 -IB scripts/test-android-signed-sections.py --disposable \
+  --previous "$alpha5" --apk "$preview3" --preview 3
+```
+
+Для каждой команды нужен свежий AVD. Вторая команда использует alpha.5
+для сверки сертификата. Она импортирует две отдельные секции Base64
+через DocumentsUI, выбирает последний XHTTP среди 188 профилей по группе
+и SNI и проверяет результат после перезапуска.
 
 Для следующих проверок интерфейса нужен обычный debug APK
 и тот же `aapt`, что и для [обновления](#обновление-с-сохранением-данных).
@@ -657,6 +671,16 @@ python3 -IB scripts/test-android-signed-geo.py --disposable \
   --previous "$alpha5" --apk "$candidate" --catalog "$snapshot" --bundle "$bundle"
 ```
 
+В обратном порядке сначала откройте профиль пяти игровых сервисов. На
+чистом AVD тест должен увидеть запрос ровно шести зависимостей. После
+установки 45 наборов он продолжает импорт без повторного выбора файла.
+Сохранённый профиль должен оставаться неактивным до явного выбора.
+
+```bash
+python3 -IB scripts/test-android-signed-geo-resume.py --disposable \
+  --previous "$alpha5" --apk "$preview3" --preview 3 --catalog "$snapshot" --bundle "$bundle"
+```
+
 На новом AVD с прямым IPv4 и IPv6 используйте исходную пару файлов
 из `$cache`. Скрипт проверяет блокировку адресов GeoIP и совпадений
 GeoSite по DNS и HTTP Host вместе с контрольными запросами. Флаг
@@ -693,6 +717,9 @@ python3 -IB scripts/check-android-apk.py "$lab"
 ```bash
 python3 -IB scripts/test-android-subscription-https.py --disposable --apk "$lab"
 python3 -IB scripts/test-android-subscription-https.py --disposable --apk "$lab" --custom-agent
+python3 -IB scripts/test-android-subscription-members.py --disposable --apk "$lab"
+python3 -IB scripts/test-android-subscription-members.py --disposable --apk "$lab" --base64-sections
+python3 -IB scripts/test-android-subscription-truncated.py --disposable --apk "$lab"
 ```
 
 Сервер слушает только loopback стенда. Одноразовый сертификат записывается
@@ -701,6 +728,11 @@ python3 -IB scripts/test-android-subscription-https.py --disposable --apk "$lab"
 поиск последнего сервера по SNI и сохранение последней успешной версии
 после перезапуска и HTTP 503. Вариант `--custom-agent` вводит `Fixture/1.0`
 в форме и требует ровно этот заголовок во всех трёх запросах.
+
+Два запуска `subscription-members` разделяют заголовки gzip между частями
+HTTP-ответа. Вариант `--base64-sections` раздельно кодирует массивы из 2
+и 186 профилей. В случае обрыва `subscription-truncated` требует сохранить
+прежние 188 профилей и выбор сервера, затем принять целый ответ.
 
 На новом AVD проверьте предварительный просмотр подписки.
 
