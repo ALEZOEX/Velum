@@ -295,6 +295,30 @@ def check_stalled_core(daemon):
     print('PASS client SIGSTOP: direct TCP/8080 and UDP/53 blocked v4/v6, SIGCONT: queued UDP, HTTP4/6, DNS, same TUN', flush=True)
 
 
+def check_renamed_tun_unlock(journal):
+    """A closed lease or revoked selection need not mean the last TUN FD closed."""
+    require_lab()
+    network.require_isolation(is_peer=False)
+    session = json.loads(journal.read_bytes())['active']['policy']['tun']['session']
+    assert system_guard('revoke-tun')['state'] == 'locked'
+    assert 'velum0' not in dict(socket.if_nameindex()).values()
+    with open('/dev/net/tun', 'r+b', buffering=0) as tun:
+        # Exclusive, nonpersistent device. The namespace and the FD, never
+        # deletion by name, bound the lifetime of this test device.
+        fcntl.ioctl(tun, 0x400454CA, struct.pack('=16sH22x', b'velum0', 0x0001 | 0x1000 | 0x8000))
+        idx = socket.if_nametoindex('velum0')
+        run('ip', 'link', 'set', 'dev', 'velum0', 'alias', 'velum:' + session)
+        run('ip', 'link', 'set', 'dev', 'velum0', 'name', 'lab-renamed')
+        assert socket.if_nametoindex('lab-renamed') == idx
+        before = journal.read_bytes(), table(SYSTEM_TABLE)
+        system_guard('disable', reject=True)
+        assert before == (journal.read_bytes(), table(SYSTEM_TABLE))
+        check_forced_uplink()
+        assert socket.if_nametoindex('lab-renamed') == idx
+    assert idx not in dict(socket.if_nameindex())
+    print('PASS renamed TUN after F2 lease release and revocation inhibits unlock', flush=True)
+
+
 def check_reused_tun(index):
     require_lab()
     network.require_isolation(is_peer=False)
@@ -694,6 +718,7 @@ def check_system_guard(start_daemon, api, established, baseline):
         finally:
             network.stop(daemon)
         print(f'PASS administrator CLI: {server}, TUN ownership, HTTP4/6, DNS, daemon SIGKILL', flush=True)
+    check_renamed_tun_unlock(journal)
     ctl('disable', crash='before')
     assert ctl('recover')['state'] == 'locked'
     ctl('disable', crash='after')
