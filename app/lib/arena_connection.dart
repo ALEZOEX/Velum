@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'client.dart';
 import 'arena_icons.dart';
 import 'arena_orb.dart';
+import 'arena_traffic.dart';
 import 'rotating_refresh.dart';
 import 'network_mode_control.dart';
 
@@ -912,35 +913,11 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     );
   }
 
-  Widget _rate(String glyph, String direction, int value) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Semantics(
-        label: direction,
-        child: ArenaGlyph(glyph, color: acid, size: 14),
-      ),
-      const SizedBox(width: 4),
-      label('${arenaBytes(value)}/с', color: acid),
-    ],
-  );
-
   Widget _orb() => Column(
     children: [
       const SizedBox(height: 4),
       if (running) ...[
-        Wrap(
-          spacing: 24,
-          runSpacing: 8,
-          alignment: WrapAlignment.center,
-          children: [
-            if (client.uploadRate case final int value)
-              _rate('ArrowUp', 'Отправка', value),
-            if (client.status['uptimeSeconds'] != null)
-              label(arenaDuration(client.uptimeSeconds)),
-            if (client.downloadRate case final int value)
-              _rate('ArrowDown', 'Приём', value),
-          ],
-        ),
+        ArenaTraffic(client: client),
         const SizedBox(height: 12),
       ],
       Semantics(
