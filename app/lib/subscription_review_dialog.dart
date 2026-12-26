@@ -166,6 +166,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
         if (!didPop) _cancel();
       },
       child: Dialog(
+        // Let EditableText scroll the caret using the final keyboard inset.
+        insetAnimationDuration: Duration.zero,
         insetPadding: const EdgeInsets.all(16),
         child: SizedBox(
           width: 440,
