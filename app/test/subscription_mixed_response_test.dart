@@ -52,12 +52,17 @@ class _Http extends Fake implements HttpClient {
   void close({bool force = false}) {}
 }
 
-Map<String, Object> _group(int i, {bool shared = true, String? tcpTag}) => {
+Map<String, Object> _group(
+  int i, {
+  bool shared = true,
+  String? tcpTag,
+  String xhttpTag = 'XHTTP',
+}) => {
   i.isEven ? 'remarks' : 'name': 'Узел-$i',
   'outbounds': [
     for (final transport in ['tcp', 'xhttp'])
       {
-        'tag': transport == 'tcp' ? tcpTag ?? 'TCP' : 'XHTTP',
+        'tag': transport == 'tcp' ? tcpTag ?? 'TCP' : xhttpTag,
         'protocol': 'vless',
         'settings': {
           'address': shared ? '192.0.2.1' : '192.0.2.${i + 1}',
@@ -75,6 +80,35 @@ Map<String, Object> _group(int i, {bool shared = true, String? tcpTag}) => {
 };
 
 void main() {
+  test('JSON Lines qualify repeated tags across the entire feed', () {
+    const tag = 'XHTTP %2F + 東京';
+    final groups = [
+      for (var i = 0; i < 94; i++)
+        _group(i, xhttpTag: tag)
+          ..[i.isEven ? 'remarks' : 'name'] = 'Узел $i 10%',
+    ];
+    final expected = [
+      for (var i = 0; i < 94; i++) ...[
+        'Узел $i 10% · TCP',
+        'Узел $i 10% · $tag',
+      ],
+    ];
+    final lines = groups.map(jsonEncode).join('\r\n');
+    final flat = parseSubscription(jsonEncode(groups), subscriptionId: 'test');
+    expect(flat.profiles.map((p) => p.name), expected);
+    expect(flat.profiles.map((p) => p.id).toSet(), hasLength(188));
+    for (final (body, received) in [
+      (lines, 188),
+      (base64.encode(utf8.encode(lines)), 188),
+      ('$lines\n${jsonEncode(groups.first)}', 190),
+    ]) {
+      final result = parseSubscription(body, subscriptionId: 'test');
+      expect(result.received, received);
+      expect(result.profiles.map((p) => p.name), expected);
+      expect(result.profiles.map((p) => p.id), flat.profiles.map((p) => p.id));
+    }
+  });
+
   test('Generated labels cannot hide literal provider tags', () {
     final groups = [_group(0), _group(1), _group(2, tcpTag: 'Узел-0 · TCP')];
     for (final rows in [groups, groups.reversed.toList()]) {
