@@ -12,6 +12,7 @@ class _Catalog {
   final first = Completer<void>();
   final installed = {'geoip:local'};
   String? conflict;
+  String? failInstall;
 
   Future<Map<String, dynamic>> request(
     String method,
@@ -21,6 +22,7 @@ class _Catalog {
     final id = body?['id'] as String?;
     calls.add(id);
     if (id == 'geoip:ru') await first.future;
+    if (id != null && id == failInstall) return {'error': 'download'};
     if (id != null) installed.add(id);
     return {
       'entries': [
@@ -134,6 +136,74 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('empty search keeps hidden choices and allows cancellation', (
+    tester,
+  ) async {
+    final catalog = _Catalog();
+    await catalog.open(tester);
+    await tester.drag(find.byType(ListView), const Offset(0, 400));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'missing');
+    await tester.pumpAndSettle();
+    expect(find.text('Все наборы · найдено 0 из 3'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    await tap(tester, 'Скачать выбранные (1)');
+    expect(
+      find.textContaining('GeoIP · ru · Скачать · 100 байт'),
+      findsOneWidget,
+    );
+    await tap(tester, 'Отмена');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Очистить поиск'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.widgetWithText(CheckboxListTile, 'GeoIP · ru'),
+          )
+          .value,
+      isTrue,
+    );
+    await tester.enterText(find.byType(TextField), 'missing');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Отменить выбор'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Выбрать наборы'), findsOneWidget);
+    expect(catalog.calls, [null]);
+  });
+
+  testWidgets(
+    'after a partial failure only the failed download can be retried',
+    (tester) async {
+      final catalog = _Catalog()..failInstall = 'geoip:ru';
+      await catalog.open(tester);
+      await tap(tester, 'GeoSite · ru');
+      await tap(tester, 'Скачать выбранные (2)');
+      await tap(tester, 'Скачать наборы');
+      catalog.first.complete();
+      await tester.pumpAndSettle();
+      expect(catalog.calls, [null, 'geoip:ru', null, 'geosite:ru']);
+      expect(
+        find.textContaining('GeoIP · ru — Не удалось скачать'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('GeoSite · ru — установлен и проверен.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip('Выбрать наборы'));
+      await tester.pumpAndSettle();
+      expect(find.text('GeoSite · ru'), findsNothing);
+      catalog.failInstall = null;
+      await tap(tester, 'GeoIP · ru');
+      await tap(tester, 'Скачать выбранные (1)');
+      await tap(tester, 'Скачать наборы');
+      await tester.pumpAndSettle();
+      expect(catalog.calls, [null, 'geoip:ru', null, 'geosite:ru', 'geoip:ru']);
+      expect(find.text('GeoIP · ru — установлен и проверен.'), findsOneWidget);
+    },
+  );
 
   testWidgets('exiting selection clears choices without downloading', (
     tester,
