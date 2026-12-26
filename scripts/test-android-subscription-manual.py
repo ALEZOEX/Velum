@@ -29,6 +29,14 @@ def fetch(server, small, button):
     tap(button)
 
 
+def confirmation(server, expected):
+    tap(control('Сохранить'))
+    control('Заменить список серверов?')
+    control(f'Было {COUNT}, останется 2.')
+    consumed(server)
+    require(snapshot(COUNT - 1, COUNT, ERROR) == expected, 'Confirmation modified subscription')
+
+
 def review(server, small, expected, *, save):
     HTTPS['wait_subscription'](COUNT)
     control(SCHEDULE['NOTICE'])
@@ -40,7 +48,16 @@ def review(server, small, expected, *, save):
     control('После сохранения серверов станет меньше — 2 вместо 188.')
     consumed(server)
     require(snapshot(COUNT - 1, COUNT, ERROR) == expected, 'Preview modified subscription')
-    tap(control('Сохранить' if save else 'Отмена'))
+    if save:
+        confirmation(server, expected)
+        tap(control('Вернуться'))
+        control('После сохранения серверов станет меньше — 2 вместо 188.')
+        consumed(server)
+        require(snapshot(COUNT - 1, COUNT, ERROR) == expected, 'Return modified subscription')
+        confirmation(server, expected)
+        tap(control('Заменить список'))
+    else:
+        tap(control('Отмена'))
     HTTPS['wait_subscription'](2 if save else COUNT)
     if not save:
         control(SCHEDULE['NOTICE'])
