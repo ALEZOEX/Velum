@@ -299,9 +299,7 @@ class VelumClient extends ChangeNotifier {
     try {
       final response = await _request(
         data == null ? 'geodata' : 'geodata/import',
-        install == null
-            ? null
-            : {'id': install, if (data != null) 'data': data},
+        install == null ? null : {'id': install, 'data': ?data},
       ).timeout(const Duration(seconds: 25));
       if ((androidVpn || expected != null) && response.containsKey('error')) {
         failure = switch (response['error']) {
