@@ -4,6 +4,7 @@ import 'client.dart';
 import 'geo_file_picker.dart';
 import 'live_routes.dart';
 import 'route_catalog_page.dart';
+import 'route_dataset.dart';
 import 'route_dialogs.dart';
 import 'route_exchange.dart';
 import 'route_feeds.dart';
@@ -521,7 +522,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
   }
 
   // Diagnose only. Never return a profile validated against uninstalled data.
-  List<String> _missingFileDatasets(String text) {
+  List<RouteDataset> _missingFileDatasets(String text) {
     final entries = client.datasets;
     if (!entries.any((entry) => !entry.installed && entry.canInstall)) {
       return [];
@@ -545,7 +546,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       };
       return [
         for (final entry in entries)
-          if (!entry.installed && ids.contains(entry.id)) entry.title,
+          if (!entry.installed && ids.contains(entry.id)) entry,
       ];
     } on FormatException {
       return [];
@@ -665,7 +666,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             context,
             'Нужны геобазы',
             'Профиль не импортирован. Активный профиль не изменён.\n\n'
-            '${missing.join("\n")}\n\n'
+            '${missing.map((entry) => entry.title).join("\n")}\n\n'
             'В разделе «Геобазы» скачайте эти наборы или выберите '
             '«Импорт геобаз из файла». Затем повторите импорт профиля.',
             'Открыть геобазы',
@@ -674,7 +675,10 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             await Navigator.push(
               context,
               MaterialPageRoute<void>(
-                builder: (_) => RouteCatalogPage(client: owner),
+                builder: (_) => RouteCatalogPage(
+                  client: owner,
+                  importIds: missing.map((entry) => entry.id).toSet(),
+                ),
               ),
             );
           }
