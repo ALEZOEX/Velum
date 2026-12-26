@@ -10,6 +10,7 @@ Direct routing is witnessed by an outbound SYN, never by external connectivity.
 Use --require-ipv6-direct on a dual-stack AVD to require both SYNs.
 """
 import argparse
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
@@ -194,17 +195,25 @@ def control(*names, edit=False):
     raise vpn.Failure('Missing scope control ' + names[0])
 
 
-def set_exclusion(exclude, uid):
+def find_probe():
+    vpn.tap(control('Имя или пакет', edit=True))
+    vpn.shell('input text scopelab && input keyevent ENTER')
+    return control('Velum Scope Lab', probe.PACKAGE)
+
+
+def save_exclusion(exclude):
     vpn.tap(vpn.wait_ui('Настройки', 'Подключить VPN', unique=True))
     vpn.tap(vpn.wait_ui('Приложения VPN', unique=True))
     vpn.tap(control(ALL if exclude else EXCEPT))
     vpn.tap(control(EXCEPT if exclude else ALL))
     if exclude:
-        vpn.tap(control('Имя или пакет', edit=True))
-        vpn.shell('input text scopelab && input keyevent ENTER')
-        vpn.tap(control('Velum Scope Lab', probe.PACKAGE))
+        vpn.tap(find_probe())
     vpn.tap(vpn.wait_ui('Сохранить', unique=True))
     vpn.wait_ui('Приложения VPN', 'Настройки')
+
+
+def set_exclusion(exclude, uid):
+    save_exclusion(exclude)
     saved = json.loads(vpn.shell('run-as app.velum cat no_backup/vpn-apps-v1.json'))
     ids = saved['identities']
     require(saved['mode'] == ('except' if exclude else 'all')
@@ -234,7 +243,17 @@ def probe_uid():
     return match[1]
 
 
-def exercise(server, stream, uid, *, require_ipv6_direct=False):
+@contextmanager
+def debug_session(phase, uid):
+    if phase != 'initial':
+        set_exclusion(phase == 'excluded', uid)
+    connect(phase == 'initial')
+    yield
+    vpn.tap(vpn.wait_ui('Отключить VPN'))
+    vpn.wait_ui('VPN выключен', 'Подключить VPN')
+
+
+def exercise(server, stream, uid, *, require_ipv6_direct=False, session=debug_session):
     def verify_direct(ports, phase, controls=()):
         observed = boundary(stream, controls=controls)
         if phase in ('initial', 'restored'):
@@ -273,15 +292,11 @@ def exercise(server, stream, uid, *, require_ipv6_direct=False):
     total = 0
     for phase in ('initial', 'excluded', 'restored'):
         excluded = phase == 'excluded'
-        if phase != 'initial':
-            set_exclusion(excluded, uid)
-        connect(phase == 'initial')
-        start = shell_control()[-1]
-        ports = check(not excluded)
-        vpn.active('VelumLab')
-        end = shell_control()[0]
-        vpn.tap(vpn.wait_ui('Отключить VPN'))
-        vpn.wait_ui('VPN выключен', 'Подключить VPN')
+        with session(phase, uid):
+            start = shell_control()[-1]
+            ports = check(not excluded)
+            vpn.active('VelumLab')
+            end = shell_control()[0]
         verify_direct(ports, phase, (start, end))
         total += 4 if excluded else 6
         require(len(server.hits) == total, 'Unexpected late SOCKS traffic')
@@ -289,6 +304,21 @@ def exercise(server, stream, uid, *, require_ipv6_direct=False):
         print(f'PASS {phase} direct {families} SYN={excluded}, shell via SOCKS5', flush=True)
     if not require_ipv6_direct:
         print('UNVERIFIED direct IPv6 (use --require-ipv6-direct)', flush=True)
+
+
+@contextmanager
+def capture(pcap):
+    require(pcap.is_file(), 'Expected an emulator capture file')
+    with pcap.open('rb') as stream, peer.Server(peer.SOCKS, Observer) as server:
+        server.nonce = secrets.token_hex(16).encode()
+        server.hits = []
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server, stream
+        finally:
+            server.shutdown()
+            worker.join()
 
 
 def run(args):
@@ -299,12 +329,7 @@ def run(args):
             and vpn.shell('am get-current-user').strip() == b'0'
             and vpn.shell('id -u').strip() == b'2000', 'Expected Android 14 x86_64 shell, user 0')
     uid = probe_uid()
-    require(args.pcap.is_file(), 'Expected an emulator capture file')
-    with args.pcap.open('rb') as stream, peer.Server(peer.SOCKS, Observer) as server:
-        server.nonce = secrets.token_hex(16).encode()
-        server.hits = []
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
+    with capture(args.pcap) as (server, stream):
         original = vpn.exercise
         try:
             # Keep the existing install guards, synthetic profile and cleanup.
@@ -314,8 +339,6 @@ def run(args):
                                        wifi_cycle=False, cellular_cycle=False))
         finally:
             vpn.exercise = original
-            server.shutdown()
-            worker.join()
 
 
 if __name__ == '__main__':
