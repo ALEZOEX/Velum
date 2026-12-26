@@ -23,6 +23,17 @@ DOMAINS = {
 TARGETS = {peer.IPV4, peer.IPV6, *DOMAINS}
 for addresses in DOMAINS.values():
     TARGETS.update(addresses)
+
+
+def enable_geo():
+    # Synthetic replies only. Never resolve these names outside the peer.
+    for number, name in enumerate(('store.epicgames.com', 'epicgames-download1.akamaized.net',
+                                   'fakeepicgames.com'), 14):
+        DOMAINS[name] = (f'198.51.100.{number}', f'2001:db8::{number}')
+        TARGETS.add(name)
+        TARGETS.update(DOMAINS[name])
+
+
 DNS = ('192.0.2.53', 53)
 LIMIT = 4096
 

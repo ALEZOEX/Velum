@@ -1,11 +1,14 @@
 """Offline route observer tests. No SDK, adb, emulator or network access."""
 from collections import Counter
 from contextlib import nullcontext, redirect_stdout
+import hashlib
 import importlib.util
 from io import BytesIO, StringIO
 import ipaddress
 from pathlib import Path
+import runpy
 import struct
+import tempfile
 import subprocess
 import threading
 from types import SimpleNamespace
@@ -53,6 +56,53 @@ class RoutesTest(unittest.TestCase):
             ('cidr', 'block'), ('port', 'block'), ('ip', 'direct'), ('ip', 'direct')])
         self.assertEqual([r['value'] for r in settings['rules'] if r['action'] == 'direct'], list(SINKS))
 
+    def test_geo_files_only_from_pinned_cache(self):
+        with self.assertRaises(Failure):
+            routes.geo_files(Path('.'))
+        data = b'fixture'
+        digest = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(routes, 'GEO', {'test': (digest, len(data))}):
+            root = Path(tmp)
+            path = root / (digest + '.json')
+            with self.assertRaises(Failure):
+                routes.geo_files(root)
+            for bad in (b'', data + b'!', data.upper()):
+                path.write_bytes(bad)
+                with self.assertRaises(Failure):
+                    routes.geo_files(root)
+            path.write_bytes(data)
+            self.assertEqual(routes.geo_files(root), {path.name: data})
+            path.rename(root / 'other')
+            path.symlink_to(root / 'other')
+            with self.assertRaises(Failure):
+                routes.geo_files(root)
+
+    def test_geo_private_write_checks_readback(self):
+        data = b'fixture'
+        name = hashlib.sha256(data).hexdigest() + '.json'
+        with patch.object(routes, 'shell', side_effect=[b'', b'', data]) as shell:
+            routes.install_geo({name: data})
+            mkdir, write, read = shell.call_args_list
+            self.assertIn('umask 077; mkdir -p no_backup && mkdir no_backup/geo', mkdir.args[0])
+            self.assertEqual(write.args, (f"run-as app.velum sh -c 'umask 077; cat >no_backup/geo/{name}'",))
+            self.assertEqual(write.kwargs['data'], data)
+            self.assertEqual(read.args, (f'run-as app.velum cat no_backup/geo/{name}',))
+        with patch.object(routes, 'shell', return_value=b''), self.assertRaises(Failure):
+            routes.install_geo({name: data})
+
+    def test_geo_requires_verified_install(self):
+        args = SimpleNamespace(disposable=True, apk=Path(__file__), ndk=Path('.'), geo_dir=Path('/cache'))
+        peer = dict(TARGETS=set(), enable_geo=Mock(), route_peer=lambda: nullcontext(Counter))
+        with (patch.dict(routes.PREP, guard=Mock(), check_apk=Mock()),
+              patch.dict(routes.LAB, adb=Mock(return_value=b'Success\n')),
+              patch.object(routes, 'shell', return_value=b'') as shell,
+              patch.object(routes.runpy, 'run_path', return_value=peer),
+              patch.object(routes.subprocess, 'run'),
+              patch.object(routes, 'geo_files', return_value={'file': b'data'}),
+              self.assertRaisesRegex(Failure, 'fresh Velum installation')):
+            routes.run(args)
+        shell.assert_called_once_with('pm list packages -3 -u')
+
     def test_refused_is_specific_and_correlated(self):
         query = routes.dns_query('sub.route.test', 28)
         valid = response(query, None)
@@ -79,24 +129,32 @@ class RoutesTest(unittest.TestCase):
             with self.assertRaises(Failure):
                 routes.witness(observed.copy, {key}, blocked, lambda: observed.update(delta))
 
-    def exercise(self, rules, denial=b'RESET\n', leak=False):
+    def exercise(self, rules, denial=b'RESET\n', leak=False, geo=False, geo_leak=False):
+        domains = DOMAINS
+        blocked_names = {'sub.route.test'}
+        if geo:
+            peer = runpy.run_path(str(routes.HERE / 'test-android-route-peer.py'))
+            peer['enable_geo']()
+            domains = peer['DOMAINS']
+            blocked_names.update(('store.epicgames.com', 'epicgames-download1.akamaized.net'))
         observed = Counter()
 
         def exchange(protocol, address, port, data):
             if port == 53:
                 self.assertEqual((protocol, address), ('UDP', '172.28.0.2'))
-                name = next(name for name in DOMAINS if routes.dns_query(name, 1)[12:-4] == data[12:-4])
-                if rules and name == 'sub.route.test':
+                name = next(name for name in domains if routes.dns_query(name, 1)[12:-4] == data[12:-4])
+                if rules and name in blocked_names:
                     return response(data, None)
                 kind = {1: 'A', 28: 'AAAA'}[int.from_bytes(data[-4:-2], 'big')]
                 observed[kind, name] += 1
-                return response(data, DOMAINS[name][int(kind == 'AAAA')])
+                return response(data, domains[name][int(kind == 'AAAA')])
             if rules and address in SINKS and port == 18080:
                 return b'DATA\n' + SINKS[address] + data
-            deny = protocol == 'TCP' and (port == 18081 or b'Host: sub.route.test' in data or
+            host = data.split(b'Host: ')[-1].split(b'\r\n')[0].decode()
+            deny = protocol == 'TCP' and (port == 18081 or host in blocked_names or
                     (address in ('198.51.100.10', '2001:db8::10') and b'Host: route.test' not in data))
             if rules and deny:
-                if leak:
+                if leak or (geo_leak and host == 'store.epicgames.com'):
                     observed[protocol, address, port] += 1
                 if isinstance(denial, Exception):
                     raise denial
@@ -105,8 +163,23 @@ class RoutesTest(unittest.TestCase):
             return b'DATA\n' + data
 
         with patch.object(routes, 'exchange', exchange), redirect_stdout(StringIO()):
-            routes.traffic(observed.copy, DOMAINS, rules, SINKS)
+            routes.traffic(observed.copy, domains, rules, SINKS, geo)
         return observed
+
+    def test_geo_match_and_lookalike_with_proxy_controls(self):
+        self.assertEqual(routes.profile(False, True)['settings']['rules'], [])
+        self.assertEqual(routes.profile(True, True)['settings']['rules'], routes.RULES + [
+            {'type': 'geoip', 'value': 'ru', 'action': 'block'},
+            {'type': 'geosite', 'value': 'epicgames', 'action': 'block'}])
+        before, after = self.exercise(False, geo=True), self.exercise(True, geo=True)
+        for address, kind in zip(DOMAINS['other.test'], ('A', 'AAAA')):
+            for name in ('store.epicgames.com', 'epicgames-download1.akamaized.net'):
+                self.assertEqual((before[kind, name], after[kind, name]), (1, 0))
+            self.assertEqual(after[kind, 'fakeepicgames.com'], 1)
+            key = ('TCP', address, 18080)
+            self.assertEqual((before[key], after[key]), (8, 5))
+        with self.assertRaisesRegex(Failure, 'peer counters'):
+            self.exercise(True, geo=True, geo_leak=True)
 
     def test_same_probes_before_and_after_policy(self):
         global_hits, rules_hits = self.exercise(False), self.exercise(True, b'EOF\n')
@@ -170,7 +243,7 @@ class RoutesTest(unittest.TestCase):
 
     def test_direct_accept_on_blocked_port_fails_even_after_eof(self):
         adb = Mock(return_value=b'Success\n')
-        args = SimpleNamespace(disposable=True, apk=Path(__file__), ndk=Path('.'))
+        args = SimpleNamespace(disposable=True, apk=Path(__file__), ndk=Path('.'), geo_dir=None)
         blocked = []
 
         def sink(address, isolated, port=18080):
@@ -179,7 +252,8 @@ class RoutesTest(unittest.TestCase):
                 blocked.append(server)
             return nullcontext(server)
 
-        def phase(snapshot, domains, rules, sinks):
+        def phase(snapshot, domains, rules, sinks, geo):
+            self.assertFalse(geo)
             self.assertEqual(sinks, SINKS)
             if rules:
                 blocked[-1].accepted.set()
