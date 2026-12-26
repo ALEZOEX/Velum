@@ -167,13 +167,56 @@ void main() {
     expect(find.text('Лучший пинг TCP · 12 мс · East slow'), findsOneWidget);
   });
 
+  testWidgets('cached WireGuard time cannot outrank a TCP reply', (
+    tester,
+  ) async {
+    client.profiles
+      ..clear()
+      ..addAll([
+        const Profile(
+          'wireguard://192.0.2.1:443/QQ',
+          'Tunnel',
+          id: 'wg',
+          favorite: true,
+          latencyMs: 1,
+        ),
+        const Profile(
+          'socks5://192.0.2.1:443',
+          'Proxy',
+          id: 'tcp',
+          favorite: true,
+          latencyMs: 25,
+        ),
+      ]);
+    await mount(tester);
+    await tester.tap(find.text('Избранное'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Сортировка'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('Proxy')).dy,
+      lessThan(tester.getTopLeft(find.text('Tunnel')).dy),
+    );
+    expect(find.text('1 мс'), findsNothing);
+    await tester.tap(probe);
+    await tester.pump();
+    expect(client.batches.single, [1]);
+    client.replies.complete({1: 20});
+    await tester.pumpAndSettle();
+    expect(find.text('Лучший пинг TCP · 20 мс · Proxy'), findsOneWidget);
+    expect(client.activations, isEmpty);
+  });
+
   testWidgets('empty and UDP-only filters cannot start probes', (tester) async {
     await mount(tester);
     for (final query in ['udp', 'nothing']) {
       await tester.enterText(field, query);
       await tester.pumpAndSettle();
       expect(find.text('1 мс'), findsNothing);
-      await tester.tap(find.byTooltip('Нет серверов для проверки TCP').first);
+      final tooltip = query == 'udp'
+          ? 'Серверы используют UDP и пропускаются при проверке TCP'
+          : 'Нет серверов для проверки TCP';
+      await tester.tap(find.byTooltip(tooltip).first);
     }
     expect(client.batches, isEmpty);
   });

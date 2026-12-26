@@ -153,7 +153,9 @@ class _ArenaServersState extends State<ArenaServers> {
     final tooltip = _checking
         ? 'Идёт проверка TCP'
         : !supported
-        ? 'Нет серверов для проверки TCP'
+        ? entries.isEmpty
+              ? 'Нет серверов для проверки TCP'
+              : 'Серверы используют UDP и пропускаются при проверке TCP'
         : group == null
         ? 'Проверить TCP в текущем списке'
         : 'Проверить TCP в группе';
@@ -261,11 +263,13 @@ class _ArenaServersState extends State<ArenaServers> {
         return terms.isEmpty ||
             terms.every(_details(profile).searchText.contains);
       }).toList();
+      int tcpTime(Profile profile) =>
+          profile.tcpProbeSupported ? profile.latencyMs ?? 999999 : 999999;
       if (sort != 'none') {
         list.sort((a, b) {
           final order = sort == 'name'
               ? a.$2.name.compareTo(b.$2.name)
-              : (a.$2.latencyMs ?? 999999).compareTo(b.$2.latencyMs ?? 999999);
+              : tcpTime(a.$2).compareTo(tcpTime(b.$2));
           return order != 0 ? order : a.$1.compareTo(b.$1);
         });
       }
