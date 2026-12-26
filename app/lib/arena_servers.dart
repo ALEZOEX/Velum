@@ -457,7 +457,7 @@ class _ArenaServersState extends State<ArenaServers> {
     final colors = Theme.of(context).colorScheme;
     final matching = client.subscriptions.where((sub) => sub.id == group.$1);
     final sub = matching.isEmpty ? null : matching.first;
-    final used = (sub?.upload ?? 0) + (sub?.download ?? 0);
+    final used = sub?.usedBytes;
     final total = sub?.total;
     final closed = folded.contains(group.$1);
     final header = Column(
@@ -568,20 +568,23 @@ class _ArenaServersState extends State<ArenaServers> {
             child: Row(
               children: [
                 Text(
-                  '${_bytes(used)} / ${_bytes(total)}',
+                  used == null
+                      ? 'Лимит · ${_bytes(total)}'
+                      : '${_bytes(used)} / ${_bytes(total)}',
                   style: TextStyle(
                     fontSize: 10,
                     color: colors.onSurfaceVariant,
                   ),
                 ),
                 const Spacer(),
-                Text(
-                  '${(used / total * 100).round()}%',
-                  style: TextStyle(
-                    fontSize: 10,
-                    color: colors.onSurfaceVariant,
+                if (used != null)
+                  Text(
+                    '${(used / total * 100).round()}%',
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
-                ),
               ],
             ),
           ),

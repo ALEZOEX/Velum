@@ -1428,16 +1428,17 @@ class _HomeState extends State<Home> {
             if (s.total != null && s.total! > 0) ...[
               const SizedBox(height: 12),
               Text(
-                '${bytes((s.upload ?? 0) + (s.download ?? 0))} из ${bytes(s.total)}',
+                s.usedBytes == null
+                    ? 'Лимит · ${bytes(s.total)}'
+                    : '${bytes(s.usedBytes)} из ${bytes(s.total)}',
                 style: const TextStyle(fontSize: 12),
               ),
-              const SizedBox(height: 6),
-              LinearProgressIndicator(
-                value: (((s.upload ?? 0) + (s.download ?? 0)) / s.total!).clamp(
-                  0,
-                  1,
+              if (s.usedBytes case final used?) ...[
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: (used / s.total!).clamp(0, 1),
                 ),
-              ),
+              ],
             ],
             if (s.expires != null)
               Padding(

@@ -257,6 +257,10 @@ class Subscription {
   final String? supportUrl;
   final String? webpageUrl;
   final String? announceText;
+  int? get usedBytes => upload == null || download == null
+      ? null
+      : upload! + download!;
+
   Subscription copyWith({
     String? title,
     String? userAgent,
