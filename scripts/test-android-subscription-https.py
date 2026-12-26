@@ -78,7 +78,7 @@ class FixtureServer(http.server.HTTPServer):
 
 
 @contextmanager
-def local_provider(agent):
+def local_provider(agent, *, steps=None):
     UPGRADE['guard'](installed=True)
     with tempfile.TemporaryDirectory() as tmp:
         key, pem = Path(tmp) / 'server.key', Path(tmp) / MARKER
@@ -92,18 +92,19 @@ def local_provider(agent):
         certificate = LAB['lab_ca'](pem.read_text(encoding='ascii'))
     with FixtureServer(('127.0.0.1', 19443), Fixture) as server:
         server.agent = agent
-        server.context, server.steps, server.unexpected = context, responses(), False
+        server.context, server.unexpected = context, False
+        server.steps = responses() if steps is None else steps
         shell(f"run-as app.velum sh -c 'umask 077; mkdir -p no_backup && "
               f"set -C && cat >no_backup/{MARKER}'", data=certificate)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield
-            require(not server.steps and not server.unexpected, 'Unexpected HTTPS request sequence')
+            yield server
         finally:
             server.shutdown()
             thread.join(timeout=10)
             require(not thread.is_alive(), 'HTTPS peer failed to stop')
+        require(not server.steps and not server.unexpected, 'Unexpected HTTPS request sequence')
 
 
 def hide_keyboard():
@@ -181,7 +182,7 @@ def home(current):
     ui(current, 'Подключить VPN', unique=True)
 
 
-def run(args):
+def install_lab(args):
     require(args.disposable, 'Requires --disposable')
     LAB['isolation']()
     apk = args.apk.resolve(strict=True)
@@ -189,6 +190,10 @@ def run(args):
         require(MARKER.encode() in archive.read('assets/flutter_assets/kernel_blob.bin'),
                 'Expected a separate subscription lab build')
     UPGRADE['install'](apk, UPGRADE['version'](apk), replace=False)
+
+
+def run(args):
+    install_lab(args)
     agent = CUSTOM_AGENT if args.custom_agent else DEFAULT_AGENT
     with local_provider(agent):
         exercise(agent)
