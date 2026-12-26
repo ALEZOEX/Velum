@@ -167,6 +167,68 @@ class JournalChanges(unittest.TestCase):
         self.assertEqual(guard.manage(SimpleNamespace(operation='recover'), 0)['endpoint'], '198.18.0.2')
         self.assertEqual(self.path.read_bytes(), self.original)
 
+    def check_failed_switch(self, applied):
+        switch = SimpleNamespace(operation='set-endpoint', endpoint='198.18.0.3',
+                                 interface='lab0', protocol='tcp', port=8080)
+        link = dict(ifname='lab0', ifindex=2, flags=['UP', 'LOWER_UP'], link_type='ether')
+        route = dict(dev='lab0', prefsrc='198.18.0.1')
+
+        def interrupted(lock, *args, commands=None):
+            if args != ('-f', '-'):
+                return self.nft(lock, *args, commands=commands)
+            if applied:
+                self.nft(lock, *args, commands=commands)
+            raise OSError('lost nft reply')
+
+        with patch.object(guard, 'nft', interrupted), patch.object(
+                guard, 'ip', side_effect=[[], [link], [route], []]):
+            with self.assertRaisesRegex(RuntimeError, 'run recover: lost nft reply'):
+                guard.manage(switch, 0)
+        state, pending = guard.read_journal()
+        self.assertEqual(state['active'], self.state['active'])
+        self.assertEqual(state['pending']['endpoint'], switch.endpoint)
+        recover = SimpleNamespace(operation='recover')
+        with self.assertRaisesRegex(RuntimeError, 'unfinished transaction'):
+            guard.manage(switch, 0)
+        # Even an exact match cannot establish ownership across boots.
+        with patch.object(guard, 'boot', return_value='next-boot'):
+            with self.assertRaisesRegex(RuntimeError, 'journal identity'):
+                guard.manage(recover, 0)
+        self.assertEqual(self.path.read_bytes(), pending)
+
+        expected = state['pending'] if applied else state['active']['policy']
+        for operation in (recover, SimpleNamespace(operation='status')):
+            result = guard.manage(operation, 0)
+            self.assertEqual(result['state'], 'locked')
+            self.assertEqual(result['endpoint'], expected['endpoint'])
+        self.assertNotIn('pending', guard.read_journal()[0])
+        self.assertEqual(len(self.commits), int(applied))
+
+    def test_failed_switch_recovers_original_filter_only_on_same_boot(self):
+        self.check_failed_switch(applied=False)
+
+    def test_lost_switch_reply_recovers_new_filter_only_on_same_boot(self):
+        self.check_failed_switch(applied=True)
+
+    def test_clean_reboot_reports_disabled_without_reinstalling_rules(self):
+        self.path.unlink()
+        self.objects = []
+        with patch.object(guard, 'boot', return_value='next-boot'):
+            for operation in ('status', 'recover'):
+                self.assertEqual(guard.manage(SimpleNamespace(operation=operation), 0), {'state': 'disabled'})
+        self.assertFalse(self.commits)
+        self.assertFalse(self.path.exists())
+
+    def test_reboot_without_journal_cannot_adopt_or_remove_existing_table(self):
+        self.path.unlink()
+        with patch.object(guard, 'boot', return_value='next-boot'):
+            for operation in ('recover', 'disable', 'enable'):
+                with self.subTest(operation=operation), self.assertRaisesRegex(
+                        RuntimeError, 'ownership journal'):
+                    guard.manage(SimpleNamespace(operation=operation), 0)
+        self.assertFalse(self.commits)
+        self.assertFalse(self.path.exists())
+
     def test_loss_before_commit_preserves_table(self):
         self.check_lost_journal('before-commit')
 
