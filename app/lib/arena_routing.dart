@@ -11,6 +11,8 @@ import 'route_preset.dart';
 import 'route_preset_list.dart';
 import 'route_rules.dart';
 
+enum _OrderAction { up, down, move, delete }
+
 class ArenaRouting extends StatefulWidget {
   const ArenaRouting({super.key, required this.client, required this.onBack});
   final VelumClient client;
@@ -122,11 +124,46 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     );
   }
 
-  Future<void> changeOrder(int index, int? delta) async {
+  Future<void> changeOrder(int index, _OrderAction action) async {
     final before = profiles;
     final rules = [...before.active.rules];
     final rule = rules.removeAt(index);
-    if (delta == null) {
+    if (action == _OrderAction.move) {
+      final last = rules.length;
+      final position = await showDialog<int>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          insetPadding: const EdgeInsets.all(16),
+          title: Text('Переместить правило №${index + 1}?'),
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                '${routeActions[rule['action']]} · ${rule['value']}\n\n'
+                'Порядок изменится во всём списке (1–${last + 1}). '
+                'Сработает первое совпадение.',
+              ),
+            ),
+            if (index != 0)
+              TextButton(
+                onPressed: () => Navigator.pop(context, 0),
+                child: const Text('В начало списка'),
+              ),
+            if (index != last)
+              TextButton(
+                onPressed: () => Navigator.pop(context, last),
+                child: const Text('В конец списка'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отмена'),
+            ),
+          ],
+        ),
+      );
+      if (position == null) return;
+      rules.insert(position, rule);
+    } else if (action == _OrderAction.delete) {
       if (!await confirmRouteAction(
         context,
         'Удалить правило №${index + 1}?',
@@ -136,7 +173,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         return;
       }
     } else {
-      rules.insert(index + delta, rule);
+      rules.insert(action == _OrderAction.up ? index - 1 : index + 1, rule);
     }
     await save(
       before.update(before.active.copyWith(rules: rules)),
@@ -803,23 +840,36 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           style: IconButton.styleFrom(minimumSize: const Size.square(48)),
         );
     final actions = Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         button(
           Icons.arrow_upward,
           'Поднять правило',
-          filtered || i == 0 ? null : () => changeOrder(i, -1),
+          filtered || i == 0 ? null : () => changeOrder(i, _OrderAction.up),
         ),
         button(
           Icons.arrow_downward,
           'Опустить правило',
-          filtered || i == rules.length - 1 ? null : () => changeOrder(i, 1),
+          filtered || i == rules.length - 1
+              ? null
+              : () => changeOrder(i, _OrderAction.down),
         ),
         button(Icons.edit_outlined, 'Изменить правило', () => editRule(i)),
         button(
           Icons.delete_outline,
           'Удалить правило',
-          () => changeOrder(i, null),
+          () => changeOrder(i, _OrderAction.delete),
         ),
+        if (rules.length > 1 && invalid.isEmpty)
+          Tooltip(
+            message: 'Переместить правило №${i + 1}',
+            child: TextButton(
+              onPressed: locked
+                  ? null
+                  : () => changeOrder(i, _OrderAction.move),
+              child: const Text('Переместить'),
+            ),
+          ),
       ],
     );
     return Card(
@@ -827,7 +877,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       margin: const EdgeInsets.only(top: 10),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
-        child: width >= 540
+        child: width >= 640
             ? Row(
                 children: [
                   Expanded(child: details),
@@ -1005,7 +1055,11 @@ class _RuleListState extends State<_RuleList> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 spacing: 8,
                 children: [
-                  const Text('Изменить порядок можно в полном списке.'),
+                  Text(
+                    rules.length > 1 && widget.profiles.invalidRows.isEmpty
+                        ? 'Стрелки доступны без фильтров. «Переместить» меняет порядок во всём списке.'
+                        : 'Стрелки доступны без фильтров.',
+                  ),
                   TextButton(
                     onPressed: () => setState(reset),
                     child: const Text('Сбросить фильтры'),

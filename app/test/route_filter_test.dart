@@ -35,6 +35,7 @@ void main() {
     WidgetTester tester,
     List<RouteRule> rules, {
     bool phone = false,
+    double? scale,
   }) async {
     client = phone ? _Client.android() : _Client();
     client.state = 'disconnected';
@@ -48,7 +49,8 @@ void main() {
         ? const Size(320, 568)
         : const Size(1000, 900);
     tester.view.devicePixelRatio = 1;
-    tester.platformDispatcher.textScaleFactorTestValue = phone ? 1.75 : 1;
+    tester.platformDispatcher.textScaleFactorTestValue =
+        scale ?? (phone ? 1.75 : 1);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
@@ -134,6 +136,90 @@ void main() {
       },
     );
   }
+
+  testWidgets('move a filtered Android rule across the entire profile', (
+    tester,
+  ) async {
+    const target = {
+      'type': 'domainExact',
+      'action': 'proxy',
+      'value': 'api.example.org',
+    };
+    final others = [
+      {'type': 'domain', 'action': 'direct', 'value': 'example.org'},
+      for (var i = 1; i < 499; i++)
+        {'type': 'domain', 'action': 'block', 'value': 'api$i.invalid'},
+    ];
+    final rules = [...others.take(250), target, ...others.skip(250)];
+    await mount(tester, rules, phone: true, scale: 1.3);
+    await search(tester, 'api');
+    await filter(tester, 'Через прокси');
+    final move = find.byTooltip('Переместить правило №251');
+    await tester.scrollUntilVisible(
+      move,
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tap(tester, move);
+    expect(find.textContaining('во всём списке (1–500)'), findsOneWidget);
+    await tap(tester, find.text('Отмена'));
+    expect(client.writes, 0);
+    expect(client.settings['rules'], rules);
+    await tap(tester, move);
+    await tap(tester, find.text('В начало списка'));
+    expect(client.settings['rules'], [target, ...others]);
+    expect(client.writes, 1);
+    expect(find.textContaining('Не сработает'), findsNothing);
+    await tap(tester, find.byTooltip('Переместить правило №1'));
+    expect(find.text('В начало списка'), findsNothing);
+    await tap(tester, find.text('В конец списка'));
+    expect(client.settings['rules'], [...others, target]);
+    expect(client.writes, 2);
+    expect(find.text('Найдено 1 из 500 · Через прокси'), findsOneWidget);
+    expect(
+      find.textContaining('Раньше совпадёт правило №1 · Напрямую'),
+      findsOneWidget,
+    );
+    await tap(tester, find.byTooltip('Переместить правило №500'));
+    expect(find.text('В конец списка'), findsNothing);
+    await tap(tester, find.text('Отмена'));
+    expect(client.writes, 2);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'a move cannot overwrite changes made while choosing a position',
+    (tester) async {
+      const rules = [
+        {'type': 'domain', 'action': 'direct', 'value': 'example.org'},
+        {'type': 'domain', 'action': 'block', 'value': 'example.net'},
+        {'type': 'domain', 'action': 'proxy', 'value': 'example.com'},
+      ];
+      await mount(tester, rules);
+      for (final (index, label) in [
+        'Напрямую',
+        'Блокировать',
+        'Через прокси',
+      ].indexed) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey(index)),
+            matching: find.text(label),
+          ),
+          findsOneWidget,
+        );
+      }
+      await tap(tester, find.byTooltip('Переместить правило №2'));
+      final replacement = [rules.last, rules.first];
+      await client.saveSettings({'rules': replacement});
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('В начало списка'));
+      expect(client.writes, 1);
+      expect(client.settings['rules'], replacement);
+      expect(find.textContaining('Настройки изменились'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('action searches hide invalid values and keep deletion scoped', (
     tester,
