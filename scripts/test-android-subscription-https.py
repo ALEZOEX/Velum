@@ -169,18 +169,18 @@ def snapshot(selected, count, error='', *, agent=DEFAULT_AGENT):
     return rows, sub
 
 
-def wait_subscription(count):
+def wait_subscription(count, *, notice=None):
     # This fixture has one subscription. Flutter may expose the count button
     # separately from its title, but both must be present in the same dump.
     expected = f'Серверы · {count}'
-    for nodes in X['app_screens']():
+    for nodes in X['app_screens'](timeout=60 if notice else 30):
         lines = [line for node in nodes for line in X['label_lines'](node)]
-        if TITLE in lines and expected in lines:
+        if TITLE in lines and expected in lines and (not notice or notice in lines):
             require(lines.count(TITLE) == 1
                     and sum(line.startswith('Серверы · ') for line in lines) == 1,
                     'Ambiguous subscription details')
             return
-    raise LAB['Failure']('Missing subscription title or expected server count')
+    raise LAB['Failure']('Missing subscription title, server count or expected notice')
 
 
 def refresh(current, count):

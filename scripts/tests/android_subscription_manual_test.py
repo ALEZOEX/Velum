@@ -84,11 +84,12 @@ class ManualTests(unittest.TestCase):
     def test_manual_warning_cancel_restart_and_approve(self):
         self.exercise()
         self.assertEqual(self.requests, [188, 2, 2, 2])
-        self.assertEqual(lab.HTTPS['wait_subscription'].call_args_list, [call(188)] * 4 + [call(2)])
+        self.assertEqual(lab.HTTPS['wait_subscription'].call_args_list, [
+            call(188), call(188, notice=lab.SCHEDULE['NOTICE']), call(188),
+            call(188), call(188), call(2)])
         self.assertEqual([c.args[0] for c in lab.tap.call_args_list if c.args[0] != 'Подписки'],
                          ['Обновить', 'Проверить ответ подписки', 'Проверить', 'Отмена',
                           'Проверить ответ подписки', 'Проверить', 'Сохранить'])
-        lab.ui.assert_any_call(lab.SCHEDULE['NOTICE'], timeout=60)
         self.assertEqual(lab.control.call_args_list.count(call(*lab.SCHEDULE['SUMMARY'])), 2)
         warning = call('После сохранения серверов станет меньше — 2 вместо 188.')
         self.assertEqual(lab.control.call_args_list.count(warning), 2)

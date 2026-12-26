@@ -87,8 +87,8 @@ def import_file(*, data=None, first=FIRST, preview='JSON Xray · новых пр
         shell(f'rm -f {path} && test ! -e {path}')
 
 
-def app_screens():
-    deadline = time.monotonic() + 30
+def app_screens(*, timeout=30):
+    deadline = time.monotonic() + timeout
     path = LAB['UI_FILE']
     while time.monotonic() < deadline:
         xml = shell(f'uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}')

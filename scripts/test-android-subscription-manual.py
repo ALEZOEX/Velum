@@ -59,8 +59,9 @@ def exercise(server, small):
     tap(ui('Подписки', LAST, 'Подключить VPN', unique=True))
     HTTPS['wait_subscription'](COUNT)
     fetch(server, small, control('Обновить'))
-    # The card and a transient SnackBar can both show the same warning.
-    ui(SCHEDULE['NOTICE'], timeout=60)
+    # The card's warning can share a multiline accessibility node with
+    # its title. Require the exact full line and the retained server count.
+    HTTPS['wait_subscription'](COUNT, notice=SCHEDULE['NOTICE'])
     consumed(server)
     require(snapshot(COUNT - 1, COUNT, ERROR) == expected, 'Manual refresh changed saved data')
     HTTPS['home'](LAST)

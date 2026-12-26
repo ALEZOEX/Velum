@@ -103,6 +103,14 @@ class HttpsTests(unittest.TestCase):
                 lab.wait_subscription(188)
                 self.assertEqual(shell.call_count, len(dumps))
 
+    def test_multiline_warning_must_match_exactly_with_the_saved_count(self):
+        merged = '<node package="app.velum" content-desc="VelumLab&#10;Серверы · 188&#10;Уведомление&#10;Дата"/>'
+        dumps = [merged.replace('188', '2'), merged.replace('Уведомление', 'Уведомление 2'), merged]
+        shell = Mock(side_effect=[f'<hierarchy>{xml}</hierarchy>'.encode() for xml in dumps])
+        with patch.dict(lab.X['app_screens'].__globals__, shell=shell):
+            lab.wait_subscription(188, notice='Уведомление')
+        self.assertEqual(shell.call_count, len(dumps))
+
     def test_reject_ambiguous_subscription_details(self):
         title = '<node package="app.velum" content-desc="VelumLab"/>'
         count = '<node package="app.velum" text="Серверы · 2"/>'
