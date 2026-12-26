@@ -136,7 +136,6 @@ void main() {
     expect(find.text('Продолжить импорт профиля'), findsNothing);
     await tap(find.text('Выбрать для импорта (3)'));
     expect(find.text('Скачать выбранные (3)'), findsOneWidget);
-    await tap(find.byTooltip('Отменить выбор'));
     await tester.tap(find.byTooltip('Импорт геобаз из файла').hitTestable());
     // The catalog progress indicator keeps animating behind the dialog.
     await tester.pump();
