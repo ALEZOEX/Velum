@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import 'client.dart';
@@ -31,26 +33,39 @@ class RouteCatalogPage extends StatefulWidget {
   State<RouteCatalogPage> createState() => _RouteCatalogPageState();
 }
 
-class _RouteCatalogPageState extends State<RouteCatalogPage> {
+class _RouteCatalogPageState extends State<RouteCatalogPage>
+    with WidgetsBindingObserver {
   final search = TextEditingController();
   var status = _Status.all;
   bool loading = false;
   String? error;
+  bool batching = false;
+  bool stop = false;
+  final results = <String>[];
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && batching) {
+      setState(() => stop = true);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     load();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     search.dispose();
     super.dispose();
   }
 
   Future<void> load([RouteDataset? entry]) async {
-    if (loading) return;
+    if (loading || batching) return;
     if (entry != null) {
       FocusScope.of(context).unfocus();
       final accepted = await confirmRouteAction(
@@ -64,6 +79,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
     setState(() {
       loading = true;
       error = null;
+      results.clear();
     });
     try {
       await widget.client.refreshRouteCatalog(install: entry?.id);
@@ -78,6 +94,156 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text('${entry.title} — $result')));
     }
+  }
+
+  Future<void> downloadRequired() async {
+    if (loading || batching) return;
+    final entries = requiredDatasets().needed;
+    if (entries.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    final route = ModalRoute.of(context);
+    final client = widget.client;
+    final settings = client.settings;
+    final session = client.diagnosticSession;
+    final selected = client.selected;
+    final server = client.profiles.elementAtOrNull(selected)?.fingerprint;
+    final rules = jsonEncode(settings['rules']);
+    final profile = settings['routeProfile'];
+    final mode = settings['routeMode'];
+    bool canContinue() =>
+        mounted &&
+        !stop &&
+        route?.isCurrent == true &&
+        client == widget.client &&
+        session == client.diagnosticSession &&
+        selected == client.selected &&
+        server == client.profiles.elementAtOrNull(selected)?.fingerprint &&
+        profile == client.settings['routeProfile'] &&
+        mode == client.settings['routeMode'] &&
+        rules == jsonEncode(client.settings['rules']);
+
+    final total = entries.fold<int>(0, (sum, e) => sum + e.size);
+    final items = entries.map((e) => '${e.title} · ${e.size} байт').join('\n');
+    batching = true;
+    stop = false;
+    final accepted = await confirmRouteAction(
+      context,
+      'Скачать наборы для правил?',
+      'Профиль «$profile». Режим и подключение не изменятся.\n\n'
+          '$items\nВсего — $total байт.\n\n'
+          'Источник — raw.githubusercontent.com/MetaCubeX/meta-rules-dat. '
+          'Служба проверит SHA-256 каждого набора.',
+      'Скачать наборы',
+    );
+    if (!mounted) return;
+    if (!accepted || loading) {
+      batching = false;
+      return;
+    }
+    setState(() {
+      loading = true;
+      error = null;
+      results.clear();
+    });
+    try {
+      for (final entry in entries) {
+        if (!mounted) return;
+        if (!canContinue()) {
+          results.add(
+            stop
+                ? 'Загрузка остановлена.'
+                : 'Профиль или подключение изменились. Загрузка остановлена.',
+          );
+          break;
+        }
+        // Each installation replaces the inventory. Only use the exact
+        // revision whose size and name the user approved.
+        final current = client.datasets
+            .where((e) => e.id == entry.id)
+            .firstOrNull;
+        if (current == null ||
+            current.sha256 != entry.sha256 ||
+            current.version != entry.version ||
+            current.size != entry.size ||
+            current.installed ||
+            !current.canInstall) {
+          results.add('${entry.title} — пропущен. Каталог изменился.');
+          continue;
+        }
+        setState(() => results.add('${entry.title} — скачивание…'));
+        try {
+          await client.refreshRouteCatalog(install: entry.id);
+          results.last = '${entry.title} — установлен и проверен.';
+        } on FormatException catch (e) {
+          results.last = '${entry.title} — ${e.message}';
+          // Android rechecks files after a failed installation itself.
+          if (canContinue() && !client.androidVpn && client.datasets.isEmpty) {
+            try {
+              await client.refreshRouteCatalog();
+            } on FormatException catch (e) {
+              error = e.message;
+              break;
+            }
+          }
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          loading = false;
+          batching = false;
+        });
+      }
+    }
+  }
+
+  ({List<RouteDataset> needed, Set<String> unavailable}) requiredDatasets() {
+    final catalog = widget.client.datasets;
+    final rows = widget.client.settings['rules'];
+    final ids = <String>{
+      if (rows is List)
+        for (final row in rows)
+          if (row is Map &&
+              (row['type'] == 'geoip' || row['type'] == 'geosite'))
+            '${row['type']}:${row['value']}',
+    };
+    final needed = [
+      for (final entry in catalog)
+        if (ids.contains(entry.id) && !entry.installed && entry.canInstall)
+          entry,
+    ];
+    ids.removeAll(
+      catalog.where((e) => e.installed || e.canInstall).map((e) => e.id),
+    );
+    return (needed: needed, unavailable: ids);
+  }
+
+  List<Widget> requiredActions() {
+    final (:needed, :unavailable) = requiredDatasets();
+    return [
+      if (loading && batching)
+        OutlinedButton(
+          onPressed: stop ? null : () => setState(() => stop = true),
+          child: Text(
+            stop
+                ? 'Завершаем текущую загрузку…'
+                : 'Остановить после текущего набора',
+          ),
+        )
+      else if (needed.isNotEmpty) ...[
+        if (widget.client.settings['routeMode'] != 'rules')
+          const Text('Правила выключены. Наборы можно скачать заранее.'),
+        FilledButton(
+          onPressed: loading ? null : downloadRequired,
+          child: Text('Скачать для правил (${needed.length})'),
+        ),
+      ],
+      if (!loading &&
+          widget.client.datasets.isNotEmpty &&
+          unavailable.isNotEmpty)
+        Text('Недоступны для загрузки: ${unavailable.join(', ')}'),
+      for (final result in results) Text(result),
+    ];
   }
 
   Widget filters() => Row(
@@ -264,6 +430,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
                         ],
                       ),
                       if (loading) const LinearProgressIndicator(),
+                      ...requiredActions(),
                       if (error != null)
                         Text(
                           error!,
