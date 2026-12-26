@@ -190,7 +190,8 @@ String _link(_Object out, {_Object? record, String? label}) {
       out['mux'],
       'enabled concurrency xudpConcurrency xudpProxyUDP443',
     );
-    _require(mux['enabled'] == false);
+    // Xray's MuxConfig.Enabled defaults to false even with concurrency set.
+    _require(!mux.containsKey('enabled') || mux['enabled'] == false);
   }
   // Xray also accepts one endpoint and user directly in settings. Keep the
   // two forms exclusive so an address or credential cannot shadow another.
