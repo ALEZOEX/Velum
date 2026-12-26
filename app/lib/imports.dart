@@ -215,28 +215,50 @@ class SubscriptionImport {
 List<Profile> parseSubscriptionBody(String input, {String? subscriptionId}) =>
     parseSubscription(input, subscriptionId: subscriptionId).profiles;
 
-Object? _decodeJsonFeed(String payload) {
-  try {
-    return decodeSubscriptionJson(payload);
-  } on FormatException {
-    // Providers can concatenate independent one-line Xray documents.
-    // Flatten only their top-level batches, then validate all rows together.
-    final documents = LineSplitter.split(payload)
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .take(maxProfiles + 1)
-        .toList();
-    if (documents.length < 2 || !documents.every(_isJson)) rethrow;
-    final rows = <Object?>[];
-    for (final document in documents) {
-      final decoded = decodeSubscriptionJson(document);
-      if (decoded is List && decoded.isEmpty) rethrow;
-      rows.addAll(decoded is List ? decoded : [decoded]);
-      if (rows.length > maxProfiles) {
-        throw const FormatException('Допустимо от 1 до 500 профилей.');
+// Only frame the documents. The JSON decoder validates each complete slice,
+// including bracket matching, escapes and repeated fields.
+int _jsonDocumentEnd(String payload, int start) {
+  var depth = 0;
+  var quoted = false;
+  for (var i = start; i < payload.length; i++) {
+    final char = payload[i];
+    if (quoted && char == '\\') {
+      i++; // Skip an escaped quote or backslash.
+    } else if (char == '"') {
+      quoted = !quoted;
+    } else if (!quoted) {
+      if (char == '[' || char == '{') depth++;
+      if (char == ']' || char == '}') {
+        depth--;
+        if (depth == 0) return i + 1;
       }
     }
-    return rows;
+  }
+  return payload.length;
+}
+
+Object? _decodeJsonFeed(String payload) {
+  const malformed = FormatException('Подписка содержит повреждённый JSON.');
+  final separator = RegExp(r'[ \t]*[\r\n][ \t\r\n]*');
+  final rows = <Object?>[];
+  var start = 0;
+  while (true) {
+    if (payload[start] != '[' && payload[start] != '{') throw malformed;
+    final end = _jsonDocumentEnd(payload, start);
+    final decoded = decodeSubscriptionJson(payload.substring(start, end));
+    if (start == 0 && end == payload.length) return decoded;
+
+    // Validate all Xray groups together so reused tags remain distinct.
+    final batch = decoded is List ? decoded : [decoded];
+    if (batch.isEmpty) throw malformed;
+    if (rows.length + batch.length > maxProfiles) {
+      throw const FormatException('Допустимо от 1 до 500 профилей.');
+    }
+    rows.addAll(batch);
+    if (end == payload.length) return rows;
+    final match = separator.matchAsPrefix(payload, end);
+    if (match == null || match.end == payload.length) throw malformed;
+    start = match.end;
   }
 }
 
@@ -265,7 +287,7 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
   final List<String> lines;
   final SubscriptionFormat format;
   if (json) {
-    final decoded = _decodeJsonFeed(payload);
+    final decoded = _decodeJsonFeed(payload.trimRight());
     if (decoded is Map<String, dynamic> && decoded.containsKey('servers')) {
       lines = sip008Links(decoded, limit: maxProfiles);
       format = encoded
