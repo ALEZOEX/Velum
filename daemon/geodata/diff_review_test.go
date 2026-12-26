@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/netip"
@@ -55,6 +56,43 @@ func compareSnapshot(root *os.Root, pin source, revision string) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("candidate: %w", err)
 	}
+	report, err := candidateReport(pin, next, base, data, before)
+	if !errors.Is(err, ErrInvalid) || len(pin.regex) < 2 {
+		return report, err
+	}
+
+	// Diagnose a permutation only on the rejection path. Never compile an
+	// unapproved expression or return a successful review from this branch.
+	var file struct {
+		Rules []struct {
+			Regex []string `json:"domain_regex"`
+		}
+	}
+	if json.Unmarshal(data, &file) != nil || len(file.Rules) != 1 || len(file.Rules[0].Regex) != len(pin.regex) {
+		return "", err
+	}
+	order := make([]int, len(pin.regex))
+	next.regex = make([]string, len(pin.regex))
+	for i, expr := range file.Rules[0].Regex {
+		index := slices.Index(pin.regex, expr)
+		if index < 0 || slices.Contains(order[:i], index+1) {
+			return "", err
+		}
+		order[i], next.regex[i] = index+1, pin.regex[index]
+	}
+	if slices.Equal(next.regex, pin.regex) {
+		return "", err
+	}
+	// The loose header read cannot establish validity. Require the complete
+	// strict schema, probe and all other checks before emitting any details.
+	detail, retryErr := candidateReport(pin, next, base, data, before)
+	if retryErr != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("%w: rejected domain_regex order %v (diagnostic only): %s", err, order, detail)
+}
+
+func candidateReport(pin, next source, base, data []byte, before Set) (string, error) {
 	// Count with the same strict field handlers and normalization as Parse.
 	// Then run the complete parser, including EOF, probe and regex checks.
 	p := parser{dec: json.NewDecoder(bytes.NewReader(data)), id: next.ID, regex: next.regex}
@@ -199,6 +237,31 @@ func checkSnapshotDiff(t *testing.T) {
 			t.Fatalf("accepted invalid candidate %s", body)
 		}
 	}
+	t.Run("reordered expressions still fail", func(t *testing.T) {
+		original := strings.Replace(base, `"^ok$"`, `["^a$","^b$"]`, 1)
+		reordered := strings.Replace(valid, `"^ok$"`, `["^b$","^a$"]`, 1)
+		src := fixture(pin.ID, []byte(original), 4, pin.probe)
+		src.regex = []string{"^a$", "^b$"}
+		write(src, original)
+		write(next, reordered)
+		report, err := compareSnapshot(root, src, next.Version)
+		if report != "" || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "rejected domain_regex order [2 1]") ||
+			!strings.Contains(err.Error(), "count=4->5") || src.regex[0] != "^a$" {
+			t.Fatalf("unexpected permutation result: %q, %v", report, err)
+		}
+		for _, invalid := range []string{
+			strings.Replace(reordered, "^a$", "^b$", 1),
+			strings.Replace(reordered, "^a$", ".*", 1),
+			strings.Replace(reordered, "PROBE", "missing", 1),
+			strings.Replace(reordered, "2", `2,"version":2`, 1),
+		} {
+			write(next, invalid)
+			report, err := compareSnapshot(root, src, next.Version)
+			if report != "" || !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "diagnostic") {
+				t.Fatalf("unexpected invalid result: %q, %v", report, err)
+			}
+		}
+	})
 	v4, v6 := addressCounts([]string{"8.8.8.128/25", "8.8.8.0/25", "8.8.8.0/24", "8.8.9.0/32", "2001:db8::/32", "2001:db8:1::/48"})
 	if v4.String() != "257" || v6.String() != "79228162514264337593543950336" {
 		t.Fatalf("overlapping prefixes: v4=%s v6=%s", v4, v6)
