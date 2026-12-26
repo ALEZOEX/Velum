@@ -72,6 +72,11 @@ Future<String> readRoutingResponse(
   if (code != HttpStatus.ok || contentLength > _maxBytes) {
     // Don't drain an untrusted, potentially unbounded error response.
     await _transport(() => stream.listen(null).cancel());
+    if (code == HttpStatus.notModified) {
+      throw const FormatException(
+        'Сервер вернул HTTP 304 без профиля. Ожидается полный профиль.',
+      );
+    }
     if (code != HttpStatus.ok) {
       throw FormatException(
         code >= 300 && code < 400
