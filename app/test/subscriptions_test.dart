@@ -81,6 +81,61 @@ void main() {
     await requests.cancel();
     await directory.delete(recursive: true);
   });
+  test('Android keeps the selected group until a complete refresh', () async {
+    final client = VelumClient.android(
+      directory: Directory('${directory.path}/partial'),
+      request: (_, _) async => {'state': 'disconnected'},
+    );
+    addTearDown(client.dispose);
+    final source = 'https://127.0.0.1:${server.port}';
+    await HttpOverrides.runWithHttpOverrides(() async {
+      await client.importText('$source/first');
+      final rows = List.generate(
+        188,
+        (i) => 'trojan://synthetic@192.0.2.3:${1000 + i}#Server-$i',
+      );
+      body = rows.join('\n');
+      await client.importText('$source/second');
+      final sub = client.subscriptions.last;
+      await client.select(client.profiles.length - 1);
+      final chosen = client.profiles[client.selected].id;
+      final before = client.profiles.map((p) => p.toJson()).toList();
+
+      final damaged = [...rows.take(2), ...List.filled(186, 'private-token')];
+      for (final (code, payload, reason) in [
+        (200, damaged.join('\n'), 'Некорректная запись 3 из 188'),
+        (200, '  \n', 'пустой ответ'),
+        (204, '', 'HTTP 204'),
+        (304, '', 'HTTP 304'),
+      ]) {
+        status = code;
+        body = payload;
+        await expectLater(
+          client.updateSubscription(sub.id),
+          throwsFormatException,
+        );
+        final cached = client.subscriptions.last;
+        expect(cached.error, contains(reason));
+        expect(cached.error, isNot(contains('private-token')));
+        expect(cached.lastUpdated, sub.lastUpdated);
+        expect(cached.importSummary, sub.importSummary);
+        expect(client.profiles.map((p) => p.toJson()), before);
+        expect(client.profiles[client.selected].id, chosen);
+      }
+
+      status = 200;
+      body = [rows.last, rows.first].join('\n');
+      await client.updateSubscription(sub.id);
+      expect(client.subscriptions.last.error, isEmpty);
+      expect(
+        client.profiles.where((p) => p.subscriptionId == sub.id),
+        hasLength(2),
+      );
+      expect(client.profiles, hasLength(4));
+      expect(client.profiles[client.selected].id, chosen);
+    }, _TrustedTestClient(trustedContext));
+  });
+
   test('only a successful refresh replaces the entire usage snapshot', () async {
     VelumClient android() => VelumClient.android(
       directory: Directory('${directory.path}/usage'),

@@ -85,6 +85,9 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
     } on FormatException {
       throw const _InvalidResponse('Ожидается подписка в UTF-8.');
     }
+    if (body.trim().isEmpty) {
+      throw const _InvalidResponse('Сервер вернул пустой ответ подписки.');
+    }
     final headers = <String, String>{};
     for (final name in const [
       'subscription-userinfo',

@@ -918,22 +918,29 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         'Импортировано ${match[1]}. Пропущено дублей ${match[3]}.';
   }
 
-  String _failure(String error) {
+  String _failure(String error, int count) {
+    final reason = _failureReason(error);
+    return count > 0 ? '$reason Прежний список сохранён.' : reason;
+  }
+
+  String _failureReason(String error) {
     final code = RegExp(r'^Подписка вернула HTTP (\d{3})\b').firstMatch(error);
     if (code != null) {
       return 'Обновление не удалось. Сервер вернул HTTP ${code[1]}.';
     }
     if (error == 'Импорт отменён. В JSON есть повторяющиеся поля.' ||
         error == 'Подписка содержит повреждённый JSON.' ||
+        error == 'Сервер вернул пустой ответ подписки.' ||
+        error == 'Сервер вернул неполный ответ подписки.' ||
         error == 'Подписка больше 1 МБ.' ||
         error == 'Допустимо от 1 до 500 профилей.') {
-      return '$error Прежний список сохранён.';
+      return error;
     }
     final json = RegExp(
       r'^Импорт отменён\. JSON-профиль (\d{1,3} из \d{1,3}) содержит ',
     ).firstMatch(error);
     if (json != null) {
-      return 'JSON-профиль ${json[1]} несовместим с Velum. Прежний список сохранён.';
+      return 'JSON-профиль ${json[1]} несовместим с Velum.';
     }
     final row = RegExp(
       r'^Импорт отменён\. Некорректная запись (\d{1,3} из \d{1,3})\.',
@@ -971,15 +978,15 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         latest.lastUpdated != null &&
         latest.lastUpdated != sub.lastUpdated;
     if (silent) return confirmed;
+    final count = client.profiles
+        .where((p) => p.subscriptionId == sub.id)
+        .length;
     final String message;
     if (failed || latest.error.isNotEmpty) {
-      message = _failure(latest.error);
+      message = _failure(latest.error, count);
     } else if (!confirmed) {
       message = 'Обновление не подтверждено.';
     } else {
-      final count = client.profiles
-          .where((p) => p.subscriptionId == sub.id)
-          .length;
       final result = _importResult(latest) ?? 'Серверы · $count';
       final format = latest.importFormat;
       message = format == null
@@ -1445,7 +1452,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   ),
                 if (sub.error.isNotEmpty)
                   Text(
-                    _failure(sub.error),
+                    _failure(sub.error, count),
                     style: TextStyle(color: colors.error),
                   ),
                 if (_importResult(sub) case final result?) ...[
