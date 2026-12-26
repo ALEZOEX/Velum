@@ -171,13 +171,27 @@ class MobileProbes extends ChangeNotifier {
     if (!running && _results.isEmpty) return;
     final current = _targets(client.profiles);
     _results.removeWhere((address, _) => !current.contains(address));
-    if (!allowed) return cancel();
     if (!running && _latest.isEmpty) return;
     // A replacement may leave the old endpoint reachable through a different
     // alias, or affect a row whose dial already finished. Check the full batch.
     final present = client.profiles.map(_key).toSet();
     final run = _run;
-    if (run != null && !present.containsAll(run.keys)) return cancel();
+    if (run != null && !present.containsAll(run.keys)) {
+      // A replacement may reuse an endpoint measured earlier in this batch.
+      // Restore its pre-run history only if the endpoint is still present.
+      final previous = _previous!;
+      for (final entry in run.entries) {
+        if (present.contains(entry.key)) continue;
+        final address = entry.value;
+        if (current.contains(address) && previous.containsKey(address)) {
+          _results[address] = previous[address];
+        } else {
+          _results.remove(address);
+        }
+      }
+      return cancel();
+    }
+    if (!allowed) return cancel();
     _latest.removeWhere((key, _) => !present.contains(key));
   }
 
