@@ -515,6 +515,71 @@ def report(policy, journal):
             'tunPresent': selected, 'legacyTunRule': legacy}
 
 
+def resolved(*args):
+    # This operation is optional. Do not make unlock depend on D-Bus or DNS.
+    try:
+        return subprocess.run(['/usr/bin/resolvectl', '--no-pager', '--no-ask-password', *args],
+                              check=True, text=True, timeout=3, capture_output=True,
+                              env=dict(ENV, SYSTEMD_COLORS='0')).stdout.rstrip('\n')
+    except (subprocess.SubprocessError, OSError, UnicodeError):
+        raise RuntimeError('cannot confirm systemd-resolved settings, keep the guard and disconnect') from None
+
+
+def link_values(field, index, name):
+    # No global settings. A new resolvectl output format must fail closed.
+    line = resolved(field, str(index))
+    prefix = f'Link {index} ({name}):'
+    if not line.startswith(prefix) or len(line.splitlines()) != 1:
+        raise RuntimeError('unexpected resolver link or output format')
+    return line[len(prefix):].split()
+
+
+def route_domain(args, lock, active, original):
+    """Tie one explicit uplink route-only suffix to this locked TUN session."""
+    if not args.confirm_vpn_dns or not active or not active['policy']['tun']:
+        raise RuntimeError('confirm forwarding to VPN DNS and select a guarded TUN first')
+    domain = args.domain
+    labels = domain.split('.')
+    if (len(domain) > 253 or len(labels) < 2 or labels[-1].isdigit()
+            or labels[-1] in ('localhost', 'local', 'arpa', 'onion')
+            or not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', field) for field in labels)):
+        raise ValueError('use one lowercase ASCII DNS suffix without a leading tilde or wildcard')
+    policy = active['policy']
+    tun = policy['tun']
+    suffix = '~' + domain
+
+    def checked_status():
+        status = report(policy, original)
+        if not (status['tunPresent'] and status['uplinkPresent'] and verified(snapshot(lock), active)):
+            raise RuntimeError('guard, selected TUN or uplink changed, refusing DNS operation')
+        require_journal(original)
+        return status
+
+    def installed():
+        if suffix not in link_values('domain', policy['index'], policy['interface']):
+            raise RuntimeError('missing route-only domain on the selected uplink')
+        index = tun['index']
+        servers = link_values('dns', index, 'velum0')
+        if (servers not in (['172.28.0.2'], ['172.28.0.2', 'fdfe:7665:6c75::2'])
+                or link_values('default-route', index, 'velum0') != ['yes']):
+            raise RuntimeError('expected the Velum TUN DNS configuration')
+        domains = sorted(link_values('domain', index, 'velum0'))
+        if domains not in (['~.'], ['~.', suffix]):
+            raise RuntimeError('TUN routing domains changed, refusing replacement')
+        return suffix in domains
+
+    checked_status()
+    if not installed():
+        checked_status()
+        # Numeric ifindex only. Never revert a physical link or overwrite a
+        # replacement link on an ambiguous D-Bus response. Per-link settings
+        # expire with the nonpersistent TUN, even if this process is killed.
+        resolved('domain', str(tun['index']), '~.', suffix)
+    if not installed():
+        raise RuntimeError('DNS route not confirmed, keep the guard and disconnect')
+    return dict(checked_status(), domainPresent=True)
+
+
 def reconcile(objects, active, target, pending):
     # No nft mutation during recovery. Each target has a new random nonce,
     # committed in the private journal before its marker can appear in nft.
@@ -550,6 +615,10 @@ def manage(args, lock):
     if not verified(objects, active):
         raise RuntimeError('missing or altered table or ownership journal, refusing operation')
     current = active and active['policy']
+    if args.operation == 'route-domain':
+        if state.get('version') != 2:
+            raise RuntimeError('a verified version 2 guard is required')
+        return route_domain(args, lock, active, original)
     if args.operation in ('status', 'recover'):
         result = report(current, original)
         if current and state['version'] == 1:
@@ -584,6 +653,11 @@ def manage(args, lock):
             raise ValueError('unknown operation')
         if not current:
             return report(None, original)
+        # Never turn a tied resolver route into an unguarded parallel query.
+        # revoke-tun does not remove per-link DNS, so also check the device
+        # when the policy no longer selects it.
+        if any(name == 'velum0' for _, name in socket.if_nameindex()):
+            raise RuntimeError('disconnect velum0 before disabling the network lock')
         target = None
     if target:
         target['nonce'] = secrets.token_hex(16)
@@ -618,7 +692,8 @@ def manage(args, lock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest='operation', required=True)
-    for name in ('plan', 'enable', 'set-endpoint', 'allow-tun', 'revoke-tun', 'status', 'recover', 'disable'):
+    for name in ('plan', 'enable', 'set-endpoint', 'allow-tun', 'revoke-tun', 'status', 'recover', 'disable',
+                 'route-domain'):
         command = sub.add_parser(name, allow_abbrev=False)
         if name in ('plan', 'enable', 'set-endpoint'):
             command.add_argument('--interface', required=True)
@@ -628,9 +703,13 @@ def main():
         if name == 'enable':
             command.add_argument('--confirm-network-lock', action='store_true', required=True,
                                  help='block all other host IP output, including remote administration')
+        if name == 'route-domain':
+            command.add_argument('--domain', required=True, help='one existing uplink route-only domain')
+            command.add_argument('--confirm-vpn-dns', action='store_true', required=True,
+                                 help='send queries for this zone to VPN DNS while the network is locked')
     args = parser.parse_args()
-    if args.operation in ('enable', 'set-endpoint') and any(os.environ.get(name) for name in
-                                                           ('SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY')):
+    if args.operation in ('enable', 'set-endpoint', 'route-domain') and any(
+            os.environ.get(name) for name in ('SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY')):
         parser.error('network lock requires a local console')
     preflight()
     os.umask(0o077)

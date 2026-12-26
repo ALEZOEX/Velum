@@ -50,6 +50,112 @@ class GuardRecovery(unittest.TestCase):
     def manage(self, operation):
         return guard.manage(SimpleNamespace(operation=operation), 0)
 
+    def split_fixture(self):
+        tun = dict(index=7, session='b' * 32, group=76000)
+        policy = dict(self.policy, tun=tun)
+        self.path.write_bytes(encode(self.state(policy)))
+        guard.snapshot.return_value = listing(policy)
+        guard.socket.if_nameindex.return_value = [(2, 'lab0'), (7, 'velum0')]
+        guard.ip.side_effect = None
+        guard.ip.return_value = [dict(group=tun['group'])]
+        mock = patch.object(guard, 'velum_tun', return_value=tun)
+        mock.start()
+        self.addCleanup(mock.stop)
+        return {
+            ('domain', '2'): 'Link 2 (lab0): ~corp.example',
+            ('dns', '7'): 'Link 7 (velum0): 172.28.0.2 fdfe:7665:6c75::2',
+            ('domain', '7'): 'Link 7 (velum0): ~.',
+            ('default-route', '7'): 'Link 7 (velum0): yes',
+        }
+
+    def split(self, domain='corp.example', confirm=True):
+        return guard.manage(SimpleNamespace(operation='route-domain', domain=domain, confirm_vpn_dns=confirm), 0)
+
+    def test_split_requires_consent_and_matching_uplink_route_only_suffix(self):
+        values = self.split_fixture()
+        writes = []
+
+        def resolver(*args):
+            if len(args) > 2:
+                writes.append(args)
+            return values.get(args)
+
+        with patch.object(guard, 'resolved', resolver):
+            with self.assertRaises((RuntimeError, ValueError)):
+                self.split(confirm=False)
+            for name in ('example', 'host.corp.example', '.corp.example', 'corp..example', 'corp.example.',
+                         'corp.example\n', '*', '~.', '.', '127.0.0.1', 'home.local', '-bad.example',
+                         'invalid.xyz', 'a' * 64 + '.example'):
+                with self.subTest(name=name), self.assertRaises((RuntimeError, ValueError)):
+                    self.split(name)
+            for result in ('Link 2 (lab0): corp.example', 'Link 3 (lab0): ~corp.example',
+                           'Link 2 (other): ~corp.example', 'Link 2 (lab0): ~corp.example\nGlobal: foo'):
+                values['domain', '2'] = result
+                with self.subTest(result=result), self.assertRaises(RuntimeError):
+                    self.split()
+        self.assertEqual(writes, [])
+        guard.nft.assert_not_called()
+
+    def test_split_publishes_to_selected_tun_only_and_repeats_without_writing(self):
+        values = self.split_fixture()
+        original = self.path.read_bytes()
+        writes = []
+
+        def resolver(*args):
+            if len(args) > 2:
+                writes.append(args)
+                values['domain', '7'] = 'Link 7 (velum0): ~corp.example ~.'
+                return ''
+            return values[args]
+
+        with patch.object(guard, 'resolved', resolver):
+            for _ in range(2):
+                result = self.split()
+                self.assertEqual(result['state'], 'locked')
+                self.assertTrue(result['domainPresent'])
+        self.assertEqual(writes, [('domain', '7', '~.', '~corp.example')])
+        self.assertEqual(self.path.read_bytes(), original)
+        guard.nft.assert_not_called()
+
+    def test_split_will_not_overwrite_foreign_settings_or_unlock_a_live_tun(self):
+        values = self.split_fixture()
+        for field, response in (
+                ('domain', '~. ~other.example'), ('domain', 'corp.example'), ('domain', ''),
+                ('dns', '192.0.2.3'), ('dns', '172.28.0.2 192.0.2.4'), ('default-route', 'no')):
+            data = dict(values)
+            data[field, '7'] = 'Link 7 (velum0): ' + response
+            with self.subTest(field=field, response=response), patch.object(
+                    guard, 'resolved', lambda *args: data[args]), self.assertRaises(RuntimeError):
+                self.split()
+        with self.assertRaisesRegex(RuntimeError, 'disconnect'):
+            self.manage('disable')
+        # Revoking TUN selection alone does not remove its DNS.
+        self.path.write_bytes(encode(self.state(self.policy)))
+        guard.snapshot.return_value = listing(self.policy)
+        with self.assertRaisesRegex(RuntimeError, 'disconnect'):
+            self.manage('disable')
+        with self.assertRaises(RuntimeError):
+            self.split()
+        guard.nft.assert_not_called()
+
+    def test_split_rereads_kernel_before_writing_and_verifies_actual_domains(self):
+        values = self.split_fixture()
+        original = self.path.read_bytes()
+        with patch.object(guard, 'resolved', lambda *args: values[args]):
+            guard.snapshot.side_effect = [guard.snapshot.return_value, []]
+            with self.assertRaisesRegex(RuntimeError, 'guard'):
+                self.split()
+        guard.snapshot.side_effect = None
+        with patch.object(guard, 'resolved', lambda *args: values.get(args, '')):
+            with self.assertRaisesRegex(RuntimeError, 'confirmed'):
+                self.split()
+        with patch.object(guard, 'resolved', lambda *args: values[args]):
+            guard.velum_tun.return_value = dict(guard.velum_tun.return_value, session='a' * 32)
+            with self.assertRaisesRegex(RuntimeError, 'identity'):
+                self.split()
+        self.assertEqual(self.path.read_bytes(), original)
+        guard.nft.assert_not_called()
+
     def refuse(self, data, objects, operation='recover'):
         self.path.write_bytes(data)
         guard.snapshot.return_value = objects

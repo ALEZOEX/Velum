@@ -190,13 +190,26 @@ class ResolvedWireTest(unittest.TestCase):
             with self.subTest(state=state), self.assertRaises(AssertionError):
                 check(Mock(return_value=state), 'f2uplink', None)
 
-    def test_guarded_split_uses_index_and_checks_both_links_before_strict_lookups(self):
+    def test_guarded_split_uses_packaged_cli_and_checks_both_links_before_strict_lookups(self):
         trial = resolved['guarded_split']
-        vm, guard, lookup = Mock(), Mock(return_value=self.LOCKED), Mock()
+        vm, guard, lookup = Mock(), Mock(), Mock()
         index = {'velum0': 8, 'f2uplink': 4}
         domains = '~. ~corp.velum.example.org'
         values = {'f2uplink': {'dns': 'fd00:18::2', 'domain': '~corp.velum.example.org', 'default-route': 'no'},
-                  'velum0': {'dns': ' '.join(resolved['TUN_DNS']), 'domain': domains, 'default-route': 'yes'}}
+                  'velum0': {'dns': ' '.join(resolved['TUN_DNS']), 'domain': '~.', 'default-route': 'yes'}}
+
+        def packaged_guard(*args):
+            if args == ('status',):
+                return self.LOCKED
+            if args == ('disable',):
+                raise RuntimeError('disconnect velum0 before disabling the network lock')
+            if args == ('route-domain', '--domain', 'wrong.example.org', '--confirm-vpn-dns'):
+                raise RuntimeError('missing route-only domain on the selected uplink')
+            self.assertEqual(args, ('route-domain', '--domain', resolved['CORP'], '--confirm-vpn-dns'))
+            values['velum0']['domain'] = domains
+            return dict(self.LOCKED, domainPresent=True)
+
+        guard.side_effect = packaged_guard
 
         def run(*args):
             if args[0] == 'systemctl':
@@ -211,7 +224,10 @@ class ResolvedWireTest(unittest.TestCase):
             trial(vm, 'f2uplink', guard, 8, publish=True)
             trial(vm, 'f2uplink', guard, 8, publish=False)
             writes = [c for c in vm.run.call_args_list if c.args[:2] == ('resolvectl', 'domain') and len(c.args) > 3]
-            self.assertEqual(writes, [call('resolvectl', 'domain', '8', '~.', '~corp.velum.example.org')])
+            self.assertEqual(writes, [])
+            self.assertEqual(guard.call_args_list.count(call('route-domain', '--domain', resolved['CORP'],
+                                                             '--confirm-vpn-dns')), 2)
+            self.assertIn(call('disable'), guard.call_args_list)
             self.assertEqual(lookup.call_args_list, [call(vm, True, resolved['WG']), call(vm, False, resolved['WG'])] * 2)
             with self.assertRaises(AssertionError):
                 resolved['check_links'](vm, 'f2uplink', True)
