@@ -17,6 +17,11 @@ internal class NativeRequests private constructor(
             VpnEngine.geodata(directory, it.toByteArray())
         }
 
+        fun geodataImport(directory: String) = NativeRequests(GeoImport.MAX_ENVELOPE,
+            "Не удалось установить геобазу из файла.") {
+            VpnEngine.importGeodata(directory, GeoImport.request(it))
+        }
+
         fun wireGuard() = NativeRequests(WireGuardImport.MAX_ENVELOPE,
             "Проверьте .conf, ключи, IP пира и DNS внутри AllowedIPs.") { body ->
             val config = JSONObject(body).get("config") as String

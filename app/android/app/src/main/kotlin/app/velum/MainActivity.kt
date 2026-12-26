@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
     private var scan: MethodChannel.Result? = null
     private var picker: LocalDocumentPicker? = null
     private var geoRequests: NativeRequests? = null
+    private var geoImports: NativeRequests? = null
     private var configRequests: NativeRequests? = null
     private var apps: MethodChannel? = null
     private var channel: MethodChannel? = null
@@ -26,6 +27,8 @@ class MainActivity : FlutterActivity() {
         picker = documents
         val geo = NativeRequests.geodata(noBackupFilesDir.absolutePath)
         geoRequests = geo
+        val geoImport = NativeRequests.geodataImport(noBackupFilesDir.absolutePath)
+        geoImports = geoImport
         val wireGuard = NativeRequests.wireGuard()
         configRequests = wireGuard
         val messenger = flutterEngine.dartExecutor.binaryMessenger
@@ -62,9 +65,12 @@ class MainActivity : FlutterActivity() {
                             result.error("camera_unavailable", null, null)
                         }
                     } else result.error("qr_busy", null, null)
-                    "pickQr", "pickWireGuard" -> {
-                        val kind = if (call.method == "pickQr") LocalDocumentPicker.Kind.QR
-                        else LocalDocumentPicker.Kind.WIREGUARD
+                    "pickQr", "pickWireGuard", "pickGeo" -> {
+                        val kind = when (call.method) {
+                            "pickQr" -> LocalDocumentPicker.Kind.QR
+                            "pickGeo" -> LocalDocumentPicker.Kind.GEO
+                            else -> LocalDocumentPicker.Kind.WIREGUARD
+                        }
                         if (call.arguments == null && scan == null) {
                             documents.open(this@MainActivity, kind, result)
                         } else result.error(kind.code, null, null)
@@ -74,6 +80,7 @@ class MainActivity : FlutterActivity() {
                         VelumVpnService.forgetWireGuard(context, call.arguments, result)
                     } else result.error("unavailable", null, null)
                     "geodata" -> geo.request(call.arguments, result)
+                    "geodata/import" -> geoImport.request(call.arguments, result)
                     "status" -> result.success(VelumVpnService.status())
                     "logs" -> result.success(VelumVpnService.logs())
                     "routes", "protection" -> {
@@ -170,6 +177,8 @@ class MainActivity : FlutterActivity() {
         configRequests = null
         geoRequests?.close()
         geoRequests = null
+        geoImports?.close()
+        geoImports = null
         apps?.setMethodCallHandler(null)
         apps = null
         channel?.setMethodCallHandler(null)
