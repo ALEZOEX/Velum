@@ -5,9 +5,8 @@ import 'models.dart' show Profile;
 const _limit = 500;
 const _countError = FormatException('Допустимо от 1 до $_limit профилей.');
 
-/// Extract only self-contained VLESS transports. Remote JSON
-/// must never become the configuration of a local or privileged VPN process.
-List<String> xrayLinks(String input) {
+/// Reject repeated properties before choosing a subscription format.
+Object? decodeSubscriptionJson(String input) {
   Object? decoded;
   // The Dart VM visits every property before folding its object into a map.
   // Count properties lost this way. Xray can merge repeated settings objects,
@@ -30,6 +29,15 @@ List<String> xrayLinks(String input) {
       'Импорт отменён. В JSON есть повторяющиеся поля.',
     );
   }
+  return decoded;
+}
+
+List<String> xrayLinks(String input) =>
+    xrayLinksFromJson(decodeSubscriptionJson(input));
+
+/// Extract only self-contained VLESS transports. Remote JSON
+/// must never become the configuration of a local or privileged VPN process.
+List<String> xrayLinksFromJson(Object? decoded) {
   final rows = decoded is List ? decoded : [decoded];
   if (rows.isEmpty || rows.length > _limit) throw _countError;
   final links = <String>[];
