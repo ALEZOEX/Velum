@@ -4,7 +4,9 @@
 Run python3 -IB scripts/test-android-signed-geo.py --disposable --previous
 alpha5.apk --apk candidate.apk --catalog DIR in a fresh isolated English AOSP
 34 VelumLab as in test-android-preserve.py. Supply the two public SHA256.json
-fixtures from test-android-geo-import.py. Only the candidate is installed.
+fixtures from test-android-geo-import.py. For --bundle FILE, supply all 45
+files in DIR and the JSON exported by geoexport --bundle in catalog.go order.
+Only the candidate is installed.
 Use a trusted x86_64 alpha.5 release as the signing reference. Pass --preview
 only for the private 19000 preview. No VPN or downloads. Discard the AVD.
 """
@@ -17,7 +19,8 @@ import zlib
 
 
 SIGNED = runpy.run_path(str(Path(__file__).with_name('test-android-signed-subscription.py')))
-GEO = runpy.run_path(str(Path(__file__).with_name('test-android-geo-import.py')))
+BUNDLE = runpy.run_path(str(Path(__file__).with_name('test-android-geo-bundle.py')))
+GEO = BUNDLE['GEO']
 CHECK = runpy.run_path(str(Path(__file__).with_name('check-android-apk.py')))
 LAB, UPGRADE, CATALOG = GEO['LAB'], GEO['UPGRADE'], GEO['CATALOG']
 require, shell = LAB['require'], LAB['shell']
@@ -55,25 +58,50 @@ def check_installed():
         ui(pair)
 
 
+def verified_bundle(path, directory):
+    require(not path.is_symlink() and path.is_file(), 'Expected a local Geo bundle file')
+    files = CATALOG['fixtures'](directory, all_catalog=True)
+    expected = BUNDLE['bundle'](files)
+    # Match the additional escapes produced by geoexport's Go json.Marshal.
+    for char in '<>&\u2028\u2029':
+        expected = expected.replace(char.encode(), f'\\u{ord(char):04x}'.encode())
+    require(len(expected) <= 2**21, 'Geo bundle exceeds 2 MiB')
+    with path.open('rb') as source:
+        data = source.read(len(expected) + 1)
+    require(data == expected, 'Geo bundle differs from the verified catalog in catalog order')
+    return data
+
+
 def run(args):
     require(args.disposable, 'Requires --disposable')
-    active = CATALOG['catalog_pins']()
-    pins = GEO['PINS']
-    require(all(active.get(key) == pins[key] for key, _, _ in DATASETS), 'Stale Geo fixtures')
-    files = CATALOG['fixtures'](args.catalog)
+    if args.bundle is not None:
+        data = verified_bundle(args.bundle, args.catalog)
+    else:
+        active = CATALOG['catalog_pins']()
+        pins = GEO['PINS']
+        require(all(active.get(key) == pins[key] for key, _, _ in DATASETS), 'Stale Geo fixtures')
+        files = CATALOG['fixtures'](args.catalog)
     apk, code = candidate(args)
     UPGRADE['install'](apk, code, replace=False)
     CATALOG['open_catalog']()
-    # The cancellation branch checks private storage and is debug-only.
-    for key, query, title in DATASETS:
-        GEO['import_file'](query, title, files[pins[key]], cancel_first=False)
+    # The cancellation branches check private storage and are debug-only.
+    if args.bundle is not None:
+        BUNDLE['import_bundle'](data, cancel_first=False)
+    else:
+        for key, query, title in DATASETS:
+            GEO['import_file'](query, title, files[pins[key]], cancel_first=False)
 
     UPGRADE['guard'](installed=True)
     shell('am force-stop app.velum')
     CATALOG['open_catalog']()
-    check_installed()
+    if args.bundle is not None:
+        CATALOG['exercise_all']()
+        result = '45 installed Geo datasets'
+    else:
+        check_installed()
+        result = 'GeoIP ru and GeoSite epicgames'
     UPGRADE['guard'](installed=True)
-    print(f'PASS signed versionCode={code} verified GeoIP ru and GeoSite epicgames after restart', flush=True)
+    print(f'PASS signed versionCode={code} verified {result} after restart', flush=True)
 
 
 if __name__ == '__main__':
@@ -82,6 +110,7 @@ if __name__ == '__main__':
     parser.add_argument('--previous', type=Path, required=True)
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--catalog', type=Path, required=True)
+    parser.add_argument('--bundle', type=Path, help='Full geoexport JSON in active catalog order')
     parser.add_argument('--preview', action='store_true', help='Require the private preview instead of alpha.6')
     try:
         run(parser.parse_args())

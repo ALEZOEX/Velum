@@ -2,6 +2,7 @@
 from argparse import Namespace
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import runpy
 import tempfile
@@ -28,7 +29,7 @@ class SignedGeoTests(unittest.TestCase):
         self.enterContext(patch('builtins.print'))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.args = Namespace(disposable=True, preview=False, previous=root / 'old.apk',
-                              apk=root / 'new.apk', catalog=root)
+                              apk=root / 'new.apk', catalog=root, bundle=None)
         for path in (self.args.previous, self.args.apk):
             path.write_bytes(apk['archive'](apk['components'](True, 'x86_64')).getvalue())
         self.tools = self.enterContext(patch('subprocess.check_output', side_effect=[OLD, CERT, NEW, CERT]))
@@ -45,8 +46,75 @@ class SignedGeoTests(unittest.TestCase):
         self.enterContext(patch.dict(lab.CATALOG['SUBSCRIPTION'], pick_file=e.pick))
         self.enterContext(patch.dict(lab.LAB, control_center=lambda node: (100, 360)))
         # run_path returns a copy of the script globals.
-        for scope in (vars(lab), lab.GEO['import_file'].__globals__):
+        for scope in (vars(lab), lab.GEO['import_file'].__globals__,
+                      lab.BUNDLE['import_bundle'].__globals__):
             self.enterContext(patch.dict(scope, ui=e.ui, shell=e.shell, tap=e.tap))
+
+    def prepare_bundle(self):
+        items = ['velum-geo-v1']
+        pins = {}
+        for i in range(45):
+            raw = f'["пример&{i}"]\r\n'
+            digest = hashlib.sha256(raw.encode()).hexdigest()
+            pins[f'geosite:test-{i}'] = digest
+            (self.args.catalog / (digest + '.json')).write_bytes(raw.encode())
+            items.append(raw)
+        self.enterContext(patch.dict(lab.CATALOG['fixtures'].__globals__, catalog_pins=lambda: pins))
+        data = json.dumps(items, ensure_ascii=False, separators=(',', ':')).replace('&', r'\u0026').encode()
+        self.args.bundle = self.args.catalog / 'velum-geo-bundle.json'
+        self.args.bundle.write_bytes(data)
+        self.enterContext(patch.dict(lab.UPGRADE, install=self.events.install, guard=self.events.guard))
+        self.enterContext(patch.dict(lab.BUNDLE['import_bundle'].__globals__,
+                                     check_store=Mock(side_effect=AssertionError('Private store'))))
+        return data
+
+    def test_bundle_requires_exact_export_and_all_pins_before_install(self):
+        data = self.prepare_bundle()
+        for bad in (data[:-1], data + b' ', data.replace(b'v1', b'v2')):
+            self.args.bundle.write_bytes(bad)
+            with self.assertRaisesRegex(Failure, 'differs'):
+                lab.run(self.args)
+        self.args.bundle.write_bytes(data)
+        digest = hashlib.sha256(json.loads(data)[-1].encode()).hexdigest()
+        (self.args.catalog / (digest + '.json')).write_bytes(b'wrong')
+        with self.assertRaisesRegex(Failure, 'Wrong SHA-256 for geosite:test-44'):
+            lab.run(self.args)
+        self.tools.assert_not_called()
+        self.assertFalse(self.events.mock_calls)
+
+    def test_bundle_requires_matching_signer(self):
+        self.prepare_bundle()
+        self.tools.side_effect = [OLD, CERT, NEW, CERT.replace(b'ab', b'cd')]
+        with self.assertRaisesRegex(Failure, 'certificate mismatch'):
+            lab.run(self.args)
+        self.assertFalse(self.events.mock_calls)
+
+    def test_bundle_one_public_picker_and_all_installed_after_restart(self):
+        data = self.prepare_bundle()
+        e = self.events
+        with patch.dict(lab.CATALOG['exercise_all'].__globals__, ui=e.ui, shell=e.shell, tap=e.tap,
+                        select_status=e.select, control=e.control):
+            lab.run(self.args)
+        e.install.assert_called_once_with(self.args.apk, 24000, replace=False)
+        e.pick.assert_called_once()
+        name = e.pick.call_args.args[0]
+        self.assertRegex(name, r'^vl-[0-9a-f]{12}\.json$')
+        path = '/sdcard/Download/' + name
+        self.assertFalse(any('run-as' in c.args[0] for c in e.shell.call_args_list))
+        timeline = iter(e.mock_calls)
+        for expected in [
+            call.open(), call.shell(f'cat >> {path}', data=data),
+            call.ui('Импорт геобаз из файла', unique=True), call.pick(name),
+            call.ui('Установить (45)', 'Установить наборы из файла?', 'Отмена', unique=True, timeout=60),
+            call.ui('Установлено из файла — 45 из 45.', timeout=180),
+            call.guard(installed=True), call.shell(f'rm -f {path} && test ! -e {path}'),
+            call.guard(installed=True), call.shell('am force-stop app.velum'), call.open(),
+            call.select('Установлены'), call.ui('Установлены · найдено 45 из 45'),
+            call.ui('Установлены · найдено 1 из 45', 'GeoSite · steam', 'Установлен и проверен'),
+            call.select('С ошибками'), call.ui('С ошибками · найдено 0 из 45'),
+            call.guard(installed=True),
+        ]:
+            self.assertIn(expected, timeline)
 
     def test_requires_disposable_and_pinned_bytes(self):
         self.args.disposable = False
