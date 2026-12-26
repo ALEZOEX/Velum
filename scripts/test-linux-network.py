@@ -483,6 +483,46 @@ def check_example_profiles(folder, policy, tcp, udp):
             check_example_dns(folder, epic, ru)
 
 
+def check_game_outage(policy, tcp):
+    require_isolation(is_peer=False)
+    profile = json.loads((ROOT / 'docs/examples/routing/games-proxy-ru-direct.json').read_text(encoding='utf-8'))
+    settings = {key: profile[key] for key in ('routeMode', 'rules')}
+    ru, direct = '2.16.20.1', '198.18.0.1'
+    table = ('ip', 'game_outage')
+    chain = (*table, 'egress')
+
+    def counters():
+        records = json.loads(run('nft', '-j', 'list', 'chain', *chain))['nftables']
+        proxy, origin = [expr['counter']['packets'] for record in records
+                         for expr in record.get('rule', {}).get('expr', []) if 'counter' in expr]
+        return proxy, origin
+
+    # Start a fresh tunnel per name so each must attempt its own QUIC handshake.
+    for host in ('geoblock.epicgames.com', 'steamcommunity.com'):
+        with policy(f'{host} proxy outage without direct fallback', settings=settings):
+            run('nft', 'add', 'table', *table)
+            try:
+                run('nft', 'add', 'chain', *chain, '{ type filter hook output priority 0; policy accept; }')
+                run('nft', 'add', 'rule', *chain, 'oifname', 'lab0', 'ip', 'daddr', '198.18.0.2',
+                    'udp', 'dport', '8443', 'counter', 'reject')
+                run('nft', 'add', 'rule', *chain, 'oifname', 'lab0', 'ip', 'daddr', ru,
+                    'tcp', 'dport', '8080', 'tcp', 'flags', '&', 'syn', '==', 'syn', 'counter')
+                tcp(direct, ru, ru)
+                before = counters()
+                assert before[1] > 0, 'Direct packet counter missed the numeric RU control'
+                try:
+                    tcp(None, ru, host)
+                except TimeoutError:
+                    # An unavailable QUIC transport may outlast the HTTP deadline.
+                    pass
+                after = counters()
+                assert after[0] > before[0], (host, 'no rejected proxy traffic', before, after)
+                assert after[1] == before[1], (host, 'direct packet during outage', before, after)
+                tcp(direct, ru, ru)
+            finally:
+                run('nft', 'delete', 'table', *table)
+
+
 def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *, example_profiles=False):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
@@ -574,6 +614,7 @@ def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api
 
     if example_profiles:
         check_example_profiles(folder, policy, tcp, udp)
+        check_game_outage(policy, tcp)
 
     if datasets:
         with policy('GeoIP UDP block before port direct',
@@ -1281,6 +1322,7 @@ def main(argv):
     if args.example_profiles:
         command.append('--example-profiles')
         timeout += 5 * API_TIMEOUT + 2 * (7 * 4 + 8)  # Steam import, two policies and packet probes
+        timeout += 4 * API_TIMEOUT + 2 * 3 * 4  # Two fresh tunnels and outage controls
     if args.game_geosite:
         command.extend(['--game-geosite', *args.game_geosite])
         timeout += 2 * API_TIMEOUT * len(args.game_geosite)
