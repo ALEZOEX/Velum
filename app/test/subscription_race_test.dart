@@ -95,6 +95,21 @@ void main() {
     id = client.subscriptions.single.id;
   });
 
+  test('closing during a large refresh keeps saved rows intact', () async {
+    final source = client.subscriptions.single;
+    final path = File('${directory.path}/profiles.json');
+    final before = await path.readAsString();
+    final pending = _serve(
+      _rows.reversed.join('\n'),
+      () => client.updateSubscription(id),
+    );
+    await Future<void>.delayed(Duration.zero, client.dispose);
+    await pending;
+    expect(client.updatingSubscriptions, isEmpty);
+    expect(client.subscriptions.single, same(source));
+    expect(await path.readAsString(), before);
+  });
+
   for (final all in [false, true]) {
     final action = all ? 'Refresh All' : 'Refresh';
     test('$action preserves 188 profiles until approval', () async {

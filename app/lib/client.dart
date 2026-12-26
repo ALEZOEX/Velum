@@ -14,8 +14,8 @@ import 'route_exchange.dart';
 import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
-import 'server_transport.dart';
 import 'subscription_agent.dart';
+import 'subscription_parse.dart';
 import 'subscription_response.dart';
 import 'subscription_review.dart';
 import 'system_proxy.dart';
@@ -786,8 +786,15 @@ class VelumClient extends ChangeNotifier {
         intervalMinutes: current.intervalMinutes,
       );
 
-  Future<({Subscription subscription, List<Profile> profiles, int received})>
-  _fetchSubscription(Subscription subscription) async {
+  Future<
+    ({
+      Subscription subscription,
+      List<Profile> profiles,
+      int received,
+      SubscriptionCounts? counts,
+    })
+  >
+  _fetchSubscription(Subscription subscription, {bool preview = false}) async {
     final source = Uri.parse(subscription.url);
     if (_closing) throw StateError('Velum client is closing');
     final client = HttpClient()
@@ -799,9 +806,10 @@ class VelumClient extends ChangeNotifier {
         source,
         subscription.userAgent,
       );
-      final parsed = parseSubscription(
+      final (:parsed, :counts) = await parseFetchedSubscription(
         response.body,
-        subscriptionId: subscription.id,
+        subscription.id,
+        preview: preview,
       );
       String? header(String name) => response.headers[name];
       final info = <String, int>{};
@@ -857,6 +865,7 @@ class VelumClient extends ChangeNotifier {
         ),
         profiles: parsed.profiles,
         received: parsed.received,
+        counts: counts,
       );
     } finally {
       _httpClients.remove(client);
@@ -1044,6 +1053,7 @@ class VelumClient extends ChangeNotifier {
       final agent = userAgent ?? source.userAgent;
       final result = await _fetchSubscription(
         source.copyWith(userAgent: agent),
+        preview: true,
       );
       currentIndex();
       // Editing a server can preserve both its ID and the number of profiles.
@@ -1053,15 +1063,15 @@ class VelumClient extends ChangeNotifier {
           if (p.subscriptionId == id) (p.id, p.uri),
       ];
       final before = contents();
-      final transports = result.profiles.map(serverTransport).toList();
+      final counts = result.counts!;
       final age = Stopwatch()..start();
       return SubscriptionReview(
         current: before.length,
         received: result.received,
         imported: result.profiles.length,
-        withSni: result.profiles.where((p) => p.sni.isNotEmpty).length,
-        tcp: transports.where((t) => t.name == 'TCP').length,
-        xhttp: transports.where((t) => t.name == 'XHTTP').length,
+        withSni: counts.withSni,
+        tcp: counts.tcp,
+        xhttp: counts.xhttp,
         format: result.subscription.importFormat!,
         userAgentChanged: source.userAgent != agent,
         onApply: () {
@@ -1123,6 +1133,7 @@ class VelumClient extends ChangeNotifier {
     notifyListeners();
     try {
       final fetched = await _fetchSubscription(initial);
+      if (_closing) return;
       await _mutate(() {
         final index = currentIndex();
         if (index < 0) return;

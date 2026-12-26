@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/imports.dart';
+import 'package:velum/subscription_parse.dart';
 
 Map<String, dynamic> _record(int i) => {
   'remarks': 'Франкфурт • XHTTP $i',
@@ -75,6 +76,45 @@ void main() {
       expect(Uri.parse(profile.uri).queryParameters['path'], '/stream/$i');
     }
   });
+
+  test(
+    'large preview yields and rejects a bad record without exposing it',
+    () async {
+      final records = List.generate(188, _record);
+      final body = jsonEncode(records);
+      var yielded = false;
+      final turn = Future<void>.delayed(Duration.zero, () => yielded = true);
+      final result = await parseFetchedSubscription(
+        body,
+        'merged',
+        preview: true,
+      );
+      expect(yielded, isTrue);
+      await turn;
+      final expected = parseSubscription(body, subscriptionId: 'merged');
+      expect(result.parsed.format, expected.format);
+      expect(result.parsed.received, 188);
+      expect(
+        result.parsed.profiles.map((p) => p.toJson()),
+        expected.profiles.map((p) => p.toJson()),
+      );
+      expect(result.counts, (withSni: 188, tcp: 0, xhttp: 188));
+
+      records.last['routing'] = {
+        'rules': ['private-value'],
+      };
+      await expectLater(
+        parseFetchedSubscription(jsonEncode(records), 'merged', preview: true),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.toString(),
+            'safe record diagnostic',
+            allOf(contains('188 из 188'), isNot(contains('private-value'))),
+          ),
+        ),
+      );
+    },
+  );
 
   test('Base64 expansion can exceed the byte budget at the profile limit', () {
     final records = List.generate(maxProfiles, _record);
