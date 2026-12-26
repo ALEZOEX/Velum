@@ -344,40 +344,48 @@ func (t guardSelection) state(j *tunJournal, links []netlink.Link, dump func() (
 // A point-in-time comparison of both journals, link, routes and rules. Do not
 // expose paths, addresses or receipts, or claim that OUTPUT is filtering.
 func tunGuardJournalState() string {
+	state, _ := tunGuardSnapshot()
+	return state
+}
+
+func tunGuardSnapshot() (string, *guardRecord) {
 	const unknown = "unconfirmed"
 	ns, err := tunNamespace()
 	if err != nil {
-		return unknown
+		return unknown, nil
 	}
 	boot := tunBoot()
 	record, err := readTUNGuard(ns, boot)
 	if err != nil {
-		return unknown
+		return unknown, nil
 	}
 	if record == nil {
-		return "absent"
+		return "absent", nil
 	}
 	t := record.Active.Policy.Tun
 	if t == nil {
-		return "pinned"
+		return "pinned", record
 	}
 	j, err := activeTUNJournal()
 	if err != nil && !errors.Is(err, unix.ENOENT) {
-		return unknown
+		return unknown, nil
 	}
 	h, err := newTUNReader()
 	if err != nil {
-		return unknown
+		return unknown, nil
 	}
 	defer h.Close()
 	links, err := h.LinkList()
 	if err != nil {
-		return unknown
+		return unknown, nil
 	}
 	state := t.state(j, links, tunAllObjects, activeTUNJournal)
+	if state == unknown {
+		return unknown, nil
+	}
 	next, err := readTUNGuard(ns, boot)
 	if err != nil || next == nil || next.Checksum != record.Checksum {
-		return unknown
+		return unknown, nil
 	}
-	return state
+	return state, record
 }

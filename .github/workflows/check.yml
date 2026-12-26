@@ -30,6 +30,7 @@ jobs:
         run: |
           python3 -B scripts/linux-guard/test_guard_journal.py
           python3 -B scripts/linux-guard/test_guard_recovery.py
+          (cd daemon && VELUM_GUARD_CROSS_TEST=1 go test -run '^TestGuardReceiptPython$' .)
           (cd daemon && go test -tags geo_review -run '^TestSnapshotVerifier$' ./geodata)
       - name: Check Windows filter ownership and offline restart decisions on Linux
         working-directory: daemon

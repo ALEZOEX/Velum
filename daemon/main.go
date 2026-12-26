@@ -949,10 +949,15 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Неверный токен службы"})
 		return
 	}
-	if r.URL.Path == "/v1/guard" {
+	if r.URL.Path == "/v1/guard" || r.URL.Path == "/v1/guard/verify" {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Path == "/v1/guard/verify" {
+			state, filter := verifyTUNGuard(r.Context())
+			_ = json.NewEncoder(w).Encode(map[string]string{"state": state, "filter": filter})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"state": tunGuardJournalState()})
