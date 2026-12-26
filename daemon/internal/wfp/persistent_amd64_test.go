@@ -78,6 +78,11 @@ func TestPersistentApplicationJournal(t *testing.T) {
 	if reopened.matchesLayer(&renamed) {
 		t.Fatal("renamed sublayer accepted")
 	}
+	described := *l
+	described.display.description = &[]uint16{'y', 0}[0]
+	if reopened.matchesLayer(&described) {
+		t.Fatal("sublayer with an unexpected description accepted")
+	}
 	l.flags = 0
 	if p.matchesLayer(l) {
 		t.Fatal("non-persistent sublayer accepted")
@@ -161,6 +166,7 @@ func TestFilterReadbackMetadata(t *testing.T) {
 		// union is part of rawContext. Neither field identifies the owner.
 		weight := uint64(1)
 		f.flags |= filterIndexed
+		f.display.description = new(uint16)
 		f.id = 1<<32 + uint64(slot)
 		f.effectiveWeight = value0{fwpUint64, unsafe.Pointer(&weight)}
 		f.context[1] = ^uint64(0)
@@ -263,6 +269,7 @@ func TestPersistentRefusesAlteredLastFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, alter := range map[string]func(*filter0){
+		"description":       func(f *filter0) { f.display.description = &[]uint16{'y', 0}[0] },
 		"action.filterType": func(f *filter0) { f.action.filterType = testKey },
 		"rawContext":        func(f *filter0) { f.context[0] = 1 },
 		"providerData":      func(f *filter0) { f.providerData = byteBlob{} },
