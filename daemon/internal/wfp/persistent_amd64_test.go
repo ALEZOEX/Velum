@@ -430,3 +430,44 @@ func TestPersistentAtomicFaults(t *testing.T) {
 		})
 	}
 }
+
+// A successful fallback must never erase the evidence of a leaked policy.
+// Always attempt recovery, even when the initial inspection failed.
+func verifyHostedFallback(ctx context.Context, run func(context.Context, operation) error) error {
+	before := run(ctx, requireClean)
+	if before != nil {
+		before = fmt.Errorf("expected no probe objects before fallback: %w", before)
+	}
+	return errors.Join(before, run(ctx, recoverPolicy), run(ctx, requireClean))
+}
+
+func TestHostedFallbackEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mask, want int
+		fail       int
+	}{
+		{"already clean", 0, 0, 0},
+		{"owned leak still fails after recovery", 7, 0, 0},
+		{"incomplete journal untouched", 3, 3, 0},
+		{"inspection error does not skip recovery", 7, 0, 1},
+		{"fallback error", 0, 0, 2},
+		{"final inspection error", 0, 0, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &simulatedStore{mask: tc.mask}
+			var ops []operation
+			err := verifyHostedFallback(t.Context(), func(ctx context.Context, op operation) error {
+				ops = append(ops, op)
+				if len(ops) == tc.fail {
+					return errors.New("injected session failure")
+				}
+				return transact(ctx, s, op)
+			})
+			if (err == nil) != (tc.mask == 0 && tc.fail == 0) || s.mask != tc.want ||
+				!reflect.DeepEqual(ops, []operation{requireClean, recoverPolicy, requireClean}) {
+				t.Fatalf("sessions=%v remaining=%d err=%v", ops, s.mask, err)
+			}
+		})
+	}
+}
