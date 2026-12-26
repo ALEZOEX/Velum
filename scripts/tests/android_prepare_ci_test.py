@@ -336,14 +336,61 @@ class PrepareTests(unittest.TestCase):
         for reply, after, valid in [(b'\x05\x00', (102, 104), True), (b'\x05\xff', (102, 104), False),
                                     (b'\x05\x00', (100, 104), False), (b'\x05\x00', (102, 100), False)]:
             counters = Mock(side_effect=[{'eth0': (100, 100)}, {'eth0': after}])
-            with self.subTest(reply=reply, after=after), patch.object(ci, 'shell', return_value=reply) as shell, \
+            shell = Mock(return_value=reply + b'\nNC=0')
+            with self.subTest(reply=reply, after=after), patch.dict(ci.LOCK['direct_tcp'].__globals__, shell=shell), \
                     patch.dict(ci.LAB, counters=counters, uplinks=lambda: {'MOBILE': '2'}):
                 if valid:
                     ci.verify_mobile()
-                    shell.assert_called_once_with('toybox nc -w 3 10.0.2.2 19080', data=b'\x05\x01\x00')
+                    shell.assert_called_once_with("toybox nc -w 3 10.0.2.2 19080 2>&1; printf '\\nNC=%s' \"$?\"",
+                                                  data=b'\x05\x01\x00')
                 else:
                     with self.assertRaises(Failure):
                         ci.verify_mobile()
+
+    def test_delayed_route_rechecks_empty_guest_and_requires_fresh_traffic(self):
+        for last in ((102, 102), (102, 101)):
+            counters = Mock(side_effect=[{'eth0': value} for value in
+                                         [(100, 100), (101, 101), (101, 101), last]])
+            probe = Mock(side_effect=[b'nc: connect: Network is unreachable\n\nNC=1', b'\x05\x00\nNC=0'])
+            with self.subTest(last=last), patch.dict(ci.LOCK, direct_tcp=probe), patch('time.sleep'), \
+                    patch.object(ci, 'guard', return_value={'MOBILE': '2'}) as guard, \
+                    patch.dict(ci.LAB, counters=counters, uplinks=lambda: {'MOBILE': '2'}):
+                if last == (102, 102):
+                    ci.verify_mobile(True)
+                else:
+                    with self.assertRaisesRegex(Failure, 'bidirectional'):
+                        ci.verify_mobile(True)
+                guard.assert_called_once_with(True)
+                self.assertEqual(probe.call_count, 2)
+
+    def test_probe_never_waits_through_adb_protocol_or_policy_errors(self):
+        for result in (Failure('adb shell failed'), b'\x05\x00', b'\x05\x00\nNC=1', b'\x05\x00extra\nNC=0',
+                       b'nc: connect: Permission denied\n\nNC=1', b'nc: connect: Connection refused\n\nNC=1',
+                       b'private\nnc: connect: Network is unreachable\n\nNC=1'):
+            probe = Mock(side_effect=[result])
+            with self.subTest(result=result), patch.dict(ci.LOCK, direct_tcp=probe), \
+                    patch.dict(ci.LAB, counters=lambda: {'eth0': (1, 1)}, uplinks=lambda: {'MOBILE': '2'}), \
+                    patch('time.sleep', self.fail), patch('builtins.print') as output, \
+                    self.assertRaises(Failure) as failure:
+                ci.verify_mobile()
+            self.assertNotIn('private', str(failure.exception) + str(output.mock_calls))
+
+    def test_route_wait_bounded_and_stops_before_install_on_guest_change(self):
+        mobile = {'MOBILE': '2'}
+        for state in (Failure('occupied'), {'WIFI': '1', **mobile}, {}, mobile):
+            probe = Mock(side_effect=[b'nc: connect: No route to host\n\nNC=1'])
+            with self.subTest(state=state), patch.dict(ci.LOCK, direct_tcp=probe), \
+                    patch.object(ci, 'guard', side_effect=[mobile, state]), patch('time.sleep'), \
+                    patch('time.monotonic', side_effect=[0, 0, 0, 1, 31]), \
+                    patch.object(ci, 'shell', return_value=b'1') as shell, patch.object(ci, 'radio_state'), \
+                    patch.object(ci, 'sim_ready', return_value=True), patch.object(ci, 'register_modem'), \
+                    patch.dict(ci.LAB, counters=lambda: {'eth0': (1, 1)}, uplinks=mobile.copy), \
+                    patch.object(ci, 'install', self.fail), patch.object(ci, 'reboot_empty_guest', self.fail), \
+                    self.assertRaises(Failure) as failure:
+                ci.run(None)
+            shell.assert_called_with('svc wifi enable')
+            if state == mobile:
+                self.assertIn('did not become ready', str(failure.exception))
 
     def test_mobile_loss_during_probe_or_final_guard_blocks_install(self):
         mobile = {'MOBILE': '2'}
@@ -353,7 +400,8 @@ class PrepareTests(unittest.TestCase):
             counters = Mock(side_effect=[{'eth0': (100, 100)}, {'eth0': (101, 101)}])
             with self.subTest(during_probe=during_probe), \
                     patch.object(ci, 'guard', side_effect=[both, {'WIFI': '1'}]), \
-                    patch.object(ci, 'shell', side_effect=[b'', b'1', b'', b'', b'\x05\x00', b'']) as shell, \
+                    patch.object(ci, 'shell', side_effect=[b'', b'1', b'', b'', b'']) as shell, \
+                    patch.dict(ci.LOCK, direct_tcp=lambda: b'\x05\x00\nNC=0'), \
                     patch.object(ci, 'sim_ready', return_value=True), patch.object(ci, 'radio_state'), \
                     patch.dict(ci.LAB, adb=Mock(return_value=b'OK'), uplinks=Mock(side_effect=links),
                                counters=counters), patch.object(ci, 'install', self.fail), self.assertRaises(Failure):

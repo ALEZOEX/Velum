@@ -314,16 +314,40 @@ def wait_mobile(disposable_local=False):
         time.sleep(1)
 
 
-def verify_mobile():
-    # The SOCKS fixture is on the isolated loopback. A CONNECTED network
-    # or a modem acknowledgement alone does not demonstrate a working path.
-    before = LAB['counters']().get('eth0')
-    require(before, 'Missing guest mobile interface')
-    reply = shell('toybox nc -w 3 10.0.2.2 19080', data=b'\x05\x01\x00')
-    after = LAB['counters']().get('eth0')
-    require(reply == b'\x05\x00', 'Missing SOCKS greeting over mobile data')
-    require(after and all(a > b for a, b in zip(after, before)) and mobile_only(),
-            'Missing bidirectional traffic on the mobile-only guest network')
+def verify_mobile(disposable_local=False):
+    # CONNECTED may precede a usable route to the isolated loopback.
+    # direct_tcp preserves nc's exit status separately from adb failures.
+    pending = {
+        b'nc: connect: Network is unreachable': 'network-unreachable',
+        b'nc: connect: No route to host': 'no-route',
+        b'nc: connect: Connection timed out': 'connect-timeout',
+        b'nc: Timeout': 'timeout',
+    }
+    deadline = time.monotonic() + 30
+    while True:
+        before = LAB['counters']().get('eth0')
+        require(before, 'Missing guest mobile interface')
+        reply, marker, code = LOCK['direct_tcp']().rpartition(b'\nNC=')
+        after = LAB['counters']().get('eth0')
+        require(after and mobile_only(), 'Lost mobile-only guest network during SOCKS probe')
+        require(marker, 'Missing mobile SOCKS probe status')
+        if code == b'0':
+            require(reply == b'\x05\x00', 'Missing SOCKS greeting over mobile data')
+            require(all(a > b for a, b in zip(after, before)),
+                    'Missing bidirectional traffic on the mobile-only guest network')
+            return
+        error = reply.removesuffix(b'\n')
+        reason = pending.get(error) if code == b'1' else None
+        if not reason:
+            category = {b'nc: connect: Permission denied': 'permission-denied',
+                        b'nc: connect: Connection refused': 'connection-refused'}.get(error, 'unexpected-nc-result')
+            raise LAB['Failure']('Mobile SOCKS probe failed: ' + category)
+        print('OBSERVED mobile SOCKS path pending', reason, flush=True)
+        require(time.monotonic() < deadline, 'Mobile SOCKS path did not become ready')
+        time.sleep(1)
+        links = guard(disposable_local)
+        require('MOBILE' in links and 'WIFI' not in links, 'Guest uplinks changed before SOCKS probe')
+        require(time.monotonic() < deadline, 'Mobile SOCKS path did not become ready')
 
 
 def prepare_uplinks(disposable_local=False):
@@ -381,7 +405,7 @@ def prepare_empty_guest(disposable_local):
             shell('svc wifi disable')
             shell('svc data enable')
             wait_mobile(disposable_local)
-            verify_mobile()
+            verify_mobile(disposable_local)
         finally:
             shell('svc wifi enable')
         LOCK['wait_until'](lambda: {'WIFI', 'MOBILE'} <= guest_links().keys(), 60,
