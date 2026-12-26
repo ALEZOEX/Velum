@@ -29,7 +29,12 @@ enum _Status {
 }
 
 class RouteCatalogPage extends StatefulWidget {
-  const RouteCatalogPage({super.key, required this.client});
+  const RouteCatalogPage({
+    super.key,
+    required this.client,
+    this.importIds = const {},
+  });
+  final Set<String> importIds;
   final VelumClient client;
 
   @override
@@ -435,7 +440,19 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
 
   List<Widget> requiredActions() {
     final (:needed, :unavailable) = requiredDatasets();
+    final pending = {
+      for (final entry in widget.client.datasets)
+        if (widget.importIds.contains(entry.id) &&
+            !entry.installed &&
+            entry.canInstall)
+          entry.id: entry,
+    };
     return [
+      if (pending.isNotEmpty && !loading && error == null)
+        FilledButton(
+          onPressed: () => setState(() => selection = pending),
+          child: Text('Выбрать для импорта (${pending.length})'),
+        ),
       if (loading && batching)
         OutlinedButton(
           onPressed: stop ? null : () => setState(() => stop = true),
