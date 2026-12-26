@@ -420,6 +420,7 @@ class VelumClient extends ChangeNotifier {
   int _preferenceRevision = 0;
   bool? _pendingProxyPreference;
   bool? _vpnRequested;
+  String? _pendingAndroidProfile;
   bool _recoveryPending = true;
   String? _lastProxyAttempt;
   String _proxyError = '';
@@ -997,15 +998,20 @@ class VelumClient extends ChangeNotifier {
         }
       }
     }
+    // Until Android confirms a switch, either URI may own the session.
+    final live = <String>{
+      if ((running || connecting) && activeProfile.isNotEmpty) activeProfile,
+      ?_pendingAndroidProfile,
+    };
     // A reintroduced label must not create a second row with the live
     // fingerprint. Renaming back is safe when it maps to the same profile.
-    if ((running || connecting) && activeProfile.isNotEmpty) {
+    if (live.isNotEmpty) {
       for (final old in profiles) {
         if (old.subscriptionId == id &&
             old.providerSuffix != null &&
             incoming.contains(old.uri) &&
             previous[old.uri]?.id != old.id &&
-            old.fingerprint == activeProfile) {
+            live.contains(old.fingerprint)) {
           throw const FormatException(
             'Имя активного сервера используется повторно. '
             'Отключитесь и обновите подписку ещё раз.',
@@ -1035,10 +1041,9 @@ class VelumClient extends ChangeNotifier {
       // The service hashes the full URI, including the display label.
       // Keep that URI for the live session only when the prefix is identical.
       final keepUri =
-          (running || connecting) &&
-          activeProfile.isNotEmpty &&
+          live.isNotEmpty &&
           old.uri != p.uri &&
-          old.fingerprint == activeProfile &&
+          live.contains(old.fingerprint) &&
           old.uri.split('#').first == p.uri.split('#').first;
       return p.copyWith(
         uri: keepUri ? old.uri : p.uri,
@@ -2611,6 +2616,7 @@ class VelumClient extends ChangeNotifier {
     final revision = ++_connectionRevision;
     _daemonRevision++;
     _vpnRequested = connect;
+    if (androidVpn) _pendingAndroidProfile = candidate?.fingerprint;
     _queueProxy(retry: true);
     _connectionWork = _connectionWork.then((_) async {
       if (_closing || revision != _connectionRevision) return;
@@ -2641,6 +2647,9 @@ class VelumClient extends ChangeNotifier {
           throw const FormatException(
             'Соединение или настройки изменились. Выберите профиль ещё раз.',
           );
+        }
+        if (androidVpn && connect && candidate == null) {
+          _pendingAndroidProfile = profiles[selected].fingerprint;
         }
         final data = await _request(
           connect ? 'connect' : 'disconnect',
@@ -2702,6 +2711,7 @@ class VelumClient extends ChangeNotifier {
           }
         }
       });
+      if (revision == _connectionRevision) _pendingAndroidProfile = null;
     });
     return _connectionWork;
   }
