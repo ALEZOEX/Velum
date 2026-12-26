@@ -61,6 +61,53 @@ void main() {
   });
 
   testWidgets(
+    'filtered retry forgets removed servers in the frozen TCP order',
+    (tester) async {
+      final rows = List.generate(
+        188,
+        (i) => parseProfile(
+          'socks5://node$i.invalid:1080#Row$i',
+          subscriptionId: 'fixture',
+        ),
+      );
+      client.profiles.addAll(rows);
+      final first = rows.first;
+      final removed = rows.last;
+      final pending = Completer<Socket>();
+      final probes = MobileProbes(
+        client,
+        connect: (host, _) async => ConnectionTask.fromSocket(
+          host == removed.server
+              ? Future<Socket>.value(_Socket())
+              : pending.future,
+          () {},
+        ),
+      );
+      addTearDown(probes.dispose);
+      await probes.start([removed]);
+      final retry = probes.start(rows.take(187));
+      final visible = [first, removed];
+      probes.sort(visible);
+      expect(visible.first, removed);
+
+      client.profiles.removeLast();
+      client.notifyListeners();
+      client.profiles.add(removed);
+      client.notifyListeners();
+      expect(probes.running, isTrue);
+      expect(probes.label(removed), isNull);
+      probes.sort(visible);
+      expect(visible.first, first);
+
+      probes.cancel();
+      pending.complete(_Socket());
+      await tester.pump();
+      await retry;
+      expect(probes.best(rows), isNull);
+    },
+  );
+
+  testWidgets(
     'late connections after reconnect and timeout cannot change the retry',
     (tester) async {
       final row = parseProfile('socks5://node.invalid:1080');

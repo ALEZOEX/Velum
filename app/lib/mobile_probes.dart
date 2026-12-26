@@ -173,6 +173,7 @@ class MobileProbes extends ChangeNotifier {
     if (!running && _results.isEmpty && _latest.isEmpty) return;
     final current = _targets(client.profiles);
     _results.removeWhere((address, _) => !current.contains(address));
+    _previous?.removeWhere((address, _) => !current.contains(address));
     if (!running && _latest.isEmpty) return;
     // A replacement may leave the old endpoint reachable through a different
     // alias, or affect a row whose dial already finished. Check the full batch.
