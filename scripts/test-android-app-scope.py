@@ -80,7 +80,7 @@ def network_packet(frame, link):
     return mac[32:]
 
 
-def observe(frame, link, token):
+def observe(frame, link, token, *, control=False):
     packet = network_packet(frame, link)
     if packet is None or packet[:2] in (b'\x08\x06', b'\x88\x8e'):
         return None, False  # ARP or EAPOL
@@ -111,11 +111,15 @@ def observe(frame, link, token):
     require(len(tcp) >= 20 and 20 <= (tcp[12] >> 4) * 4 <= len(tcp), 'Invalid TCP header')
     source, destination = struct.unpack_from('!HH', tcp)
     outbound = link == 1 or frame[14] & 3 == 1
+    if control:
+        require(packet[:2] == b'\x08\x00' and ip[12:16] == socket.inet_aton(peer.EMULATOR_ALIAS)
+                and source == peer.SOCKS[1] and (link == 1 or not outbound),
+                'Unexpected SOCKS control source')
     syn = outbound and family and destination == peer.HTTP_PORT and tcp[13] & 0x17 == 2
     return (family, source) if syn else None, token in tcp[(tcp[12] >> 4) * 4:]
 
 
-def read_phase(stream, token):
+def read_phase(stream, token, *, controls=()):
     # Re-read the global header on each phase, preserving the packet cursor.
     pos = stream.tell()
     stream.seek(0)
@@ -126,6 +130,7 @@ def read_phase(stream, token):
     if pos:
         stream.seek(pos)
     syns = set()
+    seen = 0
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
         pos = stream.tell()
@@ -136,9 +141,17 @@ def read_phase(stream, token):
             frame = stream.read(size)
             if len(frame) == size:
                 direct, marker = observe(frame, link, token)
+                # A phase includes setup and teardown with no VPN. Only count
+                # direct attempts between the two fresh shell replies.
+                if seen < len(controls) and controls[seen] in frame:
+                    require(observe(frame, link, controls[seen], control=True)[1],
+                            'Invalid SOCKS control payload')
+                    seen += 1
                 if direct:
+                    require(not controls or seen == 1, 'Direct SYN outside active probe window')
                     syns.add(direct)
                 if marker:
+                    require(seen == len(controls), 'Missing SOCKS control in capture')
                     return syns
                 continue
         stream.seek(pos)
@@ -146,7 +159,7 @@ def read_phase(stream, token):
     raise vpn.Failure('Missing live capture marker')
 
 
-def boundary(stream):
+def boundary(stream, *, controls=()):
     vpn.expect_tunnels(0)
     with socketserver.TCPServer((peer.HOST, 0), Marker) as server:
         server.token = secrets.token_bytes(32)
@@ -157,7 +170,7 @@ def boundary(stream):
         received = vpn.shell(f'sleep 2 | toybox nc -w 4 10.0.2.2 {port} | wc -c')
         worker.join(timeout=6)
         require(received.strip() == b'131072', 'Capture marker transfer failed')
-        return read_phase(stream, server.token)
+        return read_phase(stream, server.token, controls=controls)
 
 
 def control(*names, edit=False):
@@ -222,8 +235,8 @@ def probe_uid():
 
 
 def exercise(server, stream, uid, *, require_ipv6_direct=False):
-    def verify_direct(ports, phase):
-        observed = boundary(stream)
+    def verify_direct(ports, phase, controls=()):
+        observed = boundary(stream, controls=controls)
         if phase in ('initial', 'restored'):
             require(not observed, f'Unexpected direct fixture SYN during {phase}')
             return
@@ -242,9 +255,17 @@ def exercise(server, stream, uid, *, require_ipv6_direct=False):
 
     def shell_control():
         before = len(server.hits)
-        for address in BOTH:
-            vpn.http(address, server.nonce)
+        probe_nonce = server.nonce
+        tokens = []
+        try:
+            for address in BOTH:
+                server.nonce = secrets.token_hex(16).encode()
+                tokens.append(server.nonce)
+                vpn.http(address, server.nonce)
+        finally:
+            server.nonce = probe_nonce
         require(server.hits[before:] == BOTH, 'Missing shell SOCKS traffic')
+        return tokens
 
     boundary(stream)
     verify_direct(check(False), 'baseline')
@@ -255,13 +276,13 @@ def exercise(server, stream, uid, *, require_ipv6_direct=False):
         if phase != 'initial':
             set_exclusion(excluded, uid)
         connect(phase == 'initial')
-        shell_control()
+        start = shell_control()[-1]
         ports = check(not excluded)
         vpn.active('VelumLab')
-        shell_control()
+        end = shell_control()[0]
         vpn.tap(vpn.wait_ui('Отключить VPN'))
         vpn.wait_ui('VPN выключен', 'Подключить VPN')
-        verify_direct(ports, phase)
+        verify_direct(ports, phase, (start, end))
         total += 4 if excluded else 6
         require(len(server.hits) == total, 'Unexpected late SOCKS traffic')
         families = 'IPv4+IPv6' if require_ipv6_direct else 'IPv4'
