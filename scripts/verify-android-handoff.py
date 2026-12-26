@@ -7,6 +7,7 @@ on the resulting APKs before signing.
 """
 import argparse
 from contextlib import ExitStack
+from copy import copy
 import errno
 import hashlib
 import io
@@ -58,6 +59,21 @@ def snapshot(source, target, digest):
     target.seek(0)
 
 
+def checked_chunks(archive, name):
+    # ZipExtFile clips decoded bytes at file_size. Probe one byte further
+    # so a valid CRC and SHA-256 for a prefix cannot mask a longer member.
+    entry = archive.getinfo(name)
+    probe = copy(entry)
+    probe.file_size += 1
+    size = 0
+    with archive.open(probe) as stream:
+        while chunk := stream.read(MIB):
+            size += len(chunk)
+            yield chunk
+    if size != entry.file_size:
+        raise ValueError(f'invalid uncompressed size: {name}')
+
+
 def verify(archive, commit):
     entries = archive.infolist()
     if sorted(entry.orig_filename for entry in entries) != sorted(LIMITS):
@@ -73,7 +89,7 @@ def verify(archive, commit):
                 or entry.compress_type == zipfile.ZIP_STORED and entry.compress_size != entry.file_size):
             raise ValueError(f'invalid size: {name}')
 
-    source = archive.read(SOURCE)
+    source = b''.join(checked_chunks(archive, SOURCE))
     if source != (commit + '\n').encode('ascii'):
         raise ValueError('SOURCE_COMMIT mismatch')
     # Rebuild the exact sha256sum output from android.yml. Never open paths
@@ -81,16 +97,11 @@ def verify(archive, commit):
     hashes = {SOURCE: hashlib.sha256(source).hexdigest()}
     for name in APKS:
         checksum = hashlib.sha256()
-        size = 0
-        with archive.open(name) as stream:
-            while chunk := stream.read(MIB):
-                size += len(chunk)
-                checksum.update(chunk)
-        if size != archive.getinfo(name).file_size:
-            raise ValueError(f'truncated APK: {name}')
+        for chunk in checked_chunks(archive, name):
+            checksum.update(chunk)
         hashes[name] = checksum.hexdigest()
     expected = ''.join(f'{digest}  {name}\n' for name, digest in hashes.items())
-    if archive.read(SUMS) != expected.encode('ascii'):
+    if b''.join(checked_chunks(archive, SUMS)) != expected.encode('ascii'):
         raise ValueError('SHA256SUMS mismatch')
 
 
