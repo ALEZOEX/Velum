@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'arena_icons.dart';
 import 'arena_orb.dart';
@@ -952,6 +953,36 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     return 'Не удалось обновить подписку. Проверьте подключение и формат ответа.';
   }
 
+  Future<void> _copySummary(Subscription sub, int count) async {
+    // Only numeric captures and fixed labels may leave the subscription card.
+    final match = _summary.firstMatch(sub.importSummary);
+    const defaults = Subscription(id: '', title: '', url: '');
+    final summary = [
+      'Velum · Профилей без фильтров · $count',
+      if (sub.error.isNotEmpty)
+        _failure(sub.error, count)
+      else
+        'Ошибка обновления не зарегистрирована.',
+      if (match != null)
+        'Последний успешный импорт · ${match[1]} из ${match[2]} распознанных записей. Дублей · ${match[3]}'
+      else
+        'Нет данных о количестве записей в ответе.',
+      'Формат последнего импорта · ${sub.importFormat?.label ?? 'неизвестен'}',
+      'Нестандартный User-Agent сейчас · ${sub.userAgent == defaults.userAgent ? 'нет' : 'да'}',
+    ].join('\n');
+    String message;
+    try {
+      await Clipboard.setData(ClipboardData(text: summary));
+      message = 'Сводка скопирована';
+    } catch (_) {
+      message = 'Не удалось скопировать сводку';
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<bool> _refresh(
     BuildContext context,
     Subscription sub, {
@@ -1482,6 +1513,17 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
+                Text(
+                  'Здесь учтены все профили подписки. Если в «Серверах» их меньше, сбросьте поиск и фильтры. '
+                  'Пинг TCP считает уникальные пары адреса и порта без UDP-профилей.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  onPressed: updating ? null : () => _copySummary(sub, count),
+                  icon: const Icon(Icons.copy),
+                  label: const Text('Скопировать сводку без личных данных'),
+                ),
                 const Divider(height: 24),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
