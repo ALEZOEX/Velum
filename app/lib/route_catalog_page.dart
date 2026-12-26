@@ -197,24 +197,26 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     }
   }
 
-  ({List<RouteDataset> needed, Set<String> unavailable}) requiredDatasets() {
+  ({List<RouteDataset> needed, Map<String, List<int>> unavailable}) requiredDatasets() {
     final catalog = widget.client.datasets;
     final rows = widget.client.settings['rules'];
-    final ids = <String>{
-      if (rows is List)
-        for (final row in rows)
-          if (row is Map &&
-              (row['type'] == 'geoip' || row['type'] == 'geosite'))
-            '${row['type']}:${row['value']}',
-    };
-    final needed = [
-      for (final entry in catalog)
-        if (ids.contains(entry.id) && !entry.installed && entry.canInstall)
-          entry,
-    ];
-    ids.removeAll(
-      catalog.where((e) => e.installed || e.canInstall).map((e) => e.id),
-    );
+    final ids = <String, List<int>>{};
+    if (rows is List) {
+      for (final (index, row) in rows.indexed) {
+        if (row is Map &&
+            (row['type'] == 'geoip' || row['type'] == 'geosite')) {
+          final id = "${row['type']}:${row['value']}";
+          (ids[id] ??= []).add(index + 1);
+        }
+      }
+    }
+    final needed = <RouteDataset>[];
+    for (final entry in catalog) {
+      if (entry.installed || entry.canInstall) {
+        final requiredBy = ids.remove(entry.id);
+        if (requiredBy != null && !entry.installed) needed.add(entry);
+      }
+    }
     return (needed: needed, unavailable: ids);
   }
 
@@ -240,8 +242,11 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       ],
       if (!loading &&
           widget.client.datasets.isNotEmpty &&
-          unavailable.isNotEmpty)
-        Text('Недоступны для загрузки: ${unavailable.join(', ')}'),
+          unavailable.isNotEmpty) ...[
+        Text('Недоступны для загрузки: ${unavailable.keys.join(', ')}'),
+        for (final entry in unavailable.entries)
+          Text('Правила №${entry.value.join(', №')} · ${entry.key}'),
+      ],
       for (final result in results) Text(result),
     ];
   }
