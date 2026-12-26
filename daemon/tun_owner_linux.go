@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -219,15 +220,16 @@ func readTUNJournal(dir *os.File, namespace string) (*tunJournal, error) {
 }
 
 func decodeTUNJournal(data []byte, namespace, boot string) (*tunJournal, error) {
-	var e error
 	var j tunJournal
-	d := json.NewDecoder(strings.NewReader(string(data)))
-	d.DisallowUnknownFields()
-	if e = d.Decode(&j); e != nil {
-		return nil, e
+	if err := json.Unmarshal(data, &j); err != nil {
+		return nil, err
 	}
-	if d.Decode(new(any)) != io.EOF {
-		return nil, errors.New("trailing data in TUN journal")
+	// Attempt limits which objects recovery can delete and is outside the
+	// plan hash. Require the writer's encoding to reject missing, null or
+	// duplicate fields, including case aliases accepted by encoding/json.
+	encoded, e := json.Marshal(j)
+	if e != nil || !bytes.Equal(encoded, bytes.TrimSuffix(data, []byte("\n"))) {
+		return nil, errors.New("ambiguous TUN journal encoding; automatic recovery refused")
 	}
 	if _, e = hex.DecodeString(j.Session); e != nil {
 		return nil, errors.New("invalid TUN session identifier")
