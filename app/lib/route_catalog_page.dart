@@ -4,6 +4,25 @@ import 'client.dart';
 import 'route_dataset.dart';
 import 'route_dialogs.dart';
 
+enum _Status {
+  all('Все наборы'),
+  installed('Установлены'),
+  missing('Не скачаны'),
+  updates('Есть обновление'),
+  errors('С ошибками');
+
+  const _Status(this.label);
+  final String label;
+
+  bool matches(RouteDataset entry) => switch (this) {
+    all => true,
+    installed => entry.installed,
+    missing => !entry.installed && entry.issue == null,
+    updates => entry.updateAvailable,
+    errors => entry.issue != null,
+  };
+}
+
 class RouteCatalogPage extends StatefulWidget {
   const RouteCatalogPage({super.key, required this.client});
   final VelumClient client;
@@ -13,6 +32,8 @@ class RouteCatalogPage extends StatefulWidget {
 }
 
 class _RouteCatalogPageState extends State<RouteCatalogPage> {
+  final search = TextEditingController();
+  var status = _Status.all;
   bool loading = false;
   String? error;
 
@@ -22,9 +43,16 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
     load();
   }
 
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
   Future<void> load([RouteDataset? entry]) async {
     if (loading) return;
     if (entry != null) {
+      FocusScope.of(context).unfocus();
       final accepted = await confirmRouteAction(
         context,
         'Скачать ${entry.title}?',
@@ -44,11 +72,59 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
     } finally {
       if (mounted) setState(() => loading = false);
     }
+    if (mounted && entry != null && ModalRoute.isCurrentOf(context) == true) {
+      final result = error ?? 'Набор установлен и проверен.';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('${entry.title} — $result')));
+    }
   }
+
+  Widget filters() => Row(
+    children: [
+      Expanded(
+        child: TextField(
+          controller: search,
+          textInputAction: TextInputAction.search,
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            labelText: 'Поиск геобаз',
+            hintText: 'ru, steam, GeoIP',
+            prefixIcon: search.text.isEmpty ? const Icon(Icons.search) : null,
+            suffixIcon: search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Очистить поиск',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(search.clear),
+                  ),
+          ),
+        ),
+      ),
+      PopupMenuButton<_Status>(
+        tooltip: 'Фильтр по состоянию',
+        icon: Icon(
+          status == _Status.all ? Icons.filter_list : Icons.filter_alt,
+        ),
+        onSelected: (value) => setState(() => status = value),
+        itemBuilder: (_) => [
+          for (final option in _Status.values)
+            CheckedPopupMenuItem(
+              value: option,
+              checked: option == status,
+              child: Text(option.label),
+            ),
+        ],
+      ),
+    ],
+  );
 
   Widget dataset(RouteDataset entry) {
     final colors = Theme.of(context).colorScheme;
     return Card(
+      key: ValueKey(entry.id),
       margin: const EdgeInsets.only(top: 12),
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -117,8 +193,18 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
           child: ListenableBuilder(
             listenable: widget.client,
             builder: (context, _) {
-              final entries = widget.client.datasets;
+              final catalog = widget.client.datasets;
+              final query = search.text.trim().toLowerCase();
+              final entries = [
+                for (final entry in catalog)
+                  if (status.matches(entry) &&
+                      (entry.id.contains(query) ||
+                          entry.title.toLowerCase().contains(query)))
+                    entry,
+              ];
               return ListView.builder(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                 itemCount: entries.length + 1,
                 itemBuilder: (context, index) {
@@ -185,8 +271,17 @@ class _RouteCatalogPageState extends State<RouteCatalogPage> {
                             color: Theme.of(context).colorScheme.error,
                           ),
                         )
-                      else if (!loading && entries.isEmpty)
+                      else if (!loading && catalog.isEmpty)
                         const Text('Нет доступных наборов. Обновите список.'),
+                      if (catalog.length > 1 ||
+                          search.text.isNotEmpty ||
+                          status != _Status.all)
+                        filters(),
+                      if (catalog.isNotEmpty &&
+                          (query.isNotEmpty || status != _Status.all))
+                        Text(
+                          '${status.label} · найдено ${entries.length} из ${catalog.length}',
+                        ),
                     ],
                   );
                 },
