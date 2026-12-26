@@ -9,6 +9,34 @@ import 'mobile_profile_qr.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_server_copy.dart';
 
+typedef _Connection = ({String? protocol, String? transport});
+
+const _anyConnection = (protocol: null, transport: null);
+
+// Classify the configured transport only. TCP probe eligibility also includes
+// WebSocket and XHTTP, and free text may match a name or SNI instead.
+String _transport(Profile profile) {
+  if (!profile.tcpProbeSupported) return 'UDP';
+  final uri = Uri.parse(profile.uri);
+  if (!const {'vmess', 'vless', 'trojan'}.contains(uri.scheme)) return 'TCP';
+  try {
+    final type = isVmessJson(uri)
+        ? decodeVmessJson(profile.uri)['net']
+        : uri.queryParameters['type'];
+    return switch (type) {
+      null || '' || 'tcp' || 'raw' => 'TCP',
+      'xhttp' || 'splithttp' => 'XHTTP',
+      'ws' => 'WS',
+      'grpc' => 'gRPC',
+      'http' || 'h2' => 'HTTP/2',
+      'httpupgrade' => 'HTTPUpgrade',
+      _ => 'Другой',
+    };
+  } on FormatException {
+    return 'Другой';
+  }
+}
+
 class MobileServers extends StatefulWidget {
   const MobileServers({
     super.key,
@@ -35,6 +63,8 @@ class _MobileServersState extends State<MobileServers> {
   final search = TextEditingController();
   final scroll = ScrollController();
   final searchIndex = Expando<String>();
+  final connections = Expando<_Connection>();
+  _Connection filter = _anyConnection;
   String query = '';
   bool favorites = false;
   bool choosing = false;
@@ -84,6 +114,97 @@ class _MobileServersState extends State<MobileServers> {
     // The pinned search field is still accessible hundreds of rows down.
     // Always show the first match when the user changes the list.
     if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
+  }
+
+  _Connection connection(Profile profile) => connections[profile] ??= (
+    protocol: profile.protocol,
+    transport: _transport(profile),
+  );
+
+  bool matches(Profile profile, _Connection selection) {
+    final info = connection(profile);
+    return (selection.protocol == null ||
+            selection.protocol == info.protocol) &&
+        (selection.transport == null || selection.transport == info.transport);
+  }
+
+  Future<void> filterConnections(List<Profile> candidates) async {
+    FocusScope.of(context).unfocus();
+    var protocol = filter.protocol;
+    var transport = filter.transport;
+    final options = candidates.map(connection).toSet();
+    final protocols = {
+      for (final item in options) item.protocol!,
+      ?protocol,
+    }.toList()..sort();
+    final transports = {
+      for (final item in options) item.transport!,
+      ?transport,
+    }.toList()..sort();
+    final result = await showModalBottomSheet<_Connection>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) {
+          final draft = (protocol: protocol, transport: transport);
+          final count = candidates.where((p) => matches(p, draft)).length;
+          Widget choices(
+            String title,
+            List<String> values,
+            String? active,
+            ValueChanged<String?> select,
+          ) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: Theme.of(context).textTheme.titleMedium),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final value in values)
+                    ChoiceChip(
+                      label: Text(value),
+                      selected: value == active,
+                      onSelected: (on) =>
+                          update(() => select(on ? value : null)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+            ],
+          );
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  choices(
+                    'Транспорт',
+                    transports,
+                    transport,
+                    (v) => transport = v,
+                  ),
+                  choices('Протокол', protocols, protocol, (v) => protocol = v),
+                  FilledButton(
+                    onPressed: count == 0
+                        ? null
+                        : () => Navigator.pop(context, draft),
+                    child: Text('Показать · $count'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, _anyConnection),
+                    child: const Text('Все протоколы и транспорты'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (mounted && result != null) changeView(() => filter = result);
   }
 
   String searchLabel(Profile profile) {
@@ -402,7 +523,8 @@ class _MobileServersState extends State<MobileServers> {
         .where((sub) => sub.id == subscriptionId)
         .firstOrNull;
     final needle = query.trim().toLowerCase();
-    final filtered = needle.isNotEmpty || favorites || source != null;
+    final active = filter != _anyConnection;
+    final filtered = needle.isNotEmpty || favorites || source != null || active;
     final profiles = client.filteredProfiles(
       favoritesOnly: favorites,
       sort: sort == 'tcp' ? 'original' : sort,
@@ -415,6 +537,8 @@ class _MobileServersState extends State<MobileServers> {
         return !terms.every(label.contains);
       });
     }
+    final candidates = active ? profiles.toList() : profiles;
+    if (active) profiles.removeWhere((p) => !matches(p, filter));
     if (sort == 'tcp') probes.sort(profiles);
     final headings = <int, String>{};
     if (sort == 'source' && source == null) {
@@ -460,9 +584,6 @@ class _MobileServersState extends State<MobileServers> {
                             ? 'Поиск'
                             : 'Поиск серверов',
                         hintMaxLines: 1,
-                        prefixIcon: query.isEmpty
-                            ? const Icon(Icons.search)
-                            : null,
                         suffixIcon: query.isEmpty
                             ? null
                             : IconButton(
@@ -475,6 +596,16 @@ class _MobileServersState extends State<MobileServers> {
                               ),
                       ),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Протокол и транспорт',
+                    icon: Badge(
+                      isLabelVisible: active,
+                      child: Icon(Icons.tune, color: colors.primary),
+                    ),
+                    onPressed: candidates.isEmpty && !active
+                        ? null
+                        : () => filterConnections(candidates),
                   ),
                   PopupMenuButton<String>(
                     tooltip: 'Сортировка',
@@ -506,6 +637,23 @@ class _MobileServersState extends State<MobileServers> {
             ),
           ),
         ),
+        if (active)
+          SliverToBoxAdapter(
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: InputChip(
+                  label: Text(
+                    [?filter.protocol, ?filter.transport].join(' · '),
+                  ),
+                  onPressed: () => filterConnections(candidates),
+                  onDeleted: () => changeView(() => filter = _anyConnection),
+                  deleteButtonTooltipMessage: 'Сбросить протокол и транспорт',
+                ),
+              ),
+            ),
+          ),
         if (client.subscriptions.isNotEmpty)
           SliverToBoxAdapter(
             child: Padding(
@@ -554,7 +702,7 @@ class _MobileServersState extends State<MobileServers> {
           SliverToBoxAdapter(
             child: Column(
               children: [
-                if (favorites && needle.isEmpty && source == null)
+                if (favorites && needle.isEmpty && source == null && !active)
                   const Text('В избранном пока нет серверов')
                 else
                   const Text('Ничего не найдено'),
@@ -571,6 +719,7 @@ class _MobileServersState extends State<MobileServers> {
                   onPressed: () => changeView(() {
                     search.clear();
                     query = '';
+                    filter = _anyConnection;
                     favorites = false;
                     subscriptionId = null;
                   }),
