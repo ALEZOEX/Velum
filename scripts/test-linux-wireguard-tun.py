@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the actual desktop daemon and Linux TUN in two private network namespaces."""
 
+import argparse
 import base64
 import contextlib
 import errno
@@ -27,8 +28,8 @@ OUTAGE_SECONDS = 190
 RECEIPTS = Path("/run/wg-origin.receipts")
 
 
-def timeout_for(long_outage):
-    return 180 + (OUTAGE_SECONDS + 45 if long_outage else 0)
+def timeout_for(long_outage, cycles):
+    return 180 + (cycles - 1) * 90 + (OUTAGE_SECONDS + 45 if long_outage else 0)
 
 
 # All physical routes must stay behind the policy with either outer family.
@@ -87,7 +88,25 @@ def check_direct_dns_blocked():
             raise AssertionError(("direct UDP/53 accepted", host))
 
 
-def frontend(long_outage):
+def peer_issue(family, packets):
+    # The previous family may still send packets. Only count handshake-sized
+    # packets on the requested path, without claiming they were authenticated.
+    if packets["wrongDestination"]:
+        return "unexpected UDP destination"
+    if packets["wrongRequestPath"]:
+        return "unexpected UDP request path"
+    if not packets[f"from{family}"]:
+        return "no UDP request reached peer"
+    if not packets[f"init{family}"]:
+        return "no initiation-sized request reached peer"
+    if not packets[f"to{family}"]:
+        return "no UDP reply to client"
+    if not packets[f"reply{family}"]:
+        return "no response-sized reply from expected peer address"
+    return None
+
+
+def frontend(long_outage, cycles):
     if not __debug__ or os.geteuid() == 0 or sys.platform != "linux":
         raise SystemExit("Run as an ordinary Linux user with Python assertions enabled")
     env = dict(
@@ -109,16 +128,16 @@ def frontend(long_outage):
             "--kill-child=KILL",
             sys.executable,
             __file__,
-            "isolated",
+            "isolated", "--cycles", str(cycles),
             *(["--long-outage"] if long_outage else []),
         ],
         env=env,
         check=True,
-        timeout=timeout_for(long_outage),
+        timeout=timeout_for(long_outage, cycles),
     )
 
 
-def isolated(long_outage):
+def isolated(long_outage, cycles):
     lab["require_isolation"](is_peer=False)
     mapping = Path("/proc/self/uid_map").read_text().split()
     assert (
@@ -138,7 +157,7 @@ def isolated(long_outage):
     os.environ.update(
         TMPDIR="/run", DBUS_SYSTEM_BUS_ADDRESS="unix:path=/missing-velum-bus"
     )
-    peer = subprocess.Popen(["unshare", "--net", "sleep", str(timeout_for(long_outage) + 5)])
+    peer = subprocess.Popen(["unshare", "--net", "sleep", str(timeout_for(long_outage, cycles) + 5)])
     children = [peer]
     try:
         wait(
@@ -288,11 +307,14 @@ def isolated(long_outage):
                 nonce = secrets.token_hex(12)
                 try:
                     result = lab["http_proof"](ip, nonce, timeout=12)
-                except (OSError, http.client.HTTPException):
+                    assert result == {"path": "/" + nonce, "peer": source}, "wrong nonce or source"
+                    assert "/" + nonce in RECEIPTS.read_text().splitlines(), "missing origin receipt"
+                except (OSError, http.client.HTTPException, ValueError, AssertionError) as error:
                     # Preserve the first failure. A new request could succeed
                     # after a late handshake and hide the original outage.
                     print("DIAG WireGuard HTTP", {
                         "afterSwitchTo": switched_to,
+                        "error": type(getattr(error, "reason", error)).__name__,
                         "innerFamily": 6 if ":" in ip else 4,
                         "originReceived": "/" + nonce in RECEIPTS.read_text().splitlines(),
                         "daemonAlive": service.poll() is None,
@@ -301,7 +323,6 @@ def isolated(long_outage):
                         "tunPresent": "velum0" in dict(socket.if_nameindex()).values(),
                     }, flush=True)
                     raise
-                assert result == {"path": "/" + nonce, "peer": source}
 
         def http_blocked(host, phase):
             selected = run("ip", "-6" if ":" in host else "-4", "route", "get", host)
@@ -384,11 +405,15 @@ def isolated(long_outage):
                     "create table inet wg_switch\n"
                     "add chain inet wg_switch replies { type filter hook output priority -10; }\n"
                     "add chain inet wg_switch requests { type filter hook input priority -10; }\n"
+                    f'{request} ip saddr 198.18.0.1 ip daddr 198.18.0.2 udp length 156 counter comment "init4"\n'
+                    f'{request} ip6 saddr fd00:18::1 ip6 daddr fd00:18::2 udp length 156 counter comment "init6"\n'
                     f'{request} udp length 156 counter comment "initiation148"\n'
                     f'{request} ip saddr 198.18.0.1 ip daddr 198.18.0.2 counter return comment "from4"\n'
                     f'{request} ip6 saddr fd00:18::1 ip6 daddr fd00:18::2 counter return comment "from6"\n'
                     f'{request} counter comment "wrongRequestPath"\n'
                     f'{rule} udp length 100 counter comment "response92"\n'
+                    f'{rule} ip saddr 198.18.0.2 ip daddr 198.18.0.1 udp length 100 counter comment "reply4"\n'
+                    f'{rule} ip6 saddr fd00:18::2 ip6 daddr fd00:18::1 udp length 100 counter comment "reply6"\n'
                     f'{rule} ip daddr 198.18.0.1 counter return comment "to4"\n'
                     f'{rule} ip6 daddr fd00:18::1 counter return comment "to6"\n'
                     f'{rule} ip6 daddr fd00:18:: udp length 100 counter comment "truncated92"\n'
@@ -407,8 +432,9 @@ def isolated(long_outage):
                     for entry in table["nftables"] if "rule" in entry
                     for expr in entry["rule"]["expr"] if "counter" in expr
                 }
-                print("DIAG WireGuard peer UDP", phase, family, counts, flush=True)
-            assert counts[f"to{family}"]["packets"] > 0 and counts["wrongDestination"]["packets"] == 0, counts
+                issue = peer_issue(family, {key: value["packets"] for key, value in counts.items()})
+                print("DIAG WireGuard peer UDP", phase, family, issue or "handshake sizes observed", counts, flush=True)
+            assert not issue, (phase, family, issue)
 
         def check_peer_switch(target, settings):
             lab["require_isolation"](is_peer=False)
@@ -718,11 +744,18 @@ def isolated(long_outage):
             proof()
             if endpoint == peer6:
                 check_ipv6_route_loss()
-            check_peer_switch(peer4 if endpoint == peer6 else peer6, settings)
             family = 6 if endpoint == peer6 else 4
-            with observe_switch_replies(family):
-                assert api("connect", {"uri": uri, "settings": settings})["activeProfile"] == fingerprint
-                proof(switched_to=family)
+            for cycle in range(1, cycles + 1):
+                print(f"WireGuard cycle {cycle}/{cycles} from IPv{family}", flush=True)
+                check_peer_switch(peer4 if endpoint == peer6 else peer6, settings)
+                with observe_switch_replies(family, phase="switch-back"):
+                    assert api("connect", {"uri": uri, "settings": settings})["activeProfile"] == fingerprint
+                    proof(switched_to=family)
+                if family == 4:
+                    with observe_switch_replies(family, phase="reconnect"):
+                        assert api("reconnect", {})["activeProfile"] == fingerprint
+                        proof(switched_to=family)
+                    print("PASS reconnect retained active profile", flush=True)
             if endpoint.startswith("["):
                 if long_outage:
                     check_long_outage()
@@ -743,11 +776,6 @@ def isolated(long_outage):
                     flush=True,
                 )
                 check_ipv6_handover(fingerprint)
-            else:
-                with observe_switch_replies(family, phase="reconnect"):
-                    assert api("reconnect", {})["activeProfile"] == fingerprint
-                    proof()
-                print("PASS reconnect retained active profile", flush=True)
             api("logs")
             assert not list(Path("/run").glob("velum*/config.json"))
             api("disconnect", {})
@@ -763,12 +791,19 @@ def isolated(long_outage):
             stop(child)
 
 
+def main(argv):
+    if argv == ["--origin"]:
+        return origin()
+    internal = argv[:1] == ["isolated"]
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--long-outage", action="store_true")
+    parser.add_argument("--cycles", type=int, default=1, metavar="N",
+                        help="repeat 4→6→4 with reconnect and 6→4→6 (1-20, default 1)")
+    args = parser.parse_args(argv[1:] if internal else argv)
+    if not 1 <= args.cycles <= 20:
+        parser.error("--cycles must be between 1 and 20")
+    (isolated if internal else frontend)(args.long_outage, args.cycles)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] in ([], ["--long-outage"]):
-        frontend("--long-outage" in sys.argv)
-    elif sys.argv[1:] == ["--origin"]:
-        origin()
-    elif sys.argv[1:] in (["isolated"], ["isolated", "--long-outage"]):
-        isolated("--long-outage" in sys.argv)
-    else:
-        raise SystemExit("Usage: test-linux-wireguard-tun.py [--long-outage]")
+    main(sys.argv[1:])
