@@ -782,8 +782,16 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   }
 
   static final _summary = RegExp(
-    r'^Импортировано \d{1,3} из \d{1,3}\. Пропущено дублей \d{1,3}\.$',
+    r'^Импортировано (\d{1,3}) из (\d{1,3})\. Пропущено дублей (\d{1,3})\.$',
   );
+  String? _importResult(Subscription sub) {
+    final match = _summary.firstMatch(sub.importSummary);
+    if (match == null) return null;
+    if (sub.importFormat == null) return sub.importSummary;
+    return 'Распознано записей в ответе провайдера · ${match[2]}\n'
+        'Импортировано ${match[1]}. Пропущено дублей ${match[3]}.';
+  }
+
   String _failure(String error) {
     final code = RegExp(r'^Подписка вернула HTTP (\d{3})\b').firstMatch(error);
     if (code != null) {
@@ -846,9 +854,11 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
       final count = client.profiles
           .where((p) => p.subscriptionId == sub.id)
           .length;
-      message = _summary.hasMatch(latest.importSummary)
-          ? 'Подписка обновлена. ${latest.importSummary}'
-          : 'Подписка обновлена. Серверы · $count';
+      final result = _importResult(latest) ?? 'Серверы · $count';
+      final format = latest.importFormat;
+      message = format == null
+          ? 'Подписка обновлена. $result'
+          : 'Подписка обновлена. ${format.label}\n$result';
     }
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -1312,15 +1322,20 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     _failure(sub.error),
                     style: TextStyle(color: colors.error),
                   ),
-                if (_summary.hasMatch(sub.importSummary)) ...[
+                if (_importResult(sub) case final result?) ...[
                   const SizedBox(height: 8),
                   if (sub.error.isNotEmpty)
                     const Text('Последний успешный импорт'),
                   if (sub.importFormat case final format?)
                     Text('Формат ответа · ${format.label}'),
-                  Text(sub.importSummary),
+                  Text(result),
                   Text(
-                    'Учтены распознанные записи из ответа сервера. Состав списка может зависеть от формата подписки и User-Agent.',
+                    sub.importFormat == null
+                        ? 'Учтены распознанные записи из ответа сервера. Состав списка может зависеть от формата подписки и User-Agent.'
+                        : 'Velum загружает подписку по ссылке на этом устройстве. '
+                              'Другому клиенту провайдер может вернуть иной формат или список серверов. '
+                              'Уточните у провайдера нужную ссылку или User-Agent. '
+                              'После смены User-Agent в настройках подписки нажмите «Обновить».',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
