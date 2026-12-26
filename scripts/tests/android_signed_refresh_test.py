@@ -17,6 +17,7 @@ CERT = b'Signer #1 certificate SHA-256 digest: ' + b'ab' * 32 + b'\n'
 OLD = (b"package: name='app.velum' versionCode='19000' versionName='0.1.0-alpha.6-preview.1'\n"
        b"native-code: 'x86_64'\n")
 NEW = OLD.replace(b'19000', b'19001').replace(b'preview.1', b'preview.2')
+NEXT = NEW.replace(b'19001', b'19002').replace(b'preview.2', b'preview.3')
 
 
 class SignedRefreshTests(unittest.TestCase):
@@ -25,7 +26,7 @@ class SignedRefreshTests(unittest.TestCase):
         self.enterContext(patch.dict('os.environ', ANDROID_HOME='/sdk'))
         self.enterContext(patch('builtins.print'))
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.args = Namespace(disposable=True, previous=root / 'old.apk', apk=root / 'new.apk')
+        self.args = Namespace(disposable=True, preview=None, previous=root / 'old.apk', apk=root / 'new.apk')
         for path in (self.args.previous, self.args.apk):
             with zipfile.ZipFile(path, 'w') as archive:
                 archive.writestr('AndroidManifest.xml', b'manifest')
@@ -39,6 +40,35 @@ class SignedRefreshTests(unittest.TestCase):
         self.enterContext(patch.dict(lab.SUB, import_file=e.import_file))
         for scope in (vars(lab), lab.SIGNED['choose'].__globals__):
             self.enterContext(patch.dict(scope, ui=e.ui, shell=e.shell, tap=e.tap, control=e.control))
+
+    def test_preview_cli_pins_adjacent_releases(self):
+        parser = lab.refresh_parser()
+        base = ['--disposable', '--previous', str(self.args.previous), '--apk', str(self.args.apk)]
+        for flags, previous, current, code in [([], OLD, NEW, 19000), (['--preview', '3'], NEW, NEXT, 19001)]:
+            args = parser.parse_args(base + flags)
+            for before, after in [(OLD, NEXT), (OLD, NEW), (NEW, NEXT),
+                                  (previous.replace(str(code).encode(), b'19002'), current),
+                                  (previous, current.replace(str(code + 1).encode(), b'24000'))]:
+                self.tools.side_effect = [before, CERT, after, CERT]
+                self.events.reset_mock()
+                with self.subTest(flags=flags, before=before, after=after):
+                    if (before, after) == (previous, current):
+                        lab.run(args)
+                        self.assertEqual(self.events.install.call_args_list, [
+                            call(args.previous, code, replace=False), call(args.apk, code + 1, replace=True)])
+                    else:
+                        with self.assertRaises(Failure):
+                            lab.run(args)
+                        self.events.install.assert_not_called()
+
+    def test_rejects_invalid_preview_options(self):
+        parser = lab.refresh_parser()
+        base = ['--disposable', '--previous', 'old.apk', '--apk', 'new.apk']
+        for flags in (['--prev', '3'], ['--preview'], ['--preview', '2'], ['--preview', '4'],
+                      ['--preview', '03'], ['--preview', '3', '--preview', '3']):
+            with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit) as error:
+                parser.parse_args(base + flags)
+            self.assertEqual(error.exception.code, 2)
 
     def test_requires_disposable_before_commands(self):
         self.args.disposable = False

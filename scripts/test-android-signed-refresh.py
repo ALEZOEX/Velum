@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Check an in-place signed preview.1 -> preview.2 update through the UI.
+"""Check an in-place signed preview update through the UI.
 
 Run python3 -IB scripts/test-android-signed-refresh.py --disposable --previous
 preview1.apk --apk preview2.apk with a trusted preview.1 x86_64 release in a
 fresh isolated English AOSP 34 VelumLab as in test-android-preserve.py.
 Only synthetic local JSON is imported. No VPN, network or private storage
-access. Discard the AVD afterwards.
+access. For preview.2 -> preview.3 use --preview 3 with those APKs.
+Discard the AVD afterwards.
 """
 import argparse
 from pathlib import Path
@@ -22,6 +23,12 @@ require, shell, ui, tap = SUB['require'], SUB['shell'], SUB['ui'], SUB['tap']
 FIRST, LAST = PROBE['FIRST'], PROBE['LAST']
 
 
+PAIRS = {
+    None: (SIGNED['CANDIDATES'][1], SIGNED['CANDIDATES'][2]),
+    3: (SIGNED['CANDIDATES'][2], SIGNED['CANDIDATES'][3]),
+}
+
+
 def select_last():
     SIGNED['choose'](FIRST, 'Group094%sxhttp.invalid', LAST, 'xhttp.invalid',
                      'VLESS · XHTTP · TLS', check_count=True)
@@ -32,9 +39,10 @@ def run(args):
     previous, current = args.previous.resolve(strict=True), args.apk.resolve(strict=True)
     for path in (previous, current):
         CHECK['check_apk'](path, release=True, abi='x86_64')
-    old, signer = SIGNED['release'](previous, '0.1.0-alpha.6-preview.1')
-    new, next_signer = SIGNED['release'](current, '0.1.0-alpha.6-preview.2')
-    require((old, new) == (19000, 19001), 'Unexpected preview version codes')
+    (old_version, old_code), (new_version, new_code) = PAIRS[args.preview]
+    old, signer = SIGNED['release'](previous, old_version)
+    new, next_signer = SIGNED['release'](current, new_version)
+    require((old, new) == (old_code, new_code), 'Unexpected preview version codes')
     require(signer == next_signer, 'Signing certificate mismatch')
 
     UPGRADE['install'](previous, old, replace=False)
@@ -54,11 +62,18 @@ def run(args):
           'matched both transports by group and SNI', flush=True)
 
 
-if __name__ == '__main__':
+def refresh_parser():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--previous', type=Path, required=True)
     parser.add_argument('--apk', type=Path, required=True)
+    parser.add_argument('--preview', action=SIGNED['PreviewAction'], choices=['3'],
+                        help='Upgrade preview.2 to preview.3. Omit for preview.1 to preview.2.')
+    return parser
+
+
+if __name__ == '__main__':
+    parser = refresh_parser()
     try:
         run(parser.parse_args())
     except LAB['Failure'] as error:
