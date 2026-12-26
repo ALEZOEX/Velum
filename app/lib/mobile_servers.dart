@@ -516,6 +516,17 @@ class _MobileServersState extends State<MobileServers> {
         MediaQuery.viewInsetsOf(context).bottom > 0;
     final active = filter != _anyConnection;
     final filtered = needle.isNotEmpty || favorites || source != null || active;
+    // Keep duplicate labels distinguishable even when a search narrows
+    // them to one row. Number by import order, independent of sorting.
+    final namesSeen = <String>{};
+    final repeatedNames = <String>{};
+    for (final profile in client.profiles) {
+      if (!namesSeen.add(profile.name)) repeatedNames.add(profile.name);
+    }
+    final numbers = <Profile, int>{
+      for (final (index, profile) in client.profiles.indexed)
+        if (repeatedNames.contains(profile.name)) profile: index + 1,
+    };
     final profiles = client.filteredProfiles(
       favoritesOnly: favorites,
       sort: sort == 'tcp' ? 'original' : sort,
@@ -778,6 +789,12 @@ class _MobileServersState extends State<MobileServers> {
                       subtitle: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          if (numbers[profile] case final number?)
+                            Text(
+                              '№$number',
+                              semanticsLabel: 'Сервер №$number',
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
                           MobileProfileInfo(profile: profile),
                           probeProgress(() {
                             final label = probes.label(profile);
