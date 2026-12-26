@@ -19,6 +19,15 @@ fixed-family client session may never exercise this path.
 When updating the module, review the new Bind API first. Retire this
 change only after both tests pass on the upstream implementation.
 
+## DNS over UDP
+
+In [sing-box v1.12.12](https://github.com/SagerNet/sing-box/blob/v1.12.12/dns/transport/udp.go),
+concurrent DNS queries share a UDP socket. Cancelling one query can close
+the socket and interrupt other pending queries. The Linux and Windows
+builds apply the [DNS fix](../scripts/dns_transport_compat.py) to a private
+copy of sing-box. Cancellation ends only the affected query. A network
+reset or transport shutdown still closes the shared socket.
+
 ## Linux TUN descriptor
 
 `sing-box-1.12.12-tun-fd.patch` exposes sing-tun's existing `FileDescriptor`
