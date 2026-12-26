@@ -16,7 +16,19 @@ spec.loader.exec_module(vpn)
 PACKAGE = 'app.velum.scopelab'
 
 
-def check(nonce, expect):
+def source_ports(status, expect):
+    match = re.fullmatch(rb'v4=([A-Z_]{1,16})(?::([1-9][0-9]{0,4}))? '
+                         rb'v6=([A-Z_]{1,16})(?::([1-9][0-9]{0,4}))?', status)
+    vpn.require(match, 'Malformed probe status')
+    expected = b'OK' if expect == 'allow' else b'NO_CONNECT'
+    vpn.require(match[1] == match[3] == expected, f'Expected {expect}, observed {status.decode("ascii")}')
+    vpn.require(match[2] and match[4], 'Missing source ports. Rebuild Scope Lab APK')
+    ports = int(match[2]), int(match[4])
+    vpn.require(max(ports) <= 65535, 'Invalid probe source port')
+    return ports
+
+
+def check(nonce, expect, *, expected_uid=None):
     vpn.require(re.fullmatch(r'[A-Za-z0-9._-]{1,128}', nonce), 'Invalid lab nonce')
     vpn.isolation()
     vpn.emulator()
@@ -25,6 +37,7 @@ def check(nonce, expect):
     vpn.require(set(uids) == {PACKAGE, vpn.PACKAGE} and len(set(uids.values())) == 2,
                 'Install Velum and the scope lab APK with distinct UIDs')
     uid = uids[PACKAGE]
+    vpn.require(expected_uid is None or uid == expected_uid, 'Scope Lab UID changed')
     run = secrets.token_hex(8)
     # Force-stop only the probe so repeated starts trigger onCreate, not onNewIntent.
     result = vpn.shell(f'am start -S -W -n {PACKAGE}/.ProbeActivity -a {PACKAGE}.PROBE '
@@ -38,11 +51,9 @@ def check(nonce, expect):
             if not line.startswith(prefix):
                 continue
             status = line[len(prefix):]
-            expected = b'v4=OK v6=OK' if expect == 'allow' else b'v4=NO_CONNECT v6=NO_CONNECT'
-            vpn.require(re.fullmatch(rb'v4=[A-Z_]+ v6=[A-Z_]+', status), 'Malformed probe status')
-            vpn.require(status == expected, f'Expected {expect}, observed {status.decode("ascii")}')
-            print(f'PASS {PACKAGE} uid={uid} {expected.decode("ascii")}')
-            return
+            ports = source_ports(status, expect)
+            print(f'PASS {PACKAGE} uid={uid} {status.decode("ascii")}')
+            return ports
         time.sleep(.25)
     raise vpn.Failure('Missing result for this probe run')
 

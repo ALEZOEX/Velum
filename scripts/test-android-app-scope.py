@@ -7,6 +7,7 @@ Install scripts/tests/android-scope-lab's test APK first. Start the AVD with
 For emulator builds with an empty -tcpdump, use -netsim-args "--pcap"
 and pass the live netsimd WIFI pcap instead (DLT 127, unencrypted QoS).
 Direct routing is witnessed by an outbound SYN, never by external connectivity.
+Use --require-ipv6-direct on a dual-stack AVD to require both SYNs.
 """
 import argparse
 import importlib.util
@@ -81,22 +82,37 @@ def network_packet(frame, link):
 
 def observe(frame, link, token):
     packet = network_packet(frame, link)
-    if packet is None or packet[:2] in (b'\x08\x06', b'\x86\xdd', b'\x88\x8e'):
-        return False, False  # ARP, IPv6 or EAPOL
-    require(packet[:2] == b'\x08\x00', 'Unsupported capture EtherType')
+    if packet is None or packet[:2] in (b'\x08\x06', b'\x88\x8e'):
+        return None, False  # ARP or EAPOL
     ip = packet[2:]
-    require(len(ip) >= 20 and ip[0] >> 4 == 4, 'Invalid IPv4 header')
-    ihl = (ip[0] & 15) * 4
-    length = int.from_bytes(ip[2:4], 'big')
-    require(20 <= ihl <= length <= len(ip), 'Truncated IPv4 packet')
-    if ip[9] != 6:
-        return False, False
-    require(not int.from_bytes(ip[6:8], 'big') & 0x3fff, 'Fragmented TCP capture')
+    if packet[:2] == b'\x86\xdd':
+        require(len(ip) >= 40 and ip[0] >> 4 == 6, 'Invalid IPv6 header')
+        length = 40 + int.from_bytes(ip[4:6], 'big')
+        require(length <= len(ip), 'Truncated IPv6 packet')
+        if ip[24:40] != socket.inet_pton(socket.AF_INET6, vpn.IPV6):
+            return None, False
+        # The lab uses plain TCP. Never skip a fragment or extension header
+        # to this destination as proof of the absence of a SYN.
+        if ip[6] in (17, 58):
+            return None, False
+        require(ip[6] == 6, 'Unsupported IPv6 fixture header')
+        family, ihl = 6, 40
+    else:
+        require(packet[:2] == b'\x08\x00', 'Unsupported capture EtherType')
+        require(len(ip) >= 20 and ip[0] >> 4 == 4, 'Invalid IPv4 header')
+        ihl = (ip[0] & 15) * 4
+        length = int.from_bytes(ip[2:4], 'big')
+        require(20 <= ihl <= length <= len(ip), 'Truncated IPv4 packet')
+        if ip[9] != 6:
+            return None, False
+        require(not int.from_bytes(ip[6:8], 'big') & 0x3fff, 'Fragmented TCP capture')
+        family = 4 if ip[16:20] == socket.inet_aton(vpn.IPV4) else None
     tcp = ip[ihl:length]
     require(len(tcp) >= 20 and 20 <= (tcp[12] >> 4) * 4 <= len(tcp), 'Invalid TCP header')
-    syn = (ip[16:20] == socket.inet_aton(vpn.IPV4)
-           and int.from_bytes(tcp[2:4], 'big') == peer.HTTP_PORT and tcp[13] & 0x17 == 2)
-    return syn, token in tcp[(tcp[12] >> 4) * 4:]
+    source, destination = struct.unpack_from('!HH', tcp)
+    outbound = link == 1 or frame[14] & 3 == 1
+    syn = outbound and family and destination == peer.HTTP_PORT and tcp[13] & 0x17 == 2
+    return (family, source) if syn else None, token in tcp[(tcp[12] >> 4) * 4:]
 
 
 def read_phase(stream, token):
@@ -109,7 +125,7 @@ def read_phase(stream, token):
             and link in (1, 127), 'Expected live Ethernet or netsimd radiotap pcap')
     if pos:
         stream.seek(pos)
-    syn = False
+    syns = set()
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
         pos = stream.tell()
@@ -120,9 +136,10 @@ def read_phase(stream, token):
             frame = stream.read(size)
             if len(frame) == size:
                 direct, marker = observe(frame, link, token)
-                syn |= direct
+                if direct:
+                    syns.add(direct)
                 if marker:
-                    return syn
+                    return syns
                 continue
         stream.seek(pos)
         time.sleep(.1)
@@ -204,13 +221,24 @@ def probe_uid():
     return match[1]
 
 
-def exercise(server, stream, uid):
+def exercise(server, stream, uid, *, require_ipv6_direct=False):
+    def verify_direct(ports, phase):
+        observed = boundary(stream)
+        if phase in ('initial', 'restored'):
+            require(not observed, f'Unexpected direct fixture SYN during {phase}')
+            return
+        expected = {(4, ports[0]), (6, ports[1])}
+        require(observed <= expected, f'Unexpected direct source port during {phase}')
+        require((4, ports[0]) in observed, f'Missing direct IPv4 SYN during {phase}')
+        if require_ipv6_direct:
+            require((6, ports[1]) in observed, f'Missing direct IPv6 SYN during {phase}')
+
     def check(tunneled):
-        require(probe_uid() == uid, 'Scope Lab UID changed')
         before = len(server.hits)
-        probe.check(server.nonce.decode(), 'allow' if tunneled else 'deny')
+        ports = probe.check(server.nonce.decode(), 'allow' if tunneled else 'deny', expected_uid=uid)
         require(server.hits[before:] == (BOTH if tunneled else []), 'Unexpected probe SOCKS traffic')
         vpn.shell('am start -W -n app.velum/.MainActivity', timeout=45)
+        return ports
 
     def shell_control():
         before = len(server.hits)
@@ -219,8 +247,7 @@ def exercise(server, stream, uid):
         require(server.hits[before:] == BOTH, 'Missing shell SOCKS traffic')
 
     boundary(stream)
-    check(False)
-    require(boundary(stream), 'Missing direct IPv4 SYN without VPN')
+    verify_direct(check(False), 'baseline')
     require(not server.hits, 'Unexpected SOCKS traffic without VPN')
     total = 0
     for phase in ('initial', 'excluded', 'restored'):
@@ -229,15 +256,18 @@ def exercise(server, stream, uid):
             set_exclusion(excluded, uid)
         connect(phase == 'initial')
         shell_control()
-        check(not excluded)
+        ports = check(not excluded)
         vpn.active('VelumLab')
         shell_control()
         vpn.tap(vpn.wait_ui('Отключить VPN'))
         vpn.wait_ui('VPN выключен', 'Подключить VPN')
-        require(boundary(stream) == excluded, f'Unexpected direct IPv4 SYN evidence during {phase}')
+        verify_direct(ports, phase)
         total += 4 if excluded else 6
         require(len(server.hits) == total, 'Unexpected late SOCKS traffic')
-        print(f'PASS {phase} direct IPv4 SYN={excluded}, shell via SOCKS5', flush=True)
+        families = 'IPv4+IPv6' if require_ipv6_direct else 'IPv4'
+        print(f'PASS {phase} direct {families} SYN={excluded}, shell via SOCKS5', flush=True)
+    if not require_ipv6_direct:
+        print('UNVERIFIED direct IPv6 (use --require-ipv6-direct)', flush=True)
 
 
 def run(args):
@@ -257,7 +287,8 @@ def run(args):
         original = vpn.exercise
         try:
             # Keep the existing install guards, synthetic profile and cleanup.
-            vpn.exercise = lambda *a, **kw: exercise(server, stream, uid)
+            vpn.exercise = lambda *a, **kw: exercise(
+                server, stream, uid, require_ipv6_direct=args.require_ipv6_direct)
             vpn.run(argparse.Namespace(apk=args.apk, transports=None, hy2=False, xhttp=None,
                                        wifi_cycle=False, cellular_cycle=False))
         finally:
@@ -269,6 +300,8 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--require-ipv6-direct', action='store_true',
+                        help='require direct IPv6 SYNs without VPN and with the probe UID excluded')
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--pcap', type=Path, required=True)
     signal.signal(signal.SIGTERM, vpn.interrupt)

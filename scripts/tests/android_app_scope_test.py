@@ -188,11 +188,25 @@ def fixture(payload=b''):
     frame[16:18] = (40 + len(payload)).to_bytes(2, 'big')
     frame[23] = 6
     frame[30:34] = bytes([198, 51, 100, 10])
+    frame[34:36] = (45000).to_bytes(2, 'big')
     frame[36:38] = (18080).to_bytes(2, 'big')
     frame[46:48] = bytes([0x50, 0x18 if payload else 2])
     return frame
 
 
+def fixture6():
+    frame = bytearray(74)
+    frame[12:15] = b'\x86\xdd\x60'
+    frame[18:22] = bytes([0, 20, 6, 64])
+    frame[22:38] = bytes.fromhex('20010db8000000000000000000000001')
+    frame[38:54] = bytes.fromhex('20010db8000000000000000000000010')
+    frame[54:58] = struct.pack('!HH', 45001, 18080)
+    frame[66:68] = bytes([0x50, 2])
+    return frame
+
+
+V4 = frozenset({(4, 45000)})
+DUAL = V4 | {(6, 45001)}
 RADIO = struct.pack('<BBHI5x', 0, 0, 13, 0x28)
 QOS = b'\x88\x01' + bytes(24)
 SNAP = b'\xaa\xaa\x03\0\0\0'
@@ -217,8 +231,41 @@ class ScopeLabTest(unittest.TestCase):
             other[offset] = value
             unrelated.append(other)
         stream = pcap(syn, fixture(b'first'), *unrelated, fixture(b'second'), syn, fixture(b'third'))
-        for token, expected in [(b'first', True), (b'second', False), (b'third', True)]:
-            self.assertIs(scope.read_phase(stream, token), expected)
+        for token, expected in [(b'first', V4), (b'second', set()), (b'third', V4)]:
+            self.assertEqual(scope.read_phase(stream, token), expected)
+
+    def test_ipv6_flow_direction_destination_and_tcp_flags(self):
+        syn = fixture6()
+        unrelated = []
+        for offset, value in [(20, 17), (20, 58), (53, 17), (57, 0), (67, 18), (67, 4)]:
+            other = syn.copy()
+            other[offset] = value
+            unrelated.append(other)
+        stream = pcap(syn, syn, fixture(), fixture(b'one'), *unrelated, fixture(b'two'))
+        self.assertEqual(scope.read_phase(stream, b'one'), DUAL)
+        self.assertEqual(scope.read_phase(stream, b'two'), set())
+        outbound = RADIO + QOS + SNAP + syn[12:]
+        inbound = bytearray(outbound)
+        inbound[14] = 2
+        stream = pcap(outbound, wifi(b'one'), inbound, wifi(b'two'), link=127)
+        self.assertEqual(scope.read_phase(stream, b'one'), {(6, 45001)})
+        self.assertEqual(scope.read_phase(stream, b'two'), set())
+
+    def test_bad_ipv6_cannot_hide_a_direct_syn(self):
+        for offset, value in [(14, 0), (19, 21), (19, 19), (20, 0), (20, 44), (66, 0)]:
+            bad = fixture6()
+            bad[offset] = value
+            with self.subTest(offset=offset, value=value), self.assertRaises(scope.vpn.Failure):
+                scope.read_phase(pcap(bad, fixture(b'end')), b'end')
+
+    def test_source_ports_require_complete_probe_results(self):
+        parse = scope.probe.source_ports
+        self.assertEqual(parse(b'v4=NO_CONNECT:45000 v6=NO_CONNECT:45001', 'deny'), (45000, 45001))
+        self.assertEqual(parse(b'v4=OK:45000 v6=OK:45001', 'allow'), (45000, 45001))
+        for status in (b'v4=OK v6=OK', b'v4=OK:123 v6=NO_CONNECT:456', b'v4=OK:0 v6=OK:456',
+                       b'v4=OK:123 v6=OK:65536', b'v4=OK:123 v6=OK:456 garbage'):
+            with self.subTest(status=status), self.assertRaises(scope.vpn.Failure):
+                parse(status, 'allow')
 
     def test_missing_marker_and_truncation_are_not_negative_evidence(self):
         with patch.object(scope.time, 'monotonic', side_effect=[0, 1, 7]), \
@@ -234,7 +281,7 @@ class ScopeLabTest(unittest.TestCase):
         ack = RADIO + b'\xd4' + bytes(9)
         null = RADIO + b'\xc8\x01' + bytes(24)
         arp = RADIO + QOS + SNAP + b'\x08\x06' + bytes(28)
-        ipv6 = RADIO + QOS + SNAP + b'\x86\xdd' + bytes(40)
+        ipv6 = RADIO + QOS + SNAP + b'\x86\xdd\x60' + bytes(39)
         stream = pcap(wifi(), wifi(b'first'), beacon, ack, null, arp, ipv6, wifi(b'second'), link=127)
         self.assertTrue(scope.read_phase(stream, b'first'))
         self.assertFalse(scope.read_phase(stream, b'second'))
@@ -254,23 +301,34 @@ class ScopeLabTest(unittest.TestCase):
         with self.assertRaises(scope.vpn.Failure):
             scope.read_phase(pcap(wifi(b'end'), link=105), b'end')
 
+    def test_changed_uid_stops_before_launch(self):
+        packages = b'package:app.velum uid:10120\npackage:app.velum.scopelab uid:10122'
+        with patch.object(scope.vpn, 'isolation'), patch.object(scope.vpn, 'emulator'), \
+                patch.object(scope.vpn, 'shell', return_value=packages) as shell, \
+                self.assertRaisesRegex(scope.vpn.Failure, 'UID changed'):
+            scope.probe.check('nonce', 'deny', expected_uid='10121')
+        shell.assert_called_once_with('pm list packages -U app.velum')
+
     def test_isolation_precedes_any_guest_access(self):
         with patch.object(scope.vpn, 'isolation', side_effect=scope.vpn.Failure('unsafe')), \
                 patch.object(scope.vpn, 'emulator') as emulator, self.assertRaises(scope.vpn.Failure):
             scope.run(None)
         emulator.assert_not_called()
 
-    def scenario(self, *, extra=False, omit=False, direct=True, shell=True):
+    def scenario(self, *, extra=False, omit=False, direct=V4, shell=True, strict=False,
+                 baseline=V4, initial=frozenset(), restored=frozenset()):
         server = SimpleNamespace(nonce=b'test', hits=[])
         results = []
 
-        def probe(nonce, expect):
+        def probe(nonce, expect, *, expected_uid):
+            self.assertEqual(expected_uid, '10121')
             self.assertEqual(nonce, 'test')
             results.append(expect)
             if expect == 'allow' and not omit:
                 server.hits.extend(scope.BOTH)
             if extra and len(results) == 3:
                 server.hits.append(scope.vpn.IPV4)
+            return 45000, 45001
 
         def http(address, nonce):
             self.assertEqual(nonce, server.nonce)
@@ -280,18 +338,30 @@ class ScopeLabTest(unittest.TestCase):
         with patch.multiple(scope.vpn, http=http, shell=lambda *a, **k: None,
                             active=lambda _: None, wait_ui=lambda *a: None, tap=lambda _: None), \
                 patch.object(scope.probe, 'check', probe), patch.object(scope, 'connect'), \
-                patch.object(scope, 'probe_uid', return_value='10121'), \
-                patch.object(scope, 'boundary', side_effect=[False, True, False, direct, False]), \
-                patch.object(scope, 'set_exclusion') as policy, redirect_stdout(StringIO()):
-            scope.exercise(server, None, '10121')
+                patch.object(scope, 'boundary', side_effect=[set(), baseline, initial, direct, restored]), \
+                patch.object(scope, 'set_exclusion') as policy, redirect_stdout(StringIO()) as output:
+            scope.exercise(server, None, '10121', require_ipv6_direct=strict)
+        self.assertEqual('UNVERIFIED direct IPv6' in output.getvalue(), not strict)
         self.assertEqual(results, ['deny', 'allow', 'deny', 'allow'])
         self.assertEqual([call.args for call in policy.call_args_list],
                          [(True, '10121'), (False, '10121')])
 
+    def test_dual_stack_evidence_required_in_each_phase(self):
+        self.scenario(strict=True, baseline=DUAL, direct=DUAL)
+        for key, evidence, message in [('baseline', V4, 'IPv6 SYN during baseline'),
+                                       ('direct', V4, 'IPv6 SYN during excluded'),
+                                       ('direct', V4 | {(6, 45002)}, 'source port'),
+                                       ('initial', DUAL - V4, 'SYN during initial'),
+                                       ('restored', DUAL - V4, 'SYN during restored')]:
+            options = dict(strict=True, baseline=DUAL, direct=DUAL)
+            options[key] = evidence
+            with self.subTest(key=key, evidence=evidence), self.assertRaisesRegex(scope.vpn.Failure, message):
+                self.scenario(**options)
+
     def test_route_controls(self):
         self.scenario()
         for case, message in [({'extra': True}, 'probe SOCKS'), ({'omit': True}, 'probe SOCKS'),
-                              ({'direct': False}, 'direct IPv4'), ({'shell': False}, 'shell SOCKS')]:
+                              ({'direct': set()}, 'direct IPv4'), ({'shell': False}, 'shell SOCKS')]:
             with self.subTest(case=case), self.assertRaisesRegex(scope.vpn.Failure, message):
                 self.scenario(**case)
 

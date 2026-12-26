@@ -22,10 +22,13 @@ final class FixtureHttp {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT);
         try (Socket socket = new Socket(Proxy.NO_PROXY)) {
             InetAddress address = InetAddress.getByAddress(ipv6 ? IPV6 : IPV4);
+            // A failed connect may discard the socket. Capture the ephemeral port first.
+            socket.bind(null);
+            int port = socket.getLocalPort();
             try {
                 socket.connect(new InetSocketAddress(address, 18080), TIMEOUT);
             } catch (SocketException | SocketTimeoutException unreachable) {
-                return "NO_CONNECT";
+                return "NO_CONNECT:" + port;
             }
             socket.getOutputStream().write(
                 "GET / HTTP/1.1\r\nHost: velum.test\r\nConnection: close\r\n\r\n"
@@ -40,7 +43,7 @@ final class FixtureHttp {
                 int n = input.read(data, length, data.length - length);
                 if (n == -1) {
                     String reply = new String(data, 0, length, StandardCharsets.US_ASCII);
-                    return valid(reply, expected) ? "OK" : "BAD_REPLY";
+                    return valid(reply, expected) ? "OK:" + port : "BAD_REPLY";
                 }
                 length += n;
             }
