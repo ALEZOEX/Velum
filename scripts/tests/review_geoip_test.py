@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Offline coverage checks for the GeoIP snapshot reviewer."""
+import importlib.util
+from ipaddress import ip_network
+from pathlib import Path
+import tempfile
+import unittest
+
+
+spec = importlib.util.spec_from_file_location('review', Path(__file__).resolve().parents[1] / 'review-geoip.py')
+review = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(review)
+
+
+def nets(*values):
+    return [ip_network(v) for v in values]
+
+
+class CoverageTest(unittest.TestCase):
+    def test_duplicates_overlap_and_reaggregation(self):
+        old = nets('8.0.0.0/24', '8.0.0.0/25', '8.0.0.0/24')
+        new = nets('8.0.0.128/25', '8.0.0.0/25')
+        result = review.compare(4, old, new)
+        self.assertEqual((256, 256, 0, 0), tuple(result[k] for k in ('old', 'new', 'added', 'removed')))
+
+    def test_equal_totals_can_hide_a_change(self):
+        old = nets('2001:4860::/32')
+        new = nets('2001:4860:8000::/33', '2001:4861::/33')
+        result = review.compare(6, old, new)
+        self.assertEqual(result['added'], 2**95)
+        self.assertEqual(result['removed'], 2**95)
+        self.assertEqual(result['added_cidrs'], ['2001:4861::/33'])
+        self.assertEqual(result['removed_cidrs'], ['2001:4860::/33'])
+
+    def test_watch_intersection_interior_and_last_address(self):
+        result = review.compare(4, nets('8.0.0.0/6'), nets('255.255.255.255/32'))
+        self.assertEqual(result['watch_old_cidrs'], ['10.0.0.0/8'])
+        self.assertEqual(result['watch_new'], 1)
+        self.assertEqual(result['removed_cidrs'], ['8.0.0.0/6'])
+        result = review.compare(6, [], nets('::/128', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128'))
+        self.assertEqual(result['watch_new'], 2)
+        self.assertEqual(result['added_cidrs'][0], '::/128')
+
+    def test_read_requires_a_single_unambiguous_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.json'
+            data = '{"version":2,"rules":[{"ip_cidr":["8.0.0.0/8","2001:4860::/32"]}]}'
+            path.write_text(data)
+            self.assertEqual(review.read(path), {4: nets('8.0.0.0/8'), 6: nets('2001:4860::/32')})
+            for bad in (data.replace('2,', '2,"version":3,'),
+                        data.replace('8.0.0.0', '8.1.0.0'),
+                        data.replace('"ip_cidr"', '"invert":true,"ip_cidr"'),
+                        data.replace(']}]}', ']},{}]}')):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    path.write_text(bad)
+                    review.read(path)
+
+
+if __name__ == '__main__':
+    unittest.main()
