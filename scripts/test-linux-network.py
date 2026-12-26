@@ -147,6 +147,19 @@ class Origin(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def dns_name(host):
+    return b''.join(bytes([len(part)]) + part.encode('ascii') for part in host.split('.')) + b'\0'
+
+
+def geo_ipv6_probe(dataset):
+    # Choose from the daemon-verified catalog so an update cannot silently
+    # turn the AAAA-only match into another negative control.
+    for cidr in json.loads(dataset.read_bytes())['rules'][0]['ip_cidr']:
+        if ':' in cidr:
+            return str(next(ipaddress.ip_network(cidr).hosts()))
+    raise AssertionError('No IPv6 prefix in geoip:ru')
+
+
 class DoH(Origin):
     protocol_version = 'HTTP/1.0'
 
@@ -168,8 +181,10 @@ class DoH(Origin):
         with self.server.doh_log.open('a') as log:
             print(question.lower().hex(), urllib.parse.urlsplit(self.path).path, self.client_address[0], file=log)
         address = {'A': '198.19.0.2', 'AAAA': 'fd00:19::2'}['AAAA' if qtype == 28 else 'A']
-        if qtype == 1 and question.startswith(b'\x08geoblock\x09epicgames\x03com\0'):
+        if qtype == 1 and question.lower().startswith(dns_name('geoblock.epicgames.com')):
             address = '2.16.20.1'
+        if qtype == 28 and question.lower().startswith(dns_name('geoblock6.epicgames.com')):
+            address = (self.server.doh_log.parent / 'geo-aaaa').read_text()
         packed = ipaddress.ip_address(address).packed
         answer = b'\xc0\x0c' + struct.pack('!HHIH', qtype, 1, 30, len(packed)) + packed
         data = query[:2] + struct.pack('!HHHHH', 0x8180, 1, 1, 0, 0) + question + answer
@@ -235,8 +250,7 @@ def check_domain_dns(api, folder, *, geo=False):
     for label, path, source in cases:
         for qtype, address in [(1, '198.19.0.2'), (28, 'fd00:19::2')]:
             fqdn = label + ('.epicgames.com' if geo else '.order.test')
-            name = b''.join(bytes([len(part)]) + part.encode('ascii') for part in fqdn.split('.')) + b'\0'
-            question = name + struct.pack('!HH', qtype, 1)
+            question = dns_name(fqdn) + struct.pack('!HH', qtype, 1)
             query = b'DO' + struct.pack('!HHHHH', 0x100, 1, 0, 0, 0) + question
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns:
                 dns.settimeout(8)
@@ -302,6 +316,7 @@ def check_mixed_destinations(api, folder, baseline, geo=False):
         observed = [(path, int(name[-8:-4], 16)) for name, path, source in events]
         assert sorted(observed) == expected, (host, events)
         for name, path, source in events:
+            assert name[:-8] == dns_name(host).hex(), (host, events)
             assert source == ('1.1.1.1' if path == '/dns-query' else '198.18.0.1'), events
 
     @contextlib.contextmanager
@@ -335,10 +350,14 @@ def check_mixed_destinations(api, folder, baseline, geo=False):
             connect('default.mixed.test', set(), '/dns-query')
         print(f'PASS mixed {mode} CONNECT and SOCKS5 by name, address precedence, remote A/AAAA, empty reply and SERVFAIL', flush=True)
     if geo:
-        with policy('tun', ('geoip', 'ru', 'block'), ('geosite', 'epicgames', 'direct')):
-            connect('geoblock.epicgames.com', set(), '/dns-query')
-            connect('geodirect.epicgames.com', direct, '/dns-query')
-        print('PASS mixed GeoIP block before Epic GeoSite direct', flush=True)
+        for mode in ('proxy', 'tun'):
+            with policy(mode, ('geoip', 'ru', 'block'), ('geosite', 'epicgames', 'direct')):
+                # Exactly one address matches GeoIP. The other, reachable
+                # family must not allow the connection through GeoSite.
+                connect('geoblock.epicgames.com', set(), '/dns-query')
+                connect('geoblock6.epicgames.com', set(), '/dns-query', socks=True)
+                connect('geodirect.epicgames.com', direct, '/dns-query')
+            print(f'PASS mixed {mode} GeoIP A/AAAA block before Epic GeoSite direct', flush=True)
 
 
 def check_destination_rules(api, folder, baseline, datasets=None):
@@ -429,6 +448,10 @@ def check_destination_rules(api, folder, baseline, datasets=None):
     print('PASS same-server policy replacements, TCP/UDP IPv4/IPv6 source addresses', flush=True)
 
     if datasets:
+        with policy('GeoIP UDP block before port direct',
+                    ('geoip', 'ru', 'block'), ('port', '8080', 'direct')):
+            udp(None, address='2.16.20.1')
+            udp(direct)
         with policy('verified GeoIP and Epic GeoSite',
                     ('domain', 'blocked.epicgames.com', 'block'),
                     ('geosite', 'epicgames', 'direct'), ('geoip', 'ru', 'direct')):
@@ -437,6 +460,8 @@ def check_destination_rules(api, folder, baseline, datasets=None):
             tcp(None, host='blocked.epicgames.com')
             tcp(target, host='fakeepicgames.com')
             tcp(direct, '2.16.20.1')
+            udp(direct, address='2.16.20.1')
+            udp(target)
             tcp(target)
             file = datasets['geosite:epicgames']
             file.write_bytes(b'{}')
@@ -567,7 +592,10 @@ def peer(folder):
             threading.Thread(target=server.serve_forever, daemon=True).start()
         class IPv6Echo(socketserver.UDPServer):
             address_family = socket.AF_INET6
-        for cls, address in [(socketserver.UDPServer, '198.19.0.2'), (IPv6Echo, 'fd00:19::2')]:
+        echoes = [(socketserver.UDPServer, '198.19.0.2'), (IPv6Echo, 'fd00:19::2')]
+        if (folder / 'geo-peer').exists():
+            echoes.append((socketserver.UDPServer, '2.16.20.1'))
+        for cls, address in echoes:
             echo = cls((address, 8080), RouteEcho)
             echo.receipts = folder / 'udp.log'
             servers.append(echo)
@@ -962,6 +990,7 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0):
                     file.chmod(0o600)
                     report = api('geodata', {'id': name})
                     assert any(e['id'] == name and e['installed'] for e in report['entries'])
+                (folder / 'geo-aaaa').write_text(geo_ipv6_probe(datasets['geoip:ru']))
                 check_domain_dns(api, folder, geo=True)
             check_mixed_destinations(api, folder, baseline, geo=bool(datasets))
             check_destination_rules(api, folder, baseline, datasets)
