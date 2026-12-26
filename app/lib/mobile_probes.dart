@@ -37,6 +37,7 @@ class MobileProbes extends ChangeNotifier {
   final _pending = <_Address>{};
   final _active = <_Dial, _Address>{};
   Map<_ProfileKey, _Address>? _run;
+  List<WeakReference<Profile>>? _validated;
   int total = 0;
   int get completed => total - _pending.length;
   bool get running => _run != null;
@@ -167,17 +168,34 @@ class MobileProbes extends ChangeNotifier {
     });
   }
 
+  // The client mutates its list in place. Compare immutable rows by identity
+  // without retaining removed profiles or rebuilding sets on status updates.
+  bool _unchanged(List<Profile> rows) {
+    final validated = _validated;
+    if (validated == null || validated.length != rows.length) return false;
+    for (var i = 0; i < rows.length; i++) {
+      if (!identical(validated[i].target, rows[i])) return false;
+    }
+    return true;
+  }
+
   void _clientChanged() {
     // Another listener may already have pruned the shared history.
     // Recommendations belong to this page and still need validation.
     if (!running && _results.isEmpty && _latest.isEmpty) return;
-    final current = _targets(client.profiles);
+    final rows = client.profiles;
+    if (_unchanged(rows)) {
+      if (!allowed) cancel();
+      return;
+    }
+    _validated = rows.map(WeakReference<Profile>.new).toList(growable: false);
+    final current = _targets(rows);
     _results.removeWhere((address, _) => !current.contains(address));
     _previous?.removeWhere((address, _) => !current.contains(address));
     if (!running && _latest.isEmpty) return;
     // A replacement may leave the old endpoint reachable through a different
     // alias, or affect a row whose dial already finished. Check the full batch.
-    final present = client.profiles.map(_key).toSet();
+    final present = rows.map(_key).toSet();
     final run = _run;
     if (run != null && !present.containsAll(run.keys)) {
       // A replacement may reuse an endpoint measured earlier in this batch.
@@ -211,6 +229,7 @@ class MobileProbes extends ChangeNotifier {
     }
     final jobs = run.values.toSet().toList();
     if (jobs.isEmpty) return;
+    _validated = null;
     _run = run;
     _latest.clear();
     _previous = Map.of(_results);
