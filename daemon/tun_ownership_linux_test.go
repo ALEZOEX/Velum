@@ -120,6 +120,28 @@ func TestTUNJournalRejectsAmbiguity(t *testing.T) {
 	if _, e := decodeTUNJournal(marshal(original), "ns", "boot"); e != nil {
 		t.Fatal(e)
 	}
+	// The writer adds a newline, including before the first add attempt.
+	pending := original
+	pending.Attempt = 0
+	if _, err := decodeTUNJournal(append(marshal(pending), '\n'), "ns", "boot"); err != nil {
+		t.Fatal(err)
+	}
+	for name, replacement := range map[string]string{
+		"conflicting attempt": `"Attempt":0,"Attempt":1`,
+		"aliased attempt":     `"Attempt":0,"attempt":1`,
+		"null attempt":        `"Attempt":null`,
+		"missing attempt":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if replacement != "" {
+				replacement += ","
+			}
+			data := strings.Replace(string(marshal(pending)), `"Attempt":0,`, replacement, 1)
+			if _, err := decodeTUNJournal([]byte(data), "ns", "boot"); err == nil {
+				t.Fatal("ambiguous installation progress accepted")
+			}
+		})
+	}
 	for name, modify := range map[string]func(*tunJournal){
 		"wrong boot":       func(j *tunJournal) { j.Boot = "other" },
 		"wrong namespace":  func(j *tunJournal) { j.Namespace = "other" },
