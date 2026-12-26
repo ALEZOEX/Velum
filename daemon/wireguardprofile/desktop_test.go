@@ -121,3 +121,46 @@ func checkSplitPolicy(t *testing.T, cfg map[string]any, dns string, allowed []st
 		t.Fatal("route guard must reject destinations outside the peer's exact AllowedIPs")
 	}
 }
+
+func TestWireGuardIPv6OnlyRoutesCaptureBothFamilies(t *testing.T) {
+	// The outer IPv4 peer must not grant an IPv4 route inside the tunnel.
+	const allowed = "fd20::/64"
+	text := strings.NewReplacer(
+		"10.77.0.2/24, fd20::2/128", "fd20::2/128",
+		"10.77.0.1, fd20::1", "fd20::1",
+		"0.0.0.0/0, ::/0", allowed,
+	).Replace(config())
+	raw := Scheme + "192.0.2.1:51820/" + base64.RawURLEncoding.EncodeToString([]byte(text))
+	for _, platform := range []string{"desktop", "android"} {
+		t.Run(platform, func(t *testing.T) {
+			build := func(s profile.ConnectionSettings) (map[string]any, error) {
+				if platform == "android" {
+					return BuildAndroidConfig(raw, "192.0.2.1", s, nil)
+				}
+				return BuildDesktopConfig(raw, true, "", s, nil)
+			}
+			s := profile.ConnectionSettings{
+				Mode: "tun", RouteMode: "rules",
+				Rules: []profile.RouteRule{{Type: "port", Value: "443", Action: "proxy"}},
+			}
+			cfg, err := build(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSplitPolicy(t, cfg, "fd20::1", []string{allowed})
+			var addresses []string
+			for _, inbound := range cfg["inbounds"].([]any) {
+				if in := inbound.(map[string]any); in["type"] == "tun" {
+					addresses = in["address"].([]string)
+				}
+			}
+			if !slices.Contains(addresses, "172.28.0.1/30") || !slices.Contains(addresses, "fdfe:7665:6c75::1/126") {
+				t.Fatal("TUN must capture both families even with IPv6-only AllowedIPs")
+			}
+			s.Rules = append(s.Rules, profile.RouteRule{Type: "domain", Value: "test.example", Action: "direct"})
+			if cfg, err := build(s); err == nil || cfg != nil {
+				t.Fatal("accepted a direct rule after a proxy rule")
+			}
+		})
+	}
+}
