@@ -63,16 +63,19 @@ jobs:
           python3 -IB scripts/tests/android_subscription_two_lists_test.py
           python3 -IB scripts/tests/android_subscription_members_test.py
           python3 -IB scripts/tests/android_subscription_truncated_test.py
+          python3 -IB scripts/tests/android_signed_ci_test.py
           python3 -IB scripts/tests/android_signed_refresh_test.py
           python3 -IB scripts/tests/android_signed_subscription_test.py
           python3 -IB scripts/tests/android_signed_geo_test.py
           python3 -IB scripts/tests/android_signed_geo_routing_test.py
+          python3 -IB scripts/tests/android_signed_geo_preset_test.py
           python3 -IB scripts/tests/android_signed_geo_resume_test.py
           python3 -IB scripts/tests/android_signed_geo_traffic_test.py
           python3 -IB scripts/tests/android_signed_groups_test.py
           python3 -IB scripts/tests/android_signed_sections_test.py
           python3 -IB scripts/tests/android_signed_vpn_test.py
           python3 -IB scripts/tests/android_signed_dns_overlap_test.py
+          python3 -IB scripts/tests/android_signed_app_scope_test.py
       - name: Check routing witnesses and Vision controls without ADB
         run: |
           python3 -IB scripts/tests/android_vision_test.py
@@ -88,6 +91,7 @@ jobs:
         run: |
           python3 -IB scripts/tests/android_wireguard_test.py
           python3 -IB scripts/tests/android_wg_uplink_test.py
+          python3 -IB scripts/tests/android_wireguard_peer_test.py
       - name: Verify the empty AVD and consent preconditions without ADB
         run: python3 -I scripts/tests/android_prepare_ci_test.py
       - name: Check isolated Hysteria2 fixtures and CA separation
