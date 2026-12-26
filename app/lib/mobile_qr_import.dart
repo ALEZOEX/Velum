@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'desktop_qr.dart' show desktopQrError;
 import 'imports.dart' show parseProfile;
 
 const _channel = MethodChannel('app.velum/vpn');
@@ -62,7 +63,7 @@ Future<bool> _readQr(
         : await readDesktopFile();
   } catch (error) {
     if (!context.mounted || route?.isCurrent != true) return false;
-    if (readDesktopFile != null) rethrow;
+    if (readDesktopFile != null) throw desktopQrError;
     if (error is PlatformException && error.code == 'qr_busy') {
       throw const FormatException(
         'Уже идёт чтение QR-кода. Дождитесь завершения и повторите попытку.',

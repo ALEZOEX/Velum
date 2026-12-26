@@ -9,39 +9,70 @@ import 'package:zxing_lib/multi.dart';
 import 'package:zxing_lib/qrcode.dart' show Decoder;
 import 'package:zxing_lib/zxing.dart';
 
-const _invalid = FormatException(
+const _invalid = FormatException('Неверное изображение QR-кода.');
+const _windowsError = FormatException(
   'Выберите локальный PNG до 8 МБ с одним QR-кодом.',
 );
-const _maxBytes = 8 * 1024 * 1024;
+const _linuxError = FormatException(
+  'Выберите PNG, JPEG или WebP до 16 МБ с одним QR-кодом.',
+);
+FormatException get desktopQrError =>
+    Platform.isWindows ? _windowsError : _linuxError;
 const _timeout = Duration(seconds: 10);
 
 // The file picker filter is only a hint. Check the actual file and read
 // through the same handle used to measure it, with a hard allocation limit.
-Future<String> readWindowsQr(String path) async {
+Future<String> readDesktopQr(String path) async {
   try {
-    final png = await _readPng(path).timeout(_timeout);
-    final pixels = await _loadPixels(png).timeout(_timeout);
+    final bytes = await _readImage(path).timeout(_timeout);
+    final pixels = await _loadPixels(bytes).timeout(_timeout);
     return await _scan(pixels);
   } catch (_) {
     // File and decoder errors may contain the path or part of the payload.
-    throw _invalid;
+    throw desktopQrError;
   }
 }
 
-Future<Uint8List> _readPng(String path) async {
-  if (!path.toLowerCase().endsWith('.png')) throw _invalid;
-  if (Platform.isWindows &&
-      await const MethodChannel('velum/window')
-              .invokeMethod<bool>('isLocalQrFile', path) !=
-          true) {
+Future<Uint8List> _readImage(String path) async {
+  final lower = path.toLowerCase();
+  final png = lower.endsWith('.png');
+  final jpeg = lower.endsWith('.jpg') || lower.endsWith('.jpeg');
+  final webp = lower.endsWith('.webp');
+  if (Platform.isWindows) {
+    if (!png ||
+        await const MethodChannel('velum/window')
+                .invokeMethod<bool>('isLocalQrFile', path) !=
+            true) {
+      throw _invalid;
+    }
+  } else if (!Platform.isLinux || !(png || jpeg || webp)) {
     throw _invalid;
   }
+  if (await FileSystemEntity.type(path, followLinks: false) !=
+      FileSystemEntityType.file) {
+    throw _invalid;
+  }
+  final maxBytes = (Platform.isWindows ? 8 : 16) * 1024 * 1024;
   final file = await File(path).open();
   try {
     final length = await file.length();
-    if (length < 33 || length > _maxBytes) throw _invalid;
+    if (length < 33 || length > maxBytes) throw _invalid;
     final bytes = await file.read(length);
     if (bytes.length != length || await file.readByte() != -1) throw _invalid;
+    final header = ByteData.sublistView(bytes);
+    if (png) {
+      _checkPng(bytes, header);
+    } else if (jpeg) {
+      if (header.getUint32(0) >> 8 != 0xffd8ff ||
+          header.getUint16(length - 2) != 0xffd9) {
+        throw _invalid;
+      }
+    } else if (header.getUint32(0) != 0x52494646 || // RIFF
+        header.getUint32(4, Endian.little) != length - 8 ||
+        header.getUint32(8) != 0x57454250) {
+      // WEBP
+      throw _invalid;
+    }
     return bytes;
   } finally {
     await file.close();
@@ -50,24 +81,14 @@ Future<Uint8List> _readPng(String path) async {
 
 typedef _Pixels = ({int width, int height, Uint8List rgba});
 
-Future<_Pixels> _loadPixels(Uint8List png) async {
-  // Bound IHDR dimensions before allocating any pixels in the engine.
-  final header = ByteData.sublistView(png);
+void _checkPng(Uint8List png, ByteData header) {
   if (header.getUint32(0) != 0x89504e47 ||
       header.getUint32(4) != 0x0d0a1a0a ||
       header.getUint32(8) != 13 ||
       header.getUint32(12) != 0x49484452) {
     throw _invalid;
   }
-  final width = header.getUint32(16);
-  final height = header.getUint32(20);
-  if (width < 21 ||
-      height < 21 ||
-      width > 4096 ||
-      height > 4096 ||
-      width * height > 8 * 1024 * 1024) {
-    throw _invalid;
-  }
+  _checkDimensions(header.getUint32(16), header.getUint32(20));
 
   // Reject animations even on platforms whose PNG decoder only exposes
   // the default frame, and reject trailing data after IEND.
@@ -84,14 +105,33 @@ Future<_Pixels> _loadPixels(Uint8List png) async {
       break;
     }
   }
+}
 
-  final scale = width * height > 2 * 1024 * 1024 ? 2 : 1;
-  final codec = await ui.instantiateImageCodec(
-    png,
-    targetWidth: width ~/ scale,
-    targetHeight: height ~/ scale,
-  );
+void _checkDimensions(int width, int height) {
+  if (width < 21 ||
+      height < 21 ||
+      width > 4096 ||
+      height > 4096 ||
+      width * height > 8 * 1024 * 1024) {
+    throw _invalid;
+  }
+}
+
+Future<_Pixels> _loadPixels(Uint8List bytes) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  ui.ImageDescriptor? descriptor;
+  ui.Codec? codec;
   try {
+    // Check intrinsic dimensions before requesting any decoded frame.
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final width = descriptor.width;
+    final height = descriptor.height;
+    _checkDimensions(width, height);
+    final scale = width * height > 2 * 1024 * 1024 ? 2 : 1;
+    codec = await descriptor.instantiateCodec(
+      targetWidth: width ~/ scale,
+      targetHeight: height ~/ scale,
+    );
     if (codec.frameCount != 1) throw _invalid;
     final image = (await codec.getNextFrame()).image;
     try {
@@ -106,7 +146,9 @@ Future<_Pixels> _loadPixels(Uint8List png) async {
       image.dispose();
     }
   } finally {
-    codec.dispose();
+    codec?.dispose();
+    descriptor?.dispose();
+    buffer.dispose();
   }
 }
 

@@ -6,9 +6,9 @@ import 'package:flutter/services.dart';
 
 import 'arena_icons.dart';
 import 'client.dart';
+import 'desktop_qr.dart';
 import 'imports.dart' show maxImportBytes;
 import 'mobile_qr_import.dart';
-import 'windows_qr.dart';
 import 'wireguard.dart';
 
 Future<bool?> showArenaImport(
@@ -179,34 +179,7 @@ class _ArenaImportState extends State<ArenaImport> {
       ],
     );
     if (file == null || !mounted) return null;
-    if (Platform.isWindows) return readWindowsQr(file.path);
-    if (!Platform.isLinux) {
-      throw const FormatException('Чтение QR из файла недоступно.');
-    }
-    if (await file.length() > 16 * 1024 * 1024) {
-      throw const FormatException('Файл слишком большой.');
-    }
-    try {
-      final result = await Process.run('zbarimg', [
-        '--quiet',
-        '--raw',
-        '--nodbus',
-        '--set',
-        '*.disable',
-        '--set',
-        'qrcode.enable',
-        file.path,
-      ]).timeout(const Duration(seconds: 10));
-      if (result.exitCode == 0) {
-        // Strip only zbarimg's line terminator. Multiple codes stay invalid.
-        return (result.stdout as String).replaceFirst(RegExp(r'\n$'), '');
-      }
-    } catch (_) {
-      // Do not display process diagnostics, which may contain the payload.
-    }
-    throw const FormatException(
-      'QR-код не найден. Для чтения требуется zbarimg.',
-    );
+    return readDesktopQr(file.path);
   }
 
   Future<void> pick() async {

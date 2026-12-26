@@ -8,7 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_qr_import.dart';
-import 'package:velum/windows_qr.dart';
+import 'package:velum/desktop_qr.dart';
 
 const _profile = 'trojan://synthetic@192.0.2.1:443#lab';
 const _feed = 'https://sub.example.org/feed?token=synthetic';
@@ -24,6 +24,7 @@ class _Client extends Fake implements VelumClient {
 Future<Uint8List> _png(
   List<String> codes, {
   int side = 320,
+  int? width,
   bool faded = false,
 }) async {
   final recorder = ui.PictureRecorder();
@@ -42,7 +43,7 @@ Future<Uint8List> _png(
   }
   final picture = recorder.endRecording();
   final image = await picture.toImage(
-    side * (codes.isEmpty ? 1 : codes.length),
+    width ?? side * (codes.isEmpty ? 1 : codes.length),
     side,
   );
   try {
@@ -80,7 +81,61 @@ void main() {
   test('reads one local PNG and downscales large images', () async {
     for (final side in [320, 1600]) {
       await file.writeAsBytes(await _png([_profile], side: side));
-      expect(await readWindowsQr(file.path), _profile);
+      expect(await readDesktopQr(file.path), _profile);
+    }
+  });
+
+  test('accepts 4096 pixels and rejects a wider valid PNG', () async {
+    await file.writeAsBytes(await _png([_profile], width: 4096));
+    expect(await readDesktopQr(file.path), _profile);
+    await file.writeAsBytes(await _png([_profile], width: 4097));
+    await expectLater(readDesktopQr(file.path), throwsFormatException);
+  });
+
+  test('JPEG and WebP files are supported only on Linux', () async {
+    // Synthetic _feed encoded by qrencode, converted with ImageMagick.
+    for (final suffix in ['jpg', 'jpeg', 'webp']) {
+      final fixture = suffix == 'jpeg' ? 'jpg' : suffix;
+      file = await File('test/fixtures/qr.$fixture')
+          .copy('${directory.path}/private.$suffix');
+      if (Platform.isLinux) {
+        expect(await readDesktopQr(file.path), _feed);
+      } else {
+        await expectLater(readDesktopQr(file.path), throwsFormatException);
+      }
+      await file.writeAsBytes(await _png([_profile]));
+      await expectLater(readDesktopQr(file.path), throwsFormatException);
+    }
+  });
+
+  test('rejects file errors without disclosing paths or contents', () async {
+    Future<void> invalid(String path) => expectLater(
+      readDesktopQr(path),
+      throwsA(
+        isA<FormatException>()
+            .having((e) => e.source, 'source', isNull)
+            .having((e) => e.message, 'message', isNot(contains('private')))
+            .having((e) => e.message, 'message', isNot(contains('synthetic'))),
+      ),
+    );
+
+    await invalid(file.path);
+    await Directory(file.path).create();
+    await invalid(file.path);
+    await Directory(file.path).delete();
+    await file.writeAsString(_feed);
+    await invalid(file.path);
+    await file.writeAsBytes(await _png([_profile]));
+    final renamed = await file.copy('${directory.path}/private.txt');
+    await invalid(renamed.path);
+    if (Platform.isLinux) {
+      final link = await Link('${directory.path}/private-link.png')
+          .create(file.path);
+      await invalid(link.path);
+    }
+    if (Platform.isWindows) {
+      messenger.setMockMethodCallHandler(channel, (_) async => false);
+      await invalid(file.path);
     }
   });
 
@@ -95,7 +150,7 @@ void main() {
       ]) {
         await file.writeAsBytes(image);
         await expectLater(
-          readWindowsQr(file.path),
+          readDesktopQr(file.path),
           throwsA(
             isA<FormatException>()
                 .having((e) => e.source, 'source', isNull)
@@ -120,14 +175,14 @@ void main() {
       ByteData.sublistView(animation).setUint32(37, 0x6163544c);
       for (final image in [
         Uint8List(64),
-        Uint8List(8 * 1024 * 1024 + 1),
+        Uint8List((Platform.isWindows ? 8 : 16) * 1024 * 1024 + 1),
         huge,
         animation,
         valid.sublist(0, valid.length - 1),
         [...valid, 0],
       ]) {
         await file.writeAsBytes(image);
-        await expectLater(readWindowsQr(file.path), throwsFormatException);
+        await expectLater(readDesktopQr(file.path), throwsFormatException);
       }
     },
   );
@@ -150,6 +205,19 @@ void main() {
     ]) {
       await expectLater(read(value), throwsFormatException);
     }
+    await expectLater(
+      importMobileQr(
+        context,
+        client,
+        readDesktopFile: () async =>
+            throw const FormatException(_feed, _profile),
+      ),
+      throwsA(
+        isA<FormatException>()
+            .having((e) => e.source, 'source', isNull)
+            .having((e) => e.message, 'message', isNot(contains('synthetic'))),
+      ),
+    );
     final reject = read(_feed);
     await tester.pumpAndSettle();
     expect(find.textContaining('sub.example.org'), findsOneWidget);
