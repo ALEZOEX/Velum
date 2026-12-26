@@ -470,6 +470,45 @@ class WindowsRuntimeTest(unittest.TestCase):
         runtime.check_baseline(self.before)
         self.assertEqual(runtime.check_active(self.before, self.active), 17)
 
+    def test_wintun_ipv4_dns_must_be_empty_even_while_route_is_pending(self):
+        self.active['dns'][-1] = '17|2|192.0.2.2,10.0.0.2'
+        for connected in (True, False):
+            if not connected:
+                self.active['routes'].pop(-2)
+            with self.subTest(connected=connected), self.assertRaisesRegex(RuntimeError, 'Wintun IPv4 DNS'):
+                runtime.check_active(self.before, self.active)
+
+    def test_ipv4_probe_waits_for_dns_snapshot_and_allows_windows_ipv6_defaults(self):
+        self.active['dns'].append('17|23|fec0:0:0:ffff::1%1,fec0:0:0:ffff::2%1,fec0:0:0:ffff::3%1')
+        partial = deepcopy(self.active)
+        partial['dns'].remove('17|2|')
+        with patch.object(runtime, 'snapshot', side_effect=[partial, self.active]), \
+                patch.object(runtime.time, 'sleep') as delay:
+            self.assertEqual(runtime.wait_for_adapter(Mock(poll=lambda: None), self.before), 17)
+            delay.assert_called_once_with(0.5)
+
+    def test_missing_ipv4_dns_snapshot_times_out(self):
+        self.active['dns'].remove('17|2|')
+        with patch.object(runtime, 'snapshot', return_value=self.active), \
+                patch.object(runtime.time, 'monotonic', side_effect=[0, 51]), \
+                self.assertRaisesRegex(RuntimeError, 'Missing Wintun IPv4 DNS snapshot'):
+            runtime.wait_for_adapter(Mock(poll=lambda: None), self.before)
+
+    def test_foreign_dns_change_during_address_setup_fails_without_retry(self):
+        self.before['dns'].append('170|23|2001:db8::1')
+        self.active['dns'].append('170|23|2001:db8::1')
+        partial = deepcopy(self.active)
+        partial['source'] = []
+        partial['dns'][-1] = '170|23|2001:db8::2'
+        for adapter in ([], [17]):
+            partial['adapter'] = adapter
+            with self.subTest(adapter=adapter), \
+                    patch.object(runtime, 'snapshot', side_effect=[partial, self.active]), \
+                    patch.object(runtime.time, 'sleep') as delay:
+                with self.assertRaisesRegex(RuntimeError, 'Existing dns changed'):
+                    runtime.wait_for_adapter(Mock(poll=lambda: None), self.before)
+                delay.assert_not_called()
+
     def test_overlapping_routes_are_rejected(self):
         for subnet in ('192.0.2.0/24', '192.0.2.2/32'):
             with self.subTest(subnet=subnet), self.assertRaisesRegex(RuntimeError, 'overlaps'):

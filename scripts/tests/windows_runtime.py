@@ -73,7 +73,7 @@ def snapshot(adapter=ADAPTER):
             "$($_.InterfaceIndex)|$($_.DestinationPrefix)|$($_.NextHop)|$($_.RouteMetric)|$($_.InterfaceMetric)"
           } | Sort-Object)
           dns = @(Get-DnsClientServerAddress | ForEach-Object {
-            "$($_.InterfaceIndex)|$($_.AddressFamily)|$($_.ServerAddresses -join ',')"
+            "$($_.InterfaceIndex)|$([int]$_.AddressFamily)|$($_.ServerAddresses -join ',')"
           } | Sort-Object)
           adapter = @(Get-NetAdapter -IncludeHidden | Where-Object Name -eq '__TEST_ADAPTER__' |
             ForEach-Object { [int]$_.ifIndex })
@@ -106,6 +106,11 @@ def check_active(before, active):
     for field in ('routes', 'dns'):
         require([r for r in active[field] if not r.startswith(prefix)] == before[field],
                 f'Existing {field} changed during Wintun test')
+    # sing-tun v0.7.3 clears IPv4 DNS when auto_route is off. The IPv4-only
+    # fixture does not configure IPv6, so Windows may report IPv6 defaults.
+    ipv4 = f'{index}|2|'
+    require(all(row == ipv4 for row in active['dns'] if row.startswith(ipv4)),
+            'Unexpected Wintun IPv4 DNS servers')
     routes = [r.split('|') for r in active['routes'] if r.startswith(prefix)]
     for row in routes:
         network = ipaddress.ip_network(row[1])
@@ -118,18 +123,30 @@ def check_active(before, active):
 
 
 def wait_for_adapter(child, before):
-    # Get-NetRoute is sampled before Get-NetIPAddress. During startup one
-    # PowerShell invocation can observe an address but not its connected route.
+    # Routes and DNS are sampled before addresses. A single snapshot can
+    # observe the address before the connected route or IPv4 DNS row.
     deadline = time.monotonic() + 50
     reason = 'Wintun did not become ready'
+    existing = {row.partition('|')[0] for row in before['dns']}
     while True:
         require(child.poll() is None, 'Wintun core exited before readiness')
         active = snapshot()
         if active['source'] and active['adapter']:
             try:
-                return check_active(before, active)
+                index = check_active(before, active)
+                if f'{index}|2|' in active['dns']:
+                    return index
+                reason = 'Missing Wintun IPv4 DNS snapshot'
             except RoutePending as error:
                 reason = str(error)
+        else:
+            # DNS may already include the new adapter before we know its index.
+            if len(active['adapter']) == 1:
+                prefix = f"{active['adapter'][0]}|"
+                foreign = [row for row in active['dns'] if not row.startswith(prefix)]
+            else:
+                foreign = [row for row in active['dns'] if row.partition('|')[0] in existing]
+            require(foreign == before['dns'], 'Existing dns changed during Wintun test')
         require(time.monotonic() < deadline, reason)
         time.sleep(0.5)
 
