@@ -85,6 +85,53 @@ Future<String> _download(_Response response) async {
 }
 
 void main() {
+  test('chunked grouped feeds keep all names at shared endpoints', () async {
+    final names = List.generate(188, (i) => 'Группа-${i ~/ 94}-$i');
+    final json = jsonEncode([
+      for (var group = 0; group < 2; group++)
+        {
+          'remarks': 'Group-$group',
+          'outbounds': [
+            for (final name in names.skip(group * 94).take(94))
+              {
+                'tag': name,
+                'protocol': 'vless',
+                'settings': {
+                  'address': '192.0.2.1',
+                  'port': 443,
+                  'id': '00000000-0000-4000-8000-000000000001',
+                },
+                'streamSettings': {
+                  'security': 'tls',
+                  'tlsSettings': {'serverName': 'edge.invalid'},
+                },
+              },
+          ],
+        },
+    ]);
+    final links = names
+        .map(
+          (name) => 'trojan://synthetic@192.0.2.1:443#${Uri.encodeComponent(name)}',
+        )
+        .join('\n');
+    for (final text in [json, links]) {
+      for (final payload in [text, base64.encode(utf8.encode(text))]) {
+        final bytes = utf8.encode(payload);
+        final body = await _download(
+          _Response(
+            Stream.fromIterable([
+              for (var i = 0; i < bytes.length; i += 257)
+                bytes.sublist(i, i + 257 < bytes.length ? i + 257 : null),
+            ]),
+            fields: {'content-length': '${bytes.length}'},
+          ),
+        );
+        final profiles = parseSubscriptionBody(body, subscriptionId: 'feed');
+        expect(profiles.map((p) => p.name), names);
+      }
+    }
+  });
+
   test(
     'cancel oversized and redirect responses before waiting for a body',
     () async {
@@ -246,6 +293,22 @@ void main() {
       (replacement(length: maxImportBytes + 1), '1 МБ'),
       (_Response(Stream.value([...utf8.encode(_newProfile), 255])), 'UTF-8'),
       (replacement(length: 256), 'неполный'),
+      (
+        _Response(
+          Stream.value(utf8.encode(_newProfile)),
+          fields: {
+            'content-length': '${_newProfile.length}',
+            'content-range': 'bytes 0-${_newProfile.length - 1}/4096',
+          },
+        ),
+        'неполный',
+      ),
+      (replacement(status: 206), 'HTTP 206'),
+      for (final suffix in ['{}', base64.encode(utf8.encode(_newProfile))])
+        (
+          _Response(Stream.value(utf8.encode('$_newProfile\n$suffix'))),
+          'Некорректная запись 2 из 2',
+        ),
       (replacement(status: 307), 'HTTP 307'),
       (replacement(status: 503), 'HTTP 503'),
     ]) {
