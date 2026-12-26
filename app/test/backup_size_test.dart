@@ -51,7 +51,13 @@ void main() {
       await target.restoreBackup(backup);
       expect(target.exclusions, exclusions);
       expect(target.profiles.length, source.profiles.length);
-      expect(target.profiles.last.uri, source.profiles.last.uri);
+      final restored = File('${target.directory.path}/profiles.json');
+      final persisted = jsonDecode(await restored.readAsString()) as Map;
+      final profiles = persisted['profiles'] as List;
+      expect(profiles.length, source.profiles.length);
+      for (var i = 0; i < profiles.length; i++) {
+        expect(profiles[i], source.profiles[i].toJson(), reason: 'profile $i');
+      }
       await expectLater(
         target.restoreBackup('$backup '),
         throwsFormatException,
