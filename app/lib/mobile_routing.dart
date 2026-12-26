@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'arena_icons.dart';
 import 'arena_routing.dart';
 import 'client.dart';
+import 'route_catalog_page.dart';
 import 'route_preset.dart';
+import 'route_rules.dart';
 
 /// Both entry points open the same editor. Only the saved settings are known
 /// here, since an Android tunnel can outlive the UI.
@@ -18,9 +20,23 @@ class MobileRouting extends StatelessWidget {
     builder: (context, _) => _tile(context),
   );
 
+  String? _geoNotice(List<dynamic> rows) {
+    late final catalog = client.routeCatalog;
+    for (final (index, row) in rows.indexed) {
+      final type = row['type'];
+      if (type != 'geoip' && type != 'geosite') continue;
+      if (catalog[type]?.contains(row['value']) ?? false) continue;
+      // An empty catalog can also mean the inventory hasn't loaded yet.
+      return 'Правило №${index + 1} требует ${routeTypes[type]} «${row['value']}». '
+          'Перед подключением проверьте набор.';
+    }
+    return null;
+  }
+
   Widget _tile(BuildContext context) {
     final settings = client.settings;
-    final rules = (settings['rules'] as List).length;
+    final rows = settings['rules'] as List;
+    final rules = rows.length;
     final name = settings['routeProfile'];
     final byRules = settings['routeMode'] == 'rules';
     final exceptions = client.exclusions
@@ -28,7 +44,7 @@ class MobileRouting extends StatelessWidget {
         .where((entry) => entry.trim().isNotEmpty)
         .length;
     final mode = byRules ? 'По правилам ($rules)' : 'Глобальный режим';
-    final directDefault = byRules && hasBroadDirect(settings['rules'] as List);
+    final directDefault = byRules && hasBroadDirect(rows);
     final active = client.running || client.connecting || client.disconnecting;
     final saved = [
       if (client.routeSaveWarning.isNotEmpty) client.routeSaveWarning,
@@ -56,7 +72,7 @@ class MobileRouting extends StatelessWidget {
         'По умолчанию — через прокси.',
       if (exceptions > 0) 'Прямые исключения · $exceptions',
     ];
-    return ListTile(
+    final tile = ListTile(
       leading: compact
           ? Icon(
               Icons.alt_route_rounded,
@@ -83,6 +99,27 @@ class MobileRouting extends StatelessWidget {
           ),
         ),
       ),
+    );
+    final notice = byRules ? _geoNotice(rows) : null;
+    if (notice == null) return tile;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        tile,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(notice, style: Theme.of(context).textTheme.bodyMedium),
+        ),
+        TextButton(
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => RouteCatalogPage(client: client),
+            ),
+          ),
+          child: const Text('Проверить геобазы'),
+        ),
+      ],
     );
   }
 }
