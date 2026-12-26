@@ -37,7 +37,7 @@ def select_bundle(name):
     CATALOG['SUBSCRIPTION']['pick_file'](name)
 
 
-def import_bundle(data):
+def import_bundle(data, *, cancel_first=True):
     name = f'vl-{secrets.token_hex(6)}.json'
     path = '/sdcard/Download/' + name
     shell(f'umask 077; set -C; : > {path}')
@@ -45,11 +45,12 @@ def import_bundle(data):
         shell(f'cat >> {path}', data=data)
         shell('am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE '
               f'-d file://{path} >/dev/null')
-        select_bundle(name)
-        tap(ui('Отмена', PROMPT, INSTALL, unique=True, timeout=60))
-        ui(IMPORT, 'Фильтр по состоянию')
-        check_store({})
-        print('PASS cancelled Geo bundle left storage empty', flush=True)
+        if cancel_first:
+            select_bundle(name)
+            tap(ui('Отмена', PROMPT, INSTALL, unique=True, timeout=60))
+            ui(IMPORT, 'Фильтр по состоянию')
+            check_store({})
+            print('PASS cancelled Geo bundle left storage empty', flush=True)
 
         select_bundle(name)
         tap(ui(INSTALL, PROMPT, 'Отмена', unique=True, timeout=60))
