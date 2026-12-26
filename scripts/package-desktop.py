@@ -5,6 +5,7 @@ import hashlib
 import mmap
 from pathlib import Path, PureWindowsPath
 import re
+import runpy
 import subprocess
 import tarfile
 import tempfile
@@ -12,6 +13,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+WG = runpy.run_path(str(ROOT / 'scripts/wireguard_compat.py'))
 BUNDLES = {
     'linux': ROOT / 'app/build/linux/x64/release/bundle',
     'windows': ROOT / 'app/build/windows/x64/runner/Release',
@@ -67,6 +69,12 @@ def check_backend(path, target, name):
         tags = b'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
         if data.find(b'build\t-tags=' + tags + b'\n') == -1:
             raise ValueError(f'Expected sing-box build tags {tags.decode()} in {path}')
+        replacement = (
+            f"\ndep\t{WG['MODULE']}\t{WG['VERSION']}\n"
+            '=>\t./velum-wireguard-go\t(devel)\t\n'
+        )
+        if data.find(replacement.encode()) == -1:
+            raise ValueError(f'Expected local wireguard-go replacement in {path}')
         has_fd = data.find(b'json:"file_descriptor,omitempty"') != -1
         if has_fd != (target == 'linux'):
             raise ValueError(f'Wrong TUN FD adapter for {target}: {path}')
@@ -125,6 +133,7 @@ def files_for(target, bundle, binaries):
         filename = name + suffix
         add(binaries, filename, 'bin/' + filename)
         check_backend(binaries / filename, target, name)
+    add(ROOT, 'patches/LICENSE.wireguard-go', 'bin/LICENSE.wireguard-go')
     add(binaries, 'LICENSE.xray' + suffix, 'bin/LICENSE.xray' + suffix)
     if (binaries / 'LICENSE.sing-box').exists():
         add(binaries, 'LICENSE.sing-box', 'bin/LICENSE.sing-box')
@@ -152,7 +161,8 @@ def files_for(target, bundle, binaries):
                  'docs/linux-tun-ownership.md', 'docs/linux-systemd-recovery.md',
                  'docs/window-lifecycle.md', 'docs/linux-service.md', 'docs/windows.md',
                  'docs/windows-service-acl.md', 'docs/windows-service-acl-review.md',
-                 'scripts/fetch-xray.py', *SUPPORT[target]):
+                 'scripts/fetch-xray.py', 'scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
+                 'scripts/testdata/wireguard_addr_test.go', 'patches/README.md', *SUPPORT[target]):
         add(ROOT, name)
     if target == 'windows':
         add(binaries, 'LICENSE.wintun', 'bin/LICENSE.wintun')

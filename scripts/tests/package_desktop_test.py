@@ -18,7 +18,13 @@ ELF = b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00' + bytes(44)
 PE = b'MZ' + bytes(58) + b'\x40\0\0\0PE\0\0\x64\x86'
 DAEMON = b'path\tvelum/daemon\nmod\tvelum/daemon\t(devel)\n'
 XRAY = b'path\tgithub.com/xtls/xray-core/main\nmod\tgithub.com/xtls/xray-core\t(devel)\n'
-CORE = b'path\tgithub.com/sagernet/sing-box/cmd/sing-box\nmod\tgithub.com/sagernet/sing-box\t(devel)\n'
+WIREGUARD = (b'dep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\n'
+             b'=>\t./velum-wireguard-go\t(devel)\t\n\n')
+CORE = (b'path\tgithub.com/sagernet/sing-box/cmd/sing-box\n'
+        b'mod\tgithub.com/sagernet/sing-box\t(devel)\n' + WIREGUARD)
+CORE_SUPPORT = ('scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
+                'scripts/testdata/wireguard_addr_test.go', 'patches/README.md', 'bin/LICENSE.wireguard-go')
+LINUX_CORE_SUPPORT = ('scripts/build-linux-core.py', 'patches/sing-box-1.12.12-tun-fd.patch')
 TAGS = b'build\t-tags=with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
 FD = b'json:"file_descriptor,omitempty"'
 
@@ -102,7 +108,8 @@ class PackageTest(unittest.TestCase):
                          'scripts/uninstall-linux-service.sh', 'scripts/linux_service_installer.py',
                          'packaging/linux/velum-service-control'):
                 self.assertEqual(package.getmember('bundle/' + name).mode, 0o755)
-            for name in ('LICENSE', 'NOTICE', 'docs/packaging.md', 'docs/linux-service.md',
+            for name in (*CORE_SUPPORT, *LINUX_CORE_SUPPORT, 'LICENSE', 'NOTICE',
+                         'docs/packaging.md', 'docs/linux-service.md',
                          'scripts/linux-guard/velum_guard.py',
                          'docs/README.md', 'docs/feature-matrix.md', 'docs/adr/0002-android-tun-detach.md',
                          'packaging/linux/app.velum.service.policy', 'bin/LICENSE.sing-box',
@@ -118,14 +125,14 @@ class PackageTest(unittest.TestCase):
         with zipfile.ZipFile(self.build('windows')) as package:
             self.assertIsNone(package.testzip())
             self.assertEqual(package.read('velum.exe'), PE)
-            for name in ('bin/velumd.exe', 'bin/sing-box.exe', 'bin/xray.exe',
+            for name in (*CORE_SUPPORT, 'bin/velumd.exe', 'bin/sing-box.exe', 'bin/xray.exe',
                          'bin/LICENSE.xray.exe', 'bin/LICENSE.sing-box', 'bin/LICENSE.wintun',
                          'LICENSE', 'NOTICE', 'docs/windows.md', 'docs/windows-service-acl.md',
                          'docs/README.md', 'docs/feature-matrix.md', 'docs/windows-runtime.md',
                          'README-WINDOWS.txt', 'scripts/install-windows-service.ps1',
                          'data/app.so', 'cnativeapi.dll', 'flutter_windows.dll'):
                 self.assertIn(name, package.namelist())
-            for name in ('bin/xray', 'bin/velumd', 'bin/daemon.log', 'bin/token', 'lib/libapp.so',
+            for name in (*LINUX_CORE_SUPPORT, 'bin/xray', 'bin/velumd', 'bin/daemon.log', 'bin/token', 'lib/libapp.so',
                          'native_assets.json', 'scripts/install-linux-service.sh',
                          'scripts/linux-guard/velum_guard.py'):
                 self.assertNotIn(name, package.namelist())
@@ -141,6 +148,20 @@ class PackageTest(unittest.TestCase):
                 self.build('linux', path.name)
                 self.assertEqual(output.read_bytes(), original)
                 path.write_bytes(data)
+
+    def test_stock_or_mismatched_wireguard_is_rejected(self):
+        for target, name in (('linux', 'sing-box'), ('windows', 'sing-box.exe')):
+            path = self.bin / name
+            original = path.read_bytes()
+            for dependency in (
+                b'',
+                b'dep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\th1:stock\n',
+                WIREGUARD.replace(b'beta.7', b'beta.6'),
+                WIREGUARD.replace(b'./velum-wireguard-go', b'./other'),
+            ):
+                with self.subTest(target=target, dependency=dependency):
+                    path.write_bytes(original.replace(WIREGUARD, dependency))
+                    self.build(target, 'wireguard-go replacement')
 
     def test_incompatible_core_or_executable_is_rejected(self):
         for target, name, data, error in (
