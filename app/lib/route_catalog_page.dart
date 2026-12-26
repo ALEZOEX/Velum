@@ -123,6 +123,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     );
     if (!mounted || accepted != true || loading || batching) return;
     setState(() => loading = true);
+    String? failure;
     try {
       const stale = FormatException('Каталог изменился. Выберите набор снова.');
       if (!current()) throw stale;
@@ -130,12 +131,17 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       if (!mounted || data == null) return;
       if (!current()) throw stale;
       await client.importGeoFile(entry, data);
-      error = null;
     } on FormatException catch (e) {
-      error = e.message;
+      failure = e.message;
     } finally {
       if (mounted) setState(() => loading = false);
     }
+    // A successful installation replaces the inventory. Recheck the
+    // recipient of the receipt, not the identity of the previous row.
+    if (!mounted || widget.client != client || session != client.diagnosticSession) {
+      return;
+    }
+    error = failure;
     results.clear();
     showResult(entry);
   }
@@ -345,6 +351,14 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     ],
   );
 
+  // Keep the result count out of the search field's accessibility node.
+  // Android drops that combined label when the field is empty.
+  Widget _matchCount(int shown, int total) => Semantics(
+    container: true,
+    liveRegion: true,
+    child: Text('${status.label} · найдено $shown из $total'),
+  );
+
   String downloadLabel(RouteDataset entry) => entry.updateAvailable
       ? 'Обновить'
       : entry.issue == DatasetIssue.integrity
@@ -506,9 +520,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                         if (catalog.isEmpty)
                           const Text('Нет наборов для загрузки.')
                         else
-                          Text(
-                            '${status.label} · найдено ${entries.length} из ${catalog.length}',
-                          ),
+                          _matchCount(entries.length, catalog.length),
                       ],
                     );
                   }
@@ -583,9 +595,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                         filters(),
                       if (catalog.isNotEmpty &&
                           (query.isNotEmpty || status != _Status.all))
-                        Text(
-                          '${status.label} · найдено ${entries.length} из ${catalog.length}',
-                        ),
+                        _matchCount(entries.length, catalog.length),
                     ],
                   );
                 },

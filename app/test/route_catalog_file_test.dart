@@ -19,6 +19,7 @@ class _Catalog {
   final writes = <(String, Map<String, dynamic>)>[];
   int picks = 0;
   bool installed = false;
+  Completer<void>? publish;
   Future<Uint8List?> Function() pick = () async => bytes;
 
   late final client = VelumClient.android(
@@ -26,6 +27,7 @@ class _Catalog {
     request: (method, body) async {
       if (body != null) {
         writes.add((method, body));
+        if (publish != null) await publish!.future;
         installed = true;
       }
       return {
@@ -141,6 +143,35 @@ void main() {
     expect(find.textContaining(DatasetIssue.integrity.message), findsWidgets);
     expect(find.text('Из файла'), findsOneWidget);
     expect(find.text('Скачать'), findsOneWidget);
+    expect(find.text('Установлен и проверен'), findsNothing);
+  });
+
+  testWidgets('a late import receipt is not shown on another client', (
+    tester,
+  ) async {
+    final first = _Catalog()..publish = Completer<void>();
+    final second = _Catalog();
+    await first.open(tester);
+    await tap(tester, 'Из файла');
+    await tap(tester, 'Выбрать JSON', settle: false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(first.writes, hasLength(1));
+    final state = tester.state(find.byType(RouteCatalogPage));
+    await second.client.refreshRouteCatalog();
+    addTearDown(second.client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: arenaTheme(Brightness.dark),
+        home: RouteCatalogPage(client: second.client),
+      ),
+    );
+    expect(tester.state(find.byType(RouteCatalogPage)), same(state));
+    first.publish!.complete();
+    await tester.pumpAndSettle();
+    expect(first.installed, isTrue);
+    expect(second.installed, isFalse);
+    expect(find.byType(SnackBar), findsNothing);
     expect(find.text('Установлен и проверен'), findsNothing);
   });
 

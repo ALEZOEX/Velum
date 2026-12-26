@@ -343,7 +343,13 @@ class VelumClient extends ChangeNotifier {
             install != null &&
             !_closing &&
             session == diagnosticSession) {
-          await _loadCatalog(revision, null);
+          try {
+            await _loadCatalog(revision, null);
+          } on FormatException {
+            // A failed read already invalidated the inventory. Preserve the
+            // more specific reason for the original installation failure.
+            if (failure == null) rethrow;
+          }
           if (revision == _catalogRevision && session != diagnosticSession) {
             _datasets = const [];
           }

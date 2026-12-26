@@ -127,6 +127,33 @@ void main() {
     },
   );
 
+  test('a failed rescan keeps the integrity error and discards stale state', () async {
+    final requests = <String>[];
+    final client = VelumClient.android(
+      directory: Directory('unused'),
+      request: (method, body) async {
+        requests.add(method);
+        if (requests.length == 1) return inventory(sample);
+        if (method == 'geodata/import') return {'error': 'integrity'};
+        throw const FormatException('private path in diagnostic');
+      },
+    );
+    addTearDown(client.dispose);
+    await client.refreshRouteCatalog();
+    await expectLater(
+      client.importGeoFile(client.datasets.single, sample),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'original failure',
+          DatasetIssue.integrity.message,
+        ),
+      ),
+    );
+    expect(requests, ['geodata', 'geodata/import', 'geodata']);
+    expect(client.datasets, isEmpty);
+  });
+
   test('a mismatched receipt cannot publish an installed dataset', () async {
     for (final patch in [
       {'id': 'geoip:sample'},
