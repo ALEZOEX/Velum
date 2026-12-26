@@ -1,0 +1,180 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_servers.dart';
+import 'package:velum/client.dart';
+
+class _TcpClient extends VelumClient {
+  final batches = <List<int>?>[];
+  final activations = <int>[];
+  late final selection = Completer<void>();
+  late var replies = Completer<Map<int, int?>>();
+
+  @override
+  Future<void> pingProfiles([List<int>? indices]) async {
+    batches.add(indices);
+    pinging = true;
+    notifyListeners();
+    final results = await replies.future;
+    for (final entry in results.entries) {
+      profiles[entry.key] = profiles[entry.key].copyWith(
+        latencyMs: entry.value,
+        clearLatency: entry.value == null,
+        lastChecked: DateTime.utc(2026, 1, batches.length),
+      );
+    }
+    pinging = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> activateProfile(int index) async {
+    activations.add(index);
+    await selection.future;
+    selected = index;
+    notifyListeners();
+  }
+}
+
+void main() {
+  late _TcpClient client;
+  final probe = find.byTooltip('Проверить TCP в текущем списке');
+  final field = find.byType(TextField);
+
+  setUp(() {
+    client = _TcpClient()..state = 'disconnected';
+    for (final (i, name) in [
+      'West',
+      'East UDP',
+      'East nonfavorite',
+      'East slow',
+      'East fast',
+      'East cached',
+    ].indexed) {
+      final scheme = i == 1 ? 'hy2' : 'trojan';
+      client.profiles.add(
+        Profile(
+          '$scheme://fake@192.0.2.${i + 1}:443',
+          name,
+          id: 'node-$i',
+          favorite: i != 2,
+          latencyMs: 1,
+          lastChecked: DateTime.utc(2025),
+        ),
+      );
+    }
+  });
+  tearDown(() => client.dispose());
+
+  Future<void> mount(WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ArenaServers(
+            client: client,
+            onImport: () {},
+            onInspect: (_) {},
+            onSubscriptions: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'TCP respects search and favorites and needs an explicit choice',
+    (tester) async {
+      await mount(tester);
+      await tester.tap(find.text('Избранное'));
+      await tester.enterText(field, 'east');
+      await tester.pumpAndSettle();
+      expect(find.text('Выбрать'), findsNothing);
+      await tester.tap(probe);
+      await tester.tap(probe);
+      await tester.pump();
+      expect(client.batches, [
+        [3, 4, 5],
+      ]);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await tester.tap(find.byTooltip('Идёт проверка TCP').last);
+      expect(client.batches, hasLength(1));
+
+      // The last row still carries a faster measurement from an older batch.
+      client.replies.complete({3: 89, 4: 15});
+      await tester.pumpAndSettle();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('Лучший пинг TCP · 15 мс · East fast'), findsOneWidget);
+      expect(client.activations, isEmpty);
+      expect(client.selected, 0);
+      await tester.enterText(field, 'slow');
+      await tester.pumpAndSettle();
+      expect(find.text('Лучший пинг TCP · 89 мс · East slow'), findsOneWidget);
+      await tester.enterText(field, 'east');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Выбрать'));
+      await tester.tap(find.text('Выбрать'));
+      await tester.pump();
+      expect(client.activations, [4]);
+      client.selection.complete();
+      await tester.pumpAndSettle();
+      expect(client.selected, 4);
+      expect(client.running, isFalse);
+      expect(find.text('Выбран'), findsOneWidget);
+    },
+  );
+
+  testWidgets('group checks exclude other sources and discard old results', (
+    tester,
+  ) async {
+    client.subscriptions.add(
+      const Subscription(id: 's', url: 'https://example.test', title: 'Nodes'),
+    );
+    client.profiles[3] = client.profiles[3].copyWith(subscriptionId: 's');
+    client.state = 'running';
+    await mount(tester);
+    final groupProbe = find.byTooltip('Проверить TCP в группе').first;
+    await tester.tap(groupProbe);
+    client.replies.complete({3: 0});
+    await tester.pumpAndSettle();
+    expect(client.batches.single, [3]);
+    expect(client.activations, isEmpty);
+    expect(find.text('Переключиться'), findsOneWidget);
+    client.replies = Completer();
+    await tester.tap(groupProbe);
+    client.replies.complete({3: null});
+    await tester.pumpAndSettle();
+    expect(find.text('TCP · нет ответов'), findsOneWidget);
+    expect(find.text('Переключиться'), findsNothing);
+    expect(client.activations, isEmpty);
+  });
+
+  testWidgets('a refresh cannot redirect an explicit choice', (tester) async {
+    await mount(tester);
+    await tester.tap(probe);
+    client.replies.complete({3: 12, 4: 5});
+    await tester.pumpAndSettle();
+    expect(find.text('Выбрать'), findsOneWidget);
+    // Simulate an update after layout but before the tap reaches the row.
+    client.profiles[4] = client.profiles[4].copyWith(
+      uri: 'trojan://fake@192.0.2.77:443',
+    );
+    await tester.tap(find.text('Выбрать'));
+    expect(client.activations, isEmpty);
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Лучший пинг TCP · 12 мс · East slow'), findsOneWidget);
+  });
+
+  testWidgets('empty and UDP-only filters cannot start probes', (tester) async {
+    await mount(tester);
+    for (final query in ['udp', 'nothing']) {
+      await tester.enterText(field, query);
+      await tester.pumpAndSettle();
+      expect(find.text('1 мс'), findsNothing);
+      await tester.tap(find.byTooltip('Нет серверов для проверки TCP').first);
+    }
+    expect(client.batches, isEmpty);
+  });
+}
