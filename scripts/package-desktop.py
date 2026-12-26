@@ -171,7 +171,9 @@ def files_for(target, bundle, binaries):
                  'docs/window-lifecycle.md', 'docs/linux-service.md', 'docs/windows.md',
                  'docs/windows-service-acl.md', 'docs/windows-service-acl-review.md',
                  'scripts/fetch-xray.py', 'scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
-                 'scripts/testdata/wireguard_addr_test.go', 'patches/README.md', *SUPPORT[target]):
+                 'scripts/dns_transport_compat.py', 'scripts/testdata/wireguard_addr_test.go',
+                 'mobile/dns_cancel_test.go', 'mobile/dns_transport_close_test.go',
+                 'patches/README.md', *SUPPORT[target]):
         add(ROOT, name)
     if target == 'windows':
         add(binaries, 'LICENSE.wintun', 'bin/LICENSE.wintun')

@@ -10,6 +10,9 @@ condition governing names and association. Linux builds include Velum's
 TUN descriptor change in patches/sing-box-1.12.12-tun-fd.patch. Windows
 builds keep the upstream TUN implementation. See docs/packaging.md for builds.
 
+Both desktop builds apply scripts/dns_transport_compat.py to sing-box
+so cancelling one UDP DNS query preserves other pending queries.
+
 Both desktop builds include SagerNet wireguard-go v0.0.1-beta.7 with
 Velum's UDP destination buffer fix in scripts/wireguard_compat.py.
 https://github.com/SagerNet/wireguard-go/tree/v0.0.1-beta.7
