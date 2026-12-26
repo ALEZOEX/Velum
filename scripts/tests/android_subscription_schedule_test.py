@@ -82,7 +82,8 @@ class ScheduleTests(unittest.TestCase):
             self.request()
         else:
             # Commit on a separate poll after the response.
-            self.state['subscriptions'][0]['error'] = lab.ERROR
+            self.state['subscriptions'][0].update(
+                error=lab.ERROR, declinedReply=dict(received=2, imported=2, format='xray'))
 
     def control(self, *lines):
         if not lines:
@@ -103,16 +104,31 @@ class ScheduleTests(unittest.TestCase):
         expected['subscriptions'][0].update(autoUpdate=True, intervalMinutes=15,
                                             lastUpdated='2020-01-01T00:00:00.000Z')
         self.assertEqual(self.writes, [expected])
-        expected['subscriptions'][0]['error'] = lab.ERROR
+        expected['subscriptions'][0].update(
+            error=lab.ERROR, declinedReply=dict(received=2, imported=2, format='xray'))
         self.assertEqual(self.state, expected)
         self.assertEqual(lab.UPGRADE['launch'].call_args_list, [call('South188')] * 2)
         self.assertEqual(lab.UPGRADE['guard'].call_args_list, [call(installed=True)] * 3)
         lab.control.assert_any_call(lab.NOTICE)
+        details = call('Отклонённый ответ · JSON Xray', 'Распознано 2 · Дубликаты 0 · К импорту 2')
+        self.assertEqual(lab.control.call_args_list.count(details), 2)
         lab.HTTPS['wait_subscription'].assert_called_once_with(188)
         lab.control.assert_any_call(*lab.SUMMARY)
         lab.control.assert_any_call('После сохранения серверов станет меньше — 2 вместо 188.')
         lab.tap.assert_any_call('Отмена')
         self.assertNotIn(call('Обновить'), lab.tap.call_args_list)
+
+    def test_reject_invalid_declined_reply(self):
+        sub = self.state['subscriptions'][0]
+        sub['error'] = lab.ERROR
+        for reply in (None, dict(received=2.0, imported=2, format='xray'),
+                      dict(received=2, imported=2.0, format='xray'),
+                      dict(received=2, imported=1, format='xray'),
+                      dict(received=2, imported=2, format='links'),
+                      dict(received=2, imported=2, format='xray', extra=True)):
+            sub['declinedReply'] = reply
+            with self.subTest(reply=reply), self.assertRaisesRegex(Failure, 'declined reply'):
+                lab.snapshot(0, 188, lab.ERROR)
 
     def test_opt_in_and_isolation_required(self):
         with self.assertRaisesRegex(Failure, 'disposable'):

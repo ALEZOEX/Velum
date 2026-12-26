@@ -32,6 +32,7 @@ def fetch(server, small, button):
 def review(server, small, expected, *, save):
     HTTPS['wait_subscription'](COUNT)
     control(SCHEDULE['NOTICE'])
+    control(*SCHEDULE['DETAILS'])
     tap(control('Проверить ответ подписки'))
     fetch(server, small, control('Проверить'))
     x, y = LAB['control_center'](control(*SCHEDULE['SUMMARY']))
@@ -43,6 +44,7 @@ def review(server, small, expected, *, save):
     HTTPS['wait_subscription'](2 if save else COUNT)
     if not save:
         control(SCHEDULE['NOTICE'])
+        control(*SCHEDULE['DETAILS'])
     HTTPS['home'](FIRST if save else LAST)
     consumed(server)
 
@@ -54,7 +56,7 @@ def exercise(server, small):
     require(sub['autoUpdate'] is False, 'Unexpected automatic refresh')
     X['select_by_sni'](FIRST, COUNT)
     require(snapshot(COUNT - 1, COUNT) == (rows, sub), 'Selection modified subscription')
-    expected = rows, dict(sub, error=ERROR)
+    expected = rows, dict(sub, error=ERROR, declinedReply=SCHEDULE['DECLINED'])
 
     tap(ui('Подписки', LAST, 'Подключить VPN', unique=True))
     HTTPS['wait_subscription'](COUNT)
@@ -62,6 +64,7 @@ def exercise(server, small):
     # The card's warning can share a multiline accessibility node with
     # its title. Require the exact full line and the retained server count.
     HTTPS['wait_subscription'](COUNT, notice=SCHEDULE['NOTICE'])
+    control(*SCHEDULE['DETAILS'])
     consumed(server)
     require(snapshot(COUNT - 1, COUNT, ERROR) == expected, 'Manual refresh changed saved data')
     HTTPS['home'](LAST)
