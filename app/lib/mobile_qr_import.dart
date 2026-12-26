@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'desktop_qr.dart' show desktopQrError;
 import 'imports.dart' show parseProfile;
 
 const _channel = MethodChannel('app.velum/vpn');
@@ -34,30 +35,35 @@ Future<bool> importMobileQr(
   BuildContext context,
   VelumClient client, {
   bool camera = false,
+  Future<String?> Function()? readDesktopFile,
 }) async {
   if (!context.mounted || _inBackground || _qrInProgress[client] == true) {
     return false;
   }
   _qrInProgress[client] = true;
   try {
-    return await _readMobileQr(context, client, camera);
+    return await _readQr(context, client, camera, readDesktopFile);
   } finally {
     _qrInProgress[client] = null;
   }
 }
 
-Future<bool> _readMobileQr(
+Future<bool> _readQr(
   BuildContext context,
   VelumClient client,
   bool camera,
+  Future<String?> Function()? readDesktopFile,
 ) async {
   final route = ModalRoute.of(context);
   if (route?.isCurrent != true) return false;
   final String? text;
   try {
-    text = await _channel.invokeMethod<String>(camera ? 'scanQr' : 'pickQr');
+    text = readDesktopFile == null
+        ? await _channel.invokeMethod<String>(camera ? 'scanQr' : 'pickQr')
+        : await readDesktopFile();
   } catch (error) {
     if (!context.mounted || route?.isCurrent != true) return false;
+    if (readDesktopFile != null) throw desktopQrError;
     if (error is PlatformException && error.code == 'qr_busy') {
       throw const FormatException(
         'Уже идёт чтение QR-кода. Дождитесь завершения и повторите попытку.',
