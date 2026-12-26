@@ -3,52 +3,32 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <atomic>
 #include <optional>
 #include <string>
 #include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "qr_file.h"
+
+struct QrRead {
+  std::string path;
+  std::vector<uint8_t> bytes;
+  std::atomic<bool> done{false};
+};
 
 namespace {
 
-// A file picker can return a mapped drive or a local path through a junction.
-// Reject both before Dart opens the file or reads its length.
-bool IsLocalQrFile(const std::string& path) {
-  if (path.size() < 4 || path.size() > 32767 || path[1] != ':' ||
-      path[2] != '\\' || path.find_first_of("/:", 2) != std::string::npos ||
-      path.find('\0') != std::string::npos ||
-      !((path[0] >= 'A' && path[0] <= 'Z') ||
-        (path[0] >= 'a' && path[0] <= 'z'))) {
-    return false;
-  }
-  std::wstring wide(path.size(), L'\0');
-  const int count = MultiByteToWideChar(
-      CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), static_cast<int>(path.size()),
-      wide.data(), static_cast<int>(wide.size()));
-  if (count < 4) return false;
-  wide.resize(count);
-  const UINT drive = GetDriveTypeW(wide.substr(0, 3).c_str());
-  if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE &&
-      drive != DRIVE_CDROM && drive != DRIVE_RAMDISK) {
-    return false;
-  }
-  constexpr DWORD excluded =
-      FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
-      FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
-  size_t start = 3;
-  for (;;) {
-    const auto end = wide.find(L'\\', start);
-    const auto part = wide.substr(start, end - start);
-    if (part.empty() || part.back() == L'.' || part.back() == L' ') return false;
-    const DWORD attributes = GetFileAttributesW(wide.substr(0, end).c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & excluded) != 0) {
-      return false;
-    }
-    if (end == std::wstring::npos) {
-      return (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
-    }
-    start = end + 1;
-  }
+constexpr UINT_PTR kQrTimer = 0x564c;
+
+// Only the platform thread owns the reply. A slow read may outlive the
+// window, so the worker owns only the path and the output buffer.
+void CALLBACK ReadQr(PTP_CALLBACK_INSTANCE, void* context) {
+  std::unique_ptr<std::shared_ptr<QrRead>> owner(
+      static_cast<std::shared_ptr<QrRead>*>(context));
+  auto& read = **owner;
+  read.bytes = ReadLocalQrFile(read.path);
+  read.done = true;
 }
 
 }  // namespace
@@ -88,10 +68,23 @@ bool FlutterWindow::OnCreate() {
           result->Error("window", "window is not available");
           return;
         }
-        if (method == "isLocalQrFile") {
+        if (method == "readLocalQrFile") {
           const auto* path = std::get_if<std::string>(call.arguments());
-          result->Success(flutter::EncodableValue(
-              path != nullptr && IsLocalQrFile(*path)));
+          if (!path || qr_read_ || !SetTimer(window, kQrTimer, 30, nullptr)) {
+            result->Error("qr");
+            return;
+          }
+          auto read = std::make_shared<QrRead>();
+          read->path = *path;
+          auto* context = new std::shared_ptr<QrRead>(read);
+          if (!TrySubmitThreadpoolCallback(ReadQr, context, nullptr)) {
+            delete context;
+            KillTimer(window, kQrTimer);
+            result->Error("qr");
+            return;
+          }
+          qr_read_ = std::move(read);
+          qr_result_ = std::move(result);
           return;
         }
         if (method == "minimize") {
@@ -140,6 +133,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (qr_read_) {
+    if (GetHandle()) KillTimer(GetHandle(), kQrTimer);
+    qr_read_.reset();
+    qr_result_.reset();
+  }
   if (window_channel_) {
     window_channel_->SetMethodCallHandler(nullptr);
     window_channel_ = nullptr;
@@ -155,6 +153,19 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_TIMER && wparam == kQrTimer && qr_read_) {
+    if (qr_read_->done) {
+      KillTimer(hwnd, kQrTimer);
+      auto read = std::move(qr_read_);
+      auto reply = std::move(qr_result_);
+      if (read->bytes.empty()) {
+        reply->Error("qr");
+      } else {
+        reply->Success(flutter::EncodableValue(std::move(read->bytes)));
+      }
+    }
+    return 0;
+  }
   // Intercept before plugins/default window handling can destroy the HWND.
   if (message == WM_CLOSE) {
     if (!close_authorized_) {

@@ -1,0 +1,54 @@
+// From a Visual Studio developer prompt, with Windows Developer Mode enabled:
+// cl /std:c++17 /EHsc /W4 /WX qr_file_test.cpp ../runner/qr_file.cpp ntdll.lib
+#include "../runner/qr_file.h"
+
+#include <windows.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+namespace fs = std::filesystem;
+
+int main() {
+  const auto dir = fs::temp_directory_path() /
+                   ("velum-qr-" + std::to_string(GetCurrentProcessId()));
+  if (!fs::create_directory(dir)) return 1;
+  struct Cleanup {
+    fs::path path;
+    ~Cleanup() { fs::remove_all(path); }
+  } cleanup{dir};
+
+  const auto folder = dir / "source";
+  const auto file = folder / "test.PNG";
+  fs::create_directory(folder);
+  // Only test bounded handle reads. PNG decoding is covered by Flutter.
+  const std::string bytes(64, 'x');
+  std::ofstream(file, std::ios::binary) << bytes;
+  const auto actual = ReadLocalQrFile(file.u8string());
+  if (std::string(actual.begin(), actual.end()) != bytes) return 2;
+
+  const auto link = dir / "link.png";
+  const auto parent = dir / "link";
+  if (!CreateSymbolicLinkW(link.c_str(), file.c_str(),
+                           SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) ||
+      !CreateSymbolicLinkW(parent.c_str(), folder.c_str(),
+                           SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE |
+                               SYMBOLIC_LINK_FLAG_DIRECTORY)) {
+    std::cerr << "Cannot create test links. Enable Windows Developer Mode.\n";
+    return 3;
+  }
+  if (!ReadLocalQrFile(link.u8string()).empty() ||
+      !ReadLocalQrFile((parent / file.filename()).u8string()).empty()) {
+    return 4;
+  }
+  auto stream = file;
+  stream += L":extra.png";
+  if (!(std::ofstream(stream, std::ios::binary) << bytes)) return 5;
+  if (!ReadLocalQrFile(stream.u8string()).empty()) return 5;
+  fs::resize_file(file, 8 * 1024 * 1024);
+  if (ReadLocalQrFile(file.u8string()).size() != 8 * 1024 * 1024) return 6;
+  fs::resize_file(file, 8 * 1024 * 1024 + 1);
+  if (!ReadLocalQrFile(file.u8string()).empty()) return 7;
+  return 0;
+}
