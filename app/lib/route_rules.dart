@@ -417,8 +417,18 @@ String previewRoute(
   // An untested earlier rule can win. Keep its first occurrence per action
   // so an uncertain rule number need not hide a certain routing decision.
   final pending = <String, String>{};
-  // A missing field cannot make a fully shadowed rule win.
-  late final warnings = routeWarnings(rules);
+  // ApplyExclusions appends direct rules after the profile. A missing field
+  // cannot make a fully shadowed rule win, including a direct exclusion.
+  late final directRules = [
+    for (final value in exclusions.split(RegExp(r'[,\n]')).map((s) => s.trim()))
+      if (value.isNotEmpty)
+        validateRouteRule({
+          'type': value.contains('/') ? 'cidr' : 'domain',
+          'value': value,
+          'action': 'direct',
+        }, android: false),
+  ];
+  late final warnings = routeWarnings([...rules, ...directRules]);
   String result(String action, String exact, String partial) {
     if (pending.isEmpty) return exact;
     final conflict = pending.entries.where((e) => e.key != action).firstOrNull;
@@ -456,17 +466,12 @@ String previewRoute(
       );
     }
   }
-  for (final part in exclusions.split(RegExp(r'[,\n]'))) {
-    final value = part.trim();
-    if (value.isEmpty) continue;
-    final criterion = _Criterion.rule(
-      validateRouteRule({
-        'type': value.contains('/') ? 'cidr' : 'domain',
-        'value': value,
-        'action': 'direct',
-      }, android: false),
-    );
+  for (final (index, rule) in directRules.indexed) {
+    final criterion = _Criterion.rule(rule);
     if (missingField(criterion) case final field?) {
+      if (pending.isNotEmpty && warnings[rules.length + index] != null) {
+        continue;
+      }
       pending['direct'] ??= 'Для проверки прямого исключения укажите $field.';
     } else if (probes.any(criterion.covers)) {
       return result(
