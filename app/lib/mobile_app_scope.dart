@@ -42,6 +42,8 @@ class _MobileAppScopeState extends State<MobileAppScope> {
 
   final scroll = ScrollController();
   final settings = GlobalKey();
+  final searchHeader = GlobalKey();
+  final filters = GlobalKey();
   Map<String, _App> apps = {};
   Iterable<String> get unavailable =>
       selected.keys.where((name) => apps[name]?.id != selected[name]);
@@ -195,17 +197,27 @@ class _MobileAppScopeState extends State<MobileAppScope> {
   }
 
   void updateFilter({_Filter? show, bool clearSearch = false}) {
-    // Keep the search and first results in view, even when the policy
-    // explanation takes up most of a short screen.
-    final top = settings.currentContext?.size?.height;
-    if (top != null &&
-        scroll.hasClients &&
-        (scroll.offset > top || searchField.text.trim().isNotEmpty)) {
-      scroll.jumpTo(top.clamp(0.0, scroll.position.maxScrollExtent));
-    }
+    final searching = searchField.text.trim().isNotEmpty;
     setState(() {
       if (clearSearch) searchField.clear();
       if (show != null) filter = show;
+    });
+    // Measure after the result count changes. With the keyboard open,
+    // the pinned search and filter controls can crowd out all rows.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scroll.hasClients) return;
+      final top = settings.currentContext?.size?.height;
+      if (top == null || (!searching && scroll.offset <= top)) return;
+      final header = searchHeader.currentContext?.size?.height ?? 0;
+      final summary = filters.currentContext?.size?.height ?? 0;
+      final position = scroll.position;
+      final revealResults =
+          searchField.text.trim().isNotEmpty &&
+          MediaQuery.viewInsetsOf(context).bottom > 0 &&
+          position.viewportDimension <
+              header + summary + kMinInteractiveDimension;
+      final target = revealResults ? top + summary : top;
+      scroll.jumpTo(target.clamp(0.0, position.maxScrollExtent));
     });
   }
 
@@ -288,6 +300,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
   }
 
   Widget appSearch(BuildContext context) => ColoredBox(
+    key: searchHeader,
     color: Theme.of(context).scaffoldBackgroundColor,
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -446,6 +459,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
       clearSearch: true,
     );
     return Padding(
+      key: found > 0 ? filters : null,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
