@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 
-review = runpy.run_path(str(Path(__file__).resolve().parents[1] / "review-geosite.py"))["review"]
+module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "review-geosite.py"))
+review = module["review"]
 
 
 class GeoSiteReviewTest(unittest.TestCase):
@@ -21,6 +22,15 @@ class GeoSiteReviewTest(unittest.TestCase):
         path = root / "geo/geosite" / (name + ".json")
         path.write_text(json.dumps({"version": 2, "rules": [rule]}), encoding="utf-8")
         return path
+
+    def test_review_expanded_catalog(self):
+        names = module["catalog_names"]("geosite")
+        self.assertEqual(len(names), 33)
+        self.assertTrue({"playstation", "primevideo", "riot", "roblox", "slack", "viber", "xbox"} <= set(names))
+        for root in (self.base, self.next):
+            for name in names:
+                self.write(root, name, domain=name + ".test")
+        self.assertEqual(set(review(self.base, self.next, names)), set(names))
 
     def test_normalization_and_label_boundaries(self):
         self.write(self.base, domain=["a.test", "A.TEST", "b.a.test", "ba.test"],

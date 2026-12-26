@@ -8,10 +8,11 @@ import argparse
 from collections import defaultdict
 import ipaddress as ip
 import json
+import runpy
 from pathlib import Path
 
 
-DATASETS = "by cloudflare cn facebook google kz netflix ru telegram tr ua".split()
+catalog_names = runpy.run_path(str(Path(__file__).resolve().with_name("review_catalog.py")))["catalog_names"]
 WATCH = [ip.ip_network(s) for s in """
     0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16
     172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.31.196.0/24 192.52.193.0/24
@@ -94,7 +95,7 @@ def compare(version, old, new):
 
 def review(old, new):
     rows = {}
-    for name in DATASETS:
+    for name in catalog_names("geoip"):
         path = Path("geo/geoip") / (name + ".json")
         before, after = read(old / path), read(new / path)
         for v in (4, 6):

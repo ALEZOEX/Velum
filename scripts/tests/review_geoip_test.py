@@ -17,6 +17,32 @@ def nets(*values):
 
 
 class CoverageTest(unittest.TestCase):
+    def test_review_includes_all_current_geoip_sets(self):
+        names = review.catalog_names("geoip")
+        self.assertEqual(len(names), 12)
+        self.assertIn("twitter", names)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "geo/geoip"
+            folder.mkdir(parents=True)
+            for name in names:
+                (folder / (name + ".json")).write_text(
+                    '{"version":2,"rules":[{"ip_cidr":["192.0.2.0/24"]}]}', encoding="utf-8")
+            self.assertEqual(set(review.review(root, root)),
+                             {f"{name}/IPv{v}" for name in names for v in (4, 6)})
+            (folder / "twitter.json").unlink()
+            with self.assertRaises(FileNotFoundError):
+                review.review(root, root)
+
+    def test_catalog_layout_changes_cannot_silently_drop_a_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "catalog.go"
+            pin = '{Entry{"geoip:one", Version, "digest", 10, 1}, "probe", nil},'
+            for extra in (pin, 'otherSource,', pin.replace("one", "../bad"), pin + pin):
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    path.write_text("var catalog = [...]source{\n" + pin + "\n" + extra + "\n}\n")
+                    review.catalog_names("geoip", path)
+
     def test_duplicates_overlap_and_reaggregation(self):
         old = nets('8.0.0.0/24', '8.0.0.0/25', '8.0.0.0/24')
         new = nets('8.0.0.128/25', '8.0.0.0/25')
