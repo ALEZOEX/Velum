@@ -1059,7 +1059,7 @@ class VelumClient extends ChangeNotifier {
       var stale = false;
       await _mutate(() {
         final index = currentIndex();
-        stale = index < 0;
+        stale = index < 0 || (automatic && !subscriptions[index].autoUpdate);
         if (!stale) {
           subscriptions[index] = subscriptions[index].copyWith(error: text);
         }
