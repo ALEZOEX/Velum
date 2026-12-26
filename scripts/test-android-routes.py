@@ -269,7 +269,18 @@ def check_dns(query, raw, address):
 
 def witness(snapshot, keys, blocked, operation):
     before = snapshot()
-    operation()
+    try:
+        operation()
+    except (LAB['Failure'], subprocess.TimeoutExpired) as error:
+        # A timeout before the SOCKS fixture saw the request is different
+        # from a missing response. Never include the adb command or payload.
+        delta = snapshot() - before
+        matched = sum(delta[key] for key in keys)
+        kind = next(iter(keys))[0]
+        reason = 'adb timeout' if isinstance(error, subprocess.TimeoutExpired) else str(error)
+        raise LAB['Failure'](
+            f'{kind} probe failed (peer hits={matched}, other={delta.total() - matched}): {reason}'
+        ) from None
     delta = snapshot() - before
     require((not delta if blocked else len(delta) == 1 and set(delta) <= keys),
             'Unexpected peer counters for ' + str(sorted(keys)))

@@ -51,7 +51,7 @@ def adb(*args, data=b'', timeout=15):
     # No shell on the host. Do not copy stderr, UI dumps or profile payloads to logs.
     result = subprocess.run(['adb', '-s', SERIAL, *args], input=data, capture_output=True,
                             timeout=timeout)
-    require(result.returncode == 0, f'adb {args[0]} failed')
+    require(result.returncode == 0, f'adb {args[0]} failed (exit {result.returncode})')
     return result.stdout
 
 

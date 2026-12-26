@@ -168,6 +168,25 @@ class RoutesTest(unittest.TestCase):
             with self.assertRaises(Failure):
                 routes.check_dns(query, raw, '198.51.100.11')
 
+    def test_probe_failure_reports_stage_and_peer_hits_without_raw_adb_output(self):
+        key = ('A', 'route.test')
+        observed = Counter({key: 1})
+        result = subprocess.CompletedProcess(['adb'], 142, b'private output', b'private stderr')
+        with patch.object(subprocess, 'run', return_value=result):
+            with self.assertRaises(Failure) as raised:
+                routes.witness(observed.copy, {key}, False,
+                               lambda: routes.shell('sensitive command', data=b'secret'))
+        self.assertEqual(str(raised.exception),
+                         'A probe failed (peer hits=0, other=0): adb shell failed (exit 142)')
+
+        def late_reply():
+            observed.update([key, ('UDP', 'unrelated', 123)])
+            raise subprocess.TimeoutExpired('sensitive command', 14, output=b'secret')
+
+        with self.assertRaises(Failure) as raised:
+            routes.witness(observed.copy, {key}, False, late_reply)
+        self.assertEqual(str(raised.exception), 'A probe failed (peer hits=1, other=1): adb timeout')
+
     def test_counters_must_change_only_for_expected_peer(self):
         key = ('A', 'route.test')
         other = ('AAAA', 'route.test')
@@ -406,7 +425,7 @@ class RoutesTest(unittest.TestCase):
         adb.assert_called_with('uninstall', 'app.velum', timeout=45)
 
     def test_cannot_pass_on_timeout_empty_reply_or_leak(self):
-        with self.assertRaises(subprocess.TimeoutExpired):
+        with self.assertRaisesRegex(Failure, 'TCP probe failed .*adb timeout'):
             self.exercise(True, subprocess.TimeoutExpired('fake', 1))
         for denial in (b'', b'TIMEOUT\n', b'DATA\n', b'RESET\nextra'):
             with self.assertRaises(Failure):
