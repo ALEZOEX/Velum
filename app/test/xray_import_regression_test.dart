@@ -128,6 +128,23 @@ void main() {
     expect(result.profiles.map((p) => p.id).toSet(), hasLength(5));
   });
 
+  test('Literal percent escapes in JSON names keep separate profiles', () {
+    final raw = jsonEncode([
+      _out('North 1'),
+      {
+        'remarks': 'North%201',
+        'outbounds': [_out('North'), _direct],
+      },
+      _out('North%201'),
+    ]);
+    for (final subscriptionId in [null, 'provider']) {
+      final result = parseSubscription(raw, subscriptionId: subscriptionId);
+      expect(result.received, 3);
+      expect(result.profiles.map((p) => p.name), ['North 1', 'North%201']);
+      expect(result.profiles.map((p) => p.id).toSet(), hasLength(2));
+    }
+  });
+
   test('Counts all VLESS outbounds before deduplication across groups', () {
     final group = {
       'outbounds': [
