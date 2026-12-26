@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_servers.dart';
@@ -71,6 +72,83 @@ String _link(int index) {
 }
 
 void main() {
+  testWidgets('Only a complete 188-link reply yields copyable counts', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync('velum-review-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    const source = Subscription(id: 'feed', title: 'PrivateFeed', url: _url);
+    final client = VelumClient.android(
+      directory: directory,
+      request: (_, _) => fail('Unexpected platform call'),
+    )..subscriptions.add(source);
+    addTearDown(client.dispose);
+
+    const endpoint = 'trojan://PrivatePassword@edge.invalid';
+    const first = '$endpoint:443?type=tcp&SNI=Private.invalid#PrivateLabel';
+    const second =
+        '$endpoint:8443?type=xhttp&serverName=private.invalid#PrivateLabel';
+    final rows = [
+      for (var i = 0; i < 94; i++) ...[first, second],
+    ];
+    final invalid = [...rows]..last = 'unknown://PrivateToken@edge.invalid:443';
+    final review = (await tester.runAsync(() async {
+      preview(List<String> reply) => HttpOverrides.runZoned(
+        () => client.previewSubscription(source),
+        createHttpClient: (_) => _Http(reply.join('\n')),
+      );
+      await expectLater(
+        preview(invalid),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            'Импорт отменён. Некорректная запись 188 из 188. '
+                'Проверьте протокол и формат ссылки.',
+          ),
+        ),
+      );
+      return preview(rows);
+    }))!;
+
+    final writes = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          writes.add(call.arguments['text'] as String);
+        }
+        return null;
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final dialog = showSubscriptionReview(
+      tester.element(find.byType(Scaffold)),
+      customAgent: false,
+      fetch: (_) async => review,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Проверить'));
+    await tester.pumpAndSettle();
+    final copy = find.text('Скопировать сводку проверки');
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(writes, [
+      'Velum · Проверка подписки без сохранения\n'
+          'Ранее — 0 · Получено — 188\n'
+          'К импорту — 2 · Дубликаты — 186\n'
+          'С SNI — 2\n'
+          'TCP — 1 · XHTTP — 1',
+    ]);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(await dialog, isFalse);
+    expect(client.profiles, isEmpty);
+    expect(client.subscriptions.single, same(source));
+  });
+
   testWidgets('Mixed preview counts agree with the saved subscription card', (
     tester,
   ) async {
