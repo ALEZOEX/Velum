@@ -172,7 +172,7 @@ class _LiveRoutesState extends State<LiveRoutes> {
                 const SizedBox(height: 16),
                 if (summary.changes.isEmpty)
                   const Text(
-                    'Для сравнения запустите игру и нажмите «Обновить», пока идёт матч.',
+                    'Откройте нужное приложение и нажмите «Обновить», чтобы сравнить число соединений.',
                   )
                 else ...[
                   const Text('Изменение числа соединений с прошлого снимка'),

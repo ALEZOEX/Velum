@@ -38,7 +38,7 @@ void main() {
     await client.refresh();
     await tester.pumpWidget(MaterialApp(home: LiveRoutes(client: client)));
     await tester.pumpAndSettle();
-    expect(find.textContaining('запустите игру'), findsOneWidget);
+    expect(find.textContaining('Откройте нужное приложение'), findsOneWidget);
     expect(requests, 1);
 
     Future<void> refresh() async {
