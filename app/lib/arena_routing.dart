@@ -404,6 +404,25 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     RoutingProfiles before, {
     RouteProfile? existing,
   }) async {
+    void reportFailure(String reason) {
+      message(existing == null ? reason : 'Профиль не заменён. $reason');
+    }
+
+    bool canContinue() {
+      // Settings may have changed before the next ListenableBuilder frame.
+      if (before != profiles || !identical(source, client.settings)) {
+        message(
+          'Настройки изменились. Повторите действие с актуальным профилем.',
+        );
+        return false;
+      }
+      if (locked) {
+        message('Повторите обновление после отключения и завершения операций.');
+        return false;
+      }
+      return true;
+    }
+
     final feeds = client.routeFeeds;
     final input = existing == null
         ? await routeText(
@@ -415,22 +434,22 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             validate: (v) => routeFeedUrl(v.trim()).toString(),
           )
         : feeds[existing.name];
-    if (!mounted || input == null || locked || before != profiles) return;
+    if (!mounted || input == null || !canContinue()) return;
     final url = routeFeedUrl(input);
     setState(() => saving = true);
     late final RouteProfile downloaded;
     try {
       downloaded = await client.downloadRouting(url);
     } on FormatException catch (e) {
-      message(e.message);
+      reportFailure(e.message);
       return;
     } catch (_) {
-      message('Не удалось проверить подписку.');
+      reportFailure('Не удалось проверить подписку. Повторите попытку позже.');
       return;
     } finally {
       if (mounted) setState(() => saving = false);
     }
-    if (!mounted || locked || before != profiles) return;
+    if (!mounted || !canContinue()) return;
     final name =
         existing?.name ??
         await routeText(
@@ -449,7 +468,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             return n;
           },
         );
-    if (name == null || !mounted) return;
+    if (name == null || !mounted || !canContinue()) return;
     final candidate = downloaded.copyWith(name: name);
     if (candidate.export() == existing?.export()) {
       message('Профиль уже актуален.');
@@ -461,6 +480,19 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       url.host,
       replacing: existing != null,
     )) {
+      return;
+    }
+    if (!mounted || !canContinue()) return;
+    // Inactive profiles can be stored without their datasets. A fresh feed
+    // must still pass import checks if the catalog changed during review.
+    try {
+      routeRules(
+        candidate.rules,
+        android: client.androidVpn,
+        catalog: client.routeCatalog,
+      );
+    } on FormatException catch (e) {
+      reportFailure(e.message);
       return;
     }
     final next = existing == null

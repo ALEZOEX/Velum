@@ -174,7 +174,8 @@ RouteRule validateRouteRule(
       }
       if (!stored && !(catalog[type]?.contains(value) ?? false)) {
         throw FormatException(
-          'Установите проверенный набор ${routeTypes[type]} «$value».',
+          'Установите проверенный набор ${routeTypes[type]} «$value» в разделе «Геобазы». '
+          'Если набора там нет, запросите совместимый профиль.',
         );
       }
   }
