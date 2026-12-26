@@ -24,6 +24,7 @@ import (
 const controlName = "velum-wfp-control.exe"
 const ownerReady = "WFP_PROBE_COMMITTED"
 const controlOK = "WFP_CONTROL_CONNECTED"
+const recovered = "WFP_OWNED_GENERATION_RECOVERED"
 
 // The parent keeps the probe and its control open through final cleanup.
 func lockedImage(t *testing.T, path string) [32]byte {
@@ -207,18 +208,23 @@ func TestHostedControl(t *testing.T) {
 	fmt.Println(controlOK, checkLoopback(t, nil))
 }
 
-func control(t *testing.T) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	f := filepath.Join(os.Getenv("RUNNER_TEMP"), controlName)
-	out, err := exec.CommandContext(ctx, f, "-test.run=^TestHostedControl$", "-test.v").CombinedOutput()
+func hostedReceipts(out []byte) []string {
 	var receipts []string
 	for line := range strings.Lines(string(out)) {
 		if strings.HasPrefix(line, "WFP_") {
 			receipts = append(receipts, strings.TrimRight(line, "\r\n"))
 		}
 	}
+	return receipts
+}
+
+func control(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	f := filepath.Join(os.Getenv("RUNNER_TEMP"), controlName)
+	out, err := exec.CommandContext(ctx, f, "-test.run=^TestHostedControl$", "-test.v").CombinedOutput()
+	receipts := hostedReceipts(out)
 	if err != nil || len(receipts) != 1 || !strings.HasPrefix(receipts[0], controlOK+" ") {
 		t.Fatalf("independent control failed: %v, %s", err, out)
 	}
@@ -241,8 +247,8 @@ func checkHostedStage(t *testing.T, stage string, denied bool) {
 	fmt.Println(stage)
 }
 
-func cleanHosted(ctx context.Context, op operation) error {
-	if err := runPersistent(ctx, op); err != nil {
+func removeHostedGeneration(ctx context.Context) error {
+	if err := runPersistent(ctx, removePublished); err != nil {
 		return err
 	}
 	// A second independent session must find no objects at any managed key.
@@ -250,10 +256,46 @@ func cleanHosted(ctx context.Context, op operation) error {
 }
 
 func TestHostedCleanup(t *testing.T) {
-	if err := cleanHosted(t.Context(), recoverPolicy); err != nil {
+	if err := verifyHostedFallback(t.Context(), runPersistent); err != nil {
 		t.Fatal(err)
 	}
+	fmt.Println("WFP_CLEAN_BEFORE_FALLBACK")
 	fmt.Println("WFP_CLEAN_VERIFIED")
+}
+
+// A fresh process must find and remove all three owned objects in a single
+// transaction. An already-clean machine cannot pass this recovery check.
+func TestHostedRecoverPublished(t *testing.T) {
+	if os.Getenv("VELUM_WFP_CHILD") != "recover" {
+		t.Fatal("recovery requires a supervised launch")
+	}
+	if err := removeHostedGeneration(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println(recovered)
+}
+
+func TestHostedOwnerRecovery(t *testing.T) {
+	path, err := hostedExecutable(probeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedImage(t, path)
+	if err := runPersistent(t.Context(), requireClean); err != nil {
+		t.Fatal(err)
+	}
+	killHostedOwner(t, path, nil)
+	fmt.Println("WFP_RECOVERY_OWNER_KILLED")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "-test.run=^TestHostedRecoverPublished$", "-test.v")
+	cmd.Env = append(os.Environ(), "VELUM_WFP_CHILD=recover")
+	out, err := cmd.CombinedOutput()
+	receipts := hostedReceipts(out)
+	if err != nil || len(receipts) != 1 || receipts[0] != recovered {
+		t.Fatalf("independent recovery failed: %v, %s", err, out)
+	}
+	fmt.Println(receipts[0])
 }
 
 func TestHostedPersistentProbe(t *testing.T) {
@@ -273,12 +315,32 @@ func TestHostedPersistentProbe(t *testing.T) {
 	used := make(map[heldTuple]bool)
 	alive := prepareHeld(t, "ALIVE", used)
 	dead := prepareHeld(t, "DEAD", used)
+	killHostedOwner(t, path, func() {
+		checkHostedStage(t, "WFP_OWNER_ALIVE_BLOCKED", true)
+		alive()
+	})
+	checkHostedStage(t, "WFP_OWNER_DEAD_BLOCKED", true)
+	dead()
+	if err = removeHostedGeneration(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkHostedStage(t, "WFP_CONNECTIONS_RESTORED", false)
+}
+
+func killHostedOwner(t *testing.T, path string, whileAlive func()) {
+	t.Helper()
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := cleanHosted(ctx, recoverPolicy); err != nil {
-			t.Errorf("final WFP recovery: %v", err)
+		// Give recovery its own time budget even if the entry check times out.
+		run := func(parent context.Context, op operation) error {
+			ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+			defer cancel()
+			return runPersistent(ctx, op)
 		}
+		if err := verifyHostedFallback(context.Background(), run); err != nil {
+			t.Errorf("final WFP recovery: %v", err)
+			return
+		}
+		fmt.Println("WFP_CLEAN_BEFORE_TEST_FALLBACK")
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
@@ -316,8 +378,9 @@ func TestHostedPersistentProbe(t *testing.T) {
 		}
 		t.Fatal("WFP owner exited without a commit receipt")
 	}
-	checkHostedStage(t, "WFP_OWNER_ALIVE_BLOCKED", true)
-	alive()
+	if whileAlive != nil {
+		whileAlive()
+	}
 	if err = cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -325,10 +388,4 @@ func TestHostedPersistentProbe(t *testing.T) {
 	if err = cmd.Wait(); !errors.As(err, &exit) || ctx.Err() != nil {
 		t.Fatalf("owner termination: %v", err)
 	}
-	checkHostedStage(t, "WFP_OWNER_DEAD_BLOCKED", true)
-	dead()
-	if err = cleanHosted(t.Context(), removePublished); err != nil {
-		t.Fatal(err)
-	}
-	checkHostedStage(t, "WFP_CONNECTIONS_RESTORED", false)
 }

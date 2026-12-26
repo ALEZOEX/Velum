@@ -124,20 +124,33 @@ jobs:
             "WFP_PROBE $blocked", "WFP_CONTROL_CONNECTED $allowed", 'WFP_OWNER_DEAD_BLOCKED'
             "WFP_HELD_PROBE_DEAD $heldBlocked", "WFP_HELD_CONTROL_DEAD $heldAllowed"
             "WFP_PROBE $allowed", "WFP_CONTROL_CONNECTED $allowed", 'WFP_CONNECTIONS_RESTORED'
+            'WFP_CLEAN_BEFORE_TEST_FALLBACK'
           )
           $observed = @($events -cmatch '^WFP_')
           if (($observed -join "`n") -cne ($expected -join "`n")) {
             throw 'Missing, unexpected or out-of-order WFP lifecycle evidence'
           }
           $observed | Set-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt"
-      - name: Independently recover the exact owned generation and verify absence
+      - name: Recover a complete owned generation in a fresh process after owner death
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
+          & $probe '-test.v' '-test.timeout=2m' '-test.run=^TestHostedOwnerRecovery$' |
+            Tee-Object -Variable events
+          $recovery = @($events -cmatch '^WFP_')
+          $expected = @('WFP_RECOVERY_OWNER_KILLED', 'WFP_OWNED_GENERATION_RECOVERED', 'WFP_CLEAN_BEFORE_TEST_FALLBACK')
+          if ($LASTEXITCODE -ne 0 -or ($recovery -join "`n") -cne ($expected -join "`n")) {
+            throw 'Missing, unexpected or out-of-order owner recovery evidence'
+          }
+          $recovery | Add-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt"
+      - name: Require clean entry and verify absence again after independent fallback
         if: always() && steps.build_wfp.outcome == 'success'
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
           & $probe '-test.v' '-test.timeout=45s' '-test.run=^TestHostedCleanup$' |
             Tee-Object -Variable events
           $cleanup = @($events -cmatch '^WFP_')
-          if ($LASTEXITCODE -ne 0 -or $cleanup.Count -ne 1 -or $cleanup[0] -cne 'WFP_CLEAN_VERIFIED') {
+          if ($LASTEXITCODE -ne 0 -or $cleanup.Count -ne 2 -or
+              $cleanup[0] -cne 'WFP_CLEAN_BEFORE_FALLBACK' -or $cleanup[1] -cne 'WFP_CLEAN_VERIFIED') {
             throw 'WFP cleanup unconfirmed. Discard the VM without deleting other objects.'
           }
           $cleanup | Add-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt"
@@ -147,7 +160,7 @@ jobs:
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
           $evidence = @(Get-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt" -ErrorAction Stop)
           [ordered]@{
-            schema = 4
+            schema = 5
             commit = $env:GITHUB_SHA
             run = $env:GITHUB_RUN_ID
             attempt = $env:GITHUB_RUN_ATTEMPT
