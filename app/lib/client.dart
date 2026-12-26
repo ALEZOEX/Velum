@@ -706,27 +706,35 @@ class VelumClient extends ChangeNotifier {
         initial.copyWith(userAgent: userAgent),
       );
       if (_closing) return;
-      await _mutate(() {
-        final index = subscriptions.indexWhere((s) => s.id == id);
-        final current = index < 0 ? null : subscriptions[index];
-        if (!_sameSubscriptionSource(existing, current)) {
-          throw const FormatException(
-            'Подписка изменилась во время загрузки. Повторите импорт.',
-          );
-        }
-        if (index < 0) {
-          if (subscriptions.length >= 100) {
+      late final int index;
+      await _mutate(
+        () {
+          if (index < 0) {
+            subscriptions.add(fetched.subscription);
+          } else {
+            subscriptions[index] = _keepSettings(
+              fetched.subscription,
+              subscriptions[index],
+            ).copyWith(userAgent: userAgent);
+          }
+          _replaceSubscriptionProfiles(id, fetched.profiles);
+        },
+        validate: () {
+          index = subscriptions.indexWhere((s) => s.id == id);
+          final current = index < 0 ? null : subscriptions[index];
+          if (!_sameSubscriptionSource(existing, current)) {
+            throw const FormatException(
+              'Подписка изменилась во время загрузки. Повторите импорт.',
+            );
+          }
+          if (current != null) {
+            final warning = _subscriptionShrinkWarning(id, fetched.profiles.length);
+            if (warning != null) throw FormatException(warning);
+          } else if (subscriptions.length >= 100) {
             throw const FormatException('Лимит — 100 подписок.');
           }
-          subscriptions.add(fetched.subscription);
-        } else {
-          subscriptions[index] = _keepSettings(
-            fetched.subscription,
-            subscriptions[index],
-          ).copyWith(userAgent: userAgent);
-        }
-        _replaceSubscriptionProfiles(id, fetched.profiles);
-      });
+        },
+      );
       lastImportSummary = fetched.subscription.importSummary;
     } else {
       final parsed = parseSubscription(payload);
@@ -1067,6 +1075,20 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
+  // Check inside the write queue. Only a reviewed HTTPS response may
+  // remove rows by reducing the saved count, even after a manual refresh.
+  String? _subscriptionShrinkWarning(
+    String id,
+    int after, {
+    bool automatic = false,
+  }) {
+    final before = profiles.where((p) => p.subscriptionId == id).length;
+    if (after >= before) return null;
+    final action = automatic ? 'Автообновление' : 'Обновление';
+    return '$action получило меньше серверов ($after вместо $before). '
+        'Проверьте ответ подписки.';
+  }
+
   Future<void> updateSubscription(String id) =>
       _refreshSubscription(id, automatic: false);
 
@@ -1079,38 +1101,34 @@ class VelumClient extends ChangeNotifier {
       return;
     }
     int currentIndex() => subscriptions.indexWhere(
-      (s) => s.id == id && _sameSubscriptionSource(initial, s),
+      (s) =>
+          s.id == id &&
+          (!automatic || s.autoUpdate) &&
+          _sameSubscriptionSource(initial, s),
     );
 
+    String? warning;
     updatingSubscriptions.add(id);
     notifyListeners();
     try {
       final fetched = await _fetchSubscription(initial);
       await _mutate(() {
         final index = currentIndex();
-        if (index < 0) {
+        if (index < 0) return;
+        final current = subscriptions[index];
+        warning = _subscriptionShrinkWarning(
+          id,
+          fetched.profiles.length,
+          automatic: automatic,
+        );
+        if (warning != null) {
+          subscriptions[index] = current.copyWith(error: warning);
           return;
         }
-        if (automatic) {
-          final current = subscriptions[index];
-          if (!current.autoUpdate) return;
-          final before = profiles.where((p) => p.subscriptionId == id).length;
-          final after = fetched.profiles.length;
-          // A provider can return an HTTP 200 containing just one group.
-          // Never erase the rest in an unattended refresh.
-          if (after < before) {
-            subscriptions[index] = current.copyWith(
-              error: 'Автообновление получило меньше серверов ($after вместо $before). Проверьте ответ подписки.',
-            );
-            return;
-          }
-        }
-        subscriptions[index] = _keepSettings(
-          fetched.subscription,
-          subscriptions[index],
-        );
+        subscriptions[index] = _keepSettings(fetched.subscription, current);
         _replaceSubscriptionProfiles(id, fetched.profiles);
       });
+      if (!automatic && warning != null) message = warning!;
     } catch (error) {
       if (_closing) return;
       final text = error is FormatException
@@ -1119,7 +1137,7 @@ class VelumClient extends ChangeNotifier {
       var stale = false;
       await _mutate(() {
         final index = currentIndex();
-        stale = index < 0 || (automatic && !subscriptions[index].autoUpdate);
+        stale = index < 0;
         if (!stale) {
           subscriptions[index] = subscriptions[index].copyWith(error: text);
         }
@@ -1131,6 +1149,8 @@ class VelumClient extends ChangeNotifier {
       updatingSubscriptions.remove(id);
       notifyListeners();
     }
+    // Report the rejected refresh to the caller without saving its error twice.
+    if (!automatic && warning != null) throw FormatException(warning!);
   }
 
   Future<void> updateAllSubscriptions() async {

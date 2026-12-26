@@ -95,6 +95,84 @@ void main() {
     id = client.subscriptions.single.id;
   });
 
+  for (final all in [false, true]) {
+    final action = all ? 'Refresh All' : 'Refresh';
+    test('$action preserves 188 profiles until approval', () async {
+      await client.select(187);
+      await client.toggleFavorite(187);
+      final chosen = client.profiles.last.id;
+      final source = client.subscriptions.single;
+      final requests = <String>[];
+      final refresh = _serve(
+        _short,
+        all ? client.updateAllSubscriptions : () => client.updateSubscription(id),
+        requests: requests,
+      );
+      if (all) {
+        await refresh;
+        expect(client.message, contains('Не удалось обновить подписок: 1'));
+      } else {
+        await expectLater(refresh, throwsFormatException);
+      }
+      expect(requests, hasLength(1));
+      final restored = open();
+      addTearDown(restored.dispose);
+      await restored.initialize();
+      for (final state in [client, restored]) {
+        expect(state.profiles, hasLength(188));
+        expect(state.profiles[state.selected].id, chosen);
+        expect(state.profiles.last.favorite, isTrue);
+        expect(state.subscriptions.single.lastUpdated, source.lastUpdated);
+        expect(state.subscriptions.single.importSummary, source.importSummary);
+        expect(state.subscriptions.single.error, contains('2 вместо 188'));
+      }
+      final review = await _serve(
+        _short,
+        () => client.previewSubscription(client.subscriptions.single),
+      );
+      expect(review.shrinks, isTrue);
+      expect(client.profiles, hasLength(188));
+      await review.apply();
+      expect(client.profiles, hasLength(2));
+      expect(client.subscriptions.single.error, isEmpty);
+    });
+  }
+
+  test('Refresh All continues after rejecting a shorter reply', () async {
+    const other = 'https://other.invalid/list';
+    await _route((url, _) {
+      expect(url, other);
+      return _short;
+    }, () => client.importText(other));
+    final visited = <String>[];
+    await _route((url, _) {
+      visited.add(url);
+      return url == _url ? _short : _rows.take(3).join('\n');
+    }, client.updateAllSubscriptions);
+    expect(visited, [_url, other]);
+    expect(client.subscriptions.first.error, contains('2 вместо 188'));
+    expect(client.subscriptions.last.error, isEmpty);
+    expect(client.profiles.where((p) => p.subscriptionId == id), hasLength(188));
+    expect(client.profiles.where((p) => p.subscriptionId != id), hasLength(3));
+  });
+
+  test('re-importing a shorter feed preserves the saved source and file', () async {
+    final source = client.subscriptions.single;
+    final path = File('${directory.path}/profiles.json');
+    final before = await path.readAsString();
+    await expectLater(
+      _serve(_short, () => client.importText(_url, userAgent: 'Changed/1')),
+      throwsA(isA<FormatException>().having(
+        (error) => error.message,
+        'message',
+        contains('2 вместо 188'),
+      )),
+    );
+    expect(client.subscriptions.single, same(source));
+    expect(client.profiles, hasLength(188));
+    expect(await path.readAsString(), before);
+  });
+
   test('a background refresh cannot silently replace 188 profiles with two', () async {
     await client.configureSubscription(id, autoUpdate: true, intervalMinutes: 45);
     await client.select(187);
@@ -135,7 +213,11 @@ void main() {
   });
 
   test('a full scheduled response can restore two profiles to 188', () async {
-    await _serve(_short, () => client.updateSubscription(id));
+    final initial = await _serve(
+      _short,
+      () => client.previewSubscription(client.subscriptions.single),
+    );
+    await initial.apply();
     await client.configureSubscription(id, autoUpdate: true);
     final before = client.subscriptions.single;
     await _serve(
@@ -274,7 +356,11 @@ void main() {
   });
 
   test('compare two and 188 profiles and apply the exact response once', () async {
-    await _serve(_short, () => client.updateSubscription(id));
+    final initial = await _serve(
+      _short,
+      () => client.previewSubscription(client.subscriptions.single),
+    );
+    await initial.apply();
     await client.select(1);
     await client.toggleFavorite(1);
     final old = client.subscriptions.single;
@@ -467,16 +553,17 @@ void main() {
   });
 
   test(
-    'a valid smaller update preserves concurrent edits and selection',
+    'a reordered update preserves concurrent edits and selection',
     () async {
       final body = Completer<String>();
       final refresh = _serve(body.future, () => client.updateSubscription(id));
       await client.configureSubscription(id, title: 'Edited');
       await client.select(1);
       final chosen = client.profiles[1].id;
-      body.complete(_rows.take(2).toList().reversed.join('\n'));
+      body.complete(_rows.reversed.join('\n'));
       await refresh;
-      expect(client.profiles, hasLength(2));
+      expect(client.profiles, hasLength(188));
+      expect(client.selected, 186);
       expect(client.profiles[client.selected].id, chosen);
       expect(client.subscriptions.single.title, 'Edited');
     },
