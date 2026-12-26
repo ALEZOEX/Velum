@@ -23,7 +23,7 @@ class CatalogUITests(unittest.TestCase):
         self.enterContext(patch.dict(lab.UPGRADE, install=self.install, guard=self.guard, version=lambda _: 42))
         self.enterContext(patch.object(lab, 'open_catalog'))
         self.args = Namespace(disposable=True, apk=Path(__file__), catalog=MagicMock(),
-                              corrupt=True, all_catalog=False)
+                              corrupt=True, all_catalog=False, select=False)
         self.ip, self.epic = b'["ru"]', b'["epicgames"]'
         pins = {'geoip:ru': hashlib.sha256(self.ip).hexdigest(),
                 'geosite:epicgames': hashlib.sha256(self.epic).hexdigest()}
@@ -102,6 +102,62 @@ class CatalogUITests(unittest.TestCase):
             expected.extend([call('Установлены · найдено 1 из 45', title, 'Установлен и проверен'),
                              call('Очистить поиск', unique=True), total])
         self.assertEqual(ui.call_args_list, [*expected, call('С ошибками · найдено 0 из 45')])
+
+    def select_batch(self, total=23723, extra=b''):
+        self.args.select, self.args.corrupt = True, False
+        start, leave = 'Выбрать наборы', 'Отменить выбор'
+        header = 'Наборы GeoIP и GeoSite'
+        all_rows, one = ('Все наборы · найдено ' + n + ' из 43' for n in ('43', '1'))
+        empty, single, pair = (f'Скачать выбранные ({n})' for n in range(3))
+        clear = 'Очистить поиск'
+        dialog = ('Скачать выбранные наборы?', 'Отмена', 'Скачать наборы',
+                  'Правила, режим и подключение не изменятся.&#10;&#10;'
+                  'GeoIP · by · Скачать · 21642 байт&#10;GeoSite · steam · Скачать · 2081 байт&#10;'
+                  f'Всего — {total} байт.&#10;&#10;Источник — raw.githubusercontent.com/MetaCubeX/meta-rules-dat. '
+                  'Служба проверит SHA-256 каждого набора.')
+        snapshots = iter([
+            (start, header), (empty, all_rows, leave),
+            ('GeoIP · by&#10;Скачать · 21642 байт', one, leave), (clear, single), (all_rows,),
+            ('GeoSite · steam&#10;Скачать · 2081 байт', one, leave), (clear, pair), (all_rows,),
+            (pair, all_rows), dialog, dialog, (leave, pair, all_rows),
+            (start, header), (empty, all_rows, leave), (leave, empty),
+            (header, start, 'Фильтр по состоянию'),
+        ])
+
+        def dump(command):
+            self.assertIn('uiautomator dump', command)
+            nodes = ''.join(f'<node package="app.velum" content-desc="{label}" '
+                            f'enabled="{str(label != empty).lower()}"/>' for label in next(snapshots))
+            return ('<hierarchy>' + nodes + '</hierarchy>').encode()
+
+        field = {'text': 'search'}
+        self.shell.return_value = b''.join((name + '\n').encode() for name in self.paths) + extra
+        self.tapped = []
+        with patch.dict(lab.ui.__globals__, shell=dump), patch('time.sleep'), \
+                patch.object(lab, 'control', return_value=field), patch('builtins.print'), \
+                patch.object(lab, 'tap', side_effect=lambda node: self.tapped.append(lab.LAB['label'](node))):
+            lab.run(self.args)
+        self.assertEqual(list(snapshots), [])
+        self.assertEqual(self.tapped, [start, 'search', 'GeoIP · by', clear, 'search', 'GeoSite · steam',
+                                       clear, pair, 'Отмена', leave, start, leave])
+
+    def test_select_cancels_explicit_pair_and_checks_cache_after_clearing(self):
+        self.select_batch()
+        self.assertEqual(self.shell.call_args_list[3:], [
+            call('input text geoip:by && input keyevent ENTER'),
+            call('input text steam && input keyevent ENTER'),
+            call('run-as app.velum ls -1A no_backup/geo')])
+        self.guard.assert_called_once_with(installed=True)
+
+    def test_select_rejects_bad_total_before_acting_on_dialog(self):
+        with self.assertRaisesRegex(Failure, 'Unexpected batch contents'):
+            self.select_batch(total=23724)
+        self.assertEqual(self.tapped[-1], 'Скачать выбранные (2)')
+
+    def test_select_rejects_new_hidden_cache_file_after_cancel(self):
+        with self.assertRaisesRegex(Failure, '^Unexpected geo cache contents after cancellation$'):
+            self.select_batch(extra=b'.temporary\n')
+        self.assertNotIn('Скачать наборы', self.tapped)
 
     def test_failed_install_prevents_seeding(self):
         self.install.side_effect = Failure('not a clean AVD')
