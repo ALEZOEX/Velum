@@ -8,34 +8,11 @@ import 'mobile_probes.dart';
 import 'mobile_profile_qr.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_server_copy.dart';
+import 'server_transport.dart';
 
 typedef _Connection = ({String? protocol, String? transport});
 
 const _anyConnection = (protocol: null, transport: null);
-
-// Classify the configured transport only. TCP probe eligibility also includes
-// WebSocket and XHTTP, and free text may match a name or SNI instead.
-String _transport(Profile profile) {
-  if (!profile.tcpProbeSupported) return 'UDP';
-  final uri = Uri.parse(profile.uri);
-  if (!const {'vmess', 'vless', 'trojan'}.contains(uri.scheme)) return 'TCP';
-  try {
-    final type = isVmessJson(uri)
-        ? decodeVmessJson(profile.uri)['net']
-        : uri.queryParameters['type'];
-    return switch (type) {
-      null || '' || 'tcp' || 'raw' => 'TCP',
-      'xhttp' || 'splithttp' => 'XHTTP',
-      'ws' => 'WS',
-      'grpc' => 'gRPC',
-      'http' || 'h2' => 'HTTP/2',
-      'httpupgrade' => 'HTTPUpgrade',
-      _ => 'Другой',
-    };
-  } on FormatException {
-    return 'Другой';
-  }
-}
 
 class MobileServers extends StatefulWidget {
   const MobileServers({
@@ -118,7 +95,7 @@ class _MobileServersState extends State<MobileServers> {
 
   _Connection connection(Profile profile) => connections[profile] ??= (
     protocol: profile.protocol,
-    transport: _transport(profile),
+    transport: serverTransport(profile).name,
   );
 
   bool matches(Profile profile, _Connection selection) {

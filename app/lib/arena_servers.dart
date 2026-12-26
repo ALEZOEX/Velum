@@ -1,11 +1,10 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'arena_icons.dart';
 import 'rotating_refresh.dart';
+import 'server_transport.dart';
 
 class ArenaServers extends StatefulWidget {
   const ArenaServers({
@@ -31,6 +30,7 @@ class _ArenaServersState extends State<ArenaServers> {
   final details = Expando<_ServerDetails>();
   ShortcutRegistryEntry? findShortcut;
   String filter = 'Все', sort = 'none';
+  String? transport;
   final collapsed = <String>{};
   final collapsedResults = <String>{};
   VelumClient get client => widget.client;
@@ -83,6 +83,53 @@ class _ArenaServersState extends State<ArenaServers> {
   // status updates, without retaining removed subscription entries.
   _ServerDetails _details(Profile profile) =>
       details[profile] ??= _ServerDetails.fromProfile(profile);
+
+  Widget _transportMenu(ColorScheme colors) => PopupMenuButton<String>(
+    tooltip: 'Фильтр по транспорту',
+    onSelected: (value) {
+      scroll.jumpTo(0);
+      setState(() {
+        transport = value.isEmpty ? null : value;
+        collapsedResults.clear();
+      });
+    },
+    itemBuilder: (_) {
+      final options = {
+        for (final profile in client.profiles) _details(profile).transport,
+        ?transport,
+      }.toList()..sort();
+      return [
+        for (final value in ['', ...options])
+          CheckedPopupMenuItem(
+            value: value,
+            checked: value == (transport ?? ''),
+            child: Text(value.isEmpty ? 'Все транспорты' : value),
+          ),
+      ];
+    },
+    child: Semantics(
+      button: true,
+      excludeSemantics: true,
+      label: transport ?? 'Все транспорты',
+      child: Chip(
+        label: Text(
+          transport ?? 'Транспорт',
+          style: const TextStyle(fontSize: 12),
+        ),
+        avatar: Icon(
+          Icons.arrow_drop_down,
+          size: 16,
+          color: transport == null ? colors.onSurface : colors.onPrimary,
+        ),
+        backgroundColor: transport == null ? null : colors.primary,
+        labelStyle: TextStyle(
+          color: transport == null ? colors.onSurface : colors.onPrimary,
+        ),
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
+      ),
+    ),
+  );
 
   int? _currentIndex(Profile profile) {
     final index = client.indexOf(profile);
@@ -250,7 +297,8 @@ class _ArenaServersState extends State<ArenaServers> {
       final colors = Theme.of(context).colorScheme;
       final query = search.text.trim().toLowerCase();
       final terms = query.isEmpty ? <String>[] : query.split(RegExp(r'\s+'));
-      final filtering = terms.isNotEmpty || filter != 'Все';
+      final filtering =
+          terms.isNotEmpty || filter != 'Все' || transport != null;
       final folded = filtering ? collapsedResults : collapsed;
       final list = client.profiles.indexed.where((entry) {
         final profile = entry.$2;
@@ -258,6 +306,9 @@ class _ArenaServersState extends State<ArenaServers> {
             !(filter == 'Избранное'
                 ? profile.favorite
                 : profile.protocol == filter)) {
+          return false;
+        }
+        if (transport != null && _details(profile).transport != transport) {
           return false;
         }
         return terms.isEmpty ||
@@ -402,6 +453,8 @@ class _ArenaServersState extends State<ArenaServers> {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
+                    _transportMenu(colors),
+                    const SizedBox(width: 6),
                     for (final value in [
                       'Все',
                       'Избранное',
@@ -1052,53 +1105,29 @@ class _ArenaServersState extends State<ArenaServers> {
 }
 
 class _ServerDetails {
-  const _ServerDetails(this.label, this.searchText);
+  const _ServerDetails(this.transport, this.label, this.searchText);
 
+  final String transport;
   final String label;
   final String searchText;
 
   factory _ServerDetails.fromProfile(Profile profile) {
     final protocol = profile.protocol;
     final sni = profile.sni;
-    final parts = [..._transport(profile), if (sni.isNotEmpty) 'SNI: $sni'];
+    final info = serverTransport(profile);
+    final parts = [
+      info.name == 'Другой' ? 'Неизвестный транспорт' : info.name,
+      ...info.security,
+      if (sni.isNotEmpty) 'SNI: $sni',
+    ];
     final server = profile.server;
     final host = server.contains(':') ? '[$server]' : server;
     final label = parts.join(' · ');
     return _ServerDetails(
+      info.name,
       label,
       '${profile.name} $host:${profile.port} $protocol $label'.toLowerCase(),
     );
-  }
-
-  // Never search the full URI or show arbitrary query values in a row.
-  static List<String> _transport(Profile profile) {
-    if (profile.wireGuard || profile.protocol == 'HYSTERIA2') return ['UDP'];
-    final uri = Uri.parse(profile.uri);
-    try {
-      final vmess = isVmessJson(uri);
-      final fields = vmess
-          ? jsonDecode(utf8.decode(base64.decode(profile.uri.substring(8))))
-          : uri.queryParameters;
-      if (fields is! Map) return [];
-      final kind = fields[vmess ? 'net' : 'type'];
-      final security = fields[vmess ? 'tls' : 'security'];
-      return [
-        switch (kind) {
-          null || '' || 'tcp' || 'raw' => 'TCP',
-          'xhttp' || 'splithttp' => 'XHTTP',
-          'ws' => 'WS',
-          'grpc' => 'gRPC',
-          'httpupgrade' => 'HTTPUpgrade',
-          'http' || 'h2' => 'HTTP/2',
-          _ => 'Неизвестный транспорт',
-        },
-        if (security == 'reality') 'REALITY',
-        if (security == 'tls') 'TLS',
-        if (fields['flow'] == 'xtls-rprx-vision') 'VISION',
-      ];
-    } on FormatException {
-      return ['Неизвестный транспорт'];
-    }
   }
 }
 
