@@ -142,17 +142,24 @@ bool hasBroadDirect(Iterable<dynamic> rows) => rows.any((r) {
   };
 });
 
+bool hasDirectFallback(List<RouteRule> rows) {
+  // The first explicit rule for each transport wins, even after reordering.
+  bool direct(String transport) {
+    for (final row in rows) {
+      if (row['type'] == 'protocol' && row['value'] == transport) {
+        return row['action'] == 'direct';
+      }
+    }
+    return false;
+  }
+
+  return direct('tcp') && direct('udp');
+}
+
 String routeImpact(RouteProfile p, String exclusions) {
   final rows = p.mode == 'rules' ? p.rules : <RouteRule>[];
   final direct = rows.where((r) => r['action'] == 'direct');
-  final directFallback = switch (rows) {
-    [
-      ...,
-      {'type': 'protocol', 'value': 'tcp', 'action': 'direct'},
-      {'type': 'protocol', 'value': 'udp', 'action': 'direct'},
-    ] => true,
-    _ => false,
-  };
+  final directFallback = hasDirectFallback(rows);
   return [
     'Правил в работе — ${rows.length}.',
     if (directFallback)

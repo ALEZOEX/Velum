@@ -24,6 +24,27 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  Future<void> mount(WidgetTester tester, _Client client) async {
+    tester.view.physicalSize = const Size(900, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ArenaRouting(client: client, onBack: () {}),
+        ),
+      ),
+    );
+  }
+
+  Future<void> tapVisible(WidgetTester tester, Finder target) async {
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
   test('switch warning follows the terminal rules even after a rename', () {
     final rules = RoutePreset.only.expand('192.0.2.1');
     const warning = 'трафик TCP и UDP пойдёт напрямую';
@@ -42,27 +63,63 @@ void main() {
     );
   });
 
+  test('both transport defaults must be direct in first-match order', () {
+    final rules = RoutePreset.only.expand('192.0.2.1');
+    rules.insert(2, {
+      'type': 'domain',
+      'value': 'example.org',
+      'action': 'block',
+    });
+    expect(hasDirectFallback(rules), isTrue);
+    rules.insert(0, {'type': 'protocol', 'value': 'udp', 'action': 'block'});
+    expect(hasDirectFallback(rules), isFalse);
+  });
+
+  testWidgets('deleting the last proxy warns only with a direct fallback', (
+    tester,
+  ) async {
+    final client = _Client()..state = 'disconnected';
+    addTearDown(client.dispose);
+    final rules = RoutePreset.only.expand('192.0.2.1,192.0.2.2');
+    client.settings = {
+      ...client.settings,
+      'routeMode': 'rules',
+      'rules': rules,
+    };
+    await mount(tester, client);
+    Future<void> tap(Finder target) => tapVisible(tester, target);
+
+    final remove = find.byTooltip('Удалить правило №1');
+    final warning = find.textContaining('Правил для прокси не останется');
+    await tap(remove);
+    expect(warning, findsNothing);
+    await tap(find.text('Удалить'));
+    await tap(remove);
+    expect(warning, findsOneWidget);
+    expect(
+      find.textContaining('трафик TCP и UDP пойдёт напрямую'),
+      findsOneWidget,
+    );
+    await tap(find.text('Отмена'));
+    expect(client.saves, 1);
+    expect(client.settings['rules'].first['value'], '192.0.2.2');
+
+    await tap(find.byTooltip('Удалить правило №2'));
+    expect(warning, findsNothing);
+    await tap(find.text('Удалить'));
+    await tap(remove);
+    expect(warning, findsNothing);
+    await tap(find.text('Отмена'));
+  });
+
   testWidgets(
     'presets show their fallback before saving and reject empty selections',
     (tester) async {
       final client = _Client()..state = 'disconnected';
       addTearDown(client.dispose);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ArenaRouting(client: client, onBack: () {}),
-          ),
-        ),
-      );
-
-      Future<void> tap(Finder target) async {
-        await tester.ensureVisible(target);
-        await tester.pumpAndSettle();
-        await tester.tap(target);
-        await tester.pumpAndSettle();
-      }
-
-      Future<void> choose(String label) => tap(find.text(label).last);
+      await mount(tester, client);
+      Future<void> choose(String label) =>
+          tapVisible(tester, find.text(label).last);
       final field = find.byKey(const ValueKey('Ресурсы'));
 
       await choose('Готовые режимы');
