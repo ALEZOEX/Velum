@@ -1186,11 +1186,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         final expires = sub.expires?.toLocal();
         final expired = expires?.isAfter(now) == false;
         final updating = client.updatingSubscriptions.contains(sub.id);
-        final sum = sub.upload != null && sub.download != null
-            ? sub.upload! + sub.download!
-            : null;
-        // Two non-negative provider counters can overflow a signed int.
-        final used = sum != null && sum >= 0 ? sum : null;
+        final used = sub.usedBytes;
         final limit = sub.total;
         return MobileCard(
           key: ValueKey(sub.id),
@@ -1263,9 +1259,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                 ] else ...[
                   if (used != null)
                     Text('Использовано · ${arenaBytes(used)}')
-                  else if (sub.upload != null)
+                  else if ((sub.upload ?? -1) >= 0)
                     Text('Отправлено · ${arenaBytes(sub.upload)}')
-                  else if (sub.download != null)
+                  else if ((sub.download ?? -1) >= 0)
                     Text('Получено · ${arenaBytes(sub.download)}'),
                   if (limit != null && limit > 0)
                     Text('Лимит · ${arenaBytes(limit)}'),

@@ -259,9 +259,19 @@ class Subscription {
   final String? supportUrl;
   final String? webpageUrl;
   final String? announceText;
-  int? get usedBytes => upload == null || download == null
-      ? null
-      : upload! + download!;
+  int? get usedBytes {
+    final sent = upload;
+    final received = download;
+    // Missing, invalid or overflowing counters cannot prove available quota.
+    if (sent == null ||
+        received == null ||
+        sent < 0 ||
+        received < 0 ||
+        sent > 0x7fffffffffffffff - received) {
+      return null;
+    }
+    return sent + received;
+  }
 
   Subscription copyWith({
     String? title,

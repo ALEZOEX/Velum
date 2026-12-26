@@ -131,6 +131,27 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('invalid or overflowing counters never imply available quota', (
+    t,
+  ) async {
+    const max = 0x7fffffffffffffff;
+    expect(north.copyWith(upload: 0, download: 0).usedBytes, 0);
+    expect(north.copyWith(upload: max - 1, download: 1).usedBytes, max);
+    expect(north.copyWith(upload: 1).usedBytes, isNull);
+    await mount(t, [north]);
+    for (final (sent, received) in [(max, 1), (-1, 2), (2, -1), (-1, -1)]) {
+      final sub = north.copyWith(upload: sent, download: received, total: 1024);
+      expect(sub.usedBytes, isNull);
+      client.subscriptions[0] = sub;
+      client.notifyListeners();
+      await t.pumpAndSettle();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.textContaining('Осталось'), findsNothing);
+      expect(find.textContaining('· -'), findsNothing);
+      expect(find.text('Лимит · 1 КБ'), findsOneWidget);
+    }
+  });
+
   testWidgets('partial counters and zero limits never imply available quota', (
     t,
   ) async {
