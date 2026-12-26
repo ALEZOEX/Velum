@@ -49,13 +49,14 @@
 | Симуляция без полных данных и предупреждения о перекрытии | ? | T, Flutter | I | T, виджеты |
 | Порты и диапазоны назначения, TCP и UDP, HTTP и STUN | ? | T | I | I |
 | Распознавание TLS, QUIC и BitTorrent | ? | I | I | I |
-| GeoIP и GeoSite, проверка файлов и применение правил | H,I | T, RU, Epic, Riot, PlayStation, Xbox и [обновление двух ревизий](geodata.md) | I | T, фильтры каталога, пакеты GeoSite Epic в AVD |
+| GeoIP и GeoSite, проверка файлов и применение правил | H,I | T, RU, Epic, Riot, PlayStation, Xbox и [обновление двух ревизий](geodata.md) | I | T, 45 локальных наборов, пакеты RU, Epic, Riot, PlayStation и Xbox в AVD |
 | Активные маршруты из ядра | ? | T | I | T, 1 → 0 потоков через прокси в AVD |
 | Импорт URI, Base64 и HTTPS-подписок | H,I | T | I | T, локальный HTTPS |
 | [Shadowsocks SIP008](sip008.md) | ? | T, разбор JSON в Dart | I | I |
 | Расход и лимит подписки по данным провайдера | ? | T, Flutter | T, виджет Android на Windows | T, виджет |
 | [Экспорт правил в QR](arena-flutter.md#импорт-qr-из-файла) для Velum, Happ и INCY | ? | T, виджеты | I | N |
-| [VLESS из ограниченного JSON Xray и различение подписей](subscription-import.md) | ? | T | I | T, файл и HTTPS 2 → 188, сохранение списка после HTTP 503 в AVD |
+| [VLESS из ограниченного JSON Xray и различение подписей](subscription-import.md) | ? | T | I | T, файл и HTTPS 2 → 188, сохранение списка после HTTP 503 и сокращённого автообновления в AVD |
+| [Просмотр ответа подписки до сохранения](help/subscription-count-ru.md) | ? | T, Flutter | I | T, счётчики SNI, TCP и XHTTP, смена User-Agent с подтверждением и отменой в AVD |
 | Настройки подписки, интервал и User-Agent | ? | I | I | T, виджет |
 | Замер TCP при отключённом VPN, сортировка результатов | ? | T, Flutter | I | T, Flutter и два адреса в AVD |
 | Фильтр приложений через VpnService | ? | — | — | I |
