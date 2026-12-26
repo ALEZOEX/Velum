@@ -108,13 +108,13 @@ def control(*lines):
     raise LAB['Failure']('Missing search field or expected server details')
 
 
-def check_store(selected):
+def check_store(selected, count=COUNT):
     state = json.loads(shell('run-as app.velum cat no_backup/profiles.json'))
     rows = state['profiles']
     require(state['version'] == 2 and type(state['selected']) is int
-            and state['selected'] == selected and len(rows) == COUNT,
+            and state['selected'] == selected and len(rows) == count,
             'Unexpected stored count or selection')
-    require(len({row['id'] for row in rows if row['id']}) == COUNT, 'Lost profile identities')
+    require(len({row['id'] for row in rows if row['id']}) == count, 'Lost profile identities')
     for i, row in enumerate(rows, 1):
         uri = urlsplit(row['uri'])
         query = parse_qs(uri.query, keep_blank_values=True)
@@ -125,6 +125,19 @@ def check_store(selected):
                 and query.get('security') == ['reality' if north else 'tls']
                 and query.get('type') == ['tcp' if north else 'xhttp'],
                 f'Unexpected stored profile {i}')
+    return state
+
+
+def select_by_sni(current, count):
+    require(count in (2, COUNT), 'Unexpected fixture size')
+    target, sni = (LAST, SNI) if count == COUNT else ('South002', 'front2.invalid')
+    tap(ui(current, 'Подключить VPN', unique=True))
+    ui('Выбор сервера')
+    tap(control())
+    shell(f'input text {sni} && input keyevent ENTER')
+    ui(f'Профилей 1 из {count}')
+    tap(control(target, 'SNI · ' + sni, 'VLESS · XHTTP · TLS'))
+    ui(target, 'Подключить VPN', unique=True)
 
 
 def run(args):
@@ -136,13 +149,7 @@ def run(args):
     import_file()
     check_store(0)
     print('PASS JSON Xray: 188 profiles on one endpoint, TCP Reality and XHTTP TLS', flush=True)
-    tap(ui(FIRST, 'Подключить VPN', unique=True))
-    ui('Выбор сервера')
-    tap(control())
-    shell(f'input text {SNI} && input keyevent ENTER')
-    ui('Профилей 1 из 188')
-    tap(control(LAST, 'SNI · ' + SNI, 'VLESS · XHTTP · TLS'))
-    ui(LAST, 'Подключить VPN', unique=True)
+    select_by_sni(FIRST, COUNT)
     check_store(COUNT - 1)
     UPGRADE['guard'](installed=True)
     print('PASS SNI search selected and saved server 188', flush=True)
