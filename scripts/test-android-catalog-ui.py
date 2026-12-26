@@ -7,6 +7,7 @@ DIR contains SHA256.json files for the two default fixtures. With --all-catalog,
 supply all 45 files as SHA256.json or a snapshot's geo/{geoip,geosite}/NAME.json
 tree (DIR points to geo). Discard the AVD afterwards.
 Use --corrupt on a separate fresh AVD to check integrity errors.
+Use --select with the two default fixtures to cancel a manual batch.
 No profiles, VPN, downloads or app data resets are needed.
 """
 import argparse
@@ -121,6 +122,46 @@ def exercise_all():
     print('PASS 45 installed, no errors: verified GeoIP ru, GeoSite epicgames and steam', flush=True)
 
 
+def exercise_select():
+    start = 'Выбрать наборы'
+    exit_selection = 'Отменить выбор'
+    header = 'Наборы GeoIP и GeoSite'
+    all_entries = 'Все наборы · найдено 43 из 43'
+    single = 'Все наборы · найдено 1 из 43'
+    empty = 'Скачать выбранные (0)'
+    pair = 'Скачать выбранные (2)'
+
+    tap(ui(start, header, unique=True))
+    ui(empty, all_entries, exit_selection)
+    for query, title, count in [('geoip:by', 'GeoIP · by', 1), ('steam', 'GeoSite · steam', 2)]:
+        tap(control())
+        shell(f'input text {query} && input keyevent ENTER')
+        tap(ui(title, single, exit_selection, unique=True))
+        tap(ui('Очистить поиск', f'Скачать выбранные ({count})', unique=True))
+        ui(all_entries)
+    tap(ui(pair, all_entries, unique=True))
+
+    # Flutter exposes the entire message as one multiline accessibility node.
+    title = 'Скачать выбранные наборы?'
+    message = ui('Правила, режим и подключение не изменятся.', title, 'Отмена',
+                 'Скачать наборы', unique=True)
+    lines = (message.get('content-desc') or message.get('text') or '').splitlines()
+    require(lines[1:6] == ['', 'GeoIP · by · Скачать · 21642 байт',
+                            'GeoSite · steam · Скачать · 2081 байт',
+                            'Всего — 23723 байт.', ''], 'Unexpected batch contents or total')
+    tap(ui('Отмена', title, unique=True))
+    tap(ui(exit_selection, pair, all_entries, unique=True))
+    tap(ui(start, header, unique=True))
+    button = ui(empty, all_entries, exit_selection, unique=True)
+    require(button.get('enabled') == 'false', 'Expected a disabled empty selection')
+    tap(ui(exit_selection, empty, unique=True))
+    ui(header, start, 'Фильтр по состоянию')
+    names = shell('run-as app.velum ls -1A no_backup/geo').splitlines()
+    require(sorted(names) == sorted((digest + '.json').encode() for digest in PINS.values()),
+            'Unexpected geo cache contents after cancellation')
+    print('PASS cancelled GeoIP by and GeoSite steam, selection cleared, only two seeded files', flush=True)
+
+
 def exercise_corrupt():
     select_status('Установлены')
     ui('Установлены · найдено 1 из 45', 'GeoIP · ru', 'Установлен и проверен')
@@ -149,6 +190,8 @@ def run(args):
     open_catalog()
     if args.corrupt:
         exercise_corrupt()
+    elif args.select:
+        exercise_select()
     elif args.all_catalog:
         exercise_all()
     else:
@@ -162,6 +205,8 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--all-catalog', action='store_true',
                       help='Verify and seed all local files pinned by daemon/geodata/catalog.go')
+    mode.add_argument('--select', action='store_true',
+                      help='Select two missing datasets across searches and cancel before download')
     mode.add_argument('--corrupt', action='store_true',
                       help='Seed a damaged Epic Games copy on a fresh disposable AVD')
     parser.add_argument('--apk', type=Path, required=True)
