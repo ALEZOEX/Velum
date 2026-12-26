@@ -4,6 +4,7 @@ import base64
 from contextlib import nullcontext
 from copy import deepcopy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -355,6 +356,53 @@ class WindowsRuntimeTest(unittest.TestCase):
             (private_dir / 'config.json').touch()
             with self.assertRaisesRegex(RuntimeError, 'startup files'):
                 runtime.test_wireguard('core', 'daemon', directory, self.before, [])
+
+    def test_socks_probe_uses_mixed_listener_and_exact_loopback_target(self):
+        for body in (b'good', b'fake'):
+            stream = MagicMock()
+            stream.__enter__.return_value = stream
+            stream.recv.side_effect = [b'\x05', b'\x00', b'\x05\x00\x00\x01', bytes(4), bytes(2)]
+            stream.makefile.return_value = io.BytesIO(b'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n' + body)
+            with self.subTest(body=body), patch.object(runtime.socket, 'create_connection', return_value=stream) as dial:
+                with nullcontext() if body == b'good' else self.assertRaisesRegex(RuntimeError, 'fixture response'):
+                    runtime.socks_probe(31001, b'good')
+                dial.assert_called_once_with(('127.0.0.1', 31001), timeout=8)
+                greeting, connect, request = [item.args[0] for item in stream.sendall.call_args_list]
+                self.assertEqual(greeting, b'\x05\x01\x00')
+                self.assertEqual(connect, b'\x05\x01\x00\x01\x7f\x00\x00\x01' + runtime.TEST_PORT.to_bytes(2, 'big'))
+                self.assertTrue(request.startswith(b'GET /socks5 HTTP/1.1\r\n'))
+
+    def test_socks_fixture_requires_connect_and_distinguishes_http_body(self):
+        with runtime.fixture(socks_nonce=b'socks') as (port, nonce):
+            for tunnel, path, body, valid in [
+                (True, '/socks5', b'socks', True), (True, '/proxy', nonce, True),
+                (True, '/socks5', nonce, False), (False, '/socks5', b'socks', False),
+            ]:
+                client = runtime.http.client.HTTPConnection(runtime.LOOPBACK, port, timeout=3)
+                if tunnel:
+                    client.set_tunnel(runtime.LOOPBACK, runtime.TEST_PORT)
+                if valid:
+                    runtime.request_probe(client, path, body)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'fixture response'):
+                        runtime.request_probe(client, path, body)
+
+    def test_disconnect_requires_fresh_status_and_refused_listener(self):
+        stopped = dict(state='disconnected', engineState='stopped', activeProfile='', tunAllowed=False)
+        with patch.object(runtime, 'api') as api, patch.object(runtime.socket, 'create_connection') as dial:
+            for change in (dict(state='running'), dict(engineState='running'), dict(activeProfile='old'),
+                           dict(tunAllowed=True)):
+                api.return_value = {**stopped, **change}
+                with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, 'Stale'):
+                    runtime.check_disconnected('token', 31001)
+            dial.assert_not_called()
+            api.return_value = stopped
+            with self.assertRaisesRegex(RuntimeError, 'still accepting'):
+                runtime.check_disconnected('token', 31001)
+            dial.side_effect = ConnectionRefusedError
+            runtime.check_disconnected('token', 31001)
+            api.assert_called_with('token', 'status')
+            dial.assert_called_with(('127.0.0.1', 31001), timeout=3)
 
     def test_xhttp_server_only_forwards_to_the_loopback_origin(self):
         config = runtime.xhttp_config(45133, 45134, 'user')

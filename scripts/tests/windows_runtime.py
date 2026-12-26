@@ -157,7 +157,7 @@ def process(args, directory, *, quiet=False):
 
 
 @contextmanager
-def fixture(verify_peer=None):
+def fixture(verify_peer=None, *, socks_nonce=None):
     # Respond locally to the test's HTTP CONNECT. Never dial the requested host.
     nonce = secrets.token_hex(16).encode('ascii')
 
@@ -178,16 +178,19 @@ def fixture(verify_peer=None):
 
         def do_GET(self):
             expected = '/xhttp' if verify_peer else ('/proxy' if self.tunnel else '/wintun')
-            if self.path != expected:
+            body = nonce
+            if self.tunnel and socks_nonce and self.path == '/socks5':
+                body = socks_nonce
+            elif self.path != expected:
                 self.send_error(403)
                 return
             if verify_peer:
                 verify_peer(self.client_address[1], self.server.server_port)
             self.send_response(200)
-            self.send_header('Content-Length', str(len(nonce)))
+            self.send_header('Content-Length', str(len(body)))
             self.send_header('Connection', 'close')
             self.end_headers()
-            self.wfile.write(nonce)
+            self.wfile.write(body)
 
     with http.server.ThreadingHTTPServer((LOOPBACK, 0), Handler) as server:
         worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -294,9 +297,9 @@ def verify_xhttp_peer(server, source, destination):
 
 
 @contextmanager
-def proxy_target(xray, directory):
+def proxy_target(xray, directory, socks_nonce=None):
     if not xray:
-        with fixture() as (port, nonce):
+        with fixture(socks_nonce=socks_nonce) as (port, nonce):
             yield f'http://{LOOPBACK}:{port}', TEST_PORT, '/proxy', nonce
         return
 
@@ -404,8 +407,30 @@ def proxy_daemon(core, daemon, directory, *, quiet=False):
         yield token, owner, initial
 
 
+def socks_probe(local_port, nonce):
+    socks = wireguard_helper()
+    with socket.create_connection((LOOPBACK, local_port), timeout=8) as stream:
+        socks.socks_request(stream, 1, socks.socks_address(LOOPBACK, TEST_PORT))
+        client = http.client.HTTPConnection(LOOPBACK, TEST_PORT, timeout=8)
+        client.sock = stream
+        client.auto_open = False
+        request_probe(client, '/socks5', nonce)
+
+
+def check_disconnected(token, local_port):
+    status = api(token, 'status')
+    require(status['state'] == 'disconnected' and status['engineState'] == 'stopped'
+            and status['activeProfile'] == '' and not status['tunAllowed'], 'Stale proxy state after disconnect')
+    try:
+        with socket.create_connection((LOOPBACK, local_port), timeout=3):
+            raise RuntimeError('Mixed proxy still accepting connections after disconnect')
+    except ConnectionRefusedError:
+        pass
+
+
 def test_proxy(core, daemon, directory, checks, xray=None):
-    with proxy_target(xray, directory) as target, proxy_daemon(core, daemon, directory) as session:
+    socks_nonce = None if xray else secrets.token_hex(16).encode('ascii')
+    with proxy_target(xray, directory, socks_nonce) as target, proxy_daemon(core, daemon, directory) as session:
         token, owner, initial = session
         uri, destination, path, nonce = target
         if xray:
@@ -427,6 +452,8 @@ def test_proxy(core, daemon, directory, checks, xray=None):
                 client = http.client.HTTPConnection(LOOPBACK, local_port, timeout=40 if xray else 8)
                 client.set_tunnel(LOOPBACK, destination)
                 request_probe(client, path, nonce)
+                if socks_nonce:
+                    socks_probe(local_port, socks_nonce)
                 check_alive()
                 require(owner.poll() is None, 'Daemon already exited')
                 if crash:
@@ -436,7 +463,10 @@ def test_proxy(core, daemon, directory, checks, xray=None):
                     require(api(token, 'disconnect', {})['state'] == 'disconnected', 'Disconnect failed')
             if xray:
                 checks.append('distinct proxy, Clash and Xray ports; HTTP nonce via local VLESS/XHTTP pair')
-            children = 'sing-box + Xray' if xray else 'real HTTP proxy'
+            elif not crash:
+                check_disconnected(token, local_port)
+                checks.append('stopped engine, cleared profile and closed mixed listener after disconnect')
+            children = 'sing-box + Xray' if xray else 'HTTP CONNECT and SOCKS5 nonces via mixed proxy'
             checks.append(children + ' and ' + ('job cleanup after daemon kill' if crash else 'normal disconnect'))
 
 
