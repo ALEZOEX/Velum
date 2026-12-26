@@ -81,6 +81,94 @@ class DownloadsTest(unittest.TestCase):
             probe.select_download()
 
 
+class RebootTest(unittest.TestCase):
+    initial = b'12345678-1234-1234-1234-123456789abc'
+    changed = b'87654321-1234-1234-1234-123456789abc'
+
+    def test_requires_local_lab_before_adb(self):
+        with patch.dict('os.environ', {'ANDROID_SERIAL': 'other'}, clear=True), \
+                patch('sys.argv', ['wg', '--core', '.', '--ndk', '.', '--reboot']), \
+                patch('subprocess.Popen', side_effect=AssertionError('unexpected command')), \
+                self.assertRaisesRegex(Failure, 'private HOME'):
+            probe.main()
+
+    def test_refuses_foreign_avd_or_extra_device(self):
+        adb = Mock(return_value=b'List of devices attached\nemulator-5560\tdevice\nother\tdevice\n')
+        avd = Mock(side_effect=Failure('foreign'))
+        with patch.dict(probe.PREP, local_environment=Mock(), local_avd=avd), \
+                patch.dict(probe.PEER, isolation=Mock()), patch.dict(probe.LAB, adb=adb), \
+                patch.object(Path, 'exists', return_value=False), patch.object(probe, 'guard', self.fail):
+            with self.assertRaisesRegex(Failure, 'foreign'):
+                probe.reboot(None, {})
+            adb.assert_not_called()
+            avd.side_effect = None
+            with self.assertRaisesRegex(Failure, 'one online'):
+                probe.reboot(None, {})
+            adb.assert_called_once_with('devices')
+
+    def simulate(self, *, old=initial, new=changed, complete=b'1', fault=None):
+        self.events = []
+        before = dict(http4=5, http6=5, udp4=5, udp6=5, dnsA=5, dnsAAAA=5, peerPid=33, rejected=0)
+        counts = dict(before, peerPid=34) if fault == 'peer' else before.copy()
+        ids = Mock(side_effect=[old, Failure('offline'), old, new])
+
+        def shell(command, **kwargs):
+            if command == 'cat /proc/sys/kernel/random/boot_id':
+                return ids()
+            if command == 'getprop sys.boot_completed':
+                return complete
+            self.events.append(command)
+
+        def wait(predicate, seconds, message):
+            if not any(predicate() for _ in range(3)):
+                raise Failure(message)
+
+        def witness(mode='', *, nonce=None):
+            self.events.append(mode or 'traffic')
+            if not mode:
+                for key in ('http4', 'http6', 'udp4', 'udp6', 'dnsA', 'dnsAAAA'):
+                    if key != fault:
+                        counts[key] += 1
+                counts.update(http4Ids=[nonce], http6Ids=[nonce])
+
+        def check():
+            if self.events and fault == 'policy':
+                raise Failure('policy changed')
+            self.events.append('guard')
+
+        with patch('subprocess.Popen', side_effect=AssertionError('offline only')), \
+                patch.object(probe, 'local_guard', check), patch.object(probe, 'guard'), \
+                patch.object(probe, 'shell', shell), patch.object(probe, 'witness', witness), \
+                patch.object(probe, 'counters', side_effect=lambda folder: counts.copy()), \
+                patch.dict(probe.LAB, adb=self.events.append, expect_tunnels=Mock(), uplinks=Mock(return_value={})), \
+                patch.dict(probe.LOCK, wait_until=wait, ready_networks=lambda: fault != 'network',
+                           wait_restart=lambda pid: self.events.append(('restart', pid))), \
+                redirect_stdout(StringIO()):
+            probe.reboot(None, before)
+
+    def test_waits_for_new_boot_and_data_before_gui(self):
+        self.simulate()
+        self.assertEqual(self.events, ['guard', 'reboot', 'guard', ('restart', None), 'traffic',
+                                       'system-dns', 'guard', 'input keyevent KEYCODE_WAKEUP',
+                                       'wm dismiss-keyguard', 'input keyevent KEYCODE_HOME'])
+
+    def test_invalid_or_incomplete_boot_cannot_reach_probe(self):
+        for args in (dict(old=b'invalid'), dict(new=b'invalid'), dict(new=self.initial), dict(complete=b'0'),
+                     dict(fault='policy'), dict(fault='network')):
+            with self.subTest(args=args):
+                with self.assertRaises(Failure):
+                    self.simulate(**args)
+                self.assertEqual(self.events.count('reboot'), 0 if 'old' in args else 1)
+                self.assertNotIn('traffic', self.events)
+
+    def test_post_reboot_requires_fresh_traffic_on_original_peer(self):
+        for key in ('peer', 'http4', 'http6', 'udp4', 'udp6', 'dnsA', 'dnsAAAA'):
+            with self.subTest(fault=key):
+                with self.assertRaises(Failure):
+                    self.simulate(fault=key)
+                self.assertEqual(self.events[-1], 'system-dns')
+
+
 class PeerEvidence(unittest.TestCase):
     def setUp(self):
         self.before = dict(http4=5, http6=5, udp4=5, udp6=5, dnsA=5, dnsAAAA=5, peerPid=33, rejected=0)
