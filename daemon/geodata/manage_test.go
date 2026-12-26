@@ -64,7 +64,7 @@ func TestApprovedUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader.client.Transport = transport(func(*http.Request) (*http.Response, error) {
-		t.Error("inventory must not perform an upstream request")
+		t.Error("second handle started an unexpected download")
 		return nil, ErrDownload
 	})
 	prior := localItem(t, reader, next, old)
@@ -106,6 +106,13 @@ func TestApprovedUpgrade(t *testing.T) {
 	}
 	if localItem(t, reader, next, old) != prior {
 		t.Fatal("partially downloaded data visible")
+	}
+	// Another handle for this directory must wait for the in-flight install.
+	// Its cancellation must leave both the download and prior pin intact.
+	queued, abort := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer abort()
+	if err := reader.update(queued, next); err != context.DeadlineExceeded {
+		t.Errorf("second handle bypassed the update queue: %v", err)
 	}
 	close(release)
 	for range cap(done) {
