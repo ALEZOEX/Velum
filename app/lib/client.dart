@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 
 import 'imports.dart';
@@ -90,6 +91,14 @@ class _ExitSnapshot {
   _ExitSnapshot(this.vpnRequested, this.protectionExpected);
   final bool? vpnRequested;
   final bool protectionExpected;
+}
+
+String? _verifiedGeoData((Uint8List, String) input) {
+  final (bytes, digest) = input;
+  if (crypto.sha256.convert(bytes).toString() != digest.toLowerCase()) {
+    return null;
+  }
+  return base64Encode(bytes);
 }
 
 class VelumClient extends ChangeNotifier {
@@ -214,7 +223,16 @@ class VelumClient extends ChangeNotifier {
 
   /// GET inspects the local inventory only. POST is reserved for an explicit
   /// download or an opt-in update of a previously installed entry.
-  Future<void> refreshRouteCatalog({String? install}) {
+  Future<void> refreshRouteCatalog({String? install}) =>
+      _catalogOperation(install);
+
+  Future<void> importGeoFile(RouteDataset entry, Uint8List bytes) =>
+      _catalogOperation(entry.id, file: (entry, bytes));
+
+  Future<void> _catalogOperation(
+    String? install, {
+    (RouteDataset, Uint8List)? file,
+  }) {
     if (_closing) {
       return Future.error(const FormatException('Приложение закрывается.'));
     }
@@ -227,14 +245,17 @@ class VelumClient extends ChangeNotifier {
     }
     if (install != null &&
         !_datasets.any(
-          (entry) => entry.id == install && entry.canInstall,
+          (entry) =>
+              entry.id == install &&
+              entry.canInstall &&
+              (file == null || identical(entry, file.$1)),
         )) {
       return Future.error(
         const FormatException('Обновите список геобаз перед загрузкой.'),
       );
     }
     final revision = ++_catalogRevision;
-    final task = _loadCatalog(revision, install).whenComplete(() {
+    final task = _loadCatalog(revision, install, file: file).whenComplete(() {
       if (revision == _catalogRevision) {
         _catalogTask = null;
         notifyListeners();
@@ -244,15 +265,45 @@ class VelumClient extends ChangeNotifier {
     return task;
   }
 
-  Future<void> _loadCatalog(int revision, String? install) async {
+  Future<void> _loadCatalog(
+    int revision,
+    String? install, {
+    (RouteDataset, Uint8List)? file,
+  }) async {
     final session = diagnosticSession;
+    final expected = file?.$1;
+    String? data;
+    // Local failures leave the active inventory intact. Hash and encode the
+    // same bounded snapshot, without blocking the UI on multi-MiB inputs.
+    if (file != null) {
+      final (entry, bytes) = file;
+      if (bytes.length != entry.size) {
+        throw FormatException(DatasetIssue.integrity.message);
+      }
+      final input = (Uint8List.fromList(bytes), entry.sha256);
+      try {
+        data = bytes.length > 32768
+            ? await compute(_verifiedGeoData, input)
+            : _verifiedGeoData(input);
+      } catch (_) {
+        throw const FormatException('Не удалось проверить файл геобазы.');
+      }
+      if (data == null) throw FormatException(DatasetIssue.integrity.message);
+      if (_closing ||
+          revision != _catalogRevision ||
+          session != diagnosticSession) {
+        throw const FormatException('Обновите список геобаз перед установкой.');
+      }
+    }
     String? failure;
     try {
       final response = await _request(
-        'geodata',
-        install == null ? null : {'id': install},
+        data == null ? 'geodata' : 'geodata/import',
+        install == null
+            ? null
+            : {'id': install, if (data != null) 'data': data},
       ).timeout(const Duration(seconds: 25));
-      if (androidVpn && response.containsKey('error')) {
+      if ((androidVpn || expected != null) && response.containsKey('error')) {
         failure = switch (response['error']) {
           'cache' => DatasetIssue.cache.message,
           'integrity' => DatasetIssue.integrity.message,
@@ -266,11 +317,22 @@ class VelumClient extends ChangeNotifier {
       final entries = RouteDataset.parse(response);
       if (install != null &&
           !entries.any(
-            (e) => e.id == install && e.installed && !e.updateAvailable,
+            (e) =>
+                e.id == install &&
+                e.installed &&
+                !e.updateAvailable &&
+                (expected == null ||
+                    (e.size == expected.size &&
+                        e.version == expected.version &&
+                        e.sha256 == expected.sha256 &&
+                        e.installedVersion == expected.version &&
+                        e.installedSha256 == expected.sha256)),
           )) {
         throw const FormatException('Служба не подтвердила установку.');
       }
-      if (_closing || revision != _catalogRevision) {
+      if (_closing ||
+          revision != _catalogRevision ||
+          (expected != null && session != diagnosticSession)) {
         throw StateError('Stale inventory');
       }
       _datasets = entries;
@@ -1930,6 +1992,9 @@ class VelumClient extends ChangeNotifier {
       throw StateError('Velum client is closing');
     }
     final requestRevision = _daemonRevision;
+    final importRevision = path == 'geodata/import'
+        ? (_catalogRevision, diagnosticSession)
+        : null;
     if (daemonRequest != null) return daemonRequest!(path, body);
     if (_token.isEmpty) {
       _token = (await _tokenFile.readAsString()).trim();
@@ -1945,6 +2010,10 @@ class VelumClient extends ChangeNotifier {
       final request = await client
           .openUrl(body == null ? 'GET' : 'POST', apiBase.resolve(path))
           .timeout(const Duration(seconds: 3));
+      if (importRevision != null &&
+          importRevision != (_catalogRevision, diagnosticSession)) {
+        throw StateError('Stale inventory');
+      }
       request.followRedirects = false;
       request.headers.set('Authorization', 'Bearer $_token');
       if (body != null) {
@@ -1956,6 +2025,9 @@ class VelumClient extends ChangeNotifier {
       );
       if (response.statusCode == 401) {
         throw const FormatException('Токен службы не совпадает.');
+      }
+      if (importRevision != null && response.statusCode != HttpStatus.ok) {
+        throw const FormatException('Служба не подтвердила установку.');
       }
       // Guard errors must never be applied as a daemon connection status.
       if ((path == 'guard' || path == 'guard/verify') &&
