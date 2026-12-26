@@ -64,7 +64,8 @@ class _GuardDialogState extends State<GuardDialog> {
         'При последней сверке таблица nftables совпала с журналом.',
       GuardFilter.mismatch =>
         'При последней сверке таблица nftables отличалась от журнала.',
-      GuardFilter.unavailable => 'Сверка таблицы nftables недоступна.',
+      GuardFilter.unavailable =>
+        'Сверка таблицы nftables недоступна. Попробуйте позже.',
       GuardFilter.unconfirmed =>
         'Не удалось подтвердить совпадение таблицы nftables с журналом.',
       _ => 'Velum сравнит таблицу nftables с журналом без проверки трафика.',
@@ -81,6 +82,8 @@ class _GuardDialogState extends State<GuardDialog> {
       GuardJournal.unconfirmed => 'Не удалось подтвердить состояние. Проверьте службу, журнал и маршруты Velum.',
     };
     if ((state == GuardJournal.pinned || state == GuardJournal.stale) &&
+        !_checking &&
+        (_filter == null || _filter == GuardFilter.match) &&
         widget.client.running &&
         widget.client.mode == 'tun') {
       return '$message Чтобы разрешить трафик через текущий туннель, администратору нужно проверить сеанс и выполнить allow-tun.';
@@ -142,6 +145,7 @@ class _GuardDialogState extends State<GuardDialog> {
                     ),
                   ],
                   if (!canVerify ||
+                      _filter == GuardFilter.mismatch ||
                       _filter == GuardFilter.unavailable ||
                       _filter == GuardFilter.unconfirmed)
                     const Text(

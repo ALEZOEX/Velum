@@ -2009,6 +2009,10 @@ class VelumClient extends ChangeNotifier {
           data['filter'] is! String) {
         return GuardFilter.unconfirmed;
       }
+      // A busy daemon cannot report the journal state.
+      if (data['state'] == 'unconfirmed' && data['filter'] == 'unavailable') {
+        return GuardFilter.unavailable;
+      }
       if (data['state'] != journal.name) {
         return GuardFilter.journalChanged;
       }
