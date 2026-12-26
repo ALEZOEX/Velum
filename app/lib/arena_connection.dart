@@ -9,6 +9,7 @@ import 'arena_orb.dart';
 import 'arena_traffic.dart';
 import 'rotating_refresh.dart';
 import 'network_mode_control.dart';
+import 'subscription_review_dialog.dart';
 
 /// Connection screen translated from Arena's ConnectionView and PowerOrb.
 class ArenaConnection extends StatefulWidget {
@@ -842,10 +843,10 @@ class _ArenaConnectionState extends State<ArenaConnection> {
   }
 
   Future<void> _providerSettings(Subscription subscription) async {
-    await showModalBottomSheet<void>(
+    final review = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => Padding(
+      builder: (context) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -888,6 +889,20 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                 },
               ),
             ),
+            if (Uri.tryParse(subscription.url)?.scheme == 'https')
+              ListenableBuilder(
+                listenable: client,
+                builder: (context, _) => ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.fact_check_outlined, size: 18),
+                  title: const Text('Проверить ответ подписки'),
+                  enabled:
+                      !client.busy &&
+                      !client.updatingSubscriptions.contains(subscription.id) &&
+                      client.subscriptions.contains(subscription),
+                  onTap: () => Navigator.pop(context, true),
+                ),
+              ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.copy, size: 18),
@@ -914,6 +929,9 @@ class _ArenaConnectionState extends State<ArenaConnection> {
         ),
       ),
     );
+    if (review == true && mounted) {
+      await reviewSubscription(context, client, subscription);
+    }
   }
 
   Widget _orb() => Column(
