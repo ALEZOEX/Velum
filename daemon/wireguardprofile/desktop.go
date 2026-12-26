@@ -37,11 +37,8 @@ func ImportBytes(data []byte) (*Profile, error) {
 	}
 	if len(p.dns) != 1 || p.dns[0] == host ||
 		slices.ContainsFunc(p.local, func(local netip.Prefix) bool {
-			// The WireGuard stack treats the last address of the local IPv4
-			// subnet as broadcast, except on /31 and /32. AllowedIPs are routes.
 			dns := p.dns[0]
-			return local.Addr() == dns ||
-				(dns.Is4() && local.Bits() < 31 && local.Contains(dns) && !local.Contains(dns.Next()))
+			return local.Addr() == dns || subnetBroadcast(local, dns)
 		}) ||
 		!slices.ContainsFunc(p.remote.Allowed, func(prefix netip.Prefix) bool { return prefix.Contains(p.dns[0]) }) {
 		return nil, errors.New("Укажите один DNS-сервер внутри AllowedIPs. Его адрес не должен совпадать с Address или Endpoint")

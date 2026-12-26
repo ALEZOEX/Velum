@@ -197,7 +197,10 @@ func (p *Profile) add(name, value string) bool {
 	if name == "address" {
 		// The pinned stack retains a single source address per family. Preserve
 		// its host bits even when the interface has a wider prefix.
-		if !unicast(prefix.Addr()) || prefix.Bits() == 0 || slices.ContainsFunc(p.local, func(other netip.Prefix) bool {
+		if !unicast(prefix.Addr()) || prefix.Bits() == 0 || subnetBroadcast(prefix, prefix.Addr()) {
+			return false
+		}
+		if slices.ContainsFunc(p.local, func(other netip.Prefix) bool {
 			return prefix.Addr().Is4() == other.Addr().Is4()
 		}) {
 			return false
@@ -210,6 +213,12 @@ func (p *Profile) add(name, value string) bool {
 		p.remote.Allowed = append(p.remote.Allowed, prefix)
 	}
 	return true
+}
+
+// The WireGuard stack treats the last address of a local IPv4 subnet
+// as broadcast, except on /31 and /32. AllowedIPs are only routes.
+func subnetBroadcast(local netip.Prefix, addr netip.Addr) bool {
+	return addr.Is4() && local.Bits() < 31 && local.Contains(addr) && !local.Contains(addr.Next())
 }
 
 func unicast(addr netip.Addr) bool {

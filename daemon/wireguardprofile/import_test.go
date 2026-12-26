@@ -89,3 +89,45 @@ func TestDecodeWireGuardUTF8(t *testing.T) {
 		})
 	}
 }
+
+func TestImportInterfaceBroadcast(t *testing.T) {
+	for _, tt := range []struct {
+		address string
+		valid   bool
+	}{
+		{"10.77.0.255/24", false},
+		{"10.77.0.63/26", false},
+		{"10.77.0.62/26", true},
+		{"10.77.0.63/31", true},
+		{"10.77.0.255/32", true},
+		{"fd20::ffff/112", true},
+	} {
+		t.Run(tt.address, func(t *testing.T) {
+			text := strings.Replace(config(), "10.77.0.1, fd20::1", "fd20::1", 1)
+			old := "10.77.0.2/24"
+			if strings.Contains(tt.address, ":") {
+				old = "fd20::2/128"
+			}
+			text = strings.Replace(text, old, tt.address, 1)
+			p, err := Import(text)
+			if !tt.valid {
+				if err == nil || p != nil {
+					t.Fatal("accepted IPv4 subnet broadcast as client address")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := Scheme + p.Authority() + "/" + base64.RawURLEncoding.EncodeToString([]byte(text))
+			decoded, err := Decode(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint, err := decoded.EndpointJSON("proxy")
+			if err != nil || !strings.Contains(string(endpoint), `"`+tt.address+`"`) {
+				t.Fatal("client address not preserved")
+			}
+		})
+	}
+}
