@@ -1,5 +1,4 @@
-// From a Visual Studio developer prompt, with Windows Developer Mode enabled:
-// cl /std:c++17 /EHsc /W4 /WX qr_file_test.cpp ../runner/qr_file.cpp ntdll.lib
+// Run in a disposable Windows VM with permission to create symbolic links.
 #include "../runner/qr_file.h"
 
 #include <windows.h>
@@ -20,13 +19,21 @@ int main() {
   } cleanup{dir};
 
   const auto folder = dir / "source";
-  const auto file = folder / "test.PNG";
+  const auto file = folder / L"test-\u0412\u0435\u043b\u0443\u043c.PNG";
   fs::create_directory(folder);
   // Only test bounded handle reads. PNG decoding is covered by Flutter.
   const std::string bytes(64, 'x');
   std::ofstream(file, std::ios::binary) << bytes;
   const auto actual = ReadLocalQrFile(file.u8string());
   if (std::string(actual.begin(), actual.end()) != bytes) return 2;
+  for (const auto& invalid : {file.filename(), folder / "." / file.filename(),
+                              folder / ".." / "source" / file.filename()}) {
+    if (!ReadLocalQrFile(invalid.u8string()).empty()) return 8;
+  }
+  const auto other = dir / "test.txt";
+  if (!fs::copy_file(file, other) || !ReadLocalQrFile(other.u8string()).empty()) {
+    return 9;
+  }
 
   const auto link = dir / "link.png";
   const auto parent = dir / "link";
@@ -35,7 +42,7 @@ int main() {
       !CreateSymbolicLinkW(parent.c_str(), folder.c_str(),
                            SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE |
                                SYMBOLIC_LINK_FLAG_DIRECTORY)) {
-    std::cerr << "Cannot create test links. Enable Windows Developer Mode.\n";
+    std::cerr << "Cannot create test links, Win32 error " << GetLastError() << "\n";
     return 3;
   }
   if (!ReadLocalQrFile(link.u8string()).empty() ||
