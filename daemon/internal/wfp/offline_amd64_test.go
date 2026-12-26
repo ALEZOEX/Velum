@@ -3,6 +3,7 @@
 package wfp
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"unsafe"
@@ -133,5 +134,89 @@ func TestOfflineRemovalRequiresExactGeneration(t *testing.T) {
 	if transact(t.Context(), s, removePublished) != nil || transact(t.Context(), s, requireClean) != nil ||
 		transact(t.Context(), s, removePublished) == nil {
 		t.Fatal("expected one verified cleanup with no replay")
+	}
+}
+
+// The server committed, but the client never received the reply. Aborting
+// that session cannot undo an already durable transaction.
+type offlineLostReply struct{ *journalStore }
+
+func (s offlineLostReply) commit() error {
+	if err := s.journalStore.commit(); err != nil {
+		return err
+	}
+	return errors.New("lost BFE commit reply")
+}
+
+func TestOfflineRecoveryAfterLostCommitReply(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		op            operation
+		before, after int
+	}{
+		{"publish", publish, 0, 7},
+		{"remove", removePublished, 7, 0},
+		{"fallback", recoverPolicy, 7, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := func() loopbackPolicy { return offlineFixture(t, "ticket", [32]byte{1}, testLUID) }
+			s := offlineLostReply{&journalStore{simulatedStore{mask: tc.before}, plan(), plan()}}
+			if err := transact(t.Context(), s, tc.op); err == nil || s.mask != tc.after {
+				t.Fatalf("commit outcome: mask=%d err=%v", s.mask, err)
+			}
+			// A new controller only knows the receipt and durable objects.
+			mask := s.mask
+			for _, op := range []operation{recoverPolicy, recoverPolicy, requireClean} {
+				fresh := &journalStore{simulatedStore{mask: mask}, s.installed, plan()}
+				if err := transact(t.Context(), fresh, op); err != nil || fresh.mask != 0 {
+					t.Fatalf("recovery operation %d: mask=%d err=%v", op, fresh.mask, err)
+				}
+				if mask == 0 && strings.Contains(strings.Join(fresh.calls, ","), "remove") {
+					t.Fatalf("repeated removal on empty store: %v", fresh.calls)
+				}
+				mask = fresh.mask
+			}
+		})
+	}
+}
+
+type offlineMixedJournal struct {
+	loopbackPolicy
+	ipv6 *filter0
+}
+
+func (p offlineMixedJournal) filter(slot int) *filter0 {
+	if slot == block6 {
+		return p.ipv6
+	}
+	return p.loopbackPolicy.filter(slot)
+}
+
+func TestOfflineRemovalRechecksLastFilter(t *testing.T) {
+	plan := offlineFixture(t, "ticket", [32]byte{1}, testLUID)
+	foreign := offlineFixture(t, "other", [32]byte{1}, testLUID)
+	for _, tc := range []struct {
+		name string
+		ipv6 *filter0
+	}{
+		{"different receipt", foreign.filter(block6)},
+		{"missing loopback condition", plan.policy.filter(block6)},
+		{"different interface with original stamp", (loopbackPolicy{plan.policy, testLUID + 1}).filter(block6)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &journalStore{simulatedStore{mask: 7}, plan, plan}
+			if err := transact(t.Context(), s, verify); err != nil {
+				t.Fatal(err)
+			}
+			// Change only the last object between verification and cleanup.
+			s.installed = offlineMixedJournal{plan, tc.ipv6}
+			for _, op := range []operation{removePublished, recoverPolicy} {
+				s.calls = nil
+				if err := transact(t.Context(), s, op); err == nil || s.mask != 7 ||
+					strings.Contains(strings.Join(s.calls, ","), "remove") {
+					t.Fatalf("operation %d touched a mixed journal: %v (%v)", op, s.calls, err)
+				}
+			}
+		})
 	}
 }
