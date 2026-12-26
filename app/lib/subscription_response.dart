@@ -32,6 +32,22 @@ class _InflateBudget implements Sink<List<int>> {
   void close() {}
 }
 
+// dart:io can reject a valid next member if a single call to zlib spans
+// two members, even when it reads just one byte of the next header. Split
+// before possible headers (including a trailing 0x1f). A false match only
+// changes chunking. All bytes still count against one expansion budget,
+// and the complete original response is verified separately below.
+void _guardGzipChunk(ByteConversionSink guard, List<int> chunk) {
+  var start = 0;
+  for (var i = 1; i < chunk.length; i++) {
+    if (chunk[i] == 0x1f && (i + 1 == chunk.length || chunk[i + 1] == 0x8b)) {
+      guard.addSlice(chunk, start, i, false);
+      start = i;
+    }
+  }
+  if (chunk.isNotEmpty) guard.addSlice(chunk, start, chunk.length, false);
+}
+
 Future<Uint8List> _readBody(
   StreamIterator<List<int>> chunks, {
   required bool compressed,
@@ -46,7 +62,7 @@ Future<Uint8List> _readBody(
     if (chunk.length > maxImportBytes - wire.length) throw _tooLarge;
     wire.add(chunk);
     try {
-      guard?.add(chunk);
+      if (guard != null) _guardGzipChunk(guard, chunk);
     } on _InvalidResponse {
       rethrow;
     } on FormatException {

@@ -98,6 +98,60 @@ Iterable<List<int>> _fragments(List<int> bytes) sync* {
 }
 
 void main() {
+  test('gzip member boundaries are independent of HTTP chunk sizes', () async {
+    final empty = gzip.encode(const []);
+    final first = gzip.encode(utf8.encode('a'));
+    final second = gzip.encode(List.filled(8192, 98));
+    for (final prefix in [empty, first]) {
+      final wire = [...prefix, ...second];
+      final expected = (identical(prefix, empty) ? '' : 'a') + 'b' * 8192;
+      // Include a read ending one byte into the second gzip header.
+      for (final n in [
+        prefix.length - 1,
+        prefix.length,
+        prefix.length + 1,
+        prefix.length + 2,
+        wire.length,
+      ]) {
+        final stream = Stream.fromIterable([
+          wire.sublist(0, n),
+          wire.sublist(n),
+        ]);
+        final body = await _download(
+          _Response(stream, fields: const {'content-encoding': 'gzip'}),
+        );
+        expect(body, expected, reason: 'wire split at $n');
+      }
+    }
+  });
+
+  test('limit covers large responses following an empty gzip member', () async {
+    for (final extra in [0, 1]) {
+      final bytes = List.filled(maxImportBytes + extra, 97);
+      final stream = Stream.value([
+        ...gzip.encode(const []),
+        ...gzip.encode(bytes),
+      ]);
+      final result = _download(
+        _Response(stream, fields: const {'content-encoding': 'gzip'}),
+      );
+      if (extra == 0) {
+        expect((await result).length, maxImportBytes);
+      } else {
+        await expectLater(
+          result,
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              contains('1 МБ'),
+            ),
+          ),
+        );
+      }
+    }
+  });
+
   test('chunked UTF-8 feeds strip split BOM and preserve names with or without gzip', () async {
     final names = List.generate(188, (i) => 'Сервер-$i');
     final text = names
@@ -149,7 +203,8 @@ void main() {
     ]);
     final links = names
         .map(
-          (name) => 'trojan://synthetic@192.0.2.1:443#${Uri.encodeComponent(name)}',
+          (name) =>
+              'trojan://synthetic@192.0.2.1:443#${Uri.encodeComponent(name)}',
         )
         .join('\n');
     for (final text in [json, links]) {
