@@ -168,8 +168,8 @@ func TestUpdateRejectsInvalidResponses(t *testing.T) {
 			}
 			calls := 0
 			s.client.Transport = transport(func(*http.Request) (*http.Response, error) { calls++; r := reply(sample); test.setup(r); return r, nil })
-			if err := s.update(ctx, src); err != test.want || calls != 1 {
-				t.Fatalf("update: %v, attempts: %d", err, calls)
+			if retry, err := s.updateWithRetryHint(ctx, src); retry || err != test.want || calls != 1 {
+				t.Fatalf("update: %v, retry: %v, attempts: %d", err, retry, calls)
 			}
 			files, err := os.ReadDir(s.dir)
 			if err != nil || len(files) != 1 {
@@ -188,8 +188,8 @@ func TestUpdateChecksSemanticsBeforeCommit(t *testing.T) {
 	const invalid = `{"version":2,"rules":[{"domain_suffix":["test.org"],"invert":true}]}`
 	src := fixture("geosite:test", []byte(invalid), 1, "test.org")
 	s.client.Transport = transport(func(*http.Request) (*http.Response, error) { return reply(invalid), nil })
-	if err := s.update(t.Context(), src); err != ErrInvalid {
-		t.Fatal(err)
+	if retry, err := s.updateWithRetryHint(t.Context(), src); retry || err != ErrInvalid {
+		t.Fatalf("update: %v, retry: %v", err, retry)
 	}
 	if _, err := s.load(t.Context(), src); err != ErrNotInstalled {
 		t.Fatal("invalid source published")
@@ -339,5 +339,49 @@ func TestUpdateCancellationTakesPrecedenceOverHTTPStatus(t *testing.T) {
 	}
 	if _, err := s.load(t.Context(), src); err != ErrNotInstalled {
 		t.Fatal("cancelled response installed")
+	}
+}
+
+func TestUpdateWithRetryHint(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		status       int
+		transportErr error
+		retry        bool
+		want         error
+	}{
+		{"unavailable", 503, nil, true, ErrDownload},
+		{"timeout", 0, context.DeadlineExceeded, true, ErrDownload},
+		{"interrupted", 0, io.ErrUnexpectedEOF, true, ErrDownload},
+		{"blocked peer", 0, ErrDownload, false, ErrDownload},
+		{"unknown transport failure", 0, errors.New("private upstream details"), false, ErrDownload},
+		{"redirect", 302, nil, false, ErrDownload},
+		{"not found", 404, nil, false, ErrDownload},
+		{"wrong content", 200, nil, false, ErrIntegrity},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := storeFor(t)
+			calls := 0
+			s.client.Transport = transport(func(*http.Request) (*http.Response, error) {
+				calls++
+				if test.transportErr != nil {
+					return nil, test.transportErr
+				}
+				r := reply(sample)
+				r.StatusCode = test.status
+				if test.status == 302 {
+					r.Header.Set("Location", "https://other.invalid/private")
+				}
+				return r, nil
+			})
+			const id = "geosite:epicgames"
+			retry, err := s.UpdateWithRetryHint(t.Context(), id)
+			if err != test.want || retry != test.retry || calls != 1 {
+				t.Fatalf("retry %v, error %v, calls %d", retry, err, calls)
+			}
+			if err := s.Update(t.Context(), id); err != test.want || calls != 2 {
+				t.Fatalf("legacy update: %v, calls %d", err, calls)
+			}
+		})
 	}
 }

@@ -21,6 +21,7 @@ var (
 	ErrCache        = errors.New("geodata cache unavailable or unsafe")
 	ErrNotInstalled = errors.New("geodata not installed")
 	ErrDownload     = errors.New("geodata download failed")
+	errTransient    = errors.New("temporary download failure")
 )
 
 // Store caches verified source bytes, keyed only by catalog digest.
@@ -170,35 +171,50 @@ func readPrivate(name string, size int) ([]byte, error) {
 // Update installs the pinned revision once. Concurrent installs can be
 // cancelled while queued. A valid cached file never requires connectivity.
 func (s *Store) Update(ctx context.Context, id string) error {
+	_, err := s.UpdateWithRetryHint(ctx, id)
+	return err
+}
+
+// UpdateWithRetryHint performs one Update and reports whether a temporary
+// download failure warrants a retry. The caller owns the retry budget.
+func (s *Store) UpdateWithRetryHint(ctx context.Context, id string) (bool, error) {
 	src, ok := lookup(id)
 	if !ok {
-		return ErrUnknown
+		return false, ErrUnknown
 	}
-	return s.update(ctx, src)
+	return s.updateWithRetryHint(ctx, src)
 }
 
 func (s *Store) update(ctx context.Context, src source) error {
+	_, err := s.updateWithRetryHint(ctx, src)
+	return err
+}
+
+func (s *Store) updateWithRetryHint(ctx context.Context, src source) (bool, error) {
 	if s == nil || s.base == nil {
-		return ErrCache
+		return false, ErrCache
 	}
 	select {
 	case installSlot <- struct{}{}:
 		defer func() { <-installSlot }()
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 	_, err := s.load(ctx, src)
 	if err != ErrNotInstalled && err != ErrIntegrity {
-		return err
+		return false, err
 	}
 	data, err := s.fetch(ctx, src)
+	if err == errTransient {
+		return true, ErrDownload
+	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := src.parse(data); err != nil {
-		return err
+		return false, err
 	}
-	return s.publish(ctx, src, data)
+	return false, s.publish(ctx, src, data)
 }
 
 func (s *Store) publish(ctx context.Context, src source, data []byte) error {
@@ -279,6 +295,16 @@ func downloadClient() *http.Client {
 	}
 }
 
+func downloadFailure(err error) error {
+	var timeout net.Error
+	if (errors.As(err, &timeout) && timeout.Timeout()) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) {
+		return errTransient
+	}
+	return ErrDownload
+}
+
 func (s *Store) fetch(ctx context.Context, src source) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.url(), nil)
 	if err != nil {
@@ -289,13 +315,21 @@ func (s *Store) fetch(ctx context.Context, src source) ([]byte, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, ErrDownload
+		return nil, downloadFailure(err)
 	}
 	defer resp.Body.Close()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Encoding") != "" {
+	switch resp.StatusCode {
+	case http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return nil, errTransient
+	case http.StatusOK:
+	default:
+		return nil, ErrDownload
+	}
+	if resp.Header.Get("Content-Encoding") != "" {
 		return nil, ErrDownload
 	}
 	if resp.ContentLength >= 0 && resp.ContentLength != int64(src.Size) {
@@ -306,7 +340,7 @@ func (s *Store) fetch(ctx context.Context, src source) ([]byte, error) {
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, ErrDownload
+		return nil, downloadFailure(err)
 	}
 	return data, nil
 }
