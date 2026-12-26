@@ -5,8 +5,10 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -53,7 +55,7 @@ class AndroidNoticesTest(unittest.TestCase):
         self.builds = {}
         for abi, arch in (('arm64-v8a', 'arm64'), ('x86_64', 'amd64')):
             settings = {'GOOS': 'android', 'GOARCH': arch, '-buildmode': 'c-shared',
-                        'vcs.revision': 'abc', 'vcs.modified': 'false'}
+                        'vcs.revision': 'abc', 'vcs.modified': 'false', '-trimpath': 'true'}
             self.builds[abi] = {'Path': 'velum/mobile', 'Main': {'Path': 'velum/mobile'},
                                 'GoVersion': 'go1.27', 'Deps': copy.deepcopy(self.deps),
                                 'Settings': [{'Key': k, 'Value': v} for k, v in settings.items()]}
@@ -66,7 +68,7 @@ class AndroidNoticesTest(unittest.TestCase):
             self.mod['Replace'].append({'Old': {'Path': path}, 'New': replacement})
             if 'Version' not in replacement:
                 target = Path(replacement['Path'])
-                built_path = '/build/tmp/' + target.name if changed else str(target)
+                built_path = './.velum-android-modules/' + target.name if changed else str(target)
                 dep['Replace'] = {'Path': built_path, 'Version': '(devel)'}
                 if not changed:
                     return
@@ -135,8 +137,9 @@ class AndroidNoticesTest(unittest.TestCase):
             library = notices.JNI / abi / 'libvelum.so'
             dep = next(d for d in build['Deps'] if d['Path'] == WG)
             with patch.object(notices.subprocess, 'check_output', return_value=json.dumps(build)):
-                verify_library(library, Path('/build/tmp'))
+                verify_library(library)
             for change in ({'Sum': 'h1:upstream'},
+                           {'Replace': {'Path': '/build/tmp/wireguard-go', 'Version': '(devel)'}},
                            {'Replace': {'Path': '/other/wireguard-go', 'Version': '(devel)'}},
                            {'Replace': {'Path': '/build/tmp/other', 'Version': '(devel)'}}):
                 with self.subTest(abi=abi, change=change), patch.dict(dep):
@@ -146,7 +149,59 @@ class AndroidNoticesTest(unittest.TestCase):
                         self.collect()
                     with patch.object(notices.subprocess, 'check_output', return_value=json.dumps(build)):
                         with self.assertRaisesRegex(SystemExit, abi):
-                            verify_library(library, Path('/build/tmp'))
+                            verify_library(library)
+
+    def test_notice_rejects_even_consistent_absolute_replacement_paths(self):
+        for build in self.builds.values():
+            for dep in build['Deps']:
+                target = dep.get('Replace')
+                if target and target['Path'].startswith('./.velum-android-modules/'):
+                    target['Path'] = '/private/build/tmp/' + Path(target['Path']).name
+        with self.assertRaisesRegex(ValueError, 'arm64-v8a'):
+            self.collect()
+
+    @unittest.skipUnless(os.name == 'posix', 'Android core builds use Linux')
+    def test_build_keeps_other_files_and_refuses_a_second_writer(self):
+        mobile = self.folder / 'mobile'
+        mobile.mkdir()
+        script = self.folder / 'scripts/build-android-core.sh'
+        script.parent.mkdir()
+        script.write_bytes((notices.ROOT / 'scripts' / script.name).read_bytes())
+        tmp = self.folder / 'temporary files'
+        tmp.mkdir()
+        alias = mobile / '.velum-android-modules'
+        owner = self.folder / 'existing'
+        owner.mkdir()
+        (owner / 'marker').write_text('in use')
+        env = dict(os.environ, TMPDIR=str(tmp))
+
+        def attempt():
+            return subprocess.run(['bash', script, '--test'], cwd=self.folder, env=env,
+                                  text=True, capture_output=True, timeout=5)
+
+        for kind in ('directory', 'symlink'):
+            with self.subTest(kind=kind):
+                if kind == 'directory':
+                    alias.mkdir()
+                else:
+                    alias.symlink_to(owner, target_is_directory=True)
+                result = attempt()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('already occupied', result.stderr)
+                self.assertEqual(list(tmp.iterdir()), [])
+                if kind == 'directory':
+                    self.assertEqual(list(alias.iterdir()), [])
+                    alias.rmdir()
+                else:
+                    self.assertEqual(alias.readlink(), owner)
+                    self.assertEqual((owner / 'marker').read_text(), 'in use')
+                    self.assertEqual(list(owner.iterdir()), [owner / 'marker'])
+                    alias.unlink()
+        # A failure during preparation (missing generator here) must also
+        # release our alias and work directory.
+        self.assertNotEqual(attempt().returncode, 0)
+        self.assertFalse(os.path.lexists(alias))
+        self.assertEqual(list(tmp.iterdir()), [])
 
     def test_version_specific_replace_does_not_override_another_version(self):
         self.mod['Replace'].append({'Old': {'Path': QPACK, 'Version': 'v0.5.0'},
@@ -186,7 +241,7 @@ class AndroidNoticesTest(unittest.TestCase):
                 (build, {'Deps': deps + [deps[0]]}),
                 (build, {'Deps': deps + [{'Path': 'extra', 'Version': 'v1.0.0'}]}),
                 (build, {'GoVersion': 'go1.26'}), (build['Settings'][1], {'Value': 'arm64'}),
-                (build['Settings'][3], {'Value': 'old'})):
+                (build['Settings'][3], {'Value': 'old'}), (build['Settings'][5], {'Value': 'false'})):
             with self.subTest(change=list(change)), patch.dict(target, change):
                 with self.assertRaisesRegex(ValueError, 'x86_64'):
                     self.collect()

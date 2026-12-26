@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MOBILE = ROOT / 'mobile'
 JNI = ROOT / 'app/android/app/src/main/jniLibs'
 XRAY = 'github.com/xtls/xray-core@v1.260327.1-0.20261031132019-a4a3dff5b20c'
-WG = runpy.run_path(str(Path(__file__).resolve().with_name('wireguard_compat.py')))
+ENGINE = runpy.run_path(str(ROOT / 'scripts/android-engine-mod.py'))
+WG = ENGINE['WG']
 WIREGUARD = f"{WG['MODULE']}@{WG['VERSION']}"
 SOURCES = (
     'LICENSE', 'mobile', 'daemon/go.mod', 'daemon/go.sum', 'daemon/profile', 'daemon/geodata',
@@ -100,7 +101,7 @@ def engine_modules(mod, folder, sums):
             patched = Path(replacement['Path']).resolve()
             if patched.parent != folder:
                 raise ValueError(f'Unexpected replacement for {path}')
-            dep['Replace'] = {'Path': patched.name, 'Version': '(devel)'}
+            dep['Replace'] = {'Path': f"{ENGINE['BUILD_DIR']}/{patched.name}", 'Version': '(devel)'}
         elif replacement:
             path, version = replacement['Path'], replacement['Version']
             dep['Replace'] = {**replacement, 'Sum': sums[path, version]}
@@ -113,23 +114,13 @@ def engine_modules(mod, folder, sums):
 def verify_engine(info, abi, arch, revision, version, expected):
     settings = {item['Key']: item['Value'] for item in info['Settings']}
     required = {'GOOS': 'android', 'GOARCH': arch, '-buildmode': 'c-shared',
-                'vcs.revision': revision}
+                'vcs.revision': revision, '-trimpath': 'true'}
     if (info['Path'] != 'velum/mobile' or info['GoVersion'] != version
             or not required.items() <= settings.items()):
         raise ValueError(f'Unexpected Android build or revision for {abi}')
     seen = set()
-    folders = set()
     for dep in info['Deps']:
         path = dep['Path']
-        target = dep.get('Replace')
-        # The private build directory is random and removed after linking.
-        # Compare its child names, never open paths supplied by the library.
-        if target and target['Version'] == '(devel)' and path != 'velum/daemon':
-            local = Path(target['Path'])
-            folders.add(local.parent)
-            if not local.is_absolute() or len(folders) != 1:
-                raise ValueError(f'Unexpected {abi} replacement directory for {path}')
-            dep = {**dep, 'Replace': {**target, 'Path': local.name}}
         if path in seen or dep != expected.get(path):
             raise ValueError(f'Unexpected {abi} dependency or replacement for {path}')
         seen.add(path)

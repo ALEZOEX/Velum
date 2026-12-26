@@ -10,15 +10,24 @@ import sys
 
 
 WG = runpy.run_path(str(Path(__file__).resolve().with_name('wireguard_compat.py')))
+BUILD_DIR = './.velum-android-modules'
 
 
-def verify_library(library, folder):
+def module_path(dest):
+    # Notice generation uses a separate directory and never follows a link
+    # from the checkout. Only a build writes these paths into a shared object.
+    if dest.parent == Path(BUILD_DIR):
+        return f'{BUILD_DIR}/{dest.name}'
+    return str(dest.resolve())
+
+
+def verify_library(library):
     info = json.loads(subprocess.check_output(['go', 'version', '-m', '-json', library]))
     if not any(d['Path'] == 'github.com/xtls/xray-core' for d in info['Deps']):
         raise SystemExit(f'Missing Xray in {library}')
     wireguard = [d for d in info['Deps'] if d['Path'] == WG['MODULE']]
     expected = {'Path': WG['MODULE'], 'Version': WG['VERSION'],
-                'Replace': {'Path': str(folder / Path(WG['MODULE']).name), 'Version': '(devel)'}}
+                'Replace': {'Path': f"{BUILD_DIR}/wireguard-go", 'Version': '(devel)'}}
     if wireguard != [expected]:
         raise SystemExit(f'Expected the patched WireGuard dependency in {library}')
 
@@ -45,7 +54,7 @@ def private_copy(module, version, checksum):
     dest = folder / Path(module).name
     # Copy file data, never hardlink or chmod shared dependencies.
     shutil.copytree(metadata['Dir'], dest, copy_function=shutil.copyfile)
-    subprocess.run(['go', 'mod', 'edit', f'-modfile={modfile}', f'-replace={module}={dest}'], check=True)
+    subprocess.run(['go', 'mod', 'edit', f'-modfile={modfile}', f'-replace={module}={module_path(dest)}'], check=True)
     return dest
 
 
@@ -63,7 +72,7 @@ def scope_xhttp(metadata):
     dest = folder / 'xray'
     shutil.copytree(metadata['Dir'], dest, copy_function=shutil.copyfile)
     subprocess.run(['go', 'mod', 'edit', f'-modfile={modfile}',
-                    f'-replace=github.com/xtls/xray-core={dest}'], check=True)
+                    f'-replace=github.com/xtls/xray-core={module_path(dest)}'], check=True)
     split = dest / 'transport/internet/splithttp'
     split.chmod(0o700)
     shutil.copyfile(Path(__file__).parent / 'android-xray/session.go', split / 'velum_session.go')
@@ -162,9 +171,9 @@ def prepare_xray():
 
 
 if __name__ == '__main__':
-    folder = Path(sys.argv[1]).resolve()
+    folder = Path(sys.argv[1])
     if len(sys.argv) == 4 and sys.argv[2] == '--verify':
-        verify_library(sys.argv[3], folder)
+        verify_library(sys.argv[3])
         sys.exit(0)
     modfile = folder / 'mobile.mod'
     shutil.copyfile('xray.mod', modfile)

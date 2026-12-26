@@ -4,9 +4,23 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root/mobile"
 tmp=$(mktemp -d)
-# copytree preserves read-only directory modes, even on a failed hash check.
-trap 'chmod -R u+w "$tmp"; rm -rf -- "$tmp"' EXIT
-python3 -I "$root/scripts/android-engine-mod.py" "$tmp"
+tmp=$(realpath -- "$tmp")
+# Go embeds local module replacements verbatim, even with -trimpath. Use a
+# stable, module-relative name without storing generated code in the checkout.
+alias_path=./.velum-android-modules
+cleanup() {
+  if [[ -L $alias_path && $(readlink -- "$alias_path") == "$tmp" ]]; then
+    unlink -- "$alias_path"
+  fi
+  # copytree preserves read-only directory modes, even on a failed hash check.
+  chmod -R u+w "$tmp"
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+# -T prevents ln from writing inside an existing directory. Never replace
+# a simultaneous build or an unrelated file at the alias.
+ln -sT -- "$tmp" "$alias_path" || { echo "Android module path already occupied in this checkout" >&2; exit 1; }
+python3 -I "$root/scripts/android-engine-mod.py" "$alias_path"
 # sing-box 1.12.12 links x/net/http2's original Transport.connPool.
 tags=with_utls,with_gvisor,with_quic,with_clash_api,with_wireguard,http2legacy
 if [[ ${1:-} == --test ]]; then
