@@ -419,7 +419,11 @@ RoutingImportPreview previewRoutingImport(
     );
   }
 
-  final name = routeProfileName(data['Name']);
+  // Happ documents "Default" for an omitted name. Only an explicit link
+  // identifies Happ reliably. Clipboard review still requires every field.
+  final name = scheme == 'happ' && review == null && !data.containsKey('Name')
+      ? 'Default'
+      : routeProfileName(data['Name']);
   final ordered = data.containsKey('RouteOrder');
   final List<String> actions;
   if (ordered) {
