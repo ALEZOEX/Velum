@@ -48,15 +48,24 @@ check_signer() {
   certificate=$digest
 }
 
+# Previous APKs must also be release artifacts, even if signed by the same key.
+check_release() {
+  local abi=$1 apk=$2
+  local -a options=()
+  if [[ $abi != universal ]]; then options=(--abi "$abi"); fi
+  python3 -I "$root/scripts/check-android-apk.py" --release "${options[@]}" --dexdump "$tools/dexdump" "$apk"
+}
+
 check() {
   local abi=$1 apk=$2 expected=$3 version=$4 previous=$5 code old
-  python3 -I "$root/scripts/check-android-apk.py" --release --abi "$abi" --dexdump "$tools/dexdump" "$apk"
+  check_release "$abi" "$apk"
   code=$(version_code "$abi" "$apk" "$version")
   [[ $code == "$expected" ]] || fail "$apk: expected versionCode=$expected"
   if [[ -n $previous ]]; then
     old=$(version_code "$abi" "$previous")
     # For the same ABI the Flutter offset cancels (docs/releasing.md).
     (( code >= old + 5000 )) || fail "$apk: versionCode=$code must exceed $old by at least 5000 for $abi"
+    check_release "$abi" "$previous"
     check_signer "$previous"
     check_signer "$apk"
   fi
@@ -68,6 +77,7 @@ if [[ $# == 9 ]]; then
   old=$(version_code universal "$9")
   # The universal versionCode has no ABI offset.
   (( $1 >= old + 5000 )) || fail "$9: base code must exceed $old by at least 5000"
+  check_release universal "$9"
   check_signer "$9"
   echo "Verified previous universal APK"
 fi
