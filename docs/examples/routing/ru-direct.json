@@ -1,0 +1,8 @@
+{
+  "format": "velum-routing",
+  "name": "GeoIP RU напрямую",
+  "routeMode": "rules",
+  "rules": [
+    {"type": "geoip", "value": "ru", "action": "direct"}
+  ]
+}
