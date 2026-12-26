@@ -3,9 +3,24 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
+
+
+WG = runpy.run_path(str(Path(__file__).resolve().with_name('wireguard_compat.py')))
+
+
+def verify_library(library, folder):
+    info = json.loads(subprocess.check_output(['go', 'version', '-m', '-json', library]))
+    if not any(d['Path'] == 'github.com/xtls/xray-core' for d in info['Deps']):
+        raise SystemExit(f'Missing Xray in {library}')
+    wireguard = [d for d in info['Deps'] if d['Path'] == WG['MODULE']]
+    expected = {'Path': WG['MODULE'], 'Version': WG['VERSION'],
+                'Replace': {'Path': str(folder / Path(WG['MODULE']).name), 'Version': '(devel)'}}
+    if wireguard != [expected]:
+        raise SystemExit(f'Expected the patched WireGuard dependency in {library}')
 
 
 def checked_source(module, version, checksum):
@@ -25,10 +40,9 @@ def checked_source(module, version, checksum):
     return metadata
 
 
-def private_copy(name, version, checksum):
-    module = f'github.com/sagernet/{name}'
+def private_copy(module, version, checksum):
     metadata = checked_source(module, version, checksum)
-    dest = folder / name
+    dest = folder / Path(module).name
     # Copy file data, never hardlink or chmod shared dependencies.
     shutil.copytree(metadata['Dir'], dest, copy_function=shutil.copyfile)
     subprocess.run(['go', 'mod', 'edit', f'-modfile={modfile}', f'-replace={module}={dest}'], check=True)
@@ -36,7 +50,7 @@ def private_copy(name, version, checksum):
 
 
 def patch(name, version, checksum, source, digest, old, new):
-    target = private_copy(name, version, checksum) / source
+    target = private_copy(f'github.com/sagernet/{name}', version, checksum) / source
     data = target.read_bytes()
     if hashlib.sha256(data).hexdigest() != digest or data.count(old) != 1:
         raise SystemExit(f'Unexpected {target.name} in {name}')
@@ -136,7 +150,7 @@ def prepare_xray():
 
     # Xray needs qpack 0.6, while the sing-box fork still calls DecodeFull
     # from 0.5.1. Change only the import paths in the verified private fork.
-    quic = private_copy('quic-go', 'v0.52.0-sing-box-mod.3',
+    quic = private_copy('github.com/sagernet/quic-go', 'v0.52.0-sing-box-mod.3',
                         'h1:ySqffGm82rPqI1TUPqmtHIYd12pfEGScygnOxjTL56w=')
     old = b'"github.com/quic-go/qpack"'
     for name in ('client', 'conn', 'headers', 'http_stream', 'request_writer', 'response_writer', 'server'):
@@ -149,14 +163,17 @@ def prepare_xray():
 
 if __name__ == '__main__':
     folder = Path(sys.argv[1]).resolve()
+    if len(sys.argv) == 4 and sys.argv[2] == '--verify':
+        verify_library(sys.argv[3], folder)
+        sys.exit(0)
     modfile = folder / 'mobile.mod'
     shutil.copyfile('xray.mod', modfile)
     shutil.copyfile('xray.sum', folder / 'mobile.sum')
     prepare_xray()
     # Match the sing-box v1.12.12 endpoint implementation used on desktop.
-    checked_source('github.com/sagernet/wireguard-go', 'v0.0.1-beta.7',
-                   'h1:ltgBwYHfr+9Wz1eG59NiWnHrYEkDKHG7otNZvu85DXI=')
-    box = private_copy('sing-box', 'v1.12.12', 'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
+    WG['patch_wireguard'](private_copy(WG['MODULE'], WG['VERSION'], WG['CHECKSUM']))
+    box = private_copy('github.com/sagernet/sing-box', 'v1.12.12',
+                       'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
     endpoint = box / 'transport/wireguard/endpoint.go'
     endpoint.write_bytes(android_wireguard(endpoint.read_bytes()))
     patch('sing-tun', 'v0.7.3', 'h1:MFnAir+l24ElEyxdfwtY8mqvUUL9nPnL9TDYLkOmVes=',
