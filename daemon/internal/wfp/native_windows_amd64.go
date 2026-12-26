@@ -65,7 +65,7 @@ func openDynamicProbe(ctx context.Context, tunnelLUID uint64) (*Guard, error) {
 	getID := dll.NewProc("FwpmGetAppIdFromFileName0")
 	free := dll.NewProc("FwpmFreeMemory0")
 	e := &nativeEngine{
-		luid: tunnelLUID, adapter: adapter,
+		luid: tunnelLUID, adapter: adapter, freeEvents: free,
 		beginTx:      dll.NewProc("FwpmTransactionBegin0"),
 		addLayer:     dll.NewProc("FwpmSubLayerAdd0"),
 		addRule:      dll.NewProc("FwpmFilterAdd0"),
@@ -117,6 +117,10 @@ type nativeEngine struct {
 	handle  uintptr
 	luid    uint64
 	adapter windows.GUID
+	// BFE assigns these IDs. Use them only for attributing drop events
+	// during this dynamic session, never to look up or delete a policy.
+	blockIDs   [objectCount]uint64
+	freeEvents *windows.LazyProc
 
 	beginTx, addLayer, addRule      *windows.LazyProc
 	commitTx, abortTx, closeSession *windows.LazyProc
@@ -139,11 +143,28 @@ func (e *nativeEngine) addSubLayer(layer *subLayer0) error {
 	return status(e.addLayer, rc)
 }
 func (e *nativeEngine) addFilter(f *filter0) error {
-	rc, _, _ := e.addRule.Call(e.handle, uintptr(unsafe.Pointer(f)), 0, 0)
+	var id uint64
+	rc, _, _ := e.addRule.Call(e.handle, uintptr(unsafe.Pointer(f)), 0, uintptr(unsafe.Pointer(&id)))
 	runtime.KeepAlive(f)
-	return status(e.addRule, rc)
+	if err := status(e.addRule, rc); err != nil {
+		return err
+	}
+	if f.action.kind == actionBlock {
+		switch f.layer {
+		case connect4:
+			e.blockIDs[block4] = id
+		case connect6:
+			e.blockIDs[block6] = id
+		default:
+			return errors.New("unexpected WFP deny layer")
+		}
+	}
+	return nil
 }
 func (e *nativeEngine) commit() error {
+	if err := checkDropIDs(e.blockIDs); err != nil {
+		return err
+	}
 	current, err := tunnelID(e.luid)
 	if err != nil {
 		return err

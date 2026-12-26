@@ -5,13 +5,40 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import windows_wfp_virtual as lab
 
 
 class VirtualTest(unittest.TestCase):
+    def test_listener_readiness_requires_both_and_fails_on_foreign_or_duplicate_addresses(self):
+        child = Mock(pid=789)
+        child.poll.return_value = None
+        both = ['192.0.2.1', '2001:db8:19::1']
+        with patch.object(lab.runtime, 'powershell', side_effect=[[], both[:1], both]), \
+                patch.object(lab.time, 'sleep') as sleep:
+            lab.wait_listeners(child)
+            self.assertEqual(sleep.call_count, 2)
+        for extra in ('0.0.0.0', '::', '192.0.2.1'):
+            with patch.object(lab.runtime, 'powershell', return_value=both + [extra]):
+                with self.assertRaisesRegex(RuntimeError, 'Unexpected Wintun'):
+                    lab.wait_listeners(child)
+        with patch.object(lab.runtime, 'powershell', return_value=both[:1]), \
+                patch.object(lab.time, 'monotonic', side_effect=[0, 31]):
+            with self.assertRaisesRegex(RuntimeError, 'Missing Wintun'):
+                lab.wait_listeners(child)
+
+    def test_firewall_failure_does_not_skip_route_comparison(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            'RUNNER_TEMP': temp, 'GITHUB_JOB': 'wfp', 'VELUM_WFP_TEST_VM': 'disposable-hosted'
+        }, clear=True), patch.object(lab.runtime, 'check_vm'), patch.object(lab, 'exercise'), \
+                patch.object(lab.runtime, 'powershell', side_effect=[True, False]), \
+                patch.object(lab.runtime, 'snapshot', side_effect=[self.before, self.before]) as snap:
+            with self.assertRaisesRegex(RuntimeError, 'firewall policy'):
+                lab.run()
+            self.assertEqual(snap.call_count, 2)
+
     def test_existing_or_indeterminate_firewall_exception_refuses_the_run(self):
         with patch.object(lab.runtime, 'powershell') as query:
             for value in (False, None, [], 1):

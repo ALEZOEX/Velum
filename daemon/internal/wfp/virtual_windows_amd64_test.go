@@ -105,29 +105,15 @@ func (a virtualAdapter) exchange(t *testing.T, phase, network, nonce string) {
 	fmt.Println("WFP_VIRTUAL_ACK", phase, network)
 }
 
-func (a virtualAdapter) stage(t *testing.T, phase, nonce string) {
+func (a virtualAdapter) stage(t *testing.T, phase, nonce string, filters *nativePolicy) {
 	t.Helper()
 	for _, network := range []string{"tcp4", "udp4", "tcp6", "udp6"} {
 		a.exchange(t, phase, network, nonce)
 	}
-	if phase == "guard" {
-		for _, address := range []string{"127.0.0.1:0", "[::1]:0"} {
-			l, err := net.Listen("tcp", address)
-			if err != nil {
-				t.Fatal(err)
-			}
-			c, err := net.DialTimeout("tcp", l.Addr().String(), 4*time.Second)
-			l.Close()
-			if c != nil {
-				c.Close()
-			}
-			if !errors.Is(err, windows.WSAEACCES) {
-				t.Fatalf("direct loopback TCP must fail with WSAEACCES: %v", err)
-			}
-		}
-	} else {
-		checkLoopback(t, nil)
+	if (phase == "guard") != (filters != nil) {
+		t.Fatal("wrong WFP observation phase")
 	}
+	fmt.Println("WFP_VIRTUAL_LOOPBACK", phase, checkLoopback(t, filters))
 	control(t)
 }
 
@@ -149,7 +135,7 @@ func TestHostedVirtualProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := currentVirtualAdapter(t)
-	a.stage(t, "before", nonce)
+	a.stage(t, "before", nonce, nil)
 	g, err := openDynamicProbe(t.Context(), a.luid)
 	if g != nil {
 		t.Cleanup(func() {
@@ -161,10 +147,16 @@ func TestHostedVirtualProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.stage(t, "guard", nonce)
+	// The test is the sole owner until Close. Borrow the event reader only,
+	// without creating any persistent objects or altering BFE logging.
+	e, ok := g.engine.(*nativeEngine)
+	if !ok || e.freeEvents == nil || checkDropIDs(e.blockIDs) != nil {
+		t.Fatal("missing dynamic filter IDs")
+	}
+	a.stage(t, "guard", nonce, &nativePolicy{nativeEngine: e, ids: e.blockIDs, free: e.freeEvents})
 	if err := g.Close(); err != nil {
 		t.Fatal(err)
 	}
-	a.stage(t, "after", nonce)
+	a.stage(t, "after", nonce, nil)
 	fmt.Println("WFP_VIRTUAL_RESTORED")
 }

@@ -124,6 +124,25 @@ def witness(nonce, family):
     require(sorted(seen) == sorted(expected), f'Missing or duplicate IPv{family} witness receipts')
 
 
+def wait_listeners(child):
+    # Windows may publish the connected routes before sing-tun finishes
+    # retrying bind(). Only missing listeners can be transient.
+    expected = {'192.0.2.1', '2001:db8:19::1'}
+    deadline = time.monotonic() + 30
+    while True:
+        require(child.poll() is None, 'Wintun exited before binding')
+        addresses = runtime.powershell(f"""
+            ConvertTo-Json -InputObject @(Get-NetTCPConnection -State Listen |
+              Where-Object OwningProcess -eq {child.pid} | ForEach-Object {{ $_.LocalAddress }})
+        """)
+        require(isinstance(addresses, list) and len(addresses) == len(set(addresses))
+                and set(addresses) <= expected, 'Unexpected Wintun system stack listeners')
+        if set(addresses) == expected:
+            return
+        require(time.monotonic() < deadline, 'Missing Wintun system stack listeners')
+        time.sleep(0.5)
+
+
 def exercise(temp, directory, before, nonce):
     core = temp / 'sing-box-wfp-lab.exe'
     probe = temp / 'velum-wfp-probe.exe'
@@ -140,12 +159,7 @@ def exercise(temp, directory, before, nonce):
         subprocess.run([core, 'check', '-c', path], cwd=directory, check=True, timeout=15)
         with runtime.process([core, 'run', '-c', path], directory) as child:
             index = ready(before, child)
-            listeners = runtime.powershell(f"""
-                ConvertTo-Json -InputObject @(Get-NetTCPConnection -State Listen |
-                  Where-Object OwningProcess -eq {child.pid} | ForEach-Object {{ $_.LocalAddress }})
-            """)
-            require(sorted(listeners) == ['192.0.2.1', '2001:db8:19::1'],
-                    'Unexpected Wintun system stack listeners')
+            wait_listeners(child)
             env = dict(os.environ, VELUM_WFP_VIRTUAL='on-link', VELUM_WFP_VIRTUAL_NONCE=nonce,
                        VELUM_WFP_VIRTUAL_INDEX=str(index))
             result = subprocess.run([probe, '-test.run=^TestHostedVirtualProbe$', '-test.v', '-test.timeout=2m'],
@@ -182,11 +196,13 @@ def run():
         with tempfile.TemporaryDirectory(dir=temp) as directory:
             exercise(temp, Path(directory), before, secrets.token_hex(16))
     finally:
-        check_no_firewall_exceptions()
-        deadline = time.monotonic() + 45
-        while runtime.snapshot(ADAPTER) != before:
-            require(time.monotonic() < deadline, 'Routes, DNS or adapter did not return to baseline')
-            time.sleep(1)
+        try:
+            check_no_firewall_exceptions()
+        finally:
+            deadline = time.monotonic() + 45
+            while runtime.snapshot(ADAPTER) != before:
+                require(time.monotonic() < deadline, 'Routes, DNS or adapter did not return to baseline')
+                time.sleep(1)
     print('WFP_VIRTUAL_WITNESSED_AND_CLEAN')
 
 
