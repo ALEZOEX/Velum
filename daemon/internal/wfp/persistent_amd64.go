@@ -90,10 +90,17 @@ func (p *policy) matchesName(name *uint16) bool {
 	return true
 }
 
+// The probe never publishes a description. Accept either encoding of
+// an absent description without scanning or logging foreign text.
+func hasDescription(d displayData) bool {
+	return d.description != nil && *d.description != 0
+}
+
 func (p *policy) matchesLayer(l *subLayer0) bool {
 	want := p.layer()
 	return l != nil && l.key == want.key && l.flags == persistent && l.provider == nil &&
-		l.weight == want.weight && p.matchesName(l.display.name) && sameBlob(&l.providerData, &want.providerData)
+		l.weight == want.weight && p.matchesName(l.display.name) && !hasDescription(l.display) &&
+		sameBlob(&l.providerData, &want.providerData)
 }
 
 // Diagnose readback at the check that rejected it. Never print the App ID,
@@ -107,6 +114,8 @@ func (p *policy) checkFilter(slot int, f *filter0) error {
 		return errors.New("filterKey mismatch")
 	case !p.matchesName(f.display.name):
 		return errors.New("filter display name mismatch")
+	case hasDescription(f.display):
+		return errors.New("unexpected filter description")
 	case f.layer != want.layer:
 		return errors.New("layerKey mismatch")
 	case f.subLayer != want.subLayer:
