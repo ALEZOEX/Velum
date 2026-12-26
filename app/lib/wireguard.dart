@@ -121,6 +121,26 @@ bool _matchesPeer(String config, InternetAddress address, int port) {
   return matched;
 }
 
+// Go Decode compares the stored authority byte for byte with Profile.Authority.
+// Only the original .conf may use an expanded IP or a zero-padded port.
+String _authority(InternetAddress address, int port) {
+  final bytes = address.rawAddress;
+  var host = InternetAddress.fromRawAddress(bytes).address;
+  if (address.type == InternetAddressType.IPv6) {
+    // Some platforms print IPv4-compatible IPv6 with a dotted suffix.
+    // Go netip keeps these addresses hexadecimal.
+    if (host.contains('.') && bytes.take(12).every((byte) => byte == 0)) {
+      final high = (bytes[12] << 8) | bytes[13];
+      final low = (bytes[14] << 8) | bytes[15];
+      host = high == 0
+          ? '::${low.toRadixString(16)}'
+          : '::${high.toRadixString(16)}:${low.toRadixString(16)}';
+    }
+    host = '[$host]';
+  }
+  return '$host:$port';
+}
+
 // Storage and backup restore must accept the same envelope.
 ({String host, String config}) _readWireGuard(String raw) {
   const invalid = FormatException('Повреждён профиль WireGuard.');
@@ -147,7 +167,9 @@ bool _matchesPeer(String config, InternetAddress address, int port) {
     }
     final address = InternetAddress.tryParse(uri.host);
     final config = decodeProfileFile(bytes);
-    if (address == null || !_matchesPeer(config, address, uri.port)) {
+    if (address == null ||
+        uri.authority != _authority(address, uri.port) ||
+        !_matchesPeer(config, address, uri.port)) {
       throw invalid;
     }
     return (host: uri.host, config: config);
