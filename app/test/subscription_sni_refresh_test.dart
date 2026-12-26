@@ -77,13 +77,13 @@ String _rows(Iterable<int> indices, String address) => jsonEncode([
 void main() {
   for (final rotate in [false, true]) {
     test(
-      'same-name Xray rows keep preferences by SNI (rotate=$rotate)',
+      'same-name Xray rows track preferences by SNI and live VPN by URI (rotate=$rotate)',
       () async {
         final directory = await Directory.systemTemp.createTemp('velum-sni-');
         addTearDown(() => directory.delete(recursive: true));
         final client = VelumClient.android(
           directory: directory,
-          request: (_, _) async => {'state': 'disconnected'},
+          request: (_, _) => fail('Refreshing a feed must not switch the VPN'),
         );
         addTearDown(() async {
           await client.shutdown();
@@ -98,7 +98,9 @@ void main() {
           await client.select(1);
           await client.rename(1, 'Personal');
           await client.toggleFavorite(0);
-          final original = client.profiles[1].id;
+          final original = client.profiles[1];
+          client.state = 'running';
+          client.status['activeProfile'] = original.fingerprint;
 
           void check(int count) {
             expect(client.profiles, hasLength(count));
@@ -106,7 +108,10 @@ void main() {
             expect(selected.sni, 'front-1.invalid');
             expect(selected.name, 'Personal');
             expect(selected.server, next);
-            expect(selected.id, rotate ? isNot(original) : original);
+            expect(selected.id, rotate ? isNot(original.id) : original.id);
+            expect(client.running, isTrue);
+            expect(client.activeProfile, original.fingerprint);
+            expect(client.activeProfileMismatch, rotate);
             expect(
               client.profiles.where((p) => p.favorite).single.sni,
               'front-0.invalid',
@@ -127,6 +132,17 @@ void main() {
           expect(review.shrinks, isTrue);
           await review.apply();
           check(2);
+
+          // Even the original IP and label cannot identify a different SNI.
+          body = _rows([2, 0], first);
+          await client.updateSubscription(id);
+          expect(
+            client.profiles.map((p) => p.sni),
+            isNot(contains(original.sni)),
+          );
+          expect(client.running, isTrue);
+          expect(client.activeProfile, original.fingerprint);
+          expect(client.activeProfileMismatch, isTrue);
         }, createHttpClient: (_) => _Http(body));
       },
     );
