@@ -589,51 +589,55 @@ class _ArenaServersState extends State<ArenaServers> {
         Row(
           children: [
             Expanded(
-              child: InkWell(
-                onTap: () => setState(() {
-                  if (!folded.add(group.$1)) {
-                    folded.remove(group.$1);
-                  }
-                }),
-                child: Row(
-                  children: [
-                    ArenaGlyph(
-                      closed ? 'ChevronRight' : 'ChevronDown',
-                      size: 16,
-                      color: colors.secondary,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        group.$2,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
+              child: Semantics(
+                button: true,
+                expanded: !closed,
+                child: InkWell(
+                  onTap: () => setState(() {
+                    if (!folded.add(group.$1)) {
+                      folded.remove(group.$1);
+                    }
+                  }),
+                  child: Row(
+                    children: [
+                      ArenaGlyph(
+                        closed ? 'ChevronRight' : 'ChevronDown',
+                        size: 16,
+                        color: colors.secondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          group.$2,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      height: 20,
-                      constraints: const BoxConstraints(minWidth: 20),
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: colors.primary.withValues(alpha: .18),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(
-                        '${group.$3.length}',
-                        style: TextStyle(
-                          color: colors.primary,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
+                      const SizedBox(width: 8),
+                      Container(
+                        height: 20,
+                        constraints: const BoxConstraints(minWidth: 20),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: colors.primary.withValues(alpha: .18),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          '${group.$3.length}',
+                          style: TextStyle(
+                            color: colors.primary,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -780,7 +784,8 @@ class _ArenaServersState extends State<ArenaServers> {
       _ => colors.primary,
     };
     final info = _details(profile);
-    return Container(
+    final selectable = !client.profileSelectionLocked && !chosen;
+    final row = Container(
       height: 64,
       decoration: BoxDecoration(
         gradient: chosen
@@ -803,9 +808,7 @@ class _ArenaServersState extends State<ArenaServers> {
         type: MaterialType.transparency,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: client.profileSelectionLocked || chosen
-              ? null
-              : () => _activate(profile),
+          onTap: selectable ? () => _activate(profile) : null,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
@@ -947,6 +950,12 @@ class _ArenaServersState extends State<ArenaServers> {
           ),
         ),
       ),
+    );
+    return Semantics(
+      button: true,
+      selected: chosen,
+      enabled: selectable,
+      child: row,
     );
   }
 
