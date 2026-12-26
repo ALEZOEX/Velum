@@ -25,7 +25,8 @@ class DNSOverlapTest(unittest.TestCase):
                 lab.main(command[command.index('--isolated'):])
                 self.assertTrue(isolated.call_args.kwargs['dns_overlap'])
 
-    def exercise(self, *, changed_port=False, wrong_id=False, expire_a=True, lost=False):
+    def exercise(self, *, changed_port=False, wrong_id=False, expire_a=True, lost=False,
+                 suffix='', log_at=10, reply_delay=0, record=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -64,17 +65,23 @@ class DNSOverlapTest(unittest.TestCase):
                 return {'state': 'disconnected'}
             self.assertEqual(path, 'logs')
             self.assertFalse(release.exists())
-            name = 'a' if expire_a and now >= 10 else 'b'
-            return {'entries': [{'message': f'dns: exchange failed for overlap-{name}.velum.test. IN A: context deadline exceeded'}]}
+            name = 'a' if expire_a and now >= log_at else 'b'
+            question = f'overlap-{name}.velum.test.{suffix} IN A'
+            return {'entries': [{'message': f'dns: exchange failed for {question}: context deadline exceeded'}]}
 
         def reply(_):
             self.assertTrue(release.exists())
             self.assertGreaterEqual(now, 10)
             self.assertLess(now, 15)
+            self.assertLessEqual(b.settimeout.call_args.args[0], 15 - now)
+            advance(reply_delay)
             if lost:
                 raise lab.socket.timeout
             data, _ = peer.sendto.call_args.args
             self.assertEqual(data[:2], b'02')
+            if record is not None:
+                offset = len(lab.overlap_query('b'))
+                data = data[:offset] + record(data[offset:])
             return (b'Va' if wrong_id else b'Vb') + data[2:], ('192.0.2.53', 53)
 
         a.sendto.side_effect = b.sendto.side_effect = forward
@@ -88,6 +95,21 @@ class DNSOverlapTest(unittest.TestCase):
 
     def test_answer_after_first_deadline(self):
         self.exercise()
+
+    def test_suffix_match_does_not_release_b(self):
+        with self.assertRaises(TimeoutError):
+            self.exercise(suffix='example.')
+
+    def test_log_delay_does_not_extend_b_deadline(self):
+        with self.assertRaisesRegex(AssertionError, 'B deadline'):
+            self.exercise(log_at=12, reply_delay=4)
+
+    def test_missing_resource_record_rejected(self):
+        with self.assertRaisesRegex(AssertionError, 'A record'):
+            self.exercise(record=lambda rr: rr[-4:])
+
+    def test_uncompressed_owner_accepted(self):
+        self.exercise(record=lambda rr: lab.overlap_query('b')[12:-4] + rr[2:])
 
     def test_rejects_reopened_upstream(self):
         with self.assertRaisesRegex(AssertionError, 'one upstream UDP socket'):
