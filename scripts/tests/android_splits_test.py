@@ -29,21 +29,27 @@ class AndroidSplitsTest(unittest.TestCase):
             tool.write_text('#!/bin/bash\nset -eu\n' + body + '\n')
             tool.chmod(0o700)
 
-        for abi, machine, offset in [('arm64-v8a', 183, 2000), ('x86_64', 62, 4000)]:
+        for abi, offset in [('arm64-v8a', 2000), ('x86_64', 4000)]:
             for label, base in [('new', 20000), ('old', 10000)]:
                 apk = self.root / f'{label}-{abi}.apk'
-                header = struct.pack('<7s9xHH44x', b'\x7fELF\x02\x01\x01', 3, machine)
-                with zipfile.ZipFile(apk, 'w') as archive:
-                    archive.writestr('AndroidManifest.xml', b'manifest')
-                    archive.writestr('classes.dex', b'dex')
-                    for lib in ('libapp.so', 'libflutter.so', 'libvelum.so'):
-                        archive.writestr(f'lib/{abi}/{lib}', header)
+                self.write_apk(apk, [abi])
                 apk.with_suffix('.apk.badging').write_text(
                     f"package: name='app.velum' versionCode='{base + offset}' versionName='{label}' platformBuildVersionName='16'\n"
                     f"native-code: '{abi}'\n")
                 apk.with_suffix('.apk.signature').write_text(CERT)
         self.args = ['20000', 'new', 'new-arm64-v8a.apk', 'new-x86_64.apk']
         self.previous = ['--previous', 'old-arm64-v8a.apk', 'old-x86_64.apk']
+
+    def write_apk(self, apk, abis, lab=False):
+        with zipfile.ZipFile(apk, 'w') as archive:
+            archive.writestr('AndroidManifest.xml', b'manifest')
+            archive.writestr('classes.dex', b'dex')
+            for abi in abis:
+                machine = {'arm64-v8a': 183, 'x86_64': 62}[abi]
+                header = struct.pack('<7s9xHH44x', b'\x7fELF\x02\x01\x01', 3, machine)
+                for lib in ('libapp.so', 'libflutter.so', 'libvelum.so'):
+                    marker = b'velum-hy2-lab-ca.pem' if lab and lib == 'libvelum.so' else b''
+                    archive.writestr(f'lib/{abi}/{lib}', header + marker)
 
     def check(self, *extra, status=0):
         result = subprocess.run(['bash', CHECK, *self.args, *extra], cwd=self.root, capture_output=True,
@@ -71,6 +77,23 @@ class AndroidSplitsTest(unittest.TestCase):
         with zipfile.ZipFile(self.root / self.args[3], 'a') as archive:
             archive.writestr('assets/config', b'velum-hy2-lab-ca.pem')
         self.check(*self.previous, status=1)
+
+    def test_alpha6_signed_upgrade_rejects_relabelled_lab_or_wrong_signer(self):
+        self.args[1] = '0.1.0-alpha.6'
+        for name in self.args[2:]:
+            path = self.root / (name + '.badging')
+            path.write_text(path.read_text().replace("versionName='new'", f"versionName='{self.args[1]}'"))
+        self.check()
+        self.check(*self.previous)
+        signature = self.root / (self.args[3] + '.signature')
+        signature.write_text(CERT.replace('ab', 'cd'))
+        self.check(*self.previous, status=1)
+        signature.write_text(CERT)
+        for name in (self.args[3], self.previous[2]):
+            with self.subTest(apk=name):
+                self.write_apk(self.root / name, ['x86_64'], lab=True)
+                self.check(*self.previous, status=1)
+                self.write_apk(self.root / name, ['x86_64'])
 
     def test_previous_requires_both_abis_in_order(self):
         self.check(*self.previous[:-1], status=2)
@@ -102,6 +125,9 @@ class AndroidSplitsTest(unittest.TestCase):
 
     def test_previous_universal_must_match_both_splits(self):
         args = [*self.previous, '--previous-universal', 'universal.apk']
+        apk = self.root / 'universal.apk'
+        abis = ['arm64-v8a', 'x86_64']
+        self.write_apk(apk, abis)
         badging = self.root / 'universal.apk.badging'
         info = ("package: name='app.velum' versionCode='1006' versionName='legacy'\n"
                 "native-code: 'arm64-v8a' 'x86_64'\n")
@@ -109,6 +135,9 @@ class AndroidSplitsTest(unittest.TestCase):
         signature.write_text(CERT)
         badging.write_text(info)
         self.check(*args)
+        self.write_apk(apk, abis, lab=True)
+        self.check(*args, status=1)
+        self.write_apk(apk, abis)
         for bad in [info.replace('1006', '22000'), info.replace(" 'x86_64'", '')]:
             badging.write_text(bad)
             self.check(*args, status=1)
