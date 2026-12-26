@@ -334,8 +334,17 @@ def counters():
     return {row[0].rstrip(':'): (int(row[1]), int(row[9])) for row in rows}
 
 
-def cellular_cycle(nonce, *, traffic=None, xhttp=None):
+def require_hspa():
+    require(shell('getprop gsm.sim.state').strip() in (b'READY', b'LOADED')
+            and shell('getprop gsm.network.type').strip() == b'HSPA',
+            'Expected an active HSPA modem on the disposable AVD')
+
+
+def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False):
     require(traffic is None or xhttp is None, 'Conflicting handover probes')
+    require(not hspa or traffic is not None, 'HSPA handover requires the WireGuard traffic probe')
+    strict = xhttp is not None or hspa
+    protocol = 'WireGuard' if hspa else 'XHTTP'
     emulator()
     original = uplinks()
     require(all(key in original for key in ('VPN', 'MOBILE', 'WIFI')),
@@ -348,17 +357,19 @@ def cellular_cycle(nonce, *, traffic=None, xhttp=None):
         deadline = time.monotonic() + 35
         while time.monotonic() < deadline:
             status = uplinks()
-            if xhttp is not None:
+            if strict:
                 require(status.get('VPN') == original['VPN'] and tunnels() == [original_tun],
-                        'VPN or TUN changed during XHTTP handover')
+                        f'VPN or TUN changed during {protocol} handover')
             if (transport in status and status.get('under') == '[' + status[transport] + ']'
-                    and (xhttp is None or transport != 'MOBILE' or 'WIFI' not in status)):
+                    and (not strict or transport != 'MOBILE' or 'WIFI' not in status)):
                 break
             time.sleep(1)
         else:
             raise Failure('No VPN handover to ' + transport)
         require(status['VPN'] == original['VPN'], 'VPN network changed during handover')
         expect_tunnels(1)
+        if hspa:
+            require_hspa()
         before = counters()
         if xhttp is not None:
             for address in (IPV4, IPV6):
@@ -371,11 +382,14 @@ def cellular_cycle(nonce, *, traffic=None, xhttp=None):
         after = counters()
         if xhttp is not None:
             expect_xhttp_active(*xhttp, interface=interface)
+        if hspa:
+            require_hspa()
+        if strict:
             current = uplinks()
             require(tunnels() == [original_tun] and current.get('VPN') == original['VPN']
                     and current.get(transport) == status[transport] and current.get('under') == status['under']
                     and (transport != 'MOBILE' or 'WIFI' not in current),
-                    'VPN, TUN or uplink changed during XHTTP traffic')
+                    f'VPN, TUN or uplink changed during {protocol} traffic')
         for name in (interface, tunnel):
             require(all(a > b for a, b in zip(after[name], before[name])),
                     'No bidirectional traffic on ' + name)
