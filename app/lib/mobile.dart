@@ -10,6 +10,7 @@ import 'arena_orb.dart';
 import 'arena_style.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
+import 'mobile_favorites.dart';
 import 'mobile_servers.dart';
 import 'mobile_settings.dart';
 import 'mobile_profile_info.dart';
@@ -285,6 +286,31 @@ class _ConnectionState extends State<_Connection> {
   VelumClient get client => widget.client;
   Timer? _doubleTap;
 
+  void guardDoubleTap() {
+    _doubleTap?.cancel();
+    _doubleTap = Timer(kDoubleTapTimeout, () => _doubleTap = null);
+  }
+
+  Future<void> pickFavorite() async {
+    if (client.profileSelectionLocked || _doubleTap != null) return;
+    final profile = await showFavoriteServers(context, client);
+    if (!mounted || profile == null || client.profileSelectionLocked) return;
+    guardDoubleTap();
+    // A subscription update can replace a profile while its details are open.
+    final index = client.indexOf(profile);
+    if (index < 0 ||
+        client.profiles[index].uri != profile.uri ||
+        !client.profiles[index].favorite ||
+        index == client.selected && !client.activeProfileMismatch) {
+      return;
+    }
+    await runMobileAction(
+      context,
+      () => client.activateProfile(index),
+      command: client.running ? client : null,
+    );
+  }
+
   Future<void> pickServer() async {
     if (client.profileSelectionLocked || client.profiles.isEmpty) {
       widget.onServers();
@@ -406,7 +432,7 @@ class _ConnectionState extends State<_Connection> {
           if (client.busy || client.state != state || _doubleTap != null) {
             return;
           }
-          _doubleTap = Timer(kDoubleTapTimeout, () => _doubleTap = null);
+          guardDoubleTap();
           if (offline) {
             client.refresh();
           } else if (needsProfile) {
@@ -562,7 +588,7 @@ class _ConnectionState extends State<_Connection> {
         ],
       ],
     );
-    return LayoutBuilder(
+    final connection = LayoutBuilder(
       builder: (context, box) {
         final split =
             box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
@@ -602,6 +628,21 @@ class _ConnectionState extends State<_Connection> {
           ),
         );
       },
+    );
+    return Column(
+      children: [
+        Expanded(child: connection),
+        if (client.profiles.any((p) => p.favorite))
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(160, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            ),
+            onPressed: client.profileSelectionLocked ? null : pickFavorite,
+            icon: const Icon(Icons.star, size: 20),
+            label: const Text('Избранное'),
+          ),
+      ],
     );
   }
 }
