@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/widgets.dart' show StringCharacters;
+import 'package:characters/characters.dart' show StringCharacters;
 
 import 'models.dart' show Profile, stableId;
 
