@@ -48,6 +48,7 @@ type service struct {
 	lifecycle                                            chan struct{}
 	shutdownComplete                                     bool
 	controlGeneration                                    uint64
+	checkGeneration                                      uint64
 	controlCancel                                        context.CancelFunc
 	closing                                              bool
 	statusOnce                                           sync.Once
@@ -606,7 +607,12 @@ func coreRequest(parent context.Context, address, secret, path string, target an
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+secret)
-	client := http.Client{Transport: &http.Transport{Proxy: nil, ResponseHeaderTimeout: 9 * time.Second}, Timeout: 10 * time.Second}
+	client := http.Client{
+		Transport: &http.Transport{Proxy: nil, ResponseHeaderTimeout: 9 * time.Second},
+		Timeout:   10 * time.Second,
+		// The authenticated core API must never redirect us to a direct URL.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	defer client.CloseIdleConnections()
 	response, err := client.Do(req)
 	if err != nil {
@@ -655,27 +661,38 @@ func (s *service) refreshStatsContext(ctx context.Context) {
 	s.sampleAt = now
 	s.publishStatusLocked()
 }
-func (s *service) check() error { return s.checkContext(context.Background()) }
-func (s *service) checkContext(ctx context.Context) error {
+func (s *service) check() error {
+	_, err := s.checkContext(context.Background())
+	return err
+}
+func (s *service) checkContext(ctx context.Context) ([]byte, error) {
 	s.mu.Lock()
 	if s.state != "running" {
 		s.mu.Unlock()
-		return errors.New("Сначала подключите сервер")
+		return nil, errors.New("Сначала подключите сервер")
+	}
+	if s.closing || s.controlCancel != nil || ctx.Err() != nil {
+		s.mu.Unlock()
+		return nil, context.Canceled
 	}
 	if failure := s.deadCoreLocked(); failure != "" {
 		s.publishStatusLocked()
 		s.mu.Unlock()
-		return errors.New(failure)
+		return nil, errors.New(failure)
 	}
+	pin := s.endpoint
 	var healthEpoch uint64
-	if pin := s.endpoint; pin != nil {
+	if pin != nil {
 		if pin.NeedsReconnect {
 			err := errors.New(pin.Message)
 			s.mu.Unlock()
-			return err
+			return nil, err
 		}
 		healthEpoch = pin.healthEpoch
 	}
+	// A later check supersedes this one even when it fails on the same core.
+	s.checkGeneration++
+	generation, control := s.checkGeneration, s.controlGeneration
 	s.verified = false
 	s.latencyMs = nil
 	address, secret := s.apiAddress, s.apiSecret
@@ -697,33 +714,34 @@ func (s *service) checkContext(ctx context.Context) error {
 	}()
 	defer func() { cancel(); <-watchDone }()
 	var result struct {
-		Delay int64 `json:"delay"`
+		Delay *int64 `json:"delay"`
 	}
 	err := coreRequest(checkCtx, address, secret, "/proxies/proxy/delay?timeout=8000&url="+url.QueryEscape("https://example.com"), &result)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state != "running" || s.apiSecret != secret || ctx.Err() != nil {
-		return context.Canceled
+	if !s.controlCurrentLocked(control) || s.checkGeneration != generation || ctx.Err() != nil ||
+		s.state != "running" || s.apiSecret != secret || s.apiAddress != address ||
+		s.endpoint != pin || pin != nil && pin.healthEpoch != healthEpoch {
+		return nil, context.Canceled
 	}
 	if failure := s.deadCoreLocked(); failure != "" {
 		s.verified, s.latencyMs = false, nil
 		s.publishStatusLocked()
-		return errors.New(failure)
+		return nil, errors.New(failure)
 	}
-	if pin := s.endpoint; pin != nil && pin.healthEpoch != healthEpoch {
-		return context.Canceled
-	}
-	defer s.publishStatusLocked()
-	if err != nil {
+	if err != nil || result.Delay == nil || *result.Delay < 0 {
 		s.lastError = "Проверка HTTPS через выбранный сервер не прошла"
 		s.logs.add("error", s.lastError)
-		return errors.New(s.lastError)
+		s.publishStatusLocked()
+		return nil, errors.New(s.lastError)
 	}
 	s.verified = true
-	s.latencyMs = &result.Delay
+	s.latencyMs = result.Delay
 	s.lastError = ""
 	s.logs.add("info", "HTTPS через выбранный сервер проверен")
-	return nil
+	// Capture the checked session before releasing the lock to a replacement.
+	s.publishStatusLocked()
+	return s.statusCache.Load().([]byte), nil
 }
 func (s *service) deadCoreLocked() string {
 	if s.xrayCmd != nil {
@@ -885,7 +903,7 @@ func (s *service) statusView() map[string]any {
 	if failure := s.deadCoreLocked(); state == "running" && failure != "" {
 		state, verified, latency, message = "error", false, nil, failure
 	}
-	if state != "running" {
+	if state != "running" || !verified {
 		verified, latency = false, nil
 	}
 	engineState := "stopped"
@@ -987,10 +1005,10 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" && r.URL.Path == "/v1/check" {
 		s.ensureStatusCache()
-		if err := s.checkContext(r.Context()); err != nil {
+		if snapshot, err := s.checkContext(r.Context()); err != nil {
 			s.writeControlError(w, err)
 		} else {
-			s.writeStatus(w)
+			_, _ = w.Write(snapshot)
 		}
 		return
 	}
