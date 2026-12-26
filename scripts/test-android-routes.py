@@ -6,7 +6,8 @@ python3 -IB scripts/test-android-routes.py --disposable --apk app-debug.apk --nd
 Add --geo-dir /absolute/cache for the pinned geoip:ru and geosite:epicgames
 SHA256.json files. GeoIP probes use numeric TUN destinations in the isolated lab only.
 IPv4 direct is required. IPv6 direct is reported separately when the AVD
-has no working fec0::2 alias to host ::1 before the VPN starts.
+has no working fec0::2 alias to host ::1 before the VPN starts. Add
+--require-ipv6-direct on a dual-stack lab to make that an explicit failure.
 Discard the AVD on any exit. No existing profile or external resolver is used.
 """
 import argparse
@@ -185,7 +186,13 @@ def direct_probe(snapshot, address, marker, *, preflight=False, port=18080):
     if preflight and port == 18080 and address == 'fec0::2' and raw == b'UNREACHABLE\n':
         print('UNVERIFIED direct IPv6: no TCP path to fec0::2 before VPN', flush=True)
         return False
-    require(raw == b'DATA\n' + marker + data, 'Missing direct sink response from ' + address)
+    if raw != b'DATA\n' + marker + data:
+        # Report only client outcomes. A mismatched response may be arbitrary
+        # binary data and must not go into the shared CI log.
+        outcome = {b'UNREACHABLE\n': 'unreachable', b'EOF\n': 'EOF',
+                   b'RESET\n': 'reset'}.get(raw, 'wrong payload')
+        phase = 'before VPN' if preflight else 'during VPN'
+        raise LAB['Failure'](f'Missing direct sink response from {address} port {port} {phase}: {outcome}')
     print('PASS TCP', address, port, 'before VPN' if preflight else 'direct', flush=True)
     return True
 
@@ -375,6 +382,8 @@ def run(args):
                         direct_probe(snapshot, address, deny.marker, preflight=True, port=18081)
                         deny.accepted.clear()
                         blocked.append(deny)
+                if args.require_ipv6_direct:
+                    require('fec0::2' in sinks, 'This run requires a direct IPv6 control')
                 for rules in (False, True):
                     phase(snapshot, peer['DOMAINS'], rules, sinks, geo=geo)
             require(not any(server.accepted.is_set() for server in blocked),
@@ -397,6 +406,8 @@ if __name__ == '__main__':
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--ndk', type=Path, required=True)
     parser.add_argument('--geo-dir', type=Path, help='absolute offline cache for GeoIP and GeoSite packet tests')
+    parser.add_argument('--require-ipv6-direct', action='store_true',
+                        help='fail if the pre-VPN IPv6 control fails to reach the isolated TCP sink')
     signal.signal(signal.SIGTERM, LAB['interrupt'])
     try:
         run(parser.parse_args())

@@ -263,9 +263,18 @@ class RoutesTest(unittest.TestCase):
         with patch.object(routes, 'exchange', side_effect=Failure('adb failed')), self.assertRaises(Failure):
             routes.direct_probe(Counter, 'fec0::2', b'v6:', preflight=True)
 
+    def test_direct_failure_reports_phase_and_port_without_returning_data(self):
+        for data, reason in [(b'UNREACHABLE\n', 'unreachable'), (b'EOF\n', 'EOF'),
+                             (b'RESET\n', 'reset'), (b'DATA\nprivate', 'wrong payload')]:
+            with patch.object(routes, 'exchange', return_value=data):
+                with self.assertRaisesRegex(Failure, f'port 18081 before VPN: {reason}$') as error:
+                    routes.direct_probe(Counter, '10.0.2.2', b'v4:', preflight=True, port=18081)
+                self.assertNotIn('private', str(error.exception))
+
     def test_direct_accept_on_blocked_port_fails_even_after_eof(self):
         adb = Mock(return_value=b'Success\n')
-        args = SimpleNamespace(disposable=True, apk=Path(__file__), ndk=Path('.'), geo_dir=None)
+        args = SimpleNamespace(disposable=True, apk=Path(__file__), ndk=Path('.'),
+                               geo_dir=None, require_ipv6_direct=True)
         blocked = []
 
         def sink(address, isolated, port=18080):
@@ -288,10 +297,13 @@ class RoutesTest(unittest.TestCase):
               patch.object(routes.runpy, 'run_path', return_value=peer),
               patch.object(routes.subprocess, 'run'),
               patch.object(routes, 'direct_sink', sink),
-              patch.object(routes, 'direct_probe', return_value=True),
-              patch.object(routes, 'phase', phase),
-              self.assertRaisesRegex(Failure, 'blocked port')):
-            routes.run(args)
+              patch.object(routes, 'direct_probe', return_value=True) as probe,
+              patch.object(routes, 'phase', phase)):
+            with self.assertRaisesRegex(Failure, 'blocked port'):
+                routes.run(args)
+            probe.side_effect = lambda _, address, *a, **k: address != 'fec0::2'
+            with self.assertRaisesRegex(Failure, 'requires a direct IPv6 control'):
+                routes.run(args)
         self.assertEqual(peer['TARGETS'], set(SINKS))
         adb.assert_called_with('uninstall', 'app.velum', timeout=45)
 
