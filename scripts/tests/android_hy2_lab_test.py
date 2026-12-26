@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 def load(name):
@@ -61,7 +61,8 @@ class HysteriaLabTest(unittest.TestCase):
         changes = [{'control_pem': ca}, {'ca_pem': ca + ca}, {'ca_pem': 'not a certificate'},
                    {'hy2': self.profiles['hy2'].replace('localhost', 'other')},
                    {'hy2': self.profiles['hy2'].replace('10.0.2.2', '192.0.2.1')},
-                   {'nonce': self.profiles['hy2_nonce']}]
+                   {'nonce': self.profiles['hy2_nonce']}, {'hy2_nonce': None},
+                   {'hy2_nonce': 'hy2-' + 'a' * 31}, {'hy2_nonce': 'hy2-' + 'g' * 32}]
         for changeset in changes:
             path = self.folder / 'invalid.json'
             path.write_text(json.dumps({**self.profiles, **changeset}))
@@ -98,6 +99,63 @@ class HysteriaLabTest(unittest.TestCase):
                 child.stdout = io.BytesIO(output)
                 with self.assertRaises(vpn.Failure):
                     vpn.http(vpn.IPV4, self.profiles['hy2_nonce'].encode(), wrong_ca=control)
+
+    def test_hy2_handover_requires_explicit_lab_and_exclusive_cycle(self):
+        base = ['--disposable', '--apk', 'lab.apk']
+        fixture = ['--transports', 'profiles.json']
+        flag = ['--hy2-cellular-cycle']
+        lab = fixture + ['--hy2']
+        for extra in (fixture, ['--hy2'], ['--xhttp', 'other.json', '--hy2'],
+                      lab + ['--wifi-cycle'], lab + ['--cellular-cycle']):
+            with self.subTest(extra=extra), patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit) as error:
+                vpn.parse_options(base + extra + flag)
+            self.assertEqual(error.exception.code, 2)
+        for extra in ([], ['--cellular-cycle'], flag):
+            _, args = vpn.parse_options(base + lab + extra)
+            self.assertEqual(args.hy2_cellular_cycle, extra == flag)
+            self.assertEqual(args.cellular_cycle, extra == ['--cellular-cycle'])
+
+    def test_handover_only_after_both_control_probes_and_trusted_recovery(self):
+        expected = self.profiles['hy2_nonce'].encode()
+        lab = (b'ca', b'control', expected)
+        wifi = dict(WIFI='1', MOBILE='2', VPN='3', under='[1]')
+        mobile = dict(MOBILE='2', VPN='3', under='[2]')
+        counts = [dict.fromkeys(('tun0', 'wlan0', 'eth0'), (i, i)) for i in range(6)]
+        for cellular in (False, True):
+            events = []
+
+            def shell(command, *, data=None):
+                events.append(data if data else command)
+
+            def http(address, nonce, *, wrong_ca=False):
+                events.append((address, nonce, wrong_ca))
+
+            with self.subTest(cellular=cellular), patch.object(vpn, 'shell', shell), \
+                    patch.object(vpn, 'switch', events.append), patch.object(vpn, 'active'), \
+                    patch.object(vpn, 'tunnels', return_value=[b'tun0']), patch.object(vpn, 'expect_tunnels'), \
+                    patch.object(vpn, 'http', http), patch.object(vpn, 'emulator'), patch('builtins.print'), \
+                    patch.object(vpn, 'uplinks', side_effect=[wifi] * 3 + [mobile] * 2 + [wifi] * 2), \
+                    patch.object(vpn, 'counters', side_effect=counts):
+                vpn.exercise_hy2(lab, b'vision', cellular=cellular)
+            good = [(vpn.IPV4, expected, False), (vpn.IPV6, expected, False)]
+            bad = [(vpn.IPV4, expected, True), (vpn.IPV6, expected, True)]
+            vision = ['Vision', (vpn.IPV4, b'vision', False)]
+            trusted = [b'ca', 'VelumHY2'] + good
+            controls = trusted + vision + [b'control', 'VelumHY2'] + bad + vision + trusted
+            cycle = good + ['svc wifi disable'] + good + ['svc wifi enable'] + good
+            self.assertEqual(events, controls + (cycle if cellular else []))
+
+    def test_changed_vpn_during_mobile_traffic_fails_and_restores_wifi(self):
+        wifi = dict(WIFI='1', MOBILE='2', VPN='3', under='[1]')
+        mobile = dict(MOBILE='2', VPN='3', under='[2]')
+        counts = [dict.fromkeys(('tun0', 'wlan0', 'eth0'), (i, i)) for i in range(4)]
+        with patch.object(vpn, 'shell') as shell, patch.object(vpn, 'emulator'), patch('builtins.print'), \
+                patch.object(vpn, 'tunnels', return_value=[b'tun0']), patch.object(vpn, 'expect_tunnels'), \
+                patch.object(vpn, 'counters', side_effect=counts), patch.object(vpn, 'http'), \
+                patch.object(vpn, 'uplinks', side_effect=[wifi] * 3 + [mobile, dict(mobile, VPN='4')]):
+            with self.assertRaisesRegex(vpn.Failure, 'changed during Hysteria2 traffic'):
+                vpn.cellular_cycle(self.profiles['hy2_nonce'].encode(), hy2=True)
+        self.assertEqual(shell.call_args_list, [call('svc wifi disable'), call('svc wifi enable')])
 
     def test_overlay_leaves_ordinary_source_intact(self):
         root = self.folder / 'build'

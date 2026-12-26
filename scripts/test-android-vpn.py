@@ -132,8 +132,11 @@ def profiles(transports, hy2=False, xhttp=None):
             uri = fixture['hy2']
             require(re.fullmatch(r'hy2://[a-f0-9]{40}@10\.0\.2\.2:19443\?sni=localhost', uri),
                     'Expected the local Hysteria2 fixture')
-            expected = fixture['hy2_nonce'].encode('ascii')
-            require(re.fullmatch(rb'hy2-[a-f0-9]{32}', expected) and expected not in (NONCE, nonce),
+            token = fixture.get('hy2_nonce')
+            require(isinstance(token, str) and re.fullmatch(r'hy2-[a-f0-9]{32}', token),
+                    'Expected a Hysteria2 fixture nonce')
+            expected = token.encode('ascii')
+            require(expected not in (NONCE, nonce),
                     'Hysteria2 must have its own HTTP response')
             ca, control = lab_ca(fixture['ca_pem']), lab_ca(fixture['control_pem'])
             require(ca != control, 'Expected distinct test roots')
@@ -340,11 +343,11 @@ def require_hspa():
             'Expected an active HSPA modem on the disposable AVD')
 
 
-def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False):
-    require(traffic is None or xhttp is None, 'Conflicting handover probes')
+def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False):
+    require(sum((traffic is not None, xhttp is not None, hy2)) <= 1, 'Conflicting handover probes')
     require(not hspa or traffic is not None, 'HSPA handover requires the WireGuard traffic probe')
-    strict = xhttp is not None or hspa
-    protocol = 'WireGuard' if hspa else 'XHTTP'
+    strict = xhttp is not None or hspa or hy2
+    protocol = 'WireGuard' if hspa else 'Hysteria2' if hy2 else 'XHTTP'
     emulator()
     original = uplinks()
     require(all(key in original for key in ('VPN', 'MOBILE', 'WIFI')),
@@ -405,7 +408,7 @@ def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False):
     probe('WIFI', 'wlan0')
 
 
-def exercise_hy2(lab, vision_nonce):
+def exercise_hy2(lab, vision_nonce, *, cellular=False):
     ca, control, expected = lab
     original = tunnels()
     # A fresh service session reads the new root on every profile change.
@@ -422,6 +425,11 @@ def exercise_hy2(lab, vision_nonce):
         for address in (IPV4, IPV6):
             http(address, expected, wrong_ca=root == control)
     print('PASS Hysteria2 trusted CA, unrelated CA and recovery', flush=True)
+    if cellular:
+        # Keep the recovered session on the trusted root throughout both transitions.
+        cellular_cycle(expected, hy2=True)
+        require(tunnels() == original, 'TUN changed during Hysteria2 handover')
+        print('PASS Hysteria2 dual-stack HTTP over Wi-Fi, mobile and Wi-Fi', flush=True)
 
 
 def app_tcp(uid, *, interface=None):
@@ -516,7 +524,7 @@ def exercise_xhttp(nonce, *, cellular=False):
     return uid, baseline
 
 
-def exercise(vision, nonce, wifi, cellular, lab, xhttp=False):
+def exercise(vision, nonce, wifi, cellular, lab, xhttp=False, *, hy2_cellular=False):
     tap(wait_ui('Подключить VPN', 'VelumLab'))
     tap(wait_ui('Connection request', resource='android:id/button2', system=True))
     wait_ui('Android не разрешил подключение VPN.', 'Подключить VPN')
@@ -552,7 +560,7 @@ def exercise(vision, nonce, wifi, cellular, lab, xhttp=False):
     if cellular and not xhttp:
         cellular_cycle(nonce)
     if lab:
-        exercise_hy2(lab, nonce)
+        exercise_hy2(lab, nonce, cellular=hy2_cellular)
     if xhttp:
         uid, baseline = exercise_xhttp(nonce, cellular=cellular)
     tap(wait_ui('Отключить VPN'))
@@ -589,7 +597,7 @@ def run(args):
               data=payload)
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
         exercise(args.transports is not None, nonce, args.wifi_cycle, args.cellular_cycle, lab,
-                 xhttp=args.xhttp is not None)
+                 xhttp=args.xhttp is not None, hy2_cellular=getattr(args, 'hy2_cellular_cycle', False))
     finally:
         emulator()
         try:
@@ -605,7 +613,7 @@ def interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-if __name__ == '__main__':
+def parse_options(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True,
                         help='confirm that VelumLab on emulator-5560 is disposable')
@@ -619,7 +627,16 @@ if __name__ == '__main__':
                         help='exercise a Wi-Fi-only outage inside the isolated emulator')
     change.add_argument('--cellular-cycle', action='store_true',
                         help='exercise Wi-Fi to cellular and back on the Android 14 AVD')
-    options = parser.parse_args()
+    change.add_argument('--hy2-cellular-cycle', action='store_true',
+                        help='exercise Wi-Fi to cellular and back after --hy2 trusted CA recovery')
+    options = parser.parse_args(argv)
+    if options.hy2_cellular_cycle and not (options.hy2 and options.transports):
+        parser.error('--hy2-cellular-cycle requires --hy2 and --transports')
+    return parser, options
+
+
+if __name__ == '__main__':
+    parser, options = parse_options(sys.argv[1:])
     signal.signal(signal.SIGTERM, interrupt)
     try:
         run(options)
