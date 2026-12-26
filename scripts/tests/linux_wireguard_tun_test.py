@@ -3,9 +3,10 @@
 import contextlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 script = Path(__file__).resolve().parents[1] / "test-linux-wireguard-tun.py"
@@ -47,6 +48,78 @@ class WireGuardLabTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 lab.main(["isolated", "--cycles", "3"])
             run.assert_not_called()
+
+    def test_path_counters_refuse_host_and_changed_peer_before_nft(self):
+        peer = Mock(pid=42)
+        peer.poll.return_value = None
+        with patch.dict(lab.os.environ, {}, clear=True), patch.object(lab.subprocess, "run") as run:
+            for install in (False, True):
+                with self.assertRaises(RuntimeError):
+                    lab.path_counts(peer, "peer", install=install)
+                with patch.dict(lab.lab, require_isolation=Mock()):
+                    for actual in ("client", "reused"):
+                        with patch.object(lab.os, "readlink", return_value=actual), self.assertRaises(AssertionError):
+                            lab.path_counts(peer, "client" if actual == "client" else "peer", install=install)
+            run.assert_not_called()
+
+    def test_path_counters_follow_outer_links_and_loopback_origin_without_verdicts(self):
+        peer = Mock(pid=42)
+        peer.poll.return_value = None
+        with patch.dict(lab.lab, require_isolation=Mock()), patch.object(lab.subprocess, "run") as run, \
+                patch.object(lab.os, "readlink", side_effect=["peer", "client"]):
+            lab.path_counts(peer, "peer", install=True)
+        client, server = run.call_args_list
+        self.assertEqual(client.args[0], ["nft", "-f", "-"])
+        self.assertEqual(server.args[0], ["nsenter", "-t", "42", "-n", "--", "nft", "-f", "-"])
+        for call in (client, server):
+            batch = call.kwargs["input"]
+            self.assertNotRegex(batch, r"\b(accept|drop|reject|queue|log|return|redirect|mark|payload)\b")
+            for line in batch.splitlines():
+                if line.startswith("add rule"):
+                    self.assertIn(" counter comment ", line)
+        for family, target, origin in ((4, "10.77.0.1", "127.0.0.1"), (6, "fd20::1", "::1")):
+            for call, device, outbound, inbound in ((client, "lab0", "oifname", "iifname"),
+                                                      (server, "lab1", "iifname", "oifname")):
+                batch = call.kwargs["input"]
+                self.assertIn(f'{outbound} "{device}" meta nfproto ipv{family} udp dport 51820 udp length 156', batch)
+                self.assertIn(f'{inbound} "{device}" meta nfproto ipv{family} udp sport 51820 udp length 100', batch)
+            proto = "ip" if family == 4 else "ip6"
+            for call, device, address, reply in ((client, "velum0", target, "iifname"),
+                                                   (server, "lo", origin, "oifname")):
+                batch = call.kwargs["input"]
+                self.assertIn(f'oifname "{device}" {proto} daddr {address} tcp dport 8080', batch)
+                self.assertIn(f'{reply} "{device}" {proto} saddr {address} tcp sport 8080', batch)
+                self.assertIn(f'== (syn | ack) counter comment "synAck{family}"', batch)
+                self.assertIn(f'== syn counter comment "syn{family}"', batch)
+                self.assertIn(f'== ack counter comment "ack{family}"', batch)
+
+    def test_packet_windows_exclude_previous_cycles_and_untrusted_fields(self):
+        def table(**values):
+            packets = dict.fromkeys(lab.path_rules(False), 20)
+            packets.update(values, secret=99)
+            return json.dumps({"nftables": [
+                {"rule": {"comment": name, "expr": [{"counter": {"packets": count, "bytes": 123}}]}}
+                for name, count in packets.items()
+            ]})
+
+        peer = Mock(pid=42)
+        peer.poll.return_value = None
+        read = Mock(side_effect=[
+            table(), table(),
+            table(syn4=21, udp6output=23), table(syn4=21, udp6input=23),
+            table(syn4=21, udp6output=25, syn6=22), table(syn4=21, udp6input=25),
+        ])
+        with patch.dict(lab.lab, require_isolation=Mock(), run=read), \
+                patch.object(lab.os, "readlink", side_effect=["peer", "client"] * 3):
+            start, first, failed = [lab.path_counts(peer, "peer") for _ in range(3)]
+        self.assertEqual(lab.path_delta(start, first)["client"]["udp6output"], 3)
+        window = lab.path_delta(first, failed)
+        self.assertEqual(window["client"]["syn4"], 0)
+        self.assertEqual(window["client"]["syn6"], 2)
+        self.assertEqual(window["peer"]["udp6input"], 2)
+        self.assertEqual(window["peer"]["syn6"], 0)
+        self.assertNotIn("secret", str(window))
+        self.assertNotIn("bytes", str(window))
 
     def test_handshake_sizes_on_previous_family_cannot_mask_failed_switch(self):
         packets = dict(from4=2, from6=2, to4=2, to6=2, init4=1, init6=1, reply4=1, reply6=1,
