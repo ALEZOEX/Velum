@@ -261,10 +261,7 @@ func checkTUNGuardBeforeTeardown(req ConnectRequest, iface string, replacing boo
 	return err
 }
 
-func (t guardSelection) selected(j *tunJournal, links []netlink.Link) bool {
-	if j == nil || j.Session != t.Session || j.Mark != t.Group || len(j.Objects) == 0 || j.Attempt != len(j.Objects) {
-		return false
-	}
+func (t guardSelection) matchesLink(links []netlink.Link) bool {
 	found := false
 	for _, link := range links {
 		if link.Attrs().Group != t.Group {
@@ -280,7 +277,71 @@ func (t guardSelection) selected(j *tunJournal, links []netlink.Link) bool {
 	return found
 }
 
-// A point-in-time comparison of two journals and the kernel link. Do not
+// Attempt is written before the mutation. Check the same identities used by
+// recovery, ignoring unrelated routes and rules in the namespace.
+func guardPlanPresent(j *tunJournal, index int, live []tunObject) bool {
+	expected := make(map[string]bool, len(j.Objects))
+	hasRoute := false
+	for _, o := range j.Objects {
+		key, err := o.canonical()
+		if err != nil || expected[key] {
+			return false
+		}
+		expected[key] = true
+		if o.Kind == "route" {
+			attrs, err := tunAttrs(o.Wire)
+			if err != nil || tunValue(attrs, unix.RTA_OIF) != uint32(index) {
+				return false
+			}
+			hasRoute = true
+		}
+	}
+	// The initial resolver-only plan can be complete before the TUN plan is appended.
+	if !hasRoute {
+		return false
+	}
+	for _, o := range live {
+		if !o.marked(j.Mark) {
+			continue
+		}
+		key, err := o.canonical()
+		if err != nil || !expected[key] {
+			return false
+		}
+		delete(expected, key)
+	}
+	return len(expected) == 0
+}
+
+func (t guardSelection) state(j *tunJournal, links []netlink.Link, dump func() ([]tunObject, error), reread func() (*tunJournal, error)) string {
+	state := "stale"
+	if j != nil && j.Session == t.Session && j.Mark == t.Group {
+		if j.Attempt != len(j.Objects) || j.Attempt == 0 {
+			return "unconfirmed"
+		}
+		if t.matchesLink(links) {
+			live, err := dump()
+			if err != nil || !guardPlanPresent(j, t.Index, live) {
+				return "unconfirmed"
+			}
+			state = "selected"
+		}
+	}
+	next, err := reread()
+	if err != nil && !errors.Is(err, unix.ENOENT) {
+		return "unconfirmed"
+	}
+	if (j == nil) != (next == nil) {
+		return "unconfirmed"
+	}
+	if j != nil && (next.Session != j.Session || next.Mark != j.Mark ||
+		next.Hash != j.Hash || next.Attempt != j.Attempt) {
+		return "unconfirmed"
+	}
+	return state
+}
+
+// A point-in-time comparison of both journals, link, routes and rules. Do not
 // expose paths, addresses or receipts, or claim that OUTPUT is filtering.
 func tunGuardJournalState() string {
 	const unknown = "unconfirmed"
@@ -313,12 +374,10 @@ func tunGuardJournalState() string {
 	if err != nil {
 		return unknown
 	}
+	state := t.state(j, links, tunAllObjects, activeTUNJournal)
 	next, err := readTUNGuard(ns, boot)
 	if err != nil || next == nil || next.Checksum != record.Checksum {
 		return unknown
 	}
-	if !t.selected(j, links) {
-		return "stale"
-	}
-	return "selected"
+	return state
 }
