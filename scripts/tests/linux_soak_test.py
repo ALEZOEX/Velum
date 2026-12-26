@@ -121,7 +121,25 @@ class SoakTest(unittest.TestCase):
             self.assertGreater(run.call_args.kwargs['timeout'], base)
             with patch.object(lab, 'isolated') as isolated:
                 lab.main(command[-5:])
-                isolated.assert_called_once_with(1, None, False, 3)
+                isolated.assert_called_once_with(1, None, False, 3, ())
+
+    def test_game_sets_reach_the_private_namespace_with_the_selected_cache(self):
+        games = ['riot', 'xbox', 'playstation']
+        with patch.object(lab.sys, 'platform', 'linux'), patch.object(lab, 'XRAY', Mock()), \
+                patch.object(lab.os, 'readlink', return_value='host'), patch.object(lab.subprocess, 'run') as run:
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                lab.main(['--game-geosite', *games])
+            self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+            lab.main(['--geo-dir', str(self.root)])
+            base = run.call_args.kwargs['timeout']
+            lab.main(['--geo-dir', str(self.root), '--game-geosite', *games])
+            command = run.call_args.args[0]
+            self.assertIn('--net', command)
+            self.assertGreater(run.call_args.kwargs['timeout'], base)
+            with patch.object(lab, 'isolated') as isolated:
+                lab.main(command[command.index('--isolated'):])
+                isolated.assert_called_once_with(0, self.root.resolve(), False, 0, games)
 
 
 if __name__ == '__main__':
