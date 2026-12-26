@@ -759,10 +759,11 @@ void main() {
   ) async {
     prepare();
     client.profiles[0] = parseProfile(
-      'vless://synthetic-key@192.0.2.1:443?security=tls&type=xhttp&serverName=front.example.org&host=unused.example.org#North',
+      'vless://synthetic-key@192.0.2.1:443?security=tls&type=xhttp&serverName=front.example.org&host=cdn.example.org&path=%2Fprivate-path#North',
     );
     await mount(tester, const Size(350, 740), scale: 1.15);
     expect(find.text('SNI · front.example.org'), findsOneWidget);
+    expect(find.textContaining('cdn.example.org'), findsNothing);
     expect(find.text('VLESS · XHTTP · TLS'), findsOneWidget);
     expect(find.textContaining('synthetic-key'), findsNothing);
     final routing = find.text('Маршрутизация');
@@ -774,14 +775,30 @@ void main() {
     await tester.pumpAndSettle();
     await tab(tester, 1);
     expect(find.text('SNI · front.example.org'), findsOneWidget);
+    expect(find.textContaining('cdn.example.org'), findsNothing);
     await tester.tap(find.byTooltip('Действия с сервером'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Параметры сервера'));
     await tester.pumpAndSettle();
     expect(find.text('192.0.2.1:443'), findsOneWidget);
     expect(find.text('front.example.org'), findsOneWidget);
+    expect(find.text('SNI из профиля'), findsOneWidget);
+    expect(find.text('Host / :authority'), findsOneWidget);
+    expect(find.text('cdn.example.org'), findsOneWidget);
+    // The full details sheet must keep the TLS identity and XHTTP
+    // authority in separate fields and never reveal the URL or path.
+    final rows = [
+      'SNI из профиля',
+      'front.example.org',
+      'Host / :authority',
+      'cdn.example.org',
+    ].map((text) => tester.getTopLeft(find.text(text)).dy).toList();
+    for (var i = 1; i < rows.length; i++) {
+      expect(rows[i], greaterThan(rows[i - 1]));
+    }
     expect(find.textContaining('synthetic-key'), findsNothing);
-    expect(find.textContaining('unused.example'), findsNothing);
+    expect(find.textContaining('private-path'), findsNothing);
+    expect(find.textContaining('vless://'), findsNothing);
     expect(calls, isNot(contains('connect')));
     await tester.tap(find.text('Готово'));
     await tester.pumpAndSettle();

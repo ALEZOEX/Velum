@@ -263,7 +263,10 @@ Future<bool?> showProfileInfo(
                   sniLabel,
                   sni.isEmpty ? 'Отдельное имя не задано или некорректно' : sni,
                 ),
-              if (xhttp) ('Host / :authority', _authority(uri, sni)),
+              // Keep quick switching focused on the endpoint and SNI.
+              // Show the routing authority only in the full details sheet.
+              if (xhttp && picker == null)
+                ('Host / :authority', _authority(uri, sni)),
             ]) ...[
               Row(
                 children: [
