@@ -53,7 +53,7 @@ build() {
   python3 -I "$root/scripts/android-engine-mod.py" "$tmp" --verify "$dest/libvelum.so"
   local exports method
   exports=$("$toolchain/llvm-nm" -D --defined-only "$dest/libvelum.so" | awk '$2 == "T" {print $3}')
-  for method in setup geodata wireGuardEndpoint endpoint prepare closeActive start routes close; do
+  for method in setup geodata importGeodata wireGuardEndpoint endpoint prepare closeActive start routes close; do
     grep -Fx "Java_app_velum_VpnEngine_$method" <<< "$exports"
   done
   grep -Fx JNI_OnLoad <<< "$exports"

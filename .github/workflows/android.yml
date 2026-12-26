@@ -64,6 +64,7 @@ jobs:
           python3 -IB scripts/tests/android_route_peer_test.py
           python3 -IB scripts/tests/android_routes_test.py
           python3 -IB scripts/tests/android_catalog_ui_test.py
+          python3 -IB scripts/tests/android_geo_import_test.py
       - name: Verify the WireGuard packet checks without ADB
         run: |
           python3 -IB scripts/tests/android_wireguard_test.py
