@@ -148,14 +148,16 @@ List<String> _distinguishGroups(List<_GroupLink> links) {
       if (link.tag.isNotEmpty) link.tag,
       if (link.subtitle.isNotEmpty) link.subtitle.replaceAll('\x00', ' · '),
     ].join(' · ');
-    var label = '${link.group} · $tag';
+    var label = link.group.isEmpty ? tag : '${link.group} · $tag';
     for (var n = 1; ; n++) {
       final suffix = n == 1 ? '' : ' ($n)';
       if (label.length + suffix.length > 200) {
         if (link.group.length > 200) {
           throw const FormatException('Имя группы длиннее 200 символов.');
         }
-        label = '${_compactPart(link.group)} · ${_compactPart(tag)}';
+        label = link.group.isEmpty
+            ? _compactPart(tag)
+            : '${_compactPart(link.group)} · ${_compactPart(tag)}';
       }
       final name = '$label$suffix';
       final candidate = uri
@@ -256,12 +258,7 @@ _Object _recordFields(_Object raw) {
 
 Iterable<_SourceLink> _recordLinks(_Object raw) sync* {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
-    yield (
-      uri: _link(_fields(raw, _outboundKeys)),
-      group: '',
-      tag: '',
-      names: const <String>[],
-    );
+    yield _sourceLink(_fields(raw, _outboundKeys));
     return;
   }
   final record = _recordFields(raw);
@@ -285,41 +282,47 @@ Iterable<_SourceLink> _recordLinks(_Object raw) sync* {
       _require(tag.isEmpty || tags.add(tag));
     }
   }
-  final remarks = _text(record['remarks']).trim();
-  final group = remarks.isEmpty ? _text(record['name']).trim() : remarks;
-  final recordName = record['name'];
-  final alternate = remarks.isNotEmpty && recordName is String
-      ? recordName.trim()
-      : '';
-  List<String> names(_Object out) {
-    if (group.isEmpty) return const [];
-    return [out['remarks'], out['name'], alternate, if (count == 1) out['tag']]
-        .whereType<String>()
-        .map((value) => value.trim())
-        .where((value) => value.isNotEmpty && value != group)
-        .toList();
-  }
-
   if (count == 1) {
-    yield (
-      uri: _link(items.first, record: record),
-      group: group,
-      tag: '',
-      names: names(items.first),
-    );
+    yield _sourceLink(items.first, record: record);
     return;
   }
-  // Keep each outbound's tag as its own display name.
   for (final out in items.take(count)) {
     final tag = _text(out['tag']).trim();
     _require(tag.isNotEmpty && tags.add(tag));
-    yield (
-      uri: _link(out, label: tag),
-      group: group,
-      tag: tag,
-      names: names(out),
-    );
+    yield _sourceLink(out, record: record, tag: tag);
   }
+}
+
+// The same endpoint can appear as a bare outbound, a one-outbound record,
+// or part of a group. Keep the primary URI in all three shapes. Only use
+// alternate display fields to disambiguate otherwise identical rows.
+_SourceLink _sourceLink(_Object out, {_Object? record, String? tag}) {
+  String title(_Object row) {
+    final remarks = _text(row['remarks']).trim();
+    return remarks.isEmpty ? _text(row['name']).trim() : remarks;
+  }
+
+  final group = record == null ? '' : title(record);
+  final primary = group.isEmpty && tag == null ? title(out) : group;
+  final names =
+      [
+            out['remarks'],
+            out['name'],
+            record?['name'],
+            if (tag == null) out['tag'],
+          ]
+          .whereType<String>()
+          .map((value) => value.trim())
+          .where(
+            (value) => value.isNotEmpty && value != primary && value != tag,
+          )
+          .toList();
+  return (
+    uri: _link(out, record: record, label: tag),
+    group: primary,
+    tag: tag ?? '',
+    names: names,
+  );
 }
 
 String _link(_Object out, {_Object? record, String? label}) {

@@ -113,6 +113,52 @@ void main() {
     );
   });
 
+  for (final bare in [true, false]) {
+    test('outbound labels survive even without a group name (bare=$bare)', () {
+      final rows = <Object>[
+        for (final region in ['North', 'South', 'North'])
+          for (final transport in ['TCP', 'XHTTP'])
+            if (bare)
+              _out(region, remarks: transport, xhttp: transport == 'XHTTP')
+            else
+              {
+                'outbounds': [
+                  _out(region, remarks: transport, xhttp: transport == 'XHTTP'),
+                ],
+              },
+      ];
+      final data = parseSubscription(jsonEncode(rows), subscriptionId: 'p');
+      expect(data.received, 6);
+      expect(data.profiles.map((p) => p.name), [
+        'TCP · North',
+        'XHTTP · North',
+        'TCP · South',
+        'XHTTP · South',
+      ]);
+      expect(data.profiles.every((p) => p.sni == 'front.invalid'), isTrue);
+    });
+  }
+
+  test('unlabelled groups keep distinct names behind repeated local tags', () {
+    final data = parseSubscription(
+      jsonEncode([
+        for (final region in ['North', 'South', 'North'])
+          {
+            'outbounds': [
+              _out('TCP', remarks: region),
+              _out('XHTTP', remarks: region, xhttp: true),
+            ],
+          },
+      ]),
+    );
+    expect(data.profiles.map((p) => p.name), [
+      'TCP · North',
+      'XHTTP · North',
+      'TCP · South',
+      'XHTTP · South',
+    ]);
+  });
+
   test('Shared record titles keep distinct outbound names at one endpoint', () {
     final rows = [
       for (final name in ['🇫🇮 %20', '🇫🇮 %20', '🇫🇮 %2520'])
