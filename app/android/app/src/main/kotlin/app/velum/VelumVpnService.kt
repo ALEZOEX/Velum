@@ -702,17 +702,21 @@ class VelumVpnService : VpnService() {
         }
     }
 
-    private fun stopEngine() {
+    private fun stopEngine(retainTunnel: Boolean = true) {
         retry.clearDeadline()
         observed?.cancel(false)
         observed = null
-        VpnEngine.route.clear()
+        // The serial worker still owns this TUN even if the next connect
+        // is queued. A destroyed or revoked service must not update Android.
+        val paused = retainTunnel && tunnel != null && owner === this && !revokePending && !generation.stopping
+        val updated = VpnEngine.route.stop(paused) { setUnderlyingNetworks(emptyArray()) }
         if (VpnEngine.loaded) VpnEngine.close(true)
         active = null
+        if (!updated) record("Android не подтвердил сброс сети приостановленного VPN.", true)
     }
 
     private fun release() {
-        stopEngine()
+        stopEngine(retainTunnel = false)
         val old = tunnel
         tunnel = null
         try {

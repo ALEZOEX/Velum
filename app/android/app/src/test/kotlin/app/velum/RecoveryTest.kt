@@ -5,6 +5,7 @@ fun main() {
     lostNetworkAndReturn()
     retryAfterSleep()
     publishAfterNativeStart()
+    pauseAfterFailedPersistence()
     delayedConnectReply()
     rejectedStartKeepsRetry()
     bindingFollowsTunnel()
@@ -253,4 +254,42 @@ private fun delayedConnectReply() {
     revoked = false
     replaced.run()
     check(replies.size == 6 && replies.last() == "error:Подключение отменено.")
+}
+
+private fun pauseAfterFailedPersistence() {
+    val route = SocketRoute<String>()
+    var underlying = listOf("mobile")
+    val disk = object : SessionStorage {
+        override fun read(): String = throw java.io.IOException("storage unavailable")
+        override fun save(body: String) = error("unexpected write")
+        override fun clear() = error("unexpected clear")
+    }
+    check(route.startOnNetwork("wifi", { true }, {}, { true }) {
+        underlying = listOf("wifi")
+        true
+    })
+    val request = SessionRequest("accepted", "wireguard://synthetic")
+    try {
+        request.persist(disk) { true }
+        error("expected storage failure")
+    } catch (_: java.io.IOException) {
+        check(route.stop(retainOwnedTunnel = true) {
+            check(!route.protect { true })
+            underlying = emptyList()
+            true
+        })
+    }
+    check(!route.protect { true })
+    check(underlying.isEmpty()) { "Paused tunnel still advertises $underlying" }
+
+    // A retry on the same TUN republishes its selected network.
+    check(route.startOnNetwork("wifi", { true }, {}, { true }) {
+        underlying = listOf("wifi")
+        true
+    })
+    check(route.protect { it == "wifi" } && underlying == listOf("wifi"))
+    check(route.stop(retainOwnedTunnel = false) { error("updated a released or foreign TUN") })
+    check(!route.protect { true })
+    check(!route.stop(true) { false })
+    check(!route.stop(true) { throw SecurityException("revoked") })
 }
