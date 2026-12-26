@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Prepare an empty, disposable AOSP 34 VelumLab for the hosted reboot and WG tests.
+"""Prepare an empty, disposable AOSP 34 VelumLab for the reboot and WG tests.
 
 Run with python3 -IB inside the same private namespaces as the emulator and
-test-android-peer.py. The enclosing job discards the entire AVD on any exit.
+test-android-peer.py. Discard the entire AVD on any exit. Hosted dispatch
+is required unless explicitly preparing a fresh manual lab with
+python3 -IB scripts/test-android-prepare-ci.py --disposable-local --apk /absolute/app-debug.apk
+Use private TMPDIR/{home,avd} with HOME and ANDROID_AVD_HOME set accordingly.
+Create VelumLab inside the PID namespace and boot without snapshots.
 """
 import argparse
 import json
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
 import time
 import zipfile
 
@@ -42,10 +48,103 @@ def guest_links():
     return links
 
 
-def guard():
-    require(all(os.environ.get(key) == value for key, value in HOSTED.items()),
-            'Requires the hosted Velum Android dispatch job')
+def local_environment(env, tmp):
+    home = str(tmp / 'home')
+    require(not any(key.startswith(('GITHUB_', 'RUNNER_', 'CI_', 'ADB', 'ANDROID_ADB_'))
+                    or key in ('CI', 'ANDROID_SERIAL', 'ANDROID_SDK_HOME') for key in env)
+            and env.get('HOME') == home and env.get('TMPDIR') == str(tmp)
+            and env.get('ANDROID_AVD_HOME') == str(tmp / 'avd')
+            and all(env.get(key, home) == home for key in ('ANDROID_USER_HOME', 'ANDROID_EMULATOR_HOME')),
+            'Local preparation requires a private HOME and AVD, without CI or ADB overrides')
+
+
+def local_processes(tmp, proc=Path('/proc')):
+    sdk = Path(os.environ['ANDROID_HOME'])
+    adb = (sdk / 'platform-tools/adb').resolve(strict=True)
+    client = shutil.which('adb')
+    require(sdk.is_absolute() and client and Path(client).samefile(adb),
+            'Expected adb from the lab SDK')
+    qemu = (sdk / 'emulator/qemu/linux-x86_64').resolve(strict=True)
+    # Match the actual server and emulator console, not just process names.
+    listeners = {int(row[1].split(':')[1], 16): f'socket:[{row[9]}]'
+                 for line in (proc / 'net/tcp').read_text().splitlines()[1:]
+                 if (row := line.split())[3] == '0A' and row[1].startswith('0100007F:')}
+    found = []
+    for process in proc.glob('[0-9]*'):
+        try:
+            exe = (process / 'exe').resolve(strict=True)
+        except FileNotFoundError:
+            continue  # Exited child.
+        if exe == adb:
+            kind = 'adb'
+        elif exe.parent == qemu and exe.name in ('qemu-system-x86_64', 'qemu-system-x86_64-headless'):
+            kind = 'emulator'
+        else:
+            continue
+        require(process.stat().st_uid == os.geteuid()
+                and all((process / 'ns' / ns).samefile(proc / 'self/ns' / ns)
+                        for ns in ('pid', 'mnt', 'user', 'net')), 'Foreign lab process')
+        env = dict(item.split('=', 1) for item in os.fsdecode((process / 'environ').read_bytes()).split('\0')
+                   if '=' in item)
+        local_environment(env, tmp)
+        handles = set()
+        for fd in (process / 'fd').iterdir():
+            try:
+                handles.add(os.readlink(fd))
+            except FileNotFoundError:
+                continue  # Transient file descriptor.
+        require(listeners.get(5037 if kind == 'adb' else 5560) in handles,
+                'Expected private ADB and emulator console listeners')
+        if kind == 'emulator':
+            images = {str(tmp / 'avd/VelumLab.avd' / name)
+                      for name in ('userdata-qemu.img', 'userdata-qemu.img.qcow2')}
+            require(images & handles,
+                    'Emulator is not using the disposable userdata')
+        found.append(kind)
+    require(sorted(found) == ['adb', 'emulator'], 'Expected one private adb server and one SDK emulator')
+
+
+def local_avd(tmp):
+    avd = tmp / 'avd'
+    guest = avd / 'VelumLab.avd'
+    for path in (tmp, tmp / 'home', avd, guest):
+        require(path.is_absolute() and path.resolve(strict=True) == path and path.is_dir()
+                and path.stat().st_uid == os.geteuid() and not path.stat().st_mode & 0o077,
+                'Expected private disposable directories')
+    android = tmp / 'home/.android'
+    require(not android.is_symlink() and not any((parent / 'adbkey').is_symlink()
+            for parent in (tmp / 'home', android)), 'Refusing redirected ADB keys')
+    require(set(avd.glob('*.ini')) == {avd / 'VelumLab.ini'} and set(avd.glob('*.avd')) == {guest},
+            'Expected only VelumLab in the disposable AVD home')
+    # Compare filesystem birth times with namespace init, at whole-second precision.
+    boot = next(int(row.split()[1]) for row in Path('/proc/stat').read_text().splitlines()
+                if row.startswith('btime '))
+    ticks = int(Path('/proc/1/stat').read_text().rsplit(')', 1)[1].split()[19])
+    started = boot + ticks // os.sysconf('SC_CLK_TCK')
+    files = [avd / 'VelumLab.ini', guest / 'config.ini', guest / 'userdata-qemu.img']
+    files.extend(guest.glob('userdata-qemu.img.qcow2'))
+    files.extend(path for path in (tmp / 'home/adbkey', android / 'adbkey') if path.exists())
+    require(all(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                and path.stat().st_uid == os.geteuid() for path in files),
+            'Expected private AVD files')
+    births = subprocess.check_output(['/usr/bin/stat', '-c', '%W', guest, *files], timeout=5).split()
+    require(len(births) == 1 + len(files) and all(int(value) >= started for value in births),
+            'Create VelumLab inside the fresh PID namespace')
+    local_processes(tmp)
+
+
+def guard(disposable_local=False):
+    if disposable_local:
+        tmp = Path(os.environ.get('TMPDIR', ''))
+        local_environment(os.environ, tmp)
+    else:
+        require(all(os.environ.get(key) == value for key, value in HOSTED.items()),
+                'Requires the hosted Velum Android dispatch job')
     PEER['isolation']()  # Includes private PID, mount, user, network and ADB guards.
+    if disposable_local:
+        usb = Path('/dev/bus/usb')
+        require(not usb.exists() or not any(usb.iterdir()), 'Hide USB devices in the lab mount namespace')
+        local_avd(tmp)
     require(LAB['adb']('devices').strip().splitlines() ==
             [b'List of devices attached', b'emulator-5560\tdevice'],
             'Expected one online VelumLab emulator')
@@ -70,7 +169,7 @@ def fixture():
     return json.dumps(data).encode()
 
 
-def install(apk):
+def check_apk(apk):
     with zipfile.ZipFile(apk) as archive:
         manifest = archive.read('AndroidManifest.xml')
         require({'assets/flutter_assets/kernel_blob.bin', 'lib/x86_64/libvelum.so',
@@ -78,6 +177,10 @@ def install(apk):
                 and any(all(name.encode(codec) in manifest for name in
                             ('app.velum', '.MainActivity', '.VelumVpnService'))
                         for codec in ('utf-8', 'utf-16le')), 'Expected a Velum x86_64 debug APK')
+
+
+def install(apk):
+    check_apk(apk)
     result = LAB['adb']('install', '-t', str(apk.resolve(strict=True)), timeout=120)
     require(b'Success' in result.splitlines()
             and shell('pm list packages -3 -u').splitlines() == [b'package:app.velum'],
@@ -173,13 +276,13 @@ def mobile_only():
     return 'MOBILE' in links and 'WIFI' not in links
 
 
-def wait_mobile():
+def wait_mobile(disposable_local=False):
     # An early "enable" may do nothing if data is already enabled. Only
     # rearm a stalled request on a still-empty, fully isolated guest.
     deadline = time.monotonic() + 60
     while not mobile_only():
         if time.monotonic() >= deadline:
-            links = guard()
+            links = guard(disposable_local)
             require('WIFI' not in links, 'Guest Wi-Fi did not disconnect')
             if 'MOBILE' in links:
                 return
@@ -206,10 +309,10 @@ def verify_mobile():
             'Missing bidirectional traffic on the mobile-only guest network')
 
 
-def prepare_uplinks():
-    # Only the empty hosted AVD. A Wi-Fi connection may otherwise tear
+def prepare_uplinks(disposable_local=False):
+    # Only the empty disposable AVD. A Wi-Fi connection may otherwise tear
     # down the idle cellular request before the handover test starts.
-    guard()
+    guard(disposable_local)
     print('OBSERVED modem at boot', radio_state(), flush=True)
     LOCK['wait_until'](sim_ready, 30, 'Guest SIM did not become ready')
     register_modem()
@@ -224,7 +327,7 @@ def prepare_uplinks():
         try:
             shell('svc wifi disable')
             shell('svc data enable')
-            wait_mobile()
+            wait_mobile(disposable_local)
             verify_mobile()
         finally:
             shell('svc wifi enable')
@@ -232,13 +335,17 @@ def prepare_uplinks():
                            'Missing guest Wi-Fi or mobile data before APK installation')
     finally:
         print('OBSERVED modem before APK', radio_state(), flush=True)
-    require({'WIFI', 'MOBILE'} <= guard().keys(), 'Guest uplinks changed before installation')
+    require({'WIFI', 'MOBILE'} <= guard(disposable_local).keys(), 'Guest uplinks changed before installation')
     print('PASS both emulated uplinks before APK installation', flush=True)
 
 
-def run(apk):
-    prepare_uplinks()
-    print('Preparing empty hosted VelumLab', flush=True)
+def run(apk, disposable_local=False):
+    if disposable_local:
+        require(apk.is_absolute() and apk.is_file() and not apk.is_symlink() and apk.suffix == '.apk',
+                'Expected an absolute local debug APK file')
+        check_apk(apk)
+    prepare_uplinks(disposable_local)
+    print('Preparing empty local VelumLab' if disposable_local else 'Preparing empty hosted VelumLab', flush=True)
     install(apk)
     consent()
     enable_lockdown()
@@ -254,9 +361,11 @@ def run(apk):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--apk', type=Path, required=True)
+    parser.add_argument('--disposable-local', action='store_true',
+                        help='confirm a fresh, isolated manual VelumLab that will be discarded on exit')
     args = parser.parse_args()
     try:
-        run(args.apk)
+        run(args.apk, args.disposable_local)
     except (LAB['Failure'], PEER['Failure'], PEER['LAB']['Failure']) as error:
         parser.exit(1, f'FAIL {error}\n')
     except Exception as error:
