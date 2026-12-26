@@ -879,7 +879,8 @@ class VelumClient extends ChangeNotifier {
   void _replaceSubscriptionProfiles(String id, List<Profile> replacements) {
     var chosen = profiles.isEmpty ? null : profiles[selected].id;
     final previous = <String, Profile>{
-      for (final p in profiles.where((p) => p.subscriptionId == id)) p.uri: p,
+      for (final p in profiles.where((p) => p.subscriptionId == id))
+        p.providerUri: p,
     };
     // Reserve exact matches before looking for a remote label change.
     // Only one unmatched old and new label for that URI can be paired.
@@ -922,7 +923,7 @@ class VelumClient extends ChangeNotifier {
       final old = missing[entry.key];
       if (old != null && old.length == 1 && entry.value.length == 1) {
         previous[entry.value.single.uri] = old.single;
-        unmatched.remove(old.single.uri);
+        unmatched.remove(old.single.providerUri);
       }
     }
 
@@ -933,7 +934,7 @@ class VelumClient extends ChangeNotifier {
       Map<String, Profile?> uniqueLabels(Iterable<Profile> rows) {
         final labels = <String, Profile?>{};
         for (final p in rows) {
-          final label = Uri.parse(p.uri).fragment;
+          final label = Uri.parse(p.providerUri).fragment;
           if (label.isEmpty) continue;
           labels[label] = labels.containsKey(label) ? null : p;
         }
@@ -947,15 +948,31 @@ class VelumClient extends ChangeNotifier {
         if (p == null ||
             old == null ||
             previous.containsKey(p.uri) ||
-            !unmatched.containsKey(old.uri) ||
+            !unmatched.containsKey(old.providerUri) ||
             p.sni.isEmpty) {
           continue;
         }
         final uri = Uri.parse(p.uri);
         if (old.uri.startsWith('vless://') &&
             uri.host != old.server &&
-            uri.replace(host: old.server).toString() == old.uri) {
+            uri.replace(host: old.server).toString() == old.providerUri) {
           moved[p.uri] = old;
+        }
+      }
+    }
+    // A reintroduced label must not create a second row with the live
+    // fingerprint. Renaming back is safe when it maps to the same profile.
+    if ((running || connecting) && activeProfile.isNotEmpty) {
+      for (final old in profiles) {
+        if (old.subscriptionId == id &&
+            old.providerSuffix != null &&
+            incoming.contains(old.uri) &&
+            previous[old.uri]?.id != old.id &&
+            old.fingerprint == activeProfile) {
+          throw const FormatException(
+            'Имя активного сервера используется повторно. '
+            'Отключитесь и обновите подписку ещё раз.',
+          );
         }
       }
     }
@@ -988,6 +1005,9 @@ class VelumClient extends ChangeNotifier {
           old.uri.split('#').first == p.uri.split('#').first;
       return p.copyWith(
         uri: keepUri ? old.uri : p.uri,
+        providerSuffix: keepUri
+            ? p.uri.substring(p.uri.split('#').first.length)
+            : null,
         id: old.id,
         name: old.customName ? old.name : p.name,
         customName: old.customName,
@@ -1854,6 +1874,18 @@ class VelumClient extends ChangeNotifier {
       if (name != null && name is! String) {
         throw const FormatException('Некорректное имя сервера.');
       }
+      final suffix = row['providerSuffix'];
+      if (suffix != null) {
+        final endpoint = raw.split('#').first;
+        if (subId == null ||
+            suffix is! String ||
+            (suffix.isNotEmpty && !suffix.startsWith('#')) ||
+            endpoint.length + suffix.length > 16384 ||
+            suffix.contains(RegExp(r'[\r\n\u0085\u2028\u2029]')) ||
+            Uri.tryParse('$endpoint$suffix') == null) {
+          throw const FormatException('Некорректная метка сервера подписки.');
+        }
+      }
       final favorite = row['favorite'];
       final latency = row['latencyMs'];
       final checked = row['lastChecked'];
@@ -1871,6 +1903,7 @@ class VelumClient extends ChangeNotifier {
         latencyMs: latency as int?,
         lastChecked: checked == null ? null : DateTime.parse(checked as String),
         customName: row['customName'] as bool? ?? false,
+        providerSuffix: suffix as String?,
       );
       parsed.add(profile);
     }

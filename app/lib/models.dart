@@ -74,6 +74,7 @@ class Profile {
     this.latencyMs,
     this.lastChecked,
     this.customName = false,
+    this.providerSuffix,
   });
   final String uri;
   final String name;
@@ -83,6 +84,13 @@ class Profile {
   final int? latencyMs;
   final DateTime? lastChecked;
   final bool customName;
+  // While the service still uses the original URI, remember the provider's
+  // raw label, including '#' (empty string means the fragment was removed).
+  final String? providerSuffix;
+  String get providerUri => providerSuffix == null
+      ? uri
+      : '${uri.split('#').first}$providerSuffix';
+
   // Matches the first eight SHA-256 bytes returned by the VPN service.
   String get fingerprint =>
       sha256.convert(utf8.encode(uri)).toString().substring(0, 16);
@@ -187,6 +195,7 @@ class Profile {
     bool clearLatency = false,
     DateTime? lastChecked,
     bool? customName,
+    String? providerSuffix,
   }) => Profile(
     uri ?? this.uri,
     name ?? this.name,
@@ -196,6 +205,7 @@ class Profile {
     latencyMs: clearLatency ? null : latencyMs ?? this.latencyMs,
     lastChecked: lastChecked ?? this.lastChecked,
     customName: customName ?? this.customName,
+    providerSuffix: providerSuffix ?? this.providerSuffix,
   );
   Map<String, dynamic> toJson() => {
     'uri': uri,
@@ -206,6 +216,7 @@ class Profile {
     'latencyMs': latencyMs,
     'lastChecked': lastChecked?.toIso8601String(),
     'customName': customName,
+    if (providerSuffix != null) 'providerSuffix': providerSuffix,
   };
 }
 
