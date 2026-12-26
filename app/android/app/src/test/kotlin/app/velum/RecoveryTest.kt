@@ -5,6 +5,7 @@ fun main() {
     lostNetworkAndReturn()
     retryAfterSleep()
     publishAfterNativeStart()
+    lostLinkDuringRecovery()
     pauseAfterFailedPersistence()
     delayedConnectReply()
     rejectedStartKeepsRetry()
@@ -182,7 +183,7 @@ private fun publishAfterNativeStart() {
         next: Route, cancelAt: Int = -1, startOk: Boolean = true, publishOk: Boolean = true
     ): Boolean {
         events.clear()
-        return route.startOnNetwork(next, current = { events.size != cancelAt }, closeActive = {
+        return route.startOnNetwork(next, current = { events.size != cancelAt }, verifyLink = {}, closeActive = {
             events.add("close")
             // Go can still dispatch a dial while the old session is closing.
             check(!route.protect { error("bind during handover") })
@@ -218,6 +219,28 @@ private fun publishAfterNativeStart() {
     check(activate(wifi))
     repeat(2) { route.clear() }
     check(!route.protect { true })
+}
+
+private fun lostLinkDuringRecovery() {
+    // The TUN survived the outage, but its previous reader was detached.
+    for (lostBeforeStart in listOf(true, false)) {
+        val route = SocketRoute<String>()
+        var linkPresent = !lostBeforeStart
+        var started = false
+        var published = false
+        fun restore() = route.startOnNetwork("mobile", current = { true },
+            verifyLink = { check(linkPresent) }, closeActive = {},
+            start = {
+                started = true
+                linkPresent = false
+                true
+            },
+            publish = { published = true; true }
+        )
+        check(runCatching { restore() }.exceptionOrNull() is IllegalStateException)
+        check(started == !lostBeforeStart)
+        check(!published && !route.protect { true })
+    }
 }
 
 private fun delayedConnectReply() {
@@ -277,7 +300,7 @@ private fun pauseAfterFailedPersistence() {
         override fun save(body: String) = error("unexpected write")
         override fun clear() = error("unexpected clear")
     }
-    check(route.startOnNetwork("wifi", { true }, {}, { true }) {
+    check(route.startOnNetwork("wifi", { true }, {}, {}, { true }) {
         underlying = listOf("wifi")
         true
     })
@@ -296,7 +319,7 @@ private fun pauseAfterFailedPersistence() {
     check(underlying.isEmpty()) { "Paused tunnel still advertises $underlying" }
 
     // A retry on the same TUN republishes its selected network.
-    check(route.startOnNetwork("wifi", { true }, {}, { true }) {
+    check(route.startOnNetwork("wifi", { true }, {}, {}, { true }) {
         underlying = listOf("wifi")
         true
     })

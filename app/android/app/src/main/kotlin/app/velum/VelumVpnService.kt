@@ -609,17 +609,20 @@ class VelumVpnService : VpnService() {
                 checkingApps = false
                 fd
             }
-            if (previous != null) {
-                // DNS and preparation may have outlived the candidate link.
-                message = "Сеть изменилась во время подключения."
-                check(connectivity.getLinkProperties(network)?.interfaceName == name &&
-                    NetworkInterface.getByName(name)?.index == index)
-            }
             message = "Не удалось запустить VPN."
             val fd = linkFd.fd
             check(fd >= 0)
             val started = VpnEngine.route.startOnNetwork(
                 VpnEngine.Route(this, network), current = { canConnect(id) },
+                verifyLink = {
+                    // A paused TUN has no active engine but still needs a live uplink.
+                    if (existing != null) {
+                        message = "Сеть изменилась во время подключения."
+                        check(connectivity.getLinkProperties(network)?.interfaceName == name &&
+                            NetworkInterface.getByName(name)?.index == index)
+                        message = "Не удалось запустить VPN."
+                    }
+                },
                 closeActive = {
                     replaced = true
                     if (existing != null) {
