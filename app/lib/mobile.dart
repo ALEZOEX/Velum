@@ -213,7 +213,11 @@ class _HomeState extends State<_Home> {
         onSelected: () => goTo(0),
         onImport: openImport,
       ),
-      2 => MobileSubscriptions(client: client, onImport: openImport),
+      2 => MobileSubscriptions(
+        client: client,
+        onImport: openImport,
+        onSelected: () => goTo(0),
+      ),
       3 => MobileSettings(client: client),
       _ => _Connection(
         client: client,

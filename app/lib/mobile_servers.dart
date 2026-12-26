@@ -964,8 +964,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
 
   bool _canReview(Subscription sub, int count) {
     // Older backups may contain profiles without a refresh timestamp.
-    if (count == 0 && sub.lastUpdated == null && sub.error.isEmpty)
-      return false;
+    if (count == 0 && sub.lastUpdated == null && sub.error.isEmpty) return false;
     final uri = Uri.tryParse(sub.url);
     return uri != null &&
         uri.scheme == 'https' &&
