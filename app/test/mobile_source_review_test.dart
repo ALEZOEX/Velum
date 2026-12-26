@@ -36,6 +36,9 @@ class _Client extends VelumClient {
       format: SubscriptionFormat.xray,
       userAgentChanged: userAgent != source.userAgent,
       onApply: () async {
+        if (!subscriptions.any((s) => identical(s, source))) {
+          throw const FormatException('Подписка изменилась.');
+        }
         saves++;
         subscriptions[0] = source.copyWith(userAgent: userAgent);
         notifyListeners();
@@ -135,6 +138,61 @@ void main() {
     expect(client.subscriptions.single.url, source.url);
     expect(find.byType(Dialog), findsNothing);
   });
+
+  testWidgets('retry compares the new revision after a background refresh', (
+    tester,
+  ) async {
+    final source = sub.copyWith(lastUpdated: DateTime.utc(2026));
+    await mount(tester, source);
+    await tap(tester, review);
+    await tap(tester, find.text('Проверить'));
+    final fresh = source.copyWith(lastUpdated: DateTime.utc(2026, 2));
+    client.subscriptions[0] = fresh;
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Сохранить'));
+    expect(client.saves, 0);
+    expect(client.requests, hasLength(1));
+    await tap(tester, find.text('Проверить'));
+    expect(client.requests, [(source, null), (fresh, null)]);
+    await tap(tester, find.text('Сохранить'));
+    expect(client.saves, 1);
+    expect(client.subscriptions.single.lastUpdated, fresh.lastUpdated);
+    expect(find.byType(Dialog), findsNothing);
+  });
+
+  for (final change in ['removed and added again', 'agent', 'URL']) {
+    testWidgets('review cannot retarget a saved source after $change', (
+      tester,
+    ) async {
+      final source = sub.copyWith(lastUpdated: DateTime.utc(2026));
+      await mount(tester, source);
+      await tap(tester, review);
+      await tester.enterText(find.byType(TextField), 'Override/1');
+      if (change == 'removed and added again') {
+        client.subscriptions.clear();
+        client.notifyListeners();
+        client.subscriptions.add(source.copyWith());
+      } else if (change == 'URL') {
+        client.subscriptions[0] = const Subscription(
+          id: 'a',
+          title: 'Север',
+          url: 'https://other.invalid/new',
+          userAgent: 'Private/1',
+        );
+      } else {
+        client.subscriptions[0] = source.copyWith(userAgent: 'New/1');
+      }
+      client.notifyListeners();
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('Проверить'));
+      expect(client.requests, isEmpty);
+      expect(client.saves, 0);
+      expect(find.textContaining('other.invalid'), findsNothing);
+      expect(find.textContaining('Private/1'), findsNothing);
+      await tap(tester, find.text('Отмена'));
+    });
+  }
 
   testWidgets('review old profiles without lastUpdated and identify smaller replies', (
     tester,

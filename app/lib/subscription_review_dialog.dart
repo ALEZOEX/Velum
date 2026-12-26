@@ -5,20 +5,52 @@ import 'client.dart';
 import 'subscription_agent.dart';
 import 'subscription_review.dart';
 
-/// Opened for a saved subscription. The same source object must survive both
-/// the comparison and its approval. No source URL or current header is shown.
+/// A fresh check can follow a background refresh of the same subscription.
+/// Each fetched comparison stays bound to its own revision until approval.
 Future<void> reviewSubscription(
   BuildContext context,
   VelumClient client,
   Subscription source,
 ) async {
   const defaults = Subscription(id: '', title: '', url: '');
-  if (client.updatingSubscriptions.contains(source.id)) return;
-  final saved = await showSubscriptionReview(
-    context,
-    customAgent: source.userAgent != defaults.userAgent,
-    fetch: (agent) => client.previewSubscription(source, userAgent: agent),
-  );
+  if (client.updatingSubscriptions.contains(source.id) ||
+      !client.subscriptions.contains(source)) {
+    return;
+  }
+  Subscription? revision = source;
+  void trackSource() {
+    // URL-based IDs can be reused after deletion. Once the source or
+    // request settings disappear, never forward this dialog's override.
+    if (revision == null) return;
+    revision = client.subscriptions
+        .where(
+          (s) =>
+              s.id == source.id &&
+              s.url == source.url &&
+              s.userAgent == source.userAgent,
+        )
+        .firstOrNull;
+  }
+
+  final bool saved;
+  client.addListener(trackSource);
+  try {
+    saved = await showSubscriptionReview(
+      context,
+      customAgent: source.userAgent != defaults.userAgent,
+      fetch: (agent) {
+        final current = revision;
+        if (current == null) {
+          throw const FormatException(
+            'Подписка или её настройки изменились. Откройте проверку заново.',
+          );
+        }
+        return client.previewSubscription(current, userAgent: agent);
+      },
+    );
+  } finally {
+    client.removeListener(trackSource);
+  }
   if (!saved || !context.mounted) return;
   ScaffoldMessenger.maybeOf(context)?.showSnackBar(
     const SnackBar(content: Text('Проверенный список серверов сохранён.')),
