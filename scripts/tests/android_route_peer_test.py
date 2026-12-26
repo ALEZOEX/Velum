@@ -48,6 +48,17 @@ class RoutePeerTests(unittest.TestCase):
                                  + name + struct.pack('!HH', kind, 1)
                                  + struct.pack('!HHHIH', 0xc00c, kind, 1, 30, len(packed)) + packed)
 
+    def test_geo_replies_require_opt_in_and_use_documentation_addresses(self):
+        name = b'\x05store\x09epicgames\x03com\0'
+        geo = runpy.run_path(lab['__file__'])
+        self.assertIsNone(geo['datagram'](question(name=name)))
+        geo['enable_geo']()
+        for kind, address in [(1, '198.51.100.14'), (28, '2001:db8::14')]:
+            key, reply = geo['datagram'](question(kind, name))
+            self.assertEqual(key[1], 'store.epicgames.com')
+            self.assertTrue(reply.endswith(ipaddress.ip_address(address).packed))
+        self.assertIsNone(geo['datagram'](question(name=name.replace(b'store', b'other'))))
+
     def test_udp_allowlist_and_malformed_requests(self):
         for host, address in TARGETS:
             packet = b'\0\0\0' + address + struct.pack('!H', 18080) + b'probe'

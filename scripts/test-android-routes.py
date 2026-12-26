@@ -3,14 +3,18 @@
 
 Use the local namespaces and AVD layout of test-android-prepare-ci.py:
 python3 -IB scripts/test-android-routes.py --disposable --apk app-debug.apk --ndk "$NDK"
+Add --geo-dir /absolute/cache for the pinned geoip:ru and geosite:epicgames
+SHA256.json files. Only GeoSite receives positive match probes.
 IPv4 direct is required. IPv6 direct is reported separately when the AVD
 has no working fec0::2 alias to host ::1 before the VPN starts.
 Discard the AVD on any exit. No existing profile or external resolver is used.
 """
 import argparse
 from contextlib import contextmanager, ExitStack
+import hashlib
 import ipaddress
 import json
+import os
 from pathlib import Path
 import runpy
 import secrets
@@ -37,6 +41,38 @@ RULES = [
     {'type': 'port', 'value': '18081', 'action': 'block'},
     *({'type': 'ip', 'value': address, 'action': 'direct'} for address in ALIASES),
 ]
+
+# Current source bytes from daemon/geodata/catalog.go, never a user manifest.
+GEO = {
+    'geoip:ru': ('96acc395e0631067ffc3e4a98b64698f3fc32388afb18066bcbb21eec51f1536', 732437),
+    'geosite:epicgames': ('ad5cd738e35870e0badd74c19d663c8038bf5fe8e5d9bef0cc93558c273fb5e6', 1089),
+}
+
+
+def geo_files(directory):
+    require(directory.is_absolute() and directory.is_dir(), 'Expected an absolute local geo cache')
+    files = {}
+    for name, (digest, size) in GEO.items():
+        path = directory / (digest + '.json')
+        try:
+            require(path.is_file(), 'Missing or unsafe fixture for ' + name)
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                data = stream.read(size + 1)
+        except OSError:
+            raise LAB['Failure']('Unreadable or unsafe fixture for ' + name) from None
+        require(len(data) == size and hashlib.sha256(data).hexdigest() == digest,
+                'Wrong fixture for ' + name)
+        files[path.name] = data
+    return files
+
+
+def install_geo(files):
+    shell("run-as app.velum sh -c 'umask 077; mkdir -p no_backup && mkdir no_backup/geo'")
+    for filename, data in files.items():
+        path = 'no_backup/geo/' + filename
+        shell(f"run-as app.velum sh -c 'umask 077; cat >{path}'", data=data)
+        require(shell(f'run-as app.velum cat {path}') == data, 'Incomplete Android geo cache')
+
 
 # Keep errno and EOF separate from timeouts and adb failures. The client runs
 # as the unprivileged shell UID. Only the Python driver chooses destinations.
@@ -187,9 +223,9 @@ def witness(snapshot, keys, blocked, operation):
             'Unexpected peer counters for ' + str(sorted(keys)))
 
 
-def traffic(snapshot, domains, rules, sinks):
-    def dns(name, index):
-        blocked = rules and name == 'sub.route.test'
+def traffic(snapshot, domains, rules, sinks, geo=False):
+    def dns(name, index, *, deny=False):
+        blocked = rules and deny
         query = dns_query(name, (1, 28)[index])
         expected = None if blocked else domains[name][index]
         key = (('A', 'AAAA')[index], name)
@@ -216,7 +252,7 @@ def traffic(snapshot, domains, rules, sinks):
 
     for index, target in enumerate((LAB['IPV4'], LAB['IPV6'])):
         for name in ('route.test', 'sub.route.test', 'other.test'):
-            dns(name, index)
+            dns(name, index, deny=name == 'sub.route.test')
         outside = domains['other.test'][index]
         echo(outside)
         echo(target, deny=True)
@@ -235,12 +271,26 @@ def traffic(snapshot, domains, rules, sinks):
         elif alias in sinks:
             direct_probe(snapshot, alias, sinks[alias])
         echo(outside)
+        if geo:
+            # Hold address and port constant across HTTP Host matches and
+            # misses. The SOCKS echo must work both before and after denies.
+            control = 'fakeepicgames.com'
+            dns(control, index)
+            echo(outside, host=control)
+            for name in ('store.epicgames.com', 'epicgames-download1.akamaized.net'):
+                dns(name, index, deny=True)
+                echo(outside, host=name, deny=True)
+                echo(outside, host=control)
 
 
-def profile(rules):
+def profile(rules, geo=False):
     data = json.loads(LAB['profiles'](None)[0])
     data['profiles'] = data['profiles'][:1]
-    data['settings'].update(routeMode='rules' if rules else 'global', rules=RULES if rules else [])
+    data['settings'].update(routeMode='rules' if rules else 'global', rules=RULES.copy() if rules else [])
+    if rules and geo:
+        for name in GEO:
+            kind, value = name.split(':')
+            data['settings']['rules'].append({'type': kind, 'value': value, 'action': 'block'})
     return data
 
 
@@ -252,8 +302,8 @@ def connection():
     return (network, name), LAB['counters']()[name]
 
 
-def phase(snapshot, domains, rules, sinks):
-    data = profile(rules)
+def phase(snapshot, domains, rules, sinks, geo=False):
+    data = profile(rules, geo)
     shell("run-as app.velum sh -c 'umask 077; mkdir -p no_backup && cat >no_backup/profiles.json'",
           data=json.dumps(data).encode())
     shell(PREP['START'])
@@ -270,7 +320,7 @@ def phase(snapshot, domains, rules, sinks):
             and all(session['settings'].get(k) == v for k, v in data['settings'].items()),
             'Unexpected active routing settings')
     identity, initial = connection()
-    traffic(snapshot, domains, rules, sinks)
+    traffic(snapshot, domains, rules, sinks, geo)
     current, final = connection()
     require(current == identity and all(a > b for a, b in zip(final, initial)),
             'VPN changed or TUN traffic did not advance in both directions')
@@ -287,6 +337,9 @@ def run(args):
     peer = runpy.run_path(str(HERE / 'test-android-route-peer.py'))
     # route_peer only echoes allowlisted requests. It never dials a destination.
     peer['TARGETS'].update(ALIASES)
+    files = geo_files(args.geo_dir) if args.geo_dir is not None else {}
+    if files:
+        peer['enable_geo']()
     adb = LAB['adb']
     with tempfile.TemporaryDirectory() as tmp, peer['route_peer']() as snapshot:
         client = Path(tmp) / 'probe'
@@ -298,6 +351,8 @@ def run(args):
                 and shell('pm list packages -3 -u').splitlines() == [b'package:app.velum'],
                 'Could not confirm fresh Velum installation')
         try:
+            if files:
+                install_geo(files)
             adb('push', str(client), CLIENT)
             shell(f'chmod 700 {CLIENT}')
             shell("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
@@ -315,7 +370,7 @@ def run(args):
                         deny.accepted.clear()
                         blocked.append(deny)
                 for rules in (False, True):
-                    phase(snapshot, peer['DOMAINS'], rules, sinks)
+                    phase(snapshot, peer['DOMAINS'], rules, sinks, geo=bool(files))
             require(not any(server.accepted.is_set() for server in blocked),
                     'Direct connection reached blocked port 18081')
         finally:
@@ -335,6 +390,7 @@ if __name__ == '__main__':
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--ndk', type=Path, required=True)
+    parser.add_argument('--geo-dir', type=Path, help='absolute offline cache for GeoSite packet tests')
     signal.signal(signal.SIGTERM, LAB['interrupt'])
     try:
         run(parser.parse_args())
