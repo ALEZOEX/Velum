@@ -46,8 +46,6 @@ String _decodeSection(String section) {
     }
     while (folds.current < start) {
       if (!folds.moveNext()) return text;
-      // Latin-1 keeps byte offsets even when labels contain UTF-8 characters.
-      final raw = latin1.decode(bytes);
     }
     if (folds.current <= scheme.start) throw _invalid;
   }
