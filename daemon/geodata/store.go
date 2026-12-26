@@ -191,6 +191,10 @@ func (s *Store) update(ctx context.Context, src source) error {
 }
 
 func (s *Store) updateWithRetryHint(ctx context.Context, src source) (bool, error) {
+	return s.install(ctx, src, nil)
+}
+
+func (s *Store) install(ctx context.Context, src source, file *verifiedFile) (bool, error) {
 	if s == nil || s.base == nil {
 		return false, ErrCache
 	}
@@ -200,9 +204,15 @@ func (s *Store) updateWithRetryHint(ctx context.Context, src source) (bool, erro
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
+	if file != nil && file.target != src.Entry {
+		return false, ErrIntegrity
+	}
 	_, err := s.load(ctx, src)
 	if err != ErrNotInstalled && err != ErrIntegrity {
 		return false, err
+	}
+	if file != nil {
+		return false, s.publish(ctx, src, file.raw)
 	}
 	data, err := s.fetch(ctx, src)
 	if err == errTransient {
