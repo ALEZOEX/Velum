@@ -669,15 +669,7 @@ func (t *serviceTree) ensureToken() error {
 		}
 		f := os.NewFile(uintptr(duplicate), "token")
 		defer f.Close()
-		data, err := io.ReadAll(io.LimitReader(f, 257))
-		if err != nil {
-			return err
-		}
-		value := strings.TrimSpace(string(data))
-		if len(data) > 256 || len(value) < 32 {
-			return errors.New("existing token has invalid length")
-		}
-		return nil
+		return validateRetainedServiceToken(f)
 	}
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {

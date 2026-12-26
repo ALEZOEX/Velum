@@ -3,8 +3,11 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"unicode/utf8"
 )
 
 // Service installation resolves only the selected bundle, never PATH. The
@@ -165,4 +168,26 @@ func runServiceRemoval(elevate, inspect, remove func() error) error {
 		return err
 	}
 	return remove()
+}
+
+// The GUI reads UTF-8 and sends the trimmed token in one Authorization
+// header. Reject unusable credentials without replacing or logging them.
+func validateRetainedServiceToken(r io.Reader) error {
+	data, err := io.ReadAll(io.LimitReader(r, 257))
+	if err != nil {
+		return err
+	}
+	value := strings.TrimSpace(string(data))
+	if len(data) > 256 || len(value) < 32 {
+		return errors.New("existing token has invalid length")
+	}
+	if !utf8.ValidString(value) || strings.HasPrefix(value, "\uFEFF") {
+		return errors.New("existing token has invalid encoding")
+	}
+	for i := 0; i < len(value); i++ {
+		if b := value[i]; (b < 0x20 && b != '\t') || b == 0x7f {
+			return errors.New("existing token contains invalid HTTP header characters")
+		}
+	}
+	return nil
 }
