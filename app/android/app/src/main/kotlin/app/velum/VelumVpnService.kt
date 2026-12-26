@@ -51,7 +51,10 @@ class VelumVpnService : VpnService() {
         val scopeInvalid: Boolean = false
     )
     private data class Command(val generation: Long, val request: String, val reply: MethodChannel.Result)
-    private data class Active(val body: String, val network: Network, val ip: String, val linkIndex: Int, val snapshot: Snapshot)
+    private data class Active(
+        val generation: Long, val body: String, val network: Network,
+        val ip: String, val linkIndex: Int, val snapshot: Snapshot
+    )
 
     companion object {
         private const val CHANNEL = "velum-vpn"
@@ -326,8 +329,9 @@ class VelumVpnService : VpnService() {
             changed(network, NetworkEvent.UPDATED)
 
         private fun changed(network: Network, event: NetworkEvent) {
-            val id = generation.current
+            val observedId = generation.current
             worker.execute {
+                val id = event.sessionId(observedId, active?.generation, generation)
                 if (!canConnect(id)) return@execute
                 val accepted = desired ?: return@execute
                 // While a manual replacement is queued, a lost reader still
@@ -643,7 +647,7 @@ class VelumVpnService : VpnService() {
             message = "Не удалось сохранить параметры восстановления."
             val forget = { revokePending || generation.forgotten(id) }
             if (!candidate.persist(saved, forget) { canConnect(id) }) return
-            active = Active(body, network, ip, index, state)
+            active = Active(id, body, network, ip, index, state)
             desired = candidate
             retry.resetBackoff()
             snapshot = state
