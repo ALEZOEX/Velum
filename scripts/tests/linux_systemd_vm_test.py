@@ -17,6 +17,7 @@ from unittest.mock import Mock, call, patch
 
 scripts = Path(__file__).resolve().parents[1]
 wrapper = runpy.run_path(str(scripts / 'test-linux-systemd-vm.py'))
+guard_guest = runpy.run_path(str(scripts / 'testdata/linux-guard-recovery.py'))
 resolved = runpy.run_path(str(scripts / 'testdata/linux-resolved-recovery.py'))
 
 
@@ -62,12 +63,51 @@ class RecoveryVMTest(unittest.TestCase):
         ok = 'GUEST_EXIT:0\r\n'
         self.log.write_text(marker() + ok)
         self.assertEqual(self.read(self.log, 'guard-package', True), proof)
-        for bad in (marker(passed=proof['passed'][:-1]) + ok, marker(mode='gui-package') + ok,
+        old = proof['passed'].copy()
+        old.remove('systemd-guard-verify-read-only-across-sessions')
+        for bad in (marker(passed=old) + ok, marker(passed=proof['passed'][:-1]) + ok, marker(mode='gui-package') + ok,
                     marker(success=False) + ok, marker(xray=False) + ok, marker() * 2 + ok,
                     marker() + ok + 'GUEST_EXIT:1\n', marker(), ok):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 self.log.write_text(bad)
                 self.read(self.log, 'guard-package', True)
+
+    def test_guard_verification_requires_exact_service_evidence(self):
+        verify = guard_guest['verify_guard']
+        vm = Mock(RUNTIME=self.root, TUN=self.root / 'velum0')
+        with patch.dict(verify.__globals__, GUARD_RUNTIME=self.root):
+            api = Mock(return_value={'state': 'absent', 'filter': 'unconfirmed'})
+            verify(vm, api, 'absent')
+            api.assert_called_once_with('guard/verify')
+            (self.root / 'net-test.json').write_bytes(b'guard')
+            for state in ('pinned', 'stale', 'selected'):
+                connected = state == 'selected'
+                if connected:
+                    vm.TUN.touch()
+                    (self.root / 'net-test').mkdir()
+                    (self.root / 'net-test/journal.json').write_bytes(b'tun')
+                api.return_value = {'state': state, 'filter': 'match'}
+                verify(vm, api, state, connected=connected)
+                for bad in ({'filter': 'unavailable'}, {'filter': 'mismatch'}, {'state': 'unconfirmed'},
+                            {'address': 'extra'}):
+                    with self.subTest(state=state, bad=bad), self.assertRaises(AssertionError):
+                        verify(vm, Mock(return_value={**api.return_value, **bad}), state, connected=connected)
+
+    def test_guard_verification_rejects_side_effects(self):
+        verify = guard_guest['verify_guard']
+        journal = self.root / 'net-test.json'
+        journal.write_bytes(b'guard')
+        with patch.dict(verify.__globals__, GUARD_RUNTIME=self.root):
+            for change in ('run', 'snapshot', 'invocation', 'journal'):
+                vm = Mock(RUNTIME=self.root, TUN=self.root / 'velum0')
+                def api(path):
+                    if change == 'journal':
+                        journal.write_bytes(b'changed')
+                    else:
+                        getattr(vm, change).return_value = 'changed'
+                    return {'state': 'stale', 'filter': 'match'}
+                with self.subTest(change=change), self.assertRaisesRegex(AssertionError, 'changed guest state'):
+                    verify(vm, api, 'stale')
 
     def test_resolved_requires_its_own_pins_and_all_scenarios(self):
         source = self.root / 'systemd-resolved.deb'
