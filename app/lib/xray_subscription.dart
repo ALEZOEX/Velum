@@ -40,7 +40,7 @@ List<String> xrayLinks(String input) =>
 List<String> xrayLinksFromJson(Object? decoded) {
   final rows = decoded is List ? decoded : [decoded];
   if (rows.isEmpty || rows.length > _limit) throw _countError;
-  final links = <String>[];
+  final links = <_GroupLink>[];
   for (final (index, row) in rows.indexed) {
     try {
       links.addAll(
@@ -58,7 +58,53 @@ List<String> xrayLinksFromJson(Object? decoded) {
     }
     if (links.length > _limit) throw _countError;
   }
-  return links;
+  return _distinguishGroups(links);
+}
+
+typedef _GroupLink = ({String uri, String group, String tag});
+
+// Tags are local to each Xray configuration. Qualify only those reused
+// across named groups, keeping legacy URIs for unambiguous records.
+List<String> _distinguishGroups(List<_GroupLink> links) {
+  final groups = <String, Set<String>>{};
+  for (final link in links) {
+    if (link.tag.isNotEmpty) (groups[link.tag] ??= {}).add(link.group);
+  }
+  final reserved = links.map((link) => link.uri).toSet();
+  final renamed = <_GroupLink, String>{};
+  // A generated label can match a literal tag or another generated label.
+  // Reserve literal names first and resolve such ties in stable order.
+  final collisions =
+      links
+          .where(
+            (link) => link.group.isNotEmpty && groups[link.tag]!.length > 1,
+          )
+          .toSet()
+          .toList()
+        ..sort((a, b) {
+          final order = a.uri.compareTo(b.uri);
+          return order != 0 ? order : a.group.compareTo(b.group);
+        });
+  for (final link in collisions) {
+    final uri = Uri.parse(link.uri);
+    final label = '${link.group} · ${link.tag}';
+    for (var n = 1; ; n++) {
+      final name = n == 1 ? label : '$label ($n)';
+      if (name.length > 200) {
+        throw const FormatException(
+          'Имя сервера вместе с группой длиннее 200 символов.',
+        );
+      }
+      final candidate = uri
+          .replace(fragment: Uri.encodeComponent(name))
+          .toString();
+      if (reserved.add(candidate)) {
+        renamed[link] = candidate;
+        break;
+      }
+    }
+  }
+  return [for (final link in links) renamed[link] ?? link.uri];
 }
 
 enum _RecordIssue implements Exception {
@@ -145,9 +191,9 @@ _Object _recordFields(_Object raw) {
   return record;
 }
 
-Iterable<String> _recordLinks(_Object raw) sync* {
+Iterable<_GroupLink> _recordLinks(_Object raw) sync* {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
-    yield _link(_fields(raw, _outboundKeys));
+    yield (uri: _link(_fields(raw, _outboundKeys)), group: '', tag: '');
     return;
   }
   final record = _recordFields(raw);
@@ -170,15 +216,17 @@ Iterable<String> _recordLinks(_Object raw) sync* {
     }
   }
   if (count == 1) {
-    yield _link(items.first, record: record);
+    yield (uri: _link(items.first, record: record), group: '', tag: '');
     return;
   }
   // A shared record name would collapse differently labelled copies of
   // the same endpoint. Keep each outbound's tag as its own display name.
+  final remarks = _text(record['remarks']).trim();
+  final group = remarks.isEmpty ? _text(record['name']).trim() : remarks;
   for (final out in items.take(count)) {
     final tag = _text(out['tag']).trim();
     _require(tag.isNotEmpty && tags.add(tag));
-    yield _link(out, label: tag);
+    yield (uri: _link(out, label: tag), group: group, tag: tag);
   }
 }
 
