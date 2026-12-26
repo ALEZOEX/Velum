@@ -1,10 +1,11 @@
-"""Offline guard and UI checks for the hosted AOSP fixture. No ADB."""
+"""Offline guard and UI checks for the disposable AOSP fixture. No ADB."""
 import importlib.util
 from io import BytesIO
 from itertools import count
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, call, patch
 import zipfile
@@ -36,6 +37,85 @@ class PrepareTests(unittest.TestCase):
                 self.assertRaisesRegex(ci.PEER['Failure'], 'isolation'):
             ci.guard()
 
+    def test_manual_mode_rejects_ci_and_overrides_before_isolation(self):
+        env = dict(TMPDIR='/lab', HOME='/lab/home', ANDROID_AVD_HOME='/lab/avd')
+        with patch.dict(ci.PEER, isolation=self.fail), patch.dict(ci.LAB, adb=self.fail):
+            for key in (*ci.HOSTED, 'CI', 'GITHUB_JOB', 'ANDROID_SERIAL', 'ADB_VENDOR_KEYS',
+                        'ADB_SERVER_SOCKET', 'ANDROID_ADB_SERVER_PORT', 'ANDROID_USER_HOME',
+                        'ANDROID_EMULATOR_HOME', 'HOME', 'ANDROID_AVD_HOME'):
+                with self.subTest(key=key), patch.dict(os.environ, {**env, key: 'other'}, clear=True), \
+                        self.assertRaises(Failure):
+                    ci.guard(True)
+            with patch.dict(os.environ, env, clear=True), self.assertRaises(Failure):
+                ci.guard()
+
+    def test_manual_requires_absolute_debug_apk_before_radio_changes(self):
+        with TemporaryDirectory() as work, patch.object(ci, 'prepare_uplinks', self.fail):
+            apk = Path(work) / 'release.apk'
+            with zipfile.ZipFile(apk, 'w') as archive:
+                archive.writestr('AndroidManifest.xml', b'app.velum.MainActivity .VelumVpnService')
+            for invalid in (apk, Path('relative.apk'), Path(work), apk.with_name('missing.apk')):
+                with self.subTest(path=invalid), self.assertRaises(Failure):
+                    ci.run(invalid, True)
+
+    def test_manual_fresh_private_avd_only(self):
+        with TemporaryDirectory() as work, patch.object(ci, 'local_processes') as processes, \
+                patch('subprocess.check_output', return_value=b'9999999999\n' * 4) as stat:
+            tmp = Path(work)
+            guest = tmp / 'avd/VelumLab.avd'
+            for folder in (tmp / 'home', tmp / 'avd', guest):
+                folder.mkdir(mode=0o700)
+            for path in (tmp / 'avd/VelumLab.ini', guest / 'config.ini', guest / 'userdata-qemu.img'):
+                path.touch()
+            ci.local_avd(tmp)
+            stat.return_value = b'9999999999\n' * 3 + b'1'
+            with self.assertRaisesRegex(Failure, 'fresh'):
+                ci.local_avd(tmp)
+            (tmp / 'avd/other.ini').touch()
+            with self.assertRaisesRegex(Failure, 'only VelumLab'):
+                ci.local_avd(tmp)
+            (tmp / 'avd').chmod(0o755)
+            with self.assertRaisesRegex(Failure, 'private'):
+                ci.local_avd(tmp)
+            processes.assert_called_once_with(tmp)
+
+    def test_manual_requires_own_sdk_processes_with_matching_listeners_and_data(self):
+        with TemporaryDirectory() as work:
+            tmp = Path(work)
+            proc = tmp / 'proc'
+            (proc / 'net').mkdir(parents=True)
+            (proc / 'net/tcp').write_text('header\n0: 0100007F:13AD 0 0A 0 0 0 0 0 10\n'
+                                          '1: 0100007F:15B8 0 0A 0 0 0 0 0 11\n')
+            env = dict(ANDROID_HOME=str(tmp), TMPDIR=str(tmp), HOME=str(tmp / 'home'),
+                       ANDROID_AVD_HOME=str(tmp / 'avd'), PATH=str(tmp / 'platform-tools'))
+            (proc / 'self/ns').mkdir(parents=True)
+            for ns in ('pid', 'mnt', 'user', 'net'):
+                (proc / 'self/ns' / ns).touch()
+            for pid, binary in [('10', 'platform-tools/adb'), ('11', 'emulator/qemu/linux-x86_64/qemu-system-x86_64')]:
+                exe = tmp / binary
+                exe.parent.mkdir(parents=True)
+                exe.touch(mode=0o700)
+                process = proc / pid
+                (process / 'fd').mkdir(parents=True)
+                (process / 'exe').symlink_to(exe)
+                (process / 'ns').symlink_to(proc / 'self/ns')
+                (process / 'environ').write_bytes(b'\0'.join(f'{k}={v}'.encode() for k, v in env.items()))
+                (process / 'fd/1').symlink_to(f'socket:[{pid}]')
+            image = proc / '11/fd/2'
+            image.symlink_to(tmp / 'avd/VelumLab.avd/userdata-qemu.img.qcow2')
+            with patch.dict(os.environ, env, clear=True):
+                ci.local_processes(tmp, proc)
+                image.unlink()
+                with self.assertRaisesRegex(Failure, 'userdata'):
+                    ci.local_processes(tmp, proc)
+                image.symlink_to(tmp / 'avd/VelumLab.avd/userdata-qemu.img')
+                (proc / '10/fd/1').unlink()
+                with self.assertRaisesRegex(Failure, 'listeners'):
+                    ci.local_processes(tmp, proc)
+                (proc / '10/exe').unlink()
+                with self.assertRaisesRegex(Failure, 'one private'):
+                    ci.local_processes(tmp, proc)
+
     def test_only_empty_api34_avd(self):
         answers = {
             'id -u': b'2000', 'am get-current-user': b'0', 'getprop sys.boot_completed': b'1',
@@ -51,6 +131,20 @@ class PrepareTests(unittest.TestCase):
                 patch.object(ci, 'shell', side_effect=answers.__getitem__), \
                 patch.dict(ci.LAB, adb=adb, emulator=Mock(), tunnels=list, uplinks=dict):
             ci.guard()
+            local = dict(TMPDIR='/lab', HOME='/lab/home', ANDROID_AVD_HOME='/lab/avd')
+            with patch.dict(os.environ, local, clear=True), patch.object(ci, 'local_avd') as check, \
+                    patch.object(Path, 'exists', return_value=False):
+                ci.guard(True)
+                with patch.dict(answers, {'pm list packages -3 -u': b'package:other'}), self.assertRaises(Failure):
+                    ci.guard(True)
+                with patch.dict(ci.LAB, uplinks=lambda: {'VPN': '7'}), self.assertRaises(Failure):
+                    ci.guard(True)
+                with patch.dict(answers, {'settings get secure always_on_vpn_app': b'other'}), self.assertRaises(Failure):
+                    ci.guard(True)
+                self.assertEqual(check.call_count, 4)
+                with patch.dict(ci.PEER, isolation=Mock(side_effect=Failure('isolation'))), self.assertRaises(Failure):
+                    ci.guard(True)
+                self.assertEqual(check.call_count, 4)
             for key, bad in [
                 ('id -u', b'0'), ('am get-current-user', b'10'),
                 ('getprop ro.build.version.sdk', b'35'), ('getprop ro.product.cpu.abi', b'arm64-v8a'),
@@ -139,6 +233,18 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(shell.call_args_list[-4:], [call('svc data enable'), call('svc data disable'),
                          call('svc data enable'), call('svc wifi enable')])
         self.assertEqual(modem.call_count, 4)
+
+    def test_local_rechecks_before_retry_and_install(self):
+        both = {'WIFI': '1', 'MOBILE': '2'}
+        with patch.object(ci, 'guard', side_effect=[both, {}, Failure('occupied')]) as guard, \
+                patch.object(ci, 'sim_ready', return_value=True), patch.object(ci, 'verify_mobile'), \
+                patch.object(ci, 'shell', return_value=b'1'), patch.object(ci, 'radio_state'), \
+                patch.dict(ci.LAB, adb=Mock(return_value=b'OK'), uplinks=Mock(side_effect=[{}, {'MOBILE': '2'}, both])), \
+                patch('time.monotonic', side_effect=count(0, 61)), patch.object(ci, 'install', self.fail), \
+                patch.object(ci, 'check_apk'), patch.object(Path, 'is_file', return_value=True), \
+                patch.object(Path, 'is_symlink', return_value=False), self.assertRaisesRegex(Failure, 'occupied'):
+            ci.run(Path('/lab/debug.apk'), True)
+        self.assertEqual(guard.call_args_list, [call(True)] * 3)
 
     def test_mobile_only_timeout_restores_wifi_and_skips_install(self):
         with patch.object(ci, 'guard', return_value={}), patch.object(ci, 'shell', return_value=b'1') as shell, \
