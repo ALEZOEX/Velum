@@ -63,16 +63,9 @@ void _require(bool valid) {
   if (!valid) throw const FormatException();
 }
 
-_Object _fields(Object? object, String keys) {
-  final row = object as _Object;
-  final supported = keys.split(' ').toSet();
-  _require(row.keys.every(supported.contains));
-  return row;
-}
-
 // Xray decodes these JSON objects into Go structs case-insensitively.
 // Reject collisions before canonicalizing so no TLS setting can be hidden.
-_Object _streamFields(Object? object, String keys) {
+_Object _fields(Object? object, String keys) {
   final names = {for (final key in keys.split(' ')) key.toLowerCase(): key};
   final result = <String, dynamic>{};
   for (final entry in (object as _Object).entries) {
@@ -89,13 +82,17 @@ String _text(Object? value) {
   return text;
 }
 
-Iterable<String> _recordLinks(_Object record) sync* {
-  if (!record.containsKey('outbounds')) {
-    yield _link(record);
+const _outboundKeys = 'tag remarks name protocol settings streamSettings mux';
+
+Iterable<String> _recordLinks(_Object raw) sync* {
+  if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
+    yield _link(_fields(raw, _outboundKeys));
     return;
   }
-  _fields(record, 'remarks name outbounds log');
-  final items = (record['outbounds'] as List).cast<_Object>();
+  final record = _fields(raw, 'remarks name outbounds log');
+  final rawItems = record['outbounds'] as List;
+  _require(rawItems.length <= _limit + 2);
+  final items = rawItems.map((item) => _fields(item, _outboundKeys)).toList();
   final count = items.takeWhile((item) => item['protocol'] == 'vless').length;
   // Only trailing, unconfigured defaults are inert without routing.
   _require(count > 0 && items.length - count <= 2);
@@ -125,21 +122,26 @@ Iterable<String> _recordLinks(_Object record) sync* {
 }
 
 String _link(_Object out, {_Object? record, String? label}) {
-  _fields(out, 'tag remarks name protocol settings streamSettings mux');
   _require(out['protocol'] == 'vless');
-  if (out['mux'] != null) _require((out['mux'] as _Object)['enabled'] == false);
+  if (out['mux'] != null) {
+    final mux = _fields(
+      out['mux'],
+      'enabled concurrency xudpConcurrency xudpProxyUDP443',
+    );
+    _require(mux['enabled'] == false);
+  }
   // Xray also accepts one endpoint and user directly in settings. Keep the
   // two forms exclusive so an address or credential cannot shadow another.
   const userFields = 'id encryption flow email level';
-  final settings = out['settings'] as _Object;
+  final settings = _fields(out['settings'], 'vnext address port $userFields');
   final _Object peer;
   final _Object user;
   if (settings.containsKey('vnext')) {
-    _fields(settings, 'vnext');
+    _require(settings.length == 1);
     peer = _fields((settings['vnext'] as List).single, 'address port users');
     user = _fields((peer['users'] as List).single, userFields);
   } else {
-    peer = _fields(settings, 'address port $userFields');
+    peer = settings;
     user = peer;
   }
   final id = _text(user['id']);
@@ -157,7 +159,7 @@ String _link(_Object out, {_Object? record, String? label}) {
         server.isNotEmpty &&
         !server.contains(RegExp(r'[\s#@/?%\\]')),
   );
-  final stream = _streamFields(
+  final stream = _fields(
     out['streamSettings'],
     'network security tlsSettings realitySettings tcpSettings rawSettings xhttpSettings splithttpSettings',
   );
@@ -180,7 +182,7 @@ String _link(_Object out, {_Object? record, String? label}) {
   final flow = _text(user['flow']);
   _require(flow.isEmpty || tcp && flow == 'xtls-rprx-vision');
   add('flow', flow);
-  final config = _streamFields(
+  final config = _fields(
     stream['${security}Settings'] ?? <String, dynamic>{},
     reality
         ? 'serverName fingerprint publicKey password shortId show spiderX'
@@ -201,7 +203,8 @@ String _link(_Object out, {_Object? record, String? label}) {
           RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(key) &&
           base64Url.decode(base64Url.normalize(key)).length == 32,
     );
-    _require(_text(config['spiderX']).isEmpty);
+    // REALITYConfig.Build defaults an omitted spiderX to "/".
+    _require(['', '/'].contains(_text(config['spiderX'])));
     _require(
       RegExp(r'^(?:[\da-fA-F]{2}){0,8}$').hasMatch(_text(config['shortId'])),
     );
@@ -213,7 +216,11 @@ String _link(_Object out, {_Object? record, String? label}) {
     // a literal or falling back to the pinned IP changes the TLS identity.
     _require(sni?.toLowerCase() != 'frommitm');
     if (config['alpn'] != null) {
-      final protocols = (config['alpn'] as List).cast<String>();
+      // Xray's StringList accepts a comma-separated string or an array.
+      final alpn = config['alpn'];
+      final protocols = alpn is String
+          ? alpn.split(',')
+          : (alpn as List).cast<String>();
       _require(
         protocols.every(
           (p) =>
@@ -235,13 +242,22 @@ String _link(_Object out, {_Object? record, String? label}) {
     final value = specific.single;
     if (tcp) {
       _require(['tcpSettings', 'rawSettings'].contains(value.key));
-      final tcpOptions = _fields(value.value, 'header');
+      final tcpOptions = _fields(value.value, 'header acceptProxyProtocol');
+      _require((tcpOptions['acceptProxyProtocol'] ?? false) == false);
       if (tcpOptions['header'] != null) {
-        _require(_fields(tcpOptions['header'], 'type')['type'] == 'none');
+        // The header loader uses an exact map key, unlike Go structs.
+        final header = tcpOptions['header'] as _Object;
+        _require(header.length == 1 && header['type'] == 'none');
       }
     } else {
       _require(['xhttpSettings', 'splithttpSettings'].contains(value.key));
-      final options = _fields(value.value, 'mode path host');
+      final options = _fields(value.value, 'mode path host headers extra');
+      // SplitHTTPConfig.Build retains the outer host, path and mode when
+      // extra is present. Never discard provider headers or advanced options.
+      for (final key in ['headers', 'extra']) {
+        final map = options[key];
+        _require(map == null || (map as _Object).isEmpty);
+      }
       final mode = _text(options['mode']);
       _require(
         ['', 'auto', 'packet-up', 'stream-up', 'stream-one'].contains(mode),
