@@ -401,8 +401,12 @@ String _link(_Object out, {_Object? record, String? label}) {
         ['', 'auto', 'packet-up', 'stream-up', 'stream-one'].contains(mode),
       );
       add('mode', mode);
-      add('path', options['path']);
-      add('host', options['host']);
+      for (final key in ['path', 'host']) {
+        final text = _text(options[key]);
+        // Encoding a lone JSON surrogate would silently substitute U+FFFD.
+        _require(!text.runes.any((r) => r >= 0xd800 && r <= 0xdfff));
+        if (text.isNotEmpty) query[key] = text;
+      }
     }
   }
   final name =
