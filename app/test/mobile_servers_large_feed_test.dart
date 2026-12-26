@@ -130,6 +130,15 @@ void main() {
       await t.pumpAndSettle();
     }
 
+    Future<void> revealNumber(String number) async {
+      await t.scrollUntilVisible(
+        find.text(number),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await t.pumpAndSettle();
+    }
+
     await tap(find.byTooltip('Сортировка'));
     await tap(
       find.widgetWithText(CheckedPopupMenuItem<String>, 'По источнику'),
@@ -137,6 +146,7 @@ void main() {
     await t.enterText(find.byType(TextField), 'СЕВЕРНАЯ');
     await t.pumpAndSettle();
     expect(find.text('Север · 3'), findsOneWidget);
+    await revealNumber('№186');
     expect(find.text('№186'), findsOneWidget);
     await t.enterText(find.byType(TextField), 'node187.invalid');
     await t.pumpAndSettle();
@@ -152,6 +162,7 @@ void main() {
     expect(find.text('Север · 188'), findsOneWidget);
     await t.enterText(find.byType(TextField), 'Северная');
     await t.pumpAndSettle();
+    await revealNumber('№188');
     await tap(find.text('№188'));
     expect(client.choices, [187]);
     expect(t.takeException(), isNull);

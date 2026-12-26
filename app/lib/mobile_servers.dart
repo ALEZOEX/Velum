@@ -399,10 +399,7 @@ class _MobileServersState extends State<MobileServers> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     if (duplicateName)
-                      MobileProfileInfo(
-                        profile: best,
-                        showFullSni: connection(best).transport == 'XHTTP',
-                      ),
+                      MobileProfileInfo(profile: best, showFullSni: true),
                   ],
                 ),
               ),
@@ -837,9 +834,7 @@ class _MobileServersState extends State<MobileServers> {
                             ),
                           MobileProfileInfo(
                             profile: profile,
-                            showFullSni:
-                                numbers.containsKey(profile) &&
-                                connection(profile).transport == 'XHTTP',
+                            showFullSni: numbers.containsKey(profile),
                           ),
                           probeProgress(() {
                             final label = probes.label(profile);
