@@ -103,8 +103,11 @@ def main():
                             '^TestVelumPooledDestination$', WG['MODULE'] + '/conn'],
                            cwd=box, env=env, check=True)
             # Run the same public transport contracts with desktop dependencies.
-            udp_tests = [ROOT / 'mobile' / name for name in ('dns_cancel_test.go', 'dns_transport_close_test.go')]
-            subprocess.run(['go', 'test', '-mod=readonly', '-count=1', *udp_tests],
+            udp_tests = [ROOT / 'mobile' / name for name in (
+                'dns_cancel_test.go', 'dns_transport_close_test.go', 'dns_transport_reset_test.go',
+                'dns_transport_edns_test.go', 'dns_transport_dial_test.go',
+            )]
+            subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-timeout=2m', *udp_tests],
                            cwd=box, env=env, check=True)
             return
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -114,7 +117,7 @@ def main():
         subprocess.run(['go', 'build', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags', ldflags,
                         '-tags', TAGS, '-o', str(output), './cmd/sing-box'],
                        cwd=box, env=env, check=True)
-    print(f'Built {args.target} sing-box {VERSION} with WireGuard address fix: {output}')
+    print(f'Built {args.target} sing-box {VERSION} with WireGuard and UDP DNS fixes: {output}')
 
 
 if __name__ == '__main__':

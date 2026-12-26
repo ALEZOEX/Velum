@@ -25,6 +25,8 @@ CORE = (b'path\tgithub.com/sagernet/sing-box/cmd/sing-box\n'
 CORE_SUPPORT = ('scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
                 'scripts/dns_transport_compat.py', 'scripts/testdata/wireguard_addr_test.go',
                 'mobile/dns_cancel_test.go', 'mobile/dns_transport_close_test.go',
+                'mobile/dns_transport_reset_test.go', 'mobile/dns_transport_edns_test.go',
+                'mobile/dns_transport_dial_test.go',
                 'patches/README.md', 'bin/LICENSE.wireguard-go')
 LINUX_CORE_SUPPORT = ('scripts/build-linux-core.py', 'patches/sing-box-1.12.12-tun-fd.patch')
 TAGS = b'build\t-tags=with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'

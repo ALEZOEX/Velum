@@ -173,6 +173,8 @@ def files_for(target, bundle, binaries):
                  'scripts/fetch-xray.py', 'scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
                  'scripts/dns_transport_compat.py', 'scripts/testdata/wireguard_addr_test.go',
                  'mobile/dns_cancel_test.go', 'mobile/dns_transport_close_test.go',
+                 'mobile/dns_transport_reset_test.go', 'mobile/dns_transport_edns_test.go',
+                 'mobile/dns_transport_dial_test.go',
                  'patches/README.md', *SUPPORT[target]):
         add(ROOT, name)
     if target == 'windows':

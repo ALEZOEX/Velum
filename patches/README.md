@@ -23,10 +23,19 @@ change only after both tests pass on the upstream implementation.
 
 In [sing-box v1.12.12](https://github.com/SagerNet/sing-box/blob/v1.12.12/dns/transport/udp.go),
 concurrent DNS queries share a UDP socket. Cancelling one query can close
-the socket and interrupt other pending queries. The Linux and Windows
-builds apply the [DNS fix](../scripts/dns_transport_compat.py) to a private
-copy of sing-box. Cancellation ends only the affected query. A network
-reset or transport shutdown still closes the shared socket.
+the socket and interrupt other pending queries. Linux, Windows and Android
+apply the [DNS fix](../scripts/dns_transport_compat.py) to a verified private
+copy of sing-box. A timeout retires the socket only when no other request
+is using it. Each socket has a single receive buffer for all EDNS sizes.
+Network reset closes the socket and cancels pending dials. A dial that
+finishes after reset cannot take over the next network's DNS connection.
+
+The desktop `--test` command above and `scripts/build-android-core.sh --test`
+exercise cancellation, EDNS growth, restart and delayed dials. In a disposable
+Linux lab, `python3 -IB scripts/test-linux-network.py --dns-overlap`
+holds the second reply until the first request has expired on the same
+Hysteria2 path. Retest against the unmodified dependency before retiring
+this overlay on an upgrade.
 
 ## Linux TUN descriptor
 
