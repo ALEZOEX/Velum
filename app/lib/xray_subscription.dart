@@ -70,6 +70,19 @@ _Object _fields(Object? object, String keys) {
   return row;
 }
 
+// Xray decodes these JSON objects into Go structs case-insensitively.
+// Reject collisions before canonicalizing so no TLS setting can be hidden.
+_Object _streamFields(Object? object, String keys) {
+  final names = {for (final key in keys.split(' ')) key.toLowerCase(): key};
+  final result = <String, dynamic>{};
+  for (final entry in (object as _Object).entries) {
+    final key = names[entry.key.toLowerCase()];
+    _require(key != null && !result.containsKey(key));
+    result[key!] = entry.value;
+  }
+  return result;
+}
+
 String _text(Object? value) {
   final text = (value ?? '') as String;
   _require(!text.contains(RegExp(r'[\x00-\x1f\x7f]')));
@@ -144,14 +157,14 @@ String _link(_Object out, {_Object? record, String? label}) {
         server.isNotEmpty &&
         !server.contains(RegExp(r'[\s#@/?%\\]')),
   );
-  final stream = _fields(
+  final stream = _streamFields(
     out['streamSettings'],
     'network security tlsSettings realitySettings tcpSettings rawSettings xhttpSettings splithttpSettings',
   );
-  final transport = stream['network'] ?? 'tcp';
+  final transport = _text(stream['network'] ?? 'tcp').toLowerCase();
   final tcp = ['tcp', 'raw'].contains(transport);
   _require(tcp || ['xhttp', 'splithttp'].contains(transport));
-  final security = _text(stream['security']);
+  final security = _text(stream['security']).toLowerCase();
   final reality = security == 'reality';
   _require(reality || security == 'tls');
   final query = <String, String>{
@@ -167,7 +180,7 @@ String _link(_Object out, {_Object? record, String? label}) {
   final flow = _text(user['flow']);
   _require(flow.isEmpty || tcp && flow == 'xtls-rprx-vision');
   add('flow', flow);
-  final config = _fields(
+  final config = _streamFields(
     stream['${security}Settings'] ?? <String, dynamic>{},
     reality
         ? 'serverName fingerprint publicKey password shortId show spiderX'
@@ -179,8 +192,10 @@ String _link(_Object out, {_Object? record, String? label}) {
   _require(sni == null || Profile.validServerName(sni));
   add('fp', config['fingerprint']);
   if (reality) {
-    final key = _text(config['publicKey'] ?? config['password']);
-    _require(config['password'] == null || config['password'] == key);
+    final publicKey = _text(config['publicKey']);
+    final password = _text(config['password']);
+    final key = password.isEmpty ? publicKey : password;
+    _require(publicKey.isEmpty || publicKey == key);
     _require(
       sni != null &&
           RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(key) &&
