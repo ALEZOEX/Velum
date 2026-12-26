@@ -31,6 +31,14 @@ enum RoutePreset {
   final String title;
   final String hint;
 
+  // Keep the four choices scannable. Entry and confirmation show the full
+  // DNS and address scope from hint before a route can be saved.
+  String get summary => switch (this) {
+    except => 'Прямой доступ к доменам и IP. Остальное через VPN.',
+    only => 'Для указанных IP и сетей. Остальной TCP и UDP напрямую.',
+    _ => hint,
+  };
+
   List<RouteRule> expand(String input, {String listAction = 'proxy'}) {
     if (this == list) return parseRouteList(input, listAction).rules;
     final values = input
