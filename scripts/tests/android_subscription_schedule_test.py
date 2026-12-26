@@ -45,7 +45,7 @@ class ScheduleTests(unittest.TestCase):
         self.enterContext(patch.dict(lab.X['check_store'].__globals__, shell=self.shell))
         self.enterContext(patch.dict(lab.X, select_by_sni=self.select))
         self.enterContext(patch.dict(lab.HTTPS, import_url=self.request,
-                                     hide_keyboard=Mock(), home=Mock()))
+                                     hide_keyboard=Mock(), home=Mock(), wait_subscription=Mock()))
         self.enterContext(patch.dict(lab.UPGRADE, guard=Mock(), launch=Mock()))
         self.enterContext(patch.object(lab, 'ui', return_value='Подписки'))
         self.enterContext(patch.object(lab, 'tap', side_effect=self.tap))
@@ -108,6 +108,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(lab.UPGRADE['launch'].call_args_list, [call('South188')] * 2)
         self.assertEqual(lab.UPGRADE['guard'].call_args_list, [call(installed=True)] * 3)
         lab.control.assert_any_call(lab.NOTICE)
+        lab.HTTPS['wait_subscription'].assert_called_once_with(188)
         lab.control.assert_any_call(*lab.SUMMARY)
         lab.control.assert_any_call('После сохранения серверов станет меньше.')
         lab.tap.assert_any_call('Отмена')

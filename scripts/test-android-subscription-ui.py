@@ -87,9 +87,7 @@ def import_file(*, data=None, first=FIRST, preview='JSON Xray · новых пр
         shell(f'rm -f {path} && test ! -e {path}')
 
 
-def control(*lines):
-    # Flutter merges ListTile text into a multiline accessibility description.
-    # The search hint itself isn't exposed on every Android build.
+def app_screens():
     deadline = time.monotonic() + 30
     path = LAB['UI_FILE']
     while time.monotonic() < deadline:
@@ -99,9 +97,20 @@ def control(*lines):
         except ET.ParseError:
             time.sleep(.3)
             continue
-        matches = [node for node in root.iter('node') if node.get('package') == LAB['PACKAGE']
-                   and (set(lines) <= set((node.get('content-desc') or node.get('text') or '').splitlines())
-                        if lines else node.get('class') == 'android.widget.EditText')]
+        yield [node for node in root.iter('node') if node.get('package') == LAB['PACKAGE']]
+
+
+def label_lines(node):
+    return (node.get('content-desc') or node.get('text') or '').splitlines()
+
+
+def control(*lines):
+    # Flutter merges ListTile text into a multiline accessibility description.
+    # The search hint itself isn't exposed on every Android build.
+    for nodes in app_screens():
+        matches = [node for node in nodes
+                   if (set(lines) <= set(label_lines(node)) if lines
+                       else node.get('class') == 'android.widget.EditText')]
         if matches:
             require(len(matches) == 1, 'Ambiguous server control')
             return matches[0]
