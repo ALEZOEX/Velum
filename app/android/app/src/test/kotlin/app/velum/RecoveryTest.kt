@@ -6,6 +6,7 @@ fun main() {
     retryAfterSleep()
     publishAfterNativeStart()
     lostLinkDuringRecovery()
+    packageChangedDuringHandoff()
     pauseAfterFailedPersistence()
     delayedConnectReply()
     rejectedStartKeepsRetry()
@@ -183,7 +184,7 @@ private fun publishAfterNativeStart() {
         next: Route, cancelAt: Int = -1, startOk: Boolean = true, publishOk: Boolean = true
     ): Boolean {
         events.clear()
-        return route.startOnNetwork(next, current = { events.size != cancelAt }, verifyLink = {}, closeActive = {
+        return route.startOnNetwork(next, current = { events.size != cancelAt }, verifyLink = {}, verifyApps = {}, closeActive = {
             events.add("close")
             // Go can still dispatch a dial while the old session is closing.
             check(!route.protect { error("bind during handover") })
@@ -229,7 +230,7 @@ private fun lostLinkDuringRecovery() {
         var started = false
         var published = false
         fun restore() = route.startOnNetwork("mobile", current = { true },
-            verifyLink = { check(linkPresent) }, closeActive = {},
+            verifyLink = { check(linkPresent) }, verifyApps = {}, closeActive = {},
             start = {
                 started = true
                 linkPresent = false
@@ -240,6 +241,36 @@ private fun lostLinkDuringRecovery() {
         check(runCatching { restore() }.exceptionOrNull() is IllegalStateException)
         check(started == !lostBeforeStart)
         check(!published && !route.protect { true })
+    }
+}
+
+private fun packageChangedDuringHandoff() {
+    val selected = mapOf("chosen" to "UID1:signer")
+    for (replacement in listOf(emptyMap(), mapOf("chosen" to "UID2:signer"),
+                               mapOf("chosen" to "UID1:other"))) {
+        for (duringClose in listOf(true, false)) {
+            val route = SocketRoute<String>()
+            var installed = selected
+            var started = false
+            var published = false
+            fun verifyApps() = requireSameScope(selected, installed)
+            verifyApps()
+            val result = runCatching {
+                route.startOnNetwork("wifi", current = { true }, verifyLink = {},
+                    verifyApps = ::verifyApps,
+                    closeActive = { if (duringClose) installed = replacement },
+                    start = {
+                        started = true
+                        installed = replacement
+                        true
+                    },
+                    publish = { published = true; true })
+            }
+            check(!published) { "Published a route for changed application identities" }
+            check(result.exceptionOrNull() is IllegalArgumentException)
+            check(started == !duringClose)
+            check(!route.protect { true })
+        }
     }
 }
 
@@ -300,7 +331,7 @@ private fun pauseAfterFailedPersistence() {
         override fun save(body: String) = error("unexpected write")
         override fun clear() = error("unexpected clear")
     }
-    check(route.startOnNetwork("wifi", { true }, {}, {}, { true }) {
+    check(route.startOnNetwork("wifi", { true }, {}, {}, {}, { true }) {
         underlying = listOf("wifi")
         true
     })
@@ -319,7 +350,7 @@ private fun pauseAfterFailedPersistence() {
     check(underlying.isEmpty()) { "Paused tunnel still advertises $underlying" }
 
     // A retry on the same TUN republishes its selected network.
-    check(route.startOnNetwork("wifi", { true }, {}, {}, { true }) {
+    check(route.startOnNetwork("wifi", { true }, {}, {}, {}, { true }) {
         underlying = listOf("wifi")
         true
     })
