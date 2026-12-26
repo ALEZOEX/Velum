@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'geo_file_match.dart';
 import 'geo_file_picker.dart';
 import 'route_dataset.dart';
 import 'route_dialogs.dart';
@@ -43,6 +44,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
   String? error;
   Map<String, RouteDataset>? selection;
   bool batching = false;
+  bool importing = false;
   bool stop = false;
   final results = <String>[];
 
@@ -138,12 +140,128 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     }
     // A successful installation replaces the inventory. Recheck the
     // recipient of the receipt, not the identity of the previous row.
-    if (!mounted || widget.client != client || session != client.diagnosticSession) {
+    if (!mounted ||
+        widget.client != client ||
+        session != client.diagnosticSession) {
       return;
     }
     error = failure;
     results.clear();
     showResult(entry);
+  }
+
+  // The dialog approves bytes matched to the catalog, never paths or URLs.
+  // Each successful write returns new RouteDataset instances. Rebind by ID
+  // only if the approval still refers to exactly the same revision.
+  Future<void> importFiles() async {
+    if (loading || batching || selection != null) return;
+    FocusScope.of(context).unfocus();
+    final client = widget.client;
+    final session = client.diagnosticSession;
+    final catalog = client.datasets;
+    final route = ModalRoute.of(context);
+    bool sameClient() =>
+        mounted &&
+        widget.client == client &&
+        session == client.diagnosticSession;
+    bool current() => sameClient() && route?.isCurrent == true;
+    const changed = FormatException(
+      'Каталог или подключение изменились. Выберите файл заново.',
+    );
+    var installed = 0;
+    var total = 0;
+    setState(() {
+      loading = true;
+      error = null;
+      results.clear();
+    });
+    try {
+      final data = await pickGeoFile(android: client.androidVpn);
+      if (!current() || data == null) return;
+      final files = await matchGeoFiles(catalog, data);
+      if (!mounted || !current()) return;
+      if (!identical(catalog, client.datasets)) throw changed;
+      final pending = files.where((f) => f.entry.canInstall).toList();
+      total = pending.length;
+      if (pending.isEmpty) {
+        results.add('Все наборы из файла уже установлены.');
+        return;
+      }
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (_) => _ConfirmFiles([
+          for (final file in pending) file.entry,
+        ], files.length - pending.length),
+      );
+      if (!current() || accepted != true) return;
+      if (!identical(catalog, client.datasets)) throw changed;
+      setState(() {
+        stop = false;
+        importing = batching = true;
+      });
+      for (final (:entry, :bytes) in pending) {
+        if (!current()) return;
+        if (stop) {
+          results.add('Установка остановлена.');
+          break;
+        }
+        final row = _approvedEntry(client, entry, checkIssue: true);
+        if (row == null) throw changed;
+        setState(() {
+          results
+            ..clear()
+            ..add(
+              'Установка — ${installed + 1} из ${pending.length}. ${row.title}',
+            );
+        });
+        try {
+          await client.importGeoFile(row, bytes);
+        } on FormatException catch (e) {
+          throw FormatException('${row.title} — ${e.message}');
+        }
+        if (!sameClient()) return;
+        installed++;
+        results
+          ..clear()
+          ..add('Установлено из файла — $installed из ${pending.length}.');
+      }
+    } on FormatException catch (failure) {
+      if (sameClient()) {
+        if (importing) {
+          results
+            ..clear()
+            ..add('Установка прервана. Установлено — $installed из $total.');
+        }
+        error = failure.message;
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          if (!sameClient()) results.clear();
+          importing = batching = loading = false;
+        });
+      }
+    }
+  }
+
+  RouteDataset? _approvedEntry(
+    VelumClient client,
+    RouteDataset approved, {
+    required bool checkIssue,
+  }) {
+    final current = client.datasets
+        .where((e) => e.id == approved.id)
+        .firstOrNull;
+    if (current == null ||
+        current.sha256 != approved.sha256 ||
+        current.version != approved.version ||
+        current.size != approved.size ||
+        current.installed != approved.installed ||
+        (checkIssue && current.issue != approved.issue) ||
+        !current.canInstall) {
+      return null;
+    }
+    return current;
   }
 
   Future<void> downloadRequired() async {
@@ -174,10 +292,12 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
         rules == jsonEncode(client.settings['rules']);
 
     final total = entries.fold<int>(0, (sum, e) => sum + e.size);
-    final items = entries.map((e) {
-      final action = manual ? ' · ${downloadLabel(e)}' : '';
-      return '${e.title}$action · ${e.size} байт';
-    }).join('\n');
+    final items = entries
+        .map((e) {
+          final action = manual ? ' · ${downloadLabel(e)}' : '';
+          return '${e.title}$action · ${e.size} байт';
+        })
+        .join('\n');
     final scope = manual
         ? 'Правила, режим и подключение не изменятся.'
         : 'Профиль «$profile». Режим и подключение не изменятся.';
@@ -216,16 +336,8 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
         }
         // Each installation replaces the inventory. Only use the exact
         // revision whose size and name the user approved.
-        final current = client.datasets
-            .where((e) => e.id == entry.id)
-            .firstOrNull;
-        if (current == null ||
-            current.sha256 != entry.sha256 ||
-            current.version != entry.version ||
-            current.size != entry.size ||
-            current.installed != entry.installed ||
-            (manual && current.issue != entry.issue) ||
-            !current.canInstall) {
+        final current = _approvedEntry(client, entry, checkIssue: manual);
+        if (current == null) {
           results.add('${entry.title} — пропущен. Каталог изменился.');
           continue;
         }
@@ -256,7 +368,8 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     }
   }
 
-  ({List<RouteDataset> needed, Map<String, List<int>> unavailable}) requiredDatasets() {
+  ({List<RouteDataset> needed, Map<String, List<int>> unavailable})
+  requiredDatasets() {
     final catalog = widget.client.datasets;
     final rows = widget.client.settings['rules'];
     final ids = <String, List<int>>{};
@@ -287,7 +400,9 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
           onPressed: stop ? null : () => setState(() => stop = true),
           child: Text(
             stop
-                ? 'Завершаем текущую загрузку…'
+                ? (importing
+                      ? 'Завершаем установку набора…'
+                      : 'Завершаем текущую загрузку…')
                 : 'Остановить после текущего набора',
           ),
         )
@@ -448,6 +563,15 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     appBar: AppBar(
       title: const Text('Геобазы'),
       actions: [
+        if (selection == null)
+          SizedBox.square(
+            dimension: 48,
+            child: IconButton(
+              tooltip: 'Импорт геобаз из файла',
+              onPressed: loading ? null : importFiles,
+              icon: const Icon(Icons.file_open_outlined),
+            ),
+          ),
         SizedBox.square(
           dimension: 48,
           child: IconButton(
@@ -605,6 +729,46 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
         ),
       ),
     ),
+  );
+}
+
+class _ConfirmFiles extends StatelessWidget {
+  const _ConfirmFiles(this.entries, this.skipped);
+  final List<RouteDataset> entries;
+  final int skipped;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    insetPadding: const EdgeInsets.all(12),
+    scrollable: true,
+    title: const Text('Установить наборы из файла?'),
+    content: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          'Размеры и SHA-256 совпали с каталогом. Правила и режим VPN сохранятся.',
+        ),
+        if (skipped > 0)
+          Text('Уже установлено — $skipped. Эти наборы пропустим.'),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text('Наборы к установке — ${entries.length}'),
+          expandedCrossAxisAlignment: CrossAxisAlignment.start,
+          children: [for (final entry in entries) Text(entry.title)],
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context, false),
+        child: const Text('Отмена'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, true),
+        child: Text('Установить (${entries.length})'),
+      ),
+    ],
   );
 }
 
