@@ -9,6 +9,9 @@ const _source = 'https://provider.invalid/sub';
 const _agent = 'Upgrade-test/1';
 
 class _Http extends Fake implements HttpClient {
+  @override
+  bool autoUncompress = true;
+
   _Http(this.body);
   final String body;
   final requests = <Uri>[];

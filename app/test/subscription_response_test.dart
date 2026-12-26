@@ -55,6 +55,9 @@ class _Request extends Fake implements HttpClientRequest {
 }
 
 class _Client extends Fake implements HttpClient {
+  @override
+  bool autoUncompress = true;
+
   _Client(HttpClientResponse response) : request = _Request(response);
   final _Request request;
   bool closed = false;
@@ -107,7 +110,7 @@ void main() {
       );
       final body = await _download(
         _Response(
-          compressed ? wire.transform(gzip.decoder) : wire,
+          wire,
           fields: {
             'transfer-encoding': 'chunked',
             if (compressed) 'content-encoding': 'gzip',
@@ -211,13 +214,12 @@ void main() {
       );
       final payload = '${links.join('\n')}\n#'.padRight(maxImportBytes, '-');
       final bytes = utf8.encode(payload);
-      // dart:io delivers decoded chunks but preserves the wire length.
       final headers = {
         'content-encoding': 'gzip',
         'content-length': '${gzip.encode(bytes).length}',
       };
       final body = await _download(
-        _Response(Stream.value(bytes), fields: headers),
+        _Response(Stream.value(gzip.encode(bytes)), fields: headers),
       );
       expect(body.length, maxImportBytes);
       expect(parseSubscriptionBody(body).map((p) => p.uri), links);
@@ -234,9 +236,7 @@ void main() {
         await expectLater(
           _download(
             _Response(
-              compressed
-                  ? stream.stream.transform(gzip.decoder)
-                  : stream.stream,
+              stream.stream,
               fields: wire == null
                   ? const {}
                   : {

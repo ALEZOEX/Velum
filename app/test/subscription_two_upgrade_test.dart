@@ -44,6 +44,9 @@ class _Request extends Fake implements HttpClientRequest {
 }
 
 class _Http extends Fake implements HttpClient {
+  @override
+  bool autoUncompress = true;
+
   _Http(this.body, this.requests);
   final String body;
   final List<String> requests;

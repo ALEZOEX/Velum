@@ -25,6 +25,30 @@ Future<Uint8List> _readBody(StreamIterator<List<int>> chunks) async {
   return bytes.takeBytes();
 }
 
+// dart:io checks the gzip CRC when present, but may accept a missing trailer.
+// Check both trailer fields against the decoded bytes for a single gzip member.
+void _verifyGzip(Uint8List wire, Uint8List body) {
+  if (wire.length < 18 || wire[0] != 0x1f || wire[1] != 0x8b) {
+    throw _incomplete;
+  }
+  final trailer = ByteData.sublistView(wire, wire.length - 8);
+  if (trailer.getUint32(4, Endian.little) != body.length) throw _incomplete;
+  var crc = 0xffffffff;
+  for (final byte in body) {
+    crc = (crc >>> 8) ^ _crc32Table[(crc ^ byte) & 0xff];
+  }
+  if (trailer.getUint32(0, Endian.little) != (crc ^ 0xffffffff)) {
+    throw _incomplete;
+  }
+}
+
+final _crc32Table = List<int>.generate(256, (value) {
+  for (var i = 0; i < 8; i++) {
+    value = (value >>> 1) ^ (value.isOdd ? 0xedb88320 : 0);
+  }
+  return value;
+});
+
 /// The caller owns [client] and closes it on completion or shutdown.
 Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
   HttpClient client,
@@ -39,6 +63,8 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
     );
   }
   try {
+    // The automatic gzip decoder can finish successfully on a truncated stream.
+    client.autoUncompress = false;
     final request = await client.getUrl(source).timeout(_idleTimeout);
     request.followRedirects = false;
     request.headers.set(HttpHeaders.userAgentHeader, userAgent);
@@ -60,9 +86,12 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
     }
     final header = response.headers.value;
     final int? length;
+    final bool compressed;
     try {
       // A 200 response can still describe a fragment of the feed.
       if (header(HttpHeaders.contentRangeHeader) != null) throw _incomplete;
+      compressed =
+          header(HttpHeaders.contentEncodingHeader)?.toLowerCase() == 'gzip';
       final declared = header(HttpHeaders.contentLengthHeader);
       length = declared == null ? null : int.parse(declared);
       if (length != null && length > maxImportBytes) throw _tooLarge;
@@ -72,20 +101,29 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
       rethrow;
     }
 
-    // Content-Length may be missing or describe the compressed payload.
-    // Also bound the decoded bytes and the time for a slow but active stream.
-    final chunks = StreamIterator(response.timeout(_idleTimeout));
+    // Limit both the wire bytes and the decoded data, even for chunked feeds.
+    final wire = BytesBuilder();
+    Stream<List<int>> stream = response.timeout(_idleTimeout);
+    if (compressed) {
+      stream = stream
+          .map((chunk) {
+            if (chunk.length > maxImportBytes - wire.length) throw _tooLarge;
+            wire.add(chunk);
+            return chunk;
+          })
+          .transform(gzip.decoder);
+    }
+    final chunks = StreamIterator(stream);
     final Uint8List bytes;
     try {
       bytes = await _readBody(chunks).timeout(const Duration(seconds: 30));
     } finally {
       await chunks.cancel();
     }
-    if (length != null &&
-        header(HttpHeaders.contentEncodingHeader) != 'gzip' &&
-        bytes.length != length) {
+    if (length != null && length != (compressed ? wire.length : bytes.length)) {
       throw _incomplete;
     }
+    if (compressed) _verifyGzip(wire.takeBytes(), bytes);
     final String body;
     try {
       body = utf8.decode(bytes);

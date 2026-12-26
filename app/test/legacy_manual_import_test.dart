@@ -6,6 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 
 class _Feeds extends Fake implements HttpClient {
+  @override
+  bool autoUncompress = true;
+
   _Feeds(this.feeds);
   final Map<String, String> feeds;
   final requests = <String>[];

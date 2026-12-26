@@ -57,6 +57,9 @@ class _Request extends Fake implements HttpClientRequest {
 }
 
 class _Http extends Fake implements HttpClient {
+  @override
+  bool autoUncompress = true;
+
   _Http(this.failRequest);
 
   final bool failRequest;
