@@ -1,0 +1,10 @@
+{
+  "format": "velum-routing",
+  "name": "Домены Steam и Epic через VPN. GeoIP RU напрямую",
+  "routeMode": "rules",
+  "rules": [
+    {"type": "geosite", "value": "steam", "action": "proxy"},
+    {"type": "geosite", "value": "epicgames", "action": "proxy"},
+    {"type": "geoip", "value": "ru", "action": "direct"}
+  ]
+}
