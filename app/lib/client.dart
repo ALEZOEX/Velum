@@ -2339,10 +2339,20 @@ class VelumClient extends ChangeNotifier {
     final policy = current.select(target).patch();
     await _connectionCommand(true, policy: policy);
     return !_closing &&
-        running &&
+        (running || _androidRouteRetry) &&
         settings['routeProfile'] == name &&
         routeSaveWarning.isEmpty;
   }
+
+  // Android's connectReply only succeeds after persisting the new request.
+  // The uplink can disappear between that commit and delivery of the reply.
+  bool get _androidRouteRetry =>
+      androidVpn &&
+      state == 'reconnecting' &&
+      mode == 'tun' &&
+      status['serviceMode'] == 'android' &&
+      status['error'] == '' &&
+      status['scopeInvalid'] != true;
 
   Future<void> _connectionCommand(
     bool connect, {
@@ -2397,7 +2407,7 @@ class VelumClient extends ChangeNotifier {
         _apply(data);
         if (policy != null) {
           if (_closing ||
-              !running ||
+              (!running && !_androidRouteRetry) ||
               activeProfile != snapshot ||
               mode != network['mode'] ||
               (data['error'] as String? ?? '').isNotEmpty) {

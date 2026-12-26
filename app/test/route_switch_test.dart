@@ -157,6 +157,10 @@ void main() {
       'error',
       'stale',
       'different',
+      'reconnecting',
+      'retryError',
+      'retryDifferent',
+      'retryPollOnly',
       'missingGeo',
       'theme',
       'dns',
@@ -171,6 +175,12 @@ void main() {
         };
         final called = Completer<void>();
         final finish = Completer<void>();
+        final retry = {
+          ...previous,
+          'state': 'reconnecting',
+          'serviceMode': android ? 'android' : 'desktop',
+          'error': '',
+        };
         final rules = result == 'missingGeo'
             ? [
                 {'type': 'geoip', 'action': 'direct', 'value': 'test'},
@@ -180,7 +190,10 @@ void main() {
           String method,
           Map<String, dynamic>? value,
         ) async {
-          if (method == 'status') return previous;
+          if (method == 'status') {
+            if (result == 'retryPollOnly' && called.isCompleted) return retry;
+            return previous;
+          }
           if (method == 'disconnect') return {'state': 'disconnected'};
           if (method == 'geodata') return {'entries': []};
           expect(method, 'connect');
@@ -189,8 +202,13 @@ void main() {
           expect(value['settings'].containsKey('routeProfiles'), isFalse);
           called.complete();
           await finish.future;
-          if (result == 'error') {
+          if (result == 'error' || result == 'retryPollOnly') {
             throw const FormatException('preflight failed');
+          }
+          if (result == 'reconnecting') return retry;
+          if (result == 'retryError') return {...retry, 'error': 'failed'};
+          if (result == 'retryDifferent') {
+            return {...retry, 'activeProfile': 'other'};
           }
           if (result == 'different') {
             return {...previous, 'activeProfile': 'other'};
@@ -211,7 +229,9 @@ void main() {
         });
         await client.refresh();
         final pending = client.switchRoutingProfile('Policy');
-        final applied = result == 'ok' || result == 'theme';
+        final applied = result == 'ok' ||
+            result == 'theme' ||
+            (android && result == 'reconnecting');
         if (result != 'missingGeo') {
           await called.future;
           expect(client.settings['routeProfile'], defaultRouteProfile);
@@ -227,6 +247,11 @@ void main() {
           }
         }
         expect(await pending, applied);
+        if (android && (result == 'reconnecting' || result == 'retryPollOnly')) {
+          expect(client.state, 'reconnecting');
+          await client.refresh();
+          expect(client.running, result == 'reconnecting');
+        }
         if (result == 'error' || result == 'missingGeo') {
           expect(client.running, isTrue);
         }
