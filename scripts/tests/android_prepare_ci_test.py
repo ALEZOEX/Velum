@@ -19,6 +19,9 @@ Failure = ci.LAB['Failure']
 
 
 class PrepareTests(unittest.TestCase):
+    registration = ('simReady=True hasRadio=True ethernet=True activeSubscription=yes '
+                    'dataEnabled=yes dataState=uninitialized packetRegistration=in-service')
+
     def setUp(self):
         deny = patch('subprocess.Popen', side_effect=AssertionError('Offline tests only'))
         deny.start()
@@ -256,6 +259,65 @@ class PrepareTests(unittest.TestCase):
             ci.run(None)
         self.assertEqual(shell.call_args_list.count(call('svc data disable')), 1)
         shell.assert_called_with('svc wifi enable')
+
+    def test_registered_modem_can_restart_once_only_before_install(self):
+        stalled = ci.EmptyModemStalled('mobile-only')
+        for outcome in (None, stalled):
+            with self.subTest(outcome=outcome), patch.object(ci, 'guard', return_value={}), \
+                    patch.object(ci, 'prepare_empty_guest', side_effect=[stalled, outcome]) as prepare, \
+                    patch.object(ci, 'reboot_empty_guest') as reboot, \
+                    patch.object(ci, 'radio_state', return_value=self.registration):
+                if outcome is None:
+                    ci.prepare_uplinks(True)
+                else:
+                    with self.assertRaises(ci.EmptyModemStalled):
+                        ci.prepare_uplinks(True)
+                reboot.assert_called_once_with(True)
+                self.assertEqual(prepare.call_args_list, [call(True), call(True)])
+
+    def test_modem_restart_cannot_hide_traffic_failures_or_new_owners(self):
+        timeout = ci.EmptyModemStalled('timeout')
+        for reason, links, state in (
+                (Failure('peer traffic'), {}, self.registration),
+                (timeout, Failure('guest changed'), self.registration),
+                (timeout, {'MOBILE': '2'}, self.registration),
+                (timeout, {}, self.registration.replace('uninitialized', 'connected')),
+                (timeout, {}, self.registration.replace('in-service', 'out-of-service')),
+                (timeout, {}, 'dataState=uninitialized')):
+            with self.subTest(state=state, links=links), \
+                    patch.object(ci, 'guard', side_effect=[links]), \
+                    patch.object(ci, 'prepare_empty_guest', side_effect=reason), \
+                    patch.object(ci, 'radio_state', return_value=state), \
+                    patch.object(ci, 'reboot_empty_guest', self.fail), self.assertRaises(Failure):
+                ci.prepare_uplinks()
+
+    def test_modem_reset_requires_a_new_boot_and_rechecks_empty_guest(self):
+        old = b'11111111-2222-3333-4444-555555555555'
+        new = b'11111111-2222-3333-4444-555555555556'
+        sequence = [old, Failure('offline'), old, new, b'0', new, b'1', b'', b'']
+        with patch.object(ci, 'guard', return_value={}) as guard, \
+                patch.object(ci, 'shell', side_effect=sequence) as shell, \
+                patch.dict(ci.LAB, adb=Mock()), patch('time.sleep'):
+            ci.reboot_empty_guest(False)
+            ci.LAB['adb'].assert_called_once_with('reboot')
+            self.assertEqual(guard.call_args_list, [call(False), call(False)])
+            self.assertEqual(shell.call_args_list[-2:],
+                             [call('input keyevent KEYCODE_WAKEUP'), call('wm dismiss-keyguard')])
+        with patch.object(ci, 'guard', return_value={}), \
+                patch.object(ci, 'shell', return_value=old), \
+                patch.dict(ci.LAB, adb=Mock()), patch('time.monotonic', side_effect=[0, 181]), \
+                self.assertRaisesRegex(Failure, 'Missing distinct boot ID'):
+            ci.reboot_empty_guest(False)
+
+    def test_only_two_uninitialized_observations_classify_empty_modem_stall(self):
+        for after in (self.registration, self.registration.replace('uninitialized', 'connecting')):
+            with self.subTest(after=after), patch.object(ci, 'guard', return_value={}), \
+                    patch.object(ci, 'radio_state', side_effect=[self.registration, after]), \
+                    patch.object(ci, 'shell'), patch.object(ci, 'register_modem'), \
+                    patch.dict(ci.LAB, uplinks=dict), patch('time.monotonic', side_effect=count(0, 61)), \
+                    self.assertRaisesRegex(Failure, 'mobile-only') as failure:
+                ci.wait_mobile()
+            self.assertEqual(isinstance(failure.exception, ci.EmptyModemStalled), after == self.registration)
 
     def test_mobile_recovery_forbidden_after_guard_failure_or_wifi_disable_failure(self):
         for retry in (Failure('occupied'), {'WIFI': '1'}):

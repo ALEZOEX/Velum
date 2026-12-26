@@ -11,6 +11,7 @@ Create VelumLab inside the PID namespace and boot without snapshots.
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import shutil
@@ -276,6 +277,15 @@ def mobile_only():
     return 'MOBILE' in links and 'WIFI' not in links
 
 
+class EmptyModemStalled(LAB['Failure']):
+    """The SIM registered but an empty AVD never initialized data."""
+
+
+def registration_only(state):
+    return {'simReady=True', 'hasRadio=True', 'ethernet=True', 'activeSubscription=yes',
+            'dataEnabled=yes', 'dataState=uninitialized', 'packetRegistration=in-service'} <= set(state.split())
+
+
 def wait_mobile(disposable_local=False):
     # An early "enable" may do nothing if data is already enabled. Only
     # rearm a stalled request on a still-empty, fully isolated guest.
@@ -286,13 +296,20 @@ def wait_mobile(disposable_local=False):
             require('WIFI' not in links, 'Guest Wi-Fi did not disconnect')
             if 'MOBILE' in links:
                 return
-            print('OBSERVED no uplinks, cycling guest data once', radio_state(), flush=True)
+            before = radio_state()
+            print('OBSERVED no uplinks, cycling guest data once', before, flush=True)
             try:
                 shell('svc data disable')
                 register_modem()
             finally:
                 shell('svc data enable')
-            LOCK['wait_until'](mobile_only, 60, 'Missing mobile-only guest network')
+            retry_deadline = time.monotonic() + 60
+            while not mobile_only():
+                if time.monotonic() >= retry_deadline:
+                    if registration_only(before) and registration_only(radio_state()):
+                        raise EmptyModemStalled('Missing mobile-only guest network after registration')
+                    raise LAB['Failure']('Missing mobile-only guest network')
+                time.sleep(1)
             return
         time.sleep(1)
 
@@ -310,6 +327,42 @@ def verify_mobile():
 
 
 def prepare_uplinks(disposable_local=False):
+    try:
+        prepare_empty_guest(disposable_local)
+    except EmptyModemStalled:
+        # A registered AOSP modem can stay at DATA_UNKNOWN even after a
+        # data cycle. Reboot only a still-empty, revalidated test guest.
+        # Never retry traffic failures, app tests or a second boot failure.
+        if 'MOBILE' in guard(disposable_local) or not registration_only(radio_state()):
+            raise
+        print('OBSERVED registered modem with no data after cycle, restarting empty guest once', flush=True)
+        reboot_empty_guest(disposable_local)
+        prepare_empty_guest(disposable_local)
+
+
+def reboot_empty_guest(disposable_local):
+    boot_id = 'cat /proc/sys/kernel/random/boot_id'
+    pattern = rb'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+    previous = shell(boot_id).strip()
+    require(re.fullmatch(pattern, previous), 'Missing initial guest boot ID')
+    guard(disposable_local)
+    LAB['adb']('reboot')
+
+    def restarted():
+        try:
+            current = shell(boot_id, timeout=5).strip()
+            return (current != previous and re.fullmatch(pattern, current)
+                    and shell('getprop sys.boot_completed', timeout=5).strip() == b'1')
+        except (LAB['Failure'], subprocess.TimeoutExpired):
+            return False  # adbd may not yet be back online.
+
+    LOCK['wait_until'](restarted, 180, 'Missing distinct boot ID for empty AVD')
+    guard(disposable_local)
+    shell('input keyevent KEYCODE_WAKEUP')
+    shell('wm dismiss-keyguard')
+
+
+def prepare_empty_guest(disposable_local):
     # Only the empty disposable AVD. A Wi-Fi connection may otherwise tear
     # down the idle cellular request before the handover test starts.
     guard(disposable_local)
