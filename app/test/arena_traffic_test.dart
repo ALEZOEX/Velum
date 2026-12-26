@@ -23,6 +23,10 @@ void main() {
       'downloadRate': 4096,
       'uploadRate': 0,
     };
+  });
+
+  // Construct the client's queued futures inside testWidgets' fake clock.
+  Future<void> startClient() async {
     client = VelumClient(
       directory: Directory('unused'),
       daemonRequest: (path, _) async {
@@ -31,7 +35,8 @@ void main() {
       },
     );
     addTearDown(client.dispose);
-  });
+    await client.refresh();
+  }
 
   Future<void> show(WidgetTester tester) async {
     await tester.pumpWidget(
@@ -58,7 +63,7 @@ void main() {
   testWidgets('statistics expand independently of power and update live', (
     tester,
   ) async {
-    await client.refresh();
+    await startClient();
     await show(tester);
     expect(find.text(title), findsNothing);
     expect(find.byTooltip('Показать график скорости'), findsOneWidget);
@@ -88,10 +93,75 @@ void main() {
     expect(client.running, isTrue);
   });
 
+  testWidgets('partial series respect poll jitter and gaps per direction', (
+    tester,
+  ) async {
+    await startClient();
+    await show(tester);
+    await tester.tap(find.text('00:00:10'));
+    await tester.pump();
+    expect(
+      find.bySemanticsLabel(RegExp('Приём, одно наблюдение')),
+      findsOneWidget,
+    );
+    await poll(tester, {
+      'uptimeSeconds': 14,
+      'downloadRate': 1023,
+      'uploadRate': null,
+    });
+    expect(find.text('Приём · пик 4 КБ/с'), findsOneWidget);
+    expect(find.text('Отправка · нет данных'), findsOneWidget);
+    await poll(tester, {
+      'uptimeSeconds': 15,
+      'downloadRate': 1024,
+      'uploadRate': 1,
+    });
+    expect(find.bySemanticsLabel(RegExp('Приём, за 5 с')), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Отправка, одно наблюдение')),
+      findsOneWidget,
+    );
+    await poll(tester, {
+      'uptimeSeconds': 20,
+      'downloadRate': 1023,
+      'uploadRate': 0,
+    });
+    expect(find.text('Приём · пик 1023 Б/с'), findsOneWidget);
+    expect(find.text('Отправка · пик 0 Б/с'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Приём, одно наблюдение')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('expanded chart keeps check and disconnect reachable', (
+    tester,
+  ) async {
+    await startClient();
+    await show(tester);
+    await tester.tap(find.text('00:00:10'));
+    await tester.pumpAndSettle();
+    final check = find.text('Проверить');
+    await tester.ensureVisible(check);
+    await tester.pumpAndSettle();
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(requests, ['status', 'check']);
+    expect(find.text(title), findsOneWidget);
+    final power = find.byKey(const ValueKey('arena-power'));
+    await tester.ensureVisible(power);
+    await tester.pumpAndSettle();
+    status['state'] = 'offline';
+    await tester.tap(power);
+    await tester.pumpAndSettle();
+    expect(requests, ['status', 'check', 'disconnect']);
+    expect(find.byType(ArenaTraffic), findsNothing);
+  });
+
   testWidgets('only observed seconds within this session survive tab changes', (
     tester,
   ) async {
-    await client.refresh();
+    await startClient();
     await show(tester);
     await tester.pumpWidget(const SizedBox());
     // Simulate ordinary polls on another tab, without any chart rebuilds.
@@ -126,7 +196,7 @@ void main() {
   testWidgets(
     'missing and malformed readings are distinct from measured zero',
     (tester) async {
-      await client.refresh();
+      await startClient();
       await show(tester);
       await tester.tap(find.text('4 КБ/с'));
       await tester.pumpAndSettle();
@@ -149,7 +219,7 @@ void main() {
     tester,
   ) async {
     status['downloadRate'] = 1 << 60;
-    await client.refresh();
+    await startClient();
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
