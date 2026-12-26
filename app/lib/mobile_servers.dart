@@ -12,6 +12,7 @@ import 'mobile_server_copy.dart';
 import 'server_transport.dart';
 import 'subscription_agent.dart';
 import 'subscription_review_dialog.dart';
+import 'xray_subscription.dart' show safeXrayFailure;
 
 typedef _Connection = ({String? protocol, String? transport});
 
@@ -948,12 +949,8 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         error == 'Допустимо от 1 до 500 профилей.') {
       return error;
     }
-    final json = RegExp(
-      r'^Импорт отменён\. JSON-профиль (\d{1,3} из \d{1,3}) содержит ',
-    ).firstMatch(error);
-    if (json != null) {
-      return 'JSON-профиль ${json[1]} несовместим с Velum.';
-    }
+    final json = safeXrayFailure(error);
+    if (json != null) return json;
     final row = RegExp(
       r'^Импорт отменён\. Некорректная запись (\d{1,3} из \d{1,3})\.',
     ).firstMatch(error);

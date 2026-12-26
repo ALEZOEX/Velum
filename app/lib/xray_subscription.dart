@@ -46,6 +46,10 @@ List<String> xrayLinksFromJson(Object? decoded) {
       links.addAll(
         _recordLinks(row as _Object).take(_limit + 1 - links.length),
       );
+    } on _RecordIssue catch (issue) {
+      throw FormatException(
+        'Импорт отменён. JSON-профиль ${index + 1} из ${rows.length} содержит ${issue.reason}',
+      );
     } catch (_) {
       // Type errors and URI parser messages can include passwords or keys.
       throw FormatException(
@@ -55,6 +59,32 @@ List<String> xrayLinksFromJson(Object? decoded) {
     if (links.length > _limit) throw _countError;
   }
   return links;
+}
+
+enum _RecordIssue implements Exception {
+  inbounds('неподдерживаемые настройки входящих подключений Xray.'),
+  routing('неподдерживаемые настройки маршрутизации Xray.'),
+  dns('настройки DNS Xray, которые Velum не импортирует.'),
+  policy('неподдерживаемую политику Xray.'),
+  unknown('неизвестные или повторяющиеся разделы верхнего уровня Xray.');
+
+  const _RecordIssue(this.reason);
+  final String reason;
+}
+
+/// Stored errors may include provider data. Rebuild only recognized messages.
+String? safeXrayFailure(String error) {
+  final match = RegExp(
+    r'^Импорт отменён\. JSON-профиль (\d{1,3} из \d{1,3}) содержит ',
+  ).firstMatch(error);
+  if (match == null) return null;
+  final suffix = error.substring(match.end);
+  for (final issue in _RecordIssue.values) {
+    if (suffix == issue.reason) {
+      return 'JSON-профиль ${match[1]} содержит ${issue.reason}';
+    }
+  }
+  return 'JSON-профиль ${match[1]} несовместим с Velum.';
 }
 
 typedef _Object = Map<String, dynamic>;
@@ -85,12 +115,42 @@ String _text(Object? value) {
 const _outboundKeys =
     'tag remarks name protocol settings streamSettings mux targetStrategy';
 
+_Object _recordFields(_Object raw) {
+  final _Object record;
+  try {
+    record = _fields(
+      raw,
+      'remarks name outbounds log inbounds routing dns policy',
+    );
+  } on FormatException {
+    throw _RecordIssue.unknown;
+  }
+  if (record.containsKey('dns')) throw _RecordIssue.dns;
+  if (record.containsKey('policy')) throw _RecordIssue.policy;
+  // Empty lists add neither listeners nor rules selecting an outbound.
+  if (record.containsKey('inbounds')) {
+    final inbounds = record['inbounds'];
+    if (inbounds is! List || inbounds.isNotEmpty) throw _RecordIssue.inbounds;
+  }
+  if (record.containsKey('routing')) {
+    final routing = record['routing'];
+    if (routing is! _Object ||
+        routing.length != 1 ||
+        routing.keys.single.toLowerCase() != 'rules') {
+      throw _RecordIssue.routing;
+    }
+    final rules = routing.values.single;
+    if (rules is! List || rules.isNotEmpty) throw _RecordIssue.routing;
+  }
+  return record;
+}
+
 Iterable<String> _recordLinks(_Object raw) sync* {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
     yield _link(_fields(raw, _outboundKeys));
     return;
   }
-  final record = _fields(raw, 'remarks name outbounds log');
+  final record = _recordFields(raw);
   final rawItems = record['outbounds'] as List;
   _require(rawItems.length <= _limit + 2);
   final items = rawItems.map((item) => _fields(item, _outboundKeys)).toList();
