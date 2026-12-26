@@ -366,7 +366,7 @@ def isolated(long_outage):
                 yield cleanup
 
         @contextlib.contextmanager
-        def observe_switch_replies(family):
+        def observe_switch_replies(family, *, phase="switch"):
             # OUTPUT sees a wrong on-link IPv6 destination even when neighbour
             # discovery fails and no UDP frame ever reaches lab1. Both client
             # addresses are valid while the previous connection winds down.
@@ -374,12 +374,21 @@ def isolated(long_outage):
             assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
             # A reused four-byte UDP address could truncate fd00:18::1 to
             # fd00:18::. Count handshake-sized replies (8 + 92) separately.
+            # Match lengths including the UDP header, never packet contents.
+            # Repeated 148-byte initiations suggest an unanswered handshake.
+            request = "add rule inet wg_switch requests udp dport 51820"
             rule = "add rule inet wg_switch replies udp sport 51820"
             subprocess.run(
                 [*net, "nft", "-f", "-"], text=True, check=True,
                 input=(
                     "create table inet wg_switch\n"
                     "add chain inet wg_switch replies { type filter hook output priority -10; }\n"
+                    "add chain inet wg_switch requests { type filter hook input priority -10; }\n"
+                    f'{request} udp length 156 counter comment "initiation148"\n'
+                    f'{request} ip saddr 198.18.0.1 ip daddr 198.18.0.2 counter return comment "from4"\n'
+                    f'{request} ip6 saddr fd00:18::1 ip6 daddr fd00:18::2 counter return comment "from6"\n'
+                    f'{request} counter comment "wrongRequestPath"\n'
+                    f'{rule} udp length 100 counter comment "response92"\n'
                     f'{rule} ip daddr 198.18.0.1 counter return comment "to4"\n'
                     f'{rule} ip6 daddr fd00:18::1 counter return comment "to6"\n'
                     f'{rule} ip6 daddr fd00:18:: udp length 100 counter comment "truncated92"\n'
@@ -394,12 +403,12 @@ def isolated(long_outage):
                 table = json.loads(run(*net, "nft", "-j", "list", "table", "inet", "wg_switch"))
                 run(*net, "nft", "delete", "table", "inet", "wg_switch")
                 counts = {
-                    entry["rule"]["comment"]: expr["counter"]["packets"]
+                    entry["rule"]["comment"]: expr["counter"]
                     for entry in table["nftables"] if "rule" in entry
                     for expr in entry["rule"]["expr"] if "counter" in expr
                 }
-                print("DIAG WireGuard peer replies", family, counts, flush=True)
-            assert counts[f"to{family}"] > 0 and counts["wrongDestination"] == 0, counts
+                print("DIAG WireGuard peer UDP", phase, family, counts, flush=True)
+            assert counts[f"to{family}"]["packets"] > 0 and counts["wrongDestination"]["packets"] == 0, counts
 
         def check_peer_switch(target, settings):
             lab["require_isolation"](is_peer=False)
@@ -735,8 +744,9 @@ def isolated(long_outage):
                 )
                 check_ipv6_handover(fingerprint)
             else:
-                assert api("reconnect", {})["activeProfile"] == fingerprint
-                proof()
+                with observe_switch_replies(family, phase="reconnect"):
+                    assert api("reconnect", {})["activeProfile"] == fingerprint
+                    proof()
                 print("PASS reconnect retained active profile", flush=True)
             api("logs")
             assert not list(Path("/run").glob("velum*/config.json"))
