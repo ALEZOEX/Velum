@@ -198,7 +198,12 @@ String _endpoint(Profile profile, Uri uri) {
 }
 
 class MobileProfileInfo extends StatelessWidget {
-  const MobileProfileInfo({super.key, required this.profile});
+  const MobileProfileInfo({
+    super.key,
+    required this.profile,
+    this.showFullSni = false,
+  });
+  final bool showFullSni;
   final Profile profile;
 
   @override
@@ -216,6 +221,7 @@ class MobileProfileInfo extends StatelessWidget {
       _ when InternetAddress.tryParse(name) != null => 'TLS · $name',
       _ => 'SNI · $name',
     };
+    final wrapSni = showFullSni && name.isNotEmpty;
     final transport = mobileTransport(profile);
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -230,8 +236,8 @@ class MobileProfileInfo extends StatelessWidget {
         ),
         Text(
           subtitle,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+          maxLines: wrapSni ? null : 2,
+          overflow: wrapSni ? TextOverflow.clip : TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
             fontFamily: 'ArenaMono',
