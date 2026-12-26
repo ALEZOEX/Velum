@@ -1,0 +1,104 @@
+"""Offline checks for the in-place signed Android preview upgrade."""
+from argparse import Namespace
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, call, patch
+import zipfile
+
+
+spec = importlib.util.spec_from_file_location(
+    'refresh', Path(__file__).resolve().parents[1] / 'test-android-signed-refresh.py')
+lab = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab)
+Failure = lab.LAB['Failure']
+CERT = b'Signer #1 certificate SHA-256 digest: ' + b'ab' * 32 + b'\n'
+OLD = (b"package: name='app.velum' versionCode='19000' versionName='0.1.0-alpha.6-preview.1'\n"
+       b"native-code: 'x86_64'\n")
+NEW = OLD.replace(b'19000', b'19001').replace(b'preview.1', b'preview.2')
+
+
+class SignedRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Offline only')))
+        self.enterContext(patch.dict('os.environ', ANDROID_HOME='/sdk'))
+        self.enterContext(patch('builtins.print'))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.args = Namespace(disposable=True, previous=root / 'old.apk', apk=root / 'new.apk')
+        for path in (self.args.previous, self.args.apk):
+            with zipfile.ZipFile(path, 'w') as archive:
+                archive.writestr('AndroidManifest.xml', b'manifest')
+                archive.writestr('classes.dex', b'dex')
+                for name in ('libapp.so', 'libflutter.so', 'libvelum.so'):
+                    header = b'\x7fELF\x02\x01\x01'.ljust(16, b'\0') + b'\x03\x00\x3e\x00'
+                    archive.writestr('lib/x86_64/' + name, header.ljust(64, b'\0'))
+        self.tools = self.enterContext(patch('subprocess.check_output', side_effect=[OLD, CERT, NEW, CERT]))
+        self.events = e = Mock()
+        self.enterContext(patch.dict(lab.UPGRADE, install=e.install, guard=e.guard, launch=e.launch))
+        self.enterContext(patch.dict(lab.SUB, import_file=e.import_file))
+        for scope in (vars(lab), lab.SIGNED['choose'].__globals__):
+            self.enterContext(patch.dict(scope, ui=e.ui, shell=e.shell, tap=e.tap, control=e.control))
+
+    def test_requires_disposable_before_commands(self):
+        self.args.disposable = False
+        with self.assertRaisesRegex(Failure, 'disposable'):
+            lab.run(self.args)
+        self.tools.assert_not_called()
+        self.assertFalse(self.events.mock_calls)
+
+    def test_rejects_wrong_release_pairs_before_install(self):
+        for reports in (
+            [OLD.replace(b'alpha.6-preview.1', b'alpha.5')],
+            [OLD.replace(b'19000', b'14000'), CERT, NEW, CERT],
+            [OLD, CERT, NEW.replace(b'preview.2', b'preview.1')],
+            [OLD, CERT, NEW.replace(b'19001', b'24000'), CERT],
+            [OLD, CERT, NEW, CERT.replace(b'ab', b'cd')],
+            [OLD, CERT, NEW.replace(b'x86_64', b'arm64-v8a')],
+            [OLD + b'application-debuggable\n'],
+        ):
+            self.tools.side_effect = reports
+            with self.subTest(reports=reports), self.assertRaises(Failure):
+                lab.run(self.args)
+            self.events.install.assert_not_called()
+
+    def test_rejects_lab_assets_in_either_apk(self):
+        for path in (self.args.apk, self.args.previous):
+            original = path.read_bytes()
+            with zipfile.ZipFile(path, 'a') as archive:
+                archive.writestr('assets/trust', b'velum-subscription-lab.pem')
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'lab trust'):
+                lab.run(self.args)
+            path.write_bytes(original)
+            self.events.install.assert_not_called()
+
+    def test_import_only_before_upgrade_then_verify_selection_and_count(self):
+        lab.run(self.args)
+        e = self.events
+        self.assertEqual(e.install.call_args_list, [
+            call(self.args.previous, 19000, replace=False), call(self.args.apk, 19001, replace=True)])
+        e.import_file.assert_called_once()
+        self.assertFalse(any('run-as' in c.args[0] for c in e.shell.call_args_list))
+        timeline = iter(e.mock_calls)
+        for expected in [
+            call.install(self.args.previous, 19000, replace=False),
+            call.import_file(data=lab.PROBE['GROUPS']['fixture'](), first='Group001 · TCP'),
+            call.shell('input text Group094%sxhttp.invalid && input keyevent ENTER'),
+            call.ui('Профилей 1 из 188'),
+            call.control('Group094 · XHTTP', 'SNI · xhttp.invalid', 'VLESS · XHTTP · TLS'),
+            call.ui('Group094 · XHTTP', 'Подключить VPN', unique=True),
+            call.install(self.args.apk, 19001, replace=True), call.launch('Group094 · XHTTP'),
+            call.shell('input text Group001%stcp.invalid && input keyevent ENTER'),
+            call.ui('Профилей 1 из 188'),
+            call.control('Group001 · TCP', 'SNI · tcp.invalid', 'VLESS · TCP · REALITY'),
+            call.shell('input text Group094%sxhttp.invalid && input keyevent ENTER'),
+            call.ui('Профилей 1 из 188'),
+            call.control('Group094 · XHTTP', 'SNI · xhttp.invalid', 'VLESS · XHTTP · TLS'),
+            call.ui('Group094 · XHTTP', 'Подключить VPN', unique=True),
+            call.guard(installed=True),
+        ]:
+            self.assertIn(expected, timeline)
+
+
+if __name__ == '__main__':
+    unittest.main()

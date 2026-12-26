@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Check an in-place signed preview.1 -> preview.2 update through the UI.
+
+Run python3 -IB scripts/test-android-signed-refresh.py --disposable --previous
+preview1.apk --apk preview2.apk with a trusted preview.1 x86_64 release in a
+fresh isolated English AOSP 34 VelumLab as in test-android-preserve.py.
+Only synthetic local JSON is imported. No VPN, network or private storage
+access. Discard the AVD afterwards.
+"""
+import argparse
+from pathlib import Path
+import runpy
+import subprocess
+import zipfile
+import zlib
+
+
+PROBE = runpy.run_path(str(Path(__file__).with_name('test-android-signed-groups.py')))
+SIGNED, SUB, UPGRADE = PROBE['SIGNED'], PROBE['SUB'], PROBE['UPGRADE']
+LAB, CHECK = PROBE['LAB'], PROBE['GEO']['CHECK']
+require, shell, ui, tap = SUB['require'], SUB['shell'], SUB['ui'], SUB['tap']
+FIRST, LAST = PROBE['FIRST'], PROBE['LAST']
+
+
+def select_last():
+    SIGNED['choose'](FIRST, 'Group094%sxhttp.invalid', LAST, 'xhttp.invalid',
+                     'VLESS · XHTTP · TLS', check_count=True)
+
+
+def run(args):
+    require(args.disposable, 'Requires --disposable')
+    previous, current = args.previous.resolve(strict=True), args.apk.resolve(strict=True)
+    for path in (previous, current):
+        CHECK['check_apk'](path, release=True, abi='x86_64')
+    old, signer = SIGNED['release'](previous, '0.1.0-alpha.6-preview.1')
+    new, next_signer = SIGNED['release'](current, '0.1.0-alpha.6-preview.2')
+    require((old, new) == (19000, 19001), 'Unexpected preview version codes')
+    require(signer == next_signer, 'Signing certificate mismatch')
+
+    UPGRADE['install'](previous, old, replace=False)
+    shell('am start -W -n app.velum/.MainActivity', timeout=45)
+    tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
+    SUB['import_file'](data=PROBE['GROUPS']['fixture'](), first=FIRST)
+    select_last()
+
+    UPGRADE['install'](current, new, replace=True)
+    UPGRADE['launch'](LAST)
+    # Check the opposite end of the list, then restore and verify the XHTTP row.
+    SIGNED['choose'](LAST, 'Group001%stcp.invalid', FIRST, 'tcp.invalid',
+                     'VLESS · TCP · REALITY', check_count=True)
+    select_last()
+    UPGRADE['guard'](installed=True)
+    print(f'PASS signed upgrade {old} -> {new} retained {LAST} and 188 profiles, '
+          'matched both transports by group and SNI', flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--previous', type=Path, required=True)
+    parser.add_argument('--apk', type=Path, required=True)
+    try:
+        run(parser.parse_args())
+    except LAB['Failure'] as error:
+        parser.exit(1, f'FAIL {error}\n')
+    except (OSError, EOFError, ValueError, TypeError, KeyError, RuntimeError,
+            subprocess.SubprocessError, zipfile.BadZipFile, zlib.error) as error:
+        parser.exit(1, f'FAIL {type(error).__name__}. Check lab and APK inputs.\n')
