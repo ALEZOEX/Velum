@@ -194,6 +194,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
 
     var installed = 0;
     var total = 0;
+    var skipped = 0;
     setState(() {
       _fileImport = operation;
       loading = true;
@@ -208,15 +209,15 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       if (!identical(catalog, client.datasets)) throw changed;
       final pending = files.where((f) => f.entry.canInstall).toList();
       total = pending.length;
+      skipped = files.length - total;
       if (pending.isEmpty) {
         results.add('Все наборы из файла уже установлены.');
         return;
       }
       final accepted = await showDialog<bool>(
         context: context,
-        builder: (_) => _ConfirmFiles([
-          for (final file in pending) file.entry,
-        ], files.length - pending.length),
+        builder: (_) =>
+            _ConfirmFiles([for (final file in pending) file.entry], skipped),
       );
       if (accepted != true || !current()) return;
       if (!identical(catalog, client.datasets)) throw changed;
@@ -262,7 +263,21 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     } finally {
       if (mounted && _fileImport == operation) {
         setState(() {
-          if (!sameClient()) results.clear();
+          if (!sameClient()) {
+            results.clear();
+          } else if (importing) {
+            if (skipped > 0) {
+              results.add('Пропущено актуальных наборов — $skipped.');
+            }
+            if (installed < total) {
+              results.add(
+                client.datasets.isEmpty
+                    ? 'Обновите список геобаз и снова выберите файл.'
+                    : 'Выберите тот же файл, чтобы продолжить. '
+                          'Актуальные наборы пропустим.',
+              );
+            }
+          }
           _fileImport = null;
           importing = batching = loading = false;
         });
@@ -794,7 +809,14 @@ class _ConfirmFiles extends StatelessWidget {
           tilePadding: EdgeInsets.zero,
           title: Text('Наборы к установке — ${entries.length}'),
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
-          children: [for (final entry in entries) Text(entry.title)],
+          children: [
+            for (final entry in entries)
+              Text(
+                entry.updateAvailable
+                    ? '${entry.title} — обновление'
+                    : entry.title,
+              ),
+          ],
         ),
       ],
     ),

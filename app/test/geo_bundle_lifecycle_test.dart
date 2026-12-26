@@ -21,6 +21,8 @@ class _Catalog {
   final writes = <String>[];
   final installed = <String>[];
   final second = Completer<void>();
+  String? reject;
+  String? outdated;
   late final client =
       VelumClient.android(
           directory: Directory('unused'),
@@ -29,6 +31,8 @@ class _Catalog {
               final id = body!['id'] as String;
               writes.add(id);
               if (writes.length == 2) await second.future;
+              if (id == reject) return {'error': 'cache'};
+              if (id == outdated) outdated = null;
               installed.add(id);
             } else {
               expect(method, 'geodata');
@@ -50,8 +54,12 @@ class _Catalog {
       'count': 1,
       'version': 'a' * 40,
       'sha256': digest,
-      'installed': installed.contains(id),
-      if (installed.contains(id)) ...{
+      'installed': installed.contains(id) || id == outdated,
+      if (id == outdated) ...{
+        'updateAvailable': true,
+        'installedVersion': 'b' * 40,
+        'installedSha256': 'c' * 64,
+      } else if (installed.contains(id)) ...{
         'installedVersion': 'a' * 40,
         'installedSha256': digest,
       },
@@ -101,6 +109,74 @@ void _background(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets(
+    'a mixed pack resumes after a failure without rewriting current files',
+    (tester) async {
+      final ids = _files.keys.toList();
+      final catalog = _Catalog()
+        ..installed.addAll([ids.first, ids.last])
+        ..outdated = ids[1]
+        ..reject = ids[22]
+        ..second.complete();
+      await catalog.open(tester);
+
+      Future<void> preview(int skipped) async {
+        await tester.tap(_pick);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(
+          find.text('Уже установлено — $skipped. Эти наборы пропустим.'),
+          findsOneWidget,
+        );
+      }
+
+      await preview(2);
+      await tester.tap(find.text('Наборы к установке — 43'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.text('GeoSite · test0')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.text('GeoSite · test1 — обновление'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(catalog.writes, isEmpty);
+
+      await preview(2);
+      await tester.tap(find.text('Установить (43)'));
+      await tester.pumpAndSettle();
+      expect(catalog.writes, ids.sublist(1, 23));
+      expect(
+        find.text('Установка прервана. Установлено — 21 из 43.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Выберите тот же файл'), findsOneWidget);
+
+      catalog.reject = null;
+      await preview(23);
+      await tester.tap(find.text('Установить (22)'));
+      await tester.pumpAndSettle();
+      expect(catalog.writes, [...ids.sublist(1, 23), ...ids.sublist(22, 44)]);
+      expect(catalog.installed, unorderedEquals(ids));
+      expect(find.text('Установлено из файла — 22 из 22.'), findsOneWidget);
+      expect(find.text('Пропущено актуальных наборов — 23.'), findsOneWidget);
+
+      await tester.tap(_pick);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Все наборы из файла уже установлены.'), findsOneWidget);
+      expect(catalog.writes, hasLength(44));
+    },
+  );
+
   for (final reason in [
     'inactive',
     'background',
@@ -138,6 +214,10 @@ void main() {
         _files.keys.take(2),
       );
       expect(_success, findsNothing);
+      if (reason == 'inactive' || reason == 'background') {
+        expect(find.text('Установка остановлена.'), findsOneWidget);
+        expect(find.textContaining('Выберите тот же файл'), findsOneWidget);
+      }
       if (reason != 'dispose') {
         expect(tester.widget<IconButton>(_pick).onPressed, isNotNull);
       }
