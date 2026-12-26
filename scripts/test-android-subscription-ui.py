@@ -64,24 +64,24 @@ def pick_file(name):
     tap(target)
 
 
-def import_file():
+def import_file(*, data=None, first=FIRST, preview='JSON Xray · новых профилей — 188 из 188'):
     # Downloads is shared storage. Only publish generated, non-sensitive bytes
     # to the isolated, empty lab. Never overwrite an existing guest file.
     name = f'vl-{secrets.token_hex(6)}.txt'
     path = '/sdcard/Download/' + name
     shell(f'umask 077; set -C; : > {path}')
     try:
-        shell(f'cat >> {path}', data=fixture())
+        shell(f'cat >> {path}', data=fixture() if data is None else data)
         shell('am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE '
               f'-d file://{path} >/dev/null')
         tap(ui('Файл', 'Вставить', unique=True))
         pick_file(name)
-        ui('JSON Xray · новых профилей — 188 из 188', timeout=60)
+        ui(preview, timeout=60)
         # Reveal the submit button even on a 360 x 640 dp display.
         x, y = LAB['control_center'](ui('Файл', unique=True))
         shell(f'input swipe {x} {y} {x} {y // 2} 400')
         tap(ui('Добавить сервер', unique=True))
-        ui(FIRST, 'Подключить VPN', unique=True, timeout=60)
+        ui(first, 'Подключить VPN', unique=True, timeout=60)
     finally:
         UPGRADE['guard'](installed=True)
         shell(f'rm -f {path} && test ! -e {path}')
