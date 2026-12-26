@@ -25,7 +25,7 @@ class HttpsTests(unittest.TestCase):
         self.isolation = Mock()
         self.enterContext(patch.dict(lab.LAB, isolation=self.isolation))
         self.enterContext(patch.dict(lab.UPGRADE, install=self.install, version=lambda _: 42))
-        self.args = argparse.Namespace(disposable=True, apk=Path(__file__))
+        self.args = argparse.Namespace(disposable=True, custom_agent=False, apk=Path(__file__))
 
     def test_explicit_opt_in_and_disposable_environment_before_install(self):
         self.args.disposable = False
@@ -65,6 +65,7 @@ class HttpsTests(unittest.TestCase):
             ('/velum', '10.0.2.2:19443', 'other'),
         ):
             request = Mock(path=path, headers={'Host': host, 'User-Agent': user_agent})
+            request.server.agent = 'Velum/0.2'
             request.server.steps = lab.responses()
             request.server.unexpected = False
             lab.Fixture.do_GET(request)
@@ -72,13 +73,57 @@ class HttpsTests(unittest.TestCase):
             request.send_error.assert_called_once_with(400)
             self.assertEqual(len(request.server.steps), 3)
 
+    def test_custom_agent_required_for_every_request(self):
+        for index in range(3):
+            request = Mock(path='/velum', headers={'Host': '10.0.2.2:19443',
+                                                   'User-Agent': 'Fixture/1.0'})
+            request.server.agent = lab.CUSTOM_AGENT
+            request.server.steps = lab.responses()[index:]
+            request.server.unexpected = False
+            with patch.dict(request.headers, {'User-Agent': 'Velum/0.2'}):
+                lab.Fixture.do_GET(request)
+            request.send_error.assert_called_once_with(400)
+            self.assertTrue(request.server.unexpected)
+            self.assertEqual(len(request.server.steps), 3 - index)
+            with patch('builtins.print'):
+                lab.Fixture.do_GET(request)
+            request.send_response.assert_called_once_with((200, 200, 503)[index])
+            self.assertEqual(len(request.server.steps), 2 - index)
+
+    def test_mobile_form_only_enters_agent_on_opt_in(self):
+        node = {'enabled': 'true', 'bounds': '[0,200][100,300]'}
+        form = """<hierarchy>
+          <node package="app.velum" class="android.widget.EditText" enabled="true"
+                bounds="[0,0][100,100]"/>
+          <node package="app.velum" content-desc="Сбросить User-Agent" enabled="true"
+                bounds="[0,100][100,200]"/>
+          <node package="app.velum" class="android.widget.EditText" enabled="true"
+                bounds="[0,200][100,300]" focused="true"/>
+        </hierarchy>""".encode()
+        for custom in (False, True):
+            with patch.object(lab, 'shell', return_value=form) as shell, \
+                    patch.object(lab, 'ui', return_value=node) as ui, patch.object(lab, 'tap'), \
+                    patch.dict(lab.X, control=lambda: {'focused': 'true'}):
+                lab.import_url(custom)
+            entered = [c.args[0] for c in shell.call_args_list if c.args[0].startswith('input text')]
+            self.assertEqual(entered, ['input text ' + lab.URL] +
+                             (['input text Fixture/1.0'] if custom else []))
+            self.assertEqual('Указать User-Agent' in [c.args[0] for c in ui.call_args_list], custom)
+
     def test_wrong_subscription_membership_or_stale_summary_fails(self):
-        saved = dict(url=lab.URL, title=lab.TITLE, id='fixture', error='', lastUpdated=42,
+        saved = dict(url=lab.URL, title=lab.TITLE, id='fixture', userAgent='Velum/0.2',
+                     error='', lastUpdated=42,
                      importFormat='xray', importSummary='Импортировано 2 из 2. Пропущено дублей 0.')
         rows = [{'subscriptionId': 'fixture'} for _ in range(2)]
         state = {'profiles': rows, 'subscriptions': [saved]}
         with patch.dict(lab.X, check_store=lambda *_: state):
             self.assertEqual(lab.snapshot(1, 2), (rows, saved))
+            with self.assertRaises(Failure):
+                lab.snapshot(1, 2, agent=lab.CUSTOM_AGENT)
+            with patch.dict(saved, userAgent='Fixture/1.0'):
+                self.assertEqual(lab.snapshot(1, 2, agent=lab.CUSTOM_AGENT), (rows, saved))
+                with self.assertRaises(Failure):
+                    lab.snapshot(1, 2)
             for key, value in (('url', 'https://other.invalid'), ('id', 'other'),
                                ('importSummary', '2'), ('lastUpdated', None), ('error', lab.ERROR)):
                 with patch.dict(saved, {key: value}), self.assertRaises(Failure):
