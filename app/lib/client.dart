@@ -346,9 +346,10 @@ class VelumClient extends ChangeNotifier {
           try {
             await _loadCatalog(revision, null);
           } on FormatException {
-            // A failed read already invalidated the inventory. Preserve the
-            // more specific reason for the original installation failure.
-            if (failure == null) rethrow;
+            // A failed scan invalidates the inventory. For online updates
+            // retain the cache diagnosis. Only local imports can identify
+            // a problem with the specific file the user just selected.
+            if (file == null || failure == null) rethrow;
           }
           if (revision == _catalogRevision && session != diagnosticSession) {
             _datasets = const [];
