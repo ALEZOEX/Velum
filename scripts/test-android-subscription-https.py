@@ -6,6 +6,7 @@ in the isolated AOSP 34 lab described in test-android-preserve.py. The lab-only
 debug APK uses scripts/tests/android-subscription-lab/main.dart.txt as its
 entry point. A temporary loopback peer serves two rows, then 188 compressed
 rows, then HTTP 503. No system trust changes or external provider needed.
+Pass --custom-agent to enter Fixture/1.0 once in the mobile import form.
 Discard both the AVD and lab build after the run.
 """
 import argparse
@@ -19,6 +20,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -29,6 +31,8 @@ COUNT, FIRST, LAST = X['COUNT'], X['FIRST'], X['LAST']
 SECOND = 'South002'
 URL = 'https://10.0.2.2:19443/velum'
 TITLE = 'VelumLab'
+DEFAULT_AGENT = 'Velum/0.2'
+CUSTOM_AGENT = 'Fixture/1.0'
 ERROR = 'Подписка вернула HTTP 503.'
 MARKER = 'velum-subscription-lab.pem'
 
@@ -45,7 +49,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         server = self.server
-        if (self.path != '/velum' or self.headers.get('User-Agent') != 'Velum/0.2'
+        if (self.path != '/velum' or self.headers.get('User-Agent') != server.agent
                 or self.headers.get('Host') != '10.0.2.2:19443' or not server.steps):
             server.unexpected = True
             self.send_error(400)
@@ -74,7 +78,7 @@ class FixtureServer(http.server.HTTPServer):
 
 
 @contextmanager
-def local_provider():
+def local_provider(agent):
     UPGRADE['guard'](installed=True)
     with tempfile.TemporaryDirectory() as tmp:
         key, pem = Path(tmp) / 'server.key', Path(tmp) / MARKER
@@ -87,6 +91,7 @@ def local_provider():
         context.load_cert_chain(pem, key)
         certificate = LAB['lab_ca'](pem.read_text(encoding='ascii'))
     with FixtureServer(('127.0.0.1', 19443), Fixture) as server:
+        server.agent = agent
         server.context, server.steps, server.unexpected = context, responses(), False
         shell(f"run-as app.velum sh -c 'umask 077; mkdir -p no_backup && "
               f"set -C && cat >no_backup/{MARKER}'", data=certificate)
@@ -101,7 +106,31 @@ def local_provider():
             require(not thread.is_alive(), 'HTTPS peer failed to stop')
 
 
-def import_url():
+def hide_keyboard():
+    # BACK dismisses the dialog itself on an AVD with a hardware keyboard.
+    if b'mInputShown=true' in shell('dumpsys input_method | grep mInputShown || true'):
+        shell('input keyevent BACK')
+
+
+def agent_field():
+    # Android can omit TextField hints. Only the agent field follows Reset.
+    path = LAB['UI_FILE']
+    xml = shell(f'uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}')
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        raise LAB['Failure']('Unreadable import form') from None
+    nodes = [node for node in root.iter('node') if node.get('package') == LAB['PACKAGE']]
+    reset = [node for node in nodes if LAB['label'](node) == 'Сбросить User-Agent']
+    require(len(reset) == 1, 'Expected one User-Agent reset button')
+    _, reset_y = LAB['control_center'](reset[0])
+    fields = [node for node in nodes if node.get('class') == 'android.widget.EditText'
+              and LAB['control_center'](node)[1] > reset_y]
+    require(len(fields) == 1, 'Expected one User-Agent field')
+    return fields[0]
+
+
+def import_url(custom_agent=False):
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
     ui('Вставить', 'Файл')
     tap(X['control']())
@@ -109,23 +138,30 @@ def import_url():
     # tap can drop the leading character while the IME is attaching.
     require(X['control']().get('focused') == 'true', 'Import input has no focus')
     shell(f'input text {URL}')
-    # BACK dismisses the dialog itself on an AVD with a hardware keyboard.
-    if b'mInputShown=true' in shell('dumpsys input_method | grep mInputShown || true'):
-        shell('input keyevent BACK')
+    hide_keyboard()
     ui('HTTPS-подписка')
     x, y = LAB['control_center'](ui('Файл', unique=True))
     shell(f'input swipe {x} {y} {x} {y // 3} 400')
+    if custom_agent:
+        tap(ui('Указать User-Agent', unique=True))
+        x, y = LAB['control_center'](ui('Сбросить User-Agent', unique=True))
+        shell(f'input swipe {x} {y} {x} {y // 3} 400')
+        tap(agent_field())
+        require(agent_field().get('focused') == 'true', 'User-Agent input has no focus')
+        shell(f'input text {CUSTOM_AGENT}')
+        hide_keyboard()
     tap(ui('Добавить провайдера', unique=True))
     ui(FIRST, 'Подключить VPN', unique=True, timeout=60)
 
 
-def snapshot(selected, count, error=''):
+def snapshot(selected, count, error='', *, agent=DEFAULT_AGENT):
     state = X['check_store'](selected, count)
     sub, = state['subscriptions']
     rows = state['profiles']
     require(sub['url'] == URL and sub['title'] == TITLE and sub['id']
             and all(row['subscriptionId'] == sub['id'] for row in rows),
             'Unexpected provider or subscription membership')
+    require(sub.get('userAgent') == agent, 'Unexpected stored User-Agent')
     require(sub['error'] == error and sub['lastUpdated'] and sub['importFormat'] == 'xray'
             and sub['importSummary'] == f'Импортировано {count} из {count}. Пропущено дублей 0.',
             'Unexpected subscription status or import summary')
@@ -153,39 +189,43 @@ def run(args):
         require(MARKER.encode() in archive.read('assets/flutter_assets/kernel_blob.bin'),
                 'Expected a separate subscription lab build')
     UPGRADE['install'](apk, UPGRADE['version'](apk), replace=False)
-    with local_provider():
-        exercise()
+    agent = CUSTOM_AGENT if args.custom_agent else DEFAULT_AGENT
+    with local_provider(agent):
+        exercise(agent)
 
 
-def exercise():
+def exercise(agent):
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
-    import_url()
-    snapshot(0, 2)
+    import_url(agent == CUSTOM_AGENT)
+    snapshot(0, 2, agent=agent)
     X['select_by_sni'](FIRST, 2)
-    initial, provider = snapshot(1, 2)
-    print('PASS HTTPS import of two profiles and selection of server 2', flush=True)
+    initial, provider = snapshot(1, 2, agent=agent)
+    print(f'PASS HTTPS import of two profiles and selection of server 2, User-Agent={agent}',
+          flush=True)
 
     refresh(SECOND, 2)
     X['control'](TITLE, f'Серверы · {COUNT}')
     home(SECOND)
-    rows, updated = snapshot(1, COUNT)
+    rows, updated = snapshot(1, COUNT, agent=agent)
     require(rows[:2] == initial and provider['id'] == updated['id']
             and provider['lastUpdated'] != updated['lastUpdated'],
             'Refresh lost original profiles or did not update the provider')
     X['select_by_sni'](SECOND, COUNT)
-    require(snapshot(COUNT - 1, COUNT) == (rows, updated), 'Selection changed subscription data')
+    require(snapshot(COUNT - 1, COUNT, agent=agent) == (rows, updated),
+            'Selection changed subscription data')
     print('PASS HTTPS refresh to 188 retained server 2, then SNI selected server 188', flush=True)
 
     UPGRADE['guard'](installed=True)
     shell('am force-stop app.velum')
     require(not shell('pidof app.velum || true').strip(), 'App still running')
     UPGRADE['launch'](LAST)
-    require(snapshot(COUNT - 1, COUNT) == (rows, updated), 'Stored subscription changed on restart')
+    require(snapshot(COUNT - 1, COUNT, agent=agent) == (rows, updated),
+            'Stored subscription changed on restart')
     refresh(LAST, COUNT)
     ui('Обновление не удалось. Сервер вернул HTTP 503. Прежний список сохранён.', timeout=60)
     X['control'](TITLE, f'Серверы · {COUNT}')
     home(LAST)
-    require(snapshot(COUNT - 1, COUNT, ERROR) == (rows, dict(updated, error=ERROR)),
+    require(snapshot(COUNT - 1, COUNT, ERROR, agent=agent) == (rows, dict(updated, error=ERROR)),
             'Failed refresh modified the last successful snapshot')
     UPGRADE['guard'](installed=True)
     print('PASS restart and HTTP 503 retained 188 profiles, selection and last success', flush=True)
@@ -194,6 +234,8 @@ def exercise():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--custom-agent', action='store_true',
+                        help='Enter Fixture/1.0 on import and require it on both refreshes')
     parser.add_argument('--apk', type=Path, required=True)
     try:
         run(parser.parse_args())
