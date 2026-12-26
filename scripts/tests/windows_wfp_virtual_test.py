@@ -12,22 +12,21 @@ import windows_wfp_virtual as lab
 
 
 class VirtualTest(unittest.TestCase):
-    def test_listener_readiness_requires_both_and_fails_on_foreign_or_duplicate_addresses(self):
+    def test_userspace_peer_never_uses_an_inbound_tcp_listener(self):
         child = Mock(pid=789)
         child.poll.return_value = None
-        both = ['192.0.2.1', '2001:db8:19::1']
-        with patch.object(lab.runtime, 'powershell', side_effect=[[], both[:1], both]), \
-                patch.object(lab.time, 'sleep') as sleep:
-            lab.wait_listeners(child)
-            self.assertEqual(sleep.call_count, 2)
-        for extra in ('0.0.0.0', '::', '192.0.2.1'):
-            with patch.object(lab.runtime, 'powershell', return_value=both + [extra]):
-                with self.assertRaisesRegex(RuntimeError, 'Unexpected Wintun'):
-                    lab.wait_listeners(child)
-        with patch.object(lab.runtime, 'powershell', return_value=both[:1]), \
-                patch.object(lab.time, 'monotonic', side_effect=[0, 31]):
-            with self.assertRaisesRegex(RuntimeError, 'Missing Wintun'):
-                lab.wait_listeners(child)
+        with patch.object(lab.runtime, 'powershell', return_value=[]) as query:
+            lab.check_userspace_peer(child)
+            self.assertIn('OwningProcess -eq 789', query.call_args.args[0])
+        for addresses in (None, False, {}, ['0.0.0.0'], ['::'], ['192.0.2.1', '2001:db8:19::1']):
+            with self.subTest(addresses=addresses), patch.object(lab.runtime, 'powershell', return_value=addresses):
+                with self.assertRaisesRegex(RuntimeError, 'listener'):
+                    lab.check_userspace_peer(child)
+        child.poll.return_value = 1
+        with patch.object(lab.runtime, 'powershell', return_value=[]) as query:
+            with self.assertRaisesRegex(RuntimeError, 'exited'):
+                lab.check_userspace_peer(child)
+            query.assert_not_called()
 
     def test_firewall_failure_does_not_skip_route_comparison(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
@@ -83,6 +82,8 @@ class VirtualTest(unittest.TestCase):
         config = lab.config(1111, 2222)
         inbound, = config['inbounds']
         self.assertEqual(inbound['interface_name'], 'Velum')
+        self.assertEqual(inbound['stack'], 'gvisor')
+        self.assertEqual(lab.runtime.tun_config(1111)['inbounds'][0]['stack'], 'system')
         self.assertEqual(inbound['address'], ['192.0.2.1/30', '2001:db8:19::1/126'])
         self.assertFalse(inbound['auto_route'] or inbound['strict_route'])
         rules = config['route']['rules']

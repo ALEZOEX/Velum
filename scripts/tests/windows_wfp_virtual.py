@@ -26,7 +26,10 @@ PHASES = ('before', 'guard', 'after')
 def config(port4, port6):
     result = runtime.tun_config(port4)
     inbound, = result['inbounds']
-    inbound.update(interface_name=ADAPTER, address=['192.0.2.1/30', f'{V6[1]}/126'])
+    # The system stack requires an inbound firewall exception and replaces
+    # on-link TCP destinations with loopback before the exact peer match.
+    # Preserve the routed addresses without opening Windows listeners.
+    inbound.update(interface_name=ADAPTER, stack='gvisor', address=['192.0.2.1/30', f'{V6[1]}/126'])
     rules = result['route']['rules']
     forward, reject = rules
     result['route']['rules'] = [
@@ -124,23 +127,13 @@ def witness(nonce, family):
     require(sorted(seen) == sorted(expected), f'Missing or duplicate IPv{family} witness receipts')
 
 
-def wait_listeners(child):
-    # Windows may publish the connected routes before sing-tun finishes
-    # retrying bind(). Only missing listeners can be transient.
-    expected = {'192.0.2.1', '2001:db8:19::1'}
-    deadline = time.monotonic() + 30
-    while True:
-        require(child.poll() is None, 'Wintun exited before binding')
-        addresses = runtime.powershell(f"""
-            ConvertTo-Json -InputObject @(Get-NetTCPConnection -State Listen |
-              Where-Object OwningProcess -eq {child.pid} | ForEach-Object {{ $_.LocalAddress }})
-        """)
-        require(isinstance(addresses, list) and len(addresses) == len(set(addresses))
-                and set(addresses) <= expected, 'Unexpected Wintun system stack listeners')
-        if set(addresses) == expected:
-            return
-        require(time.monotonic() < deadline, 'Missing Wintun system stack listeners')
-        time.sleep(0.5)
+def check_userspace_peer(child):
+    require(child.poll() is None, 'Wintun exited before the userspace peer check')
+    addresses = runtime.powershell(f"""
+        ConvertTo-Json -InputObject @(Get-NetTCPConnection -State Listen |
+          Where-Object OwningProcess -eq {child.pid} | ForEach-Object {{ $_.LocalAddress }})
+    """)
+    require(addresses == [], 'Unexpected TCP listener or incomplete gVisor inspection')
 
 
 def exercise(temp, directory, before, nonce):
@@ -159,13 +152,14 @@ def exercise(temp, directory, before, nonce):
         subprocess.run([core, 'check', '-c', path], cwd=directory, check=True, timeout=15)
         with runtime.process([core, 'run', '-c', path], directory) as child:
             index = ready(before, child)
-            wait_listeners(child)
+            check_userspace_peer(child)
             env = dict(os.environ, VELUM_WFP_VIRTUAL='on-link', VELUM_WFP_VIRTUAL_NONCE=nonce,
                        VELUM_WFP_VIRTUAL_INDEX=str(index))
             result = subprocess.run([probe, '-test.run=^TestHostedVirtualProbe$', '-test.v', '-test.timeout=2m'],
                                     env=env, cwd=directory, stdout=subprocess.PIPE, text=True, timeout=135)
             print(result.stdout)
             result.check_returncode()
+            check_userspace_peer(child)
             require(result.stdout.splitlines().count('WFP_VIRTUAL_RESTORED') == 1, 'Missing restoration receipt')
             require(child.poll() is None and active_index(before, runtime.snapshot(ADAPTER)) == index,
                     'Lost Wintun fixture during probe')
