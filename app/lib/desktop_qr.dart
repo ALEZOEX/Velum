@@ -9,6 +9,8 @@ import 'package:zxing_lib/multi.dart';
 import 'package:zxing_lib/qrcode.dart' show Decoder;
 import 'package:zxing_lib/zxing.dart';
 
+import 'linux_qr_file.dart';
+
 const _invalid = FormatException('Неверное изображение QR-кода.');
 const _windowsError = FormatException(
   'Выберите локальный PNG до 8 МБ с одним QR-кодом.',
@@ -50,35 +52,23 @@ Future<Uint8List> _readImage(String path) async {
   } else if (!Platform.isLinux || !(png || jpeg || webp)) {
     throw _invalid;
   }
-  if (await FileSystemEntity.type(path, followLinks: false) !=
-      FileSystemEntityType.file) {
-    throw _invalid;
-  }
-  const maxBytes = 16 * 1024 * 1024;
-  final file = await File(path).open();
-  try {
-    final length = await file.length();
-    if (length < 33 || length > maxBytes) throw _invalid;
-    final bytes = await file.read(length);
-    if (bytes.length != length || await file.readByte() != -1) throw _invalid;
-    final header = ByteData.sublistView(bytes);
-    if (png) {
-      _checkPng(bytes, header);
-    } else if (jpeg) {
-      if (header.getUint32(0) >> 8 != 0xffd8ff ||
-          header.getUint16(length - 2) != 0xffd9) {
-        throw _invalid;
-      }
-    } else if (header.getUint32(0) != 0x52494646 || // RIFF
-        header.getUint32(4, Endian.little) != length - 8 ||
-        header.getUint32(8) != 0x57454250) {
-      // WEBP
+  final bytes = await Isolate.run(() => readLinuxQrFile(path));
+  final length = bytes.length;
+  final header = ByteData.sublistView(bytes);
+  if (png) {
+    _checkPng(bytes, header);
+  } else if (jpeg) {
+    if (header.getUint32(0) >> 8 != 0xffd8ff ||
+        header.getUint16(length - 2) != 0xffd9) {
       throw _invalid;
     }
-    return bytes;
-  } finally {
-    await file.close();
+  } else if (header.getUint32(0) != 0x52494646 || // RIFF
+      header.getUint32(4, Endian.little) != length - 8 ||
+      header.getUint32(8) != 0x57454250) {
+    // WEBP
+    throw _invalid;
   }
+  return bytes;
 }
 
 typedef _Pixels = ({int width, int height, Uint8List rgba});
