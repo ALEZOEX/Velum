@@ -85,19 +85,24 @@ func endpointInterfaceSignature(name string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if iface.Flags&net.FlagUp == 0 || strings.HasPrefix(strings.ToLower(name), "velum") {
-		return "", errors.New("исходящий интерфейс выключен или является TUN Velum")
-	}
 	addrs, e := iface.Addrs()
 	if e != nil {
 		return "", e
+	}
+	return endpointSnapshotSignature(iface, addrs)
+}
+
+func endpointSnapshotSignature(iface *net.Interface, addrs []net.Addr) (string, error) {
+	const ready = net.FlagUp | net.FlagRunning
+	if iface.Flags&ready != ready || strings.HasPrefix(strings.ToLower(iface.Name), "velum") {
+		return "", errors.New("исходящий интерфейс не готов или является TUN Velum")
 	}
 	var values []string
 	for _, a := range addrs {
 		values = append(values, a.String())
 	}
 	sort.Strings(values)
-	return fmt.Sprintf("%d/%s", iface.Index, strings.Join(values, ",")), nil
+	return fmt.Sprintf("%d/%s/%s", iface.Index, iface.HardwareAddr, strings.Join(values, ",")), nil
 }
 
 // Confirm the uplink chosen during preparation. A replacement link can
