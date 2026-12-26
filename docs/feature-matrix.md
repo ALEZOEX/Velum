@@ -37,8 +37,9 @@
 | Android Always-on и Lockdown | ? | — | — | T, API 34, отказ в прямом TCP и UDP, отзыв разрешения |
 | Самостоятельный перезапуск после аварии приложения | ? | — | — | T, на API 34 после SIGKILL и am crash в отдельных прогонах, см. [журнал](verification.md) |
 | Независимый kill switch Velum | ? | T, [ручная утилита nftables](linux-guard.md), до перезагрузки | P, [WFP](windows-guard.md) проверен для одной тестовой программы на Server 2025 | N, системный Lockdown отдельно |
+| [Один домен физической сети через VPN DNS](linux-guard.md#домен-физической-сети-через-vpn) | ? | T, явный выбор с активным фильтром, Debian KVM | — | — |
 | [Блокировка физического DNS у systemd-resolved](linux-systemd-recovery.md#verification-record) | ? | T, с фильтром в Debian VM, TCP и UDP на 53 и 853 | — | — |
-| Разрешение домена физической сети через TUN при более точном суффиксе в resolved | ? | P, ответ не получен, без фильтра возможен выход через IPv4 | — | — |
+| Разрешение зоны физической сети через TUN без фильтра при более точном суффиксе в resolved | ? | P, тайм-аут A и AAAA, возможен выход через IPv4 | — | — |
 | [Порядок доменных правил DNS](adr/0004-dns-policy.md) для proxy, block и direct | ? | T | I | I |
 | DNS hijack и прямые CIDR, IPv4/IPv6 | ? | T | I | P |
 | Правила домен/CIDR, direct/proxy/block | H,I | T | I | P, блокировка IPv4 в AVD |
