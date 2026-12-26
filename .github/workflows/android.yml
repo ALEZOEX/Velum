@@ -12,7 +12,7 @@ on:
       scenario:
         description: 'Offline guest test to run when avd is enabled'
         type: choice
-        options: [all, wireguard, xhttp, vision]
+        options: [all, wireguard, xhttp, vision, scope]
         default: all
 
 permissions:
@@ -185,7 +185,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.scenario == 'wireguard' && '["wireguard"]' || inputs.scenario == 'xhttp' && '["xhttp"]' || inputs.scenario == 'vision' && '["vision"]' || '["wireguard", "xhttp", "vision"]') }}
+        scenario: ${{ fromJSON(inputs.scenario == 'wireguard' && '["wireguard"]' || inputs.scenario == 'xhttp' && '["xhttp"]' || inputs.scenario == 'vision' && '["vision"]' || inputs.scenario == 'scope' && '["scope"]' || '["wireguard", "xhttp", "vision"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 33
     steps:
@@ -210,22 +210,35 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - uses: actions/setup-go@v5
+        if: matrix.scenario != 'scope'
         with:
           go-version: '1.27.3'
           cache-dependency-path: daemon/go.sum
       - name: Build the pinned gateway for the offline guest
+        if: matrix.scenario != 'scope'
         run: make core
       - name: Fetch and verify the pinned Xray bridge
         if: matrix.scenario == 'xhttp'
         run: make xray
+      - uses: actions/setup-java@v4
+        if: matrix.scenario == 'scope'
+        with:
+          distribution: temurin
+          java-version: '21'
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
       - name: Prepare stock AOSP and a fresh Pixel 6
+        env:
+          SCENARIO: ${{ matrix.scenario }}
         run: |
           set -euo pipefail
           image='system-images;android-34;default;x86_64'
-          sdkmanager --install emulator "$image" 'ndk;28.2.13676358'
+          if [[ "$SCENARIO" == scope ]]; then
+            sdkmanager --install emulator "$image" 'platforms;android-36' 'build-tools;36.0.0'
+          else
+            sdkmanager --install emulator "$image" 'ndk;28.2.13676358'
+          fi
           grep -E '^Pkg.Revision=' "$ANDROID_HOME/emulator/source.properties"
           grep -Fxq 'Pkg.Revision=2' "$ANDROID_HOME/system-images/android-34/default/x86_64/source.properties"
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
