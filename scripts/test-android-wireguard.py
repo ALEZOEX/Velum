@@ -460,16 +460,34 @@ def force_stop(folder):
     print('PASS Lockdown TCP/UDP denial and manual reopening after force-stop', flush=True)
 
 
+def hspa_handover(folder):
+    previous = counters(folder)
+
+    def transfer():
+        nonlocal previous
+        current = transmit(folder, require_dns=True)
+        changes(previous, current)
+        previous = current
+
+    LAB['cellular_cycle'](None, traffic=transfer, hspa=True)
+    print('PASS WireGuard Wi-Fi to HSPA and back with fresh DNS A and AAAA', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--core', type=Path, required=True, help='Pinned desktop sing-box fixture binary')
     parser.add_argument('--ndk', type=Path, required=True, help='Pinned NDK root')
-    parser.add_argument('--handover', action='store_true')
+    handover = parser.add_mutually_exclusive_group()
+    handover.add_argument('--handover', action='store_true')
+    handover.add_argument('--hspa-handover', action='store_true',
+                          help='Require an HSPA modem and fresh peer DNS on Wi-Fi, mobile and Wi-Fi again')
     parser.add_argument('--outage', action='store_true', help='Temporarily disable both guest uplinks')
     parser.add_argument('--crash', action='store_true')
     parser.add_argument('--force-stop', action='store_true')
     args = parser.parse_args()
     guard()
+    if args.hspa_handover:
+        LAB['require_hspa']()
     LOCK['both']()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix='velum-android-wg.') as tmp:
@@ -480,7 +498,10 @@ def main():
                         HERE / 'testdata/android-wireguard-client.c', '-o', guest], check=True)
         with stage(root, args.core.resolve(strict=True), guest) as folder:
             import_from_downloads()
-            transmit(folder, require_dns=True)
+            if args.hspa_handover:
+                hspa_handover(folder)
+            else:
+                transmit(folder, require_dns=True)
             if args.handover:
                 LAB['cellular_cycle'](None, traffic=lambda: transmit(folder))
             if args.outage:
