@@ -97,7 +97,8 @@ class MembersTests(unittest.TestCase):
         self.server.steps = steps
         yield self.server
 
-    def simulate(self, states):
+    def simulate(self, states, *, encoded=False):
+        self.server.steps = [lab.chunks(encoded=encoded)]
         def command(cmd, **kwargs):
             if cmd == 'run-as app.velum cat no_backup/profiles.json':
                 return json.dumps(states.pop(0))
@@ -114,7 +115,7 @@ class MembersTests(unittest.TestCase):
                 patch.dict(lab.UPGRADE, guard=Mock(), launch=launch), \
                 patch.dict(lab.HTTPS, install_lab=Mock(), local_provider=self.provider,
                            import_url=import_url):
-            lab.run(Namespace(disposable=True, base64_sections=False))
+            lab.run(Namespace(disposable=True, base64_sections=encoded))
         self.assertFalse(states)
         shell.assert_any_call('input text front188.invalid && input keyevent ENTER')
         ui.assert_any_call('Профилей 1 из 188')
@@ -124,6 +125,18 @@ class MembersTests(unittest.TestCase):
 
     def test_select_and_restart(self):
         self.simulate([store(0), store(187), store(187)])
+
+    def test_sections_require_the_encoded_format_after_restart(self):
+        def encoded_store(index):
+            state = store(index)
+            state['subscriptions'][0]['importFormat'] = 'encodedXray'
+            return state
+
+        self.simulate([encoded_store(0), encoded_store(187), encoded_store(187)], encoded=True)
+        with self.assertRaisesRegex(Failure, 'format'):
+            self.simulate([encoded_store(0), encoded_store(187), store(187)], encoded=True)
+        with self.assertRaisesRegex(Failure, 'format'):
+            self.simulate([encoded_store(0)])
 
     def test_missing_first_document(self):
         state = store(0)

@@ -155,7 +155,7 @@ def import_url(custom_agent=False):
     ui(FIRST, 'Подключить VPN', unique=True, timeout=60)
 
 
-def snapshot(selected, count, error='', *, agent=DEFAULT_AGENT):
+def snapshot(selected, count, error='', *, agent=DEFAULT_AGENT, expected_format='xray'):
     state = X['check_store'](selected, count)
     sub, = state['subscriptions']
     rows = state['profiles']
@@ -163,7 +163,8 @@ def snapshot(selected, count, error='', *, agent=DEFAULT_AGENT):
             and all(row['subscriptionId'] == sub['id'] for row in rows),
             'Unexpected provider or subscription membership')
     require(sub.get('userAgent') == agent, 'Unexpected stored User-Agent')
-    require(sub['error'] == error and sub['lastUpdated'] and sub['importFormat'] == 'xray'
+    require(sub['importFormat'] == expected_format, 'Unexpected subscription format')
+    require(sub['error'] == error and sub['lastUpdated']
             and sub['importSummary'] == f'Импортировано {count} из {count}. Пропущено дублей 0.',
             'Unexpected subscription status or import summary')
     return rows, sub

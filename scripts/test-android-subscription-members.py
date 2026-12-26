@@ -75,15 +75,19 @@ def run(args):
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
         HTTPS['import_url']()
         REVIEW['consumed'](server)
-        saved = snapshot(0, COUNT)
+
+        def check(selected):
+            return snapshot(selected, COUNT, expected_format='encodedXray' if encoded else 'xray')
+
+        saved = check(0)
         X['select_by_sni'](HTTPS['FIRST'], COUNT)
-        require(snapshot(COUNT - 1, COUNT) == saved, 'Selection changed subscription data')
+        require(check(COUNT - 1) == saved, 'Selection changed subscription data')
 
         UPGRADE['guard'](installed=True)
         shell('am force-stop app.velum')
         require(not shell('pidof app.velum || true').strip(), 'App still running')
         UPGRADE['launch'](HTTPS['LAST'])
-        require(snapshot(COUNT - 1, COUNT) == saved, 'Restart changed subscription data')
+        require(check(COUNT - 1) == saved, 'Restart changed subscription data')
         UPGRADE['guard'](installed=True)
         REVIEW['consumed'](server)
     kind = 'Base64 sections' if encoded else 'JSON'
