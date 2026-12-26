@@ -637,6 +637,44 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
           },
   );
 
+  bool get _readyToResume {
+    final client = widget.client;
+    if (loading ||
+        error != null ||
+        client.busy ||
+        client.running ||
+        client.connecting ||
+        client.disconnecting) {
+      return false;
+    }
+    return {
+      for (final entry in client.datasets)
+        if (entry.installed) entry.id,
+    }.containsAll(widget.importIds);
+  }
+
+  Widget? _resumeImportBar() {
+    if (widget.importIds.isEmpty) return null;
+    return ListenableBuilder(
+      listenable: widget.client,
+      builder: (context, _) {
+        if (!_readyToResume) return const SizedBox.shrink();
+        return SafeArea(
+          minimum: const EdgeInsets.all(12),
+          child: FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size.square(48)),
+            onPressed: () {
+              if (_readyToResume && ModalRoute.isCurrentOf(context) == true) {
+                Navigator.pop(context, true);
+              }
+            },
+            child: const Text('Продолжить импорт профиля'),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -672,7 +710,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       ],
     ),
     bottomNavigationBar: selection == null
-        ? null
+        ? _resumeImportBar()
         : SafeArea(
             minimum: const EdgeInsets.all(12),
             child: FilledButton(

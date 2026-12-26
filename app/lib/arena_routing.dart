@@ -666,23 +666,34 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             context,
             'Нужны геобазы',
             'Профиль не импортирован. Активный профиль не изменён.\n\n'
-            '${missing.map((entry) => entry.title).join("\n")}\n\n'
-            'В разделе «Геобазы» скачайте эти наборы или выберите '
-            '«Импорт геобаз из файла». Затем повторите импорт профиля.',
+                '${missing.map((entry) => entry.title).join("\n")}\n\n'
+                'В разделе «Геобазы» скачайте эти наборы или выберите '
+                '«Импорт геобаз из файла». Когда наборы будут готовы, '
+                'нажмите «Продолжить импорт профиля».',
             'Открыть геобазы',
           );
-          if (open && mounted && current()) {
-            await Navigator.push(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => RouteCatalogPage(
-                  client: owner,
-                  importIds: missing.map((entry) => entry.id).toSet(),
-                ),
+          if (!open || !mounted || !current()) return;
+          final resume = await Navigator.push<bool>(
+            context,
+            MaterialPageRoute<bool>(
+              builder: (_) => RouteCatalogPage(
+                client: owner,
+                importIds: missing.map((entry) => entry.id).toSet(),
               ),
+            ),
+          );
+          if (resume != true || !current()) return;
+          // Use the original bounded text, never reopen a potentially
+          // replaced file. Revalidate every rule with the current catalog.
+          try {
+            validate(text);
+          } on FormatException {
+            message(
+              'Не все геобазы доступны. Проверьте наборы и повторите импорт. '
+              'Активный профиль не изменён.',
             );
+            return;
           }
-          return;
         }
       } else {
         final accepted = await routeText(

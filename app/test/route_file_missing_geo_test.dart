@@ -139,8 +139,11 @@ void main() {
     await tap(tester, find.text('Скачать наборы'));
     expect(installed, hasLength(6));
     expect(installed, isNot(contains('geoip:de')));
+    expect(find.text('Продолжить импорт профиля'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
+    expect(find.text('Имя нового профиля'), findsNothing);
+    expect(client.settings['routeProfile'], original);
     await tap(tester, find.byTooltip('Действия с профилем'));
     await tap(tester, find.text('Импорт из файла'));
     await tap(tester, find.text('Сохранить'));

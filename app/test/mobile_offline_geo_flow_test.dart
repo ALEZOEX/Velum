@@ -80,7 +80,7 @@ void main() {
       'velum-geo-v1',
       for (final id in missing) files[id],
     ]);
-    final picks = [five, bundle, five];
+    final picks = [five, bundle];
     const channel = MethodChannel('app.velum/vpn');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -133,6 +133,7 @@ void main() {
     await tap(find.text('Профили маршрутизации'));
     await importFile();
     await tap(find.text('Открыть геобазы'));
+    expect(find.text('Продолжить импорт профиля'), findsNothing);
     await tap(find.text('Выбрать для импорта (3)'));
     expect(find.text('Скачать выбранные (3)'), findsOneWidget);
     await tap(find.byTooltip('Отменить выбор'));
@@ -141,12 +142,14 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(installed.intersection(missing), isEmpty);
+    expect(find.text('Продолжить импорт профиля'), findsNothing);
     await tap(find.text('Установить (3)'));
     expect(find.text('Установлено из файла — 3 из 3.'), findsWidgets);
     expect(find.textContaining('Выбрать для импорта'), findsNothing);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    await importFile();
+    expect(find.text('Имя нового профиля'), findsNothing);
+    await tap(find.text('Продолжить импорт профиля'));
+    expect(find.text('Имя нового профиля'), findsOneWidget);
+    expect(picks, isEmpty);
     await tap(find.text('Сохранить'));
     expect(find.text(original.name).hitTestable(), findsOneWidget);
     await select(name, 6);
