@@ -66,3 +66,33 @@ func TestCancelDuringRetryWait(t *testing.T) {
 		t.Fatalf("got %v after %d calls", err, calls)
 	}
 }
+
+func TestFixtureArgs(t *testing.T) {
+	dir := t.TempDir()
+	base := []string{"geoip:ru", "geosite:epicgames"}
+	for _, test := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{dir}, base},
+		{[]string{"--games", dir}, append(base, "geosite:riot", "geosite:xbox", "geosite:playstation")},
+	} {
+		got, ids, err := fixtureArgs(test.args)
+		if err != nil || got != dir || !slices.Equal(ids, test.want) {
+			t.Fatalf("%q: got %q %v, %v", test.args, got, ids, err)
+		}
+		for _, id := range ids {
+			if _, ok := geodata.Lookup(id); !ok {
+				t.Fatalf("unknown catalog fixture %q", id)
+			}
+		}
+	}
+	for _, args := range [][]string{
+		nil, {""}, {"--games"}, {"--games", "relative"}, {"--game", dir},
+		{dir, "--games"}, {"--games", dir, "geosite:unknown"}, {"geosite:unknown", dir},
+	} {
+		if _, _, err := fixtureArgs(args); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+}
