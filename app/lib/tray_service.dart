@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:tray_manager/src/menu.dart' as tm;
 import 'package:tray_manager/src/tray_listener.dart' as tm;
@@ -171,6 +172,25 @@ abstract class ExitInteraction {
   Future<ExitFailureAction> cleanupFailed(Object error);
 }
 
+// Compare what the menu represents, ignoring latency and lastChecked updates.
+// Keep profile identity inside Dart. Native menu keys are only visible slots.
+typedef _TrayProfile = ({
+  int index,
+  String id,
+  String? subscriptionId,
+  String uri,
+  String name,
+});
+
+typedef _TrayState = ({
+  String state,
+  bool verified,
+  String active,
+  int count,
+  _TrayProfile? selected,
+  bool busy,
+});
+
 /// Service managing the system tray icon, context menu, and application lifecycle.
 class VelumTrayService with tm.TrayListener {
   VelumTrayService({
@@ -210,12 +230,45 @@ class VelumTrayService with tm.TrayListener {
 
   bool get isSupported => _traySupported;
 
-  // Cached state to prevent redundant system / D-Bus calls on statistics ticks
-  String _cachedState = '';
-  String _cachedActiveProfile = '';
-  int _cachedProfilesCount = -1;
-  bool _cachedBusy = false;
-  bool _cachedVerified = false;
+  static const _favoriteLimit = 5;
+  final _favoriteActions = <tm.MenuItem, int>{};
+  bool _choosing = false;
+  _TrayState? _cachedState;
+  List<_TrayProfile> _cachedFavorites = const [];
+
+  _TrayProfile _profile(int index) {
+    final p = client.profiles[index];
+    return (
+      index: index,
+      id: p.id,
+      subscriptionId: p.subscriptionId,
+      uri: p.uri,
+      name: p.name,
+    );
+  }
+
+  _TrayProfile? get _selected =>
+      client.selected >= 0 && client.selected < client.profiles.length
+      ? _profile(client.selected)
+      : null;
+
+  List<_TrayProfile> get _favorites => client.profiles.indexed
+      .where((entry) => entry.$2.favorite)
+      .take(_favoriteLimit)
+      .map((entry) => _profile(entry.$1))
+      .toList();
+
+  _TrayState get _state => (
+    state: client.state,
+    verified: client.verified,
+    active: client.activeProfile,
+    count: client.profiles.length,
+    selected: _selected,
+    busy: client.profileSelectionLocked,
+  );
+
+  bool get _menuCurrent =>
+      _state == _cachedState && listEquals(_favorites, _cachedFavorites);
 
   /// Initializes the tray icon, listeners, and window close-interception settings.
   Future<void> initialize() async {
@@ -237,14 +290,7 @@ class VelumTrayService with tm.TrayListener {
   void _onClientChanged() {
     if (_disposed || !_initialized || _exiting || _closed) return;
 
-    // Only update native tray menu/icon if functional state or connection status changed
-    if (client.state != _cachedState ||
-        client.verified != _cachedVerified ||
-        client.activeProfile != _cachedActiveProfile ||
-        client.profiles.length != _cachedProfilesCount ||
-        client.busy != _cachedBusy) {
-      unawaited(updateTray());
-    }
+    if (_traySupported && !_menuCurrent) unawaited(updateTray());
   }
 
   /// Refreshes the tray icon and context menu.
@@ -257,25 +303,14 @@ class VelumTrayService with tm.TrayListener {
   Future<void> _updateTray({bool force = false}) async {
     if (!_traySupported || _disposed || _exiting || _closed) return;
 
+    if (!force && _menuCurrent) return;
+
     final currentState = client.state;
-    final currentProfile = client.activeProfile;
-    final count = client.profiles.length;
-    final busy = client.busy;
-
-    if (!force &&
-        currentState == _cachedState &&
-        client.verified == _cachedVerified &&
-        currentProfile == _cachedActiveProfile &&
-        count == _cachedProfilesCount &&
-        busy == _cachedBusy) {
-      return;
-    }
-
-    _cachedState = currentState;
-    _cachedVerified = client.verified;
-    _cachedActiveProfile = currentProfile;
-    _cachedProfilesCount = count;
-    _cachedBusy = busy;
+    _cachedState = _state;
+    _cachedFavorites = _favorites;
+    // Invalidate clicks from a previous native menu before any async work.
+    _favoriteActions.clear();
+    final menu = _buildMenu(_cachedFavorites);
 
     // 1. Set Status Icon
     final iconPath = _iconForState(currentState);
@@ -289,10 +324,15 @@ class VelumTrayService with tm.TrayListener {
     }
     if (_exiting || _closed || _disposed) return;
 
-    // 2. Build Context Menu
-    final menu = buildMenu();
+    // 2. Bind only the exact menu items passed to the native adapter.
     try {
       await trayAdapter.setContextMenu(menu);
+      for (final (slot, profile) in _cachedFavorites.indexed) {
+        final item = menu.getMenuItem('favorite-$slot');
+        if (item != null && !item.disabled) {
+          _favoriteActions[item] = profile.index;
+        }
+      }
     } catch (_) {}
   }
 
@@ -328,18 +368,65 @@ class VelumTrayService with tm.TrayListener {
         return 'Отключено';
       case 'offline':
         return 'Служба офлайн';
+      case 'disconnecting':
+        return 'Отключение...';
       default:
-        return state;
+        return 'Неизвестно';
     }
   }
 
+  // Profile names can come from untrusted subscriptions or imported links.
+  static final _unsafeLabel = RegExp(
+    r'[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069@:/\\?%=&]'
+    r'|[a-f0-9]{16}|[a-z0-9_+-]{24}|[a-z0-9-]\.[a-z0-9-]',
+    caseSensitive: false,
+  );
+
+  String _safeLabel(String name, String fallback) {
+    final text = name.trim();
+    if (text.isEmpty || _unsafeLabel.hasMatch(text)) return fallback;
+    if (text.length <= 40) return text;
+    return '${String.fromCharCodes(text.runes.take(40))}…';
+  }
+
+  String _profileLabel(_TrayProfile profile) =>
+      _safeLabel(profile.name, 'Профиль №${profile.index + 1}');
+
+  bool get _canChoose =>
+      !client.profileSelectionLocked &&
+      !client.connecting &&
+      !client.disconnecting &&
+      _selected != null;
+
   /// Builds the context menu representation from the current client state.
-  tm.Menu buildMenu() {
-    final running = client.state == 'running';
-    final hasProfiles = client.profiles.isNotEmpty;
-    final activeServerName = client.activeProfile.isNotEmpty
-        ? client.activeProfile
-        : (hasProfiles ? client.profiles[client.selected].name : 'Не выбран');
+  tm.Menu buildMenu() => _buildMenu(_favorites);
+
+  tm.Menu _buildMenu(List<_TrayProfile> favorites) {
+    final running = client.running;
+    final selected = _selected;
+    final hasProfiles = selected != null;
+    final active = running || client.connecting ? client.activeProfile : '';
+    bool current(_TrayProfile profile) => active.isEmpty
+        ? profile.index == client.selected
+        : client.profiles[profile.index].fingerprint == active;
+    final shown = selected != null && current(selected)
+        ? selected
+        : favorites.where(current).firstOrNull;
+    final activeServerName = shown != null
+        ? _profileLabel(shown)
+        : active.isEmpty
+        ? 'Не выбран'
+        : _safeLabel(active, 'Другой профиль');
+    final names = favorites.map(_profileLabel).toList();
+    final action = running ? 'Переключиться на' : 'Выбрать';
+    String favoriteLabel(int slot) {
+      final profile = favorites[slot];
+      final name = names[slot];
+      final duplicate = names.indexOf(name) != names.lastIndexOf(name);
+      final suffix = duplicate ? ' №${profile.index + 1}' : '';
+      final verb = profile == shown ? 'Выбран' : action;
+      return '$verb $name$suffix';
+    }
 
     final toggleLabel = running ? 'Отключиться' : 'Подключиться';
 
@@ -362,6 +449,16 @@ class VelumTrayService with tm.TrayListener {
           label: 'Статус: ${_statusLabel(client.state)}',
           disabled: true,
         ),
+        if (favorites.isNotEmpty) ...[
+          tm.MenuItem.separator(),
+          tm.MenuItem(key: 'favorites', label: 'Избранное', disabled: true),
+          for (final (slot, profile) in favorites.indexed)
+            tm.MenuItem(
+              key: 'favorite-$slot',
+              label: favoriteLabel(slot),
+              disabled: !_canChoose || profile == shown,
+            ),
+        ],
         tm.MenuItem.separator(),
         tm.MenuItem(key: 'exit', label: 'Выход'),
       ],
@@ -382,16 +479,37 @@ class VelumTrayService with tm.TrayListener {
 
   @override
   void onTrayMenuItemClick(tm.MenuItem menuItem) {
+    if (_disposed || _exiting || _closed || menuItem.disabled) return;
+    final index = _favoriteActions[menuItem];
+    if (index != null) {
+      if (_closeRequest == null && !_choosing && _canChoose && _menuCurrent) {
+        unawaited(_choose(index));
+      }
+      return;
+    }
     switch (menuItem.key) {
       case 'open':
         unawaited(showWindow());
         break;
       case 'toggle':
-        if (!client.busy) unawaited(client.toggle());
+        if (!client.busy && !_choosing) unawaited(client.toggle());
         break;
       case 'exit':
         unawaited(exitApplication());
         break;
+    }
+  }
+
+  Future<void> _choose(int index) async {
+    // The client queues its work before busy becomes visible to the UI.
+    _choosing = true;
+    try {
+      await client.activateProfile(index);
+    } catch (_) {
+      // A concurrent removal or failed save must not escape the tray callback.
+      if (!_disposed && !_exiting && !_closed) await _showBestEffort();
+    } finally {
+      _choosing = false;
     }
   }
 
