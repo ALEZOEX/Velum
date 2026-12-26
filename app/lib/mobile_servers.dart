@@ -24,12 +24,14 @@ class MobileServers extends StatefulWidget {
     required this.client,
     required this.onSelected,
     required this.onImport,
+    this.initialSubscriptionId,
     this.connect,
     this.quickPick = false,
   });
   final VelumClient client;
   final VoidCallback onSelected;
   final VoidCallback onImport;
+  final String? initialSubscriptionId;
   final MobileTcpConnect? connect;
   final bool quickPick;
 
@@ -63,6 +65,7 @@ class _MobileServersState extends State<MobileServers> {
   @override
   void initState() {
     super.initState();
+    subscriptionId = widget.initialSubscriptionId;
     probes = MobileProbes(client, connect: widget.connect)..addListener(update);
     lifecycle = AppLifecycleListener(onInactive: () => probes.cancel());
   }
@@ -95,6 +98,13 @@ class _MobileServersState extends State<MobileServers> {
     // The pinned search field is still accessible hundreds of rows down.
     // Always show the first match when the user changes the list.
     if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
+  }
+
+  void clearFilters() {
+    search.clear();
+    query = '';
+    filter = _anyConnection;
+    favorites = false;
   }
 
   _Connection connection(Profile profile) => connections[profile] ??= (
@@ -683,6 +693,14 @@ class _MobileServersState extends State<MobileServers> {
               ),
             ),
           ),
+        if (source != null && (favorites || needle.isNotEmpty || active))
+          SliverToBoxAdapter(
+            child: TextButton(
+              style: TextButton.styleFrom(minimumSize: const Size.square(48)),
+              onPressed: () => changeView(clearFilters),
+              child: const Text('Все серверы этой подписки'),
+            ),
+          ),
         if (probes.running ||
             profiles.isNotEmpty &&
                 (!widget.quickPick || filtered || sort == 'tcp'))
@@ -719,10 +737,7 @@ class _MobileServersState extends State<MobileServers> {
                 TextButton(
                   style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
                   onPressed: () => changeView(() {
-                    search.clear();
-                    query = '';
-                    filter = _anyConnection;
-                    favorites = false;
+                    clearFilters();
                     subscriptionId = null;
                   }),
                   child: const Text('Сбросить фильтры'),
@@ -892,9 +907,11 @@ class MobileSubscriptions extends StatefulWidget {
     super.key,
     required this.client,
     required this.onImport,
+    this.onSelected,
   });
   final VelumClient client;
   final VoidCallback onImport;
+  final VoidCallback? onSelected;
 
   // Old installations may contain arbitrary text in error and title fields.
   // Never echo a subscription URL, authorization header or raw exception.
@@ -947,7 +964,8 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
 
   bool _canReview(Subscription sub, int count) {
     // Older backups may contain profiles without a refresh timestamp.
-    if (count == 0 && sub.lastUpdated == null && sub.error.isEmpty) return false;
+    if (count == 0 && sub.lastUpdated == null && sub.error.isEmpty)
+      return false;
     final uri = Uri.tryParse(sub.url);
     return uri != null &&
         uri.scheme == 'https' &&
@@ -1423,6 +1441,35 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     );
   }
 
+  Future<void> _showServers(Subscription sub) async {
+    FocusScope.of(context).unfocus();
+    final source = client;
+    final selected = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (context) => Scaffold(
+          appBar: AppBar(title: const Text('Серверы')),
+          body: SafeArea(
+            child: ListenableBuilder(
+              listenable: source,
+              builder: (_, _) => MobileServers(
+                client: source,
+                initialSubscriptionId: sub.id,
+                onSelected: () => Navigator.pop(context, true),
+                onImport: () => Navigator.pop(context, false),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || source != client || selected == null) return;
+    if (selected) {
+      widget.onSelected?.call();
+    } else {
+      widget.onImport();
+    }
+  }
+
   Widget _cards(
     BuildContext context,
     List<Subscription> rows,
@@ -1462,9 +1509,16 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                             style: Theme.of(context).textTheme.titleMedium
                                 ?.copyWith(fontWeight: FontWeight.bold),
                           ),
-                          Text(
-                            'Серверы · $count',
-                            style: Theme.of(context).textTheme.bodySmall,
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              alignment: Alignment.centerLeft,
+                              minimumSize: const Size.square(48),
+                              padding: EdgeInsets.zero,
+                            ),
+                            onPressed: count == 0
+                                ? null
+                                : () => _showServers(sub),
+                            child: Text('Серверы · $count'),
                           ),
                         ],
                       ),
