@@ -103,8 +103,19 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
       'profile-web-page-url',
       'announce',
     ]) {
-      final value = header(name);
-      if (value != null) headers[name] = value;
+      try {
+        final value = header(name);
+        if (value != null) headers[name] = value;
+      } on HttpException {
+        // HttpHeaders.value throws for repeated fields. Keep only unanimous
+        // metadata and leave transport header checks above strict.
+        final values = response.headers[name];
+        if (values != null &&
+            values.isNotEmpty &&
+            values.every((value) => value == values.first)) {
+          headers[name] = values.first;
+        }
+      }
     }
     return (body: body, headers: headers);
   } on _InvalidResponse {
