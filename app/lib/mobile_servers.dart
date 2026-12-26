@@ -126,6 +126,12 @@ class _MobileServersState extends State<MobileServers> {
     final best = widget.quickPick ? null : probes.best(profiles);
     final running = probes.running;
     final results = stats.answered + stats.failed;
+    final compact =
+        !widget.quickPick && client.running && !running && stats.total > 0;
+    final counts = Text(
+      '$profileCount  ·  TCP-адресов ${stats.total}',
+      style: detailStyle,
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
       child: Column(
@@ -134,26 +140,50 @@ class _MobileServersState extends State<MobileServers> {
             Row(
               children: [
                 Expanded(
-                  child: FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                    onPressed: running
-                        ? probes.cancel
-                        : !probes.allowed || stats.total == 0
-                        ? null
-                        : () => probes.start(profiles),
-                    icon: Icon(running ? Icons.stop : Icons.speed),
-                    label: running
-                        ? probeProgress(
-                            () => Text(
-                              'Стоп · ${probes.completed}/${probes.total}',
+                  child: compact
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  'Пинг TCP',
+                                  style: Theme.of(context).textTheme.labelLarge,
+                                ),
+                                Text(
+                                  'Отключите VPN для замера',
+                                  style: detailStyle,
+                                ),
+                              ],
                             ),
-                          )
-                        : const Text('Пинг TCP'),
-                  ),
+                            counts,
+                          ],
+                        )
+                      : FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
+                          onPressed: running
+                              ? probes.cancel
+                              : !probes.allowed || stats.total == 0
+                              ? null
+                              : () => probes.start(profiles),
+                          icon: Icon(running ? Icons.stop : Icons.speed),
+                          label: running
+                              ? probeProgress(
+                                  () => Text(
+                                    'Стоп · ${probes.completed}/${probes.total}',
+                                  ),
+                                )
+                              : const Text('Пинг TCP'),
+                        ),
                 ),
                 IconButton(
+                  style: compact
+                      ? IconButton.styleFrom(minimumSize: const Size.square(48))
+                      : null,
                   tooltip: 'Как измеряется пинг TCP',
                   onPressed: () => showDialog<void>(
                     context: context,
@@ -179,16 +209,14 @@ class _MobileServersState extends State<MobileServers> {
                 ),
               ],
             ),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Text(
-                '$profileCount  ·  TCP-адресов ${stats.total}',
-                style: detailStyle,
+          if (!compact)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: counts,
               ),
             ),
-          ),
           if (!running && results > 0)
             Align(
               alignment: AlignmentDirectional.centerStart,
@@ -263,7 +291,10 @@ class _MobileServersState extends State<MobileServers> {
                 value: probes.completed / probes.total,
               ),
             )
-          else if (!widget.quickPick && !probes.allowed && stats.total > 0)
+          else if (!compact &&
+              !widget.quickPick &&
+              !probes.allowed &&
+              stats.total > 0)
             Text(
               client.state == 'offline'
                   ? 'Для проверки TCP обновите статус VPN.'
