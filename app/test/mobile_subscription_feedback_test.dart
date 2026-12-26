@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_servers.dart';
@@ -31,6 +32,94 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  testWidgets('support copy omits private fields and separates stale counts', (
+    tester,
+  ) async {
+    final client = _Client();
+    addTearDown(client.dispose);
+    final copies = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copies.add(call.arguments['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    const sub = Subscription(
+      id: 'private-id',
+      title: 'Private Person',
+      url: 'https://provider.invalid/private-token',
+      userAgent: 'Bearer private-agent',
+      error: 'Подписка вернула HTTP 403. private-response',
+      importSummary: 'Импортировано 2 из 188. Пропущено дублей 186.',
+      importFormat: SubscriptionFormat.encodedLinks,
+      announceText: 'private-announcement',
+    );
+    client.subscriptions.add(sub);
+    client.profiles.addAll([
+      for (final name in ['private-one', 'private-two'])
+        Profile('socks5://secret.invalid:1080', name, subscriptionId: sub.id),
+      const Profile('socks5://manual.invalid:1080', 'Manual'),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: client,
+            builder: (_, _) => MobileSubscriptions(
+              client: client,
+              onImport: () => fail('Unexpected import'),
+            ),
+          ),
+        ),
+      ),
+    );
+    final copy = find.text('Скопировать сводку без личных данных');
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
+    expect(copies, isEmpty);
+    expect(find.textContaining('сбросьте поиск и фильтры'), findsOneWidget);
+    expect(find.textContaining('уникальные пары'), findsOneWidget);
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(
+      copies.single,
+      [
+        'Velum · Профилей без фильтров · 2',
+        'Обновление не удалось. Сервер вернул HTTP 403. Прежний список сохранён.',
+        'Последний успешный импорт · 2 из 188 распознанных записей. Дублей · 186',
+        'Формат последнего импорта · Ссылки в Base64',
+        'Нестандартный User-Agent сейчас · да',
+      ].join('\n'),
+    );
+
+    for (final summary in [
+      'Импортировано 2 из 2. Пропущено дублей 0.',
+      'Импортировано 2 из 2. Пропущено дублей 0. private-token',
+    ]) {
+      client.subscriptions[0] = sub.copyWith(
+        userAgent: 'Velum/0.2',
+        error: 'private-error',
+        importSummary: summary,
+      );
+      client.notifyListeners();
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(copy);
+      await tester.pumpAndSettle();
+      await tester.tap(copy);
+      await tester.pumpAndSettle();
+      expect(copies.last, contains('Нестандартный User-Agent сейчас · нет'));
+      expect(copies.last, isNot(contains('private')));
+      expect(copies.last, isNot(contains('.invalid')));
+    }
+    expect(copies, hasLength(3));
+    expect(copies[1], contains('2 из 2 распознанных записей'));
+    expect(copies[2], contains('Нет данных о количестве'));
+  });
+
   testWidgets('failed refresh explains which list is still available', (
     tester,
   ) async {
