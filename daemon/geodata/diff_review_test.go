@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/netip"
 	"os"
@@ -29,16 +30,44 @@ func TestGeoSnapshotDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	t.Logf("base=%s candidate=%s files=%d", Version, revision, len(catalog))
+	// Set VELUM_GEO_SUMMARY=1 for IDs and counts only, without sample data.
+	summary := os.Getenv("VELUM_GEO_SUMMARY") == "1"
+	if !summary {
+		t.Logf("base=%s candidate=%s files=%d", Version, revision, len(catalog))
+	}
+	rejected := 0
 	for _, pin := range catalog {
 		report, err := compareSnapshot(root, pin, revision)
 		if err != nil {
-			t.Errorf("%s: %v", pin.ID, err)
+			rejected++
+			var reason *regexRejection
+			switch {
+			case !summary:
+				t.Errorf("%s: %v", pin.ID, err)
+			case errors.As(err, &reason):
+				t.Errorf("%s %s", pin.ID, reason.summary)
+			default:
+				t.Errorf("%s invalid", pin.ID)
+			}
 			continue
 		}
-		t.Log(report)
+		if !summary {
+			t.Log(report)
+		}
 	}
+	t.Logf("files=%d accepted=%d rejected=%d", len(catalog), len(catalog)-rejected, rejected)
 }
+
+type regexRejection struct {
+	cause           error
+	summary, detail string
+}
+
+func (e *regexRejection) Error() string {
+	return fmt.Sprintf("%v: rejected domain_regex %s%s", e.cause, e.summary, e.detail)
+}
+
+func (e *regexRejection) Unwrap() error { return e.cause }
 
 func compareSnapshot(root *os.Root, pin source, revision string) (string, error) {
 	base, err := readSnapshot(root, pin)
@@ -57,39 +86,73 @@ func compareSnapshot(root *os.Root, pin source, revision string) (string, error)
 		return "", fmt.Errorf("candidate: %w", err)
 	}
 	report, err := candidateReport(pin, next, base, data, before)
-	if !errors.Is(err, ErrInvalid) || len(pin.regex) < 2 {
+	if !errors.Is(err, ErrInvalid) || !strings.HasPrefix(pin.ID, "geosite:") {
 		return report, err
 	}
 
-	// Diagnose a permutation only on the rejection path. Never compile an
-	// unapproved expression or return a successful review from this branch.
-	var file struct {
-		Rules []struct {
-			Regex []string `json:"domain_regex"`
-		}
-	}
-	if json.Unmarshal(data, &file) != nil || len(file.Rules) != 1 || len(file.Rules[0].Regex) != len(pin.regex) {
+	// Only inspect rejected input. Never compile an unknown expression or
+	// return a successful review from this branch.
+	expressions, duplicates, ok := rejectedRegex(base, data, pin)
+	if !ok {
 		return "", err
 	}
-	order := make([]int, len(pin.regex))
-	next.regex = make([]string, len(pin.regex))
-	for i, expr := range file.Rules[0].Regex {
-		index := slices.Index(pin.regex, expr)
-		if index < 0 || slices.Contains(order[:i], index+1) {
-			return "", err
+	var order []int
+	added := 0
+	for _, expr := range expressions {
+		if index := slices.Index(pin.regex, expr); index >= 0 {
+			order = append(order, index+1)
+		} else {
+			added++
 		}
-		order[i], next.regex[i] = index+1, pin.regex[index]
 	}
-	if slices.Equal(next.regex, pin.regex) {
+	removed := len(pin.regex) - len(order)
+	if added != 0 || removed != 0 || duplicates != 0 {
+		return "", &regexRejection{cause: err, summary: fmt.Sprintf("changed added=%d removed=%d duplicates=%d", added, removed, duplicates)}
+	}
+	if slices.Equal(expressions, pin.regex) {
 		return "", err
 	}
-	// The loose header read cannot establish validity. Require the complete
-	// strict schema, probe and all other checks before emitting any details.
+	// Only a permutation of trusted expressions can reach the strict retry.
+	next.regex = expressions
 	detail, retryErr := candidateReport(pin, next, base, data, before)
 	if retryErr != nil {
 		return "", err
 	}
-	return "", fmt.Errorf("%w: rejected domain_regex order %v (diagnostic only): %s", err, order, detail)
+	return "", &regexRejection{cause: err, summary: fmt.Sprintf("order %v", order), detail: " (diagnostic only): " + detail}
+}
+
+// Reuse the strict schema and limits, treating regex strings as opaque data.
+// A malformed file or missing probe must not be attributed to regex changes.
+func rejectedRegex(base, data []byte, pin source) ([]string, int, bool) {
+	p := parser{dec: json.NewDecoder(bytes.NewReader(data)), id: pin.ID}
+	p.dec.UseNumber()
+	duplicates := 0
+	rule := func(name string) bool {
+		if name != "domain_regex" {
+			return p.rule(name)
+		}
+		start := p.read
+		ok := p.values(&p.set.DomainRegex, func(v string) string { return v })
+		duplicates = p.read - start - len(p.set.DomainRegex)
+		return ok
+	}
+	if !p.object(func(name string) bool {
+		if name != "rules" {
+			return p.field(name)
+		}
+		return p.token(json.Delim('[')) && p.object(rule) && p.token(json.Delim(']'))
+	}) || !p.version || !slices.Contains(p.set.DomainSuffix, pin.probe) {
+		return nil, 0, false
+	}
+	if _, err := p.dec.Token(); err != io.EOF || !sameFormat(base, data) {
+		return nil, 0, false
+	}
+	return p.set.DomainRegex, duplicates, true
+}
+
+func sameFormat(base, data []byte) bool {
+	var oldHeader, newHeader struct{ Version int }
+	return json.Unmarshal(base, &oldHeader) == nil && json.Unmarshal(data, &newHeader) == nil && oldHeader == newHeader
 }
 
 func candidateReport(pin, next source, base, data []byte, before Set) (string, error) {
@@ -107,8 +170,7 @@ func candidateReport(pin, next source, base, data []byte, before Set) (string, e
 	}
 	// Both files are now strictly validated. Even a supported format change
 	// requires independent review.
-	var oldHeader, newHeader struct{ Version int }
-	if json.Unmarshal(base, &oldHeader) != nil || json.Unmarshal(data, &newHeader) != nil || oldHeader != newHeader {
+	if !sameFormat(base, data) {
 		return "", fmt.Errorf("format version changed: %w", ErrInvalid)
 	}
 
@@ -237,6 +299,37 @@ func checkSnapshotDiff(t *testing.T) {
 			t.Fatalf("accepted invalid candidate %s", body)
 		}
 	}
+	t.Run("regex changes are counted without logging expressions", func(t *testing.T) {
+		for _, tc := range []struct{ body, want string }{
+			{strings.Replace(valid, "^ok$", "[private", 1), "changed added=1 removed=1 duplicates=0"},
+			{strings.Replace(valid, `"^ok$"`, `["^ok$","private"]`, 1), "changed added=1 removed=0 duplicates=0"},
+			{strings.Replace(valid, `,"domain_regex":"^ok$"`, "", 1), "changed added=0 removed=1 duplicates=0"},
+			{strings.Replace(valid, `"^ok$"`, `["^ok$","^ok$"]`, 1), "changed added=0 removed=0 duplicates=1"},
+		} {
+			write(next, tc.body)
+			report, err := compareSnapshot(root, pin, next.Version)
+			var rejection *regexRejection
+			if report != "" || !errors.Is(err, ErrInvalid) || !errors.As(err, &rejection) || rejection.summary != tc.want ||
+				strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "^ok$") {
+				t.Fatalf("unexpected regex result: %q, %v", report, err)
+			}
+		}
+		changed := strings.Replace(valid, "^ok$", "private", 1)
+		for _, malformed := range []string{
+			changed + "{}",
+			strings.Replace(changed, "PROBE", "missing", 1),
+			strings.Replace(changed, "2", "3", 1),
+			strings.Replace(changed, "2", `2,"version":2`, 1),
+			strings.Replace(changed, "domain_regex", "DOMAIN_REGEX", 1),
+		} {
+			write(next, malformed)
+			_, err := compareSnapshot(root, pin, next.Version)
+			var rejection *regexRejection
+			if !errors.Is(err, ErrInvalid) || errors.As(err, &rejection) {
+				t.Fatalf("misclassified invalid input: %v", err)
+			}
+		}
+	})
 	t.Run("reordered expressions still fail", func(t *testing.T) {
 		original := strings.Replace(base, `"^ok$"`, `["^a$","^b$"]`, 1)
 		reordered := strings.Replace(valid, `"^ok$"`, `["^b$","^a$"]`, 1)
