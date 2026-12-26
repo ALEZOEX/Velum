@@ -127,6 +127,63 @@ class PeerEvidence(unittest.TestCase):
             probe.changes(self.before, dict(self.after, rejected=1, rejectedByReason={'private': 1}))
         self.assertNotIn('private', str(error.exception))
 
+    def failed_transfer(self, end, *, reply=b'FAIL receive', after_links=None):
+        output = StringIO()
+        links = [dict(VPN='42', MOBILE='5', under='[5]'),
+                 after_links or dict(VPN='42', WIFI='6', under='[6]')]
+        data = f'PROBE {NONCE}\nHTTP4 '.encode() + reply + b'\n\nRC=1'
+        with patch.object(probe, 'guard'), patch.object(probe.secrets, 'token_hex', return_value=NONCE), \
+                patch.dict(probe.LAB, uplinks=Mock(side_effect=links), expect_tunnels=Mock()), \
+                patch.object(probe, 'counters', side_effect=[self.before, end]), \
+                patch.object(probe, 'shell', return_value=data) as shell, redirect_stdout(output), \
+                self.assertRaisesRegex(Failure, 'Guest probe failed: HTTP4') as error:
+            probe.transmit(None)
+        shell.assert_called_once()
+        self.assertIn('traffic ' + NONCE, shell.call_args.args[0])
+        log = output.getvalue() + str(error.exception)
+        for private in ('private', NONCE, '42', '[5]', '[6]', 'PASS'):
+            self.assertNotIn(private, log)
+        return log
+
+    def test_failed_transfer_correlates_only_current_http4_amid_other_requests(self):
+        old = 'b' * 32
+        for ids, expected in [([], 'not-seen'), ([old], 'other-only'), ([NONCE, old], 'matched'),
+                              ([old, NONCE], 'matched'), ([NONCE, NONCE], 'unknown')]:
+            with self.subTest(ids=ids):
+                log = self.failed_transfer(dict(self.after, http4=5 + len(ids), http4Ids=ids))
+                self.assertIn('receipt=' + expected, log)
+                self.assertIn('guest HTTP4 FAIL receive', log)
+                self.assertIn('VPN=same uplink=changed-or-unbound before WIFI=False MOBILE=True VPN=True via=MOBILE', log)
+                self.assertIn('after WIFI=True MOBILE=False VPN=True via=WIFI', log)
+
+    def test_failed_transfer_preserves_error_and_redacts_missing_evidence(self):
+        log = self.failed_transfer(OSError('private'), reply=b'FAIL private', after_links=Failure('private'))
+        self.assertIn('receipt=unknown', log)
+        self.assertIn('after unavailable', log)
+        self.assertIn('guest HTTP4 unknown', log)
+        log = self.failed_transfer(dict(self.after, rejected=1), after_links=dict(VPN='43', under='Null'))
+        self.assertIn('receipt=matched rejected=yes VPN=changed-or-missing', log)
+        self.assertIn('under=null', log)
+
+    def test_new_mobile_network_is_distinct_even_if_transport_did_not_change(self):
+        for number, binding in [('5', 'same'), ('7', 'changed-or-unbound')]:
+            links = dict(VPN='42', MOBILE=number, under=f'[{number}]')
+            log = self.failed_transfer(self.after, after_links=links)
+            self.assertIn('VPN=same uplink=' + binding, log)
+            self.assertEqual(log.count('via=MOBILE'), 2)
+
+    def test_late_receipt_cannot_rewrite_failed_counter_snapshot(self):
+        output = StringIO()
+        stale = dict(self.after, http4Ids=['b' * 32])
+        with patch.object(probe, 'guard'), patch.object(probe.secrets, 'token_hex', return_value=NONCE), \
+                patch.dict(probe.LAB, uplinks=lambda: {}, expect_tunnels=Mock()), \
+                patch.object(probe, 'counters', side_effect=[self.before, stale, self.after]) as read, \
+                patch.object(probe, 'witness'), redirect_stdout(output), \
+                self.assertRaisesRegex(Failure, 'No matching peer request for http4'):
+            probe.transmit(None)
+        self.assertEqual(read.call_count, 2)
+        self.assertIn('receipt=other-only', output.getvalue())
+
     def test_unisolated_guest_exits_before_adb(self):
         with patch.dict(probe.PEER, isolation=lambda: probe.require(False, 'isolation')), \
                 patch.dict(probe.LOCK, ready=self.fail), self.assertRaisesRegex(Failure, 'isolation'):
@@ -211,12 +268,12 @@ class Outage(unittest.TestCase):
                  first=None, second=None, receipt=None, rejection=None):
         self.log = StringIO()
         self.events = []
-        samples = [self.ready, self.ready, self.offline, offline or self.offline]
+        samples = [self.ready, self.ready, self.ready, self.offline, offline or self.offline]
         if transition:
             samples.extend([first or dict(self.mobile, under='[]'), second or dict(self.restored, under='[8]')])
         else:
             samples.extend([self.restored, second or self.restored])
-        samples.extend([self.restored, self.restored])
+        samples.extend([self.restored, self.restored, self.restored])
         counts = dict(http4=0, http6=0, udp4=0, udp6=0, dnsA=0, dnsAAAA=0,
                       empty4=0, empty6=0, peerPid=33, rejected=0)
         nonces = {}
@@ -368,7 +425,9 @@ class Outage(unittest.TestCase):
     def test_bad_reply_cannot_mask_rejected_socket(self):
         with self.assertRaisesRegex(Failure, 'invalid or stale response'):
             self.exercise(early=b'FAIL http-reply')
-        with self.assertRaisesRegex(Failure, 'http4/no-peer-fd/payload'):
+        self.assertIn('receipt=not-seen', self.log.getvalue())
+        self.assertIn('under=empty', self.log.getvalue())
+        with self.assertRaisesRegex(Failure, 'invalid or stale response.*http4/no-peer-fd/payload'):
             self.exercise(early=b'FAIL http-reply', rejection='http4/no-peer-fd/payload')
         self.assertEqual(self.events.count('early-http4'), 1)
         self.assertEqual(self.events.count('traffic'), 1)
