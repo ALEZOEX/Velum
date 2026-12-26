@@ -42,7 +42,7 @@ List<String> xrayLinks(String input) =>
 List<String> xrayLinksFromJson(Object? decoded) {
   final rows = decoded is List ? decoded : [decoded];
   if (rows.isEmpty || rows.length > _limit) throw _countError;
-  final links = <_GroupLink>[];
+  final links = <_SourceLink>[];
   for (final (index, row) in rows.indexed) {
     try {
       links.addAll(
@@ -60,10 +60,46 @@ List<String> xrayLinksFromJson(Object? decoded) {
     }
     if (links.length > _limit) throw _countError;
   }
-  return _distinguishGroups(links);
+  return _distinguishGroups(_resolveSubtitles(links));
 }
 
+typedef _SourceLink = ({
+  String uri,
+  String group,
+  String tag,
+  List<String> names,
+});
 typedef _GroupLink = ({String uri, String group, String tag, String subtitle});
+
+// Refine only still-ambiguous entries at each level. A common outbound
+// remark such as "TCP" can hide the actual region in a name or tag.
+List<_GroupLink> _resolveSubtitles(List<_SourceLink> sources) {
+  final links = [
+    for (final s in sources)
+      (uri: s.uri, group: s.group, tag: s.tag, subtitle: ''),
+  ];
+  for (var level = 0; ; level++) {
+    final variants = <_GroupLink, Set<String>>{};
+    for (final (i, source) in sources.indexed) {
+      if (level >= source.names.length) continue;
+      (variants[links[i]] ??= {}).add(source.names[level]);
+    }
+    if (variants.isEmpty) return links;
+    for (final (i, source) in sources.indexed) {
+      final link = links[i];
+      if (level >= source.names.length || variants[link]!.length < 2) continue;
+      final name = _text(source.names[level]);
+      _require(name.length <= 200);
+      links[i] = (
+        uri: link.uri,
+        group: link.group,
+        tag: link.tag,
+        // _text rejects NUL, so a literal separator cannot merge two paths.
+        subtitle: link.subtitle.isEmpty ? name : '${link.subtitle}\x00$name',
+      );
+    }
+  }
+}
 
 // Two independently valid names can overflow the saved title on refresh.
 // Leave space for the separator and a collision suffix up to " (500)".
@@ -82,18 +118,9 @@ String _compactPart(String value) {
 // across named groups, keeping legacy URIs for unambiguous records.
 List<String> _distinguishGroups(List<_GroupLink> links) {
   final groups = <String, Set<String>>{};
-  final subtitles = <(String, String), Set<String>>{};
   for (final link in links) {
-    if (link.subtitle.isNotEmpty) {
-      (subtitles[(link.uri, link.group)] ??= {}).add(link.subtitle);
-    }
     if (link.tag.isNotEmpty) (groups[link.tag] ??= {}).add(link.group);
   }
-  // A record title can hide distinct outbound names for the same endpoint.
-  // Only use those names when they would otherwise be deduplicated.
-  bool needsSubtitle(_GroupLink link) =>
-      link.subtitle.isNotEmpty && subtitles[(link.uri, link.group)]!.length > 1;
-
   final reserved = links.map((link) => link.uri).toSet();
   final renamed = <_GroupLink, String>{};
   // A generated label can match a literal tag or another generated label.
@@ -102,7 +129,7 @@ List<String> _distinguishGroups(List<_GroupLink> links) {
       links
           .where(
             (link) =>
-                needsSubtitle(link) ||
+                link.subtitle.isNotEmpty ||
                 link.group.isNotEmpty &&
                     link.tag.isNotEmpty &&
                     groups[link.tag]!.length > 1,
@@ -117,12 +144,9 @@ List<String> _distinguishGroups(List<_GroupLink> links) {
         });
   for (final link in collisions) {
     final uri = Uri.parse(link.uri);
-    if (needsSubtitle(link)) {
-      _require(_text(link.subtitle).length <= 200);
-    }
     final tag = [
       if (link.tag.isNotEmpty) link.tag,
-      if (needsSubtitle(link)) link.subtitle,
+      if (link.subtitle.isNotEmpty) link.subtitle.replaceAll('\x00', ' · '),
     ].join(' · ');
     var label = '${link.group} · $tag';
     for (var n = 1; ; n++) {
@@ -230,13 +254,13 @@ _Object _recordFields(_Object raw) {
   return record;
 }
 
-Iterable<_GroupLink> _recordLinks(_Object raw) sync* {
+Iterable<_SourceLink> _recordLinks(_Object raw) sync* {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
     yield (
       uri: _link(_fields(raw, _outboundKeys)),
       group: '',
       tag: '',
-      subtitle: '',
+      names: const <String>[],
     );
     return;
   }
@@ -263,20 +287,17 @@ Iterable<_GroupLink> _recordLinks(_Object raw) sync* {
   }
   final remarks = _text(record['remarks']).trim();
   final group = remarks.isEmpty ? _text(record['name']).trim() : remarks;
-  String subtitle(_Object out) {
-    if (group.isEmpty) return '';
-    return [
-          out['remarks'],
-          out['name'],
-          record['name'],
-          if (count == 1) out['tag'],
-        ]
+  final recordName = record['name'];
+  final alternate = remarks.isNotEmpty && recordName is String
+      ? recordName.trim()
+      : '';
+  List<String> names(_Object out) {
+    if (group.isEmpty) return const [];
+    return [out['remarks'], out['name'], alternate, if (count == 1) out['tag']]
         .whereType<String>()
         .map((value) => value.trim())
-        .firstWhere(
-          (value) => value.isNotEmpty && value != group,
-          orElse: () => '',
-        );
+        .where((value) => value.isNotEmpty && value != group)
+        .toList();
   }
 
   if (count == 1) {
@@ -284,7 +305,7 @@ Iterable<_GroupLink> _recordLinks(_Object raw) sync* {
       uri: _link(items.first, record: record),
       group: group,
       tag: '',
-      subtitle: subtitle(items.first),
+      names: names(items.first),
     );
     return;
   }
@@ -296,7 +317,7 @@ Iterable<_GroupLink> _recordLinks(_Object raw) sync* {
       uri: _link(out, label: tag),
       group: group,
       tag: tag,
-      subtitle: subtitle(out),
+      names: names(out),
     );
   }
 }

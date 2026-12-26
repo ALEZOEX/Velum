@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/imports.dart';
 
-Map<String, Object> _out(String tag, {String? remarks}) => {
+Map<String, Object> _out(String tag, {String? remarks, bool xhttp = false}) => {
   'tag': tag,
   'remarks': ?remarks,
   'protocol': 'vless',
@@ -13,13 +13,106 @@ Map<String, Object> _out(String tag, {String? remarks}) => {
     'id': '00000000-0000-4000-8000-000000000001',
   },
   'streamSettings': {
-    'network': 'tcp',
+    'network': xhttp ? 'xhttp' : 'tcp',
+    if (xhttp) 'xhttpSettings': {'path': '/edge', 'host': 'edge.invalid'},
     'security': 'tls',
     'tlsSettings': {'serverName': 'front.invalid'},
   },
 };
 
 void main() {
+  for (final single in [true, false]) {
+    test('94 regions behind shared transport remarks (single=$single)', () {
+      final rows = <Object>[];
+      for (var i = 0; i < 94; i++) {
+        final region = '🇯🇵 %2F $i';
+        final outs = [
+          for (final transport in ['TCP', 'XHTTP'])
+            {
+              ..._out(
+                single ? region : transport,
+                remarks: transport,
+                xhttp: transport == 'XHTTP',
+              ),
+              'name': single ? 'Common' : region,
+            },
+        ];
+        for (final batch in single ? outs.map((out) => [out]) : [outs]) {
+          rows.add({
+            'remarks': 'Provider',
+            'name': 'Common',
+            'outbounds': batch,
+          });
+        }
+      }
+      rows.add(rows.first);
+      Map<(String, String), String> imported(List<Object> batch) {
+        final result = parseSubscription(
+          jsonEncode(batch),
+          subscriptionId: 'p',
+        );
+        expect(result.received, single ? 189 : 190);
+        expect(result.profiles, hasLength(188));
+        expect(result.profiles.map((p) => p.id).toSet(), hasLength(188));
+        return {
+          for (final p in result.profiles)
+            (p.name, Uri.parse(p.uri).queryParameters['type']!): p.id,
+        };
+      }
+
+      final current = imported(rows);
+      expect(current.keys, [
+        for (var i = 0; i < 94; i++)
+          for (final transport in ['TCP', 'XHTTP'])
+            (
+              'Provider · ${single ? '' : '$transport · '}🇯🇵 %2F $i',
+              transport.toLowerCase(),
+            ),
+      ]);
+      expect(imported(rows.reversed.toList()), current);
+    });
+  }
+
+  test('The profile limit still applies before resolving repeated names', () {
+    final rows = [
+      for (var i = 0; i < maxProfiles; i++)
+        {
+          'remarks': 'Provider',
+          'outbounds': [_out('Region %2F $i', remarks: 'TCP')],
+        },
+    ];
+    final current = parseSubscription(jsonEncode(rows));
+    expect(current.profiles.map((p) => p.id).toSet(), hasLength(maxProfiles));
+    rows.add(rows.first);
+    expect(() => parseSubscription(jsonEncode(rows)), throwsFormatException);
+  });
+
+  test('Literal separators stay distinct from multiple levels of labels', () {
+    final rows = [
+      for (final (remarks, tag) in [
+        ('West', 'A'),
+        ('West', 'B'),
+        ('West · A', 'proxy'),
+        ('West', 'A'),
+      ])
+        {
+          'remarks': 'Provider',
+          'outbounds': [_out(tag, remarks: remarks)],
+        },
+    ];
+    final current = parseSubscription(jsonEncode(rows));
+    expect(current.profiles.map((p) => p.name).toSet(), {
+      'Provider · West · A',
+      'Provider · West · A (2)',
+      'Provider · West · B',
+    });
+    final reordered = parseSubscription(jsonEncode(rows.reversed.toList()));
+    expect(
+      {for (final p in reordered.profiles) p.name: p.id},
+      {for (final p in current.profiles) p.name: p.id},
+    );
+  });
+
   test('Shared record titles keep distinct outbound names at one endpoint', () {
     final rows = [
       for (final name in ['🇫🇮 %20', '🇫🇮 %20', '🇫🇮 %2520'])
