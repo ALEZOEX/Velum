@@ -182,6 +182,11 @@ func DNSServer(value, tag, detour string) (map[string]any, error) {
 	if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("Некорректный DNS-сервер")
 	}
+	// URL.Hostname can split an unbracketed IPv6 suffix into a port,
+	// silently selecting a different resolver.
+	if strings.Contains(u.Hostname(), ":") && !strings.HasPrefix(u.Host, "[") {
+		return nil, errors.New("В URL DNS-сервера заключите IPv6-адрес в квадратные скобки")
+	}
 	ip := net.ParseIP(u.Hostname())
 	if ip == nil {
 		return nil, errors.New("Для bootstrap DNS задайте IP сервера, а имя TLS — настройкой сервера")
