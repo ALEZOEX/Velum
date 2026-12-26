@@ -184,6 +184,53 @@ void main() {
     expect(checks, 2);
   });
 
+  for (final state in ['pinned', 'stale']) {
+    testWidgets(
+      'busy and mismatched $state filters allow a retry without allow-tun',
+      (tester) async {
+        var session = 1;
+        var checks = 0;
+        final client = _LinuxClient((path, body) async {
+          if (path == 'status') {
+            return {
+              'state': 'running',
+              'mode': 'tun',
+              'connectedAt': 'session-$session',
+            };
+          }
+          if (path == 'guard') return {'state': state};
+          return switch (++checks) {
+            1 => {'state': 'unconfirmed', 'filter': 'unavailable'},
+            2 => {'state': state, 'filter': 'mismatch'},
+            _ => {'state': state, 'filter': 'match'},
+          };
+        });
+        addTearDown(client.dispose);
+        await client.refresh();
+        await tester.pumpWidget(MaterialApp(home: GuardDialog(client: client)));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('allow-tun'), findsOneWidget);
+        for (final message in ['Попробуйте позже', 'отличалась']) {
+          await tester.tap(find.text('Сверить фильтр'));
+          await tester.pumpAndSettle();
+          expect(find.textContaining(message), findsOneWidget);
+          expect(find.textContaining('журнала изменилось'), findsNothing);
+          expect(find.textContaining('allow-tun'), findsNothing);
+          expect(find.textContaining('status'), findsOneWidget);
+        }
+        await tester.tap(find.text('Сверить фильтр'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('совпала'), findsOneWidget);
+        session++;
+        await client.refresh();
+        await tester.pumpAndSettle();
+        expect(find.textContaining('совпала'), findsNothing);
+        expect(find.textContaining('Подключение изменилось'), findsOneWidget);
+        expect(checks, 3);
+      },
+    );
+  }
+
   testWidgets('discard verification on session change and close', (
     tester,
   ) async {
