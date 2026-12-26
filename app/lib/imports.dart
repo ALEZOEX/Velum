@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'models.dart';
 import 'sip008.dart';
+import 'subscription_base64.dart';
 import 'xray_subscription.dart';
 
 const maxImportBytes = 1024 * 1024;
@@ -237,58 +238,52 @@ int _jsonDocumentEnd(String payload, int start) {
   return payload.length;
 }
 
-Object? _decodeJsonFeed(String payload) {
+Object? _decodeJsonFeed(List<String> sections) {
   const malformed = FormatException('Подписка содержит повреждённый JSON.');
   // Independently encoded documents may each carry a leading UTF-8 BOM.
   final separator = RegExp(r'[ \t]*[\r\n][ \t\r\n]*(?:\uFEFF[ \t\r\n]*)?');
   final rows = <Object?>[];
-  var start = 0;
-  while (true) {
-    if (payload[start] != '[' && payload[start] != '{') throw malformed;
-    final end = _jsonDocumentEnd(payload, start);
-    final decoded = decodeSubscriptionJson(payload.substring(start, end));
-    if (start == 0 && end == payload.length) return decoded;
+  for (final payload in sections) {
+    if (!_isJson(payload)) throw malformed;
+    var start = 0;
+    while (true) {
+      if (payload[start] != '[' && payload[start] != '{') throw malformed;
+      final end = _jsonDocumentEnd(payload, start);
+      final decoded = decodeSubscriptionJson(payload.substring(start, end));
+      if (sections.length == 1 && start == 0 && end == payload.length) {
+        return decoded;
+      }
 
-    // Validate all Xray groups together so reused tags remain distinct.
-    final batch = decoded is List ? decoded : [decoded];
-    if (batch.isEmpty) throw malformed;
-    if (rows.length + batch.length > maxProfiles) {
-      throw const FormatException('Допустимо от 1 до 500 профилей.');
+      // Validate all Xray groups together so reused tags remain distinct.
+      final batch = decoded is List ? decoded : [decoded];
+      if (batch.isEmpty) throw malformed;
+      if (rows.length + batch.length > maxProfiles) {
+        throw const FormatException('Допустимо от 1 до 500 профилей.');
+      }
+      rows.addAll(batch);
+      if (end == payload.length) break;
+      final match = separator.matchAsPrefix(payload, end);
+      if (match == null || match.end == payload.length) throw malformed;
+      start = match.end;
     }
-    rows.addAll(batch);
-    if (end == payload.length) return rows;
-    final match = separator.matchAsPrefix(payload, end);
-    if (match == null || match.end == payload.length) throw malformed;
-    start = match.end;
   }
+  return rows;
 }
 
 SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
   if (utf8.encode(input).length > maxImportBytes) {
     throw const FormatException('Подписка больше 1 МБ.');
   }
-  var payload = unwrapImport(input);
+  final payload = unwrapImport(input);
   final encoded = !_isJson(payload) && !payload.contains('://');
-  if (encoded) {
-    try {
-      payload = utf8
-          .decode(
-            base64.decode(
-              base64.normalize(payload.replaceAll(RegExp(r'\s+'), '')),
-            ),
-          )
-          .trim();
-    } catch (_) {
-      throw const FormatException(
-        'Ожидается список ссылок или Base64-подписка.',
-      );
-    }
-  }
-  final json = _isJson(payload);
+  final sections = encoded
+      ? decodeSubscriptionSections(payload, maxProfiles)
+      : [payload.trimRight()];
+  final json = _isJson(sections.first);
   final List<String> lines;
   final SubscriptionFormat format;
   if (json) {
-    final decoded = _decodeJsonFeed(payload.trimRight());
+    final decoded = _decodeJsonFeed(sections);
     if (decoded is Map<String, dynamic> && decoded.containsKey('servers')) {
       lines = sip008Links(decoded, limit: maxProfiles);
       format = encoded
@@ -301,12 +296,21 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
           : SubscriptionFormat.xray;
     }
   } else {
-    lines = payload
-        .split(_lineBreaks)
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty && !s.startsWith('#'))
-        .take(maxProfiles + 1)
-        .toList();
+    lines = [];
+    for (final section in sections) {
+      final before = lines.length;
+      lines.addAll(
+        section
+            .split(_lineBreaks)
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty && !s.startsWith('#'))
+            .take(maxProfiles + 1 - before),
+      );
+      if (lines.length > maxProfiles) break;
+      if (sections.length > 1 && (before == lines.length || _isJson(section))) {
+        throw const FormatException('Некорректная часть Base64-подписки.');
+      }
+    }
     format = encoded
         ? SubscriptionFormat.encodedLinks
         : SubscriptionFormat.links;

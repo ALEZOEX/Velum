@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/models.dart';
+import 'package:velum/subscription_parse.dart';
 
 const _pretty = JsonEncoder.withIndent('  ');
 
@@ -28,6 +29,52 @@ Map<String, Object> _group(String name) => {
 };
 
 void main() {
+  String padded(String text) {
+    final bytes = utf8.encode(text);
+    return base64.encode([...bytes, if (bytes.length % 3 == 0) 32]);
+  }
+
+  test(
+    'two separately encoded Xray lists share grouping and identity',
+    () async {
+      final groups = List.generate(94, (i) => _group('Provider $i'));
+      final first = padded(jsonEncode(groups.take(1).toList()));
+      final second = padded(_pretty.convert(groups.skip(1).toList()));
+      final value = '$first\r\n\r\n$second';
+      final flat = parseSubscription(jsonEncode(groups), subscriptionId: 'url');
+      final preview = await parseFetchedSubscription(
+        value,
+        'url',
+        preview: true,
+      );
+      final manual = parseSubscription(value, subscriptionId: 'url');
+      expect(preview.counts, (withSni: 188, tcp: 188, xhttp: 0));
+      for (final result in [preview.parsed, manual]) {
+        expect(result.format, SubscriptionFormat.encodedXray);
+        expect(result.received, 188);
+        expect(
+          result.profiles.map((p) => p.id),
+          flat.profiles.map((p) => p.id),
+        );
+        expect(result.profiles.last.name, 'Provider 93 · South');
+      }
+    },
+  );
+
+  test('a broken or mixed section cannot supply half a JSON record', () {
+    final group = jsonEncode(_group('Hidden'));
+    for (final parts in [
+      ['[', '$group]'],
+      [group, '[]'],
+      [group, 'socks5://example.invalid:1080'],
+    ]) {
+      expect(
+        () => parseSubscription(parts.map(padded).join('\n')),
+        throwsFormatException,
+      );
+    }
+  });
+
   test('Two multiline provider arrays preserve all 188 named profiles', () {
     final groups = List.generate(94, (i) => _group('Provider $i'));
     final batch = [

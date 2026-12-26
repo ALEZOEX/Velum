@@ -35,6 +35,9 @@ void main() {
         expect(result.parsed.format, SubscriptionFormat.encodedLinks);
         expect(result.parsed.received, 188);
         expect(result.parsed.profiles.map((p) => p.uri), links);
+        final manual = parseSubscription(body);
+        expect(manual.received, 188);
+        expect(manual.profiles.map((p) => p.uri), links);
         final saved = await parseFetchedSubscription(body, 'feed');
         expect(saved.parsed.profiles.map((p) => p.uri), links);
       }
