@@ -570,8 +570,9 @@ class VelumClient extends ChangeNotifier {
   }
 
   void _startStatusTimer() {
+    _timer?.cancel();
     if (_statusPaused) return;
-    _timer ??= Timer.periodic(
+    _timer = Timer.periodic(
       const Duration(seconds: 3),
       (_) => unawaited(refresh()),
     );
