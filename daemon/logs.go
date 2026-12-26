@@ -28,11 +28,17 @@ type logBuffer struct {
 
 var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 var linkSecret = regexp.MustCompile(`(?i)(https?|wireguard|vless|vmess|ss|trojan|hysteria2|hy2|socks5?)://[^\s"]+`)
+
+// HTTP diagnostics can print the request target without a scheme or host.
+// Both the path and the query can carry subscription credentials.
+var requestSecret = regexp.MustCompile(`(?i)\b(GET|HEAD)[ \t]+/(?:sub/|[^\s"?]*\?)[^\s"]+`)
+var queryKeySecret = regexp.MustCompile(`(?i)([?&]key=)[^&\s"]+`)
 var authSecret = regexp.MustCompile(`(?i)\b(Bearer|Basic)[ \t]+[^\s"]+`)
 
 // Cover WireGuard IPC assignments and quoted Xray JSON even when the
 // corresponding credentials are absent from the active profile.
-var fieldSecret = regexp.MustCompile(`(?i)(\b(?:private_?key|pre_?shared_?key|public_?key|short_?id|pass(?:word)?|user(?:name)?|uuid)["']?[ \t]*[:=][ \t]*)` +
+var fieldSecret = regexp.MustCompile(`(?i)(\b(?:private_?key|pre_?shared_?key|public_?key|short_?id|` +
+	`(?:(?:access|api|subscription)[_-]?)?token|api[_-]?key|pass(?:word)?|user(?:name)?|uuid)["']?[ \t]*[:=][ \t]*)` +
 	`(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\S+)`)
 
 func (l *logBuffer) setSecrets(values []string) {
@@ -52,6 +58,17 @@ func collectSecrets(cfg map[string]any, uri, apiSecret string) []string {
 		case map[string]any:
 			for k, v := range value {
 				switch k {
+				case "xhttpSettings":
+					// Xray may log the configured path separately from its query.
+					settings, _ := v.(map[string]any)
+					path, _ := settings["path"].(string)
+					base, _, _ := strings.Cut(path, "?")
+					if len(path) >= 4 {
+						result = append(result, path)
+						if base != path && len(base) >= 4 {
+							result = append(result, base)
+						}
+					}
 				case "password", "uuid", "public_key", "private_key", "pre_shared_key", "username", "id", "user", "pass", "publicKey", "privateKey", "shortId", "short_id":
 					if text, ok := v.(string); ok && len(text) >= 4 {
 						result = append(result, text)
@@ -87,6 +104,7 @@ func collectSecrets(cfg map[string]any, uri, apiSecret string) []string {
 func (l *logBuffer) clean(value string) string {
 	value = ansi.ReplaceAllString(value, "")
 	value = linkSecret.ReplaceAllString(value, "[скрытая ссылка]")
+	value = requestSecret.ReplaceAllString(value, "${1} [скрытая ссылка]")
 	value = authSecret.ReplaceAllString(value, "${1} [скрыто]")
 	for _, secret := range l.secrets {
 		if len(secret) >= 4 {
@@ -94,6 +112,7 @@ func (l *logBuffer) clean(value string) string {
 		}
 	}
 	// Match complete known passwords before parsing unquoted fields with spaces.
+	value = queryKeySecret.ReplaceAllString(value, "${1}[скрыто]")
 	value = fieldSecret.ReplaceAllString(value, "${1}[скрыто]")
 	if len(value) > 2048 {
 		value = value[:2048] + "…"
