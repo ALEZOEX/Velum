@@ -62,6 +62,9 @@ Map<String, Object> _xray(int i) {
 }
 
 class _Http extends Fake implements HttpClient {
+  @override
+  bool autoUncompress = true;
+
   bool xray = false;
   final requests = <Uri>[];
 

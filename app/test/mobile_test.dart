@@ -11,6 +11,9 @@ import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
 
 class _SubscriptionHttp extends Fake implements HttpClient {
+  @override
+  bool autoUncompress = true;
+
   _SubscriptionHttp(this.body);
   final String body;
   @override

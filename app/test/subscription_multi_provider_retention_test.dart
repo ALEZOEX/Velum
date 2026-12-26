@@ -35,6 +35,9 @@ class _Request extends Fake implements HttpClientRequest {
 }
 
 class _Http extends Fake implements HttpClient {
+  @override
+  bool autoUncompress = true;
+
   _Http(this.body);
   final Map<String, List<String>> body;
   @override
