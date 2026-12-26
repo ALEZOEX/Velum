@@ -8,12 +8,15 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import warnings
 import zipfile
 import unittest
 from unittest.mock import MagicMock, Mock, call, patch
 
+# The isolated interpreter omits the script directory from sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import windows_runtime as runtime
 import wireguard_runtime as wg
 

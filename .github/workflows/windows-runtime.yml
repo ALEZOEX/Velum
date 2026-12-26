@@ -38,7 +38,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Check host refusal and route comparisons offline
-        run: python scripts/tests/windows_runtime_test.py
+        run: python -IB scripts/tests/windows_runtime_test.py
       - name: Build the release Windows daemon and test the pinned WireGuard transport
         shell: pwsh
         run: |
