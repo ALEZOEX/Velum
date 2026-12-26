@@ -28,7 +28,11 @@ class _Client extends VelumClient {
   bool failImport = false;
 
   @override
-  Future<void> importText(String text, {String? title}) async {
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+  }) async {
     imports++;
     if (failImport) throw FormatException(text);
     profiles.add(parseSubscription(text).profiles.single);

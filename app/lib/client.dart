@@ -13,6 +13,7 @@ import 'route_exchange.dart';
 import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
+import 'subscription_agent.dart';
 import 'subscription_response.dart';
 import 'system_proxy.dart';
 import 'windows_service_install.dart';
@@ -614,7 +615,11 @@ class VelumClient extends ChangeNotifier {
     });
   }
 
-  Future<void> importText(String text, {String? title}) async {
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+  }) async {
     lastImportSummary = '';
     if (utf8.encode(text).length > maxImportBytes) {
       throw const FormatException('Данные больше 1 МБ.');
@@ -625,6 +630,8 @@ class VelumClient extends ChangeNotifier {
     final payload = unwrapImport(text);
     final source = subscriptionSource(payload);
     if (source != null) {
+      final agentError = validateSubscriptionAgent(userAgent);
+      if (agentError != null) throw FormatException(agentError);
       final id = 'sub-${stableId(payload)}';
       final existing = subscriptions.where((s) => s.id == id).firstOrNull;
       final initial =
@@ -634,7 +641,9 @@ class VelumClient extends ChangeNotifier {
             url: payload,
             title: _cleanTitle(title ?? source.host),
           );
-      final fetched = await _fetchSubscription(initial);
+      final fetched = await _fetchSubscription(
+        initial.copyWith(userAgent: userAgent),
+      );
       if (_closing) return;
       await _mutate(() {
         final index = subscriptions.indexWhere((s) => s.id == id);
@@ -653,7 +662,7 @@ class VelumClient extends ChangeNotifier {
           subscriptions[index] = _keepSettings(
             fetched.subscription,
             subscriptions[index],
-          );
+          ).copyWith(userAgent: userAgent);
         }
         _replaceSubscriptionProfiles(id, fetched.profiles);
       });
@@ -1012,12 +1021,8 @@ class VelumClient extends ChangeNotifier {
     bool? autoUpdate,
     int? intervalMinutes,
   }) async {
-    if (userAgent != null &&
-        (userAgent.length > 256 || userAgent.contains(RegExp(r'[\r\n]')))) {
-      throw const FormatException(
-        'User-Agent: не более 256 символов без переносов.',
-      );
-    }
+    final agentError = validateSubscriptionAgent(userAgent);
+    if (agentError != null) throw FormatException(agentError);
     if (intervalMinutes != null &&
         (intervalMinutes < 15 || intervalMinutes > 10080)) {
       throw const FormatException(

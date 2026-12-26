@@ -81,6 +81,57 @@ void main() {
     await requests.cancel();
     await directory.delete(recursive: true);
   });
+  test('a provider-specific agent applies on first HTTPS fetch and is scoped to one feed', () async {
+    final client = VelumClient.android(
+      directory: Directory('${directory.path}/first-fetch'),
+      request: (_, _) async => {'state': 'disconnected'},
+    );
+    addTearDown(client.dispose);
+    final url = 'https://127.0.0.1:${server.port}/first';
+    await HttpOverrides.runWithHttpOverrides(() async {
+      for (final invalid in [
+        ' ',
+        'Provider/1\r\nCookie: bad',
+        'Bearer example',
+        'https://secret.invalid',
+        'a' * 257,
+      ]) {
+        await expectLater(
+          client.importText(url, userAgent: invalid),
+          throwsFormatException,
+        );
+      }
+      expect(userAgent, isEmpty);
+      expect(client.subscriptions, isEmpty);
+
+      await client.importText(url, userAgent: 'Provider/1');
+      expect(userAgent, 'Provider/1');
+      final id = client.subscriptions.single.id;
+      expect(client.subscriptions.single.userAgent, userAgent);
+      await client.importText('$url-other');
+      expect(userAgent, 'Velum/0.2');
+      await client.importText(url);
+      expect(userAgent, 'Provider/1');
+      final kept = client.profiles.map((profile) => profile.id).toList();
+
+      status = HttpStatus.serviceUnavailable;
+      await expectLater(
+        client.importText(url, userAgent: 'Provider/2'),
+        throwsFormatException,
+      );
+      expect(userAgent, 'Provider/2');
+      expect(client.subscriptions.first.userAgent, 'Provider/1');
+      expect(client.profiles.map((profile) => profile.id), kept);
+      status = HttpStatus.ok;
+      await client.importText(url, userAgent: 'Provider/3');
+      expect(client.subscriptions.first.id, id);
+      expect(client.subscriptions.first.userAgent, 'Provider/3');
+      await client.updateSubscription(id);
+      expect(userAgent, 'Provider/3');
+      expect(client.subscriptions.last.userAgent, 'Velum/0.2');
+    }, _TrustedTestClient(trustedContext));
+  });
+
   test('Android keeps the selected group until a complete refresh', () async {
     final client = VelumClient.android(
       directory: Directory('${directory.path}/partial'),

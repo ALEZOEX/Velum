@@ -23,7 +23,11 @@ class _Client extends Fake implements VelumClient {
   String get lastImportSummary => '';
   final imported = <String>[];
   @override
-  Future<void> importText(String text, {String? title}) async {
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+  }) async {
     imported.add(text);
   }
 }
