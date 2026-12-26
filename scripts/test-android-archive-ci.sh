@@ -20,11 +20,11 @@ mkdir "$lab/home" "$lab/run"
 test -f "$RUNNER_TEMP/avd/VelumLab.ini"
 test -x "$ANDROID_HOME/emulator/emulator"
 test -x "$ANDROID_HOME/platform-tools/adb"
-test -x bin/sing-box
 scenario=${VELUM_AVD_SCENARIO:-wireguard}
 case "$scenario" in
-    wireguard|vision) ;;
-    xhttp) test -x bin/xray ;;
+    wireguard|vision) test -x bin/sing-box ;;
+    xhttp) test -x bin/sing-box; test -x bin/xray ;;
+    scope) test -x "${JAVA_HOME:?}/bin/javac" ;;
     *) echo 'Unknown offline Android scenario' >&2; exit 2 ;;
 esac
 # The PID namespace owns the emulator, ADB, and peers. If its init exits,
@@ -35,7 +35,7 @@ timeout --kill-after=15s 18m unshare --user --map-root-user --mount --net --pid 
     GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
     RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" \
     LAB="$lab" SCENARIO="$scenario" HOME="$lab/home" TMPDIR="$lab" XDG_RUNTIME_DIR="$lab/run" \
-    LANG=C.UTF-8 ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
+    LANG=C.UTF-8 JAVA_HOME="${JAVA_HOME:-}" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
     ANDROID_AVD_HOME="$RUNNER_TEMP/avd" ANDROID_EMULATOR_HOME="$lab/home" \
     ANDROID_USER_HOME="$lab/home" LP_NUM_THREADS=2 \
     HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
@@ -58,8 +58,15 @@ ip -6 addr add 2001:db8:aaaa::1/128 dev lo
 # before booting the AVD and keep the only interface in the lab as lo.
 python3 -IB -c 'import socket as s; assert s.getaddrinfo("::1", 0, s.AF_INET6, s.SOCK_STREAM, 0, s.AI_ADDRCONFIG)'
 python3 -IB -c 'import runpy; runpy.run_path("scripts/test-android-wireguard-peer.py")["isolation"]()'
-python3 -IB scripts/test-android-peer.py --nonce velum-android-test >"$LAB/peer.log" 2>&1 &
-peer=$!
+if [[ "$SCENARIO" == scope ]]; then
+    # The scope runner owns port 19080 so it can observe each SOCKS request.
+    python3 -IB scripts/tests/android-scope-lab/build.py --output "$LAB/scope-lab.apk"
+    graphics=(-gpu swiftshader -netsim-args "--pcap")
+else
+    python3 -IB scripts/test-android-peer.py --nonce velum-android-test >"$LAB/peer.log" 2>&1 &
+    peer=$!
+    graphics=(-gpu swiftshader_indirect)
+fi
 adb start-server >"$LAB/start-adb.log" 2>&1
 device() { timeout 45 adb -s emulator-5560 "$@"; }
 finish() {
@@ -92,12 +99,13 @@ finish() {
 trap finish EXIT
 "$ANDROID_HOME/emulator/emulator" -avd VelumLab -accel on -port 5560 \
     -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
-    -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2048 >"$LAB/emu.log" 2>&1 &
+    "${graphics[@]}" -feature -Vulkan -cores 2 -memory 2048 >"$LAB/emu.log" 2>&1 &
 engine=$!
 boot() {
     local limit=$((SECONDS + 210))
     until [[ $(device shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; do
-        if ! kill -0 "$engine" || ! kill -0 "$peer" || ((SECONDS > limit)); then
+        if ! kill -0 "$engine" || ((SECONDS > limit)) ||
+            { [[ "$SCENARIO" != scope ]] && ! kill -0 "$peer"; }; then
             echo 'Emulator boot failed or a fixture exited.'
             grep -aE '^ERROR|^FATAL' "$LAB/emu.log" | cut -c1-160 | tail -6 || true
             return 1
@@ -111,6 +119,22 @@ boot() {
 }
 boot
 echo 'Ready: fresh offline AOSP API 34'
+if [[ "$SCENARIO" == scope ]]; then
+    # Only the fresh guest's simulated Wi-Fi capture may be used.
+    pcap="$LAB/android/netsimd/pcaps/netsim-0-VelumLab-WIFI.pcap"
+    [[ -f "$pcap" && -s "$pcap" && ! -L "$pcap" ]] || {
+        echo 'Missing live VelumLab Wi-Fi capture' >&2
+        exit 1
+    }
+    for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
+        device shell settings put global "$setting" 0
+    done
+    device install -t "$LAB/scope-lab.apk" | grep -Fx Success
+    python3 -uIB scripts/test-android-app-scope.py --disposable --pcap "$pcap" \
+        --apk dist/velum-android-debug.apk
+    kill -0 "$engine"
+    exit 0
+fi
 if [[ "$SCENARIO" != wireguard ]]; then
     # Each transport gets a clean guest. The standard APK never receives a
     # lab CA. Only the ephemeral peer sees its generated private keys.
