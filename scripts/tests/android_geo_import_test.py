@@ -20,11 +20,11 @@ class GeoImportTests(unittest.TestCase):
         self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Offline only')))
         self.enterContext(patch('builtins.print'))
         root = Path(self.enterContext(TemporaryDirectory()))
-        self.args = Namespace(disposable=True, apk=Path(__file__), catalog=root)
+        self.args = Namespace(disposable=True, invalid=False, apk=Path(__file__), catalog=root)
         self.files = {}
         pins = {}
-        for key in ('geoip:ru', 'geosite:epicgames'):
-            raw = b'["' + key.encode() + b'"]\n'
+        for key, raw in [('geoip:ru', b'["172.16.0.0/16"]\n'),
+                         ('geosite:epicgames', b'["epicgames.example"]\n')]:
             digest = hashlib.sha256(raw).hexdigest()
             pins[key] = digest
             (root / (digest + '.json')).write_bytes(raw)
@@ -62,7 +62,15 @@ class GeoImportTests(unittest.TestCase):
         self.shell.assert_not_called()
 
     def test_cancel_import_and_restart(self):
+        self.exercise_import()
+
+    def test_reject_same_size_then_retry_and_restart(self):
+        self.args.invalid = True
+        self.exercise_import()
+
+    def exercise_import(self):
         installed, staged = {}, {}
+        picked = []
         snapshots = []
 
         def command(cmd, **kwargs):
@@ -82,7 +90,11 @@ class GeoImportTests(unittest.TestCase):
             return b''
 
         def pick(name):
+            self.assertEqual(list(staged), [name])
             data = staged[name]
+            picked.append(data)
+            if self.args.invalid and len(picked) == 1:
+                return
             installed[hashlib.sha256(data).hexdigest()] = data
 
         self.shell.side_effect = command
@@ -90,17 +102,49 @@ class GeoImportTests(unittest.TestCase):
         lab.run(self.args)
         self.install.assert_called_once_with(self.args.apk.resolve(), 42, replace=False)
         self.assertEqual(self.open.call_count, 2)
-        self.assertEqual(self.pick.call_count, 2)
-        self.assertEqual(snapshots, [[], [], [self.ru], list(self.files), list(self.files)])
+        empty = [[], []]
+        if self.args.invalid:
+            damaged = picked.pop(0)
+            self.assertEqual(len(damaged), len(self.files[self.ru]))
+            self.assertNotEqual(hashlib.sha256(damaged).hexdigest(), self.ru)
+            empty.append([])
+            self.ui.assert_has_calls([
+                call('Набор не прошёл проверку контрольной суммы или размера.',
+                     lab.SINGLE, 'GeoIP · ru', timeout=60),
+                call('GeoIP · ru', lab.SINGLE, unique=True),
+                call('Из файла', lab.SINGLE, 'GeoIP · ru', 'Скачать', unique=True),
+                call('Выбрать JSON', unique=True),
+                call('Установлен и проверен', lab.SINGLE, 'GeoIP · ru', timeout=60),
+            ])
+        self.assertEqual(picked, list(self.files.values()))
+        self.assertEqual(snapshots, empty + [[self.ru], list(self.files), list(self.files)])
         self.shell.assert_any_call('input keyevent BACK')
         self.shell.assert_any_call('am force-stop app.velum')
         self.ui.assert_any_call('Downloads', alternative_targets=('Recent',), system=True,
                                 package='com.android.documentsui')
-        self.assertEqual(self.ui.call_args_list.count(call('Выбрать JSON', unique=True)), 3)
+        self.assertEqual(self.ui.call_args_list.count(call('Выбрать JSON', unique=True)),
+                         4 if self.args.invalid else 3)
         for title in ('GeoIP · ru', 'GeoSite · epicgames'):
             self.ui.assert_any_call('Установлен и проверен', lab.SINGLE, title, timeout=60)
         self.exercise.assert_called_once_with()
         self.guard.assert_called_with(installed=True)
+
+    def test_rejection_with_leftover_file_stops_before_retry(self):
+        self.args.invalid = True
+
+        def command(cmd, **kwargs):
+            if self.pick.called and cmd.startswith('run-as app.velum sh'):
+                return b'unexpected.json\n'
+            return b''
+
+        self.shell.side_effect = command
+        with self.assertRaisesRegex(Failure, 'Unexpected installed'):
+            lab.run(self.args)
+        self.pick.assert_called_once()
+        name = self.pick.call_args.args[0]
+        path = '/sdcard/Download/' + name
+        self.shell.assert_any_call(f'rm -f {path} && test ! -e {path}')
+        self.exercise.assert_not_called()
 
     def test_cleanup_after_picker_failure(self):
         self.pick.side_effect = Failure('no file')
