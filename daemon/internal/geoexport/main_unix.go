@@ -3,7 +3,8 @@
 // Command geoexport copies installed current catalog files for offline transfer.
 // From daemon: go run ./internal/geoexport /absolute/cache /absolute/output geoip:ru geosite:youtube
 // Both directories must already exist, be private and have trusted parents.
-// On failure earlier successful exports remain. No network access is required.
+// With --bundle before the paths, publish the combined file last and roll back
+// on errors. Otherwise earlier successful exports remain. No network is needed.
 package main
 
 import (
@@ -51,8 +52,15 @@ func directory(path string) (*os.File, error) {
 }
 
 func run(args []string) error {
+	bundle := len(args) > 0 && args[0] == "--bundle"
+	if bundle {
+		args = args[1:]
+		if len(args) > 2+maxBundleItems {
+			return errors.New("too many catalog IDs for bundle")
+		}
+	}
 	if len(args) < 3 {
-		return errors.New("usage: geoexport /absolute/cache /absolute/output ID [ID ...]")
+		return errors.New("usage: geoexport [--bundle] /absolute/cache /absolute/output ID [ID ...]")
 	}
 	if os.Geteuid() == 0 || args[1] == args[0] || strings.HasPrefix(args[1], args[0]+"/") {
 		return errors.New("run unprivileged with an output directory outside the cache")
@@ -74,6 +82,7 @@ func run(args []string) error {
 		return err
 	}
 	defer out.Close()
+	var files []exportFile
 	for _, id := range args[2:] {
 		entry, _ := geodata.Lookup(id)
 		data, err := read(cache, entry)
@@ -84,10 +93,17 @@ func run(args []string) error {
 			return fmt.Errorf("%s: %w", id, err)
 		}
 		name := strings.Replace(id, ":", "-", 1) + ".json"
+		if bundle {
+			files = append(files, exportFile{name, data})
+			continue
+		}
 		if err := write(out, name, data); err != nil {
 			return fmt.Errorf("%s: %w", id, err)
 		}
 		fmt.Println(name, entry.SHA256)
+	}
+	if bundle {
+		return publishBundle(out, files)
 	}
 	return nil
 }
