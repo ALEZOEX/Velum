@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -196,9 +197,56 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     if (review == _review && !_saving) _revealFeedback(copy: true);
   }
 
+  Future<bool?> _confirmShrink(SubscriptionReview review) {
+    // A second Save tap can hit the new button, even with animations off.
+    final ready = Future<void>.delayed(kDoubleTapTimeout);
+    return showDialog<bool>(
+      context: context,
+      builder: (context) {
+        final route = ModalRoute.of(context)!;
+        void close(bool replace) {
+          if (route.isCurrent) Navigator.pop(context, replace);
+        }
+
+        return AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.all(16),
+          title: const Text('Заменить список серверов?'),
+          content: Text(
+            'Было ${review.current}, останется ${review.imported}.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => close(false),
+              child: const Text('Вернуться'),
+            ),
+            FutureBuilder<void>(
+              future: ready,
+              builder: (_, state) => FilledButton(
+                onPressed: state.connectionState == ConnectionState.done
+                    ? () => close(true)
+                    : null,
+                child: const Text('Заменить список'),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Future<void> _apply(SubscriptionReview review) async {
     final route = ModalRoute.of<bool>(context)!;
     if (_saving || review != _review || !route.isCurrent) return;
+    if (review.shrinks) {
+      final confirmed = await _confirmShrink(review);
+      if (!mounted ||
+          !route.isCurrent ||
+          review != _review ||
+          confirmed != true) {
+        return;
+      }
+    }
     setState(() => _saving = true);
     try {
       await review.apply();
