@@ -46,6 +46,22 @@ public static class VelumF1Access {
     static extern bool LogonUser(string user, string domain, string password, int type, int provider, out SafeAccessTokenHandle token);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr attrs, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern SafeWaitHandle OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern uint WaitForSingleObject(SafeWaitHandle process, uint milliseconds);
+    public static SafeWaitHandle Observe(uint pid) {
+        var handle = OpenProcess(0x00100000, false, pid); // SYNCHRONIZE only
+        if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return handle;
+    }
+    public static bool Exited(SafeWaitHandle process, uint milliseconds) {
+        switch (WaitForSingleObject(process, milliseconds)) {
+            case 0: return true;
+            case 258: return false; // WAIT_TIMEOUT
+            default: throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
     [StructLayout(LayoutKind.Sequential)]
     public struct FileInfo {
         public uint Attributes;
@@ -256,6 +272,45 @@ function Assert-IdleService([bool]$withXray = $true) {
   if ($denied.StatusCode -ne 401) { throw 'API accepted an unrelated Bearer token.' }
 }
 
+function Stop-ObservedService([string]$stage) {
+  $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+  $servicePid = $config.ProcessId
+  if ($config.State -ne 'Running' -or !$servicePid) { throw 'Expected a running service process.' }
+  # Keep a wait handle to this exact instance across Stop, even if SCM
+  # reports Stopped before process teardown or a PID is later reused.
+  $handle = [VelumF1Access]::Observe($servicePid)
+  try {
+    $image = Get-CimInstance Win32_Process -Filter "ProcessId=$servicePid"
+    if ($image.ExecutablePath -ne $installed) { throw 'Unexpected service process image.' }
+    # Record comparable samples on one live daemon. Allocator and socket
+    # timing vary between runners, so resource changes are diagnostic only.
+    $process = [Diagnostics.Process]::GetProcessById($servicePid)
+    try {
+      for ($round = 0; $round -le 10; $round++) {
+        if ($round -gt 0) { Assert-IdleService }
+        if ($round % 5 -ne 0) { continue }
+        $process.Refresh()
+        $sample = "stage=$stage pid=$servicePid idleChecks=$round handles=$($process.HandleCount)" +
+          " privateBytes=$($process.PrivateMemorySize64) workingSetBytes=$($process.WorkingSet64)"
+        if ([VelumF1Access]::Exited($handle, 0)) { throw 'Service exited during idle checks.' }
+        Write-Host "SAMPLE: $sample"
+        $checks.Add($sample)
+      }
+    } finally { $process.Dispose() }
+    $current = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+    if ($current.ProcessId -ne $servicePid -or $current.State -ne 'Running') {
+      throw 'Service changed during idle checks.'
+    }
+    $service = Get-Service Velum
+    try {
+      Stop-Service Velum
+      $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+    } finally { $service.Dispose() }
+    if (![VelumF1Access]::Exited($handle, 20000)) { throw "Service process $servicePid survived Stop." }
+  } finally { $handle.Dispose() }
+  Pass "$stage SCM stopped and daemon PID $servicePid exited"
+}
+
 function Get-ConfiguredService([string]$interfaceName, [switch]$stopped) {
   if (!$stopped) { Assert-IdleService }
   $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
@@ -389,8 +444,7 @@ function Test-ConfiguredUpgrade {
     Assert-UpgradeTree $nextHash $false $updatedHashes
     Assert-RetainedToken $lastWrite
     Pass 'complete package upgrade refreshed all three images and retained explicit interface, SCM recovery settings and token'
-    Stop-Service Velum
-    (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+    Stop-ObservedService 'package-upgrade'
     # Stopping the updated service does not authorize an in-place downgrade.
     # The old package omits --interface and supplies all three older images.
     foreach ($action in @('install', $ownGUI, $foreignGUI)) {
@@ -535,8 +589,7 @@ try {
   Assert-IdleService
   Pass 'running service preserved on repeat install, foreign GUI SID veto precedes existing-service check'
   Test-UninstallMismatch $true
-  Stop-Service Velum
-  (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+  Stop-ObservedService 'initial'
   Test-UninstallMismatch $false
   # Test ACLs with service stopped and installer handles released, so image
   # locking/sharing restrictions cannot masquerade as access denial.
@@ -596,8 +649,7 @@ try {
   Assert-IdleService
   Pass 'changed build refused in place with unchanged PID, binary hashes, token and ACLs'
 
-  Stop-Service Velum
-  (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+  Stop-ObservedService 'restart'
   Assert-InstallRefused 'install' $nextDaemon $alreadyInstalled
   Assert-InstallRefused $ownGUI $nextDaemon $alreadyInstalled
   Assert-InstallRefused $foreignGUI $nextDaemon $wrongIdentity
@@ -679,8 +731,7 @@ try {
   if ((Get-TreeSnapshot) -cne $rollbackTree) { throw 'Matching retry rewrote verified installation objects.' }
   Assert-IdleService
   Assert-UpgradeTree $nextHash $false
-  Stop-Service Velum
-  (Get-Service Velum).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+  Stop-ObservedService 'rollback-retry'
   Assert-UpgradeTree $nextHash $true
   Pass 'retry of changed build started with original token, exact DACLs and standard-user denial'
   Invoke-Installer 'uninstall' $true $nextDaemon
