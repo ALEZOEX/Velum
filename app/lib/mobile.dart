@@ -558,11 +558,10 @@ class _ConnectionState extends State<_Connection> {
                     horizontal: 16,
                     vertical: 4,
                   ),
-                  leading: ArenaGlyph(
-                    'Server',
-                    size: 22,
-                    color: colors.primary,
-                  ),
+                  // Prioritize the SNI over the decorative icon on small phones.
+                  leading: MediaQuery.sizeOf(context).width < 360
+                      ? null
+                      : ArenaGlyph('Server', size: 22, color: colors.primary),
                   title: Text(
                     profile.name,
                     maxLines: 2,
