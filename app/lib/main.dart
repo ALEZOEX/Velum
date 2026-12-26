@@ -19,6 +19,7 @@ import 'arena_import.dart';
 import 'arena_logs.dart';
 import 'arena_inspector.dart';
 import 'arena_icons.dart';
+import 'subscription_review_dialog.dart';
 import 'tray_service.dart';
 import 'exit_dialogs.dart';
 import 'wireguard.dart';
@@ -1475,6 +1476,15 @@ class _HomeState extends State<Home> {
                   icon: const Icon(Icons.sync, size: 18),
                   label: const Text('Обновить'),
                 ),
+                if (Uri.tryParse(s.url)?.scheme == 'https')
+                  IconButton(
+                    tooltip: 'Проверить ответ подписки',
+                    onPressed:
+                        locked || client.updatingSubscriptions.contains(s.id)
+                        ? null
+                        : () => reviewSubscription(context, client, s),
+                    icon: const Icon(Icons.fact_check_outlined),
+                  ),
                 TextButton(
                   onPressed: () => setState(() {
                     subscriptionFilter = s.id;
