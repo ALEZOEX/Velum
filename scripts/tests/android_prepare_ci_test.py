@@ -228,10 +228,23 @@ class PrepareTests(unittest.TestCase):
         for dump, result in [(registry, 'activeSubscription=yes dataEnabled=yes dataState=connecting'),
                              (b'mActiveDataSubId=-1\nmIsDataEnabled=false\nmDataConnectionState=0',
                               'activeSubscription=no dataEnabled=no dataState=disconnected'),
+                             (b'mDataConnectionState=-1',
+                              'activeSubscription=unknown dataEnabled=unknown dataState=uninitialized'),
+                             (b'mIsDataEnabled=true',
+                              'activeSubscription=unknown dataEnabled=yes dataState=missing'),
                              (b'mIsDataEnabled=private\nmDataConnectionState=secret',
                               'activeSubscription=unknown dataEnabled=unknown dataState=unknown')]:
-            with patch.object(ci, 'shell', side_effect=[b'LOADED', b'HSPA', b'eth0: protected', dump]):
-                self.assertEqual(ci.radio_state(), 'simReady=True hasRadio=True ethernet=True ' + result)
+            with patch.object(ci, 'shell', side_effect=[b'LOADED', b'HSPA', b'eth0: protected', dump, b'private']):
+                self.assertEqual(ci.radio_state(), 'simReady=True hasRadio=True ethernet=True ' + result +
+                                 ' packetRegistration=unknown')
+
+    def test_packet_registration_is_independent_of_mobile_data_connection(self):
+        for code, label in [(b'0', 'in-service'), (b'1', 'out-of-service'), (b'3', 'off'),
+                            (b'0\nmDataRegState=1', 'unknown')]:
+            with patch.object(ci, 'shell', side_effect=[b'READY', b'LTE', b'eth0:',
+                         b'mDataConnectionState=-1', b'mDataRegState=' + code]):
+                self.assertTrue(ci.radio_state().endswith(
+                    'dataState=uninitialized packetRegistration=' + label))
 
     def test_transport_diagnostics_do_not_include_network_details(self):
         state = ci.LAB['uplink_state'](dict(VPN='7', WIFI='5', SSID='secret', under='[5]'))

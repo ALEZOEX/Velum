@@ -119,6 +119,9 @@ if [[ "$SCENARIO" != wireguard ]]; then
         vision) fixture=scripts/test-android-transports.py; option=--transports ;;
         *) exit 2 ;;
     esac
+    # Exercise the same post-boot modem sequence as WireGuard before
+    # starting additional transport peers or their CPU-intensive self-tests.
+    python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_uplinks"]()'
     python3 -uIB "$fixture" --self-test
     python3 -uIB "$fixture" --profiles "$LAB/transport.json" &
     transport=$!
@@ -130,7 +133,6 @@ if [[ "$SCENARIO" != wireguard ]]; then
         fi
         sleep 1
     done
-    python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_uplinks"]()'
     python3 -uIB scripts/test-android-vpn.py --disposable --apk dist/velum-android-debug.apk \
         "$option" "$LAB/transport.json" --cellular-cycle
     kill -0 "$transport" "$peer" "$engine"

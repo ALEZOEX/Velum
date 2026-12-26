@@ -142,11 +142,22 @@ def radio_state():
     sub_id = fields.get(b'mActiveDataSubId', b'')
     active = 'yes' if sub_id.isdigit() else 'no' if sub_id == b'-1' else 'unknown'
     enabled = {b'true': 'yes', b'false': 'no'}.get(fields.get(b'mIsDataEnabled'), 'unknown')
-    states = {b'0': 'disconnected', b'1': 'connecting', b'2': 'connected',
+    # Android DATA_UNKNOWN (-1) is a real observation. Distinguish it
+    # from a missing registry field without exposing any raw values.
+    states = {b'-1': 'uninitialized', b'0': 'disconnected', b'1': 'connecting', b'2': 'connected',
               b'3': 'suspended', b'4': 'disconnecting', b'5': 'handover'}
     state = states.get(fields.get(b'mDataConnectionState'), 'unknown')
+    if b'mDataConnectionState' not in fields:
+        state = 'missing'
+    # Packet registration can succeed even when no Internet data call
+    # was established. Match only the registration code, never the operator.
+    registration = shell("dumpsys telephony.registry | "
+                         "grep -E '^ *mServiceState=' | grep -oE 'mDataRegState=[0-9]+' || true")
+    packet = {b'mDataRegState=0': 'in-service', b'mDataRegState=1': 'out-of-service',
+              b'mDataRegState=2': 'emergency', b'mDataRegState=3': 'off'}.get(
+                  registration.strip(), 'unknown')
     return (f"simReady={ready} hasRadio={service} ethernet={b'eth0:' in devices} "
-            f"activeSubscription={active} dataEnabled={enabled} dataState={state}")
+            f"activeSubscription={active} dataEnabled={enabled} dataState={state} packetRegistration={packet}")
 
 
 def register_modem():
