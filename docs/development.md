@@ -2,7 +2,8 @@
 
 1. Сверьте `git status -sb`, `git worktree list`, `git fetch origin` и граф предков. База разработки — `main`. Проверьте отсутствие расхождений с `origin/main`. Для отдельной задачи создавайте worktree от проверенной ревизии, например `git worktree add -b qa/profile-swap ../velum-qa origin/main`.
 2. Перед параллельной работой определите владельцев общих файлов. Договоритесь о полях запроса, вариантах ошибок и поведении отмены. Сохраняйте в ветке одно логическое изменение, регрессионный тест и связанную документацию. При интеграции повторяйте проверки на объединённом коде. Перед удалением ветки дождитесь успешных проверок нужного SHA в main, повторите fetch и убедитесь, что `git merge-base --is-ancestor <вершина-ветки> origin/main` завершается успешно. Сохраняйте незакоммиченные файлы и рабочие деревья с активными задачами.
-3. CI использует Go 1.27.3 и Flutter 3.47.9. Проверяйте `go version`, `flutter --version`, `flutter doctor -v`. Храните `app/pubspec.lock` и суммы обоих модулей Go. Не коммитьте локальные пути SDK, токены, пользовательские профили, настройки подписи, build и бинарники.4. На Linux нужны Python 3, patch, GTK3, clang, cmake, ninja, pkg-config, X11/Xi. [Инструкции упаковки](packaging.md) и [Android](android.md) описывают дополнительные зависимости.
+3. CI использует Go 1.27.3 и Flutter 3.47.9. Проверяйте `go version`, `flutter --version`, `flutter doctor -v`. Храните `app/pubspec.lock` и суммы обоих модулей Go. Не коммитьте локальные пути SDK, токены, пользовательские профили, настройки подписи, build и бинарники.
+4. На Linux нужны Python 3, patch, GTK3, clang, cmake, ninja, pkg-config, X11/Xi. [Инструкции упаковки](packaging.md) и [Android](android.md) описывают дополнительные зависимости.
 
 При обновлении [archive 4.6.0](https://pub.dev/packages/archive/versions/4.6.0)
 повторите `flutter test test/subscription_response{,_integrity}_test.dart`
