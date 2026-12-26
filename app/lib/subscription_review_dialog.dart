@@ -46,6 +46,7 @@ class _ReviewDialog extends StatefulWidget {
 }
 
 class _ReviewDialogState extends State<_ReviewDialog> {
+  final _feedbackKey = GlobalKey();
   SubscriptionReview? _review;
   String _agent = '';
   String? _error;
@@ -69,6 +70,15 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     });
   }
 
+  void _revealFeedback() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final feedback = _feedbackKey.currentContext;
+      if (feedback != null && ModalRoute.isCurrentOf(feedback) == true) {
+        Scrollable.ensureVisible(feedback);
+      }
+    });
+  }
+
   Future<void> _check() async {
     final route = ModalRoute.of(context)!;
     if (_fetching || _saving || _review != null || !route.isCurrent) return;
@@ -77,9 +87,11 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     final issue = validateSubscriptionAgent(agent);
     if (issue != null) {
       setState(() => _error = issue);
+      _revealFeedback();
       return;
     }
-    FocusScope.of(context).unfocus();
+    // Keep focus inside the modal route so Escape can still dismiss it.
+    FocusScope.of(context).focusedChild?.unfocus();
     final revision = _revision;
     setState(() {
       _fetching = true;
@@ -99,7 +111,10 @@ class _ReviewDialogState extends State<_ReviewDialog> {
             : 'Не удалось проверить ответ. Повторите попытку.';
       }
     } finally {
-      if (mounted && route.isActive) setState(() => _fetching = false);
+      if (mounted && route.isActive) {
+        setState(() => _fetching = false);
+        if (revision == _revision) _revealFeedback();
+      }
     }
   }
 
@@ -118,6 +133,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
             ? error.message
             : 'Не удалось сохранить серверы. Проверьте ответ ещё раз.';
       });
+      _revealFeedback();
       return;
     }
     if (!mounted || !route.isActive) return;
@@ -139,7 +155,10 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     final theme = Theme.of(context);
     final review = _review;
     final warning = TextStyle(color: theme.colorScheme.error);
-    const target = Size(48, 48);
+    const buttonStyle = ButtonStyle(
+      minimumSize: WidgetStatePropertyAll(Size.square(48)),
+      visualDensity: VisualDensity.standard,
+    );
     return PopScope<bool>(
       // Check synchronously even if Back arrives before the next build.
       canPop: false,
@@ -185,17 +204,19 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                   style: theme.textTheme.bodySmall,
                 ),
                 OutlinedButton(
-                  style: OutlinedButton.styleFrom(minimumSize: target),
+                  style: buttonStyle,
                   onPressed: _fetching || review != null ? null : _check,
                   child: Text(_fetching ? 'Проверяем…' : 'Проверить'),
                 ),
                 if (_error != null)
                   Semantics(
+                    key: _feedbackKey,
                     liveRegion: true,
                     child: Text(_error!, style: warning),
-                  ),
-                if (review != null) ...[
+                  )
+                else if (review != null) ...[
                   Semantics(
+                    key: _feedbackKey,
                     liveRegion: true,
                     child: Text(
                       'Ранее — ${review.current} · Получено — ${review.received}\n'
@@ -216,13 +237,13 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                       style: warning,
                     ),
                   FilledButton(
-                    style: FilledButton.styleFrom(minimumSize: target),
+                    style: buttonStyle,
                     onPressed: _saving ? null : () => _apply(review),
                     child: Text(_saving ? 'Сохраняем…' : 'Сохранить'),
                   ),
                 ],
                 TextButton(
-                  style: TextButton.styleFrom(minimumSize: target),
+                  style: buttonStyle,
                   onPressed: _saving ? null : _cancel,
                   child: const Text('Отмена'),
                 ),
