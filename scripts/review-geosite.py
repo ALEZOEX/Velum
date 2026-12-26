@@ -7,9 +7,13 @@ differences and are never executed. Profile order decides the first match.
 """
 import argparse
 import json
+import runpy
 from pathlib import Path
 import re
 from typing import NamedTuple
+
+
+catalog_names = runpy.run_path(str(Path(__file__).resolve().with_name("review_catalog.py")))["catalog_names"]
 
 
 class Coverage(NamedTuple):
@@ -142,13 +146,8 @@ def main():
     parser.add_argument("base", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
-    catalog = Path(__file__).resolve().parents[1] / "daemon/geodata/catalog.go"
     try:
-        # Select only the GeoSite files Velum ships metadata for, never GeoIP.
-        names = set(re.findall(r'"geosite:([a-z0-9-]+)"', catalog.read_text(encoding="utf-8")))
-        if len(names) != 26:
-            raise ValueError("review the changed GeoSite catalog before comparing snapshots")
-        rows = review(args.base, args.candidate, names)
+        rows = review(args.base, args.candidate, catalog_names("geosite"))
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps({"literal_coverage_only": True, "first_match_wins": True,
