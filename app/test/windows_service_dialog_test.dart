@@ -73,6 +73,36 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
+  testWidgets('A live service cannot mask rejection of a different UAC user', (
+    tester,
+  ) async {
+    final status = Completer<Map<String, dynamic>>();
+    final requests = <String>[];
+    final client = _WindowsClient((path, _) {
+      requests.add(path);
+      return status.future;
+    });
+    await _open(tester, client);
+    final poll = client.refresh();
+    await tester.tap(find.text('Установить службу'));
+    await tester.pump();
+    status.complete(_ready);
+    await poll;
+    await tester.pumpAndSettle();
+    expect(client.tunAllowed, isTrue);
+    const rejected = 'Для UAC нужна та же учётная запись Windows.';
+    client.installation.completeError(const FormatException(rejected));
+    await tester.pumpAndSettle();
+
+    expect(requests, ['status']);
+    expect(client.launches, 1);
+    expect(client.tunAllowed, isTrue);
+    expect(find.text(rejected), findsOneWidget);
+    expect(find.text('Установить службу'), findsOneWidget);
+    expect(find.text('Проверить доступ'), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
   testWidgets('SCM success with unreadable token allows recheck without UAC', (
     tester,
   ) async {
