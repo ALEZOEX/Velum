@@ -66,6 +66,12 @@ Map<String, dynamic> _readObject(String text) {
     decoded = jsonDecode(
       text,
       reviver: (key, value) {
+        // A lone surrogate in a JSON escape would change the process
+        // name when encoded as UTF-8. Valid pairs form a single rune.
+        if (value is String &&
+            value.runes.any((r) => r >= 0xd800 && r <= 0xdfff)) {
+          throw const FormatException();
+        }
         if (key is String) duplicates++;
         if (value is Map) duplicates -= value.length;
         return value;
