@@ -41,7 +41,7 @@ func TestHostedRunRefusesMissingOrAlteredContext(t *testing.T) {
 
 func TestPersistentApplicationJournal(t *testing.T) {
 	const owner = "S-1-5-21-1"
-	p, err := newPolicy(&fixture, &label, owner, "17/1")
+	p, err := newPolicy(&fixture, "x", owner, "17/1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,9 +69,14 @@ func TestPersistentApplicationJournal(t *testing.T) {
 			t.Fatalf("accepted changed sublayer weight %d", altered)
 		}
 	}
-	reopened, err := newPolicy(&fixture, &label, owner, "17/1")
+	reopened, err := newPolicy(&fixture, "x", owner, "17/1")
 	if err != nil || !reopened.matchesLayer(l) {
 		t.Fatalf("could not reconstruct the probe sublayer: %v", err)
+	}
+	renamed := *l
+	renamed.display.name = &[]uint16{'y', 0}[0]
+	if reopened.matchesLayer(&renamed) {
+		t.Fatal("renamed sublayer accepted")
 	}
 	l.flags = 0
 	if p.matchesLayer(l) {
@@ -105,7 +110,7 @@ func TestPersistentApplicationJournal(t *testing.T) {
 		{"other path", other, owner, "17/1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			q, e := newPolicy(tc.app, &label, tc.owner, tc.run)
+			q, e := newPolicy(tc.app, "x", tc.owner, tc.run)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -146,7 +151,7 @@ func TestPersistentApplicationJournal(t *testing.T) {
 }
 
 func TestFilterReadbackMetadata(t *testing.T) {
-	p, err := newPolicy(&fixture, &label, "S-1-5-21-1", "17/1")
+	p, err := newPolicy(&fixture, "x", "S-1-5-21-1", "17/1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +258,7 @@ func (p alteredLastFilter) filter(slot int) *filter0 {
 }
 
 func TestPersistentRefusesAlteredLastFilter(t *testing.T) {
-	p, err := newPolicy(&fixture, &label, "S-1-5-21-1", "17/1")
+	p, err := newPolicy(&fixture, "x", "S-1-5-21-1", "17/1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +294,7 @@ func TestHostedRecoveryRequiresPublishingImage(t *testing.T) {
 	replacement := sha256.Sum256([]byte("replacement probe"))
 	plan := func(generation string) *policy {
 		t.Helper()
-		p, err := newPolicy(&fixture, &label, "S-1-5-21-1", generation)
+		p, err := newPolicy(&fixture, "x", "S-1-5-21-1", generation)
 		if err != nil {
 			t.Fatal(err)
 		}

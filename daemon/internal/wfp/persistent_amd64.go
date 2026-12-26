@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -25,17 +27,17 @@ type policy struct {
 	keys  [objectCount]guid
 	tag   [40]byte
 	app   *byteBlob
-	label *uint16
+	label []uint16
 }
 
 // Keys identify a single executable path across sessions. The separately
 // derived journal binds this run and account. A stale generation at the same
 // path must be diagnosed, never adopted, overwritten or deleted.
-func newPolicy(app *byteBlob, label *uint16, owner, run string) (*policy, error) {
-	if app == nil || app.size == 0 || app.size > 1<<17 || app.data == nil || label == nil || owner == "" || run == "" {
+func newPolicy(app *byteBlob, label, owner, run string) (*policy, error) {
+	if app == nil || app.size == 0 || app.size > 1<<17 || app.data == nil || label == "" || strings.IndexByte(label, 0) >= 0 || owner == "" || run == "" {
 		return nil, errors.New("incomplete persistent probe identity")
 	}
-	p := &policy{app: app, label: label}
+	p := &policy{app: app, label: utf16.Encode([]rune(label + "\x00"))}
 	id := sha256.Sum256(unsafe.Slice(app.data, app.size))
 	for i := range p.keys {
 		d := sha256.Sum256(fmt.Appendf(nil, "velum/wfp/probe/v1/%x/%d", id, i))
@@ -54,7 +56,7 @@ func (p *policy) layer() *subLayer0 {
 	// can check the exact weight. This does not reserve it. If BFE
 	// remaps a collision, staged readback still aborts the transaction.
 	weight := uint16(0x4000) | (p.keys[subLayer].d2 & 0x3fff)
-	return &subLayer0{key: p.keys[subLayer], display: displayData{name: p.label}, flags: persistent, weight: weight, providerData: p.journal()}
+	return &subLayer0{key: p.keys[subLayer], display: displayData{name: &p.label[0]}, flags: persistent, weight: weight, providerData: p.journal()}
 }
 
 func (p *policy) filter(slot int) *filter0 {
@@ -62,7 +64,7 @@ func (p *policy) filter(slot int) *filter0 {
 	if slot == block6 {
 		layer = connect6
 	}
-	f := probeFilter(p.app, 0, layer, p.keys[subLayer], displayData{name: p.label}, false)
+	f := probeFilter(p.app, 0, layer, p.keys[subLayer], displayData{name: &p.label[0]}, false)
 	f.key = p.keys[slot]
 	f.flags = persistent
 	f.providerData = p.journal()
@@ -74,10 +76,24 @@ func sameBlob(got, want *byteBlob) bool {
 		bytes.Equal(unsafe.Slice(got.data, got.size), unsafe.Slice(want.data, want.size))
 }
 
+// Read only through the expected terminator. A shorter WFP string must
+// stop the comparison immediately, before reading beyond its allocation.
+func (p *policy) matchesName(name *uint16) bool {
+	if name == nil {
+		return false
+	}
+	for i, want := range p.label {
+		if *(*uint16)(unsafe.Add(unsafe.Pointer(name), uintptr(i)*unsafe.Sizeof(*name))) != want {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *policy) matchesLayer(l *subLayer0) bool {
 	want := p.layer()
 	return l != nil && l.key == want.key && l.flags == persistent && l.provider == nil &&
-		l.weight == want.weight && sameBlob(&l.providerData, &want.providerData)
+		l.weight == want.weight && p.matchesName(l.display.name) && sameBlob(&l.providerData, &want.providerData)
 }
 
 // Diagnose readback at the check that rejected it. Never print the App ID,
@@ -89,6 +105,8 @@ func (p *policy) checkFilter(slot int, f *filter0) error {
 		return errors.New("missing filter")
 	case f.key != want.key:
 		return errors.New("filterKey mismatch")
+	case !p.matchesName(f.display.name):
+		return errors.New("filter display name mismatch")
 	case f.layer != want.layer:
 		return errors.New("layerKey mismatch")
 	case f.subLayer != want.subLayer:
