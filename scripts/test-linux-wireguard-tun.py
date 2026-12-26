@@ -365,6 +365,42 @@ def isolated(long_outage):
                 cleanup.callback(run, *ip, "addr", "add", address, "dev", "lab0", *flags)
                 yield cleanup
 
+        @contextlib.contextmanager
+        def observe_switch_replies(family):
+            # OUTPUT sees a wrong on-link IPv6 destination even when neighbour
+            # discovery fails and no UDP frame ever reaches lab1. Both client
+            # addresses are valid while the previous connection winds down.
+            lab["require_isolation"](is_peer=False)
+            assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
+            # A reused four-byte UDP address could truncate fd00:18::1 to
+            # fd00:18::. Count handshake-sized replies (8 + 92) separately.
+            rule = "add rule inet wg_switch replies udp sport 51820"
+            subprocess.run(
+                [*net, "nft", "-f", "-"], text=True, check=True,
+                input=(
+                    "create table inet wg_switch\n"
+                    "add chain inet wg_switch replies { type filter hook output priority -10; }\n"
+                    f'{rule} ip daddr 198.18.0.1 counter return comment "to4"\n'
+                    f'{rule} ip6 daddr fd00:18::1 counter return comment "to6"\n'
+                    f'{rule} ip6 daddr fd00:18:: udp length 100 counter comment "truncated92"\n'
+                    f'{rule} ip6 daddr fd00:18:: counter comment "truncated"\n'
+                    f'{rule} counter comment "wrongDestination"\n'
+                ),
+            )
+            try:
+                yield
+            finally:
+                assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
+                table = json.loads(run(*net, "nft", "-j", "list", "table", "inet", "wg_switch"))
+                run(*net, "nft", "delete", "table", "inet", "wg_switch")
+                counts = {
+                    entry["rule"]["comment"]: expr["counter"]["packets"]
+                    for entry in table["nftables"] if "rule" in entry
+                    for expr in entry["rule"]["expr"] if "counter" in expr
+                }
+                print("DIAG WireGuard peer replies", family, counts, flush=True)
+            assert counts[f"to{family}"] > 0 and counts["wrongDestination"] == 0, counts
+
         def check_peer_switch(target, settings):
             lab["require_isolation"](is_peer=False)
             host = target.rsplit(":", 1)[0].strip("[]")
@@ -391,11 +427,13 @@ def isolated(long_outage):
                 assert socket.if_nametoindex("velum0") == index and owned_core_pid() == pid
                 assert lab["routing_snapshot"]() == protected
             check_bound_path(host, True)
-            switched = api("connect", candidate)
-            assert switched["state"] == "running" and switched["endpoint"]["ip"] == host
-            assert switched["activeProfile"] == hashlib.sha256(candidate["uri"].encode()).hexdigest()[:16]
-            proof(switched_to=6 if ":" in host else 4)
-            http_blocked(outside, f"restored route to {host}")
+            family = 6 if ":" in host else 4
+            with observe_switch_replies(family):
+                switched = api("connect", candidate)
+                assert switched["state"] == "running" and switched["endpoint"]["ip"] == host
+                assert switched["activeProfile"] == hashlib.sha256(candidate["uri"].encode()).hexdigest()[:16]
+                proof(switched_to=family)
+                http_blocked(outside, f"restored route to {host}")
             print(f"PASS retained working TUN on refusal, then switched peer to {host}", flush=True)
 
         def check_ipv6_route_loss():
@@ -672,8 +710,10 @@ def isolated(long_outage):
             if endpoint == peer6:
                 check_ipv6_route_loss()
             check_peer_switch(peer4 if endpoint == peer6 else peer6, settings)
-            assert api("connect", {"uri": uri, "settings": settings})["activeProfile"] == fingerprint
-            proof()
+            family = 6 if endpoint == peer6 else 4
+            with observe_switch_replies(family):
+                assert api("connect", {"uri": uri, "settings": settings})["activeProfile"] == fingerprint
+                proof(switched_to=family)
             if endpoint.startswith("["):
                 if long_outage:
                     check_long_outage()
