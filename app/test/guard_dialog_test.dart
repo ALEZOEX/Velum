@@ -56,6 +56,8 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(find.textContaining('совпадает'), findsOneWidget);
+    expect(find.textContaining('Блокировка трафика не проверялась'), findsOneWidget);
+    expect(find.textContaining('nftables'), findsOneWidget);
     expect(requests, [('guard', null), ('guard', null)]);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();

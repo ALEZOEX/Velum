@@ -36,9 +36,11 @@ class _GuardDialogState extends State<GuardDialog> {
     final message = switch (state) {
       GuardJournal.absent => 'Для текущей сети в журнале нет записи.',
       GuardJournal.pinned => 'Журнал проверен. Туннель пока не выбран.',
-      GuardJournal.selected => 'Текущий туннель совпадает с записью в журнале.',
+      GuardJournal.selected =>
+        'Туннель совпадает с записью. Блокировка трафика не проверялась.',
       GuardJournal.stale => 'Прежний туннель исчез или сменился.',
-      GuardJournal.unconfirmed => 'Не удалось прочитать или проверить журнал. Проверьте доступность и версию службы Velum.',
+      GuardJournal.unconfirmed =>
+        'Не удалось подтвердить состояние. Проверьте службу, журнал и маршруты Velum.',
     };
     if ((state == GuardJournal.pinned || state == GuardJournal.stale) &&
         widget.client.running &&
@@ -67,7 +69,7 @@ class _GuardDialogState extends State<GuardDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Фильтром управляет администратор отдельно от VPN. Здесь показаны только данные журнала на момент запроса.',
+                    'Фильтром управляет администратор. Здесь показана последняя проверка журнала и выбранного туннеля.',
                   ),
                   const SizedBox(height: 16),
                   Semantics(

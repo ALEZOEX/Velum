@@ -470,6 +470,36 @@ def check_guarded_handover(api, daemon, journal, request):
     print('PASS guard mismatch preserves the live core, selected TUN, HTTP and physical lock', flush=True)
 
 
+def check_live_plan(api, journal):
+    """A complete journal and the same link do not prove the F2 plan survived."""
+    require_lab()
+    require_owner('mnt')
+    assert api('guard') == {'state': 'selected'}
+    group = str(tun_group())
+    baseline = network.routing_snapshot()
+    evidence = journal.read_bytes(), table(SYSTEM_TABLE)
+    # This fixture has a single IPv4 endpoint. Its IPv6 catch-all is split
+    # into two /1s, and only the IPv4 lookup below uses priority 27843.
+    for family, kind, attributes in (
+            ('-4', 'rule', ['priority', '27843', 'fwmark', group + '/0', 'protocol', '251',
+                            'lookup', '27841', 'suppress_prefixlength', '0']),
+            ('-6', 'route', ['8000::/1', 'table', '27841', 'protocol', '251', 'dev', 'velum0',
+                             'metric', group, 'scope', 'global'])):
+        run('ip', family, kind, 'del', *attributes)
+        try:
+            missing = network.routing_snapshot()
+            assert len(missing) + 1 == len(baseline)
+            assert api('guard') == {'state': 'unconfirmed'}, kind
+            assert network.routing_snapshot() == missing
+            assert (journal.read_bytes(), table(SYSTEM_TABLE)) == evidence
+            check_forced_uplink()
+        finally:
+            run('ip', family, kind, 'add', *attributes)
+        assert network.routing_snapshot() == baseline
+        assert api('guard') == {'state': 'selected'}, kind
+    print('PASS missing live IPv4 rule or IPv6 route invalidates selection without editing the lock', flush=True)
+
+
 def check_session_change(api):
     require_lab()
     assert api('guard') == {'state': 'selected'}
@@ -620,6 +650,7 @@ def check_system_guard(start_daemon, api, established, baseline):
                 assert ctl('recover')['tunPresent']
                 check_legacy_upgrade(journal)
                 check_guarded_handover(api, daemon, journal, request)
+                check_live_plan(api, journal)
             else:
                 assert ctl('allow-tun')['tunPresent']
                 check_session_change(api)
