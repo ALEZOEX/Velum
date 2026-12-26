@@ -58,6 +58,7 @@ jobs:
           python3 -IB scripts/tests/android_subscription_review_test.py
           python3 -IB scripts/tests/android_subscription_schedule_test.py
           python3 -IB scripts/tests/android_subscription_manual_test.py
+          python3 -IB scripts/tests/android_subscription_groups_test.py
           python3 -IB scripts/tests/android_signed_subscription_test.py
           python3 -IB scripts/tests/android_signed_geo_test.py
       - name: Check routing witnesses and Vision controls without ADB
@@ -67,6 +68,7 @@ jobs:
           python3 -IB scripts/tests/android_routes_test.py
           python3 -IB scripts/tests/android_catalog_ui_test.py
           python3 -IB scripts/tests/android_geo_import_test.py
+          python3 -IB scripts/tests/android_geo_bundle_test.py
       - name: Verify the WireGuard packet checks without ADB
         run: |
           python3 -IB scripts/tests/android_wireguard_test.py
