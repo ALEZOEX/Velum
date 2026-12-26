@@ -290,23 +290,54 @@ class XHTTPRunnerTest(unittest.TestCase):
                                  [call(vpn.IPV4, vpn.NONCE), call(vpn.IPV6, vpn.NONCE)] * 3)
                 tcp.assert_not_called()
 
-    def test_each_probe_requires_its_own_origin_response(self):
-        challenge = 'ab' * 16
+    @staticmethod
+    def origin_response(path):
         handler = server.Origin.__new__(server.Origin)
         handler.command, handler.request_version = 'GET', 'HTTP/1.1'
         handler.server = SimpleNamespace(nonce=NONCE, transport='xhttp')
+        handler.path = path
+        handler.requestline = f'GET {path} HTTP/1.1'
+        handler.wfile = io.BytesIO()
+        handler.do_GET()
+        return handler.wfile.getvalue() + b'\nNC=0'
+
+    def test_return_to_wifi_rejects_replayed_ipv6_and_stalled_counters(self):
+        wifi = dict(WIFI='1', MOBILE='2', VPN='3', under='[1]')
+        mobile = dict(MOBILE='2', VPN='3', under='[2]')
+        restored = dict(wifi, WIFI='4', under='[4]')
+        challenges = [f'{index:032x}' for index in range(6)]
+        for fault in ('replay', 'wlan0', 'tun0'):
+            counters = [dict.fromkeys(('tun0', 'wlan0', 'eth0'), (i, i)) for i in range(6)]
+            if fault != 'replay':
+                counters[-1][fault] = (4, 5) if fault == 'wlan0' else (5, 4)
+            expected = 'Missing fresh XHTTP response' if fault == 'replay' else 'No bidirectional traffic on ' + fault
+            with self.subTest(fault=fault), patch.object(vpn, 'shell'), patch.object(vpn, 'emulator'), \
+                    patch.object(vpn, 'uplinks', side_effect=[wifi, wifi, wifi, mobile, mobile, restored, restored]), \
+                    patch.object(vpn, 'tunnels', return_value=[b'tun0']), patch.object(vpn, 'expect_xhttp_active'), \
+                    patch.object(vpn, 'counters', side_effect=counters), patch('builtins.print') as output, \
+                    patch.object(vpn.secrets, 'token_hex', side_effect=challenges), \
+                    patch.object(vpn.subprocess, 'Popen') as process:
+                child = process.return_value.__enter__.return_value
+                child.wait.return_value = 0
+                replies = challenges.copy()
+                if fault == 'replay':
+                    replies[-1] = challenges[1]  # IPv6 response from the original Wi-Fi network.
+                child.stdout.read.side_effect = [self.origin_response('/probe/' + key) for key in replies]
+                with self.assertRaisesRegex(vpn.Failure, expected):
+                    vpn.cellular_cycle(NONCE, xhttp=(b'10123', FLUTTER))
+                self.assertEqual(process.call_count, 6)
+                self.assertNotIn(call('PASS active uplink', 'WIFI', '4', flush=True), output.call_args_list)
+
+    def test_each_probe_requires_its_own_origin_response(self):
+        challenge = 'ab' * 16
         for path, nonce, status in [('/probe/' + challenge, NONCE, 0), ('/probe/' + 'cd' * 16, NONCE, 0),
                                      ('/', NONCE, 0), ('/probe/' + challenge, vpn.NONCE, 0),
                                      ('/probe/' + challenge, NONCE, 1)]:
-            handler.path = path
-            handler.requestline = f'GET {path} HTTP/1.1'
-            handler.wfile = io.BytesIO()
             with self.subTest(path=path, status=status), patch('builtins.print'), \
                     patch.object(vpn.secrets, 'token_hex', return_value=challenge), \
                     patch.object(vpn.subprocess, 'Popen') as process:
-                handler.do_GET()
                 child = process.return_value.__enter__.return_value
-                child.stdout = io.BytesIO(handler.wfile.getvalue() + b'\nNC=0')
+                child.stdout = io.BytesIO(self.origin_response(path))
                 child.stdin = io.BytesIO()
                 child.wait.return_value = status
                 if path == '/probe/' + challenge and nonce == NONCE and status == 0:
