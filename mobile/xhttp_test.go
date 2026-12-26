@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagernet/sing-box/experimental/libbox"
+	"github.com/sagernet/sing-box/option"
+	singjson "github.com/sagernet/sing/common/json"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/core"
 	"velum/daemon/profile"
@@ -73,6 +76,51 @@ func xhttpBody(extra string) []byte {
 	return data
 }
 
+// TCP uses sing-box directly, even when the Android Xray bridge is built.
+func TestAndroidTCPParsedIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		query   string
+		reality bool
+	}{
+		{"security=tls&sni=front%2Einvalid", false},
+		{"security=reality&serverName=front.invalid&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd", true},
+	} {
+		body, err := json.Marshal(request{
+			URI:      "vless://00000000-0000-4000-8000-000000000001@origin.invalid:443?type=tcp&" + tc.query,
+			Settings: profile.ConnectionSettings{Mode: "tun", MTU: 1400},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if endpoint(body) != "origin.invalid" {
+			t.Fatal("the TLS identity replaced the TCP endpoint")
+		}
+		const pin = "2001:db8::1"
+		cfg, bridge, err := prepareSession(body, pin, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bridge != nil {
+			bridge.close()
+			t.Fatal("TCP unexpectedly started the XHTTP bridge")
+		}
+		parsed, err := singjson.UnmarshalExtendedContext[option.Options](libbox.BaseContext(nil), []byte(cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(parsed.Outbounds) == 0 {
+			t.Fatal("missing sing-box outbound")
+		}
+		out, ok := parsed.Outbounds[0].Options.(*option.VLESSOutboundOptions)
+		if !ok || out.Server != pin || out.TLS == nil || !out.TLS.Enabled || out.TLS.DisableSNI || out.TLS.ServerName != "front.invalid" {
+			t.Fatal("sing-box lost the TCP endpoint or TLS identity after IP pinning")
+		}
+		if (out.TLS.Reality != nil && out.TLS.Reality.Enabled) != tc.reality {
+			t.Fatal("sing-box changed the TCP security mode")
+		}
+	}
+}
+
 // Read Xray's parsed stream settings without creating a core or a socket.
 func TestAndroidXHTTPParsedIdentity(t *testing.T) {
 	for _, query := range []string{
@@ -113,7 +161,15 @@ func TestAndroidXHTTPParsedIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		security, err := sender.(*proxyman.SenderConfig).StreamSettings.GetEffectiveSecuritySettings()
+		stream := sender.(*proxyman.SenderConfig).StreamSettings
+		transport, err := stream.GetEffectiveTransportSettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if host, ok := transport.(interface{ GetHost() string }); !ok || host.GetHost() != "cdn.invalid" {
+			t.Fatal("Xray lost the independent XHTTP Host after IP pinning")
+		}
+		security, err := stream.GetEffectiveSecuritySettings()
 		if err != nil {
 			t.Fatal(err)
 		}
