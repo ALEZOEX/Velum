@@ -23,12 +23,30 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	for _, id := range []string{"geoip:ru", "geosite:epicgames"} {
-		if err := cache.Update(ctx, id); err != nil {
+		if err := updateFixture(ctx, id, cache.UpdateWithRetryHint, time.After); err != nil {
 			log.Fatalf("%s: %v", id, err)
 		}
 		if !cache.Installed(ctx, id) {
 			log.Fatal("unverified fixture: ", id)
 		}
 		fmt.Println("Verified", id, geodata.Version)
+	}
+}
+
+// Both fixtures, including any waits and retries, share main's deadline.
+func updateFixture(ctx context.Context, id string, update func(context.Context, string) (bool, error), after func(time.Duration) <-chan time.Time) error {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		retry, err := update(ctx, id)
+		if !retry || attempt == 2 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-after(time.Second << attempt):
+		}
 	}
 }
