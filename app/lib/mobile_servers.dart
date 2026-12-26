@@ -398,7 +398,8 @@ class _MobileServersState extends State<MobileServers> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (duplicateName) MobileProfileInfo(profile: best),
+                    if (duplicateName)
+                      MobileProfileInfo(profile: best, showFullSni: true),
                   ],
                 ),
               ),
@@ -831,7 +832,10 @@ class _MobileServersState extends State<MobileServers> {
                               semanticsLabel: 'Сервер №$number',
                               style: Theme.of(context).textTheme.labelMedium,
                             ),
-                          MobileProfileInfo(profile: profile),
+                          MobileProfileInfo(
+                            profile: profile,
+                            showFullSni: numbers.containsKey(profile),
+                          ),
                           probeProgress(() {
                             final label = probes.label(profile);
                             if (label == null) return const SizedBox.shrink();
