@@ -4,7 +4,8 @@
 Use the local namespaces and AVD layout of test-android-prepare-ci.py:
 python3 -IB scripts/test-android-routes.py --disposable --apk app-debug.apk --ndk "$NDK"
 Add --geo-dir /absolute/cache for the pinned geoip:ru and geosite:epicgames
-SHA256.json files. Add --game-geosite riot xbox playstation to exercise extra
+SHA256.json files. Use --import-geo-ui to install both via DocumentsUI on an
+English AVD. Alternatively, add --game-geosite riot xbox playstation to exercise extra
 pinned lists from the same directory. GeoIP probes use numeric TUN destinations
 in the isolated lab only.
 IPv4 direct is required. IPv6 direct is reported separately when the AVD
@@ -98,6 +99,25 @@ def install_geo(files):
         path = 'no_backup/geo/' + filename
         shell(f"run-as app.velum sh -c 'umask 077; cat >{path}'", data=data)
         require(shell(f'run-as app.velum cat {path}') == data, 'Incomplete Android geo cache')
+
+
+def import_geo_ui(picker, files):
+    catalog = picker['CATALOG']
+    pins = {name: digest for name, (digest, _) in GEO.items()}
+    active = catalog['catalog_pins']()
+    require(pins == picker['PINS'] and all(active.get(k) == v for k, v in pins.items()),
+            'Stale Geo fixtures')
+    ru, epic = pins['geoip:ru'], pins['geosite:epicgames']
+    picker['UPGRADE']['guard'](installed=True)
+    catalog['open_catalog']()
+    picker['check_store']({})
+    picker['import_file']('geoip:ru', 'GeoIP · ru', files[ru + '.json'], cancel_first=True)
+    picker['check_store']({ru: files[ru + '.json']})
+    picker['import_file']('epicgames', 'GeoSite · epicgames', files[epic + '.json'])
+    picker['UPGRADE']['guard'](installed=True)
+    # Reload the synthetic profile from disk on the first traffic phase.
+    shell('am force-stop --user 0 app.velum')
+    picker['check_store']({ru: files[ru + '.json'], epic: files[epic + '.json']})
 
 
 # Keep errno and EOF separate from timeouts and adb failures. The client runs
@@ -403,11 +423,17 @@ def run(args):
                 and shell('pm list packages -3 -u').splitlines() == [b'package:app.velum'],
                 'Could not confirm fresh Velum installation')
         try:
-            if files:
-                install_geo(files)
             adb('push', str(client), CLIENT)
             shell(f'chmod 700 {CLIENT}')
             shell("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
+            if args.import_geo_ui:
+                picker = runpy.run_path(str(HERE / 'test-android-geo-import.py'))
+                try:
+                    import_geo_ui(picker, files)
+                except picker['LAB']['Failure'] as error:
+                    raise LAB['Failure'](str(error)) from None
+            elif files:
+                install_geo(files)
             with ExitStack() as stack:
                 sinks, blocked = {}, []
                 for address in ALIASES:
@@ -445,11 +471,15 @@ def parse_args(argv=None):
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--ndk', type=Path, required=True)
     parser.add_argument('--geo-dir', type=Path, help='absolute offline cache for GeoIP and GeoSite packet tests')
+    parser.add_argument('--import-geo-ui', action='store_true',
+                        help='import both default --geo-dir fixtures through Android DocumentsUI')
     parser.add_argument('--game-geosite', nargs='+', choices=GAME_GEOSITES, default=(),
                         help='extra GeoSite lists from --geo-dir for DNS and HTTP Host probes')
     parser.add_argument('--require-ipv6-direct', action='store_true',
                         help='fail if the pre-VPN IPv6 control fails to reach the isolated TCP sink')
     args = parser.parse_args(argv)
+    if args.import_geo_ui and (not args.geo_dir or args.game_geosite):
+        parser.error('--import-geo-ui requires --geo-dir and excludes --game-geosite')
     if args.game_geosite and not args.geo_dir:
         parser.error('--game-geosite requires --geo-dir')
     return args

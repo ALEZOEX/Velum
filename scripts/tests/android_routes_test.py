@@ -13,7 +13,7 @@ import subprocess
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 spec = importlib.util.spec_from_file_location(
     'routes', Path(__file__).resolve().parents[1] / 'test-android-routes.py')
@@ -103,6 +103,52 @@ class RoutesTest(unittest.TestCase):
               self.assertRaisesRegex(Failure, 'fresh Velum installation')):
             routes.run(args)
         shell.assert_called_once_with('pm list packages -3 -u')
+
+    def test_geo_ui_import_precedes_both_traffic_phases(self):
+        base = ['--disposable', '--apk', __file__, '--ndk', '/ndk', '--import-geo-ui']
+        for options in ([], ['--geo-dir', '/cache', '--game-geosite', 'riot']):
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                routes.parse_args(base + options)
+        args = routes.parse_args(base + ['--geo-dir', '/cache'])
+        picker = runpy.run_path(str(routes.HERE / 'test-android-geo-import.py'))
+        picker['UPGRADE']['guard'] = Mock()
+        picker['CATALOG']['open_catalog'] = Mock()
+        picker['import_file'], picker['check_store'] = Mock(), Mock()
+        ru, epic = picker['PINS']['geoip:ru'], picker['PINS']['geosite:epicgames']
+        files = {ru + '.json': b'ru', epic + '.json': b'epic'}
+        peer = dict(TARGETS=set(), DOMAINS=DOMAINS, peer=SimpleNamespace(isolated=Mock()),
+                    route_peer=lambda: nullcontext(Counter), enable_geo=lambda: ('ipv4', 'ipv6'))
+
+        def sink(address, *args):
+            return nullcontext(SimpleNamespace(marker=SINKS[address], accepted=threading.Event()))
+
+        with (patch.dict(routes.PREP, guard=Mock(), check_apk=Mock()),
+              patch.dict(routes.LAB, adb=Mock(return_value=b'Success\n'), emulator=Mock()),
+              patch.object(routes, 'shell', return_value=b'package:app.velum\n') as shell,
+              patch.object(routes.runpy, 'run_path', side_effect=[peer, picker] * 2),
+              patch.object(routes.subprocess, 'run'), patch.object(routes, 'install_geo') as seed,
+              patch.object(routes, 'geo_files', return_value=files),
+              patch.object(routes, 'direct_sink', sink),
+              patch.object(routes, 'direct_probe', return_value=True),
+              patch.object(routes, 'phase') as phase, redirect_stdout(StringIO())):
+            picker['import_file'].side_effect = picker['LAB']['Failure']('picker failed')
+            with self.assertRaisesRegex(Failure, 'picker failed'):
+                routes.run(args)
+            phase.assert_not_called()
+            picker['import_file'].side_effect = None
+            events = Mock()
+            events.attach_mock(picker['check_store'], 'store')
+            events.attach_mock(picker['import_file'], 'pick')
+            events.attach_mock(phase, 'phase')
+            routes.run(args)
+        seed.assert_not_called()
+        shell.assert_any_call('am force-stop --user 0 app.velum')
+        self.assertEqual(events.mock_calls, [
+            call.store({}), call.pick('geoip:ru', 'GeoIP · ru', b'ru', cancel_first=True),
+            call.store({ru: b'ru'}), call.pick('epicgames', 'GeoSite · epicgames', b'epic'),
+            call.store({ru: b'ru', epic: b'epic'}),
+            *(call.phase(Counter, DOMAINS, rules, SINKS, geo=('ipv4', 'ipv6'), games=())
+              for rules in (False, True))])
 
     def test_refused_is_specific_and_correlated(self):
         query = routes.dns_query('sub.route.test', 28)
@@ -325,7 +371,7 @@ class RoutesTest(unittest.TestCase):
     def test_direct_accept_on_blocked_port_fails_even_after_eof(self):
         adb = Mock(return_value=b'Success\n')
         args = SimpleNamespace(disposable=True, apk=Path(__file__), ndk=Path('.'),
-                               geo_dir=None, game_geosite=(), require_ipv6_direct=True)
+                               geo_dir=None, game_geosite=(), import_geo_ui=False, require_ipv6_direct=True)
         blocked = []
 
         def sink(address, isolated, port=18080):
