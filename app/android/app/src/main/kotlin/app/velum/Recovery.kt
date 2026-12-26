@@ -169,7 +169,8 @@ internal class SocketRoute<T : Any> {
     }
 
     fun startOnNetwork(
-        next: T, current: () -> Boolean, verifyLink: () -> Unit, closeActive: () -> Unit,
+        next: T, current: () -> Boolean, verifyLink: () -> Unit, verifyApps: () -> Unit,
+        closeActive: () -> Unit,
         start: () -> Boolean, publish: () -> Boolean
     ): Boolean {
         if (!current()) return false
@@ -182,10 +183,15 @@ internal class SocketRoute<T : Any> {
         clear()
         closeActive()
         if (!current()) return false
+        // Both native calls can block while Android replaces a selected package.
+        verifyApps()
+        if (!current()) return false
         target = next
         var accepted = false
         try {
             check(start())
+            if (!current()) return false
+            verifyApps()
             if (!current()) return false
             // The loss callback queues behind this worker during native start.
             verifyLink()

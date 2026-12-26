@@ -604,9 +604,6 @@ class VelumVpnService : VpnService() {
                 if (Build.VERSION.SDK_INT == 34 && !localBinding.attach()) {
                     record("Android отклонил локальную привязку службы VPN.", true)
                 }
-                checkingApps = true
-                scope.validate(apps)
-                checkingApps = false
                 fd
             }
             message = "Не удалось запустить VPN."
@@ -622,6 +619,11 @@ class VelumVpnService : VpnService() {
                             NetworkInterface.getByName(name)?.index == index)
                         message = "Не удалось запустить VPN."
                     }
+                },
+                verifyApps = {
+                    checkingApps = true
+                    scope.validate(apps)
+                    checkingApps = false
                 },
                 closeActive = {
                     replaced = true
@@ -651,7 +653,8 @@ class VelumVpnService : VpnService() {
             accepted = true
         } catch (_: Exception) {
             if (!canConnect(id)) return
-            if (replaced) stopEngine()
+            // HOLD_SCOPE stops the reader itself, retaining the original TUN.
+            if (replaced && !checkingApps) stopEngine()
             if (checkingApps) {
                 message = "Список приложений изменился. Отключите VPN и заново выберите приложения."
             }
