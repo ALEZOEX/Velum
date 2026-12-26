@@ -33,7 +33,11 @@ class TruncatedTests(unittest.TestCase):
         self.shell = self.enterContext(patch.object(lab, 'shell', side_effect=self.command))
         for func in (lab.X['check_store'], lab.MANUAL['SCHEDULE']['stop']):
             self.enterContext(patch.dict(func.__globals__, shell=self.shell))
-        self.enterContext(patch.dict(lab.X, select_by_sni=self.select))
+        self.card = ['VelumLab', 'Серверы · 188', 'Обновить', 'Обновлено 26.12 20:42',
+                     'Формат ответа · Ссылки', 'Распознано записей в ответе провайдера · 188',
+                     'Импортировано 188. Пропущено дублей 0.']
+        self.enterContext(patch.dict(lab.X, select_by_sni=self.select,
+                                     app_screens=lambda **kw: [[{'content-desc': '\n'.join(self.card)}]]))
         self.enterContext(patch.dict(lab.HTTPS, import_url=self.request, home=Mock(),
                                      wait_subscription=Mock()))
         self.enterContext(patch.dict(lab.UPGRADE, guard=Mock(), launch=Mock()))
@@ -99,6 +103,17 @@ class TruncatedTests(unittest.TestCase):
             188, notice='Сервер вернул неполный ответ подписки. Прежний список сохранён.')
         lab.UPGRADE['launch'].assert_called_once_with('South188')
         self.assertEqual(lab.MANUAL['control'].call_args_list, [call('Обновить')] * 2)
+
+    def test_require_the_updated_card_even_if_a_success_message_is_visible(self):
+        for stale in (lab.ERROR, 'Последний успешный импорт'):
+            with self.subTest(stale=stale):
+                self.card.extend([stale, 'Подписка обновлена. Ссылки'])
+                with self.assertRaisesRegex(Failure, 'Card did not confirm'):
+                    lab.wait_recovered()
+                del self.card[-2:]
+        self.card.remove('Обновлено 26.12 20:42')
+        with self.assertRaisesRegex(Failure, 'Card did not confirm'):
+            lab.wait_recovered()
 
     def test_shrink_warning_is_not_a_transport_failure(self):
         def shrink(button):

@@ -54,6 +54,21 @@ def refresh(server, step):
     MANUAL['fetch'](server, step, MANUAL['control']('Обновить'))
 
 
+def wait_recovered():
+    # A full uiautomator dump can take longer than the success SnackBar.
+    # The card must switch from a stale import with an error to a fresh one.
+    expected = {HTTPS['TITLE'], f'Серверы · {COUNT}', 'Обновить', 'Формат ответа · Ссылки',
+                f'Распознано записей в ответе провайдера · {COUNT}',
+                f'Импортировано {COUNT}. Пропущено дублей 0.'}
+    for nodes in X['app_screens'](timeout=60):
+        labels = [line for node in nodes for line in X['label_lines'](node)]
+        if (expected.issubset(labels) and any(line.startswith('Обновлено ') for line in labels)
+                and 'Последний успешный импорт' not in labels
+                and not any(ERROR in line for line in labels)):
+            return
+    raise LAB['Failure']('Card did not confirm a complete refresh after the error')
+
+
 def exercise(server, full, truncated):
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     HTTPS['import_url']()
@@ -73,7 +88,7 @@ def exercise(server, full, truncated):
     print('PASS incomplete gzip rejected, restart retained 188 profiles and selection', flush=True)
 
     refresh(server, full)
-    ui('Подписка обновлена. Ссылки', timeout=60)
+    wait_recovered()
     HTTPS['wait_subscription'](COUNT)
     HTTPS['home'](LAST)
     saved, updated = snapshot(COUNT - 1)
