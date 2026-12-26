@@ -20,6 +20,7 @@ jobs:
         run: |
           python3 -I scripts/tests/package_desktop_test.py
           python3 -I scripts/tests/stage_desktop_release_test.py
+          python3 -IB scripts/tests/dns_transport_compat_test.py
       - name: Check formatting
         run: test -z "$(gofmt -l daemon)"
       - name: Run tests & vet
