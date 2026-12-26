@@ -28,6 +28,11 @@ func OpenProbe(ctx context.Context, tunnelLUID uint64) (*Guard, error) {
 	if os.Getenv("VELUM_WFP_TEST_VM") != "isolated" {
 		return nil, errors.New("WFP lab mode requires explicit opt-in")
 	}
+	return openDynamicProbe(ctx, tunnelLUID)
+}
+
+// Called only after the isolated or hosted lab gate has succeeded.
+func openDynamicProbe(ctx context.Context, tunnelLUID uint64) (*Guard, error) {
 	path, err := os.Executable()
 	if err != nil || !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 ||
 		!strings.EqualFold(filepath.Base(path), probeName) {

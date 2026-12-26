@@ -64,7 +64,8 @@ def check_vm(from_package=False):
     require(clean, 'Refusing an unrecognized VM or pre-existing service, engine or adapter')
 
 
-def snapshot():
+def snapshot(adapter=ADAPTER):
+    require(adapter in ('Velum-CI', 'Velum'), 'Unexpected test adapter')
     # Compare stable fields. DHCP lifetimes and counters change between reads.
     return powershell("""
         @{
@@ -74,13 +75,13 @@ def snapshot():
           dns = @(Get-DnsClientServerAddress | ForEach-Object {
             "$($_.InterfaceIndex)|$($_.AddressFamily)|$($_.ServerAddresses -join ',')"
           } | Sort-Object)
-          adapter = @(Get-NetAdapter -IncludeHidden | Where-Object Name -eq 'Velum-CI' |
+          adapter = @(Get-NetAdapter -IncludeHidden | Where-Object Name -eq '__TEST_ADAPTER__' |
             ForEach-Object { [int]$_.ifIndex })
           source = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
             $_.IPAddress -eq '192.0.2.1' -and $_.PrefixLength -eq 30 -and $_.AddressState -eq 'Preferred'
           } | ForEach-Object { [int]$_.InterfaceIndex })
         } | ConvertTo-Json -Compress
-    """)
+    """.replace('__TEST_ADAPTER__', adapter))
 
 
 def check_baseline(state):
