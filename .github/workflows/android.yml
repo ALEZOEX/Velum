@@ -155,6 +155,7 @@ jobs:
           bash scripts/test-android-recovery.sh
           bash scripts/test-android-qr-camera.sh
           python3 -IB scripts/tests/android_app_scope_test.py
+          python3 -IB scripts/tests/android_scope_window_test.py
       - name: Verify release ABI splits and version offsets without publishing
         run: |
           version=$(awk '/^version: /{print $2}' app/pubspec.yaml)
