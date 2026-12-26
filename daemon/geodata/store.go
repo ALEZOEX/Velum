@@ -251,12 +251,17 @@ func (s *Store) publish(ctx context.Context, src source, data []byte) error {
 		return ErrCache
 	}
 	path := filepath.Join(s.dir, src.SHA256+".json")
-	target, err := os.Lstat(path)
-	if !errors.Is(err, os.ErrNotExist) && (err != nil || !target.Mode().IsRegular() || !private(target)) {
+	// Another process may have completed the install during our download.
+	// Replacing identical bytes would invalidate its readers' SameFile checks.
+	current, err := readPrivate(path, src.Size)
+	if err != nil && err != ErrNotInstalled && err != ErrIntegrity {
 		return ErrCache
 	}
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if err == nil && bytes.Equal(current, data) {
+		return nil
 	}
 	// Same-directory replacement. Never unlink the old file first. Distinct
 	// revisions coexist, so an unavailable upgrade cannot remove prior data.
