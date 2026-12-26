@@ -187,7 +187,7 @@ def check_dns_overlap(api, folder, baseline):
         return port, query[:2]
 
     def expired():
-        return any('exchange failed for overlap-a.velum.test' in entry['message']
+        return any('exchange failed for overlap-a.velum.test. IN A:' in entry['message']
                    and 'context deadline exceeded' in entry['message'] for entry in api('logs')['entries'])
 
     result = api('connect', {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
@@ -201,6 +201,7 @@ def check_dns_overlap(api, folder, baseline):
         # The pinned core's DNS timeout is 10s. Give B half that budget after A expires.
         time.sleep(5)
         query = overlap_query('b')
+        deadline_b = time.monotonic() + 10
         b.sendto(query, target)
         port_b, id_b = wait_for(lambda: received('b'))
         assert port_b == port_a and id_b != id_a, 'Expected two IDs on one upstream UDP socket'
@@ -208,14 +209,23 @@ def check_dns_overlap(api, folder, baseline):
         wait_for(expired)
         assert time.monotonic() - start >= 9, 'A failed before its expected DNS deadline'
         (folder / 'release').touch()
-        b.settimeout(5)
+        remaining = deadline_b - time.monotonic()
+        assert remaining > 0, 'B deadline elapsed before receiving the reply'
+        b.settimeout(min(5, remaining))
         try:
             answer, sender = b.recvfrom(4096)
         except socket.timeout as error:
             raise AssertionError('No UDP DNS answer for B after A timed out') from error
+        assert time.monotonic() < deadline_b, 'Reply arrived after B deadline'
         assert sender == target and answer[:2] == query[:2], 'Wrong sender or DNS ID for B'
-        assert answer[2:8] == struct.pack('!HHH', 0x8180, 1, 1), answer.hex()
-        assert answer[12:len(query)] == query[12:] and answer.endswith(socket.inet_aton('198.19.0.2')), answer.hex()
+        assert answer[2:12] == struct.pack('!5H', 0x8180, 1, 1, 0, 0), answer.hex()
+        assert answer[12:len(query)] == query[12:], answer.hex()
+        record = answer[len(query):]
+        owner = b'\xc0\x0c' if record.startswith(b'\xc0\x0c') else query[12:-4]
+        # Allow a rewritten TTL, but require one complete IN A record.
+        assert (record.startswith(owner + query[-4:]) and
+                record[len(owner) + 8:] == struct.pack('!H', 4) + socket.inet_aton('198.19.0.2')), \
+            'Invalid A record for B'
         assert len(receipts.read_text().splitlines()) == 2, 'Unexpected UDP DNS retry'
     assert api('disconnect', {})['state'] == 'disconnected'
     wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
