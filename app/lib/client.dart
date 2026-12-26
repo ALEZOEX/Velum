@@ -939,29 +939,33 @@ class VelumClient extends ChangeNotifier {
       }
     }
 
-    // A changed host needs a fresh identity. Match only a unique remote
-    // label with explicit SNI and otherwise byte-identical Xray settings.
+    // A changed host needs a fresh identity. Providers can reuse labels
+    // across distinct TLS names. Require a unique pair in both snapshots
+    // and otherwise byte-identical Xray settings.
     final moved = <String, Profile>{};
     if (xray && unmatched.isNotEmpty) {
-      Map<String, Profile?> uniqueLabels(Iterable<Profile> rows) {
-        final labels = <String, Profile?>{};
+      Map<(String, String), Profile?> uniqueTargets(Iterable<Profile> rows) {
+        final targets = <(String, String), Profile?>{};
         for (final p in rows) {
           final label = Uri.parse(p.providerUri).fragment;
-          if (label.isEmpty) continue;
-          labels[label] = labels.containsKey(label) ? null : p;
+          final sni = p.sni.toLowerCase();
+          if (label.isEmpty || sni.isEmpty) continue;
+          final key = (label, sni);
+          targets[key] = targets.containsKey(key) ? null : p;
         }
-        return labels;
+        return targets;
       }
 
-      final before = uniqueLabels(profiles.where((p) => p.subscriptionId == id));
-      for (final entry in uniqueLabels(replacements).entries) {
+      final before = uniqueTargets(
+        profiles.where((p) => p.subscriptionId == id),
+      );
+      for (final entry in uniqueTargets(replacements).entries) {
         final p = entry.value;
         final old = before[entry.key];
         if (p == null ||
             old == null ||
             previous.containsKey(p.uri) ||
-            !unmatched.containsKey(old.providerUri) ||
-            p.sni.isEmpty) {
+            !unmatched.containsKey(old.providerUri)) {
           continue;
         }
         final uri = Uri.parse(p.uri);
