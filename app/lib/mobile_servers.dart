@@ -58,6 +58,13 @@ class _MobileServersState extends State<MobileServers> {
   // search in memory only, scoped to the exact selected profile.
   static final _sourceView = Expando<({String query, String sort})>();
 
+  // Switching tabs unmounts the list. Keep filters within the home route
+  // and separate from quick picks and individual subscription routes.
+  ObjectKey? get tabKey =>
+      widget.quickPick || widget.initialSubscriptionId != null
+      ? null
+      : ObjectKey(client);
+
   static const sortOptions = {
     'name': 'По имени',
     'original': 'Исходный порядок',
@@ -70,7 +77,24 @@ class _MobileServersState extends State<MobileServers> {
   void initState() {
     super.initState();
     subscriptionId = widget.initialSubscriptionId;
-    if (subscriptionId != null &&
+    if (tabKey case final key?) {
+      final saved = PageStorage.maybeOf(context)
+          ?.readState(context, identifier: key);
+      if (saved case (
+        query: String text,
+        sort: String order,
+        filter: _Connection connectionFilter,
+        favorites: bool starred,
+        subscriptionId: String? source,
+      )) {
+        search.text = query = text;
+        sort = order;
+        filter = connectionFilter;
+        favorites = starred;
+        subscriptionId = source;
+      }
+    }
+    if (widget.initialSubscriptionId != null &&
         client.subscriptions.any((sub) => sub.id == subscriptionId) &&
         !client.activeProfileMismatch) {
       final selected = client.profiles.elementAtOrNull(client.selected);
@@ -111,6 +135,15 @@ class _MobileServersState extends State<MobileServers> {
 
   void changeView(VoidCallback change) {
     setState(change);
+    if (tabKey case final key?) {
+      PageStorage.maybeOf(context)?.writeState(context, (
+        query: query,
+        sort: sort,
+        filter: filter,
+        favorites: favorites,
+        subscriptionId: subscriptionId,
+      ), identifier: key);
+    }
     // The pinned search field is still accessible hundreds of rows down.
     // Always show the first match when the user changes the list.
     if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
