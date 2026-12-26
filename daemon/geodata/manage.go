@@ -1,12 +1,13 @@
 package geodata
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"time"
 )
 
-// Both the authenticated desktop API and Android JNI expose only catalog IDs.
+// Both the authenticated desktop API and Android JNI select targets by catalog ID.
 // Serialize updates even when JNI creates separate Store handles. Bound
 // inventory scans separately so a stalled download never blocks local reads.
 var (
@@ -26,12 +27,45 @@ type inventoryItem struct {
 // Manage lists local installations when id is empty. A caller that opted in
 // to upgrades can submit the same ID for each installed, updatable entry.
 func Manage(ctx context.Context, dir string, id string) ([]byte, error) {
+	return manage(ctx, dir, id, nil)
+}
+
+// Import installs only the exact current catalog revision, without fetching.
+// Even an empty or malformed file must never select the online update path.
+func Import(ctx context.Context, dir, id string, raw []byte) ([]byte, error) {
+	if id == "" {
+		return nil, ErrUnknown
+	}
+	if len(raw) == 0 {
+		return nil, ErrIntegrity
+	}
+	return manage(ctx, dir, id, raw)
+}
+
+type verifiedFile struct {
+	target Entry
+	raw    []byte
+}
+
+func verifyFile(src source, raw []byte) (*verifiedFile, error) {
+	if !src.validPin() || len(raw) != src.Size {
+		return nil, ErrIntegrity
+	}
+	data := bytes.Clone(raw)
+	if _, err := src.parse(data); err != nil {
+		return nil, err
+	}
+	return &verifiedFile{target: src.Entry, raw: data}, nil
+}
+
+func manage(ctx context.Context, dir, id string, raw []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
+	target, ok := lookup(id)
 	slot := inventorySlot
 	if id != "" {
 		slot = updateSlot
-		if _, ok := Lookup(id); !ok {
+		if !ok {
 			return nil, ErrUnknown
 		}
 	}
@@ -44,14 +78,30 @@ func Manage(ctx context.Context, dir string, id string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Reject bad input before creating a cache or accepting a cache hit.
+	var file *verifiedFile
+	if raw != nil {
+		var err error
+		file, err = verifyFile(target, raw)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	store, err := New(dir)
 	if err != nil {
 		return nil, err
 	}
-	return store.manage(ctx, id, catalog[:], previousCatalog)
+	return store.manageFile(ctx, id, catalog[:], previousCatalog, file)
 }
 
 func (s *Store) manage(ctx context.Context, id string, targets []source, previous history) ([]byte, error) {
+	return s.manageFile(ctx, id, targets, previous, nil)
+}
+
+func (s *Store) manageFile(ctx context.Context, id string, targets []source, previous history, file *verifiedFile) ([]byte, error) {
 	// Complete the cancellable inventory scan before publishing an update.
 	// A timeout scanning an unrelated dataset must not turn a commit into
 	// a reported failure.
@@ -88,7 +138,7 @@ func (s *Store) manage(ctx context.Context, id string, targets []source, previou
 			return nil, ErrUnknown
 		}
 		target := targets[requested]
-		if err := s.update(ctx, target); err != nil {
+		if _, err := s.install(ctx, target, file); err != nil {
 			return nil, err
 		}
 		entries[requested] = installedItem(target.Entry, target.Entry)
