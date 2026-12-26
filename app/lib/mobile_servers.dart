@@ -7,6 +7,7 @@ import 'mobile_actions.dart';
 import 'mobile_probes.dart';
 import 'mobile_profile_qr.dart';
 import 'mobile_profile_info.dart';
+import 'mobile_server_copy.dart';
 
 class MobileServers extends StatefulWidget {
   const MobileServers({
@@ -310,6 +311,11 @@ class _MobileServersState extends State<MobileServers> {
   }
 
   Future<void> edit(Profile profile, String action) async {
+    if (action == 'personalCopy') {
+      FocusScope.of(context).unfocus();
+      await showMobileServerCopy(context, client, profile);
+      return;
+    }
     if (action == 'details') {
       FocusScope.of(context).unfocus();
       final pick = await showProfileInfo(
@@ -639,6 +645,11 @@ class _MobileServersState extends State<MobileServers> {
                                   value: 'details',
                                   child: Text('Параметры сервера'),
                                 ),
+                                if (VlessCopy.fromSubscription(profile) != null)
+                                  const PopupMenuItem(
+                                    value: 'personalCopy',
+                                    child: Text('Создать личную копию'),
+                                  ),
                                 if (profile.tcpProbeSupported)
                                   PopupMenuItem(
                                     enabled: probes.allowed && !probes.running,
