@@ -67,6 +67,11 @@ class AndroidSplitsTest(unittest.TestCase):
     def test_signed_upgrade(self):
         self.check(*self.previous)
 
+    def test_matching_signers_cannot_override_lab_marker(self):
+        with zipfile.ZipFile(self.root / self.args[3], 'a') as archive:
+            archive.writestr('assets/config', b'velum-hy2-lab-ca.pem')
+        self.check(*self.previous, status=1)
+
     def test_previous_requires_both_abis_in_order(self):
         self.check(*self.previous[:-1], status=2)
         self.check('--previous', '', '', status=2)
@@ -82,6 +87,35 @@ class AndroidSplitsTest(unittest.TestCase):
             path.write_text(original.replace(old, replacement))
             self.check(*self.previous, status=status)
             path.write_text(original)
+
+    def test_release_base_must_advance_by_at_least_5000(self):
+        for abi, code in [('arm64-v8a', 17000), ('x86_64', 19000)]:
+            path = self.root / f'old-{abi}.apk.badging'
+            path.write_text(path.read_text().replace(str(code - 5000), str(code)))
+        self.check(*self.previous)
+        for abi, code in [('arm64-v8a', 17000), ('x86_64', 19000)]:
+            path = self.root / f'old-{abi}.apk.badging'
+            original = path.read_text()
+            path.write_text(original.replace(str(code), str(code + 1)))
+            self.check(*self.previous, status=1)
+            path.write_text(original)
+
+    def test_previous_universal_must_match_both_splits(self):
+        args = [*self.previous, '--previous-universal', 'universal.apk']
+        badging = self.root / 'universal.apk.badging'
+        info = ("package: name='app.velum' versionCode='1006' versionName='legacy'\n"
+                "native-code: 'arm64-v8a' 'x86_64'\n")
+        signature = self.root / 'universal.apk.signature'
+        signature.write_text(CERT)
+        badging.write_text(info)
+        self.check(*args)
+        for bad in [info.replace('1006', '22000'), info.replace(" 'x86_64'", '')]:
+            badging.write_text(bad)
+            self.check(*args, status=1)
+        badging.write_text(info)
+        signature.write_text(CERT.replace('ab', 'cd'))
+        self.check(*args, status=1)
+        self.check(*args[:-1], status=2)
 
     def test_wrong_package_or_non_numeric_previous_code(self):
         path = self.root / 'old-x86_64.apk.badging'
