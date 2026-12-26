@@ -144,3 +144,74 @@ func TestTUNGuardReadOnlyAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestTUNGuardSelectionSnapshot(t *testing.T) {
+	s := guardSelection{Session: strings.Repeat("a", 32), Index: 42, Group: 123456}
+	links := []netlink.Link{&netlink.Tuntap{
+		LinkAttrs: netlink.LinkAttrs{Name: "velum0", Alias: "velum:" + s.Session, Index: s.Index, Group: s.Group, Flags: net.FlagUp},
+		Mode:      netlink.TUNTAP_MODE_TUN, NonPersist: true,
+	}}
+	route := tunRoute(netip.MustParsePrefix("0.0.0.0/1"), s.Index, s.Group)
+	rule := tunRule(unix.AF_INET6, linuxTUNRuleStart+1, 0, unix.FR_ACT_UNREACHABLE, s.Group)
+	plan := []tunObject{route, rule}
+	j := tunJournal{Session: s.Session, Mark: s.Group, Objects: plan, Attempt: len(plan), Hash: tunPlanHash(plan)}
+	foreign := tunRule(unix.AF_INET6, linuxTUNRuleStart+1, 0, unix.FR_ACT_UNREACHABLE, s.Group+1)
+	changed := tunSetAttr(route, unix.RTA_OIF, tunU32(uint32(s.Index+1)))
+	for _, tc := range []struct {
+		name string
+		live []tunObject
+		want string
+	}{
+		{"complete", []tunObject{foreign, rule, route}, "selected"},
+		{"last write ahead of mutation", []tunObject{route}, "unconfirmed"},
+		{"duplicate", []tunObject{route, rule, rule}, "unconfirmed"},
+		{"changed route", []tunObject{changed, rule}, "unconfirmed"},
+		{"extra session route", []tunObject{route, rule, changed}, "unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := s.state(&j, links, func() ([]tunObject, error) { return tc.live, nil }, func() (*tunJournal, error) { return &j, nil })
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	dump := func() ([]tunObject, error) { return plan, nil }
+	noDump := func() ([]tunObject, error) {
+		t.Fatal("unexpected route dump")
+		return nil, nil
+	}
+	stable := func() (*tunJournal, error) { return &j, nil }
+	if got := s.state(&j, nil, noDump, stable); got != "stale" {
+		t.Fatalf("missing link: %s", got)
+	}
+	if got := s.state(&j, links, func() ([]tunObject, error) { return plan, unix.EINTR }, stable); got != "unconfirmed" {
+		t.Fatalf("interrupted dump: %s", got)
+	}
+	if got := s.state(&j, links, dump, func() (*tunJournal, error) { return nil, unix.EACCES }); got != "unconfirmed" {
+		t.Fatalf("journal read failure: %s", got)
+	}
+	if got := s.state(nil, nil, noDump, stable); got != "unconfirmed" {
+		t.Fatalf("journal appeared during query: %s", got)
+	}
+	partial := j
+	partial.Attempt--
+	if got := s.state(&partial, links, noDump, stable); got != "unconfirmed" {
+		t.Fatalf("incomplete plan: %s", got)
+	}
+	replaced := j
+	replaced.Session = strings.Repeat("b", 32)
+	if got := s.state(&replaced, links, noDump, stable); got != "unconfirmed" {
+		t.Fatalf("journal replaced while checking stale selection: %s", got)
+	}
+	if got := s.state(&j, links, dump, func() (*tunJournal, error) { return &partial, nil }); got != "unconfirmed" {
+		t.Fatalf("attempt changed during dump: %s", got)
+	}
+	resolver := tunResolverRules(123, s.Group)
+	if guardPlanPresent(&tunJournal{Objects: resolver, Mark: s.Group}, s.Index, resolver) {
+		t.Fatal("resolver-only plan confirmed")
+	}
+	if guardPlanPresent(&j, s.Index+1, plan) {
+		t.Fatal("routes targeting another link confirmed")
+	}
+}
