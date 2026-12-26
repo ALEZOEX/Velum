@@ -1,6 +1,6 @@
 """Offline route observer tests. No SDK, adb, emulator or network access."""
 from collections import Counter
-from contextlib import nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
 from io import BytesIO, StringIO
@@ -91,7 +91,8 @@ class RoutesTest(unittest.TestCase):
             routes.install_geo({name: data})
 
     def test_geo_requires_verified_install(self):
-        args = SimpleNamespace(disposable=True, apk=Path(__file__), ndk=Path('.'), geo_dir=Path('/cache'))
+        args = SimpleNamespace(disposable=True, apk=Path(__file__), ndk=Path('.'), geo_dir=Path('/cache'),
+                               game_geosite=())
         peer = dict(TARGETS=set(), enable_geo=Mock(), route_peer=lambda: nullcontext(Counter))
         with (patch.dict(routes.PREP, guard=Mock(), check_apk=Mock()),
               patch.dict(routes.LAB, adb=Mock(return_value=b'Success\n')),
@@ -129,14 +130,16 @@ class RoutesTest(unittest.TestCase):
             with self.assertRaises(Failure):
                 routes.witness(observed.copy, {key}, blocked, lambda: observed.update(delta))
 
-    def exercise(self, rules, denial=b'RESET\n', leak=False, geo=False, geo_leak=False,
-                 ip_leak=None, isolation=None, tunnels=(b'tun0',)):
+    def exercise(self, rules, denial=b'RESET\n', leak=False, geo=False, geo_leak=None,
+                 ip_leak=None, isolation=None, tunnels=(b'tun0',), games=(), dns_leak=None):
         domains = DOMAINS
         blocked_names = {'sub.route.test'}
         if geo:
             peer = runpy.run_path(str(routes.HERE / 'test-android-route-peer.py'))
             geo = peer['enable_geo']()
+            routes.enable_games(peer, games)
             domains = peer['DOMAINS']
+            blocked_names.update(('cdn.riotgames.com', 'cdn.xbox.com', 'cdn.playstation.com'))
             blocked_names.update(('store.epicgames.com', 'epicgames-download1.akamaized.net'))
         observed = Counter()
 
@@ -144,9 +147,16 @@ class RoutesTest(unittest.TestCase):
             if port == 53:
                 self.assertEqual((protocol, address), ('UDP', '172.28.0.2'))
                 name = next(name for name in domains if routes.dns_query(name, 1)[12:-4] == data[12:-4])
-                if rules and name in blocked_names:
-                    return response(data, None)
                 kind = {1: 'A', 28: 'AAAA'}[int.from_bytes(data[-4:-2], 'big')]
+                if rules and name in blocked_names:
+                    if name == dns_leak:
+                        observed[kind, name] += 1
+                    return response(data, None)
+                if games:
+                    self.assertIn(name, peer['TARGETS'])
+                    key, answer = peer['dns_reply'](data)
+                    observed[key] += 1
+                    return b'DATA\n' + answer
                 observed[kind, name] += 1
                 return response(data, domains[name][int(kind == 'AAAA')])
             if rules and address in SINKS and port == 18080:
@@ -156,7 +166,7 @@ class RoutesTest(unittest.TestCase):
                     (geo and address in ('2.16.21.17', '2001:470:5:5c::17')) or
                     (address in ('198.51.100.10', '2001:db8::10') and b'Host: route.test' not in data))
             if rules and deny:
-                if leak or address == ip_leak or (geo_leak and host == 'store.epicgames.com'):
+                if leak or address == ip_leak or host == geo_leak:
                     observed[protocol, address, port] += 1
                 if isinstance(denial, Exception):
                     raise denial
@@ -167,7 +177,7 @@ class RoutesTest(unittest.TestCase):
         with (patch.object(routes, 'exchange', exchange), redirect_stdout(StringIO()),
               patch.dict(routes.PREP['PEER'], isolation=isolation or Mock()),
               patch.dict(routes.LAB, tunnels=Mock(return_value=tunnels))):
-            routes.traffic(observed.copy, domains, rules, SINKS, geo)
+            routes.traffic(observed.copy, domains, rules, SINKS, geo, games)
         return observed
 
     def test_geo_match_and_lookalike_with_proxy_controls(self):
@@ -183,7 +193,48 @@ class RoutesTest(unittest.TestCase):
             key = ('TCP', address, 18080)
             self.assertEqual((before[key], after[key]), (8, 5))
         with self.assertRaisesRegex(Failure, 'peer counters'):
-            self.exercise(True, geo=True, geo_leak=True)
+            self.exercise(True, geo=True, geo_leak='store.epicgames.com')
+
+    def test_game_selection_requires_cache_and_checks_selected_sha(self):
+        base = ['--disposable', '--apk', 'test.apk', '--ndk', '/ndk']
+        self.assertFalse(routes.parse_args(base).game_geosite)
+        for options in (['--game-geosite', 'riot'], ['--geo-dir', '/tmp', '--game-geosite', 'unknown']):
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                routes.parse_args(base + options)
+        data = b'game'
+        digest = hashlib.sha256(data).hexdigest()
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(routes, 'GEO', {}),
+              patch.dict(routes.GAME_FILES, xbox=(digest, len(data)))):
+            args = routes.parse_args(base + ['--geo-dir', tmp, '--game-geosite', 'xbox'])
+            path = args.geo_dir / (digest + '.json')
+            path.write_bytes(data.upper())
+            with self.assertRaisesRegex(Failure, 'Wrong fixture for geosite:xbox'):
+                routes.geo_files(args.geo_dir, args.game_geosite)
+            path.write_bytes(data)
+            self.assertEqual(routes.geo_files(args.geo_dir, args.game_geosite), {path.name: data})
+
+    def test_game_dns_and_host_block_lookalike_and_earlier_exception(self):
+        games = {'riot': 'riotgames.com', 'xbox': 'xbox.com', 'playstation': 'playstation.com'}
+        self.assertEqual(routes.profile(False, True, games)['settings']['rules'], [])
+        expected = routes.profile(True, True)['settings']['rules']
+        before = self.exercise(False, geo=True, games=games)
+        after = self.exercise(True, geo=True, games=games)
+        for game, domain in games.items():
+            expected.extend([
+                {'type': 'domainExact', 'value': 'allow.' + domain, 'action': 'proxy'},
+                {'type': 'geosite', 'value': game, 'action': 'block'},
+            ])
+            for kind in ('A', 'AAAA'):
+                for prefix in ('fake', 'cdn.', 'allow.'):
+                    key = (kind, prefix + domain)
+                    self.assertEqual((before[key], after[key]), (1, int(prefix != 'cdn.')))
+        self.assertEqual(routes.profile(True, True, games)['settings']['rules'], expected)
+        for outside in DOMAINS['other.test']:
+            key = ('TCP', outside, 18080)
+            self.assertEqual((before[key], after[key]), (8 + 3 * len(games), 5 + 2 * len(games)))
+        for leak in ('geo_leak', 'dns_leak'):
+            with self.assertRaisesRegex(Failure, 'peer counters'):
+                self.exercise(True, geo=True, games=['xbox'], **{leak: 'cdn.xbox.com'})
 
     def test_geoip_country_block_between_adjacent_proxy_controls(self):
         baseline = self.exercise(False)
@@ -274,7 +325,7 @@ class RoutesTest(unittest.TestCase):
     def test_direct_accept_on_blocked_port_fails_even_after_eof(self):
         adb = Mock(return_value=b'Success\n')
         args = SimpleNamespace(disposable=True, apk=Path(__file__), ndk=Path('.'),
-                               geo_dir=None, require_ipv6_direct=True)
+                               geo_dir=None, game_geosite=(), require_ipv6_direct=True)
         blocked = []
 
         def sink(address, isolated, port=18080):
@@ -283,7 +334,8 @@ class RoutesTest(unittest.TestCase):
                 blocked.append(server)
             return nullcontext(server)
 
-        def phase(snapshot, domains, rules, sinks, geo):
+        def phase(snapshot, domains, rules, sinks, geo, games):
+            self.assertFalse(games)
             self.assertFalse(geo)
             self.assertEqual(sinks, SINKS)
             if rules:
