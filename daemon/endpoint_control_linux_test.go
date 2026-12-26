@@ -118,6 +118,50 @@ func TestEndpointConfirmInterfaceDoesNotAdoptChanges(t *testing.T) {
 	}
 }
 
+func TestEndpointRefreshAfterSuspend(t *testing.T) {
+	s, pin := observedEndpoint(t)
+	cmd, original := s.cmd, pin.IP
+	replacement := netip.MustParseAddr("2001:db8::9")
+	calls := 0
+	s.endpointLookup = func(context.Context, string) (endpointAnswer, error) {
+		calls++
+		return endpointAnswer{IPs: []netip.Addr{replacement}, TTL: time.Minute}, nil
+	}
+
+	// Simulate suspend: wall time advances while the monotonic deadline
+	// remains several minutes away. The uplink is initially unavailable.
+	now := time.Now()
+	pin.NextDNS = now.Add(5 * time.Minute)
+	s.observeEndpointAt(t.Context(), now)
+	signature := pin.InterfaceSignature
+	pin.InterfaceSignature = "previous-link"
+	resumed := now.Add(8 * time.Hour)
+	s.observeEndpointAt(t.Context(), resumed)
+	if calls != 0 || !pin.NeedsReconnect {
+		t.Fatalf("unexpected DNS before expiry or while offline: calls=%d status=%v", calls, pin.status())
+	}
+
+	pin.InterfaceSignature = signature
+	s.observeEndpointAt(t.Context(), resumed)
+	if calls != 1 || !pin.NeedsReconnect || len(pin.Answers) != 1 || pin.Answers[0] != replacement {
+		t.Fatalf("stale DNS after resume: calls=%d status=%v", calls, pin.status())
+	}
+	if pin.IP != original || s.endpoint != pin || s.cmd != cmd || !s.tunActive {
+		t.Fatal("refresh replaced the active transport")
+	}
+}
+
+func TestEndpointRefreshAfterClockRollback(t *testing.T) {
+	s, pin := observedEndpoint(t)
+	s.endpointLookup = func(context.Context, string) (endpointAnswer, error) {
+		return endpointAnswer{IPs: []netip.Addr{pin.IP}, TTL: time.Minute}, nil
+	}
+	s.observeEndpointAt(t.Context(), time.Now().Add(-time.Hour))
+	if pin.TTL != time.Minute {
+		t.Fatal("wall clock rollback postponed an overdue monotonic refresh")
+	}
+}
+
 func TestEndpointRefreshPreservesLivePinAndProtection(t *testing.T) {
 	s, pin := observedEndpoint(t)
 	cmd := s.cmd
