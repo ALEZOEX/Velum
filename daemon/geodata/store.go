@@ -23,18 +23,21 @@ var (
 	ErrDownload     = errors.New("geodata download failed")
 )
 
-// Store caches verified source bytes, keyed only by catalog digest. Share one
-// Store per private directory. No background work or persistent handles.
+// Store caches verified source bytes, keyed only by catalog digest.
+// No background work or persistent handles.
 type Store struct {
-	dir     string
-	base    os.FileInfo
-	client  *http.Client
-	updates chan struct{}
+	dir    string
+	base   os.FileInfo
+	client *http.Client
 }
 
 // API requests and connection preparation can open separate Store handles.
 // Hold this only during local I/O. Windows may refuse to replace open files.
 var cacheFiles sync.RWMutex
+
+// Manage gates whole inventory requests, but Store.Update can also be called
+// directly. Serialize the cache check through publication across all handles.
+var installSlot = make(chan struct{}, 1)
 
 // New opens an absolute, private directory, creating only the last component.
 // The caller owns the trusted parent path and its access policy, including
@@ -50,7 +53,7 @@ func New(dir string) (*Store, error) {
 	if err != nil || !base.IsDir() || !private(base) {
 		return nil, ErrCache
 	}
-	return &Store{dir: dir, base: base, client: downloadClient(), updates: make(chan struct{}, 1)}, nil
+	return &Store{dir: dir, base: base, client: downloadClient()}, nil
 }
 
 func (s *Store) safeDir() bool {
@@ -175,12 +178,12 @@ func (s *Store) Update(ctx context.Context, id string) error {
 }
 
 func (s *Store) update(ctx context.Context, src source) error {
-	if s == nil || s.updates == nil {
+	if s == nil || s.base == nil {
 		return ErrCache
 	}
 	select {
-	case s.updates <- struct{}{}:
-		defer func() { <-s.updates }()
+	case installSlot <- struct{}{}:
+		defer func() { <-installSlot }()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
