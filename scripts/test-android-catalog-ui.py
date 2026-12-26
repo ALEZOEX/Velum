@@ -3,13 +3,16 @@
 
 Run python3 -IB scripts/test-android-catalog-ui.py --disposable --apk debug.apk
 --catalog DIR in the isolated API 34 lab described in test-android-preserve.py.
-DIR must contain the two pinned SHA256.json fixtures below. Discard the AVD
-afterwards. Use --corrupt on a separate fresh AVD to check integrity errors.
+DIR contains SHA256.json files for the two default fixtures. With --all-catalog,
+supply all 45 files as SHA256.json or a snapshot's geo/{geoip,geosite}/NAME.json
+tree (DIR points to geo). Discard the AVD afterwards.
+Use --corrupt on a separate fresh AVD to check integrity errors.
 No profiles, VPN, downloads or app data resets are needed.
 """
 import argparse
 import hashlib
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import zipfile
@@ -28,10 +31,35 @@ PINS = {
 }
 
 
-def fixtures(directory):
+def catalog_pins():
+    # Ignore historical revisions. Reject layout changes or partial matches.
+    source = Path(__file__).resolve().parents[1] / 'daemon/geodata/catalog.go'
+    blocks = re.findall(r'^var catalog = \[\.\.\.\]source\{\n(.*?)^\}$',
+                        source.read_text(encoding='utf-8'), re.M | re.S)
+    require(len(blocks) == 1, 'Expected one active geo catalog')
+    pins = {}
+    for line in blocks[0].splitlines():
+        row = re.fullmatch(r'\s*\{Entry\{"((?:geoip|geosite):[a-z][a-z0-9-]*)", Version, '
+                           r'"([0-9a-f]{64})", [0-9]+, [0-9]+\}, [^{}]+\},', line)
+        require(row is not None, 'Unrecognized geo catalog row')
+        name, digest = row.groups()
+        require(name not in pins and digest not in pins.values(), 'Duplicate geo catalog ID or SHA-256')
+        pins[name] = digest
+    require(len(pins) == 45, 'Expected 45 active geo catalog entries')
+    return pins
+
+
+def fixtures(directory, all_catalog=False):
+    pins = catalog_pins() if all_catalog else PINS
+    snapshot = all_catalog and (directory / 'geoip').is_dir()
     files = {}
-    for name, digest in PINS.items():
-        path = directory / (digest + '.json')
+    for name, digest in pins.items():
+        if snapshot:
+            family, key = name.split(':')
+            require(not (directory / family).is_symlink(), 'Expected a local catalog directory')
+            path = directory / family / (key + '.json')
+        else:
+            path = directory / (digest + '.json')
         require(not path.is_symlink() and path.is_file() and path.stat().st_size <= 2**21,
                 'Expected a local catalog file for ' + name)
         data = path.read_bytes()
@@ -77,6 +105,22 @@ def exercise():
     print('PASS 43 missing datasets: Steam available to download and excluded by installed filter', flush=True)
 
 
+def exercise_all():
+    select_status('Установлены')
+    ui('Установлены · найдено 45 из 45')
+    # A bare "ru" also matches geosite:category-ru.
+    for query, title in [('geoip:ru', 'GeoIP · ru'), ('epicgames', 'GeoSite · epicgames'),
+                         ('steam', 'GeoSite · steam')]:
+        tap(control())
+        shell(f'input text {query} && input keyevent ENTER')
+        ui('Установлены · найдено 1 из 45', title, 'Установлен и проверен')
+        tap(ui('Очистить поиск', unique=True))
+        ui('Установлены · найдено 45 из 45')
+    select_status('С ошибками')
+    ui('С ошибками · найдено 0 из 45')
+    print('PASS 45 installed, no errors: verified GeoIP ru, GeoSite epicgames and steam', flush=True)
+
+
 def exercise_corrupt():
     select_status('Установлены')
     ui('Установлены · найдено 1 из 45', 'GeoIP · ru', 'Установлен и проверен')
@@ -92,7 +136,7 @@ def exercise_corrupt():
 
 def run(args):
     require(args.disposable, 'Requires --disposable')
-    files = fixtures(args.catalog)
+    files = fixtures(args.catalog, args.all_catalog)
     apk = args.apk.resolve(strict=True)
     UPGRADE['install'](apk, UPGRADE['version'](apk), replace=False)
     shell("run-as app.velum sh -c 'umask 077; mkdir -p no_backup && mkdir no_backup/geo'")
@@ -105,6 +149,8 @@ def run(args):
     open_catalog()
     if args.corrupt:
         exercise_corrupt()
+    elif args.all_catalog:
+        exercise_all()
     else:
         exercise()
     UPGRADE['guard'](installed=True)
@@ -113,8 +159,11 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
-    parser.add_argument('--corrupt', action='store_true',
-                        help='Seed a damaged Epic Games copy on a fresh disposable AVD')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--all-catalog', action='store_true',
+                      help='Verify and seed all local files pinned by daemon/geodata/catalog.go')
+    mode.add_argument('--corrupt', action='store_true',
+                      help='Seed a damaged Epic Games copy on a fresh disposable AVD')
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--catalog', type=Path, required=True)
     try:

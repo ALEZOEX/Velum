@@ -3,8 +3,9 @@ from argparse import Namespace
 import hashlib
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -21,7 +22,8 @@ class CatalogUITests(unittest.TestCase):
         self.install, self.guard = Mock(), Mock()
         self.enterContext(patch.dict(lab.UPGRADE, install=self.install, guard=self.guard, version=lambda _: 42))
         self.enterContext(patch.object(lab, 'open_catalog'))
-        self.args = Namespace(disposable=True, apk=Path(__file__), catalog=MagicMock(), corrupt=True)
+        self.args = Namespace(disposable=True, apk=Path(__file__), catalog=MagicMock(),
+                              corrupt=True, all_catalog=False)
         self.ip, self.epic = b'["ru"]', b'["epicgames"]'
         pins = {'geoip:ru': hashlib.sha256(self.ip).hexdigest(),
                 'geosite:epicgames': hashlib.sha256(self.epic).hexdigest()}
@@ -50,6 +52,56 @@ class CatalogUITests(unittest.TestCase):
             lab.run(self.args)
         self.install.assert_not_called()
         self.shell.assert_not_called()
+
+    def test_active_catalog_has_expected_pins(self):
+        pins = lab.catalog_pins()
+        self.assertEqual(len(set(pins.values())), 45)
+        self.assertEqual(pins['geosite:steam'],
+                         '2bd04a45e29aa2ce25f568083c6ed85272b354dba0c1a1281a8a5cfa83632d5f')
+        self.assertIn('geoip:ru', pins)
+        self.assertIn('geosite:epicgames', pins)
+
+    def test_all_catalog_validates_last_file_before_seeding_private_cache(self):
+        self.args.all_catalog, self.args.corrupt = True, False
+        root = self.args.catalog = Path(self.enterContext(TemporaryDirectory()))
+        pins = {}
+        for name in lab.catalog_pins():
+            family, key = name.split(':')
+            (root / family).mkdir(exist_ok=True)
+            path = root / family / (key + '.json')
+            path.write_bytes(name.encode())
+            pins[name] = hashlib.sha256(name.encode()).hexdigest()
+        with patch.object(lab, 'catalog_pins', return_value=pins), patch.object(lab, 'exercise_all') as check:
+            path.write_bytes(b'wrong')
+            with self.assertRaisesRegex(Failure, 'Wrong SHA-256 for ' + name):
+                lab.run(self.args)
+            self.install.assert_not_called()
+            self.shell.assert_not_called()
+            path.write_bytes(name.encode())
+            lab.run(self.args)
+        writes = self.shell.call_args_list[1:]
+        self.assertEqual(len(writes), 45)
+        for command, (name, digest) in zip(writes, pins.items()):
+            self.assertIn('run-as app.velum', command.args[0])
+            self.assertIn('set -C; cat >no_backup/geo/' + digest + '.json', command.args[0])
+            self.assertEqual(command.kwargs['data'], name.encode())
+        check.assert_called_once_with()
+        self.guard.assert_called_once_with(installed=True)
+
+    def test_all_catalog_searches_verified_rows_and_clears_before_error_count(self):
+        with patch.object(lab, 'select_status') as status, patch.object(lab, 'ui') as ui, \
+                patch.object(lab, 'control'), patch.object(lab, 'tap'), patch('builtins.print'):
+            lab.exercise_all()
+        self.assertEqual(status.call_args_list, [call('Установлены'), call('С ошибками')])
+        self.assertEqual(self.shell.call_args_list, [
+            call(f'input text {query} && input keyevent ENTER')
+            for query in ('geoip:ru', 'epicgames', 'steam')])
+        total = call('Установлены · найдено 45 из 45')
+        expected = [total]
+        for title in ('GeoIP · ru', 'GeoSite · epicgames', 'GeoSite · steam'):
+            expected.extend([call('Установлены · найдено 1 из 45', title, 'Установлен и проверен'),
+                             call('Очистить поиск', unique=True), total])
+        self.assertEqual(ui.call_args_list, [*expected, call('С ошибками · найдено 0 из 45')])
 
     def test_failed_install_prevents_seeding(self):
         self.install.side_effect = Failure('not a clean AVD')
