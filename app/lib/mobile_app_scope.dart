@@ -13,6 +13,8 @@ class MobileAppScope extends StatefulWidget {
 
 typedef _App = ({String name, String label, String id});
 
+enum _Filter { all, selected, unavailable }
+
 class _MobileAppScopeState extends State<MobileAppScope> {
   static const channel = MethodChannel('app.velum/apps');
   static const choices = {
@@ -45,7 +47,8 @@ class _MobileAppScopeState extends State<MobileAppScope> {
       selected.keys.where((name) => apps[name]?.id != selected[name]);
   String? mode;
   final searchField = TextEditingController();
-  bool onlySelected = false;
+  var filter = _Filter.all;
+  bool get onlySelected => filter == _Filter.selected;
   String? error;
   bool loading = false;
   bool needsRefresh = false;
@@ -114,6 +117,9 @@ class _MobileAppScopeState extends State<MobileAppScope> {
           drafts[mode]?.addAll(savedSelection);
         }
         apps = inventory;
+        if (filter == _Filter.unavailable && unavailable.isEmpty) {
+          filter = _Filter.all;
+        }
         needsRefresh = false;
         loading = false;
       });
@@ -188,7 +194,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     if (mounted && discard == true) Navigator.pop(context);
   }
 
-  void updateFilter({bool? onlyChecked, bool clearSearch = false}) {
+  void updateFilter({_Filter? show, bool clearSearch = false}) {
     // Keep the search and first results in view, even when the policy
     // explanation takes up most of a short screen.
     final top = settings.currentContext?.size?.height;
@@ -199,7 +205,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     }
     setState(() {
       if (clearSearch) searchField.clear();
-      if (onlyChecked != null) onlySelected = onlyChecked;
+      if (show != null) filter = show;
     });
   }
 
@@ -235,7 +241,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                 : (value) => setState(() {
                     if (mode != value) {
                       searchField.clear();
-                      onlySelected = false;
+                      filter = _Filter.all;
                     }
                     mode = value;
                     if (!needsRefresh) error = null;
@@ -433,8 +439,10 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     final enabled = !saving && (selected.isNotEmpty || onlySelected);
     final count = 'Выбрано ${selected.length} из $limit';
     final hiddenCount = 'Скрыто выбранных приложений — $hidden';
-    void toggle() =>
-        updateFilter(onlyChecked: !onlySelected, clearSearch: true);
+    void toggle() => updateFilter(
+      show: onlySelected ? _Filter.all : _Filter.selected,
+      clearSearch: true,
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Column(
@@ -486,6 +494,22 @@ class _MobileAppScopeState extends State<MobileAppScope> {
             if (hidden > 0)
               Semantics(liveRegion: true, child: Text(hiddenCount)),
           ],
+          if (hasStale)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilterChip(
+                label: Text(
+                  'Изменились или недоступны (${unavailable.length})',
+                ),
+                selected: filter == _Filter.unavailable,
+                onSelected: saving
+                    ? null
+                    : (value) => updateFilter(
+                        show: value ? _Filter.unavailable : _Filter.all,
+                        clearSearch: true,
+                      ),
+              ),
+            ),
           if (matches.isNotEmpty && !hasStale)
             groupActions(matches, hidden, compact),
           if (selected.length >= limit)
@@ -493,7 +517,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
               'Чтобы выбрать другое приложение, сначала снимите одну отметку.',
             ),
           const Divider(),
-          if (matches.isEmpty && !hasStale) ...[
+          if (matches.isEmpty && (!hasStale || hidden == selected.length)) ...[
             Text(
               apps.isEmpty
                   ? 'Нет доступных приложений'
@@ -505,7 +529,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
               TextButton(
                 onPressed: saving
                     ? null
-                    : () => updateFilter(onlyChecked: false, clearSearch: true),
+                    : () => updateFilter(show: _Filter.all, clearSearch: true),
                 child: const Text('Сбросить фильтры'),
               ),
           ],
@@ -540,8 +564,15 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     final search = searchField.text.trim().toLowerCase();
     final visible = <_App>[];
     final stale = unavailable.toSet();
-    var hidden = 0;
-    if (filtered) {
+    final staleMatches = stale
+        .where(
+          (name) =>
+              name.toLowerCase().contains(search) ||
+              (apps[name]?.label.toLowerCase().contains(search) ?? false),
+        )
+        .toList();
+    var hidden = stale.length - staleMatches.length;
+    if (filtered && filter != _Filter.unavailable) {
       for (final app in apps.values) {
         if (stale.contains(app.name)) continue;
         final checked = selected.containsKey(app.name);
@@ -578,17 +609,23 @@ class _MobileAppScopeState extends State<MobileAppScope> {
           SliverToBoxAdapter(
             child: appFilters(hidden, visible, hasStale: stale.isNotEmpty),
           ),
-          if (stale.isNotEmpty)
+          if (staleMatches.isNotEmpty)
             SliverList.list(
               children: [
-                for (final name in stale)
+                for (final name in staleMatches)
                   ListTile(
                     title: const Text('Приложение изменилось или недоступно'),
                     subtitle: Text(name),
                     trailing: IconButton(
                       tooltip: 'Снять отметку',
                       icon: const Icon(Icons.close),
-                      onPressed: () => setState(() => selected.remove(name)),
+                      onPressed: () => setState(() {
+                        selected.remove(name);
+                        if (filter == _Filter.unavailable &&
+                            unavailable.isEmpty) {
+                          filter = _Filter.all;
+                        }
+                      }),
                     ),
                   ),
               ],
@@ -608,7 +645,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     final warning =
         error ??
         (unavailable.isNotEmpty
-            ? 'Снимите отметки с изменившихся или недоступных приложений в начале списка.'
+            ? 'Снимите отметки с изменившихся или недоступных приложений.'
             : null);
     return PopScope(
       canPop: !saving && !changed,
