@@ -125,10 +125,13 @@ void main() {
     await mount(tester);
     expect(find.text('Серверы · 1'), findsOneWidget);
     expect(find.text(summary), findsOneWidget);
+    expect(find.textContaining('формата подписки и User-Agent'), findsNothing);
+    await tap(tester, find.text('Как считается число серверов'));
     expect(
       find.textContaining('формата подписки и User-Agent'),
       findsOneWidget,
     );
+    await tap(tester, find.text('Как считается число серверов'));
     expect(client.updates, isEmpty);
     expect(find.textContaining('private-token'), findsNothing);
     await tap(tester, refresh);

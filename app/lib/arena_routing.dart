@@ -227,7 +227,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                   RoutePreset.list => Icons.playlist_add,
                 }),
                 title: Text(item.title),
-                subtitle: Text(item.hint),
+                subtitle: Text(item.summary),
                 onTap: () => Navigator.pop(ctx, item),
               ),
           ],
