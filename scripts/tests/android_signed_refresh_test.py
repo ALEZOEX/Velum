@@ -18,6 +18,7 @@ OLD = (b"package: name='app.velum' versionCode='19000' versionName='0.1.0-alpha.
        b"native-code: 'x86_64'\n")
 NEW = OLD.replace(b'19000', b'19001').replace(b'preview.1', b'preview.2')
 NEXT = NEW.replace(b'19001', b'19002').replace(b'preview.2', b'preview.3')
+FOURTH = NEXT.replace(b'19002', b'19003').replace(b'preview.3', b'preview.4')
 
 
 class SignedRefreshTests(unittest.TestCase):
@@ -44,10 +45,15 @@ class SignedRefreshTests(unittest.TestCase):
     def test_preview_cli_pins_adjacent_releases(self):
         parser = lab.refresh_parser()
         base = ['--disposable', '--previous', str(self.args.previous), '--apk', str(self.args.apk)]
-        for flags, previous, current, code in [([], OLD, NEW, 19000), (['--preview', '3'], NEW, NEXT, 19001)]:
+        pairs = [
+            ([], OLD, NEW, 19000),
+            (['--preview', '3'], NEW, NEXT, 19001),
+            (['--preview', '4'], NEXT, FOURTH, 19002),
+        ]
+        for flags, previous, current, code in pairs:
             args = parser.parse_args(base + flags)
-            for before, after in [(OLD, NEXT), (OLD, NEW), (NEW, NEXT),
-                                  (previous.replace(str(code).encode(), b'19002'), current),
+            for before, after in [(OLD, NEXT), (OLD, NEW), (NEW, NEXT), (NEW, FOURTH), (NEXT, FOURTH),
+                                  (previous.replace(str(code).encode(), b'24000'), current),
                                   (previous, current.replace(str(code + 1).encode(), b'24000'))]:
                 self.tools.side_effect = [before, CERT, after, CERT]
                 self.events.reset_mock()
@@ -61,11 +67,19 @@ class SignedRefreshTests(unittest.TestCase):
                             lab.run(args)
                         self.events.install.assert_not_called()
 
+    def test_preview_four_rejects_changed_signer_before_install(self):
+        self.args.preview = 4
+        self.tools.side_effect = [NEXT, CERT, FOURTH, CERT.replace(b'ab', b'cd')]
+        with self.assertRaisesRegex(Failure, 'Signing certificate mismatch'):
+            lab.run(self.args)
+        self.events.install.assert_not_called()
+
     def test_rejects_invalid_preview_options(self):
         parser = lab.refresh_parser()
         base = ['--disposable', '--previous', 'old.apk', '--apk', 'new.apk']
-        for flags in (['--prev', '3'], ['--preview'], ['--preview', '2'], ['--preview', '4'],
-                      ['--preview', '03'], ['--preview', '3', '--preview', '3']):
+        for flags in (['--prev', '3'], ['--preview'], ['--preview', '2'], ['--preview', '5'],
+                      ['--preview', '04'],
+                      ['--preview', '4', '--preview', '3'], ['--preview', '03'], ['--preview', '3', '--preview', '3']):
             with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit) as error:
                 parser.parse_args(base + flags)
             self.assertEqual(error.exception.code, 2)
