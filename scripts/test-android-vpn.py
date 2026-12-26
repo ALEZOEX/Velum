@@ -408,6 +408,37 @@ def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False):
     probe('WIFI', 'wlan0')
 
 
+def vision_state(uri):
+    # Both Flutter's selection and the service's restart request must survive.
+    # Never include either private document in diagnostics.
+    store = json.loads(shell('run-as app.velum cat no_backup/profiles.json'))
+    session = json.loads(shell('run-as app.velum cat no_backup/vpn-session.json'))
+    index = store['selected']
+    require(type(index) is int and 0 <= index < len(store['profiles'])
+            and store['profiles'][index]['uri'] == uri, 'Vision selection was not preserved')
+    require(session['uri'] == uri, 'Unexpected VPN restart profile')
+    network = uplinks().get('VPN')
+    devices = tunnels()
+    require(network and len(devices) == 1, 'Expected one active Vision VPN')
+    return network, devices, session
+
+
+def exercise_vision(uri, nonce):
+    switch('Vision')
+    active('Vision')
+    original = vision_state(uri)
+    for rejected in (False, True):
+        if rejected:
+            switch('Rejected')
+            active('Vision', 'Настройки сервера отклонены ядром.')
+        # Unique names prevent either Android or the core from answering
+        # from a previous lookup. Only the Vision peer can resolve them.
+        for address in (IPV4, IPV6, secrets.token_hex(8) + '.vision.test'):
+            http(address, nonce)
+        require(vision_state(uri) == original, 'Vision VPN or restart request changed')
+    print('PASS Vision selection, restart request, VPN, dual-stack HTTP and DNS after rejection', flush=True)
+
+
 def exercise_hy2(lab, vision_nonce, *, cellular=False):
     ca, control, expected = lab
     original = tunnels()
@@ -553,10 +584,10 @@ def exercise(vision, nonce, wifi, cellular, lab, xhttp=False, *, hy2_cellular=Fa
     if wifi:
         restore_wifi()
     if vision:
-        switch('Vision')
-        active('Vision')
-        for address in (IPV4, IPV6):
-            http(address, nonce)
+        exercise_vision(vision, nonce)
+        if lab and not cellular:
+            # Let the rejection snackbar uncover the Servers tab.
+            time.sleep(4)
     if cellular and not xhttp:
         cellular_cycle(nonce)
     if lab:
@@ -574,6 +605,8 @@ def exercise(vision, nonce, wifi, cellular, lab, xhttp=False, *, hy2_cellular=Fa
 def run(args):
     isolation()
     payload, nonce, lab = profiles(args.transports, args.hy2, args.xhttp)
+    vision = next((row['uri'] for row in json.loads(payload)['profiles'] if row['name'] == 'Vision'), None)
+    require(bool(vision) == bool(args.transports), 'Missing Vision fixture')
     with zipfile.ZipFile(args.apk) as apk:
         require('assets/flutter_assets/kernel_blob.bin' in apk.namelist(),
                 'Expected a Flutter debug APK')
@@ -596,7 +629,7 @@ def run(args):
         shell("run-as app.velum sh -c 'mkdir -p no_backup && cat >no_backup/profiles.json'",
               data=payload)
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
-        exercise(args.transports is not None, nonce, args.wifi_cycle, args.cellular_cycle, lab,
+        exercise(vision, nonce, args.wifi_cycle, args.cellular_cycle, lab,
                  xhttp=args.xhttp is not None, hy2_cellular=getattr(args, 'hy2_cellular_cycle', False))
     finally:
         emulator()

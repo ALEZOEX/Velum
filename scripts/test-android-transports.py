@@ -11,6 +11,8 @@ import re
 import secrets
 import signal
 import socket
+import socketserver
+import struct
 import subprocess
 import sys
 import tempfile
@@ -100,21 +102,51 @@ class Origin(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def vision_dns_reply(data):
+    # Only random labels from the Vision probes. No recursion or forwarding.
+    match = re.match(rb'\x10[0-9a-f]{16}\x06vision\x04test\x00', data[12:], re.I)
+    if not match or len(data) < 12 + match.end() + 4:
+        return None
+    ident, flags, questions, answers, authority, _ = struct.unpack_from('!6H', data)
+    end = 12 + match.end()
+    kind, qclass = struct.unpack_from('!HH', data, end)
+    if flags & 0xf800 or (questions, answers, authority, qclass) != (1, 0, 0, 1) or kind not in (1, 28):
+        return None
+    address = socket.inet_aton(IPV4) if kind == 1 else socket.inet_pton(socket.AF_INET6, IPV6)
+    header = struct.pack('!6H', ident, 0x8480 | (flags & 0x0100), 1, 1, 0, 0)
+    answer = struct.pack('!HHHIH', 0xc00c, kind, 1, 0, len(address)) + address
+    return header + data[12:end + 4] + answer
+
+
+class VisionDNS(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        reply = vision_dns_reply(data)
+        if reply is not None:
+            sock.sendto(reply, self.client_address)
+            print('DNS fixture answered vision', flush=True)
+
+
 @contextmanager
-def origin(transport, nonce):
-    with http.server.ThreadingHTTPServer((LOCAL, 0), Origin) as server:
-        server.nonce = nonce.encode('ascii')
-        server.transport = transport
+def serve(server):
+    with server:
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield server.server_port
+            yield server.server_address[1]
         finally:
             server.shutdown()
             worker.join()
 
 
-def server_config(inbounds, vision_port, hy2_port):
+def origin(transport, nonce):
+    server = http.server.ThreadingHTTPServer((LOCAL, 0), Origin)
+    server.nonce = nonce.encode('ascii')
+    server.transport = transport
+    return serve(server)
+
+
+def server_config(inbounds, vision_port, hy2_port, dns_port=None):
     # Distinct responses prevent a surviving Vision tunnel from proving HY2.
     rules = [
         {'inbound': [transport], 'network': 'tcp', 'port': HTTP_PORT,
@@ -122,6 +154,10 @@ def server_config(inbounds, vision_port, hy2_port):
          'override_address': LOCAL, 'override_port': port}
         for transport, port in [('vision', vision_port), ('hy2', hy2_port)]
     ]
+    if dns_port is not None:
+        rules.append({'inbound': ['vision'], 'network': 'udp', 'ip_cidr': ['192.0.2.53/32'],
+                      'port': 53, 'action': 'route', 'outbound': 'origin',
+                      'override_address': LOCAL, 'override_port': dns_port})
     return {'inbounds': inbounds, 'outbounds': [{'type': 'direct', 'tag': 'origin'}],
             'route': {'rules': rules + [{'action': 'reject'}]}}
 
@@ -232,8 +268,9 @@ def main():
         folder = Path(tmp)
         output = parent / args.profiles.name if args.profiles else folder / 'self-test.json'
         profiles, inbounds = credentials(core, folder, args.nonce)
-        with origin('vision', args.nonce) as vision_port, origin('hy2', profiles['hy2_nonce']) as hy2_port:
-            config = server_config(inbounds, vision_port, hy2_port)
+        with origin('vision', args.nonce) as vision_port, origin('hy2', profiles['hy2_nonce']) as hy2_port, \
+                serve(socketserver.UDPServer((LOCAL, 0), VisionDNS)) as dns_port:
+            config = server_config(inbounds, vision_port, hy2_port, dns_port)
             with engine(core, folder, 'server', config, VISION) as server, publish(folder, output, profiles):
                 print('READY Hysteria2 and VLESS Reality/Vision', flush=True)
                 if args.self_test:
