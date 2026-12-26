@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'subscription_agent.dart';
@@ -52,6 +53,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
   String? _error;
   bool _fetching = false;
   bool _saving = false;
+  bool _copying = false;
+  String? _copyFeedback;
   int _revision = 0;
 
   @override
@@ -104,6 +107,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
         return;
       }
       _review = result;
+      _copyFeedback = null;
     } catch (error) {
       if (revision == _revision) {
         _error = error is FormatException
@@ -116,6 +120,40 @@ class _ReviewDialogState extends State<_ReviewDialog> {
         if (revision == _revision) _revealFeedback();
       }
     }
+  }
+
+  // Share only fixed labels and numeric counters with the clipboard.
+  String _counters(SubscriptionReview review) =>
+      'Ранее — ${review.current} · Получено — ${review.received}\n'
+      'К импорту — ${review.imported} · Дубликаты — ${review.duplicates}\n'
+      'С SNI — ${review.withSni}\n'
+      'TCP — ${review.tcp} · XHTTP — ${review.xhttp}';
+
+  Future<void> _copy(SubscriptionReview review) async {
+    if (_copying ||
+        _saving ||
+        review != _review ||
+        !ModalRoute.of(context)!.isCurrent) {
+      return;
+    }
+    setState(() => _copying = true);
+    String message;
+    try {
+      await Clipboard.setData(
+        ClipboardData(
+          text:
+              'Velum · Проверка подписки без сохранения\n${_counters(review)}',
+        ),
+      );
+      message = 'Сводка скопирована';
+    } catch (_) {
+      message = 'Не удалось скопировать сводку';
+    }
+    if (!mounted) return;
+    setState(() {
+      _copying = false;
+      if (review == _review) _copyFeedback = message;
+    });
   }
 
   Future<void> _apply(SubscriptionReview review) async {
@@ -221,10 +259,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                     key: _feedbackKey,
                     liveRegion: true,
                     child: Text(
-                      'Ранее — ${review.current} · Получено — ${review.received}\n'
-                      'К импорту — ${review.imported} · Дубликаты — ${review.duplicates}\n'
-                      'С SNI — ${review.withSni}\n'
-                      'TCP — ${review.tcp} · XHTTP — ${review.xhttp}\n'
+                      '${_counters(review)}\n'
                       'Формат — ${review.format.label}',
                     ),
                   ),
@@ -238,6 +273,14 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                       'Новый User-Agent сохранится для следующих обновлений.',
                       style: warning,
                     ),
+                  ElevatedButton.icon(
+                    style: buttonStyle,
+                    onPressed: _copying || _saving ? null : () => _copy(review),
+                    icon: const Icon(Icons.copy),
+                    label: const Text('Скопировать сводку проверки'),
+                  ),
+                  if (_copyFeedback != null)
+                    Semantics(liveRegion: true, child: Text(_copyFeedback!)),
                   FilledButton(
                     style: buttonStyle,
                     onPressed: _saving ? null : () => _apply(review),
