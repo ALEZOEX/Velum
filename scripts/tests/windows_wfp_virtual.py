@@ -125,8 +125,13 @@ def witness(nonce, family):
 
 
 def exercise(temp, directory, before, nonce):
-    core = temp / 'velum-windows-runtime/sing-box.exe'
+    core = temp / 'sing-box-wfp-lab.exe'
     probe = temp / 'velum-wfp-probe.exe'
+    # Never run the normal system-stack binary in this test. It may add a
+    # persistent inbound Windows Firewall exception when starting the TUN.
+    build = subprocess.check_output(['go', 'version', '-m', core], text=True, timeout=15)
+    require(any(line.split() == ['=>', './velum-wfp-lab-tun', '(devel)'] for line in build.splitlines()),
+            'The Windows lab requires a core with firewall autoconfiguration disabled')
     version = subprocess.check_output([core, 'version', '--name'], text=True, timeout=10)
     require(version.strip() == '1.12.12', 'Unexpected sing-box version')
     with witness(nonce, 4) as port4, witness(nonce, 6) as port6:
@@ -152,10 +157,24 @@ def exercise(temp, directory, before, nonce):
                     'Lost Wintun fixture during probe')
 
 
+def check_no_firewall_exceptions():
+    # Do not adopt or delete even an exact name match. The disposable VM
+    # is the cleanup boundary if an unexpected persistent rule is observed.
+    safe = runtime.powershell(r"""
+        $found = foreach ($store in @('PersistentStore', 'ActiveStore')) {
+            Get-NetFirewallApplicationFilter -PolicyStore $store |
+                Where-Object { $_.Program -like '*\sing-box-wfp-lab.exe' }
+        }
+        (!$found) | ConvertTo-Json
+    """)
+    require(safe is True, 'Unexpected firewall policy for the WFP lab core')
+
+
 def run():
     require(os.getenv('GITHUB_JOB') == 'wfp' and os.getenv('VELUM_WFP_TEST_VM') == 'disposable-hosted',
             'Requires the hosted wfp job and explicit VM approval')
     runtime.check_vm()
+    check_no_firewall_exceptions()
     temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
     before = runtime.snapshot(ADAPTER)
     baseline(before)
@@ -163,6 +182,7 @@ def run():
         with tempfile.TemporaryDirectory(dir=temp) as directory:
             exercise(temp, Path(directory), before, secrets.token_hex(16))
     finally:
+        check_no_firewall_exceptions()
         deadline = time.monotonic() + 45
         while runtime.snapshot(ADAPTER) != before:
             require(time.monotonic() < deadline, 'Routes, DNS or adapter did not return to baseline')

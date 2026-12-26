@@ -166,6 +166,7 @@ class PackageTest(unittest.TestCase):
 
     def test_incompatible_core_or_executable_is_rejected(self):
         for target, name, data, error in (
+            ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n=>\t./velum-wfp-lab-tun\t(devel)\t\n', 'WFP lab core'),
             ('linux', 'sing-box', ELF + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n' + FD, 'with_wireguard'),
             ('linux', 'sing-box', ELF + CORE + TAGS + b'\n', 'FD adapter'),
             ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n' + FD, 'FD adapter'),

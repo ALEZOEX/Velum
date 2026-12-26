@@ -57,36 +57,48 @@ def linux_fd_adapter(box):
     subprocess.run(['gofmt', '-w', 'option/tun.go', 'protocol/tun/inbound.go'], cwd=box, check=True)
 
 
+def patched_module(box, env, source, name, apply):
+    # Keep a version-specific, relative replacement in Go build info, without
+    # leaking temporary paths. A different selected version must fail the build.
+    module, version = source['MODULE'], source['VERSION']
+    copy = verified_copy(box, name, module, version, source['CHECKSUM'])
+    source[apply](copy)
+    subprocess.run(['go', 'mod', 'edit', f'-replace={module}@{version}=./{name}'],
+                   cwd=box, check=True, env=env)
+    selected = json.loads(subprocess.check_output(
+        ['go', 'list', '-mod=readonly', '-m', '-json', module], cwd=box, env=env))
+    if selected['Version'] != version or selected.get('Replace', {}).get('Path') != './' + name:
+        raise SystemExit(f'Pinned {module} replacement not selected')
+    return copy
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', choices=['linux', 'windows'], required=True)
+    parser.add_argument('--wfp-lab', action='store_true',
+                        help='Build only the isolated Windows fixture without automatic firewall changes')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--output', type=Path)
     action.add_argument('--test', action='store_true', help='Only run the native address reuse regression')
     args = parser.parse_args()
     windows = args.target == 'windows'
+    if args.wfp_lab and (not windows or not args.output or args.output.name != 'sing-box-wfp-lab.exe'):
+        parser.error('--wfp-lab requires --target windows and an explicit sing-box-wfp-lab.exe output')
     output = (args.output or ROOT / 'bin' / ('sing-box.exe' if windows else 'sing-box')).absolute()
     env = dict(ENV, GOOS=args.target)
     with tempfile.TemporaryDirectory(prefix='velum-core-') as tmp:
         box = verified_copy(Path(tmp), 'sing-box', BOX, VERSION, CHECKSUM)
         if not windows:
             linux_fd_adapter(box)
-        # Keep the relative replacement in Go build info, without temporary
-        # paths. A different selected version must not silently skip the fix.
-        module, version = WG['MODULE'], WG['VERSION']
-        wg = verified_copy(box, 'velum-wireguard-go', module, version, WG['CHECKSUM'])
-        WG['patch_wireguard'](wg)
-        subprocess.run(['go', 'mod', 'edit', f'-replace={module}@{version}=./{wg.name}'],
-                       cwd=box, check=True, env=env)
-        selected = json.loads(subprocess.check_output(
-            ['go', 'list', '-mod=readonly', '-m', '-json', module], cwd=box, env=env))
-        if selected['Version'] != version or selected.get('Replace', {}).get('Path') != './' + wg.name:
-            raise SystemExit('Pinned WireGuard replacement not selected')
+        wg = patched_module(box, env, WG, 'velum-wireguard-go', 'patch_wireguard')
+        if args.wfp_lab:
+            tun = runpy.run_path(str(ROOT / 'scripts/windows_tun_compat.py'))
+            patched_module(box, env, tun, 'velum-wfp-lab-tun', 'patch_windows_tun')
         if args.test:
             shutil.copyfile(ROOT / 'scripts/testdata/wireguard_addr_test.go',
                             wg / 'conn/velum_addr_test.go')
             subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
-                            '^TestVelumPooledDestination$', module + '/conn'],
+                            '^TestVelumPooledDestination$', WG['MODULE'] + '/conn'],
                            cwd=box, env=env, check=True)
             return
         output.parent.mkdir(parents=True, exist_ok=True)

@@ -64,7 +64,7 @@ jobs:
     name: Windows x64 / isolated WFP probe
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       CGO_ENABLED: '0'
       GOMAXPROCS: '2'
@@ -94,13 +94,16 @@ jobs:
         with:
           go-version: '1.27.3'
           cache-dependency-path: daemon/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Build only the tagged lab executable and a separate control
         id: build_wfp
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
           $control = Join-Path $env:RUNNER_TEMP 'velum-wfp-control.exe'
           if ((Test-Path $probe) -or (Test-Path $control)) { throw 'Occupied WFP lab path' }
-          go test -C daemon -c -tags wfp_lab -o $probe ./internal/wfp
+          go test -C daemon -c -tags 'wfp_lab,wfp_virtual_lab' -o $probe ./internal/wfp
           if ($LASTEXITCODE -ne 0) { throw 'WFP test build failed' }
           Copy-Item -LiteralPath $probe -Destination $control -ErrorAction Stop
       - name: Verify new and established sockets on both loopbacks across owner death
@@ -173,4 +176,28 @@ jobs:
         with:
           name: windows-wfp-lab
           path: ${{ runner.temp }}/velum-wfp.json
+          if-no-files-found: error
+      - name: Build the Wintun fixture without a persistent firewall exception
+        run: |
+          $core = Join-Path $env:RUNNER_TEMP 'sing-box-wfp-lab.exe'
+          if (Test-Path -LiteralPath $core) { throw 'Occupied Wintun lab path' }
+          python -IB scripts/build-desktop-core.py --target windows --wfp-lab --output $core
+          if ($LASTEXITCODE -ne 0) { throw 'Windows lab core build failed' }
+          python -IB scripts/tests/windows_tun_compat_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Wintun lab source check failed' }
+          python -IB scripts/tests/windows_wfp_virtual_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Virtual fixture offline checks failed' }
+      - name: Require TCP and UDP over an on-link Wintun peer before, during and after WFP
+        run: |
+          python -uIB scripts/tests/windows_wfp_virtual.py --disposable-ci | Tee-Object -Variable events
+          $receipts = @($events -ceq 'WFP_VIRTUAL_WITNESSED_AND_CLEAN')
+          if ($LASTEXITCODE -ne 0 -or $receipts.Count -ne 1) {
+            throw 'Virtual WFP exchange or cleanup was not confirmed.'
+          }
+          $events | Where-Object { $_ -cmatch '^WFP_VIRTUAL_' } |
+            Set-Content -LiteralPath "$env:RUNNER_TEMP\wfp-virtual-stages.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-wfp-virtual
+          path: ${{ runner.temp }}/wfp-virtual-stages.txt
           if-no-files-found: error

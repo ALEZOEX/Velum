@@ -2,14 +2,34 @@
 from copy import deepcopy
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import windows_wfp_virtual as lab
 
 
 class VirtualTest(unittest.TestCase):
+    def test_existing_or_indeterminate_firewall_exception_refuses_the_run(self):
+        with patch.object(lab.runtime, 'powershell') as query:
+            for value in (False, None, [], 1):
+                query.return_value = value
+                with self.assertRaisesRegex(RuntimeError, 'firewall policy'):
+                    lab.check_no_firewall_exceptions()
+            query.return_value = True
+            lab.check_no_firewall_exceptions()
+            self.assertIn('PersistentStore', query.call_args.args[0])
+            self.assertIn('ActiveStore', query.call_args.args[0])
+
+    def test_refuse_a_stock_core_before_execution(self):
+        with patch.object(lab.subprocess, 'check_output', return_value='dep\tgithub.com/sagernet/sing-tun\tv0.7.3\n') as info:
+            with self.assertRaisesRegex(RuntimeError, 'autoconfiguration disabled'):
+                lab.exercise(Path('vm'), None, None, None)
+            self.assertEqual(info.call_count, 1)
+            self.assertEqual(info.call_args.args[0][:3], ['go', 'version', '-m'])
+
     def setUp(self):
         self.before = {'dns': ['3|2|10.0.0.1'], 'routes': ['3|0.0.0.0/0|10.0.0.1|20|10'],
                        'adapter': [], 'source': []}
@@ -69,10 +89,12 @@ class VirtualTest(unittest.TestCase):
             'RUNNER_TEMP': temp, 'GITHUB_JOB': 'wfp', 'VELUM_WFP_TEST_VM': 'disposable-hosted'
         }, clear=True), patch.object(lab.runtime, 'check_vm'), \
                 patch.object(lab.runtime, 'snapshot', side_effect=[self.before, self.active, self.before]) as snap, \
+                patch.object(lab.runtime, 'powershell', return_value=True) as firewall, \
                 patch.object(lab.time, 'sleep'), patch.object(lab, 'exercise', side_effect=RuntimeError('probe error')):
             with self.assertRaisesRegex(RuntimeError, 'probe error'):
                 lab.run()
             self.assertEqual(snap.call_count, 3)
+            self.assertEqual(firewall.call_count, 2)
             self.assertEqual(list(Path(temp).iterdir()), [])
 
 
