@@ -34,20 +34,7 @@ func TestReviewedSnapshots(t *testing.T) {
 }
 
 func verifySnapshot(root *os.Root, pin source) error {
-	path := filepath.FromSlash(pin.sourcePath())
-	info, err := root.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() != int64(pin.Size) {
-		return ErrIntegrity
-	}
-	file, err := root.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, MaxSize+1))
+	data, err := readSnapshot(root, pin)
 	if err != nil {
 		return err
 	}
@@ -55,7 +42,33 @@ func verifySnapshot(root *os.Root, pin source) error {
 	return err
 }
 
+// A candidate has no known size yet. Bound the read in both cases.
+func readSnapshot(root *os.Root, pin source) ([]byte, error) {
+	path := filepath.FromSlash(pin.sourcePath())
+	info, err := root.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > MaxSize || (pin.Size != 0 && info.Size() != int64(pin.Size)) {
+		return nil, ErrIntegrity
+	}
+	file, err := root.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, MaxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != info.Size() {
+		return nil, ErrIntegrity
+	}
+	return data, nil
+}
+
 func TestSnapshotVerifier(t *testing.T) {
+	t.Run("diff", checkSnapshotDiff)
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)
 	if err != nil {
