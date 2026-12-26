@@ -1226,6 +1226,9 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> saveSettings(Map<String, dynamic> value) async {
+    // A feed update carries a complete routing snapshot. The user can change
+    // it while we validate datasets or wait for an earlier write to finish.
+    final feedBase = value.containsKey('routeFeeds') ? settings : null;
     final routing =
         value.containsKey('rules') ||
         value.containsKey('routeProfile') ||
@@ -1234,6 +1237,11 @@ class VelumClient extends ChangeNotifier {
       await refreshRouteCatalog();
     }
     await _mutate(() {
+      if (feedBase != null && !_sameNetworkSettings(feedBase, settings)) {
+        throw const FormatException(
+          'Настройки изменились. Повторите действие с актуальным профилем.',
+        );
+      }
       final validated = _validateSettings({...settings, ...value});
       if (routing) {
         // A legacy row can survive edits to another rule, but cannot be
