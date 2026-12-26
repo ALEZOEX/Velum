@@ -124,6 +124,38 @@ void main() {
     expect(copies, hasLength(3));
     expect(copies[1], contains('2 из 2 распознанных записей'));
     expect(copies[2], contains('Нет данных о количестве'));
+
+    final declined = sub.copyWith(
+      error:
+          'Обновление получило меньше серверов (2 вместо 188). '
+          'Проверьте ответ подписки.',
+      importSummary: 'Импортировано 188 из 188. Пропущено дублей 0.',
+      declinedReply: const DeclinedReply(
+        received: 188,
+        imported: 2,
+        format: SubscriptionFormat.xray,
+      ),
+    );
+    client.subscriptions[0] = declined;
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    const rejected =
+        'Отклонённый ответ · JSON Xray\n'
+        'Распознано 188 · Дубликаты 186 · К импорту 2';
+    expect(find.text(rejected), findsOneWidget);
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(copies.last, contains(rejected));
+    expect(copies.last, contains('Последний успешный импорт · 188 из 188'));
+    expect(copies.last.toLowerCase(), isNot(contains('private')));
+    expect(
+      declined.copyWith(title: 'New').declinedReply,
+      same(declined.declinedReply),
+    );
+    expect(declined.copyWith(userAgent: 'Other').declinedReply, isNull);
+    expect(declined.copyWith(error: 'HTTP 403').declinedReply, isNull);
   });
 
   testWidgets('failed refresh explains which list is still available', (

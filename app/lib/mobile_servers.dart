@@ -999,11 +999,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   }
 
   String _failureReason(String error) {
-    final shorter = RegExp(
-      r'^(?:Автообновление|Обновление) получило меньше серверов \((\d{1,3} вместо \d{1,3})\)\. Проверьте ответ подписки\.$',
-    ).firstMatch(error);
+    final shorter = DeclinedReply.change(error);
     if (shorter != null) {
-      return 'Серверов в новом ответе меньше (${shorter[1]}). Проверьте ответ подписки.';
+      return 'Серверов в новом ответе меньше (${shorter.after} вместо ${shorter.before}). Проверьте ответ подписки.';
     }
     final code = RegExp(r'^Подписка вернула HTTP (\d{3})\b').firstMatch(error);
     if (code != null) {
@@ -1042,6 +1040,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         _failure(sub.error, count)
       else
         'Ошибка обновления не зарегистрирована.',
+      if (sub.declinedReply case final reply?) reply.summary,
       if (match != null)
         'Последний успешный импорт · ${match[1]} из ${match[2]} распознанных записей. Дублей · ${match[3]}'
       else
@@ -1587,6 +1586,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     _failure(sub.error, count),
                     style: TextStyle(color: colors.error),
                   ),
+                if (sub.declinedReply case final reply?) Text(reply.summary),
                 if (sub.lastUpdated case final updated?)
                   Text(
                     sub.error.isEmpty

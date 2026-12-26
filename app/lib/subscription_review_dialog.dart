@@ -160,12 +160,13 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     }
   }
 
-  // Share only fixed labels and numeric counters with the clipboard.
+  // The format label is an enum, never a provider-supplied Content-Type.
   String _counters(SubscriptionReview review) =>
       'Ранее — ${review.current} · Получено — ${review.received}\n'
       'К импорту — ${review.imported} · Дубликаты — ${review.duplicates}\n'
       'С SNI — ${review.withSni}\n'
-      'TCP — ${review.tcp} · XHTTP — ${review.xhttp}';
+      'TCP — ${review.tcp} · XHTTP — ${review.xhttp}\n'
+      'Формат — ${review.format.label}';
 
   Future<void> _copy(SubscriptionReview review) async {
     if (_copying ||
@@ -297,10 +298,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                   Semantics(
                     key: _feedbackKey,
                     liveRegion: true,
-                    child: Text(
-                      '${_counters(review)}\n'
-                      'Формат — ${review.format.label}',
-                    ),
+                    child: Text(_counters(review)),
                   ),
                   if (review.duplicates > 0)
                     const Text(

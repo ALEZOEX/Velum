@@ -140,7 +140,8 @@ void main() {
           'Ранее — 0 · Получено — 188\n'
           'К импорту — 2 · Дубликаты — 186\n'
           'С SNI — 2\n'
-          'TCP — 1 · XHTTP — 1',
+          'TCP — 1 · XHTTP — 1\n'
+          'Формат — Ссылки',
     ]);
     await tester.tap(find.text('Отмена'));
     await tester.pumpAndSettle();

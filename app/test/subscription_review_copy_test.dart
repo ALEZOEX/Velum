@@ -94,7 +94,8 @@ void main() {
           'Ранее — 2 · Получено — 188\n'
           'К импорту — 185 · Дубликаты — 3\n'
           'С SNI — 180\n'
-          'TCP — 175 · XHTTP — 10',
+          'TCP — 175 · XHTTP — 10\n'
+          'Формат — JSON Xray в Base64',
     ]);
     expect(find.text('Сводка скопирована'), findsNothing);
     pending.complete();

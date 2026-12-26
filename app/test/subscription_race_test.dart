@@ -174,6 +174,104 @@ void main() {
     expect(client.profiles.where((p) => p.subscriptionId != id), hasLength(3));
   });
 
+  test(
+    'a rejected refresh separates duplicates from a short provider reply',
+    () async {
+      final duplicatePairs = List.filled(94, _short).join('\n');
+      final encoded = base64.encode(utf8.encode(duplicatePairs));
+      final requests = <String>[];
+      await expectLater(
+        _serve(
+          encoded,
+          () => client.updateSubscription(id),
+          requests: requests,
+        ),
+        throwsFormatException,
+      );
+      final restored = open();
+      addTearDown(restored.dispose);
+      await restored.initialize();
+      for (final state in [client, restored]) {
+        final sub = state.subscriptions.single;
+        expect(sub.toJson()['declinedReply'], {
+          'received': 188,
+          'imported': 2,
+          'format': 'encodedLinks',
+        });
+        expect(sub.importFormat, SubscriptionFormat.links);
+        expect(
+          sub.importSummary,
+          'Импортировано 188 из 188. Пропущено дублей 0.',
+        );
+        expect(state.profiles, hasLength(188));
+      }
+      expect(requests, hasLength(1));
+      await expectLater(
+        _serve(_short, () => client.updateSubscription(id)),
+        throwsFormatException,
+      );
+      expect(client.subscriptions.single.toJson()['declinedReply'], {
+        'received': 2,
+        'imported': 2,
+        'format': 'links',
+      });
+      await expectLater(
+        _serve('broken', () => client.updateSubscription(id)),
+        throwsFormatException,
+      );
+      expect(
+        client.subscriptions.single.toJson(),
+        isNot(contains('declinedReply')),
+      );
+      expect(client.profiles, hasLength(188));
+      final review = await _serve(
+        _short,
+        () => restored.previewSubscription(restored.subscriptions.single),
+      );
+      await review.apply();
+      expect(
+        restored.subscriptions.single.toJson(),
+        isNot(contains('declinedReply')),
+      );
+      expect(restored.profiles, hasLength(2));
+    },
+  );
+
+  test(
+    'stale or malformed aggregate data never replaces saved profiles',
+    () async {
+      final path = File('${directory.path}/profiles.json');
+      final document = jsonDecode(await path.readAsString()) as Map;
+      final saved = (document['subscriptions'] as List).single as Map;
+      const warning =
+          'Обновление получило меньше серверов (2 вместо 188). '
+          'Проверьте ответ подписки.';
+      const summary = {'received': 188, 'imported': 2, 'format': 'xray'};
+      for (final (error, raw) in [
+        ('', summary),
+        (warning, {...summary, 'format': 'private.invalid'}),
+        (warning, {...summary, 'received': '188'}),
+        (warning, {...summary, 'received': 501}),
+        (warning, {...summary, 'received': 1}),
+        (warning, {...summary, 'imported': 3}),
+        (warning, null),
+      ]) {
+        saved['error'] = error;
+        saved['declinedReply'] = raw;
+        await path.writeAsString(jsonEncode(document));
+        final restored = open();
+        try {
+          await restored.initialize();
+          expect(restored.profiles, hasLength(188));
+          expect(restored.subscriptions.single.error, error);
+          expect(restored.subscriptions.single.declinedReply, isNull);
+        } finally {
+          restored.dispose();
+        }
+      }
+    },
+  );
+
   test('re-importing a shorter feed preserves the saved source and file', () async {
     final source = client.subscriptions.single;
     final path = File('${directory.path}/profiles.json');

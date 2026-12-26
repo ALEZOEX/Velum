@@ -233,6 +233,41 @@ enum SubscriptionFormat {
   final String label;
 }
 
+/// Aggregates of the rejected refresh, separate from the last successful import.
+/// Never persist the declined URLs, headers, server names or payload.
+class DeclinedReply {
+  const DeclinedReply({
+    required this.received,
+    required this.imported,
+    required this.format,
+  });
+
+  final int received;
+  final int imported;
+  final SubscriptionFormat format;
+
+  // Keep old, text-only warnings readable after upgrade. Reject unrelated
+  // errors and inconsistent counters instead of showing a stale summary.
+  static ({int after, int before})? change(Object? error) {
+    if (error is! String) return null;
+    final match = RegExp(
+      r'^(?:Автообновление|Обновление) получило меньше серверов \((\d{1,3}) вместо (\d{1,3})\)\. Проверьте ответ подписки\.$',
+    ).firstMatch(error);
+    if (match == null) return null;
+    return (after: int.parse(match[1]!), before: int.parse(match[2]!));
+  }
+
+  String get summary =>
+      'Отклонённый ответ · ${format.label}\n'
+      'Распознано $received · Дубликаты ${received - imported} · К импорту $imported';
+
+  Map<String, Object> toJson() => {
+    'received': received,
+    'imported': imported,
+    'format': format.name,
+  };
+}
+
 class Subscription {
   const Subscription({
     required this.id,
@@ -247,6 +282,7 @@ class Subscription {
     this.total,
     this.expires,
     this.error = '',
+    this.declinedReply,
     this.importSummary = '',
     this.importFormat,
     this.supportUrl,
@@ -265,6 +301,7 @@ class Subscription {
   final int? total;
   final DateTime? expires;
   final String error;
+  final DeclinedReply? declinedReply;
   final String importSummary;
   final SubscriptionFormat? importFormat;
   final String? supportUrl;
@@ -296,6 +333,7 @@ class Subscription {
     int? total,
     DateTime? expires,
     String? error,
+    DeclinedReply? declinedReply,
     String? importSummary,
     SubscriptionFormat? importFormat,
     String? supportUrl,
@@ -314,6 +352,12 @@ class Subscription {
     total: replaceUserInfo ? total : total ?? this.total,
     expires: replaceUserInfo ? expires : expires ?? this.expires,
     error: error ?? this.error,
+    // A successful fetch clears the error. A later error replaces the entire
+    // attempt. Changing the request identity also invalidates its diagnostics.
+    declinedReply:
+        error == null && (userAgent == null || userAgent == this.userAgent)
+        ? this.declinedReply
+        : declinedReply,
     importSummary: importSummary ?? this.importSummary,
     importFormat: importFormat ?? this.importFormat,
     supportUrl: supportUrl ?? this.supportUrl,
@@ -333,6 +377,7 @@ class Subscription {
     'total': total,
     'expires': expires?.toIso8601String(),
     'error': error,
+    if (declinedReply != null) 'declinedReply': declinedReply!.toJson(),
     if (importFormat != null) 'importFormat': importFormat!.name,
     if (importSummary.isNotEmpty) 'importSummary': importSummary,
     'supportUrl': supportUrl,

@@ -1182,7 +1182,14 @@ class VelumClient extends ChangeNotifier {
             automatic: automatic,
           );
           if (warning != null) {
-            subscriptions[index] = current.copyWith(error: warning);
+            subscriptions[index] = current.copyWith(
+              error: warning,
+              declinedReply: DeclinedReply(
+                received: fetched.received,
+                imported: fetched.profiles.length,
+                format: fetched.subscription.importFormat!,
+              ),
+            );
             return;
           }
           subscriptions[index] = _keepSettings(fetched.subscription, current);
@@ -1774,6 +1781,34 @@ class VelumClient extends ChangeNotifier {
     return clean;
   }
 
+  DeclinedReply? _readDeclinedReply(Object? raw, Object? error) {
+    if (raw case {
+      'received': final int received,
+      'imported': final int imported,
+      'format': final String name,
+    }) {
+      final change = DeclinedReply.change(error);
+      final format = SubscriptionFormat.values
+          .where((f) => f.name == name)
+          .firstOrNull;
+      if (format != null &&
+          change != null &&
+          change.after == imported &&
+          change.before > imported &&
+          change.before <= maxProfiles &&
+          imported > 0 &&
+          imported <= received &&
+          received <= maxProfiles) {
+        return DeclinedReply(
+          received: received,
+          imported: imported,
+          format: format,
+        );
+      }
+    }
+    return null;
+  }
+
   Map<String, dynamic> _validatedDocument(
     dynamic raw, {
     bool retainLegacy = true,
@@ -1872,6 +1907,7 @@ class VelumClient extends ChangeNotifier {
                 )
               : null,
           error: row['error'] is String ? row['error'] as String : '',
+          declinedReply: _readDeclinedReply(row['declinedReply'], row['error']),
           supportUrl: row['supportUrl'] is String
               ? _safeWebUrl(row['supportUrl'] as String)
               : null,

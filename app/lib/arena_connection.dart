@@ -581,6 +581,14 @@ class _ArenaConnectionState extends State<ArenaConnection> {
             ),
           ),
         ),
+      if (subscription.declinedReply case final reply?)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            reply.summary,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
       if (hasLinks || subscription.lastUpdated != null)
         Padding(
           padding: const EdgeInsets.only(top: 12),
