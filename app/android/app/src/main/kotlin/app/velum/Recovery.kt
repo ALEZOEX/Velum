@@ -169,9 +169,13 @@ internal class SocketRoute<T : Any> {
     }
 
     fun startOnNetwork(
-        next: T, current: () -> Boolean, closeActive: () -> Unit,
+        next: T, current: () -> Boolean, verifyLink: () -> Unit, closeActive: () -> Unit,
         start: () -> Boolean, publish: () -> Boolean
     ): Boolean {
+        if (!current()) return false
+        // DNS and preparation may have outlived the candidate link, even
+        // when there is no previous reader after an outage.
+        verifyLink()
         if (!current()) return false
         // Old dials must fail while Go revokes the active platform. Only
         // after that can the new engine bind sockets, including during Start.
@@ -182,6 +186,9 @@ internal class SocketRoute<T : Any> {
         var accepted = false
         try {
             check(start())
+            if (!current()) return false
+            // The loss callback queues behind this worker during native start.
+            verifyLink()
             if (!current()) return false
             check(publish())
             accepted = current()
