@@ -17,50 +17,87 @@ import 'mobile_routing.dart';
 import 'mobile_traffic.dart';
 
 /// The activity can be recreated while Android continues to own the VPN.
-class MobileApp extends StatefulWidget {
+class MobileApp extends StatelessWidget {
   const MobileApp({super.key, this.client});
 
   /// An already initialized client, when provided, is owned by the caller.
   final VelumClient? client;
 
   @override
-  State<MobileApp> createState() => _MobileAppState();
+  Widget build(BuildContext context) =>
+      _MobileSession(key: ObjectKey(client), client: client);
 }
 
-class _MobileAppState extends State<MobileApp> {
+// Changing clients also releases lifecycle callbacks and pending startup work.
+class _MobileSession extends StatefulWidget {
+  const _MobileSession({super.key, required this.client});
+  final VelumClient? client;
+
+  @override
+  State<_MobileSession> createState() => _MobileSessionState();
+}
+
+class _MobileSessionState extends State<_MobileSession> {
   late final AppLifecycleListener lifecycle;
   VelumClient? client;
   bool failed = false;
+  VelumClient? initializing;
+
+  bool get hidden => switch (WidgetsBinding.instance.lifecycleState) {
+    AppLifecycleState.hidden || AppLifecycleState.paused => true,
+    _ => false,
+  };
+
+  void lifecycleChanged(AppLifecycleState state) {
+    final current = client ?? initializing;
+    if (state == AppLifecycleState.resumed) {
+      current?.pauseAndroidStatusPolling(false);
+      client?.refresh();
+    } else if (hidden) {
+      current?.pauseAndroidStatusPolling(true);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    lifecycle = AppLifecycleListener(onResume: () => client?.refresh());
+    lifecycle = AppLifecycleListener(onStateChange: lifecycleChanged);
     client = widget.client;
+    client?.pauseAndroidStatusPolling(hidden);
     if (client == null) unawaited(start());
   }
 
   Future<void> start() async {
     if (failed) setState(() => failed = false);
-    VelumClient? pending;
     try {
-      pending = await createAndroidClient();
-      if (mounted) await pending.initialize();
-      if (mounted) {
-        setState(() => client = pending);
-      } else {
+      final pending = await createAndroidClient();
+      if (!mounted) {
         pending.dispose();
+        return;
       }
+      initializing = pending;
+      pending.pauseAndroidStatusPolling(hidden);
+      await pending.initialize();
+      if (!mounted) return;
+      initializing = null;
+      setState(() => client = pending);
     } catch (_) {
-      pending?.dispose();
-      if (mounted) setState(() => failed = true);
+      if (!mounted) return;
+      initializing?.dispose();
+      initializing = null;
+      setState(() => failed = true);
     }
   }
 
   @override
   void dispose() {
     lifecycle.dispose();
-    if (widget.client == null) client?.dispose();
+    initializing?.dispose();
+    if (widget.client == null) {
+      client?.dispose();
+    } else {
+      client?.pauseAndroidStatusPolling(false);
+    }
     super.dispose();
   }
 

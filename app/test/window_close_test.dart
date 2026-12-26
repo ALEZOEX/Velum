@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tray_manager/src/menu.dart' as tm;
@@ -123,6 +124,34 @@ void main() {
     await client.refresh();
     expect(proxy.actual['mode'], 'manual');
   }
+
+  test('cancelled exit restarts desktop status polling exactly once', () async {
+    daemon.state = 'disconnected';
+    final clock = FakeAsync();
+    // Only virtualize periodic ticks. The fixture still uses temporary files.
+    final timers = clock.run((_) => Zone.current);
+    await runZoned(
+      () async {
+        await client.initialize();
+        await client.prepareForExit();
+        final frozen = daemon.polls;
+        clock.elapse(const Duration(seconds: 3));
+        expect(daemon.polls, frozen);
+        await client.cancelExit();
+        expect(daemon.polls, frozen + 1);
+        for (var tick = 1; tick <= 2; tick++) {
+          clock.elapse(const Duration(seconds: 3));
+          await Future<void>.delayed(Duration.zero);
+          await client.proxyIdle;
+          expect(daemon.polls, frozen + 1 + tick);
+        }
+      },
+      zoneSpecification: ZoneSpecification(
+        createPeriodicTimer: (_, _, _, duration, callback) =>
+            timers.createPeriodicTimer(duration, callback),
+      ),
+    );
+  });
 
   test('only explicit confirmation authorizes native destruction', () async {
     const channel = MethodChannel('velum/window');
