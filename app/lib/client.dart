@@ -317,6 +317,7 @@ class VelumClient extends ChangeNotifier {
   String lastImportSummary = '';
   final Set<String> updatingSubscriptions = {};
   final Set<String> _checkingSubscriptions = {};
+  final Map<String, DateTime> _lastAutoAttempt = {};
   final List<Map<String, dynamic>> logs = [];
   Map<String, dynamic> settings = Map<String, dynamic>.from(defaultSettings);
   Map<String, dynamic> status = {};
@@ -496,10 +497,7 @@ class VelumClient extends ChangeNotifier {
     unawaited(checkGeoUpdates());
     _subscriptionTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       unawaited(checkGeoUpdates());
-      if (_closing || _autoUpdateWork != null) return;
-      _autoUpdateWork = _updateDueSubscriptions().whenComplete(() {
-        _autoUpdateWork = null;
-      });
+      unawaited(checkSubscriptionUpdates());
     });
   }
 
@@ -969,11 +967,17 @@ class VelumClient extends ChangeNotifier {
         source.copyWith(userAgent: agent),
       );
       currentIndex();
-      final count = profiles.where((p) => p.subscriptionId == id).length;
+      // Editing a server can preserve both its ID and the number of profiles.
+      // Favourites and local names are merged separately during replacement.
+      List<(String, String)> contents() => [
+        for (final p in profiles)
+          if (p.subscriptionId == id) (p.id, p.uri),
+      ];
+      final before = contents();
       final transports = result.profiles.map(serverTransport).toList();
       final age = Stopwatch()..start();
       return SubscriptionReview(
-        current: count,
+        current: before.length,
         received: result.received,
         imported: result.profiles.length,
         withSni: result.profiles.where((p) => p.sni.isNotEmpty).length,
@@ -981,24 +985,32 @@ class VelumClient extends ChangeNotifier {
         xhttp: transports.where((t) => t.name == 'XHTTP').length,
         format: result.subscription.importFormat!,
         userAgentChanged: source.userAgent != agent,
-        onApply: () => _mutate(() {
-          // Queue behind edits and refreshes. A removed and re-added source
-          // with the same URL is a different subscription for this purpose.
-          final index = currentIndex();
-          if (age.elapsed > const Duration(minutes: 5) ||
-              profiles.where((p) => p.subscriptionId == id).length != count) {
-            throw const FormatException('Проверьте ответ подписки ещё раз.');
-          }
-          subscriptions[index] = result.subscription;
-          _replaceSubscriptionProfiles(id, result.profiles);
-        }),
+        onApply: () {
+          late final int index;
+          return _mutate(
+            () {
+              subscriptions[index] = result.subscription;
+              _replaceSubscriptionProfiles(id, result.profiles);
+            },
+            validate: () {
+              index = currentIndex();
+              if (age.elapsed > const Duration(minutes: 5) ||
+                  !listEquals(before, contents())) {
+                throw const FormatException('Проверьте ответ подписки ещё раз.');
+              }
+            },
+          );
+        },
       );
     } finally {
       _checkingSubscriptions.remove(id);
     }
   }
 
-  Future<void> updateSubscription(String id) async {
+  Future<void> updateSubscription(String id) =>
+      _refreshSubscription(id, automatic: false);
+
+  Future<void> _refreshSubscription(String id, {required bool automatic}) async {
     if (_closing || updatingSubscriptions.contains(id)) {
       return;
     }
@@ -1018,6 +1030,20 @@ class VelumClient extends ChangeNotifier {
         final index = currentIndex();
         if (index < 0) {
           return;
+        }
+        if (automatic) {
+          final current = subscriptions[index];
+          if (!current.autoUpdate) return;
+          final before = profiles.where((p) => p.subscriptionId == id).length;
+          final after = fetched.profiles.length;
+          // A provider can return an HTTP 200 containing just one group.
+          // Never erase the rest in an unattended refresh.
+          if (after < before) {
+            subscriptions[index] = current.copyWith(
+              error: 'Автообновление получило меньше серверов ($after вместо $before). Проверьте ответ подписки.',
+            );
+            return;
+          }
         }
         subscriptions[index] = _keepSettings(
           fetched.subscription,
@@ -1063,20 +1089,34 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  Future<void> _updateDueSubscriptions() async {
-    if (_closing) {
-      return;
-    }
-    final now = DateTime.now();
+  Future<void> checkSubscriptionUpdates({DateTime? now}) {
+    if (_closing || _disposed) return Future.value();
+    return _autoUpdateWork ??= _updateDueSubscriptions(now ?? DateTime.now())
+        .whenComplete(() => _autoUpdateWork = null);
+  }
+
+  Future<void> _updateDueSubscriptions(DateTime tick) async {
+    // Keep the last successful import date intact. A failed or partial feed
+    // must not be fetched every minute for the rest of the session.
+    final active = {for (final s in subscriptions) if (s.autoUpdate) s.id};
+    _lastAutoAttempt.removeWhere((id, _) => !active.contains(id));
     for (final sub in List<Subscription>.of(subscriptions)) {
-      if (_closing) return;
-      if (sub.autoUpdate &&
-          (sub.lastUpdated == null ||
-              now.difference(sub.lastUpdated!).inMinutes >=
-                  sub.intervalMinutes)) {
-        try {
-          await updateSubscription(sub.id);
-        } catch (_) {}
+      if (_closing || _disposed) return;
+      bool recent(DateTime? t) =>
+          t != null && tick.difference(t).inMinutes < sub.intervalMinutes;
+      if (!sub.autoUpdate ||
+          !subscriptions.contains(sub) ||
+          updatingSubscriptions.contains(sub.id) ||
+          _checkingSubscriptions.contains(sub.id) ||
+          recent(sub.lastUpdated) ||
+          recent(_lastAutoAttempt[sub.id])) {
+        continue;
+      }
+      _lastAutoAttempt[sub.id] = tick;
+      try {
+        await _refreshSubscription(sub.id, automatic: true);
+      } catch (_) {
+        // The per-source error is reported by _refreshSubscription.
       }
     }
   }
@@ -1497,8 +1537,12 @@ class VelumClient extends ChangeNotifier {
     bool allowRecovery = false,
     String? appliedRoute,
     Iterable<Profile> Function()? removing,
+    void Function()? validate,
   }) {
     return _queueWrite(() async {
+      // Check queued preconditions before snapshot/rollback. Rejecting a
+      // stale preview must not recreate every subscription in the document.
+      validate?.call();
       // Serialize with edits and wait for confirmation before removing a
       // private profile from either the UI or profiles.json.
       if (androidVpn && removing != null) {

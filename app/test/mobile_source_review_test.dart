@@ -136,6 +136,26 @@ void main() {
     expect(find.byType(Dialog), findsNothing);
   });
 
+  testWidgets('review old profiles without lastUpdated and identify smaller replies', (
+    tester,
+  ) async {
+    client.profiles.add(
+      Profile('socks5://example.invalid:1080', 'Node', subscriptionId: sub.id),
+    );
+    await mount(tester, sub);
+    expect(review, findsOneWidget);
+    client.subscriptions[0] = sub.copyWith(
+      error: 'Автообновление получило меньше серверов (2 вместо 188). Проверьте ответ подписки.',
+    );
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 вместо 188'), findsOneWidget);
+    expect(find.textContaining('Прежний список сохранён'), findsOneWidget);
+    expect(client.requests, isEmpty);
+    await tap(tester, review);
+    expect(find.byType(Dialog), findsOneWidget);
+  });
+
   testWidgets('offer review after a failure, disable during refresh', (
     tester,
   ) async {

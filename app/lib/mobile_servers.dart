@@ -925,8 +925,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         'Импортировано ${match[1]}. Пропущено дублей ${match[3]}.';
   }
 
-  bool _canReview(Subscription sub) {
-    if (sub.lastUpdated == null && sub.error.isEmpty) return false;
+  bool _canReview(Subscription sub, int count) {
+    // Older backups may contain profiles without a refresh timestamp.
+    if (count == 0 && sub.lastUpdated == null && sub.error.isEmpty) return false;
     final uri = Uri.tryParse(sub.url);
     return uri != null &&
         uri.scheme == 'https' &&
@@ -940,6 +941,12 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   }
 
   String _failureReason(String error) {
+    final shorter = RegExp(
+      r'^Автообновление получило меньше серверов \((\d{1,3} вместо \d{1,3})\)\. Проверьте ответ подписки\.$',
+    ).firstMatch(error);
+    if (shorter != null) {
+      return 'Серверов в новом ответе меньше (${shorter[1]}). Проверьте ответ подписки.';
+    }
     final code = RegExp(r'^Подписка вернула HTTP (\d{3})\b').firstMatch(error);
     if (code != null) {
       return 'Обновление не удалось. Сервер вернул HTTP ${code[1]}.';
@@ -1412,7 +1419,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         final expires = sub.expires?.toLocal();
         final expired = expires?.isAfter(now) == false;
         final updating = client.updatingSubscriptions.contains(sub.id);
-        final canReview = _canReview(sub);
+        final canReview = _canReview(sub, count);
         final used = sub.usedBytes;
         final limit = sub.total;
         return MobileCard(

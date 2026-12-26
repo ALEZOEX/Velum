@@ -93,6 +93,73 @@ void main() {
     id = client.subscriptions.single.id;
   });
 
+  test('a background refresh cannot silently replace 188 profiles with two', () async {
+    await client.configureSubscription(id, autoUpdate: true, intervalMinutes: 45);
+    await client.select(187);
+    await client.toggleFavorite(187);
+    final chosen = client.profiles.last.id;
+    final original = client.subscriptions.single;
+    final due = original.lastUpdated!.add(const Duration(minutes: 45));
+    final requests = <String>[];
+    Future<void> check(int minute) => _serve(
+      _short,
+      () => client.checkSubscriptionUpdates(now: due.add(Duration(minutes: minute))),
+      requests: requests,
+    );
+    await check(-1);
+    expect(requests, isEmpty);
+    await check(0);
+    expect(requests, hasLength(1));
+    expect(client.profiles, hasLength(188));
+    expect(client.profiles[client.selected].id, chosen);
+    expect(client.profiles.last.favorite, isTrue);
+    final held = client.subscriptions.single;
+    expect(held.error, contains('2 вместо 188'));
+    expect(held.lastUpdated, original.lastUpdated);
+    expect(held.importSummary, original.importSummary);
+    final restored = open();
+    addTearDown(restored.dispose);
+    await restored.initialize();
+    expect(restored.profiles, hasLength(188));
+    expect(restored.profiles[restored.selected].id, chosen);
+    expect(restored.subscriptions.single.error, held.error);
+    await check(1);
+    expect(requests, hasLength(1), reason: 'Do not poll every minute after a shorter reply');
+    final review = await _serve(_short, () => client.previewSubscription(held));
+    expect(review.shrinks, isTrue);
+    await review.apply();
+    expect(client.profiles, hasLength(2));
+    expect(client.subscriptions.single.error, isEmpty);
+  });
+
+  test('a full scheduled response can restore two profiles to 188', () async {
+    await _serve(_short, () => client.updateSubscription(id));
+    await client.configureSubscription(id, autoUpdate: true);
+    final before = client.subscriptions.single;
+    await _serve(
+      _full,
+      () => client.checkSubscriptionUpdates(
+        now: before.lastUpdated!.add(Duration(minutes: before.intervalMinutes)),
+      ),
+    );
+    expect(client.profiles, hasLength(188));
+    expect(client.subscriptions.single.autoUpdate, isTrue);
+    expect(client.subscriptions.single.error, isEmpty);
+  });
+
+  test('a profile edited during comparison survives stale approval', () async {
+    final source = client.subscriptions.single;
+    final stale = await _serve(_short, () => client.previewSubscription(source));
+    const edit = 'trojan://synthetic@192.0.2.2:1042#edited';
+    await client.edit(42, edit, 'edited');
+    await expectLater(stale.apply(), throwsFormatException);
+    expect(client.profiles[42].uri, edit);
+    expect(client.subscriptions.single, same(source));
+    final fresh = await _serve(_short, () => client.previewSubscription(source));
+    expect(fresh.current, 188);
+    fresh.discard();
+  });
+
   test('compare two and 188 profiles and apply the exact response once', () async {
     await _serve(_short, () => client.updateSubscription(id));
     await client.select(1);
