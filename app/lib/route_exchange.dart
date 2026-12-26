@@ -131,6 +131,18 @@ String? _dnsName(String host) {
   return name;
 }
 
+// A native parser can stop at an embedded NUL. InternetAddress.address
+// retains the original input, so compare against the parsed octets instead.
+InternetAddress? _ipv4(Object? value) {
+  if (value is! String || value.length > 15) return null;
+  final ip = InternetAddress.tryParse(value);
+  return ip != null &&
+          ip.type == InternetAddressType.IPv4 &&
+          ip.rawAddress.join('.') == value
+      ? ip
+      : null;
+}
+
 // Happ 4.3.0 (318) fills in two DoH resolvers, their host overrides and two
 // geofile URLs even for a rules-only link. Only recognize that complete shape.
 // These fields are inert. Never fetch, display, or persist their values.
@@ -158,8 +170,7 @@ bool _happClipboardSettings(Map<String, dynamic> data) {
     if (data['${prefix}DNSType'] != 'DoH' ||
         name == null ||
         !names.add(name) ||
-        ip is! String ||
-        InternetAddress.tryParse(ip)?.type != InternetAddressType.IPv4 ||
+        _ipv4(ip) == null ||
         hosts[host] != ip) {
       return false;
     }
@@ -209,9 +220,6 @@ bool _incyClipboardSettings(Map<String, dynamic> data) {
     requiredPath: '/dns-query',
   );
   final domestic = data['DomesticDNSIP'];
-  bool ipv4(Object? ip) =>
-      ip is String &&
-      InternetAddress.tryParse(ip)?.type == InternetAddressType.IPv4;
   return _incyFixed.entries.every(
         (e) =>
             data[e.key] == e.value && (e.value is! int || data[e.key] is int),
@@ -228,8 +236,8 @@ bool _incyClipboardSettings(Map<String, dynamic> data) {
         'remoteDnsAddresses',
         'domesticDnsAddresses',
       ].every((key) => data[key] is Map && (data[key] as Map).isEmpty) &&
-      ipv4(remote) &&
-      ipv4(domestic) &&
+      _ipv4(remote) != null &&
+      _ipv4(domestic) != null &&
       // Both forms of the DoH endpoint use the same path and HTTPS port.
       resolver != null &&
       _dnsName(resolver.host) != null &&
@@ -524,9 +532,8 @@ RouteRule _checkedRule(RouteRule raw, {required bool android}) {
   }
   if (!isDomainRule(rule['type'])) {
     final parts = value.split('/');
-    final address = InternetAddress(parts.first);
-    if (address.type != InternetAddressType.IPv4 ||
-        address.address != parts.first) {
+    final address = _ipv4(parts.first);
+    if (address == null) {
       throw const FormatException(
         'Для обмена с Happ и INCY укажите IPv4 в десятичной записи.',
       );
