@@ -36,6 +36,7 @@ HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 STATUS_INTERVAL_MS = 50
 API_TIMEOUT = 20
 SWITCH_HTTP_TIMEOUT = 12
+GAME_GEOSITES = {'riot': 'riotgames.com', 'xbox': 'xbox.com', 'playstation': 'playstation.com'}
 
 
 def run(*args):
@@ -279,7 +280,7 @@ class RouteEcho(socketserver.BaseRequestHandler):
         sock.sendto(packet + self.client_address[0].encode('ascii'), self.client_address)
 
 
-def check_mixed_destinations(api, folder, baseline, geo=False):
+def check_mixed_destinations(api, folder, baseline, geo=False, game_geosites=()):
     # The same destination over CONNECT must not skip an earlier IP restriction.
     direct = {'198.18.0.1', 'fd00:18::1'}
     proxy = {'198.19.0.2', 'fd00:19::2'}
@@ -358,6 +359,13 @@ def check_mixed_destinations(api, folder, baseline, geo=False):
                 connect('geoblock6.epicgames.com', set(), '/dns-query', socks=True)
                 connect('geodirect.epicgames.com', direct, '/dns-query')
             print(f'PASS mixed {mode} GeoIP A/AAAA block before Epic GeoSite direct', flush=True)
+            for name in game_geosites:
+                domain = GAME_GEOSITES[name]
+                with policy(mode, ('domain', f'blocked.{domain}', 'block'), ('geosite', name, 'direct')):
+                    connect(f'cdn.{domain}', direct, '/direct')
+                    connect(f'fake{domain}', proxy, '/dns-query', socks=True)
+                    connect(f'blocked.{domain}', set())
+                print(f'PASS mixed {mode} geosite:{name} subdomain, lookalike and earlier block', flush=True)
 
 
 def check_destination_rules(api, folder, baseline, datasets=None):
@@ -881,7 +889,7 @@ def check_reality_sni(folder, api, vision, xhttp, baseline):
             print(f'PASS {path}: {engine} ClientHello SNI={name}, origin reached={reached}', flush=True)
 
 
-def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0):
+def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_geosites=()):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -980,7 +988,9 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0):
                 # The network namespace cannot download anything. Seed the daemon's
                 # private temporary cache from preverified, hash-named source files.
                 cache, = folder.glob('velum-core-*/geo')
-                for name in ('geoip:ru', 'geosite:epicgames'):
+                names = ['geoip:ru', 'geosite:epicgames']
+                names.extend(f'geosite:{game}' for game in game_geosites)
+                for name in names:
                     entry = inventory[name]
                     filename = entry['sha256'] + '.json'
                     data = (geo_dir / filename).read_bytes()
@@ -992,7 +1002,7 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0):
                     assert any(e['id'] == name and e['installed'] for e in report['entries'])
                 (folder / 'geo-aaaa').write_text(geo_ipv6_probe(datasets['geoip:ru']))
                 check_domain_dns(api, folder, geo=True)
-            check_mixed_destinations(api, folder, baseline, geo=bool(datasets))
+            check_mixed_destinations(api, folder, baseline, geo=bool(datasets), game_geosites=game_geosites)
             check_destination_rules(api, folder, baseline, datasets)
             before_dns_rpf = reverse_path_drops()
             try:
@@ -1120,11 +1130,15 @@ def main(argv):
     parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--sni-only', action='store_true', help='verify Reality ClientHello SNI and HTTP delivery for Vision and XHTTP')
     parser.add_argument('--geo-dir', type=Path, help='verified offline catalog cache for real GeoIP/GeoSite packet tests')
+    parser.add_argument('--game-geosite', nargs='+', choices=GAME_GEOSITES, default=(),
+                        help='also test selected gaming GeoSite sets from --geo-dir')
     parser.add_argument('--switch-cycles', type=int, metavar='N',
                         help='measure N additional Vision/XHTTP cycles in the isolated lab')
     parser.add_argument('--soak-cycles', type=int, metavar='N',
                         help='measure N connect, Vision to XHTTP switch and disconnect cycles in the isolated lab')
     args = parser.parse_args(argv)
+    if args.game_geosite and not args.geo_dir:
+        parser.error('--game-geosite requires --geo-dir')
     if args.switch_cycles is not None and args.switch_cycles < 1:
         parser.error('--switch-cycles must be a positive integer')
     if args.soak_cycles is not None and args.soak_cycles < 1:
@@ -1132,7 +1146,7 @@ def main(argv):
     if args.sni_only and (args.geo_dir or args.switch_cycles or args.soak_cycles):
         parser.error('--sni-only cannot be combined with --geo-dir, --switch-cycles or --soak-cycles')
     if args.isolated:
-        return isolated(args.switch_cycles or 0, args.geo_dir, args.sni_only, args.soak_cycles or 0)
+        return isolated(args.switch_cycles or 0, args.geo_dir, args.sni_only, args.soak_cycles or 0, args.game_geosite)
     if not XRAY.is_file():
         raise SystemExit('Build the pinned Xray companion first: make xray')
     if sys.platform != 'linux':
@@ -1148,6 +1162,9 @@ def main(argv):
     if args.geo_dir:
         command.extend(["--geo-dir", str(args.geo_dir.resolve())])
         timeout += 30
+    if args.game_geosite:
+        command.extend(['--game-geosite', *args.game_geosite])
+        timeout += 2 * API_TIMEOUT * len(args.game_geosite)
     if args.switch_cycles:
         command.extend(['--switch-cycles', str(args.switch_cycles)])
         # Two switches per cycle, each with connect, status and HTTP proof.
