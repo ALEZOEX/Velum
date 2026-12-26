@@ -66,6 +66,37 @@ bool _containsCredential(Uri uri, String value) {
   );
 }
 
+// A share link's fragment can repeat credentials without their field names.
+bool _sensitiveTitle(Uri uri, String title) {
+  if (_sensitive.hasMatch(title) || _containsCredential(uri, title)) {
+    return true;
+  }
+  if (uri.scheme != 'vless') return false;
+  if (uri.userInfo.isNotEmpty) {
+    if (title.contains(uri.userInfo)) return true;
+    try {
+      if (title.contains(Uri.decodeComponent(uri.userInfo))) return true;
+    } on FormatException {
+      return true;
+    }
+  }
+  for (final entry in uri.queryParametersAll.entries) {
+    if (const {
+      'path',
+      'privatekey',
+      'private_key',
+      'private-key',
+    }.contains(entry.key.toLowerCase())) {
+      for (final value in entry.value) {
+        if (value.isNotEmpty && value != '/' && title.contains(value)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 // Host is a separate HTTP authority, never a source of TLS identity. Avoid
 // parsing an arbitrary URL here: only accept a DNS name and an optional port.
 String _authority(Uri uri, String tlsName) {
@@ -233,11 +264,7 @@ Future<bool?> showProfileInfo(
   final xhttp =
       uri.scheme == 'vless' &&
       const {'xhttp', 'splithttp'}.contains(uri.queryParameters['type']);
-  final path = xhttp ? uri.queryParameters['path'] : null;
-  final hideTitle =
-      _sensitive.hasMatch(profile.name) ||
-      _containsCredential(uri, profile.name) ||
-      (path != null && path.length > 1 && profile.name.contains(path));
+  final hideTitle = _sensitiveTitle(uri, profile.name);
   return showModalBottomSheet<bool>(
     context: context,
     useSafeArea: true,
