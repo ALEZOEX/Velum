@@ -302,9 +302,11 @@ func (s *service) handleControl(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 func (s *service) writeControlError(w http.ResponseWriter, e error) {
-	s.ensureStatusCache()
-	var body map[string]any
-	_ = json.Unmarshal(s.statusCache.Load().([]byte), &body)
+	// A superseded command may finish after the core exited but before
+	// the monitor refreshed the cache. Check the current session on reply.
+	s.mu.Lock()
+	body := s.statusView()
+	s.mu.Unlock()
 	body["error"] = e.Error()
 	code := http.StatusBadRequest
 	if errors.Is(e, context.Canceled) {
