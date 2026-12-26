@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 
@@ -9,6 +10,7 @@ import 'package:velum/imports.dart';
 import 'package:velum/mobile_probes.dart';
 import 'package:velum/mobile_profile_info.dart';
 import 'package:velum/mobile_servers.dart';
+import 'package:velum/wireguard.dart';
 
 class _Socket extends Fake implements Socket {
   bool destroyed = false;
@@ -214,6 +216,37 @@ void main() {
     expect(client.profiles, orderedEquals(original));
     expect(client.selected, 0);
     expect(find.textContaining('synthetic'), findsNothing);
+  });
+
+  testWidgets('WireGuard never inherits a favorite TCP alias result', (tester) async {
+    final payload = base64Url.encode(utf8.encode(
+      '[Interface]\n[Peer]\nEndpoint = 192.0.2.1:443\n',
+    )).replaceAll('=', '');
+    client.profiles
+      ..clear()
+      ..addAll([
+        storedWireGuard('wireguard://192.0.2.1:443/$payload').copyWith(favorite: true),
+        parseProfile('socks5://192.0.2.1:443#Proxy'),
+      ]);
+    await mount(tester);
+    await tap(tester, find.text('Пинг TCP'));
+    expect(network.calls.single, ('192.0.2.1', 443));
+    network.tasks.single.completeError(const SocketException('synthetic'));
+    await tester.pumpAndSettle();
+    expect(find.text('TCP · нет соединения'), findsOneWidget);
+    await tap(tester, find.text('Пинг TCP'));
+    network.tasks.last.complete(_Socket());
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(OutlinedButton, 'Proxy'), findsOneWidget);
+    await tap(tester, find.byTooltip('Только избранные'));
+    expect(find.text('UDP · TCP не проверяется'), findsOneWidget);
+    expect(find.textContaining('Пинг TCP недоступен'), findsOneWidget);
+    expect(find.text('Выбрать по пингу TCP'), findsNothing);
+    expect(find.textContaining(' мс'), findsNothing);
+    await tap(tester, find.byTooltip('Действия с сервером'));
+    expect(find.text('Проверить TCP'), findsNothing);
+    expect(network.calls, hasLength(2));
+    expect(client.selected, 0);
   });
 
   testWidgets('filtered batch, individual check and stale menu', (
