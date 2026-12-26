@@ -12,6 +12,7 @@ spec = importlib.util.spec_from_file_location(
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
 Failure = lab.LAB['Failure']
+FIVE_GAMES = lab.ROUTING['EXAMPLE'].with_name('five-games-proxy-ru-direct.json')
 
 
 class SignedGeoRoutingTests(unittest.TestCase):
@@ -54,17 +55,27 @@ class SignedGeoRoutingTests(unittest.TestCase):
         self.assertFalse(self.events.mock_calls)
 
     def test_selection_checks_direct_consent_and_both_restarts(self):
+        self.check_selection('Домены Steam и Epic через VPN. GeoIP RU напрямую', 3)
+
+    def test_five_games_picker_checks_six_rules_and_restores_default(self):
+        self.args.routing_profile = FIVE_GAMES
+        self.check_selection('Домены пяти игровых сервисов через VPN. GeoIP RU напрямую', 6)
+
+    def check_selection(self, name, rule_count):
         self.args.apply_routing_profile = True
         e = self.events
         e.ui.side_effect = lambda target, *labels, **kwargs: target
         lab.run(self.args)
-        name = 'Домены Steam и Epic через VPN. GeoIP RU напрямую'
+        _, profile = (c.args[0] for c in e.pick.call_args_list)
         self.assertFalse(any('run-as' in c.args[0] for c in e.shell.call_args_list))
         timeline = iter(e.mock_calls)
         for expected in [
+            call.shell(f'cat >> /sdcard/Download/{profile}', data=self.args.routing_profile.read_bytes()),
+            call.pick(profile), call.control('Основной', 'Выбор профиля · 2'),
+            call.shell('am force-stop app.velum'), call.control('Основной', 'Выбор профиля · 2'),
             call.ui('Выбор профиля', 'Основной', name), call.guard(installed=True),
             call.tap(name),
-            call.control('Правил в работе — 3. Напрямую — 1. Проверьте правила до подключения.'),
+            call.control(f'Правил в работе — {rule_count}. Напрямую — 1. Проверьте правила до подключения.'),
             call.ui('Выбрать профиль', 'Разрешить прямой выход?', 'Отмена', unique=True),
             call.tap('Выбрать профиль'), call.control(name, 'Выбор профиля · 2'),
             call.guard(installed=True), call.shell('am force-stop app.velum'),

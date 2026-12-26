@@ -6,8 +6,9 @@ alpha5.apk --apk candidate.apk --catalog DIR in a fresh isolated English AOSP
 34 VelumLab as in test-android-preserve.py. Supply the two public SHA256.json
 fixtures from test-android-geo-import.py. For --bundle FILE, supply all 45
 files in DIR and the JSON exported by geoexport --bundle in catalog.go order.
-With --bundle, add --routing-profile docs/examples/routing/games-proxy-ru-direct.json
-to check the saved profile and active default after a further restart.
+With --bundle, add --routing-profile FILE to check the saved profile and
+active default after a further restart. Run separately for each example in
+docs/examples/routing (games-proxy-ru-direct.json or five-games-proxy-ru-direct.json).
 Add --apply-routing-profile to confirm direct access, check the selection
 after restart and restore the default. This checks UI state only, not traffic.
 Only the candidate is installed.
@@ -25,6 +26,10 @@ import zlib
 
 SIGNED = runpy.run_path(str(Path(__file__).with_name('test-android-signed-subscription.py')))
 ROUTING = runpy.run_path(str(Path(__file__).with_name('test-android-routing-file.py')))
+PROFILE_HASHES = {
+    ROUTING['EXAMPLE_SHA'],
+    '684cc5f0748edc25118491626fcf7a41d7d499c48cb1e818531e9b889046b2d1',  # five-games-proxy-ru-direct.json
+}
 BUNDLE = ROUTING['GEO']
 GEO = BUNDLE['GEO']
 CHECK = runpy.run_path(str(Path(__file__).with_name('check-android-apk.py')))
@@ -77,19 +82,19 @@ def verified_bundle(path, directory):
 
 
 def verified_profile(path):
-    # Only the reviewed public example may be staged in shared Downloads.
+    # Only reviewed public examples may be staged in shared Downloads.
     require(not path.is_symlink() and path.is_file(), 'Expected a local routing example')
     with path.open('rb') as source:
         data = source.read(1025)
-    require(len(data) <= 1024 and hashlib.sha256(data).hexdigest() == ROUTING['EXAMPLE_SHA'],
+    require(len(data) <= 1024 and hashlib.sha256(data).hexdigest() in PROFILE_HASHES,
             'Unexpected routing example')
     return data
 
 
-def exercise_selection(name):
+def exercise_selection(name, rule_count):
     UPGRADE['guard'](installed=True)
     tap(ui(name, 'Выбор профиля', 'Основной', unique=True))
-    CATALOG['control']('Правил в работе — 3. Напрямую — 1. Проверьте правила до подключения.')
+    CATALOG['control'](f'Правил в работе — {rule_count}. Напрямую — 1. Проверьте правила до подключения.')
     tap(ui('Выбрать профиль', 'Разрешить прямой выход?', 'Отмена', unique=True))
     CATALOG['control'](name, 'Выбор профиля · 2')
 
@@ -143,13 +148,14 @@ def run(args):
             ROUTING['restart_editor'](1)
             ROUTING['import_profile'](profile_data)
             tap(ROUTING['restart_editor'](2))
-            name = json.loads(profile_data)['name']
+            example = json.loads(profile_data)
+            name = example['name']
             ui('Выбор профиля', 'Основной', name)
             if apply_profile:
-                exercise_selection(name)
-                result += ' and Steam/Epic/RU UI selection persisted, default restored'
+                exercise_selection(name, len(example['rules']))
+                result += f' and UI selection "{name}" persisted, default restored'
             else:
-                result += ' and saved Steam/Epic/RU profile with default still active'
+                result += f' and saved profile "{name}" with default still active'
     else:
         check_installed()
         result = 'GeoIP ru and GeoSite epicgames'
@@ -162,7 +168,7 @@ if __name__ == '__main__':
     parser.add_argument('--catalog', type=Path, required=True)
     parser.add_argument('--bundle', type=Path, help='Full geoexport JSON in active catalog order')
     parser.add_argument('--routing-profile', type=Path,
-                        help='Pinned games-proxy-ru-direct.json example (requires --bundle)')
+                        help='Pinned two- or five-game routing example (requires --bundle)')
     parser.add_argument('--apply-routing-profile', action='store_true',
                         help='Select the imported profile offline and restore default (requires --routing-profile)')
     try:
