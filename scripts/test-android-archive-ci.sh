@@ -185,7 +185,7 @@ device shell input keyevent KEYCODE_WAKEUP
 device shell wm dismiss-keyguard
 device shell input keyevent KEYCODE_HOME
 python3 -uIB scripts/test-android-wireguard.py --core bin/sing-box \
-    --ndk "$ANDROID_HOME/ndk/28.2.13676358" --handover --outage --crash --force-stop
+    --ndk "$ANDROID_HOME/ndk/28.2.13676358" --hspa-handover --outage --crash --force-stop
 python3 -uIB scripts/test-android-lockdown.py revoke
 } </dev/null
 NAMESPACE
