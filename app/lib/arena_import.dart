@@ -11,6 +11,7 @@ import 'desktop_qr.dart';
 import 'import_preview.dart';
 import 'imports.dart' show maxImportBytes;
 import 'mobile_qr_import.dart';
+import 'subscription_agent.dart';
 import 'wireguard.dart';
 
 Future<bool?> showArenaImport(
@@ -36,6 +37,7 @@ class _ArenaImportState extends State<ArenaImport> {
   final name = TextEditingController();
   String? error;
   String? wireGuard;
+  String? userAgent;
 
   String draft = '';
   ImportPreview? preview;
@@ -70,6 +72,7 @@ class _ArenaImportState extends State<ArenaImport> {
     setState(() {
       error = secret && mobile ? wireGuardFileOnly : null;
       wireGuard = secret && !mobile ? value : null;
+      userAgent = null;
       draft = secret ? '' : value;
       preview = null;
     });
@@ -261,7 +264,11 @@ class _ArenaImportState extends State<ArenaImport> {
       if (config != null) {
         await widget.client.importWireGuard(config, title: title);
       } else {
-        await widget.client.importText(draft, title: title);
+        final value = preview?.remote == true ? userAgent?.trim() : null;
+        final agent = value == null || value.isEmpty ? null : value;
+        final issue = validateSubscriptionAgent(agent);
+        if (issue != null) throw FormatException(issue);
+        await widget.client.importText(draft, title: title, userAgent: agent);
       }
       if (!mounted) return;
       final summary = widget.client.lastImportSummary;
@@ -581,6 +588,52 @@ class _ArenaImportState extends State<ArenaImport> {
                     hintText: 'Определится автоматически',
                   ),
                 ),
+              ],
+              if (isSub) ...[
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: busy
+                      ? null
+                      : () => setState(() {
+                          error = null;
+                          userAgent = userAgent == null ? '' : null;
+                        }),
+                  icon: Icon(
+                    userAgent == null ? Icons.expand_more : Icons.expand_less,
+                  ),
+                  label: Text(
+                    userAgent == null
+                        ? 'Указать User-Agent'
+                        : 'Сбросить User-Agent',
+                  ),
+                ),
+                if (userAgent != null) ...[
+                  TextField(
+                    key: const ValueKey('arena-import-user-agent'),
+                    readOnly: busy,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    onChanged: (value) {
+                      userAgent = value;
+                      if (error != null) setState(() => error = null);
+                    },
+                    decoration: const InputDecoration(
+                      labelText: 'User-Agent',
+                      constraints: BoxConstraints(minHeight: 48),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'При загрузке подписки провайдер получит этот User-Agent. '
+                    'Укажите его только по инструкции провайдера. '
+                    'Не вводите пароли или токены.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ],
               ],
               if (error != null)
                 Padding(
