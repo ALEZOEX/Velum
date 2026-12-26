@@ -200,7 +200,8 @@ class VelumClient extends ChangeNotifier {
         } on FormatException {
           geoUpdateError =
               'Не все обновления установлены. Проверьте версии наборов.';
-          if (!_closing) await refreshRouteCatalog();
+          // Android already rechecks local files before reporting failure.
+          if (!_closing && !androidVpn) await refreshRouteCatalog();
         }
       }
     } on FormatException {
@@ -241,11 +242,24 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> _loadCatalog(int revision, String? install) async {
+    final session = diagnosticSession;
+    String? failure;
     try {
       final response = await _request(
         'geodata',
         install == null ? null : {'id': install},
       ).timeout(const Duration(seconds: 25));
+      if (androidVpn && response.containsKey('error')) {
+        failure = switch (response['error']) {
+          'cache' => DatasetIssue.cache.message,
+          'integrity' => DatasetIssue.integrity.message,
+          'invalid' => DatasetIssue.invalid.message,
+          'download' => 'Не удалось скачать геобазу. Проверьте подключение.',
+          'timeout' => 'Время ожидания геобаз истекло. Повторите попытку.',
+          _ => null,
+        };
+        throw const FormatException();
+      }
       final entries = RouteDataset.parse(response);
       if (install != null &&
           !entries.any(
@@ -258,7 +272,21 @@ class VelumClient extends ChangeNotifier {
       }
       _datasets = entries;
     } catch (_) {
-      if (revision == _catalogRevision) _datasets = const [];
+      if (revision == _catalogRevision) {
+        _datasets = const [];
+        // Never restore cached metadata after a failed write. A read-only
+        // scan must verify the active revision again, including its access.
+        if (androidVpn &&
+            install != null &&
+            !_closing &&
+            session == diagnosticSession) {
+          await _loadCatalog(revision, null);
+          if (revision == _catalogRevision && session != diagnosticSession) {
+            _datasets = const [];
+          }
+        }
+      }
+      if (failure != null) throw FormatException(failure);
       throw FormatException(
         install == null
             ? 'Каталог геобаз недоступен. Проверьте подключение и версию службы.'

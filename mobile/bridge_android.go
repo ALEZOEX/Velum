@@ -47,12 +47,9 @@ func velumGeodata(directory, data *C.char, n C.int) *C.char {
 	if directory == nil || data == nil || n < 2 || n > 256 {
 		return nil
 	}
-	result, err := manageGeodata(context.Background(), C.GoString(directory), C.GoBytes(unsafe.Pointer(data), n))
-	if err != nil {
-		return nil
-	}
-	// The inventory has only ASCII IDs, digests, numbers and booleans.
-	return C.CString(string(result))
+	return C.CString(geodataResponse(manageGeodata(
+		context.Background(), C.GoString(directory), C.GoBytes(unsafe.Pointer(data), n),
+	)))
 }
 
 //export velumEndpoint

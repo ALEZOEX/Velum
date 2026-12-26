@@ -68,3 +68,25 @@ func TestManageGeodataRejectsOtherInput(t *testing.T) {
 		t.Fatalf("expected cancellation for known ID, got %v", err)
 	}
 }
+
+func TestGeodataResponse(t *testing.T) {
+	base := t.TempDir()
+	if err := os.WriteFile(geoDir(base), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := geodataResponse(manageGeodata(t.Context(), base, []byte(`{"id":"geosite:steam"}`))); got != `{"error":"cache"}` {
+		t.Fatalf("unsafe cache response: %q", got)
+	}
+	for err, want := range map[error]string{
+		nil:                      `{"entries":[]}`,
+		geodata.ErrDownload:      `{"error":"download"}`,
+		geodata.ErrInvalid:       `{"error":"invalid"}`,
+		geodata.ErrIntegrity:     `{"error":"integrity"}`,
+		context.DeadlineExceeded: `{"error":"timeout"}`,
+		errors.New("private"):    `{"error":"unavailable"}`,
+	} {
+		if got := geodataResponse([]byte(`{"entries":[]}`), err); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}

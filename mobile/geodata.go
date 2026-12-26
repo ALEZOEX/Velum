@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"path/filepath"
 
@@ -41,3 +42,23 @@ func manageGeodata(ctx context.Context, directory string, body []byte) ([]byte, 
 }
 
 func geoDir(directory string) string { return filepath.Join(directory, "geo") }
+
+// JNI returns ASCII JSON. Never expose a filesystem path or an upstream error.
+func geodataResponse(result []byte, err error) string {
+	switch {
+	case err == nil:
+		return string(result)
+	case errors.Is(err, geodata.ErrCache):
+		return `{"error":"cache"}`
+	case errors.Is(err, geodata.ErrIntegrity):
+		return `{"error":"integrity"}`
+	case errors.Is(err, geodata.ErrInvalid):
+		return `{"error":"invalid"}`
+	case errors.Is(err, geodata.ErrDownload):
+		return `{"error":"download"}`
+	case errors.Is(err, context.DeadlineExceeded):
+		return `{"error":"timeout"}`
+	default:
+		return `{"error":"unavailable"}`
+	}
+}
