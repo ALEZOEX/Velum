@@ -543,18 +543,27 @@ def check_example_dns(folder, host, address):
     assert events == [[question.hex(), '/dns-query', '1.1.1.1']], events
 
 
-def check_example_profiles(folder, policy, tcp, udp, *, five_games=False):
+def check_example_profiles(folder, policy, tcp, udp, *, five_games=False, reorder=False):
     examples = ROOT / 'docs/examples/routing'
     ru, outside, direct = '2.16.20.1', '198.19.0.2', '198.18.0.1'
     epic = 'geoblock.epicgames.com'
-    examples_to_run = [('ru-direct.json', direct), ('games-proxy-ru-direct.json', ru)]
+    examples_to_run = [] if reorder else [('ru-direct.json', direct)]
+    examples_to_run.append(('games-proxy-ru-direct.json', ru))
     if five_games:
         examples_to_run.append(('five-games-proxy-ru-direct.json', ru))
     for filename, game_source in examples_to_run:
         profile = json.loads((examples / filename).read_text(encoding='utf-8'))
         assert profile['format'] == 'velum-routing' and profile['routeMode'] == 'rules', filename
         settings = {key: profile[key] for key in ('routeMode', 'rules')}
-        label = f'{filename} TCP Epic/Steam peer={game_source}, numeric RU direct, non-RU proxy, UDP and proxy DoH'
+        if reorder:
+            # Keep all game rules and move only GeoIP. The same HTTP Hosts
+            # now go direct on RU, while numeric UDP and DoH must not change.
+            *games, geoip = settings['rules']
+            assert geoip == {'type': 'geoip', 'value': 'ru', 'action': 'direct'}, filename
+            settings['rules'] = [geoip, *games]
+            game_source = direct
+        variant = ' (GeoIP first)' if reorder else ''
+        label = f'{filename}{variant} TCP Epic/Steam peer={game_source}, numeric RU direct, non-RU proxy, UDP and proxy DoH'
         with policy(label, settings=settings):
             # Probe by numeric destination before DNS can associate an IP with a name.
             tcp(direct, ru, ru)
@@ -565,7 +574,7 @@ def check_example_profiles(folder, policy, tcp, udp, *, five_games=False):
                 # Only the extended example proxies these three names. The
                 # destination address and the lookalike controls never change.
                 for domain in GAME_GEOSITES.values():
-                    tcp(ru if filename == 'five-games-proxy-ru-direct.json' else direct, ru, f'cdn.{domain}')
+                    tcp(game_source if filename == 'five-games-proxy-ru-direct.json' else direct, ru, f'cdn.{domain}')
                     tcp(direct, ru, f'fake{domain}')
             tcp(outside, outside, outside)
             udp(direct, address=ru)
@@ -709,6 +718,7 @@ def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api
     if example_profiles:
         five_games = all(f'geosite:{name}' in datasets for name in GAME_GEOSITES)
         check_example_profiles(folder, policy, tcp, udp, five_games=five_games)
+        check_example_profiles(folder, policy, tcp, udp, five_games=five_games, reorder=True)
         check_game_outage(policy, tcp)
         if five_games:
             check_game_outage(policy, tcp, extended=True)
@@ -1434,11 +1444,13 @@ def main(argv):
     if args.example_profiles:
         command.append('--example-profiles')
         timeout += 5 * API_TIMEOUT + 2 * (7 * 4 + 8)  # Steam import, two policies and packet probes
+        timeout += 2 * API_TIMEOUT + 7 * 4 + 8  # GeoIP before Steam and Epic
         timeout += 4 * API_TIMEOUT + 2 * 3 * 4  # Two fresh tunnels and outage controls
     if args.game_geosite:
         command.extend(['--game-geosite', *args.game_geosite])
         timeout += 2 * API_TIMEOUT * len(args.game_geosite)
         if args.example_profiles and set(GAME_GEOSITES) <= set(args.game_geosite):
+            timeout += 2 * API_TIMEOUT + (6 + 13) * 4 + 8  # Reordered two- and five-game controls
             timeout += 8 * API_TIMEOUT + (7 + 3 * 6 + 3 * 3) * 4 + 8  # Extra Geo policy and three outages
     if args.switch_cycles:
         command.extend(['--switch-cycles', str(args.switch_cycles)])
