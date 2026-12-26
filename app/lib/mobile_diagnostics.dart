@@ -212,6 +212,7 @@ class MobileDiagnostics extends StatelessWidget {
             if (traffic != null)
               MobileTraffic(
                 key: ValueKey((client.liveRouteSession, traffic.appOnly)),
+                uptime: uptime is int ? uptime : null,
                 appOnly: traffic.appOnly,
                 bytes: traffic.bytes,
                 downloadRate: sample['downloadRate'],

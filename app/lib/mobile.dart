@@ -516,6 +516,7 @@ class _ConnectionState extends State<_Connection> {
               when bytes > 0 && (source == 'tun' || source == 'uid'))
             MobileTraffic(
               key: ValueKey((client.liveRouteSession, source)),
+              uptime: client.status['uptimeSeconds'] as int?,
               appOnly: source == 'uid',
               bytes: bytes,
               downloadRate: traffic['downloadRate'],
