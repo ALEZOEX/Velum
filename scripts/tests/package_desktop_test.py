@@ -91,6 +91,7 @@ class PackageTest(unittest.TestCase):
                         docs = {name: archive.read(name) for name in archive.namelist()
                                 if name.endswith('.md')}
                 self.assertIn('docs/README.md', docs)
+                self.assertIn('docs/sip008.md', docs)
                 missing = set()
                 for name, body in docs.items():
                     for url in re.findall(r'\]\(([^)]+)\)', body.decode()):
