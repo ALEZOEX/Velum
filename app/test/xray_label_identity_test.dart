@@ -113,6 +113,60 @@ void main() {
     );
   });
 
+  test(
+    'an absent display field cannot swallow a named variant of a profile',
+    () {
+      for (final tag in [null, 'proxy']) {
+        final rows = <Object>[
+          for (var i = 0; i < 94; i++)
+            for (final named in [false, true])
+              {
+                ...(_out('proxy', remarks: 'TCP')..remove('tag')),
+                'tag': ?tag,
+                if (named) 'name': 'North $i',
+                'streamSettings': {
+                  'network': 'tcp',
+                  'security': 'tls',
+                  'tlsSettings': {'serverName': 's$i.invalid'},
+                },
+              },
+        ];
+        final data = parseSubscription(jsonEncode(rows), subscriptionId: 'p');
+        expect(data.profiles, hasLength(188));
+        expect(data.profiles.map((p) => p.sni).toSet(), hasLength(94));
+        expect(data.profiles.first.name, 'TCP');
+        expect(data.profiles.last.name, 'TCP · North 93');
+        final reversed = parseSubscription(
+          jsonEncode(rows.reversed.toList()),
+          subscriptionId: 'p',
+        );
+        expect(
+          reversed.profiles.map((p) => p.id),
+          data.profiles.reversed.map((p) => p.id),
+        );
+      }
+    },
+  );
+
+  test('bare rows and local tags share the same collision domain', () {
+    final result = parseSubscription(
+      jsonEncode([
+        {..._out('proxy', remarks: 'TCP'), 'name': 'North'},
+        {
+          'outbounds': [
+            {..._out('TCP'), 'name': 'South'},
+            _out('Backup'),
+          ],
+        },
+      ]),
+    );
+    expect(result.profiles.map((p) => p.name), [
+      'TCP · North',
+      'TCP · South',
+      'Backup',
+    ]);
+  });
+
   for (final bare in [true, false]) {
     test('outbound labels survive even without a group name (bare=$bare)', () {
       final rows = <Object>[

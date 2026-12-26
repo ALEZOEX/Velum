@@ -60,7 +60,7 @@ List<String> xrayLinksFromJson(Object? decoded) {
     }
     if (links.length > _limit) throw _countError;
   }
-  return _distinguishGroups(_resolveSubtitles(links));
+  return _distinguishGroups(links);
 }
 
 typedef _SourceLink = ({
@@ -76,7 +76,14 @@ typedef _GroupLink = ({String uri, String group, String tag, String subtitle});
 List<_GroupLink> _resolveSubtitles(List<_SourceLink> sources) {
   final links = [
     for (final s in sources)
-      (uri: s.uri, group: s.group, tag: s.tag, subtitle: ''),
+      // An anonymous group's tag and a bare record's title can
+      // produce the exact same URI. Compare their alternate names too.
+      (
+        uri: s.uri,
+        group: s.group.isEmpty ? s.tag : s.group,
+        tag: s.group.isEmpty ? '' : s.tag,
+        subtitle: '',
+      ),
   ];
   for (var level = 0; ; level++) {
     final variants = <_GroupLink, Set<String>>{};
@@ -88,6 +95,7 @@ List<_GroupLink> _resolveSubtitles(List<_SourceLink> sources) {
     for (final (i, source) in sources.indexed) {
       final link = links[i];
       if (level >= source.names.length || variants[link]!.length < 2) continue;
+      if (source.names[level].isEmpty) continue;
       final name = _text(source.names[level]);
       _require(name.length <= 200);
       links[i] = (
@@ -116,11 +124,17 @@ String _compactPart(String value) {
 
 // Tags are local to each Xray configuration. Qualify only those reused
 // across named groups, keeping legacy URIs for unambiguous records.
-List<String> _distinguishGroups(List<_GroupLink> links) {
+List<String> _distinguishGroups(List<_SourceLink> sources) {
   final groups = <String, Set<String>>{};
-  for (final link in links) {
-    if (link.tag.isNotEmpty) (groups[link.tag] ??= {}).add(link.group);
+  final singles = <String>{};
+  for (final link in sources) {
+    if (link.tag.isNotEmpty) {
+      (groups[link.tag] ??= {}).add(link.group);
+    } else {
+      singles.add(link.uri);
+    }
   }
+  final links = _resolveSubtitles(sources);
   final reserved = links.map((link) => link.uri).toSet();
   final renamed = <_GroupLink, String>{};
   // A generated label can match a literal tag or another generated label.
@@ -132,7 +146,8 @@ List<String> _distinguishGroups(List<_GroupLink> links) {
                 link.subtitle.isNotEmpty ||
                 link.group.isNotEmpty &&
                     link.tag.isNotEmpty &&
-                    groups[link.tag]!.length > 1,
+                    (groups[link.tag]!.length > 1 ||
+                        singles.contains(link.uri)),
           )
           .toSet()
           .toList()
@@ -303,20 +318,27 @@ _SourceLink _sourceLink(_Object out, {_Object? record, String? tag}) {
   }
 
   final group = record == null ? '' : title(record);
-  final primary = group.isEmpty && tag == null ? title(out) : group;
-  final names =
-      [
-            out['remarks'],
-            out['name'],
-            record?['name'],
-            if (tag == null) out['tag'],
-          ]
-          .whereType<String>()
-          .map((value) => value.trim())
-          .where(
-            (value) => value.isNotEmpty && value != primary && value != tag,
-          )
-          .toList();
+  String displayName(Object? value) => value is String ? value.trim() : '';
+
+  final titleOrTag = group.isEmpty && tag == null ? title(out) : '';
+  final primary = group.isEmpty && tag == null
+      ? (titleOrTag.isEmpty ? displayName(out['tag']) : titleOrTag)
+      : group;
+  String alternate(Object? value) {
+    final text = displayName(value);
+    return text == primary || text == tag ? '' : text;
+  }
+
+  // Empty slots matter: a missing name is not an alias for the next field.
+  // Routing tags are a last resort. A stray internal "proxy" tag alone
+  // must not turn a duplicate display name into an extra profile.
+  final fallback = tag == null ? alternate(out['tag']) : '';
+  final names = [
+    alternate(out['remarks']),
+    alternate(out['name']),
+    alternate(record?['name']),
+    if (fallback.isNotEmpty) fallback,
+  ];
   return (
     uri: _link(out, record: record, label: tag),
     group: primary,
