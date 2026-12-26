@@ -63,6 +63,13 @@ void main() {
     missing = true;
     await tap(find.byTooltip('Обновить список'));
     expect(find.text('Найдено 1'), findsOneWidget);
+    await tap(find.text('Показать выбранные'));
+    expect(find.text('Найдено 3'), findsOneWidget);
+    final reset = find.byTooltip('Сбросить фильтры');
+    expect(t.getSize(reset).shortestSide, greaterThanOrEqualTo(48));
+    await tap(reset);
+    expect(find.text('Найдено 200'), findsOneWidget);
+    expect(find.text('Изменились или недоступны (2)'), findsOneWidget);
     await tap(find.byTooltip('Только изменившиеся и недоступные приложения'));
     expect(find.text('Найдено 2'), findsOneWidget);
     expect(find.text('Скрыто выбранных приложений — 1'), findsOneWidget);

@@ -647,8 +647,9 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     final target = unavailable.isNotEmpty
         ? _Filter.unavailable
         : _Filter.selected;
-    final reset = filter == target;
+    final reset = filter != _Filter.all;
     return IconButton(
+      style: IconButton.styleFrom(minimumSize: const Size.square(48)),
       tooltip: reset
           ? 'Сбросить фильтры'
           : target == _Filter.unavailable
