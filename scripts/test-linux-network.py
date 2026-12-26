@@ -373,6 +373,47 @@ def check_mixed_destinations(api, folder, baseline, geo=False, game_geosites=())
                 print(f'PASS mixed {mode} geosite:{name} subdomain, lookalike and earlier block', flush=True)
 
 
+def publish_lab_copy(path, data):
+    # Publish a fresh private inode. Never write through an existing link.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as staged:
+        staged.write(data)
+    os.replace(staged.name, path)
+
+
+def check_geo_recovery(api, file, tcp, target, direct):
+    name = 'geosite:epicgames'
+    original = file.read_bytes()
+    digest = hashlib.sha256(original).hexdigest()
+    assert file.name == digest + '.json'
+    request = {
+        'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
+        'settings': {'routeMode': 'rules', 'rules': [
+            {'type': 'geosite', 'value': 'epicgames', 'action': 'proxy'},
+            {'type': 'port', 'value': '8080', 'action': 'direct'}]}}
+    # Keep valid JSON and the catalog size so only the digest changes on disk.
+    corrupt = original.replace(b'epicgames.com', b'epicgames.net', 1)
+    assert corrupt != original
+    publish_lab_copy(file, corrupt)
+    try:
+        entry, = (item for item in api('geodata')['entries'] if item['id'] == name)
+        assert not entry['installed'] and entry['localError'] == 'integrity', entry
+        error = api('connect', request, 400)
+        assert name in error['error'], error
+        assert api('status')['state'] == 'running'
+        tcp(direct, host='store.epicgames.com')
+        tcp(target, host='fakeepicgames.com')
+    finally:
+        publish_lab_copy(file, original)
+
+    report = api('geodata', {'id': name})
+    entry, = (item for item in report['entries'] if item['id'] == name)
+    assert entry['installed'] and entry['installedSha256'] == digest, entry
+    assert api('connect', request)['state'] == 'running'
+    tcp(target, host='store.epicgames.com')
+    tcp(direct, host='fakeepicgames.com')
+    print('PASS GeoSite integrity rejection, retained TCP routes and reversed routes after repair', flush=True)
+
+
 def check_destination_rules(api, folder, baseline, datasets=None):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
@@ -404,7 +445,8 @@ def check_destination_rules(api, folder, baseline, datasets=None):
             proof = json.load(conn.getresponse())
             if host in ('store.epicgames.com', 'epicgames-download1.akamaized.net'):
                 groups = api('routes')['entries']
-                assert any(group['action'] == 'direct' and group['kind'] == 'geosite:epicgames'
+                action = 'direct' if expected == direct else 'proxy'
+                assert any(group['action'] == action and group['kind'] == 'geosite:epicgames'
                            and group['count'] > 0 for group in groups), groups
         except (ConnectionResetError, ConnectionRefusedError, http.client.RemoteDisconnected):
             if expected is not None:
@@ -476,16 +518,7 @@ def check_destination_rules(api, folder, baseline, datasets=None):
             udp(direct, address='2.16.20.1')
             udp(target)
             tcp(target)
-            file = datasets['geosite:epicgames']
-            file.write_bytes(b'{}')
-            settings = {'routeMode': 'rules', 'rules': [
-                {'type': 'geosite', 'value': 'epicgames', 'action': 'block'}]}
-            error = api('connect', {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost',
-                                    'settings': settings}, 400)
-            assert 'geosite:epicgames' in error['error'], error
-            assert api('status')['state'] == 'running'
-            tcp(direct, host='store.epicgames.com')
-            tcp(target)
+            check_geo_recovery(api, datasets['geosite:epicgames'], tcp, target, direct)
 
     with policy('exact IPv4 and IPv6', ('ip', target, 'direct'), ('ip', other, 'proxy'),
                 ('ip', 'fd00:19::2', 'direct'), ('ip', 'fd00:20::2', 'block'),
@@ -1001,8 +1034,7 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
                     data = (geo_dir / filename).read_bytes()
                     assert hashlib.sha256(data).hexdigest() == entry['sha256']
                     datasets[name] = file = cache / filename
-                    file.write_bytes(data)
-                    file.chmod(0o600)
+                    publish_lab_copy(file, data)
                     report = api('geodata', {'id': name})
                     assert any(e['id'] == name and e['installed'] for e in report['entries'])
                 (folder / 'geo-aaaa').write_text(geo_ipv6_probe(datasets['geoip:ru']))
@@ -1166,7 +1198,7 @@ def main(argv):
         command.append('--sni-only')
     if args.geo_dir:
         command.extend(["--geo-dir", str(args.geo_dir.resolve())])
-        timeout += 30
+        timeout += 30 + 4 * API_TIMEOUT + 8  # GeoSite inventory, repair, retry and TCP proofs with diagnostics
     if args.game_geosite:
         command.extend(['--game-geosite', *args.game_geosite])
         timeout += 2 * API_TIMEOUT * len(args.game_geosite)
