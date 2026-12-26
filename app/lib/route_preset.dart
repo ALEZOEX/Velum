@@ -4,10 +4,56 @@ import 'dart:io';
 import 'route_profiles.dart';
 import 'route_rules.dart';
 
+/// Simple modes and Geo profiles share a picker, but Geo profiles must be
+/// checked against the installed catalog and saved inactive like file imports.
+sealed class RoutingChoice {}
+
+enum GeoRoutePreset implements RoutingChoice {
+  ru('GeoIP RU напрямую', 'GeoIP RU напрямую', []),
+  games(
+    'Steam и Epic через VPN',
+    'Домены Steam и Epic через VPN. GeoIP RU напрямую',
+    ['steam', 'epicgames'],
+  ),
+  fiveGames(
+    'Пять игровых сервисов через VPN',
+    'Домены пяти игровых сервисов через VPN. GeoIP RU напрямую',
+    ['epicgames', 'steam', 'riot', 'xbox', 'playstation'],
+  );
+
+  const GeoRoutePreset(this.title, this._name, this._sites);
+  final String title;
+  final String _name;
+  final List<String> _sites;
+
+  String get summary => switch (this) {
+    ru => 'По IP-адресу, независимо от доменной зоны.',
+    games => 'Сначала домены Steam и Epic, затем прямой выход по GeoIP RU.',
+    fiveGames =>
+      'Сначала домены Epic, Steam, Riot, Xbox и PlayStation, затем прямой выход по GeoIP RU.',
+  };
+
+  String get confirmation => [
+    summary,
+    'Прямой выход по GeoIP RU раскрывает ваш обычный IP.',
+    if (_sites.isNotEmpty)
+      'Если домен игры скрыт, сработает правило по IP.',
+    'Не подходит для WireGuard. Профиль сохранится без включения.',
+  ].join(' ');
+
+  // Keep the domain rules above the broader direct rule. The exported
+  // examples are checked against these exact ordered profiles in tests.
+  RouteProfile get profile => RouteProfile(_name, 'rules', [
+    for (final site in _sites)
+      {'type': 'geosite', 'value': site, 'action': 'proxy'},
+    {'type': 'geoip', 'value': 'ru', 'action': 'direct'},
+  ]);
+}
+
 /// The list preset leaves unmatched traffic to the user's exclusions and
 /// default route. The other presets end in two explicit transport rules
 /// that take precedence over exclusions without changing them.
-enum RoutePreset {
+enum RoutePreset implements RoutingChoice {
   tunnel(
     'Весь трафик через VPN',
     'Весь TCP и UDP внутри Velum, включая прямые исключения.',

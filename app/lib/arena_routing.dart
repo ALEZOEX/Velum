@@ -206,7 +206,8 @@ class _ArenaRoutingState extends State<ArenaRouting> {
 
   Future<void> usePreset() async {
     final before = profiles;
-    final preset = await showModalBottomSheet<RoutePreset>(
+    final owner = client;
+    final preset = await showModalBottomSheet<RoutingChoice>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
@@ -231,15 +232,57 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                 subtitle: Text(item.summary),
                 onTap: () => Navigator.pop(ctx, item),
               ),
+            if (owner.catalogAvailable) ...[
+              const Divider(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+                child: Text(
+                  'Профили с геобазами',
+                  style: Theme.of(ctx).textTheme.titleMedium,
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+                child: Text(
+                  'Сохраняются без включения. При выборе такого профиля '
+                  'адреса из GeoIP RU могут увидеть ваш обычный IP.',
+                ),
+              ),
+              for (final item in GeoRoutePreset.values)
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 8,
+                  ),
+                  leading: Icon(
+                    item == GeoRoutePreset.ru
+                        ? Icons.public
+                        : Icons.sports_esports_outlined,
+                  ),
+                  title: Text(item.title),
+                  subtitle: Text(item.summary),
+                  onTap: () => Navigator.pop(ctx, item),
+                ),
+            ],
           ],
         ),
       ),
     );
-    if (!mounted || preset == null || locked) return;
+    if (!mounted || preset == null || locked || !identical(client, owner)) {
+      return;
+    }
+    if (before != profiles || !identical(source, client.settings)) {
+      message('Настройки изменились. Выберите режим ещё раз.');
+      return;
+    }
     if (before.others.length >= 49) {
       message('Допускается до 50 профилей маршрутизации.');
       return;
     }
+    if (preset is GeoRoutePreset) {
+      return profileAction('import', geo: preset);
+    }
+    if (preset is! RoutePreset) return;
     late final List<RouteRule> rules;
     if (preset == RoutePreset.list) {
       final rows = await editRouteList(context);
@@ -555,7 +598,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     }
   }
 
-  Future<void> profileAction(String selection) async {
+  Future<void> profileAction(String selection, {GeoRoutePreset? geo}) async {
     if (!mounted || pickingProfile) return;
     final fromFile = selection == 'importFile';
     final action = fromFile ? 'import' : selection;
@@ -639,13 +682,25 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         return text;
       }
 
-      if (fromFile) {
+      if (fromFile || geo != null) {
         final String? text;
         setState(() => pickingProfile = true);
         try {
-          text = await pickRoutingProfileFile(android: client.androidVpn);
-        } on FormatException catch (error) {
-          if (current()) message(error.message);
+          if (geo != null) {
+            // Only inspect local data. Installation always needs a user action.
+            await owner.refreshRouteCatalog();
+            text = geo.profile.export();
+          } else {
+            text = await pickRoutingProfileFile(android: owner.androidVpn);
+          }
+        } catch (error) {
+          if (current()) {
+            message(switch (error) {
+              _ when geo != null => 'Не удалось проверить геобазы.',
+              FormatException() => error.message,
+              _ => 'Не удалось открыть файл профиля.',
+            });
+          }
           return;
         } finally {
           if (mounted) setState(() => pickingProfile = false);
@@ -659,8 +714,11 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           final missing = required.where((entry) => !entry.installed);
           if (missing.isEmpty) {
             message(
-              'Профиль не импортирован. Активный профиль не изменён. '
-              'Проверьте JSON и доступность наборов в разделе «Геобазы».',
+              geo == null
+                  ? 'Профиль не импортирован. Активный профиль не изменён. '
+                        'Проверьте JSON и доступность наборов в разделе «Геобазы».'
+                  : 'Нужные наборы недоступны. Проверьте раздел «Геобазы». '
+                        'Активный профиль не изменён.',
             );
             return;
           }
@@ -746,7 +804,9 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       rename ? 'Переименовать профиль' : 'Имя нового профиля',
       'Имя профиля',
       initial: initial,
-      info: action == 'import'
+      info: geo != null
+          ? geo.confirmation
+          : action == 'import'
           ? 'Правил в профиле: ${imported!.rules.length}. После импорта выберите его в списке.'
           : action == 'lan'
           ? 'Напрямую пойдут три частные сети IPv4. Новый профиль станет текущим.'
@@ -866,10 +926,21 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           const Divider(height: 1),
           if (!locked)
             ListTile(
-              onTap: usePreset,
+              onTap: pickingProfile ? null : usePreset,
               leading: const Icon(Icons.tune),
               title: const Text('Готовые режимы'),
-              trailing: const Icon(Icons.chevron_right),
+              subtitle: client.catalogAvailable
+                  ? const Text('Списки, GeoIP и игровые сервисы')
+                  : null,
+              trailing: pickingProfile
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        semanticsLabel: 'Проверяем профиль',
+                      ),
+                    )
+                  : const Icon(Icons.chevron_right),
             ),
           SwitchListTile(
             title: const Text('По правилам'),

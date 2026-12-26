@@ -54,6 +54,7 @@
 | [Установка Geo из локального JSON](geodata.md#установка-из-файла) | ? | T, API, пакеты TCP и UDP | I | T, DocumentsUI, GeoIP RU и GeoSite Epic Games |
 | Импорт нескольких проверенных наборов одним файлом | ? | T, экспорт и разбор пакета | I | T, 45 наборов через DocumentsUI, подписанный APK x86_64 |
 | [Импорт локального профиля с Geo](examples/routing/README.md) | ? | T, разбор и реальные пакеты в netns | I | T, сохранение без автоматического включения и перезапуск в AVD |
+| Встроенные [три профиля с Geo](examples/routing/README.md) | ? | T, совпадение с JSON | I | T, виджеты, отмена и отдельное подтверждение прямого выхода |
 | Импорт URI, Base64 и HTTPS-подписок | H,I | T | I | T, локальный HTTPS |
 | [Shadowsocks SIP008](sip008.md) | ? | T, разбор JSON в Dart | I | I |
 | Расход и лимит подписки по данным провайдера | ? | T, Flutter | T, виджет Android на Windows | T, виджет |
