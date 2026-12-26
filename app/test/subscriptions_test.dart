@@ -176,7 +176,12 @@ void main() {
 
       status = 200;
       body = [rows.last, rows.first].join('\n');
-      await client.updateSubscription(sub.id);
+      await expectLater(client.updateSubscription(sub.id), throwsFormatException);
+      expect(client.profiles.map((p) => p.toJson()), before);
+      expect(client.profiles[client.selected].id, chosen);
+      final review = await client.previewSubscription(client.subscriptions.last);
+      expect(review.shrinks, isTrue);
+      await review.apply();
       expect(client.subscriptions.last.error, isEmpty);
       expect(
         client.profiles.where((p) => p.subscriptionId == sub.id),
