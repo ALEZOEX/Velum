@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_version.dart';
+import 'backup_file.dart';
 import 'client.dart';
 import 'mobile.dart';
 import 'arena_style.dart';
@@ -1897,22 +1898,10 @@ class _HomeState extends State<Home> {
     if (location == null || !mounted) return;
     await action(() async {
       final backup = client.exportBackup();
-      final file = File(location.path);
-      final stream = await file.open(mode: FileMode.write);
-      try {
-        if (Platform.isLinux) {
-          final chmod = await Process.run('chmod', ['600', file.path]);
-          if (chmod.exitCode != 0) {
-            throw const FileSystemException(
-              'Не удалось защитить резервную копию.',
-            );
-          }
-        }
-        await stream.writeString(backup);
-        await stream.flush();
-      } finally {
-        await stream.close();
-      }
+      await writeBackupFile(
+        File(location.path),
+        (stream) => stream.writeString(backup),
+      );
     }, success: 'Резервная копия сохранена');
   }
 
