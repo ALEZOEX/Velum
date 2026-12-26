@@ -116,7 +116,7 @@ void main() {
     await client.refresh();
     await tester.pumpAndSettle();
     expect(find.textContaining('пока не выбран'), findsOneWidget);
-    expect(find.textContaining('allow-tun'), findsOneWidget);
+    expect(find.textContaining('allow-tun'), findsNothing);
     expect(calls, 2);
     session++;
     await client.refresh();
@@ -125,7 +125,48 @@ void main() {
     await tester.tap(button);
     await tester.pumpAndSettle();
     expect(find.textContaining('Прежний туннель'), findsOneWidget);
-    expect(find.textContaining('allow-tun'), findsOneWidget);
+    expect(find.textContaining('allow-tun'), findsNothing);
+  });
+
+  testWidgets('large text and rapid refresh after reconnect', (tester) async {
+    tester.view.physicalSize = const Size(360, 320);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var reads = 0;
+    final client = _LinuxClient((path, _) async {
+      if (path == 'guard') {
+        reads++;
+        return {'state': 'stale'};
+      }
+      return {'state': 'stale', 'filter': 'mismatch'};
+    });
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: GuardDialog(client: client),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final refresh = find.text('Обновить');
+    await tester.tap(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+    expect(find.textContaining('прежнему туннелю'), findsOneWidget);
+    final verify = find.text('Сверить фильтр');
+    await tester.ensureVisible(verify);
+    await tester.pumpAndSettle();
+    await tester.tap(verify);
+    await tester.pumpAndSettle();
+    final guidance = find.textContaining('локальной консоли');
+    await Scrollable.ensureVisible(tester.element(guidance), alignment: 0.5);
+    await tester.pumpAndSettle();
+    expect(guidance.hitTestable(), findsOneWidget);
+    expect(find.textContaining('Приостановите'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('reject malformed replies and hide daemon details', (
@@ -209,7 +250,7 @@ void main() {
         await client.refresh();
         await tester.pumpWidget(MaterialApp(home: GuardDialog(client: client)));
         await tester.pumpAndSettle();
-        expect(find.textContaining('allow-tun'), findsOneWidget);
+        expect(find.textContaining('allow-tun'), findsNothing);
         for (final message in ['Попробуйте позже', 'отличалась']) {
           await tester.tap(find.text('Сверить фильтр'));
           await tester.pumpAndSettle();
@@ -221,6 +262,9 @@ void main() {
         await tester.tap(find.text('Сверить фильтр'));
         await tester.pumpAndSettle();
         expect(find.textContaining('совпала'), findsOneWidget);
+        expect(find.textContaining('allow-tun'), findsOneWidget);
+        expect(find.textContaining('локальной консоли'), findsOneWidget);
+        expect(find.textContaining('не подтверждает защиту'), findsOneWidget);
         session++;
         await client.refresh();
         await tester.pumpAndSettle();
