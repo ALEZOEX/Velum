@@ -25,7 +25,11 @@ class _Client extends Fake with ChangeNotifier implements VelumClient {
   String exportProfile(int index) => profiles[index].uri;
 
   @override
-  Future<void> importText(String text, {String? title}) async {
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+  }) async {
     imports.add(text);
     await saving?.future;
   }

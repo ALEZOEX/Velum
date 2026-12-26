@@ -13,7 +13,11 @@ class _Client extends Fake implements VelumClient {
   final imports = <String>[];
   bool fail = false;
   @override
-  Future<void> importText(String text, {String? title}) async {
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+  }) async {
     imports.add(text);
     if (fail) throw FormatException('sensitive: $text');
   }

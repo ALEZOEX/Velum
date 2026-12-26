@@ -9,6 +9,7 @@ import 'mobile_profile_qr.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_server_copy.dart';
 import 'server_transport.dart';
+import 'subscription_agent.dart';
 
 typedef _Connection = ({String? protocol, String? transport});
 
@@ -867,12 +868,8 @@ class MobileSubscriptions extends StatefulWidget {
 
   // Old installations may contain arbitrary text in error and title fields.
   // Never echo a subscription URL, authorization header or raw exception.
-  static final _credential = RegExp(
-    r'://|\b(?:basic|bearer)\s+|(?:token|password|secret|authorization|api[-_]?key)\s*[:=]',
-    caseSensitive: false,
-  );
   static String _title(Subscription sub) =>
-      _credential.hasMatch(sub.title) ? 'Подписка' : sub.title;
+      sensitiveSubscriptionText(sub.title) ? 'Подписка' : sub.title;
 
   @override
   State<MobileSubscriptions> createState() => _MobileSubscriptionsState();
@@ -1028,7 +1025,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     final form = GlobalKey<FormState>();
     var name = MobileSubscriptions._title(sub);
     var minutes = '${sub.intervalMinutes}';
-    final initialAgent = MobileSubscriptions._credential.hasMatch(sub.userAgent)
+    final initialAgent = sensitiveSubscriptionText(sub.userAgent)
         ? ''
         : sub.userAgent;
     var agent = initialAgent;
@@ -1124,7 +1121,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                         validator: (_) =>
                             name.trim().isEmpty ||
                                 name.trim().length > 200 ||
-                                MobileSubscriptions._credential.hasMatch(name)
+                                sensitiveSubscriptionText(name)
                             ? 'Введите имя до 200 символов без ссылок и ключей.'
                             : null,
                       ),
@@ -1157,16 +1154,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                           errorMaxLines: 6,
                         ),
                         onChanged: (value) => agent = value,
-                        validator: (_) =>
-                            agent != initialAgent &&
-                                (agent.trim().isEmpty ||
-                                    agent.length > 256 ||
-                                    RegExp(r'[^\x20-\x7e]').hasMatch(agent) ||
-                                    MobileSubscriptions._credential.hasMatch(
-                                      agent,
-                                    ))
-                            ? 'Введите до 256 печатных символов ASCII без ссылок и ключей.'
-                            : null,
+                        validator: (_) => agent == initialAgent
+                            ? null
+                            : validateSubscriptionAgent(agent),
                       ),
                       if (initialAgent != sub.userAgent)
                         const Text(

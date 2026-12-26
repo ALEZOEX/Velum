@@ -145,7 +145,11 @@ class _Client extends VelumClient {
   );
 
   @override
-  Future<void> importText(String text, {String? title}) =>
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+  }) =>
       perform(() => super.importText(text, title: title));
 
   @override

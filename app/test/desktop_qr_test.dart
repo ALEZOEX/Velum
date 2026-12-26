@@ -16,7 +16,11 @@ const _feed = 'https://sub.example.org/feed?token=synthetic';
 class _Client extends Fake implements VelumClient {
   final imports = <String>[];
   @override
-  Future<void> importText(String text, {String? title}) async {
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+  }) async {
     imports.add(text);
   }
 }
