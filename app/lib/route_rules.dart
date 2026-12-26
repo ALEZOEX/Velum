@@ -245,7 +245,7 @@ List<String?> routeWarnings(
   void Function(int index, String message)? onPartialConflict,
 }) {
   final criteria = rules.map(_Criterion.rule).toList();
-  final reachableDomains = <int>{};
+  final reachableNames = <int>{};
   // Matching cannot change between adjacent boundaries. Track the first
   // matching row for each segment, at most two boundaries per rule.
   final owners = <int, Map<BigInt, int?>>{};
@@ -306,19 +306,24 @@ List<String?> routeWarnings(
         }
         return 'Не сработает. Раньше совпадёт правило №${j + 1} · ${routeActions[rules[j]['action']]}';
       }
-      if (criteria[i].type == 'domain' &&
+      if ((criteria[i].type == 'domain' || criteria[i].type == 'process') &&
           narrower == null &&
-          reachableDomains.contains(j) &&
+          reachableNames.contains(j) &&
           rules[j]['action'] != rules[i]['action'] &&
           criteria[i].covers(criteria[j])) {
         narrower = j;
       }
     }
-    if (isDomainRule(criteria[i].type)) reachableDomains.add(i);
+    if (isDomainRule(criteria[i].type) || criteria[i].type == 'process') {
+      reachableNames.add(i);
+    }
     if (narrower != null) {
+      final scope = criteria[i].type == 'process'
+          ? 'Для отдельных путей'
+          : 'Для части имён';
       onPartialConflict?.call(
         i,
-        'Частичное пересечение. Для части имён раньше совпадёт правило №${narrower + 1} · ${routeActions[rules[narrower]['action']]}',
+        'Частичное пересечение. $scope раньше совпадёт правило №${narrower + 1} · ${routeActions[rules[narrower]['action']]}',
       );
     }
     return null;
@@ -409,6 +414,8 @@ String previewRoute(
   // An untested earlier rule can win. Keep its first occurrence per action
   // so an uncertain rule number need not hide a certain routing decision.
   final pending = <String, String>{};
+  // A missing field cannot make a fully shadowed rule win.
+  late final warnings = routeWarnings(rules);
   String result(String action, String exact, String partial) {
     if (pending.isEmpty) return exact;
     final conflict = pending.entries.where((e) => e.key != action).firstOrNull;
@@ -423,6 +430,7 @@ String previewRoute(
     final criterion = _Criterion.rule(rule);
     final action = rule['action']!;
     final number = index + 1;
+    if (pending.isNotEmpty && warnings[index] != null) continue;
     if (criterion.type == 'geoip' || criterion.type == 'geosite') {
       pending[action] ??=
           'Правило №$number использует ${routeTypes[criterion.type]}. '
