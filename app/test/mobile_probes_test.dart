@@ -367,6 +367,50 @@ void main() {
     },
   );
 
+  testWidgets('replacement discards partial results across repeated taps', (
+    tester,
+  ) async {
+    client.profiles
+      ..clear()
+      ..addAll(
+        List.generate(500, (i) => parseProfile('socks5://node$i.invalid:1080')),
+      );
+    final probes = MobileProbes(client, connect: network.connect);
+    addTearDown(probes.dispose);
+    network.finishAfterCancel = true;
+    final run = probes.start(client.profiles);
+    network.tasks.first.complete(_Socket());
+    await tester.pump();
+    final visible = client.profiles.take(100).toList();
+    probes.sort(visible);
+    for (var i = 0; i < 100; i++) {
+      await probes.start(visible);
+    }
+    expect(network.calls, hasLength(5));
+
+    final replacement = parseProfile('http://node0.invalid:1080#Imported');
+    client.profiles.removeAt(0);
+    client.profiles.add(replacement);
+    client.notifyListeners();
+    await tester.pump();
+    expect(probes.running, isFalse);
+    expect(network.cancelled, 4);
+    final next = probes.start([client.profiles.first]);
+    for (final task in network.tasks.skip(1).take(4)) {
+      task.completeError(const SocketException('late failure'));
+    }
+    await tester.pump();
+    await run;
+    expect(probes.running, isTrue);
+    expect(network.calls, hasLength(6));
+    network.tasks.last.complete(_Socket());
+    await tester.pump();
+    await next;
+    expect(probes.best(client.profiles), client.profiles.first);
+    expect(probes.label(replacement), isNull);
+    expect(MobileProbes.lastLabel(client, replacement), isNull);
+  });
+
   test('VMess DNS case aliases share one measurement per port', () async {
     final vmess = base64.encode(
       utf8.encode(
