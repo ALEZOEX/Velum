@@ -268,6 +268,19 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                       'После сохранения серверов станет меньше.',
                       style: warning,
                     ),
+                  if (review.duplicates > 0)
+                    const Text(
+                      'При импорте Velum объединит повторяющиеся записи.',
+                    ),
+                  if (review.received < review.current)
+                    const Text(
+                      'Уже в ответе меньше записей, чем в прежнем списке.',
+                    ),
+                  if (review.shrinks)
+                    const Text(
+                      'Фильтр отображения на импорт не влияет. '
+                      'Чтобы оставить прежний список, нажмите «Отмена».',
+                    ),
                   if (review.userAgentChanged)
                     Text(
                       'Новый User-Agent сохранится для следующих обновлений.',
