@@ -638,6 +638,12 @@ class VelumClient extends ChangeNotifier {
       if (_closing) return;
       await _mutate(() {
         final index = subscriptions.indexWhere((s) => s.id == id);
+        final current = index < 0 ? null : subscriptions[index];
+        if (!_sameSubscriptionSource(existing, current)) {
+          throw const FormatException(
+            'Подписка изменилась во время загрузки. Повторите импорт.',
+          );
+        }
         if (index < 0) {
           if (subscriptions.length >= 100) {
             throw const FormatException('Лимит — 100 подписок.');
@@ -674,6 +680,13 @@ class VelumClient extends ChangeNotifier {
     message = '';
     notifyListeners();
   }
+
+  // A URL-derived ID survives removal and re-import. Check the snapshot
+  // inside the write queue, allowing unrelated edits such as a new title.
+  bool _sameSubscriptionSource(Subscription? before, Subscription? current) =>
+      before?.url == current?.url &&
+      before?.userAgent == current?.userAgent &&
+      before?.lastUpdated == current?.lastUpdated;
 
   // The user can edit settings while the HTTP request is in flight.
   Subscription _keepSettings(Subscription fetched, Subscription current) =>
@@ -917,19 +930,23 @@ class VelumClient extends ChangeNotifier {
     if (initial == null) {
       return;
     }
+    int currentIndex() => subscriptions.indexWhere(
+      (s) => s.id == id && _sameSubscriptionSource(initial, s),
+    );
+
     updatingSubscriptions.add(id);
     notifyListeners();
     try {
       final fetched = await _fetchSubscription(initial);
       await _mutate(() {
-        final index = subscriptions.indexWhere((s) => s.id == id);
+        final index = currentIndex();
         if (index < 0) {
           return;
         }
         subscriptions[index] = _keepSettings(
-            fetched.subscription,
-            subscriptions[index],
-          );
+          fetched.subscription,
+          subscriptions[index],
+        );
         _replaceSubscriptionProfiles(id, fetched.profiles);
       });
     } catch (error) {
@@ -937,12 +954,15 @@ class VelumClient extends ChangeNotifier {
       final text = error is FormatException
           ? error.message
           : 'Не удалось загрузить подписку. Сохранённые серверы оставлены.';
+      var stale = false;
       await _mutate(() {
-        final index = subscriptions.indexWhere((s) => s.id == id);
-        if (index >= 0) {
+        final index = currentIndex();
+        stale = index < 0;
+        if (!stale) {
           subscriptions[index] = subscriptions[index].copyWith(error: text);
         }
       });
+      if (stale) return;
       message = text;
       rethrow;
     } finally {
