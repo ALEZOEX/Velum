@@ -534,12 +534,29 @@ def check_split_guard(guard, link, index):
 
 
 def guarded_split(vm, link, guard, index, *, publish):
-    # Guest-only experiment. A matching physical domain can cause parallel
-    # attempts, so never publish the suffix outside the pinned network lock.
+    # Exercise the administrator CLI shipped in this archive. A physical
+    # domain can cause parallel attempts, so the guard must outlive the TUN.
     assert type(index) is int and index > 0
     check_split_guard(guard, link, index)
     if publish:
-        vm.run('resolvectl', 'domain', str(index), '~.', '~' + CORP)
+        try:
+            guard('route-domain', '--domain', 'wrong.example.org', '--confirm-vpn-dns')
+        except RuntimeError as error:
+            assert 'missing route-only domain' in str(error), error
+        else:
+            raise AssertionError('guard accepted an unrelated DNS suffix')
+        check_links(vm, link, True)
+        for _ in range(2):
+            receipt = guard('route-domain', '--domain', CORP, '--confirm-vpn-dns')
+            assert (receipt['state'] == 'locked' and receipt['tunPresent'] is True
+                    and receipt['domainPresent'] is True)
+        try:
+            guard('disable')
+        except RuntimeError as error:
+            assert 'disconnect velum0' in str(error), error
+        else:
+            raise AssertionError('guard unlocked while the TUN held a split DNS suffix')
+        check_split_guard(guard, link, index)
     check_links(vm, link, True, split=True)
     lookup(vm, True, WG)
     lookup(vm, False, WG)

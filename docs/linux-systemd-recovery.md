@@ -13,7 +13,9 @@ Select **Build** in GitHub Actions, choose the test branch and leave
 verify the same packaged tarball and boot one guest each. The `guard` case
 tests firewall recovery. The `resolved` case tests the resolver and forced
 sockets described below. Select `split-diagnostic` for the separate, strict
-unguarded lookup. The default `off` runs no guests. These modes do not
+unguarded lookup. Select `split-recovery` to test an explicit DNS suffix
+under the guard. The `recovery-suite` includes the guard, resolved,
+split-recovery and boot cases. The default `off` runs no guests. These modes do not
 publish releases. Missing KVM access fails the selected job.
 
 The [CI helper](../scripts/test-linux-archive-ci.sh) pins Debian image
@@ -270,6 +272,15 @@ separately from a receive `timeout` and continues to AAAA if A fails.
 Either failure still fails the diagnostic. Physical egress during either
 question takes precedence in the error report.
 
+On the Debian 13.8 guest, four IPv4 combinations still selected the
+physical interface. This agrees with Linux 6.12.122's
+[IPv4 route output path](https://github.com/gregkh/linux/blob/v6.12.122/net/ipv4/route.c#L2631-L2661).
+After a failed FIB lookup, an explicit output device outside a VRF can
+produce an on-link route. Consequently an unreachable policy rule alone
+cannot protect those sockets. Keep the route probe result separate from
+the delivery counters and the OUTPUT trace. A locked test can pass with
+`boundRouteCheck=FAIL` only if no physical delivery took place.
+
 [Debian's systemd-resolved routing rules](https://manpages.debian.org/trixie/systemd-resolved/systemd-resolved.8.en.html#PROTOCOLS_AND_ROUTING)
 explain why setting `DefaultRoute=yes` on `velum0` cannot solve this case.
 The physical suffix has more matching labels than `~.`. Copying the
@@ -278,15 +289,18 @@ parallel. A longer suffix would cover only part of the zone. No choice
 of TUN routing domains alone makes the TUN the exclusive match for every
 name in this zone while preserving the original physical settings.
 
-A future **locked-only** experiment could mirror the route-only suffix
-on the TUN while an independent OUTPUT filter blocks every physical
-resolver path. That would require verifying the filter before publishing
-the suffix and keeping it active until the suffix is gone, including on
-crash or unlock. Test both address families, filter exceptions, changes
-to link domains and loss of the tunnel. Require fresh WireGuard answers
-when healthy and zero physical egress even on failure. The current
-daemon does not mirror domains. The IPv4 results below rule out relying
-on the resolver UID routing rules alone for that experiment.
+The separate `--split-recovery` case uses the packaged
+[`route-domain` command](linux-guard.md#домен-физической-сети-через-vpn).
+Under a verified OUTPUT lock, the administrator can explicitly send
+the route-only zone to the VPN resolver. The guest checks refusal of an
+unrelated zone, a repeated command and refusal to unlock while the link
+exists. Both ordinary and split questions require fresh A and AAAA
+answers from the WireGuard peer. The test checks peer and carrier loss,
+recovery on the same TUN, cgroup death, a new TUN and normal teardown.
+After the previous TUN disappears the new one must start with only `~.`.
+No physical resolver delivery is allowed before explicit unlock.
+The daemon alone does not mirror domains. The IPv4 results below rule
+out relying on the resolver UID routing rules alone for that experiment.
 
 On 2026-12-20 a Debian 13.8 guest (kernel 6.12.122) with the resolver UID
 rules passed both ordinary queries through WireGuard but **failed** this
