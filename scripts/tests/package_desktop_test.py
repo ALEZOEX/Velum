@@ -79,21 +79,31 @@ class PackageTest(unittest.TestCase):
         return path
 
     def test_offline_documentation_links_in_both_archives(self):
+        examples = {'docs/examples/routing/ru-direct.json',
+                    'docs/examples/routing/games-proxy-ru-direct.json'}
         for target in ('linux', 'windows'):
             with self.subTest(target=target):
                 path = self.build(target)
                 if target == 'linux':
                     with tarfile.open(path) as archive:
                         docs = {m.name.removeprefix('bundle/'): archive.extractfile(m).read()
-                                for m in archive if m.isfile() and m.name.endswith('.md')}
+                                for m in archive if m.isfile() and
+                                (m.name.endswith('.md') or m.name.startswith('bundle/docs/examples/'))}
                 else:
                     with zipfile.ZipFile(path) as archive:
                         docs = {name: archive.read(name) for name in archive.namelist()
-                                if name.endswith('.md')}
+                                if name.endswith('.md') or name.startswith('docs/examples/')}
                 self.assertIn('docs/README.md', docs)
                 self.assertIn('docs/sip008.md', docs)
+                self.assertIn('docs/adr/0007-offline-geo.md', docs)
+                self.assertEqual({name for name in docs if name.startswith('docs/examples/')},
+                                 examples | {'docs/examples/routing/README.md'})
+                for name in examples:
+                    self.assertEqual(docs[name], (ROOT / name).read_bytes())
                 missing = set()
                 for name, body in docs.items():
+                    if not name.endswith('.md'):
+                        continue
                     for url in re.findall(r'\]\(([^)]+)\)', body.decode()):
                         local = url.partition('#')[0]
                         if local and ':' not in local:
