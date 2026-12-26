@@ -380,7 +380,38 @@ def publish_lab_copy(path, data):
     os.replace(staged.name, path)
 
 
-def check_geo_recovery(api, file, tcp, target, direct):
+def install_geo(api, name, file, data, import_geo_api):
+    if import_geo_api:
+        report = api('geodata/import', {'id': name, 'data': base64.b64encode(data).decode('ascii')})
+        assert file.read_bytes() == data, name
+    else:
+        publish_lab_copy(file, data)
+        report = api('geodata', {'id': name})
+    entry, = (item for item in report['entries'] if item['id'] == name)
+    assert entry['installed'] and entry['installedSha256'] == file.stem, entry
+
+
+def prepare_geo(api, folder, geo_dir, game_geosites, import_geo_api=False):
+    inventory = {item['id']: item for item in api('geodata')['entries']}
+    assert inventory and not any(item['installed'] for item in inventory.values())
+    assert api('geodata', {'id': 'https://invalid.test'}, 400)['error']
+    datasets = {}
+    if geo_dir:
+        cache, = folder.glob('velum-core-*/geo')
+        names = ['geoip:ru', 'geosite:epicgames']
+        names.extend(f'geosite:{game}' for game in game_geosites)
+        for name in names:
+            digest = inventory[name]['sha256']
+            filename = digest + '.json'
+            data = (geo_dir / filename).read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise AssertionError(f'Offline Geo digest mismatch for {name}')
+            datasets[name] = file = cache / filename
+            install_geo(api, name, file, data, import_geo_api)
+    return datasets
+
+
+def check_geo_recovery(api, file, tcp, target, direct, import_geo_api=False):
     name = 'geosite:epicgames'
     original = file.read_bytes()
     digest = hashlib.sha256(original).hexdigest()
@@ -402,19 +433,19 @@ def check_geo_recovery(api, file, tcp, target, direct):
         assert api('status')['state'] == 'running'
         tcp(direct, host='store.epicgames.com')
         tcp(target, host='fakeepicgames.com')
-    finally:
+        install_geo(api, name, file, original, import_geo_api)
+    except BaseException:
+        # Cleanup only. Never retry a policy after a failed import.
         publish_lab_copy(file, original)
+        raise
 
-    report = api('geodata', {'id': name})
-    entry, = (item for item in report['entries'] if item['id'] == name)
-    assert entry['installed'] and entry['installedSha256'] == digest, entry
     assert api('connect', request)['state'] == 'running'
     tcp(target, host='store.epicgames.com')
     tcp(direct, host='fakeepicgames.com')
     print('PASS GeoSite integrity rejection, retained TCP routes and reversed routes after repair', flush=True)
 
 
-def check_destination_rules(api, folder, baseline, datasets=None):
+def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
     blocked = []
@@ -518,7 +549,7 @@ def check_destination_rules(api, folder, baseline, datasets=None):
             udp(direct, address='2.16.20.1')
             udp(target)
             tcp(target)
-            check_geo_recovery(api, datasets['geosite:epicgames'], tcp, target, direct)
+            check_geo_recovery(api, datasets['geosite:epicgames'], tcp, target, direct, import_geo_api)
 
     with policy('exact IPv4 and IPv6', ('ip', target, 'direct'), ('ip', other, 'proxy'),
                 ('ip', 'fd00:19::2', 'direct'), ('ip', 'fd00:20::2', 'block'),
@@ -927,7 +958,7 @@ def check_reality_sni(folder, api, vision, xhttp, baseline):
             print(f'PASS {path}: {engine} ClientHello SNI={name}, origin reached={reached}', flush=True)
 
 
-def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_geosites=()):
+def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_geosites=(), *, import_geo_api=False):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -995,6 +1026,11 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
             xhttp = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8445?security=reality&type=xhttp&sni=localhost&pbk={public}&sid=abcd&path=%2Fxhttp-test&mode=auto&fp=chrome'
             if sni_only:
                 return check_reality_sni(folder, api, vless, xhttp + '&host=http-only.invalid', baseline)
+            if import_geo_api:
+                assert api('status')['state'] == 'disconnected'
+                datasets = prepare_geo(api, folder, geo_dir, game_geosites, import_geo_api=True)
+                assert api('status')['state'] == 'disconnected' and routing_snapshot() == baseline
+                print('PASS offline Geo API import before first tunnel:', ', '.join(datasets), flush=True)
             result = api('connect', {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost'})
             assert result['state'] == 'running', result
             for address in ('198.19.0.2', 'fd00:19::2'):
@@ -1018,29 +1054,13 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
             wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
             assert routing_snapshot() == baseline, 'Policy rules/routes not restored: extra=' + str(set(routing_snapshot())-set(baseline)) + '; missing=' + str(set(baseline)-set(routing_snapshot()))
             print('PASS disconnect: TUN removed, IPv4/IPv6 policy rules restored', flush=True)
-            datasets = {}
-            inventory = {item['id']: item for item in api('geodata')['entries']}
-            assert inventory and not any(item['installed'] for item in inventory.values())
-            assert api('geodata', {'id': 'https://invalid.test'}, 400)['error']
+            if not import_geo_api:
+                datasets = prepare_geo(api, folder, geo_dir, game_geosites)
             if geo_dir:
-                # The network namespace cannot download anything. Seed the daemon's
-                # private temporary cache from preverified, hash-named source files.
-                cache, = folder.glob('velum-core-*/geo')
-                names = ['geoip:ru', 'geosite:epicgames']
-                names.extend(f'geosite:{game}' for game in game_geosites)
-                for name in names:
-                    entry = inventory[name]
-                    filename = entry['sha256'] + '.json'
-                    data = (geo_dir / filename).read_bytes()
-                    assert hashlib.sha256(data).hexdigest() == entry['sha256']
-                    datasets[name] = file = cache / filename
-                    publish_lab_copy(file, data)
-                    report = api('geodata', {'id': name})
-                    assert any(e['id'] == name and e['installed'] for e in report['entries'])
                 (folder / 'geo-aaaa').write_text(geo_ipv6_probe(datasets['geoip:ru']))
                 check_domain_dns(api, folder, geo=True)
             check_mixed_destinations(api, folder, baseline, geo=bool(datasets), game_geosites=game_geosites)
-            check_destination_rules(api, folder, baseline, datasets)
+            check_destination_rules(api, folder, baseline, datasets, import_geo_api)
             before_dns_rpf = reverse_path_drops()
             try:
                 check_domain_dns(api, folder)
@@ -1167,6 +1187,8 @@ def main(argv):
     parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--sni-only', action='store_true', help='verify Reality ClientHello SNI and HTTP delivery for Vision and XHTTP')
     parser.add_argument('--geo-dir', type=Path, help='verified offline catalog cache for real GeoIP/GeoSite packet tests')
+    parser.add_argument('--import-geo-api', action='store_true',
+                        help='import verified --geo-dir files via the daemon API before the first tunnel')
     parser.add_argument('--game-geosite', nargs='+', choices=GAME_GEOSITES, default=(),
                         help='also test selected gaming GeoSite sets from --geo-dir')
     parser.add_argument('--switch-cycles', type=int, metavar='N',
@@ -1174,6 +1196,8 @@ def main(argv):
     parser.add_argument('--soak-cycles', type=int, metavar='N',
                         help='measure N connect, Vision to XHTTP switch and disconnect cycles in the isolated lab')
     args = parser.parse_args(argv)
+    if args.import_geo_api and not args.geo_dir:
+        parser.error('--import-geo-api requires --geo-dir')
     if args.game_geosite and not args.geo_dir:
         parser.error('--game-geosite requires --geo-dir')
     if args.switch_cycles is not None and args.switch_cycles < 1:
@@ -1183,7 +1207,9 @@ def main(argv):
     if args.sni_only and (args.geo_dir or args.switch_cycles or args.soak_cycles):
         parser.error('--sni-only cannot be combined with --geo-dir, --switch-cycles or --soak-cycles')
     if args.isolated:
-        return isolated(args.switch_cycles or 0, args.geo_dir, args.sni_only, args.soak_cycles or 0, args.game_geosite)
+        options = {'import_geo_api': True} if args.import_geo_api else {}
+        return isolated(args.switch_cycles or 0, args.geo_dir, args.sni_only, args.soak_cycles or 0,
+                        args.game_geosite, **options)
     if not XRAY.is_file():
         raise SystemExit('Build the pinned Xray companion first: make xray')
     if sys.platform != 'linux':
@@ -1199,6 +1225,9 @@ def main(argv):
     if args.geo_dir:
         command.extend(["--geo-dir", str(args.geo_dir.resolve())])
         timeout += 30 + 4 * API_TIMEOUT + 8  # GeoSite inventory, repair, retry and TCP proofs with diagnostics
+    if args.import_geo_api:
+        command.append('--import-geo-api')
+        timeout += 2 * API_TIMEOUT
     if args.game_geosite:
         command.extend(['--game-geosite', *args.game_geosite])
         timeout += 2 * API_TIMEOUT * len(args.game_geosite)

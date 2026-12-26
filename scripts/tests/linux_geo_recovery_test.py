@@ -1,5 +1,8 @@
 """Offline checks for the isolated Linux lab's live GeoSite handover."""
+import base64
+import contextlib
 import hashlib
+import io
 import importlib.util
 import json
 from pathlib import Path
@@ -27,6 +30,80 @@ class GeoRecoveryTest(unittest.TestCase):
         self.copy.parent.mkdir()
         lab.publish_lab_copy(self.copy, self.data)
         self.name = 'geosite:epicgames'
+
+    def test_api_option_requires_files_and_reaches_only_the_isolated_lab(self):
+        with patch.object(lab.sys, 'platform', 'linux'), patch.object(lab, 'XRAY', Mock()), \
+                patch.object(lab.os, 'readlink', return_value='host'), patch.object(lab.subprocess, 'run') as run, \
+                patch.object(lab, 'isolated') as isolated, contextlib.redirect_stderr(io.StringIO()):
+            for args in ([], ['--geo-dir', 'unused', '--sni-only']):
+                with self.assertRaises(SystemExit) as error:
+                    lab.main(['--import-geo-api', *args])
+                self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+            isolated.assert_not_called()
+            lab.main(['--geo-dir', str(self.source.parent), '--import-geo-api', '--game-geosite', 'riot'])
+            command = run.call_args.args[0]
+            self.assertIn('--net', command)
+            lab.main(command[command.index('--isolated'):])
+            isolated.assert_called_once_with(0, self.source.parent.resolve(), False, 0, ['riot'], import_geo_api=True)
+
+    def test_import_sends_verified_bytes_and_uses_daemon_files_for_packet_tests(self):
+        root = self.source.parent
+        cache = root / 'velum-core-fixture' / 'geo'
+        cache.mkdir(parents=True)
+        sources = {'geoip:ru': b'{"cidr":["192.0.2.0/24"]}', self.name: self.data,
+                   'geosite:riot': b'{"domain_suffix":["riotgames.com"]}'}
+        entries = []
+        expected = {}
+        for name, data in sources.items():
+            digest = hashlib.sha256(data).hexdigest()
+            entries.append({'id': name, 'sha256': digest, 'installed': False})
+            expected[name] = cache / (digest + '.json')
+            (root / expected[name].name).write_bytes(data)
+
+        def api(path, body=None, expected_status=200):
+            if path == 'geodata' and body is None:
+                return {'entries': entries}
+            if expected_status == 400:
+                self.assertEqual(body, {'id': 'https://invalid.test'})
+                return {'error': 'unknown'}
+            self.assertEqual(path, 'geodata/import')
+            self.assertEqual(set(body), {'id', 'data'})
+            name = body['id']
+            raw = base64.b64decode(body['data'], validate=True)
+            self.assertEqual(raw, sources[name])
+            self.assertFalse(expected[name].exists())
+            expected[name].write_bytes(raw)
+            return {'entries': [{'id': name, 'installed': True, 'installedSha256': expected[name].stem}]}
+
+        with patch.object(lab, 'publish_lab_copy') as publish:
+            self.assertEqual(lab.prepare_geo(api, root, root, ['riot'], import_geo_api=True), expected)
+            publish.assert_not_called()
+            (root / expected['geoip:ru'].name).write_bytes(b'changed')
+            with self.assertRaisesRegex(AssertionError, 'digest mismatch'):
+                lab.prepare_geo(api, root, root, ['riot'], import_geo_api=True)
+
+    def test_repair_imports_original_while_the_rejected_policy_is_inactive(self):
+        responses = [
+            {'entries': [{'id': self.name, 'installed': False, 'localError': 'integrity'}]},
+            {'error': self.name}, {'state': 'running'}]
+
+        def api(path, body=None, expected=200):
+            if responses:
+                return responses.pop(0)
+            if path == 'connect':
+                return {'state': 'running'}
+            self.assertEqual(path, 'geodata/import')
+            self.assertNotEqual(self.copy.read_bytes(), self.data)
+            self.assertEqual(body, {'id': self.name, 'data': base64.b64encode(self.data).decode('ascii')})
+            self.copy.write_bytes(self.data)
+            return {'entries': [{'id': self.name, 'installed': True, 'installedSha256': self.digest}]}
+
+        tcp = Mock()
+        with patch.object(lab, 'print'):
+            lab.check_geo_recovery(api, self.copy, tcp, 'proxy', 'direct', import_geo_api=True)
+        self.assertEqual([call.args[0] for call in tcp.call_args_list], ['direct', 'proxy', 'proxy', 'direct'])
+        self.assertEqual(self.copy.read_bytes(), self.data)
 
     def test_repair_retries_the_rejected_policy_and_reverses_both_routes(self):
         events = []
@@ -60,6 +137,18 @@ class GeoRecoveryTest(unittest.TestCase):
             ('store.epicgames.com', 'direct', False), ('fakeepicgames.com', 'proxy', False),
             ('geodata', 200, True), ('connect', 200, True),
             ('store.epicgames.com', 'proxy', True), ('fakeepicgames.com', 'direct', True)])
+
+    def test_failed_import_aborts_retry_and_restores_private_copy(self):
+        api = Mock(side_effect=[
+            {'entries': [{'id': self.name, 'installed': False, 'localError': 'integrity'}]},
+            {'error': self.name}, {'state': 'running'}, AssertionError('import failed')])
+        tcp = Mock()
+        with self.assertRaisesRegex(AssertionError, 'import failed'):
+            lab.check_geo_recovery(api, self.copy, tcp, 'proxy', 'direct', import_geo_api=True)
+        self.assertEqual([call.args[0] for call in api.call_args_list],
+                         ['geodata', 'connect', 'status', 'geodata/import'])
+        self.assertEqual(tcp.call_count, 2)
+        self.assertEqual(self.copy.read_bytes(), self.data)
 
     def test_failed_inventory_check_restores_private_copy_without_retry(self):
         api = Mock(return_value={'entries': [{'id': self.name, 'installed': False, 'localError': 'cache'}]})
