@@ -510,6 +510,12 @@ Future<void> exportRouteProfile(
         ],
         json ? 'Скопировать JSON' : 'Скопировать ссылку',
         () async {
+          // A pointer can be released before the inactive dialog rebuilds.
+          if (!context.mounted ||
+              ModalRoute.isCurrentOf(context) != true ||
+              WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+            return;
+          }
           try {
             await Clipboard.setData(ClipboardData(text: data));
             if (context.mounted && ModalRoute.isCurrentOf(context) == true) {

@@ -130,6 +130,24 @@ void main() {
     );
   }
 
+  testWidgets('losing focus before pointer up cancels route copying', (
+    tester,
+  ) async {
+    await open(tester, 'Velum', _profile);
+    final copy = find.text('Скопировать JSON');
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
+    final gesture = await tester.startGesture(tester.getCenter(copy));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(copies, isEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    await tap(tester, copy);
+    expect(copies, [_profile.export()]);
+  });
+
   testWidgets('a rejected INCY rule cannot reach the export dialog', (
     tester,
   ) async {
