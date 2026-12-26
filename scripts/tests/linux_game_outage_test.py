@@ -49,6 +49,18 @@ class GameOutageTest(unittest.TestCase):
                 {'type': 'geosite', 'value': name, 'action': 'proxy'} for name in ('steam', 'epicgames')
             ] + [{'type': 'geoip', 'value': 'ru', 'action': 'direct'}])
 
+    def test_extended_outage_uses_the_five_service_rules(self):
+        self.samples = iter([snapshot(0, 3), snapshot(2, 3)] * 3)
+        self.tcp.side_effect = [None, TimeoutError(), None] * 3
+        lab.check_game_outage(self.policy, self.tcp, extended=True)
+        self.assertEqual([args.args[2] for args in self.tcp.call_args_list[1::3]],
+                         ['cdn.riotgames.com', 'cdn.xbox.com', 'cdn.playstation.com'])
+        for request in self.policy.call_args_list:
+            self.assertEqual(request.kwargs['settings']['rules'], [
+                {'type': 'geosite', 'value': name, 'action': 'proxy'}
+                for name in ('epicgames', 'steam', 'riot', 'xbox', 'playstation')
+            ] + [{'type': 'geoip', 'value': 'ru', 'action': 'direct'}])
+
     def test_timeout_cannot_hide_leak_or_missing_evidence(self):
         for before, after in [((0, 5), (1, 6)), ((1, 5), (1, 5)), ((0, 0), (1, 0))]:
             with self.subTest(before=before, after=after):

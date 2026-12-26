@@ -58,6 +58,27 @@ class GameProfilesTest(unittest.TestCase):
         self.assertEqual(udp.call_args_list, [call(direct, address=ru), call(outside, address=outside)] * 2)
         self.assertEqual(dns.call_args_list, [call(None, 'geoblock.epicgames.com', ru)] * 2)
 
+    def test_extra_domains_change_path_only_in_the_five_service_example(self):
+        hits = {}
+
+        @contextlib.contextmanager
+        def policy(label, *, settings):
+            nonlocal current
+            current = hits[label.split()[0]] = {}
+            yield
+
+        current = None
+        with patch.object(lab, 'check_example_dns'):
+            lab.check_example_profiles(None, policy,
+                                       lambda source, _, host: current.update({host: source}),
+                                       Mock(), five_games=True)
+        self.assertEqual(len(hits), 3)
+        for filename, table in hits.items():
+            peer = '2.16.20.1' if filename == 'five-games-proxy-ru-direct.json' else '198.18.0.1'
+            for name in ('riotgames.com', 'xbox.com', 'playstation.com'):
+                self.assertEqual(table['cdn.' + name], peer)
+                self.assertEqual(table['fake' + name], '198.18.0.1')
+
     def test_dns_requires_fresh_proxied_receipt_even_with_correct_answer(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(lab.socket, 'socket') as socket:
             folder = Path(tmp)

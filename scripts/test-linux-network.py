@@ -462,11 +462,14 @@ def check_example_dns(folder, host, address):
     assert events == [[question.hex(), '/dns-query', '1.1.1.1']], events
 
 
-def check_example_profiles(folder, policy, tcp, udp):
+def check_example_profiles(folder, policy, tcp, udp, *, five_games=False):
     examples = ROOT / 'docs/examples/routing'
     ru, outside, direct = '2.16.20.1', '198.19.0.2', '198.18.0.1'
     epic = 'geoblock.epicgames.com'
-    for filename, game_source in [('ru-direct.json', direct), ('games-proxy-ru-direct.json', ru)]:
+    examples_to_run = [('ru-direct.json', direct), ('games-proxy-ru-direct.json', ru)]
+    if five_games:
+        examples_to_run.append(('five-games-proxy-ru-direct.json', ru))
+    for filename, game_source in examples_to_run:
         profile = json.loads((examples / filename).read_text(encoding='utf-8'))
         assert profile['format'] == 'velum-routing' and profile['routeMode'] == 'rules', filename
         settings = {key: profile[key] for key in ('routeMode', 'rules')}
@@ -477,15 +480,22 @@ def check_example_profiles(folder, policy, tcp, udp):
             tcp(game_source, ru, epic)
             tcp(game_source, ru, 'steamcommunity.com')
             tcp(direct, ru, 'fakeepicgames.com')
+            if five_games:
+                # Only the extended example proxies these three names. The
+                # destination address and the lookalike controls never change.
+                for domain in GAME_GEOSITES.values():
+                    tcp(ru if filename == 'five-games-proxy-ru-direct.json' else direct, ru, f'cdn.{domain}')
+                    tcp(direct, ru, f'fake{domain}')
             tcp(outside, outside, outside)
             udp(direct, address=ru)
             udp(outside, address=outside)
             check_example_dns(folder, epic, ru)
 
 
-def check_game_outage(policy, tcp):
+def check_game_outage(policy, tcp, *, extended=False):
     require_isolation(is_peer=False)
-    profile = json.loads((ROOT / 'docs/examples/routing/games-proxy-ru-direct.json').read_text(encoding='utf-8'))
+    name = 'five-games-proxy-ru-direct.json' if extended else 'games-proxy-ru-direct.json'
+    profile = json.loads((ROOT / 'docs/examples/routing' / name).read_text(encoding='utf-8'))
     settings = {key: profile[key] for key in ('routeMode', 'rules')}
     ru, direct = '2.16.20.1', '198.18.0.1'
     table = ('ip', 'game_outage')
@@ -498,7 +508,10 @@ def check_game_outage(policy, tcp):
         return proxy, origin
 
     # Start a fresh tunnel per name so each must attempt its own QUIC handshake.
-    for host in ('geoblock.epicgames.com', 'steamcommunity.com'):
+    hosts = ('geoblock.epicgames.com', 'steamcommunity.com')
+    if extended:
+        hosts = tuple(f'cdn.{domain}' for domain in GAME_GEOSITES.values())
+    for host in hosts:
         with policy(f'{host} proxy outage without direct fallback', settings=settings):
             run('nft', 'add', 'table', *table)
             try:
@@ -613,8 +626,11 @@ def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api
     print('PASS same-server policy replacements, TCP/UDP IPv4/IPv6 source addresses', flush=True)
 
     if example_profiles:
-        check_example_profiles(folder, policy, tcp, udp)
+        five_games = all(f'geosite:{name}' in datasets for name in GAME_GEOSITES)
+        check_example_profiles(folder, policy, tcp, udp, five_games=five_games)
         check_game_outage(policy, tcp)
+        if five_games:
+            check_game_outage(policy, tcp, extended=True)
 
     if datasets:
         with policy('GeoIP UDP block before port direct',
@@ -1326,6 +1342,8 @@ def main(argv):
     if args.game_geosite:
         command.extend(['--game-geosite', *args.game_geosite])
         timeout += 2 * API_TIMEOUT * len(args.game_geosite)
+        if args.example_profiles and set(GAME_GEOSITES) <= set(args.game_geosite):
+            timeout += 8 * API_TIMEOUT + (7 + 3 * 6 + 3 * 3) * 4 + 8  # Extra Geo policy and three outages
     if args.switch_cycles:
         command.extend(['--switch-cycles', str(args.switch_cycles)])
         # Two switches per cycle, each with connect, status and HTTP proof.
