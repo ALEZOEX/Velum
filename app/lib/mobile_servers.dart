@@ -54,6 +54,10 @@ class _MobileServersState extends State<MobileServers> {
   String sort = 'name';
   String? subscriptionId;
 
+  // A source picker is a fresh route on each visit. Keep its last successful
+  // search in memory only, scoped to the exact selected profile.
+  static final _sourceView = Expando<({String query, String sort})>();
+
   static const sortOptions = {
     'name': 'По имени',
     'original': 'Исходный порядок',
@@ -66,6 +70,18 @@ class _MobileServersState extends State<MobileServers> {
   void initState() {
     super.initState();
     subscriptionId = widget.initialSubscriptionId;
+    if (subscriptionId != null &&
+        client.subscriptions.any((sub) => sub.id == subscriptionId) &&
+        !client.activeProfileMismatch) {
+      final selected = client.profiles.elementAtOrNull(client.selected);
+      if (selected != null && selected.subscriptionId == subscriptionId) {
+        final view = _sourceView[selected];
+        if (view != null) {
+          search.text = query = view.query;
+          sort = view.sort;
+        }
+      }
+    }
     probes = MobileProbes(client, connect: widget.connect)..addListener(update);
     lifecycle = AppLifecycleListener(onInactive: () => probes.cancel());
   }
@@ -447,6 +463,11 @@ class _MobileServersState extends State<MobileServers> {
         return;
       }
       if (client.indexOf(profile) != client.selected) return;
+    }
+    if (widget.initialSubscriptionId != null) {
+      _sourceView[profile] = subscriptionId == widget.initialSubscriptionId
+          ? (query: query, sort: sort)
+          : null;
     }
     widget.onSelected();
   }
