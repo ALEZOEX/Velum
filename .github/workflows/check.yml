@@ -19,6 +19,7 @@ jobs:
       - name: Verify release artifact selection offline
         run: |
           python3 -I scripts/tests/package_desktop_test.py
+          python3 -IB scripts/tests/package_geo_offline_test.py
           python3 -I scripts/tests/stage_desktop_release_test.py
           python3 -IB scripts/tests/dns_transport_compat_test.py
       - name: Check formatting
