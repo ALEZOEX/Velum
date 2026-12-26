@@ -20,7 +20,8 @@ class SignedPresetTests(unittest.TestCase):
         self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Offline only')))
         self.enterContext(patch('builtins.print'))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.args = Namespace(disposable=True, preview=4, catalog=root, bundle=root / 'bundle.json')
+        self.args = Namespace(disposable=True, preview=4, selected_import=False,
+                              catalog=root, bundle=root / 'bundle.json')
         files = {str(i): str(i).encode() for i in range(45)}
         self.bundle = lab.BUNDLE['bundle'](files)
         self.args.bundle.write_bytes(self.bundle)
@@ -56,6 +57,19 @@ class SignedPresetTests(unittest.TestCase):
         return target
 
     def test_sheet_scroll_single_bundle_pick_and_explicit_activation(self):
+        self.check_import([])
+        self.assertNotIn(call('Выбрать для импорта (6)'), self.events.tap.call_args_list)
+
+    def test_import_with_six_selected_keeps_explicit_activation(self):
+        self.args.selected_import = True
+        self.check_import([
+            call.tap('Выбрать для импорта (6)'),
+            call.ui('Импорт геобаз из файла', 'Скачать выбранные (6)', 'Отменить выбор', unique=True),
+        ])
+        self.assertNotIn(call('Отменить выбор'), self.events.tap.call_args_list)
+        self.assertNotIn(call('Скачать выбранные (6)'), self.events.tap.call_args_list)
+
+    def check_import(self, selection):
         lab.run(self.args)
         e = self.events
         e.pick.assert_called_once()
@@ -73,8 +87,10 @@ class SignedPresetTests(unittest.TestCase):
                     unique=True, timeout=60),
             call.tap('Открыть геобазы'),
             call.ui('Выбрать для импорта (6)', lab.MISSING['HEADER'], lab.BUNDLE['IMPORT'], unique=True),
+            *selection,
             call.guard(installed=True),
-            call.shell(f'cat >> {geo}', data=self.bundle), call.pick(Path(geo).name),
+            call.shell(f'cat >> {geo}', data=self.bundle),
+            call.tap('Импорт геобаз из файла'), call.pick(Path(geo).name),
             call.tap('Установить (45)'), call.ui('Установлено из файла — 45 из 45.', timeout=180),
             call.shell(f'rm -f {geo} && test ! -e {geo}'),
             call.tap('Продолжить импорт профиля'), call.tap('Сохранить'),
@@ -90,6 +106,19 @@ class SignedPresetTests(unittest.TestCase):
             call.shell('am force-stop app.velum'), call.open(), call.exercise(), call.guard(installed=True),
         ]:
             self.assertIn(expected, timeline)
+
+    def test_missing_selected_import_stops_without_cancelling_selection(self):
+        def observe(target, *labels, **kwargs):
+            if target == 'Импорт геобаз из файла' and 'Скачать выбранные (6)' in labels:
+                raise Failure('no file action with selection')
+            return self.observe(target, *labels, **kwargs)
+
+        self.args.selected_import = True
+        self.events.ui.side_effect = observe
+        with self.assertRaisesRegex(Failure, 'no file action'):
+            lab.run(self.args)
+        self.events.tap.assert_called_with('Выбрать для импорта (6)')
+        self.events.pick.assert_not_called()
 
     def test_unverified_bundle_stops_before_install(self):
         self.args.bundle.write_bytes(self.bundle + b' ')
