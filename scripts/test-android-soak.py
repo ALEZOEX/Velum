@@ -9,7 +9,10 @@ python3 -IB scripts/test-android-soak.py --disposable --seconds 3600 --interval 
 
 Never starts or reconfigures the VPN. DNS checks include Android resolver caches.
 Resource growth is reported from the first completed round. Optional limits
-apply to peak growth, including transient spikes. Only JSON goes to stdout.
+apply to peak growth, including transient spikes. cpu_ticks measures process
+user + system time in guest clock ticks since the first completed round.
+last_delta is the increment since the preceding round. Missing /proc samples
+leave cpu_ticks null and limit PID reuse detection. Only JSON goes to stdout.
 """
 import argparse
 import contextlib
@@ -60,6 +63,42 @@ def snapshot():
     return (int(pid), network, name), counts
 
 
+class ProcessCPU:
+    def __init__(self):
+        self.start = self.ticks = self.initial = self.last = None
+        self.available = True
+
+    def sample(self, pid):
+        # Allow guest-side denial of this optional read. ADB failures still propagate.
+        raw = shell(f'run-as app.velum cat /proc/{pid}/stat 2>/dev/null || true')
+        # comm can contain spaces and closing parentheses. Fields start at 3 (state).
+        head, sep, tail = raw.rpartition(b') ')
+        fields = tail.split()
+        if (not sep or not head.startswith(f'{pid} ('.encode()) or len(fields) < 20
+                or not re.fullmatch(rb'[1-9][0-9]{0,19}', fields[19])):
+            self.available = False
+            return
+        start = int(fields[19])  # starttime (22)
+        require(self.start is None or self.start == start, 'Process restarted')
+        self.start = start
+        if not all(re.fullmatch(rb'[0-9]{1,20}', v) for v in fields[11:13]):
+            self.available = False
+            return
+        ticks = int(fields[11]) + int(fields[12])  # utime (14) + stime (15)
+        require(self.ticks is None or ticks >= self.ticks, 'Process CPU counter reset')
+        self.ticks = ticks
+
+    def complete_round(self):
+        if not self.available:
+            return None
+        if self.initial is None:
+            self.initial = self.ticks
+        delta = None if self.last is None else self.ticks - self.last
+        self.last = self.ticks
+        return dict(initial=self.initial, last=self.last, growth=self.last - self.initial,
+                    last_delta=delta)
+
+
 def resources(pid):
     fds = shell(f'run-as app.velum ls -1 /proc/{pid}/fd').splitlines()
     require(fds and all(fd.isdigit() for fd in fds) and len(set(fds)) == len(fds),
@@ -88,6 +127,7 @@ def observe(args, report):
     guard()
     report['stage'] = 'baseline'
     identity, initial = snapshot()
+    cpu = ProcessCPU()
     previous = initial
     started = time.monotonic()
     while True:
@@ -101,6 +141,7 @@ def observe(args, report):
                     'Session changed between probes')
         else:
             before = initial
+        cpu.sample(identity[0])
         for key in ('IPV4', 'IPV6'):
             report['stage'] = 'http' + key[-1]
             LAB['http'](LAB[key])
@@ -115,6 +156,8 @@ def observe(args, report):
         current, previous = snapshot()
         require(current == identity and all(a > b for a, b in zip(previous, before)),
                 'Session changed or TUN traffic stalled')
+        cpu.sample(identity[0])
+        report['cpu_ticks'] = cpu.complete_round()
         report['rounds'] += 1
         report['tun_rx_bytes'], report['tun_tx_bytes'] = (a - b for a, b in zip(previous, initial))
         for key, value in metrics.items():

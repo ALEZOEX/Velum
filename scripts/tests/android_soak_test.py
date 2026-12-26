@@ -13,6 +13,11 @@ soak = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(soak)
 
 
+def proc_stat(user=10, system=3, start=900):
+    return (f'123 (app ) velum) S 1 2 3 4 5 6 7 8 9 10 {user} {system} '
+            f'100 200 20 0 8 0 {start} 1234 5678\n').encode()
+
+
 class AndroidSoakTest(unittest.TestCase):
     def setUp(self):
         self.session = dict(uri='socks5://10.0.2.2:19080#VelumLab', exclusions=[],
@@ -35,6 +40,7 @@ class AndroidSoakTest(unittest.TestCase):
             'ping': b'PING velum.test (198.51.100.10) 56(84) bytes of data.',
             'ping6': b'PING velum.test(2001:db8::10) 56 data bytes',
         }
+        self.stat = Mock(return_value=proc_stat())
         self.isolation = Mock()
         self.adb = Mock(return_value=b'List of devices attached\nemulator-5560\tdevice\n')
         self.http = Mock()
@@ -43,6 +49,8 @@ class AndroidSoakTest(unittest.TestCase):
         self.now = 0
 
         def shell(command):
+            if command == 'run-as app.velum cat /proc/123/stat 2>/dev/null || true':
+                return self.stat()
             if command == 'run-as app.velum cat no_backup/vpn-session.json':
                 return json.dumps(self.session).encode()
             if command.startswith(('ping ', 'ping6 ')) and 'velum.test' in command:
@@ -79,10 +87,56 @@ class AndroidSoakTest(unittest.TestCase):
         self.assertEqual(self.http.call_args_list, [call('198.51.100.10'), call('2001:db8::10')] * 2)
         self.assertEqual(report['rounds'], 2)
         self.assertEqual(report['elapsed_seconds'], 20)
+        self.assertEqual(report['cpu_ticks']['last_delta'], 0)
         self.assertEqual(report['fds']['last'], 3)
         self.assertEqual(report['pss_kib']['peak'], 500)
         self.assertEqual(report['rss_kib']['growth'], 0)
         self.assertEqual((report['tun_rx_bytes'], report['tun_tx_bytes']), (3, 6))
+
+    def test_cpu_from_first_completed_round(self):
+        self.counters.side_effect = [{'tun0': (n, 2*n)} for n in range(6)]
+        self.stat.side_effect = [proc_stat(), proc_stat(20, 7), proc_stat(24, 8),
+                                 proc_stat(26, 10), proc_stat(27, 11), proc_stat(29, 12)]
+        report = self.execute('--interval', '10', status=0)
+        self.assertEqual(report['cpu_ticks'], dict(initial=27, last=41, growth=14, last_delta=5))
+
+    def test_missing_cpu_is_not_zero(self):
+        for raw in (b'', b'secret', proc_stat(user='secret'), proc_stat(start=0),
+                    proc_stat().replace(b'123 (', b'456 (')):
+            with self.subTest(raw=raw):
+                self.counters.side_effect = [{'tun0': (n, 2*n)} for n in range(4)]
+                self.stat.side_effect = [proc_stat(), proc_stat(), raw, proc_stat()]
+                self.assertIsNone(self.execute(status=0)['cpu_ticks'])
+
+    def test_missing_cpu_keeps_resource_checks(self):
+        self.stat.return_value = b''
+        self.data['dumpsys meminfo -s 123'] = b'secret'
+        self.assertEqual(self.execute()['stage'], 'resources')
+
+    def test_cpu_transport_failure_is_fatal(self):
+        self.stat.side_effect = soak.LAB['Failure']('secret')
+        self.assertEqual(self.execute()['stage'], 'baseline')
+        self.http.assert_not_called()
+
+    def test_reused_pid_or_counter_reset(self):
+        for replacement in (proc_stat(100, 50, start=901), proc_stat(1, 1)):
+            with self.subTest(replacement=replacement):
+                self.counters.side_effect = [{'tun0': (n, 2*n)} for n in range(4)]
+                self.stat.side_effect = [proc_stat(), proc_stat(), replacement]
+                report = self.execute()
+                self.assertEqual(report['stage'], 'continuity')
+                self.assertEqual(report['rounds'], 1)
+
+    def test_pid_reuse_during_first_round(self):
+        self.stat.side_effect = [proc_stat(), proc_stat(start=901)]
+        report = self.execute()
+        self.assertEqual(report['stage'], 'continuity')
+        self.assertEqual(report['rounds'], 0)
+
+    def test_pid_reuse_after_missing_sample(self):
+        self.stat.side_effect = [proc_stat(), b'', proc_stat(start=901)]
+        self.assertEqual(self.execute()['stage'], 'continuity')
+        self.assertEqual(self.http.call_count, 2)
 
     def test_isolation_precedes_adb(self):
         self.isolation.side_effect = RuntimeError('secret')
