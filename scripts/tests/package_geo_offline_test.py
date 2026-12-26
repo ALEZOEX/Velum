@@ -78,6 +78,38 @@ class OfflineGeoTest(unittest.TestCase):
                 package(self.bundle, self.license, self.output)
             self.assertFalse(self.output.exists())
 
+    def test_invalid_profiles_never_published(self):
+        for name in GEO['PROFILES']:
+            original = json.loads(GEO['offline_file'](name))['rules']
+            for change in ({'value': 'unknown'}, {'value': 'steam'}, {'action': 'direct'}, None):
+                profile = json.loads(GEO['offline_file'](name))
+                if change is None:
+                    profile['rules'].pop(0)
+                else:
+                    profile['rules'][0].update(change)
+                if profile['rules'] == original:
+                    continue
+
+                def modified_file(path):
+                    return self.encode(profile) if path == name else GEO['offline_file'](path)
+
+                with self.subTest(name=name, change=change), patch.dict(
+                    package.__globals__, {'offline_file': modified_file}
+                ):
+                    with self.assertRaisesRegex(ValueError, name):
+                        package(self.bundle, self.license, self.output)
+                    self.assertFalse(self.output.exists())
+
+    def test_missing_profile_dependency(self):
+        _, pins = GEO['catalog']()
+        index = list(pins).index('geosite:riot')
+        pins['geosite:other'] = pins.pop('geosite:riot')
+        self.items.append(self.items.pop(index + 1))
+        self.bundle.write_bytes(self.encode(self.items))
+        with self.assertRaisesRegex(ValueError, 'geosite:riot'):
+            package(self.bundle, self.license, self.output)
+        self.assertFalse(self.output.exists())
+
     def test_untrusted_license(self):
         self.license.write_bytes(b'private')
         with self.assertRaisesRegex(ValueError, 'license'):

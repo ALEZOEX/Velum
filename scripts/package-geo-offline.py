@@ -12,11 +12,15 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSE_SHA = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
+PROFILES = {
+    'docs/examples/routing/ru-direct.json': (),
+    'docs/examples/routing/games-proxy-ru-direct.json': ('steam', 'epicgames'),
+    'docs/examples/routing/five-games-proxy-ru-direct.json': (
+        'epicgames', 'steam', 'riot', 'xbox', 'playstation'),
+}
 FILES = (
     'LICENSE', 'NOTICE', 'docs/help/geo-quickstart-ru.md', 'docs/examples/routing/README.md',
-    'docs/examples/routing/ru-direct.json',
-    'docs/examples/routing/games-proxy-ru-direct.json',
-    'docs/examples/routing/five-games-proxy-ru-direct.json',
+    *PROFILES,
 )
 
 
@@ -79,6 +83,20 @@ def offline_file(name):
     return re.sub(r'\[([^\]]+)\]\(([^)]+)\)', link, data.decode()).encode()
 
 
+def verify_profiles(files, pins):
+    for name, sites in PROFILES.items():
+        rules = [{'type': 'geosite', 'value': site, 'action': 'proxy'} for site in sites]
+        rules.append({'type': 'geoip', 'value': 'ru', 'action': 'direct'})
+        for rule in rules:
+            dependency = f"{rule['type']}:{rule['value']}"
+            if dependency not in pins:
+                raise ValueError(f'{name} requires {dependency}')
+        profile = json.loads(files[name].decode('utf-8'))
+        if (not isinstance(profile, dict) or profile.get('format') != 'velum-routing'
+                or profile.get('routeMode') != 'rules' or profile.get('rules') != rules):
+            raise ValueError(f'Unexpected routing profile in {name}')
+
+
 def package(bundle, upstream_license, output):
     revision, pins = catalog()
     data = verify_bundle(bundle, pins)
@@ -87,6 +105,7 @@ def package(bundle, upstream_license, output):
     if digest(license_text) != LICENSE_SHA:
         raise ValueError('Unexpected MetaCubeX license SHA-256')
     files = {name: offline_file(name) for name in FILES}
+    verify_profiles(files, pins)
     files['velum-geo-bundle.json'] = data
     files['MetaCubeX-LICENSE.txt'] = license_text
     files['README.md'] = f"""# Velum Geo для личной проверки
