@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -317,23 +318,57 @@ func TestInterruptedRepairKeepsOtherDatasetAvailable(t *testing.T) {
 
 func TestInterruptedPublication(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		want error
+		name   string
+		want   error
+		repair bool
 	}{
-		{"cancel after staging", context.Canceled},
-		{"poison staged data", ErrCache},
+		{"cancel after staging", context.Canceled, false},
+		{"poison staged data", ErrCache, false},
+		{"cancel repair", context.Canceled, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, next, old := migration(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
+			reader, err := New(s.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			running, active, err := reader.active(ctx, next, old)
+			if err != nil || active != old.Entry {
+				t.Fatalf("initial connection: %v %v", active, err)
+			}
+			if test.repair {
+				path := filepath.Join(s.dir, next.SHA256+".json")
+				if err := os.WriteFile(path, []byte(strings.ToUpper(nextBody)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file, err := verifyFile(next, []byte(nextBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			install := func(ctx context.Context) ([]byte, error) {
+				return s.manageFile(ctx, next.ID, []source{next}, history{next.ID: {old}}, file)
+			}
 			done := make(chan error, 1)
+			type observation struct {
+				entry Entry
+				err   error
+			}
+			observed := make(chan observation, 1)
 			func() {
 				// Stop publication at the exclusive commit lock. A read of
 				// the complete staged file is the signal to interrupt it.
-				cacheFiles.Lock()
-				defer cacheFiles.Unlock()
-				go func() { done <- s.publish(ctx, next, []byte(nextBody)) }()
+				cacheFiles.RLock()
+				defer cacheFiles.RUnlock()
+				go func() {
+					data, err := install(ctx)
+					if data != nil {
+						t.Errorf("inventory returned for interrupted install: %s", data)
+					}
+					done <- err
+				}()
 				for {
 					files, err := os.ReadDir(s.dir)
 					if err != nil {
@@ -348,6 +383,11 @@ func TestInterruptedPublication(t *testing.T) {
 						if err != nil || string(data) != nextBody {
 							continue
 						}
+						// A separate handle can be waiting behind the publisher.
+						go func() {
+							_, entry, err := reader.active(t.Context(), next, old)
+							observed <- observation{entry, err}
+						}()
 						if test.want == context.Canceled {
 							cancel()
 						} else if err := os.WriteFile(path, []byte(strings.ToUpper(nextBody)), 0600); err != nil {
@@ -367,12 +407,34 @@ func TestInterruptedPublication(t *testing.T) {
 			if err := <-done; !errors.Is(err, test.want) {
 				t.Fatalf("publication: %v", err)
 			}
-			if item := localItem(t, s, next, old); !item.UpdateAvailable || item.InstalledSHA256 != old.SHA256 {
-				t.Fatalf("lost approved predecessor: %+v", item)
+			want := installedItem(next.Entry, old.Entry)
+			wantRead := observation{old.Entry, nil}
+			wantFiles := 1
+			if test.repair {
+				want = inventoryItem{Entry: next.Entry, LocalError: "integrity"}
+				wantRead = observation{Entry{}, ErrIntegrity}
+				wantFiles++
+			}
+			if got := <-observed; got != wantRead {
+				t.Fatalf("concurrent connection saw %+v, want %+v", got, wantRead)
+			}
+			if item := localItem(t, reader, next, old); item != want {
+				t.Fatalf("after interruption: %+v, want %+v", item, want)
 			}
 			files, err := os.ReadDir(s.dir)
-			if err != nil || len(files) != 1 {
+			if err != nil || len(files) != wantFiles {
 				t.Fatal("abandoned temporary or unverified file")
+			}
+			data, err := install(t.Context())
+			if err != nil || report(t, data) != installedItem(next.Entry, next.Entry) {
+				t.Fatalf("offline retry: %v", err)
+			}
+			fresh, active, err := reader.active(t.Context(), next, old)
+			if err != nil || active != next.Entry || !slices.Equal(fresh.DomainSuffix, []string{"example.org", "next.example.org"}) {
+				t.Fatalf("new connection: %+v %v %v", fresh, active, err)
+			}
+			if !slices.Equal(running.DomainSuffix, []string{"example.org"}) {
+				t.Fatalf("existing connection changed: %+v", running)
 			}
 		})
 	}
