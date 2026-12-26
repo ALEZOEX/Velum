@@ -34,45 +34,47 @@ class _Response extends StreamView<List<int>>
   final headers = _Headers();
 }
 
+typedef _Reply = FutureOr<String> Function(String url, String agent);
+
 class _Request extends Fake implements HttpClientRequest {
-  _Request(this.body, this.requests);
-  final Future<String> body;
-  final List<String>? requests;
+  _Request(this.url, this.reply);
+  final String url;
+  final _Reply reply;
   @override
   bool followRedirects = true;
   @override
   final _Headers headers = _Headers();
   @override
   Future<HttpClientResponse> close() async {
-    requests?.add(headers.agent!);
-    return _Response(await body);
+    return _Response(await reply(url, headers.agent!));
   }
 }
 
 class _Http extends Fake implements HttpClient {
-  _Http(this.body, this.requests);
-  final Future<String> body;
-  final List<String>? requests;
+  _Http(this.reply);
+  final _Reply reply;
   @override
   Duration? connectionTimeout;
   @override
-  Future<HttpClientRequest> getUrl(Uri url) async {
-    expect(url.toString(), _url);
-    return _Request(body, requests);
-  }
+  Future<HttpClientRequest> getUrl(Uri url) async =>
+      _Request(url.toString(), reply);
 
   @override
   void close({bool force = false}) {}
 }
 
+Future<T> _route<T>(_Reply reply, Future<T> Function() action) =>
+    HttpOverrides.runZoned(action, createHttpClient: (_) => _Http(reply));
+
 Future<T> _serve<T>(
   FutureOr<String> body,
   Future<T> Function() action, {
   List<String>? requests,
-}) => HttpOverrides.runZoned(
-  action,
-  createHttpClient: (_) => _Http(Future.value(body), requests),
-);
+}) => _route((url, agent) {
+  expect(url, _url);
+  requests?.add(agent);
+  return body;
+}, action);
 
 void main() {
   late Directory directory;
@@ -145,6 +147,117 @@ void main() {
     expect(client.profiles, hasLength(188));
     expect(client.subscriptions.single.autoUpdate, isTrue);
     expect(client.subscriptions.single.error, isEmpty);
+  });
+
+  Future<DateTime> schedule() async {
+    await client.configureSubscription(
+      id,
+      autoUpdate: true,
+      intervalMinutes: 15,
+      userAgent: 'First/1',
+    );
+    return client.subscriptions.single.lastUpdated!.add(
+      const Duration(minutes: 15),
+    );
+  }
+
+  Future<({Completer<String> body, Future<void> pending})> holdRefresh(DateTime due) async {
+    final started = Completer<(String, String)>();
+    final body = Completer<String>();
+    final pending = _route((url, agent) {
+      started.complete((url, agent));
+      return body.future;
+    }, () => client.checkSubscriptionUpdates(now: due));
+    await Future.any<void>([started.future.then((_) {}), pending]);
+    expect(started.isCompleted, isTrue);
+    expect(await started.future, (_url, 'First/1'));
+    return (body: body, pending: pending);
+  }
+
+  for (final disable in [true, false]) {
+    for (final fail in [true, false]) {
+      final edit = disable ? 'disabling updates' : 'changing User-Agent';
+      test('ignore scheduled ${fail ? 'failure' : 'data'} after $edit', () async {
+        final due = await schedule();
+        final (:body, :pending) = await holdRefresh(due);
+        if (disable) {
+          await client.configureSubscription(id, autoUpdate: false);
+        } else {
+          await client.configureSubscription(id, userAgent: 'Second/2');
+        }
+        final saved = client.subscriptions.single.toJson();
+        if (fail) {
+          body.completeError(const SocketException('offline'));
+        } else {
+          body.complete(_rows.reversed.join('\n'));
+        }
+        await pending;
+        expect(client.updatingSubscriptions, isEmpty);
+        expect(client.profiles.first.uri, _rows.first);
+        expect(client.message, isEmpty);
+        expect(client.subscriptions.single.toJson(), saved);
+      });
+    }
+  }
+
+  test('a scheduled request blocks approval and cannot undo deletion', () async {
+    final due = await schedule();
+    final review = await _serve(
+      _short,
+      () => client.previewSubscription(client.subscriptions.single),
+    );
+    final (:body, :pending) = await holdRefresh(due);
+    await expectLater(review.apply(), throwsFormatException);
+    expect(client.profiles, hasLength(188));
+    await client.removeSubscription(id);
+    body.complete(_full);
+    await pending;
+    expect(client.subscriptions, isEmpty);
+    expect(client.profiles, isEmpty);
+    expect(client.updatingSubscriptions, isEmpty);
+    expect(client.message, isEmpty);
+  });
+
+  test('network failure respects retry time and isolates feed agents', () async {
+    await schedule();
+    final first = client.subscriptions.single;
+    const other = 'https://other.invalid/list';
+    await _route(
+      (_, _) => _rows.first,
+      () => client.importText(other, userAgent: 'Other/2'),
+    );
+    final second = client.subscriptions.last;
+    await client.configureSubscription(
+      second.id,
+      autoUpdate: true,
+      intervalMinutes: 60,
+    );
+    final tick = second.lastUpdated!.add(const Duration(minutes: 60));
+    final calls = <(String, String)>[];
+    Future<void> check(int minute) => _route((url, agent) {
+      calls.add((url, agent));
+      if (url == _url && minute == 0) throw const SocketException('offline');
+      return url == _url ? _full : _short;
+    }, () => client.checkSubscriptionUpdates(
+      now: tick.add(Duration(minutes: minute)),
+    ));
+
+    await check(0);
+    expect(calls, [(_url, 'First/1'), (other, 'Other/2')]);
+    expect(client.subscriptions.first.lastUpdated, first.lastUpdated);
+    expect(client.subscriptions.first.error, isNotEmpty);
+    expect(client.subscriptions.last.error, isEmpty);
+    expect(client.profiles.where((p) => p.subscriptionId == id), hasLength(188));
+    expect(
+      client.profiles.where((p) => p.subscriptionId == second.id),
+      hasLength(2),
+    );
+    calls.clear();
+    await check(14);
+    expect(calls, isEmpty);
+    await check(15);
+    expect(calls, [(_url, 'First/1')]);
+    expect(client.subscriptions.first.error, isEmpty);
   });
 
   test('a profile edited during comparison survives stale approval', () async {
