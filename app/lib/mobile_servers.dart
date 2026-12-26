@@ -503,6 +503,13 @@ class _MobileServersState extends State<MobileServers> {
         .where((sub) => sub.id == subscriptionId)
         .firstOrNull;
     final needle = query.trim().toLowerCase();
+    // Leave room for the first match above the keyboard. Always show an
+    // active source so the scope of the search remains visible.
+    final hideSource =
+        widget.quickPick &&
+        source == null &&
+        needle.isNotEmpty &&
+        MediaQuery.viewInsetsOf(context).bottom > 0;
     final active = filter != _anyConnection;
     final filtered = needle.isNotEmpty || favorites || source != null || active;
     final profiles = client.filteredProfiles(
@@ -634,7 +641,7 @@ class _MobileServersState extends State<MobileServers> {
               ),
             ),
           ),
-        if (client.subscriptions.isNotEmpty)
+        if (client.subscriptions.isNotEmpty && !hideSource)
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
