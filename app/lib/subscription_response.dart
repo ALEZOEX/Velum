@@ -7,6 +7,7 @@ import 'imports.dart';
 
 const _idleTimeout = Duration(seconds: 10);
 const _tooLarge = _InvalidResponse('Подписка больше 1 МБ.');
+const _incomplete = _InvalidResponse('Сервер вернул неполный ответ подписки.');
 
 // Only our own diagnostics may be shown or saved. Even a FormatException
 // from the transport can contain a private subscription URL or body.
@@ -58,6 +59,12 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
       );
     }
     final header = response.headers.value;
+    // We never request ranges. Even a 200 response can describe a fragment
+    // whose Content-Length matches a syntactically valid subset of the feed.
+    if (header(HttpHeaders.contentRangeHeader) != null) {
+      await response.listen(null).cancel();
+      throw _incomplete;
+    }
     final declared = header(HttpHeaders.contentLengthHeader);
     final length = declared == null ? null : int.parse(declared);
     if (length != null && length > maxImportBytes) {
@@ -77,7 +84,7 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
     if (length != null &&
         header(HttpHeaders.contentEncodingHeader) != 'gzip' &&
         bytes.length != length) {
-      throw const _InvalidResponse('Сервер вернул неполный ответ подписки.');
+      throw _incomplete;
     }
     final String body;
     try {
