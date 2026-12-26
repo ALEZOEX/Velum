@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"testing"
 
 	"golang.org/x/net/ipv4"
@@ -13,15 +14,30 @@ import (
 )
 
 func TestVelumPooledDestination(t *testing.T) {
-	// Use a closed descriptor. Send must still assemble the destination
-	// before the kernel write fails, but no datagram can leave the test.
-	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	// Linux uses WriteBatch and needs only a closed descriptor. Keep this
+	// regression runnable even when IPv6 is disabled on Linux loopback.
+	udp4, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	v4, v6 := ipv4.NewPacketConn(udp), ipv6.NewPacketConn(udp)
-	if err := udp.Close(); err != nil {
+	udp6 := udp4
+	if runtime.GOOS != "linux" {
+		// WriteMsgUDP on Windows checks the family before the descriptor.
+		udp6, err = net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+		if err != nil {
+			udp4.Close()
+			t.Fatal(err)
+		}
+	}
+	v4, v6 := ipv4.NewPacketConn(udp4), ipv6.NewPacketConn(udp6)
+	// Send must still assemble the destination, but no packet can leave.
+	if err := udp4.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if udp6 != udp4 {
+		if err := udp6.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, tc := range []struct {
 		prev int
@@ -36,7 +52,7 @@ func TestVelumPooledDestination(t *testing.T) {
 			// A fresh pool with a deterministic previous length, even when
 			// sync.Pool discards its contents under -race or garbage collection.
 			bind := NewStdNetBind(nil).(*StdNetBind)
-			bind.ipv4, bind.ipv6 = udp, udp
+			bind.ipv4, bind.ipv6 = udp4, udp6
 			bind.ipv4PC, bind.ipv6PC = v4, v6
 			addr := &net.UDPAddr{IP: bytes.Repeat([]byte{0xa5}, 16)[:tc.prev]}
 			bind.udpAddrPool.New = func() any { return addr }
