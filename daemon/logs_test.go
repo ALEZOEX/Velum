@@ -14,6 +14,13 @@ func TestLogDiagnosticCredentials(t *testing.T) {
 		text string
 	}{
 		{"subscription", "HTTPS://provider.test/sub/private-part?key=more#name"},
+		{"subscription request", "GET /sub/private-part?format=base64&ToKeN=private-tail"},
+		{"subscription path", "HEAD /sub/private-part"},
+		{"subscription parameter", "access_token=private-part"},
+		{"subscription query", "?format=base64&KeY=private-part&token=private-tail"},
+		{"xhttp link", "VlEsS://private-part@[2001:db8::1]:443?type=xhttp&path=%2Fprivate-tail"},
+		{"hy2 link", "Hy2://private-part@[2001:db8::2]:443?obfs-password=private-tail"},
+		{"wireguard link", "WiReGuArD://private-part"},
 		{"proxy", "http://alice:private-part@proxy.test:8080"},
 		{"header", "Authorization: BeArEr\tprivate-part.token+/=="},
 		{"wireguard", "preshared_key=private-part"},
@@ -38,6 +45,16 @@ func TestLogDiagnosticCredentials(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLogXHTTPPath(t *testing.T) {
+	var logs logBuffer
+	cfg := map[string]any{"xhttpSettings": map[string]any{"path": "/private-path?mode=1"}}
+	logs.setSecrets(collectSecrets(cfg, "", ""))
+	logs.add("error", "XHTTP [2001:db8::1]:443 POST /private-path timeout opening /run/config.json")
+	if got := logs.entries(); len(got) != 1 || got[0].Message != "XHTTP [2001:db8::1]:443 POST [скрыто] timeout opening /run/config.json" {
+		t.Fatal("XHTTP path exposed or unrelated diagnostic lost")
 	}
 }
 
