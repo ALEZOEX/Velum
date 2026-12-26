@@ -228,7 +228,7 @@ private fun delayedConnectReply() {
     val replies = mutableListOf<String>()
     fun queued(accepted: Boolean = true, duringStatus: () -> Unit = {}) = connectReply(
         accepted, "invalid", current = { generation.canConnect(id, revoked) },
-        status = { state.also { duringStatus() } },
+        snapshot = { state }, status = { it.also { duringStatus() } },
         success = { replies.add(it) }, failure = { replies.add("error:$it") }
     )
     queued().run()
@@ -242,6 +242,19 @@ private fun delayedConnectReply() {
     lost.run()
     check(replies.last() == "reconnecting")
 
+    // A worker can lose the uplink while the main looper encodes traffic.
+    // The generation stays current, but the encoded running state is stale.
+    state = "running"
+    queued { state = "reconnecting" }.run()
+    check(replies.last() == "reconnecting")
+
+    var encodings = 0
+    queued {
+        encodings++
+        state = if (state == "running") "reconnecting" else "running"
+    }.run()
+    check(encodings == 2 && replies.last().startsWith("error:"))
+
     // Binder notification precedes the posted onRevoke cleanup.
     state = "running"
     val revokedBeforeDelivery = queued { error("Do not read a revoked session") }
@@ -253,7 +266,7 @@ private fun delayedConnectReply() {
     generation.advance()
     revoked = false
     replaced.run()
-    check(replies.size == 6 && replies.last() == "error:Подключение отменено.")
+    check(replies.size == 8 && replies.last() == "error:Подключение отменено.")
 }
 
 private fun pauseAfterFailedPersistence() {

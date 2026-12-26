@@ -79,8 +79,9 @@ class VelumVpnService : VpnService() {
             Snapshot("disconnecting")
         } else snapshot
 
-        fun status(): String {
-            val current = visibleSession()
+        fun status(): String = encodeStatus(visibleSession())
+
+        private fun encodeStatus(current: Snapshot): String {
             val now = SystemClock.elapsedRealtime()
             return JSONObject().apply {
                 put("state", current.state)
@@ -688,7 +689,7 @@ class VelumVpnService : VpnService() {
             if (replaced && !canConnect(id)) stopEngine()
             if (reply != null) {
                 main.post(connectReply(accepted, message, current = { canConnect(id) },
-                    status = { status() }, success = reply::success,
+                    snapshot = { visibleSession() }, status = { encodeStatus(it) }, success = reply::success,
                     failure = { reply.error("vpn_error", it, null) }))
             }
         }
