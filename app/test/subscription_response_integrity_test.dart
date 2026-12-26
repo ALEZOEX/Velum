@@ -104,7 +104,12 @@ void main() {
     }
   }
 
-  for (final path in ['gzip', 'gzip-joined', 'gzip-leading-empty', 'gzip-trailing-empty']) {
+  for (final path in [
+    'gzip',
+    'gzip-joined',
+    'gzip-leading-empty',
+    'gzip-trailing-empty',
+  ]) {
     test('complete HTTPS $path returns all servers', () async {
       final rows = const LineSplitter().convert(await fetch(path));
       expect(rows, hasLength(188));

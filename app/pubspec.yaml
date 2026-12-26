@@ -36,6 +36,8 @@ dependencies:
   cupertino_icons: ^1.0.8
   # Count grapheme boundaries without depending on Flutter in the feed parser.
   characters: 1.4.1
+  # Verify the trailer of every gzip member in a subscription response.
+  archive: 4.6.0
   crypto: 3.0.8
   file_selector: ^1.1.0
   flutter_svg: ^2.3.2
