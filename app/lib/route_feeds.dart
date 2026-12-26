@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'route_dataset.dart';
 import 'route_profiles.dart';
 
 /// Feed URLs can contain credentials. Only the local settings document holds
@@ -43,6 +44,48 @@ Map<String, String> validateRouteFeeds(Object? raw, RoutingProfiles profiles) {
     out[entry.key as String] = routeFeedUrl(entry.value).toString();
   }
   return out;
+}
+
+/// Inactive profiles may reference a file that has since gone missing.
+/// Only new or changed feeds need a strict check before replacing the
+/// previous copy. Removing an unrelated subscription must work offline.
+({Map<String, dynamic> patch, List<RouteProfile> changedGeo})
+prepareRouteFeedPatch(
+  Map<String, dynamic> current,
+  Map<String, dynamic> patch, {
+  required bool android,
+}) {
+  final next = RoutingProfiles.read(
+    {...current, ...patch},
+    android: android,
+    retainLegacy: true,
+  );
+  final feeds = validateRouteFeeds(patch['routeFeeds'], next);
+  final existing = current['routeFeeds'] as Map;
+  final previous = {
+    for (final p in (current['routeProfiles'] as List).cast<Map>())
+      p['name']: p['rules'],
+  };
+  final changed = <RouteProfile>[];
+  for (final profile in next.others) {
+    final name = profile.name;
+    if (!feeds.containsKey(name) || !usesDatasets(profile.rules)) continue;
+    if (feeds[name] != existing[name] ||
+        jsonEncode(previous[name]) != jsonEncode(profile.rules)) {
+      changed.add(profile);
+    }
+  }
+  // Use the parsed snapshot after the catalog request, even if the caller
+  // mutates the argument while waiting.
+  return (
+    changedGeo: changed,
+    patch: {
+      ...patch,
+      'routeFeeds': feeds,
+      if (patch.containsKey('routeProfiles'))
+        'routeProfiles': [for (final p in next.others) p.toJson()],
+    },
+  );
 }
 
 const _maxBytes = 1024 * 1024;

@@ -44,6 +44,8 @@ class _Client extends VelumClient {
 class _SavingClient extends VelumClient {
   _SavingClient(Directory directory) : super(directory: directory);
 
+  int scans = 0;
+
   @override
   RouteCatalog routeCatalog = {
     'geoip': {'local'},
@@ -51,11 +53,48 @@ class _SavingClient extends VelumClient {
 
   @override
   Future<void> refreshRouteCatalog({String? install}) async {
+    scans++;
     routeCatalog.remove('geosite');
   }
 }
 
 void main() {
+  test('unrelated feed removal preserves an existing offline geo profile', () async {
+    final directory = await Directory.systemTemp.createTemp('velum-geo-offline');
+    final client = _SavingClient(directory);
+    addTearDown(() async {
+      client.dispose();
+      await directory.delete(recursive: true);
+    });
+    const active = RouteProfile('Plain', 'rules', []);
+    const saved = RouteProfile('Offline', 'rules', [
+      {'type': 'geoip', 'value': 'local', 'action': 'block'},
+    ]);
+    const source = 'https://feed.invalid/offline';
+    await client.saveSettings({
+      ...const RoutingProfiles(active, [saved, _old]).patch(),
+      'routeFeeds': {'Offline': source, 'Feed': 'https://feed.invalid/remove'},
+    });
+    expect(client.scans, 1);
+    client.routeCatalog.clear();
+    await client.saveSettings({
+      ...const RoutingProfiles(active, [saved]).patch(),
+      'routeFeeds': {'Offline': source},
+    });
+    expect(client.scans, 1);
+    expect(client.routeFeeds, {'Offline': source});
+    expect(client.settings['routeProfiles'], [saved.toJson()]);
+    // Rebinding the same rules to a new source requires a fresh check.
+    await expectLater(
+      client.saveSettings({
+        'routeFeeds': {'Offline': 'https://feed.invalid/different'},
+      }),
+      throwsFormatException,
+    );
+    expect(client.scans, 2);
+    expect(client.routeFeeds, {'Offline': source});
+  });
+
   for (final active in [
     const RouteProfile('Plain', 'rules', []),
     const RouteProfile('Geo', 'rules', [

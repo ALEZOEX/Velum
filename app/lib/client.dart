@@ -1361,11 +1361,16 @@ class VelumClient extends ChangeNotifier {
     // A feed update carries a complete routing snapshot. The user can change
     // it while we validate datasets or wait for an earlier write to finish.
     final feedBase = value.containsKey('routeFeeds') ? settings : null;
+    final feed = feedBase == null
+        ? null
+        : prepareRouteFeedPatch(feedBase, value, android: androidVpn);
+    if (feed != null) value = feed.patch;
     final routing =
         value.containsKey('rules') ||
         value.containsKey('routeProfile') ||
         value['routeMode'] == 'rules';
-    if (routing && usesDatasets(value['rules'] ?? settings['rules'])) {
+    if (feed?.changedGeo.isNotEmpty == true ||
+        (routing && usesDatasets(value['rules'] ?? settings['rules']))) {
       await refreshRouteCatalog();
     }
     await _mutate(() {
@@ -1375,6 +1380,9 @@ class VelumClient extends ChangeNotifier {
         );
       }
       final validated = _validateSettings({...settings, ...value});
+      for (final profile in feed?.changedGeo ?? const <RouteProfile>[]) {
+        routeRules(profile.rules, android: androidVpn, catalog: routeCatalog);
+      }
       if (routing) {
         // A legacy row can survive edits to another rule, but cannot be
         // introduced anew or silently enabled by a profile/mode change.
