@@ -598,7 +598,11 @@ python3 -IB scripts/test-android-signed-subscription.py --disposable \
   --previous "$alpha5" --apk "$candidate"
 ```
 
-Для следующих трёх проверок интерфейса нужен обычный debug APK
+Для локальной сборки `0.1.0-alpha.6-preview.1` добавьте `--preview` к
+командам для подписанного APK. Проверяется код x86_64 19000 вместо
+24000 для alpha.6. Это позволяет обновить preview до alpha.6.
+
+Для следующих проверок интерфейса нужен обычный debug APK
 и тот же `aapt`, что и для [обновления](#обновление-с-сохранением-данных).
 Укажите в `$cache` абсолютный путь к локальному каталогу с проверенными JSON
 `geoip:ru` и `geosite:epicgames`, каждый под именем `<SHA-256>.json`.
@@ -612,7 +616,16 @@ python3 -IB scripts/test-android-catalog-ui.py --disposable --apk "$apk" --catal
 # В новом стенде
 python3 -IB scripts/test-android-catalog-ui.py --disposable --apk "$apk" \
   --catalog "$cache" --corrupt
+python3 -IB scripts/test-android-catalog-ui.py --disposable --apk "$apk" \
+  --catalog "$cache" --select
+python3 -IB scripts/test-android-geo-import.py --disposable --apk "$apk" \
+  --catalog "$cache" --invalid
 ```
+
+`--select` проверяет отмену после выбора двух наборов в поиске.
+`--invalid` открывает системный выбор файла, отменяет его, затем
+отклоняет JSON правильного размера с изменённым байтом. После импорта
+двух оригиналов проверяются их байты до и после перезапуска.
 
 Для `--all-catalog` задайте в `$snapshot` абсолютный путь к каталогу `geo`
 с деревом `{geoip,geosite}/<имя>.json` либо к 45 файлам `<SHA-256>.json`.
@@ -624,10 +637,26 @@ python3 -IB scripts/test-android-catalog-ui.py --disposable --apk "$apk" \
   --catalog "$snapshot" --all-catalog
 ```
 
+Для проверки пакетной установки нужны все 45 наборов. Первый тест
+устанавливает их через системный диалог, проверяет отмену и сравнивает
+байты в приватном каталоге. Второй сверяет подпись с alpha.5 и
+проверяет результат в интерфейсе релизной сборки без `run-as`.
+Укажите в `$bundle` файл [geoexport](geodata.md#получение-отдельных-наборов),
+созданный с `--bundle` в порядке ID из `catalog.go`.
+
+```bash
+python3 -IB scripts/test-android-geo-bundle.py --disposable --apk "$apk" \
+  --catalog "$snapshot"
+python3 -IB scripts/test-android-signed-geo.py --disposable \
+  --previous "$alpha5" --apk "$candidate" --catalog "$snapshot" --bundle "$bundle"
+```
+
 На новом AVD с прямым IPv4 и IPv6 используйте исходную пару файлов
 из `$cache`. Скрипт проверяет блокировку адресов GeoIP и совпадений
 GeoSite по DNS и HTTP Host вместе с контрольными запросами. Флаг
 `--require-ipv6-direct` делает отсутствие прямого пути IPv6 до VPN ошибкой.
+При добавлении `--import-geo-ui` оба файла сначала устанавливаются
+через DocumentsUI. Для этого варианта нужен английский интерфейс AVD.
 
 ```bash
 python3 -IB scripts/test-android-routes.py --disposable --apk "$apk" \
@@ -677,6 +706,17 @@ python3 -IB scripts/test-android-subscription-review.py --disposable --apk "$lab
 При повторной проверке подтверждение сохраняет полученные 188 профилей
 без повторного запроса. После перезапуска сверяются выбор последнего
 сервера и новый User-Agent.
+
+Оставшиеся сценарии запускайте с тем же лабораторным APK, каждый
+в новом стенде. Проверки таймера и ручного обновления различают
+сокращение списка и явное подтверждение замены. В последнем сценарии
+94 именованные группы повторно используют теги TCP и XHTTP.
+
+```bash
+python3 -IB scripts/test-android-subscription-schedule.py --disposable --apk "$lab"
+python3 -IB scripts/test-android-subscription-manual.py --disposable --apk "$lab"
+python3 -IB scripts/test-android-subscription-groups.py --disposable --apk "$lab"
+```
 
 После испытаний удалите лабораторную копию и одноразовые AVD. Поведение
 конкретного внешнего провайдера этими сценариями не проверяется.

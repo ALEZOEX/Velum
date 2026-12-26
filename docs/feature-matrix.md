@@ -51,6 +51,8 @@
 | Распознавание TLS, QUIC и BitTorrent | ? | I | I | I |
 | GeoIP и GeoSite, проверка файлов и применение правил | H,I | T, RU, Epic, Riot, PlayStation, Xbox и [обновление двух ревизий](geodata.md) | I | T, 45 локальных наборов, пакеты RU, Epic, Riot, PlayStation и Xbox в AVD |
 | Активные маршруты из ядра | ? | T | I | T, 1 → 0 потоков через прокси в AVD |
+| [Установка Geo из локального JSON](geodata.md#установка-из-файла) | ? | T, API, пакеты TCP и UDP | I | T, DocumentsUI, GeoIP RU и GeoSite Epic Games |
+| Импорт нескольких проверенных наборов одним файлом | ? | T, экспорт и разбор пакета | I | T, виджеты |
 | Импорт URI, Base64 и HTTPS-подписок | H,I | T | I | T, локальный HTTPS |
 | [Shadowsocks SIP008](sip008.md) | ? | T, разбор JSON в Dart | I | I |
 | Расход и лимит подписки по данным провайдера | ? | T, Flutter | T, виджет Android на Windows | T, виджет |

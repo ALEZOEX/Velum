@@ -8,6 +8,7 @@
 - [Как импортировать подписку и проверить количество серверов, SNI и Host](subscription-import.md)
 - [Вижу два сервера вместо полного списка](help/subscription-count-ru.md)
 - [Редактор маршрутов](routing.md) · [Happ и INCY](routing-exchange.md) · [Обновление геобаз](geodata.md) · [Порядок применения](adr/0005-route-policy.md)
+- [Примеры профилей Geo](examples/routing/README.md) · [Установка нескольких геобаз из одного файла](adr/0007-offline-geo.md)
 - [Фильтр Linux](linux-guard.md) · [Стенд Windows WFP](windows-guard.md) · [Испытания Epic Games Launcher](epic-games-windows.md)
 - [Диагностика Android и Lockdown](android-protection.md) · [Сканирование QR](android-qr.md)
 - [Работа с исходниками](development.md) · [Сборка, установка и выпуск](releasing.md)
