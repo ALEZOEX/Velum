@@ -79,6 +79,49 @@ class _ArenaServersState extends State<ArenaServers> {
     _focusSearch();
   }
 
+  void _resetFilters() {
+    filter = 'Все';
+    transport = null;
+    _clearSearch();
+  }
+
+  Widget _filterSummary(List<(int, Profile)> list, bool filtering) {
+    final addresses = <(String, int)>{};
+    var profiles = 0;
+    for (final (_, profile) in list) {
+      final target = _details(profile).tcpTarget;
+      if (target == null) continue;
+      addresses.add(target);
+      profiles++;
+    }
+    return Row(
+      children: [
+        Expanded(
+          child: Tooltip(
+            message:
+                'Уникальные пары адреса и порта в текущем списке. '
+                'Каждый TCP-профиль проверяется отдельно.',
+            child: Text(
+              'TCP · профилей $profiles · адресов ${addresses.length}',
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+        if (filtering)
+          TextButton(
+            onPressed: _resetFilters,
+            child: const Text(
+              'Сбросить фильтры',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+      ],
+    );
+  }
+
   // Profiles are immutable. Reuse decoded fields across keystrokes and
   // status updates, without retaining removed subscription entries.
   _ServerDetails _details(Profile profile) =>
@@ -497,6 +540,8 @@ class _ArenaServersState extends State<ArenaServers> {
                 ),
               ),
             ),
+          if (client.profiles.isNotEmpty || filtering)
+            _filterSummary(list, filtering),
           if (_probeGroup == null) _probeSummary(list),
           if (client.profiles.isEmpty)
             Padding(
@@ -1105,11 +1150,17 @@ class _ArenaServersState extends State<ArenaServers> {
 }
 
 class _ServerDetails {
-  const _ServerDetails(this.transport, this.label, this.searchText);
+  const _ServerDetails(
+    this.transport,
+    this.label,
+    this.searchText,
+    this.tcpTarget,
+  );
 
   final String transport;
   final String label;
   final String searchText;
+  final (String, int)? tcpTarget;
 
   factory _ServerDetails.fromProfile(Profile profile) {
     final protocol = profile.protocol;
@@ -1121,12 +1172,16 @@ class _ServerDetails {
       if (sni.isNotEmpty) 'SNI: $sni',
     ];
     final server = profile.server;
+    final port = profile.port;
     final host = server.contains(':') ? '[$server]' : server;
     final label = parts.join(' · ');
     return _ServerDetails(
       info.name,
       label,
-      '${profile.name} $host:${profile.port} $protocol $label'.toLowerCase(),
+      '${profile.name} $host:$port $protocol $label'.toLowerCase(),
+      profile.tcpProbeSupported
+          ? (server.contains(':') ? server : server.toLowerCase(), port)
+          : null,
     );
   }
 }
