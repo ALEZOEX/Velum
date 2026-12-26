@@ -44,6 +44,7 @@ class SignedSubscriptionTests(unittest.TestCase):
             (['--preview'], self.new.replace(b'alpha.6', b'alpha.6-preview.1').replace(b'24000', b'19000'), 19000),
             (['--preview', '2'], self.new.replace(b'alpha.6', b'alpha.6-preview.2').replace(b'24000', b'19001'), 19001),
             (['--preview', '3'], self.new.replace(b'alpha.6', b'alpha.6-preview.3').replace(b'24000', b'19002'), 19002),
+            (['--preview', '4'], self.new.replace(b'alpha.6', b'alpha.6-preview.4').replace(b'24000', b'19003'), 19003),
         ]
         for flags, _, expected in candidates:
             args = parser.parse_args(base + flags)
@@ -61,7 +62,8 @@ class SignedSubscriptionTests(unittest.TestCase):
     def test_rejects_invalid_preview_options(self):
         parser = signed.signed_parser('test')
         base = ['--disposable', '--previous', 'old.apk', '--apk', 'new.apk']
-        for flags in (['--prev'], ['--preview', '0'], ['--preview', '1'], ['--preview', '4'], ['--preview', '03'],
+        for flags in (['--prev'], ['--preview', '0'], ['--preview', '1'], ['--preview', '5'], ['--preview', '04'],
+                      ['--preview', '4', '--preview', '3'], ['--preview', '03'],
                       ['--preview', '02'], ['--preview', '--preview', '2'], ['--preview', '2', '--preview']):
             with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit) as error:
                 parser.parse_args(base + flags)

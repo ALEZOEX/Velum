@@ -606,9 +606,10 @@ python3 -IB scripts/test-android-signed-subscription.py --disposable \
 
 Для локальной сборки добавьте к подписанным сценариям флаг нужной версии.
 Код x86_64 для `--preview` равен 19000, для `--preview 2` — 19001,
-для `--preview 3` — 19002. Без флага ожидается alpha.6 с кодом 24000.
+для `--preview 3` — 19002, для `--preview 4` — 19003. Без флага ожидается alpha.6 с кодом 24000.
 Для проверки обновления между двумя локальными версиями есть отдельный
 скрипт. Без флага он проверяет переход с первой на вторую версию.
+С `--preview 4` он требует переход с preview.3 на preview.4.
 
 ```bash
 python3 -IB scripts/test-android-signed-refresh.py --disposable \
