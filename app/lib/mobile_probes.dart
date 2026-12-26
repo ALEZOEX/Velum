@@ -36,7 +36,7 @@ class MobileProbes extends ChangeNotifier {
   Map<_Address, int?>? _previous;
   final _pending = <_Address>{};
   final _active = <_Dial, _Address>{};
-  Object? _run;
+  Map<_ProfileKey, _Address>? _run;
   int total = 0;
   int get completed => total - _pending.length;
   bool get running => _run != null;
@@ -50,7 +50,12 @@ class MobileProbes extends ChangeNotifier {
   _Address? _address(Profile p) {
     if (_addresses[p] case final cached?) return cached;
     if (!p.tcpProbeSupported) return null;
-    return _addresses[p] = (p.server, p.port);
+    // VMess JSON preserves DNS case. Keep IPv6 zone identifiers intact.
+    final host = p.server;
+    return _addresses[p] = (
+      host.contains(':') ? host : host.toLowerCase(),
+      p.port,
+    );
   }
 
   Set<_Address> _targets(Iterable<Profile> profiles) =>
@@ -139,11 +144,14 @@ class MobileProbes extends ChangeNotifier {
     if (!running && _results.isEmpty) return;
     final current = _targets(client.profiles);
     _results.removeWhere((address, _) => !current.contains(address));
-    if (!allowed || !current.containsAll(_pending)) cancel();
-    if (_latest.isNotEmpty) {
-      final present = client.profiles.map(_key).toSet();
-      _latest.removeWhere((key, _) => !present.contains(key));
-    }
+    if (!allowed) return cancel();
+    if (!running && _latest.isEmpty) return;
+    // A replacement may leave the old endpoint reachable through a different
+    // alias, or affect a row whose dial already finished. Check the full batch.
+    final present = client.profiles.map(_key).toSet();
+    final run = _run;
+    if (run != null && !present.containsAll(run.keys)) return cancel();
+    _latest.removeWhere((key, _) => !present.contains(key));
   }
 
   Future<void> start(Iterable<Profile> profiles) async {
@@ -151,10 +159,15 @@ class MobileProbes extends ChangeNotifier {
     // Freeze the filtered selection. Revalidate rows captured by an open
     // menu, since a subscription refresh can replace them before a tap.
     final current = client.profiles.map(_key).toSet();
-    final batch = profiles.where((p) => current.contains(_key(p))).toList();
-    final jobs = _targets(batch).toList();
+    final run = <_ProfileKey, _Address>{};
+    for (final p in profiles) {
+      final key = _key(p);
+      if (!current.contains(key)) continue;
+      if (_address(p) case final address?) run[key] = address;
+    }
+    final jobs = run.values.toSet().toList();
     if (jobs.isEmpty) return;
-    final run = _run = Object();
+    _run = run;
     _latest.clear();
     _previous = Map.of(_results);
     total = jobs.length;
@@ -177,8 +190,8 @@ class MobileProbes extends ChangeNotifier {
 
     await Future.wait(List.generate(min(4, total), (_) => worker()));
     if (_run == run) {
-      for (final p in batch) {
-        if (_results[_address(p)] case final ms?) _latest[_key(p)] = ms;
+      for (final entry in run.entries) {
+        if (_results[entry.value] case final ms?) _latest[entry.key] = ms;
       }
       _run = null;
       _previous = null;
