@@ -33,7 +33,7 @@ class _Headers extends Fake implements HttpHeaders {
 class _Response extends StreamView<List<int>>
     with Fake
     implements HttpClientResponse {
-  _Response(this.headers) : super(Stream.value(utf8.encode(_body)));
+  _Response(this.headers, Stream<List<int>> body) : super(body);
 
   @override
   final HttpHeaders headers;
@@ -65,9 +65,12 @@ class _Client extends Fake implements HttpClient {
 }
 
 Future<({String body, Map<String, String> headers})> _fetch(
-  Map<String, List<String>> fields,
-) => fetchSubscriptionResponse(
-  _Client(_Response(_Headers(fields))),
+  Map<String, List<String>> fields, {
+  Stream<List<int>>? body,
+}) => fetchSubscriptionResponse(
+  _Client(
+    _Response(_Headers(fields), body ?? Stream.value(utf8.encode(_body))),
+  ),
   Uri.parse('https://feed.invalid/subscription'),
   'test',
 );
@@ -98,17 +101,23 @@ void main() {
     expect(result.headers, {'support-url': 'https://help.invalid'});
   });
 
-  test('duplicate transport headers still reject the feed', () async {
+  test('duplicate transport headers cancel the body', () async {
     for (final name in [
       HttpHeaders.contentRangeHeader,
       HttpHeaders.contentLengthHeader,
     ]) {
+      var cancelled = false;
+      final body = StreamController<List<int>>(
+        onCancel: () => cancelled = true,
+      );
       await expectLater(
         _fetch({
           name: ['${_body.length}', '4096'],
-        }),
+        }, body: body.stream),
         throwsFormatException,
       );
+      expect(cancelled, isTrue, reason: name);
+      await body.close();
     }
   });
 }

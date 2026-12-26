@@ -84,7 +84,42 @@ Future<String> _download(_Response response) async {
   return result.body;
 }
 
+Iterable<List<int>> _fragments(List<int> bytes) sync* {
+  const sizes = [1, 1, 47, 13, 256];
+  var offset = 0;
+  for (var i = 0; offset < bytes.length; i++) {
+    final end = (offset + sizes[i % sizes.length]).clamp(0, bytes.length);
+    yield bytes.sublist(offset, end);
+    offset = end;
+  }
+}
+
 void main() {
+  test('chunked UTF-8 feeds strip split BOM and preserve names with or without gzip', () async {
+    final names = List.generate(188, (i) => 'Сервер-$i');
+    final text = names
+        .map((name) => 'trojan://synthetic@192.0.2.3:443#$name')
+        .join('\r\n');
+    final bytes = utf8.encode('\uFEFF$text');
+    for (final compressed in [false, true]) {
+      final wire = Stream.fromIterable(
+        _fragments(compressed ? gzip.encode(bytes) : bytes),
+      );
+      final body = await _download(
+        _Response(
+          compressed ? wire.transform(gzip.decoder) : wire,
+          fields: {
+            'transfer-encoding': 'chunked',
+            if (compressed) 'content-encoding': 'gzip',
+          },
+        ),
+      );
+      expect(body, text);
+      final profiles = parseSubscriptionBody(body, subscriptionId: 'feed');
+      expect(profiles.map((p) => p.name), names);
+    }
+  });
+
   test('chunked grouped feeds keep all names at shared endpoints', () async {
     final names = List.generate(188, (i) => 'Группа-${i ~/ 94}-$i');
     final json = jsonEncode([
@@ -186,12 +221,30 @@ void main() {
       );
       expect(body.length, maxImportBytes);
       expect(parseSubscriptionBody(body).map((p) => p.uri), links);
-      for (final fields in [headers, const <String, String>{}]) {
-        final stream = StreamController<List<int>>()
-          ..add(bytes)
-          ..add([65]);
+      for (final compressed in [false, true]) {
+        final stream = StreamController<List<int>>();
+        final wire = compressed ? gzip.encode([...bytes, 65]) : null;
+        if (wire != null) {
+          _fragments(wire).forEach(stream.add);
+        } else {
+          stream
+            ..add(bytes)
+            ..add([65]);
+        }
         await expectLater(
-          _download(_Response(stream.stream, fields: fields)),
+          _download(
+            _Response(
+              compressed
+                  ? stream.stream.transform(gzip.decoder)
+                  : stream.stream,
+              fields: wire == null
+                  ? const {}
+                  : {
+                      'content-encoding': 'gzip',
+                      'content-length': '${wire.length}',
+                    },
+            ),
+          ),
           throwsA(
             isA<FormatException>().having(
               (e) => e.message,
