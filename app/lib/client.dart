@@ -397,6 +397,8 @@ class VelumClient extends ChangeNotifier {
   bool busy = false;
   bool pinging = false;
   Timer? _timer;
+  bool _statusPaused = false;
+  bool _statusTimerStarted = false;
   Timer? _subscriptionTimer;
   bool _disposed = false;
   bool _polling = false;
@@ -554,13 +556,31 @@ class VelumClient extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _startTimers() {
-    _timer?.cancel();
-    _subscriptionTimer?.cancel();
-    _timer = Timer.periodic(
+  // Android owns the tunnel. Pause only the UI's periodic status requests,
+  // leaving explicit refreshes and scheduled subscription checks available.
+  void pauseAndroidStatusPolling(bool paused) {
+    if (!androidVpn || _closing || _statusPaused == paused) return;
+    _statusPaused = paused;
+    if (paused) {
+      _timer?.cancel();
+      _timer = null;
+    } else if (_statusTimerStarted) {
+      _startStatusTimer();
+    }
+  }
+
+  void _startStatusTimer() {
+    if (_statusPaused) return;
+    _timer ??= Timer.periodic(
       const Duration(seconds: 3),
       (_) => unawaited(refresh()),
     );
+  }
+
+  void _startTimers() {
+    _statusTimerStarted = true;
+    _startStatusTimer();
+    _subscriptionTimer?.cancel();
     unawaited(checkGeoUpdates());
     _subscriptionTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       unawaited(checkGeoUpdates());
