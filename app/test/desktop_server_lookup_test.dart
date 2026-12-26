@@ -60,6 +60,67 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final size in [const Size(510, 610), const Size(1200, 800)]) {
+    testWidgets(
+      'exact transport combines with group, protocol and search at $size',
+      (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        client.subscriptions.add(
+          const Subscription(
+            id: 's',
+            url: 'https://example.test',
+            title: 'Nodes',
+          ),
+        );
+        client.profiles.addAll([
+          for (var i = 0; i < 185; i++)
+            parseProfile('vless://test@node$i.invalid:443#North-XHTTP'),
+          parseProfile('trojan://test@example.invalid:443?type=xhttp#North-T'),
+          parseProfile('vless://test@example.invalid:443?type=xhttp#South'),
+          parseProfile(
+            'vless://test@a.invalid:443?type=splithttp#North-A',
+            subscriptionId: 's',
+          ),
+        ]);
+        await mount(tester);
+        Future<void> tap(Finder target) async {
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        final menu = find.byTooltip('Фильтр по транспорту');
+        await tap(find.text('Nodes'));
+        await tap(menu);
+        await tap(find.widgetWithText(CheckedPopupMenuItem<String>, 'XHTTP'));
+        expect(
+          tester.getSemantics(find.bySemanticsLabel('XHTTP')),
+          isSemantics(isButton: true, label: 'XHTTP'),
+        );
+        expect(find.text('Найдено 3 из 188'), findsOneWidget);
+        expect(find.text('North-XHTTP'), findsNothing);
+        expect(find.text('North-A'), findsOneWidget);
+        await tap(find.widgetWithText(ChoiceChip, 'VLESS'));
+        expect(find.text('Найдено 2 из 188'), findsOneWidget);
+        await search(tester, 'north');
+        expect(find.text('Найдено 1 из 188'), findsOneWidget);
+        expect(find.text('Мои серверы'), findsNothing);
+        await submit(tester);
+        expect(client.activations, [187]);
+        await tap(menu);
+        await tap(
+          find.widgetWithText(CheckedPopupMenuItem<String>, 'Все транспорты'),
+        );
+        expect(find.text('Найдено 186 из 188'), findsOneWidget);
+        await tap(find.byTooltip('Очистить поиск'));
+        await tap(find.widgetWithText(ChoiceChip, 'Все'));
+        expect(find.text('North-A'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('188 equal names and endpoints stay distinct and build lazily', (
     tester,
   ) async {
