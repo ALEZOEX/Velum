@@ -1481,6 +1481,7 @@ class VelumClient extends ChangeNotifier {
     }
     final parsed = <Profile>[];
     final ids = <String>{};
+    final legacyDuplicates = <int>[];
     for (final row in rows) {
       if (row is! Map<String, dynamic> || row['uri'] is! String) {
         throw const FormatException('Некорректный сервер в файле.');
@@ -1502,7 +1503,7 @@ class VelumClient extends ChangeNotifier {
               subscriptionId: subId as String?,
               retainLegacy: retainLegacy,
             );
-      var id = row['id'] is String && (row['id'] as String).isNotEmpty
+      final id = row['id'] is String && (row['id'] as String).isNotEmpty
           ? row['id'] as String
           : profile.id;
       if (id.length > 100) {
@@ -1512,8 +1513,7 @@ class VelumClient extends ChangeNotifier {
         if (version == 2) {
           throw const FormatException('Повторный идентификатор сервера.');
         }
-        id = '$id-legacy-${parsed.length}';
-        ids.add(id);
+        legacyDuplicates.add(parsed.length);
       }
       final name = row['name'];
       if (name != null && name is! String) {
@@ -1538,6 +1538,16 @@ class VelumClient extends ChangeNotifier {
         customName: row['customName'] as bool? ?? false,
       );
       parsed.add(profile);
+    }
+    // Reserve all original IDs before assigning replacements to v1 duplicates.
+    for (final index in legacyDuplicates) {
+      final profile = parsed[index];
+      var id = '${profile.id}-legacy-$index';
+      var attempt = 0;
+      while (id.length > 100 || !ids.add(id)) {
+        id = 'legacy-$index-${attempt++}';
+      }
+      parsed[index] = profile.copyWith(id: id);
     }
     var selectedIndex = raw['selected'] ?? 0;
     if (version != 2 &&
