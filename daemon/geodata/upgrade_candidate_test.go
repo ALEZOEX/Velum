@@ -3,6 +3,7 @@
 package geodata
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,13 +11,12 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+	"time"
 )
 
-// Exercise an unsigned candidate offline. Only this test accepts the two
+// Exercise an unsigned candidate offline. Only these tests accept the two
 // reviewed permutations. Neither the catalog nor its history is modified.
 func TestGeoCandidateUpgrade(t *testing.T) {
-	const base = "45a96d80ce08dff8da0a4b8e3832ca5c6ebf0088"
-	const candidate = "3136ff1071dc3189e43f31912dce6e48b63610ad"
 	dir := os.Getenv("VELUM_GEO_SNAPSHOTS")
 	if !filepath.IsAbs(dir) {
 		t.Fatal("set VELUM_GEO_SNAPSHOTS to an absolute directory containing both snapshots")
@@ -27,6 +27,19 @@ func TestGeoCandidateUpgrade(t *testing.T) {
 	}
 	defer root.Close()
 
+	checkGeoCandidateUpgrade(t, func(t *testing.T, pin source) http.RoundTripper {
+		body, err := readSnapshot(root, pin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return candidateResponse(t, pin, string(body))
+	})
+}
+
+func checkGeoCandidateUpgrade(t *testing.T, download func(*testing.T, source) http.RoundTripper) {
+	t.Helper()
+	const base = "45a96d80ce08dff8da0a4b8e3832ca5c6ebf0088"
+	const candidate = "3136ff1071dc3189e43f31912dce6e48b63610ad"
 	for _, tc := range []struct {
 		id, digest     string
 		regex, matches []string
@@ -52,22 +65,11 @@ func TestGeoCandidateUpgrade(t *testing.T) {
 			}
 			next := old
 			next.Version, next.SHA256 = candidate, tc.digest
-			body, err := readSnapshot(root, next)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := next.parse(body); err != ErrInvalid {
-				t.Fatalf("original ordered allowlist: %v", err)
-			}
-			next.regex = tc.regex
-			initial, err := readSnapshot(root, old)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx := t.Context()
+			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+			defer cancel()
 			s := storeFor(t)
 			offline := s.client.Transport
-			s.client.Transport = candidateResponse(t, old, string(initial))
+			s.client.Transport = download(t, old)
 			if err := s.Update(ctx, tc.id); err != nil {
 				t.Fatal(err)
 			}
@@ -76,6 +78,16 @@ func TestGeoCandidateUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			candidateTransport := download(t, next)
+			s.client.Transport = candidateTransport
+			body, err := s.fetch(ctx, next)
+			if err != nil {
+				t.Fatal("fetch candidate", err)
+			}
+			if _, err := next.parse(body); err != ErrInvalid {
+				t.Fatalf("original ordered allowlist: %v", err)
+			}
+			next.regex = tc.regex
 			targets, previous := []source{next}, history{tc.id: {old}}
 			// A whitespace substitution preserves size and JSON semantics.
 			corrupt := slices.Clone(body)
@@ -90,7 +102,7 @@ func TestGeoCandidateUpgrade(t *testing.T) {
 				t.Fatalf("predecessor after failed update: %+v, %v", entry, err)
 			}
 
-			s.client.Transport = candidateResponse(t, next, string(body))
+			s.client.Transport = candidateTransport
 			want := installedItem(next.Entry, next.Entry)
 			data, err := s.manage(ctx, tc.id, targets, previous)
 			if err != nil || report(t, data) != want {
