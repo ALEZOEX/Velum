@@ -132,6 +132,15 @@ internal class SessionGeneration {
 internal enum class NetworkEvent {
     AVAILABLE, LOST, UPDATED;
 
+    fun sessionId(observed: Long, reader: Long?, generation: SessionGeneration): Long {
+        // A queued manual request supersedes old retries, but a reader it
+        // inherited must still be detached on loss, even if the request fails.
+        // Never carry a loss across disconnect or into a newer reader.
+        if (this != LOST || reader == null || reader > observed) return observed
+        val current = generation.current
+        return if (generation.forgotten(reader)) observed else current
+    }
+
     fun retrySeconds(selected: Boolean, reconnecting: Boolean, detach: () -> Unit): Long? {
         if (this == LOST) {
             // A delayed loss of the previous uplink cannot invalidate the

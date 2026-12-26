@@ -3,6 +3,7 @@ package app.velum
 // No Android SDK stubs. Run with scripts/test-android-recovery.sh.
 fun main() {
     lostNetworkAndReturn()
+    queuedLossDuringProfileChange()
     retryAfterSleep()
     publishAfterNativeStart()
     lostLinkDuringRecovery()
@@ -144,6 +145,35 @@ private fun rejectedStartKeepsRetry() {
     check(!retry.pending(queued) && !generation.canConnect(queued, false))
     check(retry.reserve(queued, 10_000, null, uptime = 300) == null)
     check(retry.reserve(accepted, 10_000, null, uptime = 300) == 0L)
+}
+
+private fun queuedLossDuringProfileChange() {
+    val generation = SessionGeneration()
+    val reader = generation.advance()
+    val retry = RetrySchedule()
+    check(retry.reserve(reader, 0, 60_000) == 60_000L)
+    // The callback queued before a manual connect, but the worker was busy.
+    val observed = generation.current
+    val manual = generation.advance()
+    fun deliver(event: NetworkEvent, active: Long, revoked: Boolean = false) =
+        generation.canConnect(event.sessionId(observed, active, generation), revoked)
+
+    check(!deliver(NetworkEvent.AVAILABLE, reader))
+    check(!deliver(NetworkEvent.UPDATED, reader))
+    check(!deliver(NetworkEvent.LOST, reader, revoked = true))
+    check(!deliver(NetworkEvent.LOST, manual))
+    val lost = NetworkEvent.LOST.sessionId(observed, reader, generation)
+    check(generation.canConnect(lost, false)) { "Lost reader survived a queued profile change" }
+    check(!retry.pending(lost)) // The manual request owns the next attempt.
+    var running = true
+    NetworkEvent.LOST.retrySeconds(true, false) { running = false }
+    check(Recovery.decide(false, true, running, true, false, false) == Recovery.RETRY_ACCEPTED)
+
+    generation.forget(java.util.concurrent.Executor { /* cleanup queued */ },
+        storage = { error("unexpected cleanup") }) { _, _ -> }
+    check(!deliver(NetworkEvent.LOST, reader))
+    generation.advance()
+    check(!deliver(NetworkEvent.LOST, reader))
 }
 
 private fun lostNetworkAndReturn() {
