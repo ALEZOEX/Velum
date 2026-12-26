@@ -361,7 +361,12 @@ def check_mixed_destinations(api, folder, baseline, geo=False, game_geosites=())
             print(f'PASS mixed {mode} GeoIP A/AAAA block before Epic GeoSite direct', flush=True)
             for name in game_geosites:
                 domain = GAME_GEOSITES[name]
-                with policy(mode, ('domain', f'blocked.{domain}', 'block'), ('geosite', name, 'direct')):
+                # A nonmatching IP restriction after the suffix forces the
+                # lookalike to resolve via proxy DoH. Without an IP rule the
+                # client forwards the hostname and the offline peer would
+                # have to use its unavailable system resolver.
+                with policy(mode, ('domain', f'blocked.{domain}', 'block'),
+                            ('geosite', name, 'direct'), ('ip', '192.0.2.77', 'block')):
                     connect(f'cdn.{domain}', direct, '/direct')
                     connect(f'fake{domain}', proxy, '/dns-query', socks=True)
                     connect(f'blocked.{domain}', set())
