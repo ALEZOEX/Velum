@@ -56,6 +56,7 @@ jobs:
           python3 -IB scripts/tests/android_subscription_ui_test.py
           python3 -IB scripts/tests/android_subscription_https_test.py
           python3 -IB scripts/tests/android_subscription_review_test.py
+          python3 -IB scripts/tests/android_subscription_schedule_test.py
           python3 -IB scripts/tests/android_signed_subscription_test.py
       - name: Check routing witnesses and Vision controls without ADB
         run: |
