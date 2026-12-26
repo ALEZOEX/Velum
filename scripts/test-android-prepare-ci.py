@@ -274,7 +274,7 @@ def register_modem():
 
 def mobile_only():
     links = guest_links()
-    return 'MOBILE' in links and 'WIFI' not in links
+    return links.get('MOBILE') if 'WIFI' not in links else None
 
 
 class EmptyModemStalled(LAB['Failure']):
@@ -290,12 +290,12 @@ def wait_mobile(disposable_local=False):
     # An early "enable" may do nothing if data is already enabled. Only
     # rearm a stalled request on a still-empty, fully isolated guest.
     deadline = time.monotonic() + 60
-    while not mobile_only():
+    while not (network := mobile_only()):
         if time.monotonic() >= deadline:
             links = guard(disposable_local)
             require('WIFI' not in links, 'Guest Wi-Fi did not disconnect')
             if 'MOBILE' in links:
-                return
+                return links['MOBILE']
             before = radio_state()
             print('OBSERVED no uplinks, cycling guest data once', before, flush=True)
             try:
@@ -304,17 +304,18 @@ def wait_mobile(disposable_local=False):
             finally:
                 shell('svc data enable')
             retry_deadline = time.monotonic() + 60
-            while not mobile_only():
+            while not (network := mobile_only()):
                 if time.monotonic() >= retry_deadline:
                     if registration_only(before) and registration_only(radio_state()):
                         raise EmptyModemStalled('Missing mobile-only guest network after registration')
                     raise LAB['Failure']('Missing mobile-only guest network')
                 time.sleep(1)
-            return
+            return network
         time.sleep(1)
+    return network
 
 
-def verify_mobile(disposable_local=False):
+def verify_mobile(network, disposable_local=False):
     # CONNECTED may precede a usable route to the isolated loopback.
     # direct_tcp preserves nc's exit status separately from adb failures.
     pending = {
@@ -325,17 +326,34 @@ def verify_mobile(disposable_local=False):
     }
     deadline = time.monotonic() + 30
     while True:
+        # A newly registered network can disappear on the next sample.
+        # Confirm the same network ID before starting each fresh measurement.
+        require(time.monotonic() < deadline, 'Mobile SOCKS path did not become ready')
+        time.sleep(1)
+        links = guard(disposable_local)
+        require(not {'WIFI', 'VPN'}.intersection(links), 'Guest uplinks changed before SOCKS probe')
+        require(time.monotonic() < deadline, 'Mobile SOCKS path did not become ready')
+        current = links.get('MOBILE')
+        if not current or current != network:
+            network = current
+            continue
         before = LAB['counters']().get('eth0')
         require(before, 'Missing guest mobile interface')
         reply, marker, code = LOCK['direct_tcp']().rpartition(b'\nNC=')
         after = LAB['counters']().get('eth0')
-        require(after and mobile_only(), 'Lost mobile-only guest network during SOCKS probe')
+        require(after, 'Missing guest mobile interface after SOCKS probe')
+        links = guest_links()
+        require('WIFI' not in links, 'Guest Wi-Fi returned during SOCKS probe')
+        network = links.get('MOBILE')
         require(marker, 'Missing mobile SOCKS probe status')
         if code == b'0':
             require(reply == b'\x05\x00', 'Missing SOCKS greeting over mobile data')
             require(all(a > b for a, b in zip(after, before)),
                     'Missing bidirectional traffic on the mobile-only guest network')
-            return
+            if network == current:
+                return
+            print('OBSERVED mobile network changed during SOCKS probe', flush=True)
+            continue
         error = reply.removesuffix(b'\n')
         reason = pending.get(error) if code == b'1' else None
         if not reason:
@@ -343,11 +361,6 @@ def verify_mobile(disposable_local=False):
                         b'nc: connect: Connection refused': 'connection-refused'}.get(error, 'unexpected-nc-result')
             raise LAB['Failure']('Mobile SOCKS probe failed: ' + category)
         print('OBSERVED mobile SOCKS path pending', reason, flush=True)
-        require(time.monotonic() < deadline, 'Mobile SOCKS path did not become ready')
-        time.sleep(1)
-        links = guard(disposable_local)
-        require('MOBILE' in links and 'WIFI' not in links, 'Guest uplinks changed before SOCKS probe')
-        require(time.monotonic() < deadline, 'Mobile SOCKS path did not become ready')
 
 
 def prepare_uplinks(disposable_local=False):
@@ -404,8 +417,8 @@ def prepare_empty_guest(disposable_local):
         try:
             shell('svc wifi disable')
             shell('svc data enable')
-            wait_mobile(disposable_local)
-            verify_mobile(disposable_local)
+            network = wait_mobile(disposable_local)
+            verify_mobile(network, disposable_local)
         finally:
             shell('svc wifi enable')
         LOCK['wait_until'](lambda: {'WIFI', 'MOBILE'} <= guest_links().keys(), 60,
