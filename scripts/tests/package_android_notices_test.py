@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import runpy
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,6 +17,8 @@ spec = importlib.util.spec_from_file_location(
     'notices', Path(__file__).resolve().parents[1] / 'package-android-notices.py')
 notices = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notices)
+
+verify_library = runpy.run_path(str(notices.ROOT / 'scripts/android-engine-mod.py'))['verify_library']
 
 QPACK = 'github.com/quic-go/qpack'
 XRAY = 'github.com/xtls/xray-core'
@@ -32,13 +35,15 @@ class AndroidNoticesTest(unittest.TestCase):
         (self.folder / 'LICENSE').write_text('Go')
         self.files = {name: b'Go' for name in ('daemon/wireguardprofile/profile.go',
                                                'daemon/wireguardprofile/desktop.go',
-                                               'scripts/android-xray/session.go')}
+                                               'scripts/android-xray/session.go',
+                                               'scripts/wireguard_compat.py')}
         self.mod = {'Require': [], 'Replace': []}
         self.sums = []
         self.deps = []
         self.add_module(QPACK, 'v0.6.0')
         self.add_module('velum/qpack051', 'v0.5.1', {'Path': QPACK, 'Version': 'v0.5.1'})
-        self.add_module(WG, 'v0.0.1-beta.7')
+        self.add_module(WG, 'v0.0.1-beta.7', {'Path': str(self.folder / 'wireguard-go')},
+                        'conn/bind_std.go')
         self.add_module(XRAY, XRAY_VERSION, {'Path': str(self.folder / 'xray')},
                         'transport/internet/splithttp/velum_session.go')
         self.add_module(BOX, 'v1.12.12', {'Path': str(self.folder / 'sing-box')},
@@ -75,9 +80,14 @@ class AndroidNoticesTest(unittest.TestCase):
         archive = self.folder / 'cache/download' / path / '@v' / (version + '.zip')
         archive.parent.mkdir(parents=True, exist_ok=True)
         name = f'{path}@{version}/LICENSE' + ('.md' if path == QPACK else '')
+        members = {name: b'terms'}
+        if path == WG:
+            members[f'{path}@{version}/{changed}'] = b'upstream Go'
+        line = ''
         with zipfile.ZipFile(archive, 'w') as package:
-            package.writestr(name, b'terms')
-        line = f'{hashlib.sha256(b"terms").hexdigest()}  {name}\n'
+            for name, data in sorted(members.items()):
+                package.writestr(name, data)
+                line += f'{hashlib.sha256(data).hexdigest()}  {name}\n'
         checksum = 'h1:' + base64.b64encode(hashlib.sha256(line.encode()).digest()).decode()
         self.sums.append(f'{path} {version} {checksum}\n')
         if not changed:
@@ -106,10 +116,37 @@ class AndroidNoticesTest(unittest.TestCase):
         for version in ('v0.5.1', 'v0.6.0'):
             self.assertEqual(self.files[f'licenses/{QPACK}@{version}/LICENSE.md'], b'terms')
             self.assertIn(f'{QPACK} {version} h1:'.encode(), self.files['NOTICE'])
+        self.assertEqual(self.files[f'licenses/{WG}@v0.0.1-beta.7/LICENSE'], b'terms')
+        self.assertEqual(self.files[f'modified/{WG}@v0.0.1-beta.7/conn/bind_std.go'], b'Go')
+        self.assertIn(b'conn/bind_std.go', self.files['NOTICE'])
+        self.assertIn('scripts/wireguard_compat.py', notices.SOURCES)
         self.assertNotIn(b'velum/qpack051', self.files['NOTICE'])
         self.assertNotIn(b'/build/tmp', self.files['NOTICE'])
         self.assertIn(f'modified/{XRAY}@{XRAY_VERSION}/transport/internet/splithttp/velum_session.go',
                       self.files)
+
+    def test_reject_unchanged_wireguard_source(self):
+        (self.folder / 'wireguard-go/conn/bind_std.go').write_bytes(b'upstream Go')
+        with self.assertRaisesRegex(ValueError, 'Expected modified Go files.*wireguard-go'):
+            self.collect()
+
+    def test_build_and_notices_require_private_wireguard_in_each_abi(self):
+        for abi, build in self.builds.items():
+            library = notices.JNI / abi / 'libvelum.so'
+            dep = next(d for d in build['Deps'] if d['Path'] == WG)
+            with patch.object(notices.subprocess, 'check_output', return_value=json.dumps(build)):
+                verify_library(library, Path('/build/tmp'))
+            for change in ({'Sum': 'h1:upstream'},
+                           {'Replace': {'Path': '/other/wireguard-go', 'Version': '(devel)'}},
+                           {'Replace': {'Path': '/build/tmp/other', 'Version': '(devel)'}}):
+                with self.subTest(abi=abi, change=change), patch.dict(dep):
+                    del dep['Replace']
+                    dep.update(change)
+                    with self.assertRaisesRegex(ValueError, abi):
+                        self.collect()
+                    with patch.object(notices.subprocess, 'check_output', return_value=json.dumps(build)):
+                        with self.assertRaisesRegex(SystemExit, abi):
+                            verify_library(library, Path('/build/tmp'))
 
     def test_version_specific_replace_does_not_override_another_version(self):
         self.mod['Replace'].append({'Old': {'Path': QPACK, 'Version': 'v0.5.0'},

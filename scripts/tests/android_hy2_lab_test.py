@@ -82,6 +82,7 @@ class HysteriaLabTest(unittest.TestCase):
     def test_overlay_leaves_ordinary_source_intact(self):
         root = self.folder / 'build'
         overlay = builder.stage(root)
+        self.assertTrue((root / 'scripts/wireguard_compat.py').is_file())
         original = root / 'mobile/config.go'
         replacement = Path(json.loads(overlay.read_text())['Replace'][str(original)])
         self.assertNotIn('velum-hy2-lab-ca.pem', original.read_text())

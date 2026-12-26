@@ -36,8 +36,7 @@ build() {
     -tags "$tags" -buildmode=c-shared \
     -ldflags '-s -w -checklinkname=0 -X github.com/sagernet/sing-box/constant.Version=1.12.12 -extldflags=-Wl,-z,max-page-size=16384,--no-undefined' \
     -o "$dest/libvelum.so" .
-  go version -m "$dest/libvelum.so" | grep -F $'\tdep\tgithub.com/xtls/xray-core\t'
-  go version -m "$dest/libvelum.so" | grep -F $'\tdep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\t'
+  python3 -I "$root/scripts/android-engine-mod.py" "$tmp" --verify "$dest/libvelum.so"
   local exports method
   exports=$("$toolchain/llvm-nm" -D --defined-only "$dest/libvelum.so" | awk '$2 == "T" {print $3}')
   for method in setup geodata wireGuardEndpoint endpoint prepare closeActive start routes close; do
