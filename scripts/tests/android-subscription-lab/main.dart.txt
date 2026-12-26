@@ -1,0 +1,28 @@
+// Copy into lib/ of a disposable debug tree only. This file must never be
+// imported by Velum. The normal packaging checks reject the marker below.
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:velum/main.dart' as app;
+
+class _FixtureOnly extends HttpOverrides {
+  _FixtureOnly(this.roots);
+
+  final SecurityContext roots;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      super.createHttpClient(roots);
+}
+
+void main() {
+  if (!kDebugMode || !Platform.isAndroid) {
+    throw UnsupportedError('velum-subscription-lab.pem');
+  }
+  const marker = '/data/user/0/app.velum/no_backup/velum-subscription-lab.pem';
+  final certificate = File(marker).readAsBytesSync();
+  final roots = SecurityContext(withTrustedRoots: false)
+    ..setTrustedCertificatesBytes(certificate);
+  HttpOverrides.global = _FixtureOnly(roots);
+  app.main();
+}

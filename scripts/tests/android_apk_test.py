@@ -68,6 +68,8 @@ class AndroidApkTest(unittest.TestCase):
     def test_no_lab_trust_in_any_packaged_variant(self):
         for release in (False, True):
             for name, data in (('assets/' + LAB_CA.decode(), b'fixture'),
+                               ('assets/VELUM-SUBSCRIPTION-LAB.PEM', b'fixture'),
+                               ('assets/https', bytes(1024 * 1024 - 22) + b'velum-subscription-lab.pem'),
                                ('classes2.dex', b'prefix' + LAB_CA),
                                ('assets/fixture', bytes(1024 * 1024 - 4) + LAB_CA + b'suffix'),
                                ('lib/arm64-v8a/libvelum.so', components()['lib/arm64-v8a/libvelum.so'][:56] + LAB_CA)):
