@@ -124,6 +124,29 @@ class AndroidSplitsTest(unittest.TestCase):
             self.check(*self.previous, status=status)
             path.write_text(original)
 
+    def test_signed_preview_between_alpha5_and_alpha6(self):
+        candidate = self.args
+        preview = ['15000', '0.1.0-alpha.6-preview.1']
+        for abi, code in [('arm64-v8a', 17000), ('x86_64', 19000)]:
+            apk = self.root / f'preview-{abi}.apk'
+            self.write_apk(apk, [abi])
+            apk.with_suffix('.apk.badging').write_text(
+                f"package: name='app.velum' versionCode='{code}' versionName='{preview[1]}'\n"
+                f"native-code: '{abi}'\n")
+            apk.with_suffix('.apk.signature').write_text(CERT)
+            preview.append(apk.name)
+        self.args = preview
+        self.check(*self.previous)
+        self.args = candidate
+        self.check('--previous', *preview[2:])
+
+        # Matching certificates and codes must not admit a lab preview.
+        with zipfile.ZipFile(self.root / preview[2], 'a') as archive:
+            archive.writestr('assets/config', b'velum-subscription-lab.pem')
+        self.check('--previous', *preview[2:], status=1)
+        self.args = preview
+        self.check(*self.previous, status=1)
+
     def test_release_base_must_advance_by_at_least_5000(self):
         for abi, code in [('arm64-v8a', 17000), ('x86_64', 19000)]:
             path = self.root / f'old-{abi}.apk.badging'
