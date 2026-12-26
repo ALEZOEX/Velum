@@ -80,7 +80,8 @@ class PackageTest(unittest.TestCase):
 
     def test_offline_documentation_links_in_both_archives(self):
         examples = {'docs/examples/routing/ru-direct.json',
-                    'docs/examples/routing/games-proxy-ru-direct.json'}
+                    'docs/examples/routing/games-proxy-ru-direct.json',
+                    'docs/examples/routing/five-games-proxy-ru-direct.json'}
         for target in ('linux', 'windows'):
             with self.subTest(target=target):
                 path = self.build(target)
