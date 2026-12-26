@@ -7,12 +7,11 @@ import 'xray_subscription.dart';
 
 const maxImportBytes = 1024 * 1024;
 const maxProfiles = 500;
-final _lineBreaks = RegExp(r'[\r\n\u0085\u2028\u2029]+');
 
 // Uri.tryParse may percent-encode subsequent rows into the path of a
 // leading HTTPS link. A list must never become a subscription request.
 Uri? singleImportUri(String payload) =>
-    _lineBreaks.hasMatch(payload) ? null : Uri.tryParse(payload);
+    subscriptionLineBreaks.hasMatch(payload) ? null : Uri.tryParse(payload);
 
 // A labelled HTTPS proxy with an explicit port is a local profile.
 // The preview and the actual import must agree on when a request is made.
@@ -301,7 +300,7 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
       final before = lines.length;
       lines.addAll(
         section
-            .split(_lineBreaks)
+            .split(subscriptionLineBreaks)
             .map((s) => s.trim())
             .where((s) => s.isNotEmpty && !s.startsWith('#'))
             .take(maxProfiles + 1 - before),

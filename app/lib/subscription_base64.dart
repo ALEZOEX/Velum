@@ -1,8 +1,14 @@
 import 'dart:convert';
 
+// Plain and encoded lists must agree on what starts a new profile.
+final subscriptionLineBreaks = RegExp(r'[\r\n\u0085\u2028\u2029]+');
+final _gap = RegExp(r'[\s\u0085]+');
+
 // An '=' followed by a line break and new data terminates a Base64
 // document. Whitespace alone can be a fold inside a single document.
-final _sectionBreak = RegExp(r'(?<==)[ \t]*[\r\n]\s*(?=[a-zA-Z0-9+/_-])');
+final _sectionBreak = RegExp(
+  r'(?<==)[ \t]*[\r\n\u0085\u2028\u2029][\s\u0085]*(?=[a-zA-Z0-9+/_-])',
+);
 final _scheme = RegExp(
   r'(?:vless|vmess|trojan|ss|hy2|hysteria2|socks5?|https?)://',
   caseSensitive: false,
@@ -12,15 +18,16 @@ const _invalid = FormatException(
 );
 
 String _decodeSection(String section) {
-  final compact = section.replaceAll(RegExp(r'\s+'), '');
+  final compact = section.replaceAll(_gap, '');
   final List<int> bytes;
-  final String text;
+  final String raw;
   try {
     bytes = base64.decode(base64.normalize(compact));
-    text = utf8.decode(bytes).trim();
+    raw = utf8.decode(bytes);
   } on FormatException {
     throw _invalid;
   }
+  final text = raw.trim();
   if (text.startsWith('[') || text.startsWith('{')) return text;
 
   // If two unpadded lists meet on a quartet boundary, decoding as one
@@ -28,33 +35,40 @@ String _decodeSection(String section) {
   // Match whole schemes first. A normal fold can split 'vle' from 'ss://'.
   final folds = _foldOffsets(section).iterator;
   if (!folds.moveNext()) return text;
-  // Latin-1 keeps byte offsets even when labels contain UTF-8 characters.
-  final raw = latin1.decode(bytes);
+  // URI offsets use UTF-16, folds use UTF-8 bytes. Only convert spans up
+  // to ambiguous matches, once each. The decoder strips one leading BOM.
+  var cursor = 0;
+  var offset =
+      bytes.length >= 3 &&
+          bytes[0] == 0xef &&
+          bytes[1] == 0xbb &&
+          bytes[2] == 0xbf
+      ? 3
+      : 0;
   for (final scheme in _scheme.allMatches(raw)) {
     var start = scheme.start;
-    while (start > 0) {
-      if (raw[start - 1] == ' ' || raw[start - 1] == '\t') {
-        start--;
-      } else if (start >= 3 && raw.startsWith('\xef\xbb\xbf', start - 3)) {
-        start -= 3;
-      } else {
-        break;
-      }
+    while (start > 0 &&
+        raw[start - 1].trim().isEmpty &&
+        !subscriptionLineBreaks.hasMatch(raw[start - 1])) {
+      start--;
     }
-    if (start == 0 || raw[start - 1] == '\n' || raw[start - 1] == '\r') {
+    if (start == 0 || subscriptionLineBreaks.hasMatch(raw[start - 1])) {
       continue;
     }
-    while (folds.current < start) {
+    offset += utf8.encode(raw.substring(cursor, start)).length;
+    cursor = start;
+    while (folds.current < offset) {
       if (!folds.moveNext()) return text;
     }
-    if (folds.current <= scheme.start) throw _invalid;
+    final indent = utf8.encode(raw.substring(start, scheme.start)).length;
+    if (folds.current <= offset + indent) throw _invalid;
   }
   return text;
 }
 
 Iterable<int> _foldOffsets(String section) sync* {
   var removed = 0;
-  for (final gap in RegExp(r'\s+').allMatches(section)) {
+  for (final gap in _gap.allMatches(section)) {
     final offset = gap.start - removed;
     removed += gap.end - gap.start;
     if (offset % 4 == 0) yield offset ~/ 4 * 3;
