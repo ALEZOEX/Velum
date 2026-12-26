@@ -21,6 +21,15 @@ type XHTTPProfile struct {
 	query      url.Values
 }
 
+// Network follows Xray splithttp.decideHTTPVersion. Only TLS with the
+// single ALPN h3 uses QUIC. Reality always uses HTTP/2.
+func (p *XHTTPProfile) Network() string {
+	if p.query.Get("security") == "tls" && p.query.Get("alpn") == "h3" {
+		return "udp"
+	}
+	return "tcp"
+}
+
 func xhttpTransport(kind string) bool {
 	return kind == "xhttp" || kind == "splithttp"
 }

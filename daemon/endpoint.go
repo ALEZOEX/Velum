@@ -55,7 +55,7 @@ func endpointOutbound(raw string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"type": "vless", "server": parsed.Server, "server_port": parsed.Port}, nil
+	return map[string]any{"type": "vless", "server": parsed.Server, "server_port": parsed.Port, "xhttp_network": parsed.Network()}, nil
 }
 func pinOutboundServer(out map[string]any, ip netip.Addr) {
 	host, _ := out["server"].(string)

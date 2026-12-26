@@ -247,13 +247,13 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		}
 		iface := activeInterface
 		if tun && iface == "" {
-			u, _ := url.Parse(req.URI)
-			targetHost := ""
-			if u != nil {
-				targetHost = u.Hostname()
-				if req.resolvedServer.IsValid() {
-					targetHost = req.resolvedServer.String()
-				}
+			parsed, parseErr := profile.ParseXHTTP(req.URI)
+			if parseErr != nil {
+				return parseErr
+			}
+			targetHost := parsed.Server
+			if req.resolvedServer.IsValid() {
+				targetHost = req.resolvedServer.String()
 			}
 			detected, detErr := detectOutboundInterface(targetHost)
 			if detErr == nil && detected != "" {

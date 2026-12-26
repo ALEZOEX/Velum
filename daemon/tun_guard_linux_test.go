@@ -26,6 +26,10 @@ func TestTUNGuardRequests(t *testing.T) {
 	}{
 		{xhttp, "tcp", true}, {xhttp, "udp", false}, {xhttp + "&alpn=h3", "udp", true}, {xhttp + "&alpn=h3", "tcp", false},
 		{xhttp + "&alpn=h3,h2", "tcp", true},
+		{xhttp + "#Fast 100%", "tcp", true},
+		{xhttp + "&alpn=h3#Fast 100%", "udp", true},
+		{xhttp + "&alpn=h3#Fast 100%", "tcp", false},
+		{xhttp + "#label&alpn=h3", "udp", false},
 		{strings.Replace(xhttp, "198.18.0.2", "vpn.example", 1), "tcp", false},
 		{strings.Replace(xhttp, "198.18.0.2", "127.0.0.1", 1), "tcp", false},
 		{"hy2://test@198.18.0.2:8443?sni=front.example", "udp", true},

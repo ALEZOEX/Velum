@@ -12,14 +12,12 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"regexp"
 	"strings"
 
 	"github.com/sagernet/netlink"
 	"golang.org/x/sys/unix"
-	"velum/daemon/profile"
 )
 
 // The CLI owns nftables. The daemon only reads its private journal, both
@@ -172,17 +170,8 @@ func (p guardPolicy) matchesRequest(req ConnectRequest, iface string) bool {
 	case "wireguard", "hysteria2":
 		network = "udp"
 	case "vless":
-		if profile.IsXHTTP(req.URI) {
-			u, err := url.Parse(req.URI)
-			if err != nil {
-				return false
-			}
-			// Xray's splithttp.decideHTTPVersion uses QUIC only for TLS
-			// with exactly one ALPN, h3. Reality always uses HTTP/2.
-			q := u.Query()
-			if q.Get("security") == "tls" && q.Get("alpn") == "h3" {
-				network = "udp"
-			}
+		if transport, ok := out["xhttp_network"].(string); ok {
+			network = transport
 		}
 	case "trojan", "vmess", "http", "socks", "shadowsocks":
 		// Only the TCP path is covered. Separate UDP relays stay blocked.
