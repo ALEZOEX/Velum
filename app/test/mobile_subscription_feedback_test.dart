@@ -78,11 +78,17 @@ void main() {
       ),
     );
     final copy = find.text('Скопировать сводку без личных данных');
+    final details = find.text('Как считается число серверов');
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('сбросьте поиск и фильтры'), findsOneWidget);
+    expect(find.textContaining('уникальные пары'), findsOneWidget);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(copy);
     await tester.pumpAndSettle();
     expect(copies, isEmpty);
-    expect(find.textContaining('сбросьте поиск и фильтры'), findsOneWidget);
-    expect(find.textContaining('уникальные пары'), findsOneWidget);
     await tester.tap(copy);
     await tester.pumpAndSettle();
     expect(
@@ -210,8 +216,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Формат ответа · Ссылки'), findsOneWidget);
     expect(find.textContaining('в ответе провайдера · 2'), findsOneWidget);
+    final details = find.text('Как считается число серверов');
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
     expect(find.textContaining('на этом устройстве'), findsOneWidget);
     expect(find.textContaining('в настройках подписки'), findsOneWidget);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Обновить'));
     await tester.pumpAndSettle();
     expect(find.text('Формат ответа · JSON Xray'), findsOneWidget);

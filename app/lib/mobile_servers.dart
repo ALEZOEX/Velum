@@ -1508,7 +1508,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                             style: Theme.of(context).textTheme.titleMedium
                                 ?.copyWith(fontWeight: FontWeight.bold),
                           ),
-                          TextButton(
+                          TextButton.icon(
                             style: TextButton.styleFrom(
                               alignment: Alignment.centerLeft,
                               minimumSize: const Size.square(48),
@@ -1517,7 +1517,11 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                             onPressed: count == 0
                                 ? null
                                 : () => _showServers(sub),
-                            child: Text('Серверы · $count'),
+                            label: Text('Серверы · $count'),
+                            iconAlignment: IconAlignment.end,
+                            icon: count == 0
+                                ? null
+                                : const Icon(Icons.chevron_right, size: 20),
                           ),
                         ],
                       ),
@@ -1613,23 +1617,26 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   if (sub.importFormat case final format?)
                     Text('Формат ответа · ${format.label}'),
                   Text(result),
-                  Text(
-                    sub.importFormat == null
-                        ? 'Учтены распознанные записи из ответа сервера. Состав списка может зависеть от формата подписки и User-Agent.'
-                        : canReview
-                        ? 'Если серверов меньше, чем ожидалось, уточните User-Agent у провайдера. '
-                              'Нажмите «Проверить ответ подписки», чтобы сравнить количество серверов до сохранения.'
-                        : 'Velum загружает подписку по ссылке на этом устройстве. '
-                              'Другому клиенту провайдер может вернуть иной формат или список серверов. '
-                              'Уточните у провайдера нужную ссылку или User-Agent. '
-                              'После смены User-Agent в настройках подписки нажмите «Обновить».',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
                 ],
-                Text(
-                  'Здесь учтены все профили подписки. Если в «Серверах» их меньше, сбросьте поиск и фильтры. '
-                  'Пинг TCP считает уникальные пары адреса и порта без UDP-профилей.',
-                  style: Theme.of(context).textTheme.bodySmall,
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                  childrenPadding: const EdgeInsets.only(bottom: 12),
+                  title: const Text('Как считается число серверов'),
+                  children: [
+                    const Text(
+                      'Здесь учтены все профили подписки. Если в «Серверах» их меньше, сбросьте поиск и фильтры. '
+                      'Пинг TCP считает уникальные пары адреса и порта без UDP-профилей.',
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      canReview
+                          ? 'Список зависит от формата подписки и User-Agent. '
+                                'Нажмите «Проверить ответ подписки», чтобы сравнить количество серверов до сохранения.'
+                          : 'Список на этом устройстве может зависеть от формата подписки и User-Agent. '
+                                'Уточните значение у провайдера. После смены User-Agent в настройках подписки нажмите «Обновить».',
+                    ),
+                  ],
                 ),
                 TextButton.icon(
                   style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
