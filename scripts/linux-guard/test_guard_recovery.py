@@ -179,6 +179,48 @@ class GuardRecovery(unittest.TestCase):
                 self.split()
         guard.nft.assert_not_called()
 
+    def test_split_preserves_domains_changed_during_guard_recheck(self):
+        values = self.split_fixture()
+        writes = []
+        foreign = 'Link 7 (velum0): ~. ~other.example'
+
+        def resolver(*args):
+            if len(args) > 2:
+                writes.append(args)
+                values['domain', '7'] = 'Link 7 (velum0): ~. ~corp.example'
+                return ''
+            result = values[args]
+            if args == ('domain', '7'):
+                values[args] = foreign
+            return result
+
+        with patch.object(guard, 'resolved', resolver), self.assertRaisesRegex(RuntimeError, 'domains changed'):
+            self.split()
+        self.assertEqual(writes, [])
+        self.assertEqual(values['domain', '7'], foreign)
+        guard.nft.assert_not_called()
+
+    def test_split_aborts_if_session_changes_during_resolver_reads(self):
+        values = self.split_fixture()
+
+        original = guard.velum_tun.return_value
+        for change_at in (1, 2):
+            guard.velum_tun.return_value = original
+            reads = 0
+
+            def resolver(*args):
+                nonlocal reads
+                if args == ('domain', '7'):
+                    reads += 1
+                    if reads == change_at:
+                        guard.velum_tun.return_value = dict(original, session='c' * 32)
+                return values[args]
+
+            with self.subTest(change_at=change_at), patch.object(
+                    guard, 'resolved', resolver), self.assertRaisesRegex(RuntimeError, 'identity'):
+                self.split()
+        guard.nft.assert_not_called()
+
     def test_split_rereads_kernel_before_writing_and_verifies_actual_domains(self):
         values = self.split_fixture()
         original = self.path.read_bytes()

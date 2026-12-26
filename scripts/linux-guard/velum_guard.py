@@ -596,7 +596,10 @@ def route_domain(args, lock, active, original):
         if (servers not in (['172.28.0.2'], ['172.28.0.2', 'fdfe:7665:6c75::2'])
                 or link_values('default-route', index, 'velum0') != ['yes']):
             raise RuntimeError('expected the Velum TUN DNS configuration')
-        domains = sorted(link_values('domain', index, 'velum0'))
+        return tun_domain_installed()
+
+    def tun_domain_installed():
+        domains = sorted(link_values('domain', tun['index'], 'velum0'))
         if domains not in (['~.'], ['~.', suffix]):
             raise RuntimeError('TUN routing domains changed, refusing replacement')
         return suffix in domains
@@ -604,10 +607,14 @@ def route_domain(args, lock, active, original):
     checked_status()
     if not installed():
         checked_status()
-        # Numeric ifindex only. Never revert a physical link or overwrite a
-        # replacement link on an ambiguous D-Bus response. Per-link settings
-        # expire with the nonpersistent TUN, even if this process is killed.
-        resolved('domain', str(tun['index']), '~.', suffix)
+        # The guard recheck can take seconds. Re-read the list we would
+        # replace and confirm the same session still owns this index.
+        # These checks cannot be atomic with the D-Bus write. Never revert
+        # on an ambiguous response: settings expire with the TUN.
+        if not tun_domain_installed():
+            if velum_tun() != tun:
+                raise RuntimeError('TUN identity changed during DNS preparation')
+            resolved('domain', str(tun['index']), '~.', suffix)
     if not installed():
         raise RuntimeError('DNS route not confirmed, keep the guard and disconnect')
     return dict(checked_status(), domainPresent=True)
