@@ -76,7 +76,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', choices=['linux', 'windows'], required=True)
     parser.add_argument('--wfp-lab', action='store_true',
-                        help='Build only the isolated Windows fixture without automatic firewall changes')
+                        help='Build the isolated Windows gVisor fixture without automatic firewall changes')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--output', type=Path)
     action.add_argument('--test', action='store_true', help='Only run the native address reuse regression')
