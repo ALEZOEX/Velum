@@ -4,6 +4,8 @@
 Install scripts/tests/android-scope-lab's test APK first. Start the AVD with
 -tcpdump /private/lab.pcap, leave 19080 free, then pass --disposable --pcap
 /private/lab.pcap --apk app-debug.apk. Only Velum itself is installed/removed.
+For emulator builds with an empty -tcpdump, use -netsim-args "--pcap"
+and pass the live netsimd WIFI pcap instead (DLT 127, unencrypted QoS).
 Direct routing is witnessed by an outbound SYN, never by external connectivity.
 """
 import argparse
@@ -52,24 +54,61 @@ class Marker(socketserver.BaseRequestHandler):
         self.request.sendall(self.server.token * 4096)
 
 
-def direct_syn(frame):
-    if len(frame) < 54 or frame[12:14] != b'\x08\x00' or frame[14] >> 4 != 4:
-        return False
-    ihl = (frame[14] & 15) * 4
-    tcp = frame[14 + ihl:]
-    return (ihl >= 20 and frame[23] == 6 and frame[20] & 31 == 0 and frame[21] == 0
-            and frame[30:34] == socket.inet_aton(vpn.IPV4) and len(tcp) >= 20
-            and int.from_bytes(tcp[2:4], 'big') == peer.HTTP_PORT
-            and tcp[13] & 0x17 == 2)
+def network_packet(frame, link):
+    if link == 1:
+        require(len(frame) >= 14, 'Truncated Ethernet frame')
+        return frame[12:]
+    # Only the observed netsimd radiotap layout (channel + signal) and
+    # infrastructure Wi-Fi data. Do not guess offsets for other layouts.
+    require(link == 127 and len(frame) >= 15
+            and struct.unpack_from('<BBHI', frame) == (0, 0, 13, 0x28),
+            'Unsupported netsimd radiotap header')
+    mac = frame[13:]
+    kind = mac[0] & 15
+    if kind in (0, 4):  # Management or control, including ACK.
+        require(len(mac) >= (24 if kind == 0 else 10), 'Truncated Wi-Fi header')
+        return None
+    require(len(mac) >= 26 and mac[0] in (0x88, 0xc8)
+            and mac[1] & 0xc7 in (1, 2) and not mac[22] & 15 and not mac[24] & 128,
+            'Unsupported or truncated Wi-Fi data frame')
+    if mac[0] == 0xc8:
+        require(len(mac) == 26, 'Unexpected QoS null payload')
+        return None
+    require(len(mac) >= 34 and mac[26:32] == b'\xaa\xaa\x03\0\0\0',
+            'Unsupported or truncated LLC/SNAP')
+    return mac[32:]
+
+
+def observe(frame, link, token):
+    packet = network_packet(frame, link)
+    if packet is None or packet[:2] in (b'\x08\x06', b'\x86\xdd', b'\x88\x8e'):
+        return False, False  # ARP, IPv6 or EAPOL
+    require(packet[:2] == b'\x08\x00', 'Unsupported capture EtherType')
+    ip = packet[2:]
+    require(len(ip) >= 20 and ip[0] >> 4 == 4, 'Invalid IPv4 header')
+    ihl = (ip[0] & 15) * 4
+    length = int.from_bytes(ip[2:4], 'big')
+    require(20 <= ihl <= length <= len(ip), 'Truncated IPv4 packet')
+    if ip[9] != 6:
+        return False, False
+    require(not int.from_bytes(ip[6:8], 'big') & 0x3fff, 'Fragmented TCP capture')
+    tcp = ip[ihl:length]
+    require(len(tcp) >= 20 and 20 <= (tcp[12] >> 4) * 4 <= len(tcp), 'Invalid TCP header')
+    syn = (ip[16:20] == socket.inet_aton(vpn.IPV4)
+           and int.from_bytes(tcp[2:4], 'big') == peer.HTTP_PORT and tcp[13] & 0x17 == 2)
+    return syn, token in tcp[(tcp[12] >> 4) * 4:]
 
 
 def read_phase(stream, token):
-    # Classic little-endian Ethernet pcap from the x86_64 emulator. A short
-    # read, stale capture or missing marker is never a negative observation.
-    if stream.tell() == 0:
-        header = stream.read(24)
-        require(header[:4] == b'\xd4\xc3\xb2\xa1' and header[20:] == b'\x01\0\0\0',
-                'Expected a live Ethernet pcap from emulator -tcpdump')
+    # Re-read the global header on each phase, preserving the packet cursor.
+    pos = stream.tell()
+    stream.seek(0)
+    header = stream.read(24)
+    link = int.from_bytes(header[20:], 'little')
+    require(len(header) == 24 and header[:8] == b'\xd4\xc3\xb2\xa1\x02\0\x04\0'
+            and link in (1, 127), 'Expected live Ethernet or netsimd radiotap pcap')
+    if pos:
+        stream.seek(pos)
     syn = False
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
@@ -80,9 +119,10 @@ def read_phase(stream, token):
             require(0 < size == original <= 262144, 'Invalid or truncated emulator packet')
             frame = stream.read(size)
             if len(frame) == size:
-                if token in frame:
+                direct, marker = observe(frame, link, token)
+                syn |= direct
+                if marker:
                     return syn
-                syn |= direct_syn(frame)
                 continue
         stream.seek(pos)
         time.sleep(.1)
