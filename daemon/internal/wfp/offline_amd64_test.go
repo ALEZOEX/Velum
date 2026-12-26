@@ -68,7 +68,7 @@ func TestOfflineRestartEvidence(t *testing.T) {
 
 func offlineFixture(t *testing.T, receipt string, image [32]byte, luid uint64) loopbackPolicy {
 	t.Helper()
-	p, err := newPolicy(&fixture, &label, "S-1-5-21-1", offlineGeneration(receipt, image, luid))
+	p, err := newPolicy(&fixture, "x", "S-1-5-21-1", offlineGeneration(receipt, image, luid))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,5 +218,40 @@ func TestOfflineRemovalRechecksLastFilter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOfflineRecoveryRechecksNamesAfterRollback(t *testing.T) {
+	plan := func() loopbackPolicy { return offlineFixture(t, "ticket", [32]byte{1}, testLUID) }
+	installed := plan()
+	// Both filter deletions were staged when sublayer removal failed.
+	first := &journalStore{simulatedStore{mask: 7, fail: "remove0"}, installed, plan()}
+	if err := transact(t.Context(), first, removePublished); err == nil || first.mask != 7 ||
+		!strings.HasSuffix(strings.Join(first.calls, ","), "remove2,remove1,remove0,abort") {
+		t.Fatalf("expected full rollback: %v (%v)", first.calls, err)
+	}
+	for _, tc := range []struct {
+		name  string
+		label []uint16
+	}{
+		{"missing", nil},
+		{"empty", []uint16{0}},
+		{"renamed", []uint16{'y', 0}},
+		{"suffix", []uint16{'x', 'y', 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A replacement carries the same journal and conditions.
+			f := installed.filter(block6)
+			f.display.name = unsafe.SliceData(tc.label)
+			fresh := &journalStore{simulatedStore{mask: first.mask}, offlineMixedJournal{installed, f}, plan()}
+			if err := transact(t.Context(), fresh, recoverPolicy); err == nil || fresh.mask != 7 ||
+				strings.Join(fresh.calls, ",") != "begin,read0,read1,read2,abort" {
+				t.Fatalf("recovery touched a replacement: %v (%v)", fresh.calls, err)
+			}
+		})
+	}
+	fresh := &journalStore{simulatedStore{mask: first.mask}, installed, plan()}
+	if err := transact(t.Context(), fresh, recoverPolicy); err != nil || fresh.mask != 0 {
+		t.Fatalf("failed to recover unchanged objects: %v (%v)", fresh.calls, err)
 	}
 }

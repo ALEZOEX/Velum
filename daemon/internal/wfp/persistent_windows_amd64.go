@@ -83,8 +83,8 @@ func (s *nativePolicy) lookup(slot int) (bool, error) {
 		l := (*subLayer0)(object)
 		if !s.plan.matchesLayer(l) {
 			want := s.plan.layer()
-			return false, fmt.Errorf("foreign WFP sublayer: keyMatch=%t flags=%#x provider=%t zeroProvider=%t weight=%d dataSize=%d stampMatch=%t",
-				l.key == want.key, l.flags, l.provider != nil, l.provider != nil && *l.provider == (guid{}), l.weight,
+			return false, fmt.Errorf("foreign WFP sublayer: keyMatch=%t nameMatch=%t flags=%#x provider=%t zeroProvider=%t weight=%d dataSize=%d stampMatch=%t",
+				l.key == want.key, s.plan.matchesName(l.display.name), l.flags, l.provider != nil, l.provider != nil && *l.provider == (guid{}), l.weight,
 				l.providerData.size, sameBlob(&l.providerData, &want.providerData))
 		}
 	} else {
@@ -247,10 +247,6 @@ func selfPolicySession(ctx context.Context, op operation, run string, loopback u
 	if loopback != 0 {
 		title = "Velum offline loopback restart probe v1"
 	}
-	label, err := windows.UTF16PtrFromString(title)
-	if err != nil {
-		return err
-	}
 	dll := windows.NewLazySystemDLL("fwpuclnt.dll")
 	var required []*windows.LazyProc
 	proc := func(name string) *windows.LazyProc {
@@ -283,7 +279,7 @@ func selfPolicySession(ctx context.Context, op operation, run string, loopback u
 			s.free.Call(uintptr(unsafe.Pointer(&app)))
 		}
 	}()
-	s.plan, err = newPolicy(app, label, owner, run)
+	s.plan, err = newPolicy(app, title, owner, run)
 	if err != nil {
 		return err
 	}
@@ -291,7 +287,7 @@ func selfPolicySession(ctx context.Context, op operation, run string, loopback u
 	if loopback != 0 {
 		s.filters = loopbackPolicy{s.plan, loopback}
 	}
-	session := session0{display: displayData{name: label}, waitMS: 3000} // non-dynamic
+	session := session0{display: displayData{name: &s.plan.label[0]}, waitMS: 3000} // non-dynamic
 	const rpcAuthnWinNT = 10
 	rc, _, _ = open.Call(0, rpcAuthnWinNT, 0, uintptr(unsafe.Pointer(&session)), uintptr(unsafe.Pointer(&s.handle)))
 	if err = status(open, rc); err != nil {
