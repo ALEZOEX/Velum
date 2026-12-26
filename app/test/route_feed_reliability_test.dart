@@ -35,6 +35,11 @@ class _Request extends Fake implements HttpClientRequest {
   void abort([Object? exception, StackTrace? stackTrace]) => aborted = true;
 }
 
+class _Headers extends Fake implements HttpHeaders {
+  @override
+  List<String>? operator [](String name) => null;
+}
+
 class _Response extends StreamView<List<int>>
     with Fake
     implements HttpClientResponse {
@@ -45,6 +50,12 @@ class _Response extends StreamView<List<int>>
 
   @override
   final int contentLength;
+
+  @override
+  final headers = _Headers();
+
+  @override
+  final compressionState = HttpClientResponseCompressionState.notCompressed;
 }
 
 Matcher _failure(String reason) => throwsA(
