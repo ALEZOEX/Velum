@@ -83,3 +83,47 @@ func TestFailedRoutingSwitchKeepsRunningSession(t *testing.T) {
 		})
 	}
 }
+
+func TestSupersededSwitchReportsCoreExit(t *testing.T) {
+	s, pin := observedEndpoint(t)
+	original := &ConnectRequest{URI: endpointTestURI()}
+	s.desired, s.activeProfile, s.verified = original, "original", true
+	s.done = make(chan struct{})
+	cmd := s.cmd
+	started, release := make(chan struct{}), make(chan struct{})
+	s.endpointLookup = func(_ context.Context, host string) (endpointAnswer, error) {
+		if host == pin.Host {
+			close(started)
+			<-release // The resolver returns after the newer command has failed.
+			return endpointAnswer{}, errors.New("stale lookup")
+		}
+		return endpointAnswer{}, errors.New("unavailable")
+	}
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- endpointRequest(s, "/v1/connect", original) }()
+	awaitF11(t, started, "original profile DNS")
+	next := ConnectRequest{URI: strings.Replace(original.URI, pin.Host, "next.example", 1)}
+	reply := endpointRequest(s, "/v1/connect", next)
+	if reply.Code != http.StatusBadRequest || !strings.Contains(reply.Body.String(), `"state":"running"`) ||
+		s.cmd != cmd || s.desired != original || s.endpoint != pin || pin.ctx.Err() != nil {
+		t.Errorf("unavailable replacement disturbed the original profile: %d %s", reply.Code, reply.Body)
+	}
+
+	// The core exits between the two replies, before the next monitor tick.
+	close(s.done)
+	close(release)
+	stale := awaitF11(t, first, "superseded switch")
+	var view struct {
+		State, EngineState string
+		Verified           bool
+	}
+	if err := json.Unmarshal(stale.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if stale.Code != http.StatusConflict || view.State != "error" || view.EngineState != "error" || view.Verified {
+		t.Fatalf("superseded switch reported stale core health: %d %s", stale.Code, stale.Body)
+	}
+	if s.controlGeneration != 2 || s.desired != original || !strings.Contains(s.lastError, "unavailable") {
+		t.Fatal("late resolver changed the latest command or reconnect target")
+	}
+}
