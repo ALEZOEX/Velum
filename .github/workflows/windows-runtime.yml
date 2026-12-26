@@ -39,16 +39,14 @@ jobs:
           python-version: '3.12'
       - name: Check host refusal and route comparisons offline
         run: python scripts/tests/windows_runtime_test.py
-      - name: Build the release Windows daemon and pinned upstream sing-box
+      - name: Build the release Windows daemon and test the pinned WireGuard transport
         shell: pwsh
         run: |
           $env:GOBIN = Join-Path $env:RUNNER_TEMP 'velum-windows-runtime'
           New-Item -ItemType Directory -Path $env:GOBIN | Out-Null
-          $source = go mod download -json github.com/sagernet/sing-box@v1.12.12 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $source.Sum -cne 'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=') {
-            throw 'Unexpected sing-box module'
-          }
-          go install -trimpath -ldflags '-s -w -X github.com/sagernet/sing-box/constant.Version=1.12.12' -tags 'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard' github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
+          python -IB scripts/build-desktop-core.py --target windows --test
+          if ($LASTEXITCODE -ne 0) { throw 'WireGuard address regression failed' }
+          python -IB scripts/build-desktop-core.py --target windows --output "$env:GOBIN\sing-box.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Windows core build failed' }
           go build -C daemon -trimpath -ldflags '-s -w' -o "$env:GOBIN\velumd.exe" .
           if ($LASTEXITCODE -ne 0) { throw 'Windows daemon build failed' }

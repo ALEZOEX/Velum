@@ -55,12 +55,9 @@ jobs:
           make core xray
           (cd daemon && go build -trimpath -ldflags '-s -w' -o ../bin/velumd .)
           cp "$(go env GOMODCACHE)/github.com/sagernet/sing-box@v1.12.12/LICENSE" bin/LICENSE.sing-box
-      - name: Cross-build Windows x64 from the unmodified sing-box module
+      - name: Cross-build Windows x64 with the shared WireGuard fix and without the Linux FD adapter
         run: |
-          GOBIN='' GOOS=windows GOARCH=amd64 go install -trimpath \
-            -ldflags '-s -w -X github.com/sagernet/sing-box/constant.Version=1.12.12' \
-            -tags with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
-          cp "$(go env GOPATH)/bin/windows_amd64/sing-box.exe" bin/sing-box.exe
+          GOARCH=amd64 python3 -IB scripts/build-desktop-core.py --target windows
           make daemon-windows
           python3 scripts/fetch-xray.py --windows
       - name: Match the embedded Wintun DLL and retain its license

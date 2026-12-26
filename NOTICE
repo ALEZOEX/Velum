@@ -8,7 +8,12 @@ https://github.com/SagerNet/sing-box/tree/v1.12.12
 See bin/LICENSE.sing-box for the upstream license and the additional
 condition governing names and association. Linux builds include Velum's
 TUN descriptor change in patches/sing-box-1.12.12-tun-fd.patch. Windows
-builds use the unmodified upstream module. See docs/packaging.md for builds.
+builds keep the upstream TUN implementation. See docs/packaging.md for builds.
+
+Both desktop builds include SagerNet wireguard-go v0.0.1-beta.7 with
+Velum's UDP destination buffer fix in scripts/wireguard_compat.py.
+https://github.com/SagerNet/wireguard-go/tree/v0.0.1-beta.7
+See bin/LICENSE.wireguard-go and patches/README.md.
 
 The Windows sing-box binary includes Wintun 0.14.1 from WireGuard LLC
 via sing-tun v0.7.3. See bin/LICENSE.wintun and https://www.wintun.net/.

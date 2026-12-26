@@ -1,7 +1,9 @@
 .PHONY: core xray daemon daemon-windows test test-windows test-network
 core:
 ifeq ($(shell go env GOHOSTOS),linux)
-	python3 scripts/build-linux-core.py
+	python3 -IB scripts/build-desktop-core.py --target linux
+else ifeq ($(shell go env GOHOSTOS),windows)
+	python -IB scripts/build-desktop-core.py --target windows
 else
 	GOBIN=$(CURDIR)/bin go install -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.12.12" -tags with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
 endif

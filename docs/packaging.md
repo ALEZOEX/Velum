@@ -75,6 +75,13 @@ python3 scripts/package-desktop.py linux
 sing-box с `with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard`. Установка
 обычной версии из Go module cache без патча для Linux TUN не подходит.
 
+Обе платформы используют `scripts/build-desktop-core.py`. Скрипт проверяет
+содержимое модулей, копирует `wireguard-go v0.0.1-beta.7` в закрытый
+временный каталог и [исправляет заполнение IPv6-адреса](../patches/README.md).
+На Windows код создания TUN остаётся исходным. Упаковщик требует запись
+о замене на `./velum-wireguard-go` в метаданных обоих бинарников. Этот
+признак выявляет случайную подмену сборки. Он не удостоверяет её происхождение.
+
 Для Windows CI собирает три серверных компонента на Linux x64. Команды
 ниже рассчитаны на Bash. Скрипт Xray проверяет SHA-256 архива до записи
 бинарника. Лицензия Wintun берётся из [официального ZIP](https://www.wintun.net/).
@@ -84,10 +91,7 @@ sing-box с `with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard`. У�
 set -euo pipefail
 mkdir -p bin
 make daemon-windows
-GOBIN='' CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go install -trimpath \
-  -ldflags '-s -w -X github.com/sagernet/sing-box/constant.Version=1.12.12' \
-  -tags with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard github.com/sagernet/sing-box/cmd/sing-box@v1.12.12
-cp "$(go env GOPATH)/bin/windows_amd64/sing-box.exe" bin/sing-box.exe
+CGO_ENABLED=0 GOARCH=amd64 python3 -IB scripts/build-desktop-core.py --target windows
 cp "$(go env GOMODCACHE)/github.com/sagernet/sing-box@v1.12.12/LICENSE" bin/LICENSE.sing-box
 python3 scripts/fetch-xray.py --windows
 curl -fsSLo bin/wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip

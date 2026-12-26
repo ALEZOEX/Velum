@@ -34,8 +34,9 @@ resolved commands altogether. An unpatched core rejects the config before
 TUN creation; there is no unsafe fallback. `make core` builds the pinned
 adapter and the gVisor stack on Linux. With gVisor, the TCP forwarder runs in
 userspace. Host INPUT filters such as UFW can block the synthetic TCP connections
-used by the system and mixed stacks. Windows continues to use stock sing-box and its existing
-TUN configuration/lifecycle.
+used by the system and mixed stacks. Windows keeps its upstream sing-box
+TUN configuration and lifecycle. The shared [WireGuard address fix](../patches/README.md)
+only affects the UDP transport.
 
 ## Ownership model
 
