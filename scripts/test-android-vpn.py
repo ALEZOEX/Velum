@@ -343,9 +343,50 @@ def require_hspa():
             'Expected an active HSPA modem on the disposable AVD')
 
 
-def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False):
+def sni_count(witness):
+    require(witness.is_file() and not witness.is_symlink(),
+            'Start the isolated XHTTP fixture with --observe-sni')
+    with witness.open('rb') as log:
+        data = log.read(65537)
+    require(len(data) <= 65536 and not data.strip(b'+'), 'Unexpected XHTTP ClientHello SNI')
+    return len(data)
+
+
+def xhttp_outage(original, original_tun, probe, witness):
+    def offline():
+        status = uplinks()
+        require(status.get('VPN') == original['VPN'] and tunnels() == [original_tun],
+                'VPN or TUN changed during XHTTP outage')
+        return not {'MOBILE', 'WIFI'}.intersection(status)
+
+    emulator()
+    require('MOBILE' in uplinks(), 'Expected cellular data before XHTTP outage')
+    try:
+        shell('svc data disable')
+        try:
+            shell('svc wifi disable')
+            deadline = time.monotonic() + 35
+            while not offline():
+                require(time.monotonic() < deadline, 'Both Android uplinks must disappear')
+                time.sleep(1)
+            for address in (IPV4, IPV6):
+                http(address, offline_tun=True, xhttp=True)
+                require(offline(), 'Uplink returned during XHTTP outage')
+            previous = sni_count(witness)
+        finally:
+            emulator()
+            shell('svc wifi enable')
+        # Keep mobile off until fresh traffic proves the Wi-Fi recovery.
+        probe('WIFI', 'wlan0', previous, recovered=True)
+    finally:
+        emulator()
+        shell('svc data enable')
+
+
+def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False, witness=None):
     require(sum((traffic is not None, xhttp is not None, hy2)) <= 1, 'Conflicting handover probes')
     require(not hspa or traffic is not None, 'HSPA handover requires the WireGuard traffic probe')
+    require(witness is None or xhttp is not None, 'SNI observation requires XHTTP')
     strict = xhttp is not None or hspa or hy2
     protocol = 'WireGuard' if hspa else 'Hysteria2' if hy2 else 'XHTTP'
     emulator()
@@ -356,7 +397,7 @@ def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False):
     original_tun, = tunnels()
     tunnel = original_tun.decode('ascii')
 
-    def probe(transport, interface):
+    def probe(transport, interface, previous=0, *, recovered=False):
         deadline = time.monotonic() + 35
         while time.monotonic() < deadline:
             status = uplinks()
@@ -371,7 +412,7 @@ def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False):
             raise Failure('No VPN handover to ' + transport)
         require(status['VPN'] == original['VPN'], 'VPN network changed during handover')
         expect_tunnels(1)
-        if hspa:
+        if hspa or (witness is not None and not recovered):
             require_hspa()
         before = counters()
         if xhttp is not None:
@@ -385,7 +426,7 @@ def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False):
         after = counters()
         if xhttp is not None:
             expect_xhttp_active(*xhttp, interface=interface)
-        if hspa:
+        if hspa or (witness is not None and not recovered):
             require_hspa()
         if strict:
             current = uplinks()
@@ -396,16 +437,27 @@ def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False):
         for name in (interface, tunnel):
             require(all(a > b for a, b in zip(after[name], before[name])),
                     'No bidirectional traffic on ' + name)
+        if witness is not None:
+            current_count = sni_count(witness)
+            require(current_count > previous, 'No fresh XHTTP ClientHello on ' + transport)
+            print('PASS XHTTP ClientHello SNI localhost on',
+                  'HSPA' if transport == 'MOBILE' else 'Wi-Fi', flush=True)
         print('PASS active uplink', transport, status[transport], flush=True)
 
     probe('WIFI', 'wlan0')
+    previous = sni_count(witness) if witness is not None else 0
     try:
         shell('svc wifi disable')
-        probe('MOBILE', 'eth0')
+        probe('MOBILE', 'eth0', previous)
+        if witness is not None:
+            previous = sni_count(witness)
     finally:
         emulator()
         shell('svc wifi enable')
-    probe('WIFI', 'wlan0')
+    probe('WIFI', 'wlan0', previous)
+    if witness is not None:
+        xhttp_outage(original, original_tun, probe, witness)
+        print('PASS XHTTP dual-stack Wi-Fi recovery after both uplinks disappeared', flush=True)
 
 
 def vision_state(uri):
@@ -526,11 +578,14 @@ def expect_xhttp_active(uid, baseline, *, interface=None):
     print('PASS XHTTP loopback listener', flush=True)
 
 
-def exercise_xhttp(nonce, *, cellular=False):
+def exercise_xhttp(nonce, *, cellular=False, witness=None):
     original = tunnels()
     require(len(original) == 1, 'Expected one active SOCKS tunnel')
     uid = shell('run-as app.velum id -u').strip()
     require(uid.isdigit(), 'Cannot identify Velum UID')
+    if witness is not None:
+        require(sni_count(witness) == 0, 'Use a fresh XHTTP fixture for mobility')
+        cellular = True
     baseline = expect_xhttp_idle(uid, required=cellular)
 
     for index, name in enumerate(('VelumXHTTP', 'VelumBackup', 'VelumXHTTP')):
@@ -538,7 +593,7 @@ def exercise_xhttp(nonce, *, cellular=False):
         active(name)
         require(tunnels() == original, 'TUN changed during XHTTP switch')
         if cellular and index == 0:
-            cellular_cycle(nonce, xhttp=(uid, baseline))
+            cellular_cycle(nonce, xhttp=(uid, baseline), witness=witness)
             require(tunnels() == original, 'TUN changed during XHTTP handover')
             print('PASS XHTTP Reality dual-stack HTTP over Wi-Fi, mobile and Wi-Fi', flush=True)
             continue
@@ -555,7 +610,7 @@ def exercise_xhttp(nonce, *, cellular=False):
     return uid, baseline
 
 
-def exercise(vision, nonce, wifi, cellular, lab, xhttp=False, *, hy2_cellular=False):
+def exercise(vision, nonce, wifi, cellular, lab, xhttp=False, *, hy2_cellular=False, witness=None):
     tap(wait_ui('Подключить VPN', 'VelumLab'))
     tap(wait_ui('Connection request', resource='android:id/button2', system=True))
     wait_ui('Android не разрешил подключение VPN.', 'Подключить VPN')
@@ -593,7 +648,7 @@ def exercise(vision, nonce, wifi, cellular, lab, xhttp=False, *, hy2_cellular=Fa
     if lab:
         exercise_hy2(lab, nonce, cellular=hy2_cellular)
     if xhttp:
-        uid, baseline = exercise_xhttp(nonce, cellular=cellular)
+        uid, baseline = exercise_xhttp(nonce, cellular=cellular, witness=witness)
     tap(wait_ui('Отключить VPN'))
     wait_ui('VPN выключен', 'Подключить VPN')
     expect_tunnels(0)
@@ -605,6 +660,10 @@ def exercise(vision, nonce, wifi, cellular, lab, xhttp=False, *, hy2_cellular=Fa
 def run(args):
     isolation()
     payload, nonce, lab = profiles(args.transports, args.hy2, args.xhttp)
+    witness = None
+    if getattr(args, 'xhttp_mobility', False):
+        witness = args.xhttp.with_name(args.xhttp.name + '.sni')
+        require(sni_count(witness) == 0, 'Use a fresh XHTTP fixture for mobility')
     vision = next((row['uri'] for row in json.loads(payload)['profiles'] if row['name'] == 'Vision'), None)
     require(bool(vision) == bool(args.transports), 'Missing Vision fixture')
     with zipfile.ZipFile(args.apk) as apk:
@@ -630,7 +689,8 @@ def run(args):
               data=payload)
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
         exercise(vision, nonce, args.wifi_cycle, args.cellular_cycle, lab,
-                 xhttp=args.xhttp is not None, hy2_cellular=getattr(args, 'hy2_cellular_cycle', False))
+                 xhttp=args.xhttp is not None, hy2_cellular=getattr(args, 'hy2_cellular_cycle', False),
+                 witness=witness)
     finally:
         emulator()
         try:
@@ -662,7 +722,11 @@ def parse_options(argv):
                         help='exercise Wi-Fi to cellular and back on the Android 14 AVD')
     change.add_argument('--hy2-cellular-cycle', action='store_true',
                         help='exercise Wi-Fi to cellular and back after --hy2 trusted CA recovery')
+    change.add_argument('--xhttp-mobility', action='store_true',
+                        help='check XHTTP on Wi-Fi, HSPA and after outage with --observe-sni')
     options = parser.parse_args(argv)
+    if options.xhttp_mobility and (not options.xhttp or options.hy2):
+        parser.error('--xhttp-mobility requires --xhttp without --hy2')
     if options.hy2_cellular_cycle and not (options.hy2 and options.transports):
         parser.error('--hy2-cellular-cycle requires --hy2 and --transports')
     return parser, options

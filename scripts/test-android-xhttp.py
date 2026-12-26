@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A loopback-only VLESS XHTTP/Reality fixture for the isolated Android lab."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import http.client
 import http.server
 import importlib.util
@@ -12,6 +12,8 @@ import re
 import secrets
 import signal
 import socket
+import socketserver
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -169,6 +171,38 @@ def self_test(xray, folder, profiles):
         print('PASS XHTTP destination restrictions', flush=True)
 
 
+@contextmanager
+def observe_sni(folder, output):
+    # REALITY mirrors ClientHello to its handshake target. Keep only a
+    # pass/fail byte for each hello, never the received name or TLS data.
+    lab.check_isolation()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / 'cert.pem', folder / 'key.pem')
+    context.set_alpn_protocols(['h2', 'http/1.1'])
+
+    class Handshake(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.settimeout(5)
+            # REALITY takes over before a full handshake is completed.
+            with suppress(OSError), context.wrap_socket(self.request, server_side=True):
+                pass
+
+    source = folder / 'sni'
+    witness = output.with_name(output.name + '.sni')
+    with source.open('xb', buffering=0) as log:
+        def record(_socket, name, _context):
+            log.write(b'+' if name == 'localhost' else b'-')
+
+        context.sni_callback = record
+        os.link(source, witness)
+        try:
+            with lab.serve(socketserver.ThreadingTCPServer((LOCAL, HANDSHAKE), Handshake)):
+                yield None
+        finally:
+            if witness.exists() and os.path.samestat(source.stat(), witness.lstat()):
+                witness.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--core', type=Path, default=os.environ.get('VELUM_TEST_CORE', ROOT / 'bin/sing-box'))
@@ -176,6 +210,8 @@ def main():
     parser.add_argument('--profiles', type=Path)
     parser.add_argument('--nonce', default=secrets.token_hex(16))
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--observe-sni', action='store_true',
+                        help='record localhost ClientHello checks beside the fixture for --xhttp-mobility')
     args = parser.parse_args()
     lab.check_isolation()
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,128}', args.nonce):
@@ -205,16 +241,20 @@ def main():
             worker.start()
             try:
                 config = server_config(profiles['xhttp'], reality, origin.server_port)
-                with lab.engine(core, folder, 'handshake', handshake, HANDSHAKE) as tls, \
+                target = (observe_sni(folder, output) if args.observe_sni else
+                          lab.engine(core, folder, 'handshake', handshake, HANDSHAKE))
+                with target as tls, \
                         xray_engine(xray, folder, 'server', config) as server, \
                         lab.publish(folder, output, profiles):
                     print('READY VLESS XHTTP/Reality', flush=True)
                     if args.self_test:
                         self_test(xray, folder, json.loads(output.read_text()))
-                        if server.poll() is not None or tls.poll() is not None:
+                        if args.observe_sni and not re.fullmatch(rb'[+]+', (folder / 'sni').read_bytes()):
+                            raise RuntimeError('Expected XHTTP ClientHello SNI localhost')
+                        if server.poll() is not None or (tls is not None and tls.poll() is not None):
                             raise RuntimeError('Fixture stopped during self-test')
                     else:
-                        while server.poll() is None and tls.poll() is None:
+                        while server.poll() is None and (tls is None or tls.poll() is None):
                             lab.check_isolation()
                             time.sleep(0.5)
                         raise RuntimeError('Fixture stopped unexpectedly')
