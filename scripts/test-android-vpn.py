@@ -77,27 +77,40 @@ def lab_ca(value):
     return ssl.DER_cert_to_PEM_cert(roots[0]).encode('ascii')
 
 
-def xhttp_fixture(path):
-    fixture = json.loads(path.read_bytes())
-    require(set(fixture) == {'xhttp', 'nonce'}, 'Expected XHTTP fixture and nonce')
-    uri = fixture['xhttp']
-    require(re.fullmatch(r'vless://[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
-                         r'@10\.0\.2\.2:19447\?[!-~]+', uri), 'Expected a local XHTTP fixture')
+def reality_fixture(fixture, name):
+    uri = fixture.get(name)
+    port = 19447 if name == 'xhttp' else 19444
+    require(isinstance(uri, str) and re.fullmatch(
+        r'vless://[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+        rf'@10\.0\.2\.2:{port}\?[!-~]+', uri), 'Expected a local Reality fixture')
     endpoint = urlsplit(uri)
-    query = parse_qs(endpoint.query, keep_blank_values=True, strict_parsing=True, max_num_fields=10)
+    require('#' not in uri, 'Unexpected fragment in fixture')
+    try:
+        query = parse_qs(endpoint.query, keep_blank_values=True, strict_parsing=True, max_num_fields=10)
+    except ValueError:
+        raise Failure('Invalid lab query') from None
     key = query.pop('pbk', [])
     short_id = query.pop('sid', [])
     require(len(key) == 1 and re.fullmatch(r'[A-Za-z0-9_-]{43}', key[0])
             and len(short_id) == 1 and re.fullmatch(r'(?:[a-fA-F0-9]{2}){1,8}', short_id[0]),
             'Invalid Reality fixture parameters')
-    require(query.pop('encryption', ['none']) == ['none'] and query == {
-        'type': ['xhttp'], 'security': ['reality'], 'sni': ['localhost'],
-        'mode': ['auto'], 'fp': ['chrome'], 'path': ['/xhttp-test'],
-    }, 'Expected XHTTP Reality on the lab path')
-    nonce = fixture['nonce'].encode('ascii')
-    require(nonce != NONCE and re.fullmatch(rb'[A-Za-z0-9._-]{1,128}', nonce),
-            'XHTTP must have its own HTTP response')
-    return uri, nonce
+    expected = {'security': ['reality'], 'sni': ['localhost'], 'fp': ['chrome']}
+    if name == 'xhttp':
+        expected.update(type=['xhttp'], mode=['auto'], path=['/xhttp-test'])
+    else:
+        expected.update(type=['tcp'], flow=['xtls-rprx-vision'])
+    require(query.pop('encryption', ['none']) == ['none'] and query == expected,
+            'Unexpected lab transport, SNI or flow')
+    nonce = fixture.get('nonce')
+    require(isinstance(nonce, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,128}', nonce)
+            and nonce.encode('ascii') != NONCE, 'Each transport must have its own HTTP response')
+    return uri, nonce.encode('ascii')
+
+
+def xhttp_fixture(path):
+    fixture = json.loads(path.read_bytes())
+    require(set(fixture) == {'xhttp', 'nonce'}, 'Expected XHTTP fixture and nonce')
+    return reality_fixture(fixture, 'xhttp')
 
 
 def profiles(transports, hy2=False, xhttp=None):
@@ -113,13 +126,8 @@ def profiles(transports, hy2=False, xhttp=None):
         items.append({'name': 'VelumXHTTP', 'uri': uri})
     if transports:
         fixture = json.loads(transports.read_bytes())
-        uri = fixture['vision']
-        endpoint = urlsplit(uri)
-        require(endpoint.scheme == 'vless' and endpoint.hostname == '10.0.2.2'
-                and endpoint.port == 19444, 'Expected a local Vision fixture')
+        uri, nonce = reality_fixture(fixture, 'vision')
         items.append({'name': 'Vision', 'uri': uri})
-        nonce = fixture.get('nonce', NONCE.decode()).encode('ascii')
-        require(re.fullmatch(rb'[A-Za-z0-9._-]{1,128}', nonce), 'Invalid fixture nonce')
         if hy2:
             uri = fixture['hy2']
             require(re.fullmatch(r'hy2://[a-f0-9]{40}@10\.0\.2\.2:19443\?sni=localhost', uri),

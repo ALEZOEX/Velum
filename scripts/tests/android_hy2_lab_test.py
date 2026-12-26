@@ -29,7 +29,7 @@ class HysteriaLabTest(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.folder = Path(tmp.name)
         # Synthetic key placeholders. Only the local certificate generator runs.
-        with patch.object(server.subprocess, 'check_output', return_value='PrivateKey: test\nPublicKey: test'):
+        with patch.object(server.subprocess, 'check_output', return_value='PrivateKey: test\nPublicKey: ' + 'A' * 43):
             cls.profiles, cls.inbounds = server.credentials('unused', cls.folder, 'vision-test')
 
     def test_only_server_root_verifies_localhost(self):
@@ -67,6 +67,26 @@ class HysteriaLabTest(unittest.TestCase):
             path.write_text(json.dumps({**self.profiles, **changeset}))
             with self.assertRaises(vpn.Failure):
                 vpn.profiles(path, True)
+
+    def test_vision_cannot_accept_a_successful_reply_from_the_socks_fixture(self):
+        path = self.folder / 'wrong-reply.json'
+        for value in (None, '', vpn.NONCE.decode(), 42, 'not-ascii-ю'):
+            data = dict(self.profiles, nonce=value)
+            if value is None:
+                del data['nonce']
+            path.write_text(json.dumps(data))
+            with self.subTest(value=value), self.assertRaises(vpn.Failure):
+                vpn.profiles(path)
+
+    def test_vision_requires_the_expected_reality_transport_before_install(self):
+        path = self.folder / 'wrong-transport.json'
+        for field, replacement in (('localhost', 'other.invalid'), ('type=tcp', 'type=xhttp'),
+                                   ('xtls-rprx-vision', ''), ('19444', '19447'),
+                                   ('fp=chrome', 'fp=chrome&sni=localhost')):
+            uri = self.profiles['vision'].replace(field, replacement)
+            path.write_text(json.dumps(dict(self.profiles, vision=uri)))
+            with self.subTest(field=field), self.assertRaises(vpn.Failure):
+                vpn.profiles(path)
 
     def test_control_rejects_stale_http_and_adb_failures(self):
         vision = b'HTTP/1.1 200 OK\r\n\r\nvision-test\nNC=0'
