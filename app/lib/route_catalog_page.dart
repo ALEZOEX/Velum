@@ -201,10 +201,9 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     var total = 0;
     var skipped = 0;
     setState(() {
+      // Keep the previous receipt until the retry produces a new result.
       _fileImport = operation;
       loading = true;
-      error = null;
-      results.clear();
     });
     try {
       final data = await pickGeoFile(android: client.androidVpn);
@@ -216,7 +215,10 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       total = pending.length;
       skipped = files.length - total;
       if (pending.isEmpty) {
-        results.add('Все наборы из файла уже установлены.');
+        error = null;
+        results
+          ..clear()
+          ..add('Все наборы из файла уже установлены.');
         return;
       }
       final accepted = await showDialog<bool>(
@@ -227,6 +229,8 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       if (accepted != true || !current()) return;
       if (!identical(catalog, client.datasets)) throw changed;
       setState(() {
+        error = null;
+        results.clear();
         stop = false;
         importing = batching = true;
       });
@@ -258,10 +262,11 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       }
     } on FormatException catch (failure) {
       if (sameClient()) {
+        results.clear();
         if (importing) {
-          results
-            ..clear()
-            ..add('Установка прервана. Установлено — $installed из $total.');
+          results.add(
+            'Установка прервана. Установлено — $installed из $total.',
+          );
         }
         error = failure.message;
       }
@@ -269,6 +274,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       if (mounted && _fileImport == operation) {
         setState(() {
           if (!sameClient()) {
+            error = null;
             results.clear();
           } else if (importing) {
             if (skipped > 0) {
