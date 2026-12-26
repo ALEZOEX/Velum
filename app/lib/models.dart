@@ -351,7 +351,13 @@ class Subscription {
     download: replaceUserInfo ? download : download ?? this.download,
     total: replaceUserInfo ? total : total ?? this.total,
     expires: replaceUserInfo ? expires : expires ?? this.expires,
-    error: error ?? this.error,
+    error:
+        error ??
+        (userAgent != null &&
+                userAgent != this.userAgent &&
+                DeclinedReply.change(this.error) != null
+            ? ''
+            : this.error),
     // A successful fetch clears the error. A later error replaces the entire
     // attempt. Changing the request identity also invalidates its diagnostics.
     declinedReply:

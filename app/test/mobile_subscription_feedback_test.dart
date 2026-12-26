@@ -154,7 +154,15 @@ void main() {
       declined.copyWith(title: 'New').declinedReply,
       same(declined.declinedReply),
     );
-    expect(declined.copyWith(userAgent: 'Other').declinedReply, isNull);
+    final otherRequest = declined.copyWith(userAgent: 'Other');
+    expect(otherRequest.declinedReply, isNull);
+    expect(otherRequest.error, isEmpty);
+    expect(otherRequest.importSummary, declined.importSummary);
+    expect(
+      declined.copyWith(userAgent: declined.userAgent).error,
+      declined.error,
+    );
+    expect(sub.copyWith(userAgent: 'Other').error, sub.error);
     expect(declined.copyWith(error: 'HTTP 403').declinedReply, isNull);
   });
 
