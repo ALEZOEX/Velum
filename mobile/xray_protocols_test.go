@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/netip"
+	"net/url"
 	"testing"
 
 	boxtls "github.com/sagernet/sing-box/common/tls"
@@ -30,14 +31,19 @@ func TestAndroidXrayMixedCaseIdentity(t *testing.T) {
 	const secure = "&security=tls&encryption=none&sni=Front0.invalid"
 	const real = "&security=reality&encryption=none&sni=Front0.invalid&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	const host = "&host=Cdn.Example.invalid"
+	// Match the nested query in app/test/xray_paths_fidelity_test.dart.
+	const path = "/edge/%2f%252F+東京𠮷/0?x=+%20&host=other.invalid&sni=other.invalid#%23+0"
+	nested := host + "&path=" + url.QueryEscape(path)
 	for _, tc := range []struct {
-		name, query    string
-		xhttp, reality bool
+		name, query, wantPath string
+		xhttp, reality        bool
 	}{
-		{"TCP/TLS", "tcp" + secure, false, false},
-		{"TCP/Reality", "tcp" + real, false, true},
-		{"XHTTP/TLS", "xhttp" + secure + host, true, false},
-		{"XHTTP/Reality", "xhttp" + real + host, true, true},
+		{"TCP/TLS", "tcp" + secure, "", false, false},
+		{"TCP/Reality", "tcp" + real, "", false, true},
+		{"XHTTP/TLS", "xhttp" + secure + host, "/", true, false},
+		{"XHTTP/Reality", "xhttp" + real + host, "/", true, true},
+		{"XHTTP/TLS/nested query", "xhttp" + secure + nested, path, true, false},
+		{"XHTTP/Reality/nested query", "xhttp" + real + nested, path, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, err := json.Marshal(request{
@@ -112,7 +118,11 @@ func TestAndroidXrayMixedCaseIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := stream.ProtocolSettings.(*splithttp.Config).GetHost(); got != "Cdn.Example.invalid" {
+			transport := stream.ProtocolSettings.(*splithttp.Config)
+			if got := transport.GetPath(); got != tc.wantPath {
+				t.Fatalf("XHTTP path = %q, want %q", got, tc.wantPath)
+			}
+			if got := transport.GetHost(); got != "Cdn.Example.invalid" {
 				t.Fatalf("XHTTP Host = %q", got)
 			}
 			if tc.reality {
