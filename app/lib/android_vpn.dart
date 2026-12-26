@@ -92,7 +92,7 @@ Future<Map<String, dynamic>> _request(
         if (data.length == 1 && data['endpoint'] is String) return data;
       } else if (method == 'forgetWireGuard') {
         if (data.length == 1 && data['forgotten'] == true) return data;
-      } else if (method == 'geodata') {
+      } else if (method == 'geodata' || method == 'geodata/import') {
         if (data.length == 1 && data['error'] is String) return data;
         if (!data.containsKey('error') && data['entries'] is List) return data;
       } else if (method == 'logs' || method == 'routes') {

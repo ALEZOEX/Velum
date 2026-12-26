@@ -1,8 +1,10 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'geo_file_picker.dart';
 import 'route_dataset.dart';
 import 'route_dialogs.dart';
 
@@ -89,12 +91,53 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     } finally {
       if (mounted) setState(() => loading = false);
     }
-    if (mounted && entry != null && ModalRoute.isCurrentOf(context) == true) {
+    if (entry != null) showResult(entry);
+  }
+
+  void showResult(RouteDataset entry) {
+    if (mounted && ModalRoute.isCurrentOf(context) == true) {
       final result = error ?? 'Набор установлен и проверен.';
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text('${entry.title} — $result')));
     }
+  }
+
+  Future<void> installFile(RouteDataset entry) async {
+    if (loading || batching || !entry.canInstall) return;
+    FocusScope.of(context).unfocus();
+    final route = ModalRoute.of(context);
+    final client = widget.client;
+    final session = client.diagnosticSession;
+    bool current() =>
+        mounted &&
+        route?.isCurrent == true &&
+        widget.client == client &&
+        session == client.diagnosticSession &&
+        client.datasets.contains(entry);
+
+    if (!current()) return;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (_) => _FileDialog(entry),
+    );
+    if (!mounted || accepted != true || loading || batching) return;
+    setState(() => loading = true);
+    try {
+      const stale = FormatException('Каталог изменился. Выберите набор снова.');
+      if (!current()) throw stale;
+      final data = await pickGeoFile(android: client.androidVpn);
+      if (!mounted || data == null) return;
+      if (!current()) throw stale;
+      await client.importGeoFile(entry, data);
+      error = null;
+    } on FormatException catch (e) {
+      error = e.message;
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+    results.clear();
+    showResult(entry);
   }
 
   Future<void> downloadRequired() async {
@@ -326,6 +369,9 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
 
   Widget dataset(RouteDataset entry) {
     final colors = Theme.of(context).colorScheme;
+    final actionStyle = OutlinedButton.styleFrom(
+      minimumSize: const Size.square(48),
+    );
     return Card(
       key: ValueKey(entry.id),
       margin: const EdgeInsets.only(top: 12),
@@ -345,11 +391,23 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                 style: TextStyle(color: colors.primary),
               )
             else if (entry.canInstall)
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(minimumSize: const Size.square(48)),
-                onPressed: loading ? null : () => load(entry),
-                icon: const Icon(Icons.download),
-                label: Text(downloadLabel(entry)),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    style: actionStyle,
+                    onPressed: loading ? null : () => load(entry),
+                    icon: const Icon(Icons.download),
+                    label: Text(downloadLabel(entry)),
+                  ),
+                  OutlinedButton.icon(
+                    style: actionStyle,
+                    onPressed: loading ? null : () => installFile(entry),
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('Из файла'),
+                  ),
+                ],
               ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
@@ -538,4 +596,69 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       ),
     ),
   );
+}
+
+class _FileDialog extends StatefulWidget {
+  const _FileDialog(this.entry);
+  final RouteDataset entry;
+
+  @override
+  State<_FileDialog> createState() => _FileDialogState();
+}
+
+class _FileDialogState extends State<_FileDialog> {
+  String? feedback;
+
+  Future<void> copyAddress() async {
+    final entry = widget.entry;
+    final url = Uri.https(
+      'raw.githubusercontent.com',
+      '/MetaCubeX/meta-rules-dat/${entry.version}/geo/${entry.type}/${entry.name}.json',
+    );
+    try {
+      await Clipboard.setData(ClipboardData(text: url.toString()));
+      if (mounted) setState(() => feedback = 'Адрес скопирован');
+    } catch (_) {
+      if (mounted) setState(() => feedback = 'Не удалось скопировать адрес');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = widget.entry;
+    return Dialog(
+      insetPadding: const EdgeInsets.all(12),
+      constraints: const BoxConstraints(maxWidth: 520),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            Text(entry.title, style: Theme.of(context).textTheme.titleLarge),
+            Text(
+              'Выберите оригинальный файл ${entry.name}.json '
+              '(${entry.size} байт) из MetaCubeX/meta-rules-dat. '
+              'Подойдёт только версия из каталога Velum. '
+              'Перед установкой Velum сверит размер и SHA-256.',
+            ),
+            TextButton(
+              onPressed: copyAddress,
+              child: const Text('Скопировать адрес файла'),
+            ),
+            if (feedback != null)
+              Semantics(liveRegion: true, child: Text(feedback!)),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Выбрать JSON'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Отмена'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
