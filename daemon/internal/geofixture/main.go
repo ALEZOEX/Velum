@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -20,16 +21,20 @@ func fixtureArgs(args []string) (string, []string, error) {
 		args = args[1:]
 	}
 	if len(args) != 1 || !filepath.IsAbs(args[0]) {
-		return "", nil, fmt.Errorf("usage: geofixture [--cache-paths] [--games] ABSOLUTE_PRIVATE_CACHE")
+		return "", nil, fmt.Errorf("usage: geofixture [--cache-paths|--manifest|--from-snapshot DIR|--verify-only] [--games] ABSOLUTE_PRIVATE_CACHE")
 	}
 	return args[0], ids, nil
 }
 
 func main() {
 	args := os.Args[1:]
-	pathsOnly := len(args) > 0 && args[0] == "--cache-paths"
-	if pathsOnly {
+	mode := ""
+	var source string
+	if len(args) > 0 && (args[0] == "--cache-paths" || args[0] == "--manifest" || args[0] == "--verify-only") {
+		mode = args[0]
 		args = args[1:]
+	} else if len(args) > 1 && args[0] == "--from-snapshot" {
+		mode, source, args = args[0], args[1], args[2:]
 	}
 	dir, ids, err := fixtureArgs(args)
 	if err != nil {
@@ -39,7 +44,17 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if pathsOnly {
+	if mode == "--manifest" {
+		manifest, err := snapshotPlan(dir, ids)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(manifest); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if mode == "--cache-paths" {
 		paths, err := cachePaths(dir, ids)
 		if err != nil {
 			log.Fatal(err)
@@ -51,11 +66,24 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	for _, id := range ids {
-		if err := updateFixture(ctx, id, cache.UpdateWithRetryHint, time.After); err != nil {
-			log.Fatalf("%s: %v", id, err)
+	if mode == "--from-snapshot" {
+		if err := stageSnapshot(ctx, source, dir, ids); err != nil {
+			log.Fatal("invalid catalog snapshot: ", err)
 		}
-		if !cache.Installed(ctx, id) {
+	}
+	paths, err := cachePaths(dir, ids)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for i, id := range ids {
+		if mode == "" {
+			if err := updateFixture(ctx, id, cache.UpdateWithRetryHint, time.After); err != nil {
+				log.Fatalf("%s: %v", id, err)
+			}
+		}
+		// Installed also accepts a historical revision in a user's cache.
+		// The packet test must have the exact current file.
+		if _, err := os.Lstat(paths[i]); err != nil || !cache.Installed(ctx, id) {
 			log.Fatal("unverified fixture: ", id)
 		}
 		fmt.Println("Verified", id, geodata.Version)
