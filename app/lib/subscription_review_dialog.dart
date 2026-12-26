@@ -1,0 +1,215 @@
+import 'package:flutter/material.dart';
+
+import 'subscription_agent.dart';
+import 'subscription_review.dart';
+
+Future<bool> showSubscriptionReview(
+  BuildContext context, {
+  required Future<SubscriptionReview> Function(String?) fetch,
+  required bool customAgent,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => _ReviewDialog(fetch: fetch, customAgent: customAgent),
+    ) ??
+    false;
+
+class _ReviewDialog extends StatefulWidget {
+  const _ReviewDialog({required this.fetch, required this.customAgent});
+
+  final Future<SubscriptionReview> Function(String?) fetch;
+  final bool customAgent;
+
+  @override
+  State<_ReviewDialog> createState() => _ReviewDialogState();
+}
+
+class _ReviewDialogState extends State<_ReviewDialog> {
+  SubscriptionReview? _review;
+  String _agent = '';
+  String? _error;
+  bool _fetching = false;
+  bool _saving = false;
+  int _revision = 0;
+
+  @override
+  void dispose() {
+    _review?.discard();
+    super.dispose();
+  }
+
+  void _edit(String value) {
+    setState(() {
+      _agent = value;
+      _revision++;
+      _review?.discard();
+      _review = null;
+      _error = null;
+    });
+  }
+
+  Future<void> _check() async {
+    final route = ModalRoute.of(context)!;
+    if (_fetching || _saving || _review != null || !route.isCurrent) return;
+    final value = _agent.trim();
+    final agent = value.isEmpty ? null : value;
+    final issue = validateSubscriptionAgent(agent);
+    if (issue != null) {
+      setState(() => _error = issue);
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final revision = _revision;
+    setState(() {
+      _fetching = true;
+      _error = null;
+    });
+    try {
+      final result = await widget.fetch(agent);
+      if (!mounted || !route.isActive || revision != _revision) {
+        result.discard();
+        return;
+      }
+      _review = result;
+    } catch (error) {
+      if (revision == _revision) {
+        _error = error is FormatException
+            ? error.message
+            : 'Не удалось проверить ответ. Повторите попытку.';
+      }
+    } finally {
+      if (mounted && route.isActive) setState(() => _fetching = false);
+    }
+  }
+
+  Future<void> _apply(SubscriptionReview review) async {
+    final route = ModalRoute.of<bool>(context)!;
+    if (_saving || review != _review || !route.isCurrent) return;
+    setState(() => _saving = true);
+    try {
+      await review.apply();
+    } catch (error) {
+      if (!mounted || !route.isActive) return;
+      setState(() {
+        _saving = false;
+        _review = null;
+        _error = error is FormatException
+            ? error.message
+            : 'Не удалось сохранить серверы. Проверьте ответ ещё раз.';
+      });
+      return;
+    }
+    if (!mounted || !route.isActive) return;
+    if (route.isCurrent) {
+      Navigator.pop(context, true);
+    } else {
+      Navigator.of(context).removeRoute(route, true);
+    }
+  }
+
+  void _cancel() {
+    if (_saving || !ModalRoute.of(context)!.isCurrent) return;
+    _review?.discard();
+    Navigator.pop(context, false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final review = _review;
+    final warning = TextStyle(color: theme.colorScheme.error);
+    const target = Size(48, 48);
+    return PopScope<bool>(
+      // Check synchronously even if Back arrives before the next build.
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _cancel();
+      },
+      child: Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        child: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    'Проверить ответ',
+                    style: theme.textTheme.titleLarge,
+                  ),
+                ),
+                const Text(
+                  'При проверке Velum отправит провайдеру HTTPS-запрос. '
+                  'До сохранения прежние серверы останутся на месте.',
+                ),
+                TextField(
+                  enabled: !_saving,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  enableIMEPersonalizedLearning: false,
+                  onChanged: _edit,
+                  decoration: const InputDecoration(
+                    labelText: 'User-Agent',
+                    constraints: BoxConstraints(minHeight: 48),
+                  ),
+                ),
+                Text(
+                  'Укажите User-Agent только по инструкции провайдера. '
+                  'Оставьте поле пустым, чтобы использовать '
+                  '${widget.customAgent ? 'ранее заданный' : 'стандартный'} User-Agent.',
+                  style: theme.textTheme.bodySmall,
+                ),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(minimumSize: target),
+                  onPressed: _fetching || review != null ? null : _check,
+                  child: Text(_fetching ? 'Проверяем…' : 'Проверить'),
+                ),
+                if (_error != null)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(_error!, style: warning),
+                  ),
+                if (review != null) ...[
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      'Ранее — ${review.current} · Получено — ${review.received}\n'
+                      'К импорту — ${review.imported} · Дубликаты — ${review.duplicates}\n'
+                      'С SNI — ${review.withSni}\n'
+                      'TCP — ${review.tcp} · XHTTP — ${review.xhttp}\n'
+                      'Формат — ${review.format.label}',
+                    ),
+                  ),
+                  if (review.shrinks)
+                    Text(
+                      'После сохранения серверов станет меньше.',
+                      style: warning,
+                    ),
+                  if (review.userAgentChanged)
+                    Text(
+                      'Новый User-Agent сохранится для следующих обновлений.',
+                      style: warning,
+                    ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(minimumSize: target),
+                    onPressed: _saving ? null : () => _apply(review),
+                    child: Text(_saving ? 'Сохраняем…' : 'Сохранить'),
+                  ),
+                ],
+                TextButton(
+                  style: TextButton.styleFrom(minimumSize: target),
+                  onPressed: _saving ? null : _cancel,
+                  child: const Text('Отмена'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
