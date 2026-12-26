@@ -202,6 +202,7 @@ class _HomeState extends State<Home> {
     }
     setState(() {
       page = index;
+      subscriptionFilter = null;
       notice = null;
       noticeError = null;
     });
@@ -265,6 +266,8 @@ class _HomeState extends State<Home> {
         onOpenUrl: (url) => unawaited(openUrl(url)),
       ),
       1 => ArenaServers(
+        key: ValueKey(subscriptionFilter),
+        initialSubscriptionId: subscriptionFilter,
         client: client,
         onImport: openImport,
         onInspect: inspectServer,
