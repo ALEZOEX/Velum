@@ -48,6 +48,7 @@ class _ReviewDialog extends StatefulWidget {
 
 class _ReviewDialogState extends State<_ReviewDialog> {
   final _feedbackKey = GlobalKey();
+  final _copyFeedbackKey = GlobalKey();
   SubscriptionReview? _review;
   String _agent = '';
   String? _error;
@@ -73,11 +74,16 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     });
   }
 
-  void _revealFeedback() {
+  void _revealFeedback({bool copy = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final feedback = _feedbackKey.currentContext;
+      final feedback = (copy ? _copyFeedbackKey : _feedbackKey).currentContext;
       if (feedback != null && ModalRoute.isCurrentOf(feedback) == true) {
-        Scrollable.ensureVisible(feedback);
+        Scrollable.ensureVisible(
+          feedback,
+          alignmentPolicy: copy
+              ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+              : ScrollPositionAlignmentPolicy.explicit,
+        );
       }
     });
   }
@@ -154,6 +160,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       _copying = false;
       if (review == _review) _copyFeedback = message;
     });
+    if (review == _review && !_saving) _revealFeedback(copy: true);
   }
 
   Future<void> _apply(SubscriptionReview review) async {
@@ -288,7 +295,11 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                     label: const Text('Скопировать сводку проверки'),
                   ),
                   if (_copyFeedback != null)
-                    Semantics(liveRegion: true, child: Text(_copyFeedback!)),
+                    Semantics(
+                      key: _copyFeedbackKey,
+                      liveRegion: true,
+                      child: Text(_copyFeedback!),
+                    ),
                   if (review.shrinks)
                     Text(
                       'После сохранения серверов станет меньше — '
