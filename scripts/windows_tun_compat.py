@@ -15,10 +15,15 @@ def patch_windows_tun(module: Path):
     data = target.read_bytes()
     if hashlib.sha256(data).hexdigest() != SOURCE_HASH:
         raise SystemExit('Review Windows firewall behavior against the pinned sing-tun source')
-    # Both system and mixed stacks still listen on the TUN addresses. Test
-    # actual TCP forwarding in the VM even when startup succeeds.
+    # Compile this assertion even without the with_gvisor tag. Otherwise the
+    # stub builds successfully and fails only when the VM starts its peer.
+    require_gvisor = b'var _ GVisorTun = (*NativeTun)(nil)\n\n'
+    # Keep the firewall writer disabled even for a misconfigured system or
+    # mixed stack. The fixture must explicitly select stack "gvisor".
     imports = data.index(b'\t"os"')
     windows = data.index(b'\n\t"golang.org/x/sys/windows"')
+    function = data.index(b'func fixWindowsFirewall')
     body = data.index(b'\tabsPath, err :=')
     end = data.index(b'\n}', body)
-    target.write_bytes(data[:imports] + data[windows:body] + b'\treturn nil' + data[end:])
+    target.write_bytes(data[:imports] + data[windows:function] + require_gvisor
+                       + data[function:body] + b'\treturn nil' + data[end:])
