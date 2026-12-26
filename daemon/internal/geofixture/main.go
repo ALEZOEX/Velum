@@ -7,22 +7,36 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	"velum/daemon/geodata"
 )
 
-func main() {
-	if len(os.Args) != 2 {
-		log.Fatal("usage: geofixture ABSOLUTE_PRIVATE_CACHE")
+func fixtureArgs(args []string) (string, []string, error) {
+	ids := []string{"geoip:ru", "geosite:epicgames"}
+	if len(args) == 2 && args[0] == "--games" {
+		ids = append(ids, "geosite:riot", "geosite:xbox", "geosite:playstation")
+		args = args[1:]
 	}
-	cache, err := geodata.New(os.Args[1])
+	if len(args) != 1 || !filepath.IsAbs(args[0]) {
+		return "", nil, fmt.Errorf("usage: geofixture [--games] ABSOLUTE_PRIVATE_CACHE")
+	}
+	return args[0], ids, nil
+}
+
+func main() {
+	dir, ids, err := fixtureArgs(os.Args[1:])
+	if err != nil {
+		log.Fatal(err)
+	}
+	cache, err := geodata.New(dir)
 	if err != nil {
 		log.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	for _, id := range []string{"geoip:ru", "geosite:epicgames"} {
+	for _, id := range ids {
 		if err := updateFixture(ctx, id, cache.UpdateWithRetryHint, time.After); err != nil {
 			log.Fatalf("%s: %v", id, err)
 		}
@@ -33,7 +47,7 @@ func main() {
 	}
 }
 
-// Both fixtures, including any waits and retries, share main's deadline.
+// All fixtures, including any waits and retries, share main's deadline.
 func updateFixture(ctx context.Context, id string, update func(context.Context, string) (bool, error), after func(time.Duration) <-chan time.Time) error {
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
