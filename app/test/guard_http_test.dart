@@ -6,13 +6,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 
 class _Token extends Fake implements File {
+  // Windows probes the shared service token before reading its contents.
+  @override
+  bool existsSync() => true;
+
   @override
   Future<String> readAsString({Encoding encoding = utf8}) async => 'synthetic';
 }
 
 class _Headers extends Fake implements HttpHeaders {
+  String? authorization;
+
   @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    if (name.toLowerCase() == HttpHeaders.authorizationHeader) {
+      authorization = value.toString();
+    }
+  }
 }
 
 class _Response extends StreamView<List<int>>
@@ -30,7 +40,7 @@ class _Request extends Fake implements HttpClientRequest {
   final int code;
 
   @override
-  final headers = _Headers();
+  final _Headers headers = _Headers();
 
   @override
   bool followRedirects = true;
@@ -72,7 +82,7 @@ void main() {
       final client = _Client();
       addTearDown(client.dispose);
       final state = client.state;
-      for (final code in [302, 404, 500, 200]) {
+      for (final code in [302, 401, 404, 500, 200]) {
         final http = _Http(code);
         final result = await IOOverrides.runZoned(
           () => HttpOverrides.runZoned(
@@ -82,6 +92,7 @@ void main() {
           createFile: (_) => _Token(),
         );
         expect(http.sent, ('GET', '/v1/guard/verify'));
+        expect(http.request.headers.authorization, 'Bearer synthetic');
         expect(http.request.followRedirects, isFalse);
         expect(client.state, state);
         expect(
