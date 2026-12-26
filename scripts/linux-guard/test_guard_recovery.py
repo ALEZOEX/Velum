@@ -36,7 +36,7 @@ class GuardRecovery(unittest.TestCase):
             patch.object(guard, 'open_private', lambda path, limit: path.open('rb')),
             patch.object(guard, 'snapshot'),
             patch.object(guard, 'nft'),
-            patch.object(guard, 'ip', side_effect=AssertionError('unexpected ip call')),
+            patch.object(guard, 'ip', side_effect=self.tun_links),
             patch.object(guard.socket, 'if_nameindex', return_value=[(2, 'lab0')]),
         ):
             mock.start()
@@ -44,6 +44,10 @@ class GuardRecovery(unittest.TestCase):
         self.path = guard.journal_path()
         self.policy = dict(endpoint='198.18.0.2', interface='lab0', index=2, protocol='udp',
                            port=8443, nonce='a' * 32, tun=None)
+
+    def tun_links(self, *args):
+        self.assertEqual(args, ('-d', 'link', 'show', 'type', 'tun'))
+        return []
 
     def state(self, policy, version=2, **changes):
         active = dict(policy=policy, receipt=guard.digest(listing(policy))) if policy else None
@@ -153,6 +157,17 @@ class GuardRecovery(unittest.TestCase):
                 self.manage('disable')
         self.assertEqual(self.path.read_bytes(), original)
         guard.nft.assert_not_called()
+
+    def test_disable_refuses_renamed_tun_after_lease_release_and_revocation(self):
+        folder = guard.TUN_ROOT / 'net-1-2'
+        folder.mkdir(parents=True)
+        with (folder / 'lock').open('xb') as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        guard.socket.if_nameindex.return_value = [(2, 'lab0'), (7, 'renamed0')]
+        guard.ip.side_effect = None
+        guard.ip.return_value = [dict(ifname='renamed0', ifindex=7, ifalias='velum:' + 'b' * 32,
+                                      linkinfo=dict(info_kind='tun'))]
+        self.refuse(encode(self.state(self.policy)), listing(self.policy), 'disable')
 
     def test_split_refuses_more_specific_zones_on_the_uplink(self):
         values = self.split_fixture()

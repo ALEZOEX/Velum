@@ -370,6 +370,11 @@ def hold_idle_tun(held):
             raise RuntimeError('disconnect velum0 before disabling the network lock (TUN lease in use)') from None
     if any(name == 'velum0' for _, name in socket.if_nameindex()):
         raise RuntimeError('disconnect velum0 before disabling the network lock')
+    # A renamed device can outlive the daemon lease. Revoking the TUN
+    # rule removes its index from the guard journal, but not its DNS routes.
+    for link in ip('-d', 'link', 'show', 'type', 'tun'):
+        if re.fullmatch('velum:[a-f0-9]{32}', link.get('ifalias', '')):
+            raise RuntimeError('disconnect the renamed Velum TUN before disabling the network lock')
 
 
 def velum_tun():
