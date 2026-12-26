@@ -80,6 +80,7 @@ jobs:
           python3 -IB scripts/tests/android_geo_import_test.py
           python3 -IB scripts/tests/android_geo_bundle_test.py
           python3 -IB scripts/tests/android_geo_missing_test.py
+          python3 -IB scripts/tests/android_geo_resume_test.py
           python3 -IB scripts/tests/android_routing_file_test.py
       - name: Verify the WireGuard packet checks without ADB
         run: |
