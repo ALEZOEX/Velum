@@ -12,8 +12,8 @@ class SubscriptionReview {
     required this.xhttp,
     required this.format,
     required this.userAgentChanged,
-    required Future<void> Function() onApply,
-  }) : _onApply = onApply;
+    required Future<void> Function() this._onApply,
+  });
 
   final int current;
   final int received;
