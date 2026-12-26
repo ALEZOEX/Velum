@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <stdlib.h>
+#include <limits.h>
 #include "_cgo_export.h"
 
 static JavaVM *vm;
@@ -56,6 +57,34 @@ JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_geodata(JNIEnv *env, jobject 
     if (!path) return NULL;
     char *json = velumGeodata((char *)path, (char *)request, n);
     (*env)->ReleaseStringUTFChars(env, directory, path);
+    if (!json) return NULL;
+    jstring result = (*env)->NewStringUTF(env, json);
+    free(json);
+    return result;
+}
+
+JNIEXPORT jstring JNICALL Java_app_velum_VpnEngine_importGeodata(JNIEnv *env, jobject self, jstring directory, jbyteArray body) {
+    if (!directory || !body) return NULL;
+    jsize n = (*env)->GetArrayLength(env, body);
+    const jsize max_request = (((2 << 20) + 2) / 3) * 4 + 128;
+    if (n < 2 || n > max_request) return NULL;
+    jsize chars = (*env)->GetStringLength(env, directory);
+    if (chars < 1 || chars >= PATH_MAX) return NULL;
+    jsize bytes = (*env)->GetStringUTFLength(env, directory);
+    if (bytes >= PATH_MAX) return NULL;
+
+    // Neither Java object needs to be pinned during validation and disk I/O.
+    char *request = malloc((size_t)n + bytes + 1);
+    if (!request) return NULL;
+    char *path = request + n;
+    char *json = NULL;
+    (*env)->GetStringUTFRegion(env, directory, 0, chars, path);
+    if ((*env)->ExceptionCheck(env)) goto done;
+    path[bytes] = '\0';
+    (*env)->GetByteArrayRegion(env, body, 0, n, (jbyte *)request);
+    if (!(*env)->ExceptionCheck(env)) json = velumImportGeodata(path, request, n);
+done:
+    free(request);
     if (!json) return NULL;
     jstring result = (*env)->NewStringUTF(env, json);
     free(json);

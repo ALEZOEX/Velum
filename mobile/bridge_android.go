@@ -11,6 +11,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"velum/daemon/geodata"
 	"velum/daemon/wireguardprofile"
 )
 
@@ -50,6 +51,16 @@ func velumGeodata(directory, data *C.char, n C.int) *C.char {
 	return C.CString(geodataResponse(manageGeodata(
 		context.Background(), C.GoString(directory), C.GoBytes(unsafe.Pointer(data), n),
 	)))
+}
+
+//export velumImportGeodata
+func velumImportGeodata(directory, data *C.char, n C.int) *C.char {
+	if directory == nil || data == nil || n < 2 || n > geodata.MaxImportRequest {
+		return nil
+	}
+	// The JNI wrapper owns this copy until the synchronous import returns.
+	body := unsafe.Slice((*byte)(unsafe.Pointer(data)), int(n))
+	return C.CString(geodataResponse(importGeodata(context.Background(), C.GoString(directory), body)))
 }
 
 //export velumEndpoint

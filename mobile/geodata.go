@@ -41,6 +41,15 @@ func manageGeodata(ctx context.Context, directory string, body []byte) ([]byte, 
 	return geodata.Manage(ctx, geoDir(directory), id)
 }
 
+// Only the app supplies the private base directory. The offline request
+// cannot select the download path, even when it contains just an ID.
+func importGeodata(ctx context.Context, directory string, body []byte) ([]byte, error) {
+	if !filepath.IsAbs(directory) || len(body) < 2 || len(body) > geodata.MaxImportRequest {
+		return nil, geodata.ErrInvalid
+	}
+	return geodata.ImportRequest(ctx, geoDir(directory), body)
+}
+
 func geoDir(directory string) string { return filepath.Join(directory, "geo") }
 
 // JNI returns ASCII JSON. Never expose a filesystem path or an upstream error.

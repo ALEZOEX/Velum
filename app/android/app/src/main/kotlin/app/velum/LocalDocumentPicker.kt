@@ -11,12 +11,15 @@ import android.os.Looper
 import android.system.Os
 import android.system.OsConstants
 import io.flutter.plugin.common.MethodChannel
+import java.io.InputStream
 import java.util.concurrent.Executors
 
 /** One local document at a time. Never persist URI grants or cache private files. */
 internal class LocalDocumentPicker(private val resolver: ContentResolver) {
-    enum class Kind(val request: Int, val code: String) {
-        QR(103, "qr_invalid"), WIREGUARD(105, "wireguard_invalid")
+    enum class Kind(val request: Int, val busy: String, val code: String) {
+        QR(103, "qr_busy", "qr_invalid"),
+        WIREGUARD(105, "wireguard_busy", "wireguard_invalid"),
+        GEO(106, "geo_busy", "geo_invalid")
     }
 
     companion object {
@@ -31,7 +34,7 @@ internal class LocalDocumentPicker(private val resolver: ContentResolver) {
 
     fun open(activity: Activity, kind: Kind, reply: MethodChannel.Result) {
         if (pending != null || reading != null || worker.isShutdown) {
-            reply.error(if (kind == Kind.QR) "qr_busy" else "wireguard_busy", null, null)
+            reply.error(kind.busy, null, null)
             return
         }
         pending = Pending(kind, reply)
@@ -72,33 +75,34 @@ internal class LocalDocumentPicker(private val resolver: ContentResolver) {
         }
         main.postDelayed(timeout, 15_000)
         worker.execute {
-            val text = runCatching {
+            val value: Any? = runCatching {
                 when (request.kind) {
                     Kind.QR -> decode(uri, signal)
-                    Kind.WIREGUARD -> readConfig(uri, signal)
+                    Kind.WIREGUARD -> readFile(uri, signal, WireGuardImport::read)
+                    Kind.GEO -> readFile(uri, signal, GeoImport::read)
                 }
             }.getOrNull()
             main.post {
                 main.removeCallbacks(timeout)
                 reading = null
                 if (pending !== request) return@post
-                if (text == null) {
+                if (value == null) {
                     fail()
                 } else {
                     pending = null
-                    request.reply.success(text)
+                    request.reply.success(value)
                 }
             }
         }
     }
 
-    private fun readConfig(uri: Uri, signal: CancellationSignal): String =
+    private fun <T> readFile(uri: Uri, signal: CancellationSignal, read: (InputStream, Long) -> T): T =
         requireNotNull(resolver.openAssetFileDescriptor(uri, "r", signal)).use { file ->
             val info = Os.fstat(file.fileDescriptor)
             // A pipe can keep a worker blocked indefinitely. Reject streams
             // and slices, and verify the actual size before any allocation.
             require(OsConstants.S_ISREG(info.st_mode) && file.startOffset == 0L && file.length == info.st_size)
-            file.createInputStream().use { WireGuardImport.read(it, info.st_size) }
+            file.createInputStream().use { read(it, info.st_size) }
                 .also { signal.throwIfCanceled() }
         }
 
