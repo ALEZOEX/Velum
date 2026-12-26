@@ -7,7 +7,62 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile.dart';
 
+Map<String, Object> _xray(int i) {
+  final reality = i.isEven;
+  final tcp = i % 4 == 0;
+  final provider = reality ? 'north' : 'south';
+  return {
+    'remarks': '$provider-$i',
+    'outbounds': [
+      {
+        'protocol': 'vless',
+        'tag': 'proxy',
+        'settings': {
+          'vnext': [
+            {
+              'address': '192.0.2.1',
+              'port': 443,
+              'users': [
+                {
+                  'id': '00000000-0000-4000-8000-000000000001',
+                  'encryption': 'none',
+                  if (tcp) 'flow': 'xtls-rprx-vision',
+                },
+              ],
+            },
+          ],
+        },
+        'streamSettings': {
+          'network': tcp ? 'tcp' : 'xhttp',
+          if (!tcp)
+            'xhttpSettings': {
+              'host': 'edge.invalid',
+              'path': '/stream',
+              'mode': 'stream-up',
+            },
+          'security': reality ? 'reality' : 'tls',
+          if (reality)
+            'realitySettings': {
+              'serverName': 'north$i.invalid',
+              'publicKey': base64Url
+                  .encode(List.generate(32, (n) => n))
+                  .replaceAll('=', ''),
+              'shortId': 'abcd',
+              'fingerprint': 'chrome',
+            }
+          else
+            'tlsSettings': {
+              'serverName': 'south$i.invalid',
+              'alpn': ['h2'],
+            },
+        },
+      },
+    ],
+  };
+}
+
 class _Http extends Fake implements HttpClient {
+  bool xray = false;
   final requests = <Uri>[];
 
   @override
@@ -16,6 +71,12 @@ class _Http extends Fake implements HttpClient {
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     requests.add(url);
+    if (xray) {
+      final configs = List.generate(188, _xray);
+      return _Request(
+        jsonEncode(requests.length == 1 ? configs : configs.reversed.toList()),
+      );
+    }
     final rows = List.generate(188, (i) {
       final provider = i.isEven ? 'north' : 'south';
       final options = i.isEven
@@ -72,6 +133,9 @@ class _Client extends VelumClient {
         request: (_, _) => throw StateError('Unexpected platform call'),
       );
 
+  @override
+  Future<void> refresh() async {}
+
   final Zone io;
   final http = _Http();
   late Future<void> pending;
@@ -94,71 +158,119 @@ class _Client extends VelumClient {
 }
 
 void main() {
-  testWidgets('Mixed subscription keeps both providers and SNI after refresh', (
-    t,
-  ) async {
-    final client = (await t.runAsync(() async {
-      final directory = await Directory.systemTemp.createTemp('velum-mixed-');
-      return _Client(directory)..state = 'disconnected';
-    }))!;
-    addTearDown(() async {
-      client.dispose();
-      await client.directory.delete(recursive: true);
-    });
-    t.view.physicalSize = const Size(420, 900);
-    t.view.devicePixelRatio = 1;
-    addTearDown(t.view.reset);
-    await t.pumpWidget(MobileApp(client: client));
-    await t.pumpAndSettle();
+  for (final xray in [false, true]) {
+    testWidgets(
+      'Mixed ${xray ? 'Xray JSON' : 'Base64'} subscription keeps both providers and SNI after refresh',
+      (t) async {
+        final client = (await t.runAsync(() async {
+          final directory = await Directory.systemTemp.createTemp(
+            'velum-mixed-',
+          );
+          return _Client(directory)
+            ..http.xray = xray
+            ..state = 'disconnected';
+        }))!;
+        addTearDown(() async {
+          client.dispose();
+          await client.directory.delete(recursive: true);
+        });
+        t.view.physicalSize = const Size(420, 900);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        await t.pumpWidget(MobileApp(client: client));
+        await t.pumpAndSettle();
 
-    Future<void> tap(Finder target) async {
-      await t.ensureVisible(target);
-      await t.pumpAndSettle();
-      await t.tap(target);
-      await t.pumpAndSettle();
-    }
+        Future<void> tap(Finder target) async {
+          await t.ensureVisible(target);
+          await t.pumpAndSettle();
+          await t.tap(target);
+          await t.pumpAndSettle();
+        }
 
-    Future<void> commit(Finder target) async {
-      await tap(target);
-      await t.runAsync(() => client.pending);
-      await t.pumpAndSettle();
-      await t.pump(const Duration(seconds: 5));
-      await t.pumpAndSettle();
-    }
+        Future<void> commit(Finder target) async {
+          await tap(target);
+          await t.runAsync(() => client.pending);
+          await t.pumpAndSettle();
+          await t.pump(const Duration(seconds: 5));
+          await t.pumpAndSettle();
+        }
 
-    const url = 'https://mixed.invalid/list';
-    await tap(find.byTooltip('Добавить сервер или подписку'));
-    await t.enterText(find.byKey(const ValueKey('arena-import-input')), url);
-    await t.pumpAndSettle();
-    await commit(find.text('Добавить провайдера'));
-    expect(client.profiles, hasLength(188));
-    final id = client.subscriptions.single.id;
-    await tap(find.byType(NavigationDestination).at(2));
-    await commit(find.text('Обновить'));
-    expect(client.http.requests, [Uri.parse(url), Uri.parse(url)]);
-    expect(client.subscriptions.single.id, id);
-    expect(
-      client.profiles.where((p) => p.subscriptionId == id),
-      hasLength(188),
+        const url = 'https://mixed.invalid/list';
+        await tap(find.byTooltip('Добавить сервер или подписку'));
+        await t.enterText(
+          find.byKey(const ValueKey('arena-import-input')),
+          url,
+        );
+        await t.pumpAndSettle();
+        await commit(find.text('Добавить провайдера'));
+        expect(client.profiles, hasLength(188));
+        await tap(find.byKey(const ValueKey('quick-server')));
+        await t.enterText(find.byType(TextField), 'south185.invalid');
+        await t.pumpAndSettle();
+        await commit(find.widgetWithText(ListTile, 'south-185'));
+        expect(client.profiles[client.selected].sni, 'south185.invalid');
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('quick-server')),
+            matching: find.text('south-185'),
+          ),
+          findsOneWidget,
+        );
+        final beforeRefresh = client.selected;
+        final chosen = client.profiles[client.selected].id;
+        final id = client.subscriptions.single.id;
+        await tap(find.byType(NavigationDestination).at(2));
+        await commit(find.text('Обновить'));
+        expect(client.http.requests, [Uri.parse(url), Uri.parse(url)]);
+        expect(client.subscriptions.single.id, id);
+        expect(
+          client.profiles.where((p) => p.subscriptionId == id),
+          hasLength(188),
+        );
+        expect(
+          client.profiles.map((p) => p.sni),
+          unorderedEquals(
+            List.generate(
+              188,
+              (i) => '${i.isEven ? 'north' : 'south'}$i.invalid',
+            ),
+          ),
+        );
+        expect(client.selected, isNot(beforeRefresh));
+        expect(client.profiles[client.selected].id, chosen);
+        expect(client.profiles[client.selected].sni, 'south185.invalid');
+        if (xray) {
+          await t.runAsync(() async {
+            final restored = _Client(client.directory);
+            try {
+              await restored.initialize();
+              expect(restored.profiles, hasLength(188));
+              expect(
+                restored.profiles.map((p) => p.sni),
+                orderedEquals(client.profiles.map((p) => p.sni)),
+              );
+              expect(restored.profiles[restored.selected].id, chosen);
+              expect(
+                restored.profiles[restored.selected].sni,
+                'south185.invalid',
+              );
+              for (final profile in restored.profiles) {
+                final i = int.parse(profile.name.split('-').last);
+                final fields = Uri.parse(profile.uri).queryParameters;
+                expect(
+                  fields['sni'],
+                  '${i.isEven ? 'north' : 'south'}$i.invalid',
+                );
+                expect(fields['security'], i.isEven ? 'reality' : 'tls');
+                expect(fields['type'] ?? 'tcp', i % 4 == 0 ? 'tcp' : 'xhttp');
+                if (i % 4 == 0) expect(fields['flow'], 'xtls-rprx-vision');
+              }
+            } finally {
+              restored.dispose();
+            }
+          });
+        }
+      },
     );
-    expect(
-      client.profiles.map((p) => p.sni),
-      unorderedEquals(
-        List.generate(188, (i) => '${i.isEven ? 'north' : 'south'}$i.invalid'),
-      ),
-    );
-    await tap(find.byType(NavigationDestination).first);
-    await tap(find.byKey(const ValueKey('quick-server')));
-    await t.enterText(find.byType(TextField), 'south185.invalid');
-    await t.pumpAndSettle();
-    await commit(find.widgetWithText(ListTile, 'south-185'));
-    expect(client.profiles[client.selected].sni, 'south185.invalid');
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('quick-server')),
-        matching: find.text('south-185'),
-      ),
-      findsOneWidget,
-    );
-  });
+  }
 }
