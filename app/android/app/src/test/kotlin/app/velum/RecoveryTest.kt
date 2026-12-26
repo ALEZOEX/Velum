@@ -3,6 +3,7 @@ package app.velum
 // No Android SDK stubs. Run with scripts/test-android-recovery.sh.
 fun main() {
     lostNetworkAndReturn()
+    availableBeforeLinkReady()
     queuedLossDuringProfileChange()
     retryAfterSleep()
     publishAfterNativeStart()
@@ -204,6 +205,60 @@ private fun lostNetworkAndReturn() {
     }
     // Duplicate loss of the detached link must not stop another engine.
     check(NetworkEvent.LOST.retrySeconds(false, true, detach) == null)
+}
+
+private fun availableBeforeLinkReady() {
+    val generation = SessionGeneration()
+    val stale = generation.advance()
+    val id = generation.advance()
+    val retry = RetrySchedule()
+    val route = SocketRoute<String>()
+    var now = 0L
+    var due = Long.MAX_VALUE
+    var linkReady = false
+    var publications = 0
+
+    fun schedule(seconds: Long) {
+        retry.reserve(id, now, seconds * 1000)?.let { due = now + it }
+    }
+    fun deliver(event: NetworkEvent, observed: Long = id) {
+        val session = event.sessionId(observed, null, generation)
+        if (!generation.canConnect(session, false) || !retry.pending(session)) return
+        event.retrySeconds(selected = false, reconnecting = true) {
+            error("No reader to detach")
+        }?.let(::schedule)
+    }
+    fun attempt() {
+        check(now == due && retry.pending(id))
+        retry.clearDeadline()
+        check(route.startOnNetwork("wifi", current = { generation.canConnect(id, false) },
+            verifyLink = { check(linkReady) { "link unavailable" } }, verifyApps = {},
+            closeActive = {}, start = { true }, publish = { publications++; true }))
+    }
+
+    schedule(retry.nextSeconds())
+    now = 100
+    deliver(NetworkEvent.AVAILABLE)
+    check(runCatching { attempt() }.exceptionOrNull()?.message == "link unavailable")
+    check(Recovery.decide(false, true, false, true, true, true) == Recovery.RETRY_ACCEPTED)
+    schedule(retry.nextSeconds())
+    val backoff = due
+
+    // Link properties arrive after the immediate task already ran and failed.
+    now = 150
+    linkReady = true
+    deliver(NetworkEvent.UPDATED)
+    val firstCheck = due
+    check(firstCheck in now until backoff)
+    while (now < firstCheck) {
+        deliver(NetworkEvent.AVAILABLE, stale)
+        deliver(NetworkEvent.LOST)
+        deliver(NetworkEvent.UPDATED)
+        check(due == firstCheck && publications == 0 && !route.protect { true })
+        now++
+    }
+    attempt()
+    check(publications == 1 && route.protect { it == "wifi" })
 }
 
 private fun publishAfterNativeStart() {
