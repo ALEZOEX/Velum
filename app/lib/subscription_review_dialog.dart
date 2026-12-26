@@ -263,11 +263,6 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                       'Формат — ${review.format.label}',
                     ),
                   ),
-                  if (review.shrinks)
-                    Text(
-                      'После сохранения серверов станет меньше.',
-                      style: warning,
-                    ),
                   if (review.duplicates > 0)
                     const Text(
                       'При импорте Velum объединит повторяющиеся записи.',
@@ -294,6 +289,12 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                   ),
                   if (_copyFeedback != null)
                     Semantics(liveRegion: true, child: Text(_copyFeedback!)),
+                  if (review.shrinks)
+                    Text(
+                      'После сохранения серверов станет меньше — '
+                      '${review.imported} вместо ${review.current}.',
+                      style: warning,
+                    ),
                   FilledButton(
                     style: buttonStyle,
                     onPressed: _saving ? null : () => _apply(review),
