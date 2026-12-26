@@ -18,8 +18,9 @@ class _RouteSummary {
   int unknown = 0;
   int get total => direct + proxy + unknown;
   final groups = <(String, String), int>{};
+  final changes = <String>[];
 
-  _RouteSummary(List<Map<String, dynamic>> rows) {
+  _RouteSummary(List<Map<String, dynamic>> rows, _RouteSummary? previous) {
     for (final row in rows) {
       final count = row['count'];
       // Reject malformed or overflowing totals instead of showing a partial sum.
@@ -40,6 +41,17 @@ class _RouteSummary {
       }
       final group = (_ruleLabel(row['kind']), path);
       groups[group] = (groups[group] ?? 0) + count;
+    }
+    if (previous == null) return;
+    for (final group in {...groups.keys, ...previous.groups.keys}) {
+      final delta = (groups[group] ?? 0) - (previous.groups[group] ?? 0);
+      if (delta == 0) continue;
+      changes.add(
+        '${group.$1} · ${group.$2} · ${delta > 0 ? '+' : '−'}${delta.abs()}',
+      );
+    }
+    if (changes.isEmpty) {
+      changes.add('Число соединений в каждой группе прежнее.');
     }
   }
 }
@@ -93,9 +105,9 @@ class _LiveRoutesState extends State<LiveRoutes> {
     super.dispose();
   }
 
-  Future<_RouteSummary?> _load() async {
+  Future<_RouteSummary?> _load([_RouteSummary? previous]) async {
     try {
-      return _RouteSummary(await widget.client.liveRoutes());
+      return _RouteSummary(await widget.client.liveRoutes(), previous);
     } catch (_) {
       // Service errors can contain private metadata. Never display them.
       return null;
@@ -156,6 +168,23 @@ class _LiveRoutesState extends State<LiveRoutes> {
                     ),
                   ),
               ],
+              if (!loading && data != null && summary != null) ...[
+                const SizedBox(height: 16),
+                if (summary.changes.isEmpty)
+                  const Text(
+                    'Для сравнения запустите игру и нажмите «Обновить», пока идёт матч.',
+                  )
+                else ...[
+                  const Text('Изменение числа соединений с прошлого снимка'),
+                  for (final change in summary.changes) Text(change),
+                ],
+                const Text(
+                  'Фоновый трафик тоже влияет на счётчики. Определить приложение по ним нельзя.',
+                ),
+                const Text(
+                  'GeoSite группирует домены, GeoIP — IP-адреса. «Симуляция» рассчитывает маршрут локально без чтения этих баз.',
+                ),
+              ],
             ],
           ),
           actions: [
@@ -166,7 +195,8 @@ class _LiveRoutesState extends State<LiveRoutes> {
                       // Two taps can arrive before the next build disables the button.
                       if (!mounted || data != _data || _session == null) return;
                       setState(() {
-                        _data = _load();
+                        // FutureBuilder retains old data after a session reset.
+                        _data = _load(data == null ? null : summary);
                       });
                     },
               child: const Text('Обновить'),
