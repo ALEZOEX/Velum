@@ -252,6 +252,137 @@ void main() {
     },
   );
 
+  group('Xray refresh on a second provider', () {
+    VelumClient android() => VelumClient.android(
+      directory: Directory('${directory.path}/legacy'),
+      request: (_, _) async => {'state': 'disconnected'},
+    );
+    Map<String, Object> row(
+      String label,
+      String address, {
+      String user = '00000000-0000-4000-8000-000000000001',
+      String sni = 'front.test',
+      String network = 'tcp',
+      int port = 443,
+    }) => {
+      'remarks': label,
+      'protocol': 'vless',
+      'settings': {
+        'vnext': [
+          {
+            'address': address,
+            'port': port,
+            'users': [
+              {'id': user},
+            ],
+          },
+        ],
+      },
+      'streamSettings': {
+        'network': network,
+        'security': 'tls',
+        'tlsSettings': {'serverName': sni},
+      },
+    };
+
+    Future<VelumClient> prepare(List<Object> rows) async {
+      final client = android();
+      addTearDown(client.dispose);
+      final source = 'https://127.0.0.1:${server.port}';
+      body = jsonEncode([rows.last]);
+      await client.importText('$source/first');
+      body = jsonEncode(rows);
+      await client.importText('$source/second');
+      final index = client.profiles.length - 1;
+      await client.select(index);
+      await client.toggleFavorite(index);
+      await client.rename(index, 'Personal');
+      return client;
+    }
+
+    test('matches multiple legacy percent escapes on one endpoint', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        const host = '192.0.2.1';
+        // Old JSON encoding emitted the same URIs as literal spaces.
+        final client = await prepare([row('A 1', host), row('B 1', host)]);
+        final old = client.profiles.last;
+        body = jsonEncode([row('B%201', host), row('A%201', host)]);
+        await client.updateSubscription(client.subscriptions.last.id);
+        final current = client.profiles[client.selected];
+        expect(current.id, old.id);
+        expect(current.uri, endsWith('#B%25201'));
+        expect(current.name, 'Personal');
+        expect(client.profiles.where((p) => p.favorite).single, current);
+        expect(client.profiles.last.name, 'A%201');
+      }, _TrustedTestClient(trustedContext));
+    });
+
+    test('an exact old label wins over a literal escape', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        const host = '192.0.2.1';
+        final client = await prepare([row('North 1', host)]);
+        final old = client.profiles.last;
+        body = jsonEncode([row('North%201', host), row('North 1', host)]);
+        await client.updateSubscription(client.subscriptions.last.id);
+        expect(client.profiles[client.selected].id, old.id);
+        expect(client.profiles.where((p) => p.favorite).single.uri, old.uri);
+        expect(client.profiles[1].name, 'North%201');
+      }, _TrustedTestClient(trustedContext));
+    });
+
+    test('only preferences follow a unique host rotation after reload', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final other = row('Other', '192.0.2.2');
+        final client = await prepare([other, row('North', '192.0.2.1')]);
+        final old = client.profiles.last;
+        client.profiles.last = old.copyWith(
+          latencyMs: 42,
+          lastChecked: DateTime.utc(2025),
+        );
+        body = jsonEncode([row('North', '192.0.2.3'), other]);
+        await client.updateSubscription(client.subscriptions.last.id);
+        final restarted = android();
+        addTearDown(restarted.dispose);
+        await restarted.initialize();
+        final current = restarted.profiles[restarted.selected];
+        expect(current.subscriptionId, old.subscriptionId);
+        expect(current.server, '192.0.2.3');
+        expect(current.id, isNot(old.id));
+        expect(current.name, 'Personal');
+        expect(current.customName, isTrue);
+        expect(current.favorite, isTrue);
+        expect(current.latencyMs, isNull);
+        expect(current.lastChecked, isNull);
+        expect(restarted.profiles.first.favorite, isFalse);
+      }, _TrustedTestClient(trustedContext));
+    });
+
+    const host = '192.0.2.3';
+    for (final (reason, rows) in [
+      ('UUID', [row('North', host, user: '00000000-0000-4000-8000-000000000002')]),
+      ('SNI', [row('North', host, sni: 'other.test')]),
+      ('transport', [row('North', host, network: 'xhttp')]),
+      ('port', [row('North', host, port: 444)]),
+      ('ambiguous label', [row('North', host), row('North', '192.0.2.4')]),
+    ]) {
+      test('does not transfer preferences on changed $reason', () async {
+        await HttpOverrides.runWithHttpOverrides(() async {
+          final other = row('Other', '192.0.2.2');
+          final client = await prepare([other, row('North', '192.0.2.1')]);
+          final old = client.profiles.last;
+          client
+            ..state = 'running'
+            ..status = {'state': 'running', 'activeProfile': old.fingerprint};
+          body = jsonEncode([other, ...rows]);
+          await client.updateSubscription(client.subscriptions.last.id);
+          expect(client.activeProfile, old.fingerprint);
+          expect(client.profiles.any((p) => p.id == old.id), isFalse);
+          expect(client.profiles.any((p) => p.favorite || p.customName), isFalse);
+        }, _TrustedTestClient(trustedContext));
+      });
+    }
+  });
+
   test('Android HTTPS keeps distinct labels, selection and SNI after refresh and reload', () async {
     VelumClient android() => VelumClient.android(
       directory: Directory('${directory.path}/android'),

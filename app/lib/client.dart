@@ -775,7 +775,7 @@ class VelumClient extends ChangeNotifier {
   }
 
   void _replaceSubscriptionProfiles(String id, List<Profile> replacements) {
-    final chosen = profiles.isEmpty ? null : profiles[selected].id;
+    var chosen = profiles.isEmpty ? null : profiles[selected].id;
     final previous = <String, Profile>{
       for (final p in profiles.where((p) => p.subscriptionId == id)) p.uri: p,
     };
@@ -789,10 +789,30 @@ class VelumClient extends ChangeNotifier {
       return groups;
     }
 
+    final format = subscriptions.firstWhere((s) => s.id == id).importFormat;
+    final xray =
+        format == SubscriptionFormat.xray ||
+        format == SubscriptionFormat.encodedXray;
     final incoming = replacements.map((p) => p.uri).toSet();
-    final missing = byEndpoint(
-      previous.values.where((p) => !incoming.contains(p.uri)),
-    );
+    final unmatched = Map.of(previous)
+      ..removeWhere((uri, _) => incoming.contains(uri));
+
+    // Earlier Xray imports treated literal %XX in JSON names as URI escapes.
+    // Reserve exact rows first and never split one old favorite across aliases.
+    if (xray) {
+      final aliases = <String, List<Profile>>{};
+      for (final p in replacements) {
+        if (previous.containsKey(p.uri) || !p.name.contains('%')) continue;
+        final legacy = Uri.parse(p.uri).replace(fragment: p.name).toString();
+        (aliases[legacy] ??= []).add(p);
+      }
+      for (final entry in aliases.entries) {
+        if (entry.value.length != 1) continue;
+        final old = unmatched.remove(entry.key);
+        if (old != null) previous[entry.value.single.uri] = old;
+      }
+    }
+    final missing = byEndpoint(unmatched.values);
     final added = byEndpoint(
       replacements.where((p) => !previous.containsKey(p.uri)),
     );
@@ -800,6 +820,41 @@ class VelumClient extends ChangeNotifier {
       final old = missing[entry.key];
       if (old != null && old.length == 1 && entry.value.length == 1) {
         previous[entry.value.single.uri] = old.single;
+        unmatched.remove(old.single.uri);
+      }
+    }
+
+    // A changed host needs a fresh identity. Match only a unique remote
+    // label with explicit SNI and otherwise byte-identical Xray settings.
+    final moved = <String, Profile>{};
+    if (xray && unmatched.isNotEmpty) {
+      Map<String, Profile?> uniqueLabels(Iterable<Profile> rows) {
+        final labels = <String, Profile?>{};
+        for (final p in rows) {
+          final label = Uri.parse(p.uri).fragment;
+          if (label.isEmpty) continue;
+          labels[label] = labels.containsKey(label) ? null : p;
+        }
+        return labels;
+      }
+
+      final before = uniqueLabels(profiles.where((p) => p.subscriptionId == id));
+      for (final entry in uniqueLabels(replacements).entries) {
+        final p = entry.value;
+        final old = before[entry.key];
+        if (p == null ||
+            old == null ||
+            previous.containsKey(p.uri) ||
+            !unmatched.containsKey(old.uri) ||
+            p.sni.isEmpty) {
+          continue;
+        }
+        final uri = Uri.parse(p.uri);
+        if (old.uri.startsWith('vless://') &&
+            uri.host != old.server &&
+            uri.replace(host: old.server).toString() == old.uri) {
+          moved[p.uri] = old;
+        }
       }
     }
     final usedIds = profiles.map((p) => p.id).toSet();
@@ -811,7 +866,15 @@ class VelumClient extends ChangeNotifier {
         for (var n = 2; !usedIds.add(id); n++) {
           id = '${p.id}-$n';
         }
-        return p.copyWith(id: id);
+        final source = moved[p.uri];
+        if (source == null) return p.copyWith(id: id);
+        if (source.id == chosen) chosen = id;
+        return p.copyWith(
+          id: id,
+          name: source.customName ? source.name : p.name,
+          customName: source.customName,
+          favorite: source.favorite,
+        );
       }
       // The service hashes the full URI, including the display label.
       // Keep that URI for the live session only when the prefix is identical.
