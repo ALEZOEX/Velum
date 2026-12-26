@@ -510,6 +510,38 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     );
   }
 
+  // Diagnose only. Never return a profile validated against uninstalled data.
+  List<String> _missingFileDatasets(String text) {
+    final entries = client.datasets;
+    if (!entries.any((entry) => !entry.installed && entry.canInstall)) {
+      return [];
+    }
+    try {
+      final preview = previewRoutingImport(
+        text,
+        android: client.androidVpn,
+        catalog: {
+          for (final type in ['geoip', 'geosite'])
+            type: {
+              for (final entry in entries)
+                if (entry.type == type && (entry.installed || entry.canInstall))
+                  entry.name,
+            },
+        },
+      );
+      final ids = {
+        for (final rule in preview.profile.rules)
+          "${rule['type']}:${rule['value']}",
+      };
+      return [
+        for (final entry in entries)
+          if (!entry.installed && ids.contains(entry.id)) entry.title,
+      ];
+    } on FormatException {
+      return [];
+    }
+  }
+
   Future<void> profileAction(String selection) async {
     if (!mounted || pickingProfile) return;
     final fromFile = selection == 'importFile';
@@ -609,10 +641,33 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         try {
           validate(text);
         } on FormatException {
-          // Rule errors may contain private identifiers from the file.
-          message(
-            'Проверьте JSON профиля и установите нужные наборы в разделе «Геобазы».',
+          // Only show trusted catalog names, never raw errors from the file.
+          final missing = _missingFileDatasets(text);
+          if (missing.isEmpty) {
+            message(
+              'Профиль не импортирован. Активный профиль не изменён. '
+              'Проверьте JSON и доступность наборов в разделе «Геобазы».',
+            );
+            return;
+          }
+          if (!mounted) return;
+          final open = await confirmRouteAction(
+            context,
+            'Нужны геобазы',
+            'Профиль не импортирован. Активный профиль не изменён.\n\n'
+            '${missing.join("\n")}\n\n'
+            'В разделе «Геобазы» скачайте эти наборы или выберите '
+            '«Импорт геобаз из файла». Затем повторите импорт профиля.',
+            'Открыть геобазы',
           );
+          if (open && mounted && current()) {
+            await Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => RouteCatalogPage(client: owner),
+              ),
+            );
+          }
           return;
         }
       } else {
@@ -683,7 +738,10 @@ class _ArenaRoutingState extends State<ArenaRouting> {
           catalog: client.routeCatalog,
         );
       } on FormatException {
-        message('Проверьте доступность нужных наборов в разделе «Геобазы».');
+        message(
+          'Профиль не импортирован. Активный профиль не изменён. '
+          'Проверьте доступность нужных наборов в разделе «Геобазы».',
+        );
         return;
       }
     }
