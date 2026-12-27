@@ -177,11 +177,13 @@ class RecoveryVMTest(unittest.TestCase):
 
     def test_network_manager_requires_both_controls_and_no_egress(self):
         proof = dict(success=True, mode='network-manager', xray=True, passed=wrapper['NM_SCENARIOS'],
-                     directDNS=0, restoredDNS=2, blockedDNS=2)
+                     directDNS=0, restoredDNS=2, blockedDNS=2, primaryTunnelDNS=2,
+                     replacementTunnelDNS=2, primaryBlockedDNS=2, primaryRestoredDNS=2)
         self.run_diagnostic('--network-manager-debs', proof)
         for change in (dict(passed=proof['passed'][:-1]), dict(mode='resolved-package'),
                        dict(directDNS=1), dict(directDNS=False), dict(blockedDNS=1),
-                       dict(restoredDNS=1), dict(blockedDNS=None)):
+                       dict(restoredDNS=1), dict(blockedDNS=None), dict(primaryTunnelDNS=1),
+                       dict(replacementTunnelDNS=True), dict(primaryBlockedDNS=1), dict(primaryRestoredDNS=1)):
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **change}) + '\nGUEST_EXIT:0\n')
                 self.read(self.log, 'network-manager', True)
@@ -268,6 +270,50 @@ class ResolvedWireTest(unittest.TestCase):
                 vm.run.side_effect = calls
                 with self.subTest(index=index), self.assertRaises(AssertionError):
                     resolved['activate_nm'](vm, link, dns, old)
+
+    def test_live_dns_change_requires_old_then_new_and_no_stale_server(self):
+        renew = resolved['renew_nm']
+        for link, old, new in ((guard_guest['UPLINK'], *guard_guest['ENDPOINTS']),
+                               (guard_guest['REPLACEMENT'], guard_guest['BACKUP_DNS'],
+                                guard_guest['RENEWED_BACKUP_DNS'])):
+            vm = Mock()
+            vm.wait.side_effect = lambda ready: self.assertTrue(ready())
+            route = json.dumps([dict(dev=link)])
+            previous = f'Link 7 ({link}): {old}'
+            current = f'Link 7 ({link}): {new}'
+            good = [previous, '', link, current, current, route, route]
+            with patch('socket.if_nametoindex', return_value=7):
+                vm.run.side_effect = good
+                renew(vm, link, old, new)
+                self.assertEqual(vm.run.call_args_list[1],
+                                 call('nmcli', '--wait', '20', 'device', 'modify', link, 'ipv4.dns', new))
+                for i, bad in ((0, current), (3, previous), (4, current + ' ' + old)):
+                    calls = good.copy()
+                    calls[i] = bad
+                    vm.run.side_effect = calls
+                    with self.subTest(link=link, index=i), self.assertRaises(AssertionError):
+                        renew(vm, link, old, new)
+
+    def test_foreign_routes_require_both_rules_and_exact_routes(self):
+        vm = Mock()
+        probe = resolved['foreign_routes']
+        rule = json.dumps([dict(priority=9000, table=2022)])
+        routes = [json.dumps([dict(dst=prefix, metric=42, protocol=250, type='blackhole')])
+                  for prefix in ('198.51.100.0/24', 'fd00:51::/64')]
+        vm.run.side_effect = ['', rule, routes[0], '', rule, routes[1]]
+        baseline = probe(vm, install=True)
+        good = [rule, routes[0], rule, routes[1]]
+        vm.run.side_effect = good
+        self.assertEqual(probe(vm), baseline)
+        for i, bad in ((0, '[]'), (1, routes[0].replace('250', '251')),
+                       (2, rule.replace('9000', '9001')), (3, routes[1].replace('42', '43'))):
+            calls = good.copy()
+            calls[i] = bad
+            vm.run.side_effect = calls
+            with self.subTest(index=i), self.assertRaises((ValueError, AssertionError)):
+                probe(vm)
+        vm.run.side_effect = good[:-1] + [routes[1].replace('blackhole', 'unreachable')]
+        self.assertNotEqual(probe(vm), baseline)
 
     def test_split_domain_needs_locked_guard_and_current_tun_before_publish(self):
         trial = resolved['guarded_split']
@@ -708,7 +754,9 @@ class ResolvedWireTest(unittest.TestCase):
                     self.assertEqual(saved, [host + ' ' + query.hex()])
                     answers.add(resolved['parse_response'](request, packet))
                 self.assertIn(guard_guest['BACKUP_DNS'], resolved['ANSWERS'])
-                self.assertEqual(len(answers), 4)
+                self.assertIn(guard_guest['ENDPOINTS'][1], resolved['ANSWERS'])
+                self.assertIn(guard_guest['RENEWED_BACKUP_DNS'], resolved['ANSWERS'])
+                self.assertEqual(len(answers), 6)
 
     def test_no_reply_for_other_names_or_short_queries(self):
         for packet in [b'', bytes(8), b'\x12\x34\x01\0\0\1' + bytes(6) + b'\x20' + b'ab' * 16 + b'\x05other\0\0\1\0\1']:
