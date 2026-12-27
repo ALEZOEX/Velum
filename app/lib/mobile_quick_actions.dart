@@ -418,12 +418,16 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
         ? 'Автоподбор по HTTPS или TCP среди добавленных вручную серверов'
         : 'Автоподбор по HTTPS или TCP в текущей подписке';
 
+    final narrow = showServers && MediaQuery.sizeOf(context).width < 360;
     Widget action(String label, String icon, VoidCallback? onTap) => TextButton(
       onPressed: onTap,
       style: TextButton.styleFrom(
         minimumSize: const Size(64, 54),
         backgroundColor: colors.primary.withValues(alpha: .08),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        padding: EdgeInsets.symmetric(
+          horizontal: narrow ? 4 : 8,
+          vertical: 6,
+        ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         textStyle: Theme.of(context).textTheme.labelMedium,
       ),
@@ -520,6 +524,16 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
+          if (showServers) ...[
+            const Divider(),
+            _HomeServers(
+              client: client,
+              onChoose: busy || client.profileSelectionLocked
+                  ? null
+                  : widget.onChoose,
+              onServers: widget.onServers!,
+            ),
+          ],
           if (subscription != null &&
               (client.profiles.length > 1 || subscription.importFormat != null))
             Text(
@@ -542,16 +556,6 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                     : 'Видны не все серверы?',
               ),
             ),
-          if (showServers) ...[
-            const Divider(),
-            _HomeServers(
-              client: client,
-              onChoose: busy || client.profileSelectionLocked
-                  ? null
-                  : widget.onChoose,
-              onServers: widget.onServers!,
-            ),
-          ],
         ],
       ),
     );
@@ -575,11 +579,15 @@ class _HomeServers extends StatelessWidget {
     const previewLimit = 4;
     final rows = client.profiles;
     final source = rows[client.selected].subscriptionId;
-    // Keep the current group first without sorting or copying the whole feed.
+    // Stable feed order within each group. Stop once the preview is full.
     Iterable<(int, Profile)> alternatives() sync* {
+      for (final (index, row) in rows.indexed) {
+        if (index != client.selected && row.favorite) yield (index, row);
+      }
       for (final sameSource in [true, false]) {
         for (final (index, row) in rows.indexed) {
           if (index != client.selected &&
+              !row.favorite &&
               (row.subscriptionId == source) == sameSource) {
             yield (index, row);
           }
@@ -594,11 +602,11 @@ class _HomeServers extends StatelessWidget {
           : client.subscriptions.where((s) => s.id == id).firstOrNull?.title;
       return [
         row.protocol,
+        ?MobileProbes.lastLabel(client, row),
         if (title != null &&
             title.isNotEmpty &&
             !sensitiveSubscriptionText(title))
           title,
-        ?MobileProbes.lastLabel(client, row),
       ].join(' · ');
     }
 
@@ -607,20 +615,32 @@ class _HomeServers extends StatelessWidget {
       children: [
         TextButton(
           onPressed: onServers,
-          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          style: TextButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          ),
           child: Row(
             children: [
-              Expanded(child: Text('Все серверы · ${rows.length}')),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Все серверы · ${rows.length}'),
+                    if (rows.length - 1 > previewLimit)
+                      Text(
+                        'Ниже только часть списка',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
               const ArenaGlyph('ChevronRight', size: 18),
             ],
           ),
         ),
-        if (rows.length - 1 > previewLimit)
-          Text(
-            'Ниже только часть списка',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodySmall,
-          ),
         for (final (index, row) in alternatives().take(previewLimit))
           ListTile(
             key: ObjectKey(row),
@@ -634,6 +654,9 @@ class _HomeServers extends StatelessWidget {
             leading: Icon(
               row.favorite ? Icons.star : Icons.radio_button_unchecked,
               size: 20,
+              color: row.favorite && onChoose != null
+                  ? theme.colorScheme.primary
+                  : null,
               semanticLabel: row.favorite ? 'В избранном' : null,
             ),
             title: Text(
