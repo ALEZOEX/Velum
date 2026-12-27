@@ -56,4 +56,26 @@ fun main() {
         proof.record(1, bad)
         check(proof.read(1) == null)
     }
+
+    // A check completed on the probe thread. The main looper still has its
+    // reply queued when Android reports loss of the selected network.
+    val lost = ProxyProof()
+    val queuedReply = { lost.record(1100, 40) }
+    val queue = ArrayDeque<Runnable>()
+    val worker = java.util.concurrent.Executor { queue.addLast(it) }
+    lost.record(1000, 30)
+    NetworkEvent.LOST.enqueue(worker, null) { } // other network
+    NetworkEvent.UPDATED.enqueue(worker, lost) { }
+    check(lost.read(1020) == 30)
+    NetworkEvent.LOST.enqueue(worker, lost) {
+        NetworkEvent.LOST.retrySeconds(true, false) { lost.clear() }
+    }
+    // The serial VPN worker is still blocked in another DNS lookup.
+    check(lost.read(1050) == null) { "lost uplink still verified before worker teardown" }
+    check(!queuedReply())
+    check(lost.read(1100) == null) { "late probe restored verification" }
+    while (queue.isNotEmpty()) queue.removeFirst().run()
+    check(lost.lost && !lost.record(1200, 60))
+    val replacement = ProxyProof()
+    check(replacement.record(1300, 20) && replacement.read(1300) == 20)
 }

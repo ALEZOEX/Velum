@@ -143,7 +143,7 @@ class VelumVpnService : VpnService() {
                     pending != null || owner !== service || visibleSession() !== captured) return false
                 if (body != null) return service == null &&
                     (captured.state == "disconnected" || captured.state == "error")
-                return service != null && session != null && service.canConnect(generationId) &&
+                return !captured.proof.lost && service != null && session != null && service.canConnect(generationId) &&
                     service.active === session && session.snapshot === captured && captured.state == "running" &&
                     captured.identity?.fingerprint == request.profile && captured.identity?.source == request.source
             }
@@ -176,8 +176,8 @@ class VelumVpnService : VpnService() {
                     main.post {
                         if (!checks.finish(job) || !current()) {
                             reply(null, "unavailable")
-                        } else if (measured in 1..8000) {
-                            if (body == null) captured.proof.record(SystemClock.elapsedRealtime(), measured)
+                        } else if (measured in 1..8000 &&
+                            (body != null || captured.proof.record(SystemClock.elapsedRealtime(), measured))) {
                             reply(measured, "")
                         } else {
                             reply(null, if (measured == -1) "unsupported" else "unavailable")
@@ -467,10 +467,11 @@ class VelumVpnService : VpnService() {
 
         private fun changed(network: Network, event: NetworkEvent) {
             val observedId = generation.current
-            worker.execute {
+            val proof = active?.takeIf { it.network == network }?.snapshot?.proof
+            event.enqueue(worker, proof) {
                 val id = event.sessionId(observedId, active?.readerGeneration, generation)
-                if (!canConnect(id)) return@execute
-                val accepted = desired ?: return@execute
+                if (!canConnect(id)) return@enqueue
+                val accepted = desired ?: return@enqueue
                 // While a manual replacement is queued, a lost reader still
                 // needs detaching. Only the new command may start its retry.
                 val canRetry = retry.pending(id)
@@ -478,7 +479,7 @@ class VelumVpnService : VpnService() {
                     snapshot = Snapshot("reconnecting", identity = accepted.identity)
                     notifyState("Повторное подключение")
                     stopEngine()
-                } ?: return@execute
+                } ?: return@enqueue
                 if (canRetry) schedule(id, delay)
             }
         }
