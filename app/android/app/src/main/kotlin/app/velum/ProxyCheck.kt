@@ -84,8 +84,32 @@ internal class ProbeGate {
 // A manual HTTPS success is an observation, not continuous monitoring.
 internal class ProxyProof {
     private class Result(val at: Long, val ms: Int)
-    @Volatile private var result: Result? = null
-    fun clear() { result = null }
-    fun record(now: Long, ms: Int) { result = if (ms in 1..8000) Result(now, ms) else null }
-    fun read(now: Long) = result?.takeIf { now - it.at in 0L until 60_000L }?.ms
+    private var result: Result? = null
+    @Volatile var lost = false
+        private set
+
+    @Synchronized fun clear() { result = null }
+
+    // A replacement uplink has its own snapshot. No queued main-looper
+    // completion may revalidate the old one after onLost.
+    @Synchronized fun loseUplink() {
+        lost = true
+        result = null
+    }
+
+    @Synchronized fun record(now: Long, ms: Int): Boolean {
+        result = if (!lost && ms in 1..8000) Result(now, ms) else null
+        return result != null
+    }
+
+    @Synchronized fun read(now: Long) = result?.takeIf { now - it.at in 0L until 60_000L }?.ms
+}
+
+internal fun NetworkEvent.enqueue(
+    worker: java.util.concurrent.Executor, selectedProof: ProxyProof?, action: Runnable
+) {
+    // Recovery may be queued behind a DNS lookup. Withdraw the proof now,
+    // leaving all reader and TUN ownership changes on the serial worker.
+    if (this == NetworkEvent.LOST) selectedProof?.loseUplink()
+    worker.execute(action)
 }
