@@ -1,0 +1,273 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
+import 'package:velum/imports.dart';
+
+import 'fixtures/expanded_subscription_http.dart';
+import 'fixtures/subscription_http.dart';
+
+const _geo = [
+  'geosite:category-ads',
+  'geosite:win-spy',
+  'geosite:category-ru',
+  'geoip:ru',
+];
+
+Map<String, dynamic> _server(
+  int n, {
+  String domain = 'ru',
+  String strategy = 'AsIs',
+  bool extra = false,
+}) => {
+  'remarks': 'Server $n',
+  'outbounds': [
+    {
+      'tag': 'proxy',
+      'protocol': 'vless',
+      'settings': {
+        'address': 'server$n.invalid',
+        'port': 443,
+        'id': '00000000-0000-4000-8000-000000000001',
+      },
+      'streamSettings': {
+        'network': 'tcp',
+        'security': 'tls',
+        'tlsSettings': {'serverName': 'name$n.invalid'},
+      },
+    },
+    {'tag': 'block', 'protocol': 'blackhole'},
+    {'tag': 'direct', 'protocol': 'freedom'},
+  ],
+  'dns': {
+    'servers': ['https://never-fetch.invalid/secret'],
+  },
+  'routing': {
+    'domainStrategy': strategy,
+    'rules': [
+      {
+        'type': 'field',
+        'outboundTag': 'block',
+        'domain': [_geo[0], _geo[1], if (extra) 'geosite:missing'],
+      },
+      {
+        'type': 'field',
+        'outboundTag': 'direct',
+        'domain': ['domain:$domain', _geo[2]],
+      },
+      {
+        'type': 'field',
+        'outboundTag': 'direct',
+        'ip': [_geo[3]],
+      },
+      {'type': 'field', 'outboundTag': 'proxy', 'network': 'tcp,udp'},
+    ],
+  },
+};
+
+void main() {
+  late Directory path;
+  late VelumClient client;
+  late String plain, full;
+  final reads = <String>[];
+  final installed = <String>{};
+  final attempts = <String>[];
+  final connects = <Map<String, dynamic>>[];
+  String? failure;
+  Completer<void>? barrier;
+  Completer<void>? reached;
+
+  VelumClient open() {
+    final c = VelumClient.android(
+      directory: path,
+      request: (method, body) async {
+        if (method == 'geodata') {
+          if (body != null) {
+            final id = body['id'] as String;
+            expect(body, {'id': id});
+            expect(_geo, contains(id));
+            attempts.add(id);
+            if (reached != null && !reached!.isCompleted) reached!.complete();
+            if (barrier != null) await barrier!.future;
+            if (id == failure) return {'error': 'integrity'};
+            installed.add(id);
+          }
+          return {
+            'entries': [
+              for (final id in [..._geo, 'geoip:other'])
+                {
+                  'id': id,
+                  'count': 4,
+                  'size': 6,
+                  'version': 'd' * 40,
+                  'sha256': 'a' * 64,
+                  'installed': installed.contains(id),
+                },
+            ],
+          };
+        }
+        if (method == 'connect') connects.add(body!);
+        return {'state': 'disconnected'};
+      },
+    )..state = 'disconnected';
+    addTearDown(c.dispose);
+    return c;
+  }
+
+  Future<T> run<T>(Future<T> Function() task) => HttpOverrides.runZoned(
+    task,
+    createHttpClient: (_) => ExpandedSubscriptionHttp(plain, full, reads),
+  );
+  Future<void> add() => run(() => client.importText(subscriptionTestUrl));
+  Subscription source() => client.subscriptions.single;
+  Future<void> refresh() => run(() => client.updateSubscription(source().id));
+  Future<void> accept() =>
+      client.setSubscriptionRouting(source(), enabled: true);
+  Future<void> finish() => client.prepareSubscriptionGeo(source());
+
+  setUp(() async {
+    path = await Directory.systemTemp.createTemp('velum-provider-route-');
+    addTearDown(() => path.delete(recursive: true));
+    reads.clear();
+    installed.clear();
+    attempts.clear();
+    connects.clear();
+    barrier = reached = null;
+    failure = null;
+    client = open();
+    full = jsonEncode([_server(1), _server(2)]);
+    final first = parseSubscription(full, fullXray: true).profiles.first;
+    plain = base64.encode(utf8.encode(first.uri));
+  });
+
+  test('pasted feed auto-fetches only trusted IDs, uses rules only after consent for this source', () async {
+    reached = Completer<void>();
+    barrier = Completer<void>();
+    await add();
+    await reached!.future;
+    expect(client.preparingSubscriptionGeo(source().id), isTrue);
+    final joins = [finish(), finish()];
+    barrier!.complete();
+    await Future.wait(joins);
+    expect(reads, ['compact', 'full']);
+    expect(attempts, _geo);
+    expect(client.subscriptionGeoError(source().id), isEmpty);
+    expect(source().approvedRouting, isNull);
+    expect(source().suggestedRouting!.rules, hasLength(7));
+    expect(client.exportBackup(), isNot(contains('never-fetch')));
+    client.exclusions = 'old.invalid';
+    await client.reconnect();
+    expect(connects.single['settings']['routeMode'], 'global');
+    await accept();
+    final selected = source().approvedRouting!;
+    expect(client.settings['routeMode'], 'global');
+    await client.reconnect();
+    expect(connects.last['settings']['routeMode'], 'rules');
+    expect(connects.last['settings']['rules'], selected.rules);
+    expect(connects.last['exclusions'], isEmpty);
+    expect(connects.last['settings']['directDns'], 'local');
+    expect(client.exclusions, 'old.invalid');
+    await client.importText('socks5://other.invalid:8888');
+    await client.select(client.profiles.length - 1);
+    await client.reconnect();
+    expect(connects.last['settings']['routeMode'], 'global');
+    expect(connects.last['exclusions'], ['old.invalid']);
+    await client.select(0);
+    await client.shutdown();
+    client = open();
+    await client.initialize();
+    expect(source().approvedRouting!.rules, selected.rules);
+    await client.reconnect();
+    expect(connects.last['settings']['rules'], selected.rules);
+    final backup = client.exportBackup();
+    await client.restoreBackup(backup);
+    expect(source().approvedRouting, isNull);
+    expect(source().suggestedRouting!.rules, selected.rules);
+  });
+
+  test(
+    'an integrity failure keeps profiles and blocks approval until retry',
+    () async {
+      failure = _geo[1];
+      await add();
+      await finish();
+      expect(client.profiles, hasLength(2));
+      expect(client.subscriptionGeoError(source().id), isNotEmpty);
+      await expectLater(accept(), throwsFormatException);
+      expect(source().approvedRouting, isNull);
+      failure = null;
+      await finish();
+      await accept();
+      expect(attempts.where((e) => e == _geo[0]), hasLength(1));
+      expect(source().approvedRouting, isNotNull);
+      expect(client.subscriptionGeoError(source().id), isEmpty);
+      installed.remove(_geo[2]);
+      await client.reconnect();
+      expect(connects, isEmpty);
+      expect(client.message, isNotEmpty);
+      await client.setSubscriptionRouting(source(), enabled: false);
+      expect(source().approvedRouting, isNull);
+    },
+  );
+
+  test(
+    'changed or unsupported proposals cannot replace an approved direct policy',
+    () async {
+      await add();
+      await finish();
+      await accept();
+      final before = source();
+      final frozen = before.approvedRouting!.rules;
+      full = jsonEncode([_server(1, domain: 'su'), _server(2, domain: 'su')]);
+      await refresh();
+      await finish();
+      expect(source().suggestedRouting!.rules, isNot(frozen));
+      expect(source().approvedRouting!.rules, frozen);
+      await expectLater(
+        client.setSubscriptionRouting(before, enabled: true),
+        throwsFormatException,
+      );
+      await client.reconnect();
+      expect(connects.last['settings']['rules'], frozen);
+      full = jsonEncode([_server(1), _server(2, strategy: 'IPIfNonMatch')]);
+      await refresh();
+      await finish();
+      expect(source().unsupportedRouting, isTrue);
+      expect(source().suggestedRouting, isNull);
+      await expectLater(accept(), throwsFormatException);
+      expect(source().approvedRouting!.rules, frozen);
+      expect(attempts, _geo);
+    },
+  );
+
+  test(
+    'unknown dataset never authorizes a download or a partial route',
+    () async {
+      full = jsonEncode([_server(1, extra: true), _server(2, extra: true)]);
+      await add();
+      await finish();
+      expect(attempts, _geo);
+      expect(client.subscriptionGeoError(source().id), contains('каталоге'));
+      await expectLater(accept(), throwsFormatException);
+      expect(source().approvedRouting, isNull);
+    },
+  );
+
+  test('removal while loading stops subsequent requests and cannot revive the source', () async {
+    reached = Completer<void>();
+    barrier = Completer<void>();
+    await add();
+    await reached!.future;
+    final id = source().id;
+    final pending = finish();
+    await client.removeSubscription(id);
+    barrier!.complete();
+    await pending;
+    expect(attempts, [_geo.first]);
+    expect(client.subscriptions, isEmpty);
+    expect(client.preparingSubscriptionGeo(id), isFalse);
+    expect(client.subscriptionGeoError(id), isEmpty);
+  });
+}
