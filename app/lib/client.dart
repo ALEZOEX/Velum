@@ -105,6 +105,27 @@ String? _verifiedGeoData((Uint8List, String) input) {
   return base64Encode(bytes);
 }
 
+/// One replacement attempt. Cancelling releases its slot synchronously, even
+/// when an HTTP response or parser result is already queued for delivery.
+class SubscriptionCheck {
+  bool _cancelled = false;
+  bool get cancelled => _cancelled;
+  HttpClient? _http;
+  VoidCallback? _release;
+
+  void cancel() {
+    _cancelled = true;
+    _finish();
+    _http?.close(force: true);
+    _http = null;
+  }
+
+  void _finish() {
+    _release?.call();
+    _release = null;
+  }
+}
+
 class VelumClient extends ChangeNotifier {
   VelumClient({
     Directory? directory,
@@ -914,12 +935,14 @@ class VelumClient extends ChangeNotifier {
     bool preview = false,
     bool discover = false,
     String? replacing,
+    SubscriptionCheck? check,
   }) async {
     final source = Uri.parse(subscription.url);
     if (_closing) throw StateError('Velum client is closing');
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     _httpClients.add(client);
+    check?._http = client;
     try {
       final response = await fetchSubscriptionResponse(
         client,
@@ -937,6 +960,7 @@ class VelumClient extends ChangeNotifier {
       if (androidVpn &&
           discover &&
           !_closing &&
+          check?.cancelled != true &&
           canDiscoverXray(subscription, source, feed.parsed, response.headers)) {
         try {
           final expanded = await fetchSubscriptionResponse(
@@ -1035,8 +1059,9 @@ class VelumClient extends ChangeNotifier {
         autoGroups: parsed.autoGroups,
       );
     } finally {
+      check?._http = null;
       _httpClients.remove(client);
-      client.close(force: true);
+      if (check?.cancelled != true) client.close(force: true);
     }
   }
 
@@ -1298,8 +1323,9 @@ class VelumClient extends ChangeNotifier {
   /// a replacement URL. A single-use approval commits the response as seen.
   Future<SubscriptionReview> previewSubscriptionReplacement(
     Subscription source,
-    String newUrl,
-  ) async {
+    String newUrl, {
+    SubscriptionCheck? check,
+  }) async {
     final link = newUrl.trim();
     final uri = subscriptionSource(link);
     if (link.length > 8192 ||
@@ -1322,6 +1348,7 @@ class VelumClient extends ChangeNotifier {
         intervalMinutes: source.intervalMinutes,
       ),
       replacement: true,
+      check: check,
     );
   }
 
@@ -1349,11 +1376,15 @@ class VelumClient extends ChangeNotifier {
     Subscription source,
     Subscription request, {
     bool replacement = false,
+    SubscriptionCheck? check,
   }) async {
     final id = source.id;
     int currentIndex() {
       final index = subscriptions.indexWhere((s) => identical(s, source));
       if (replacement) {
+        if (check?.cancelled == true) {
+          throw const FormatException('Проверка отменена.');
+        }
         if (busy || (state != 'disconnected' && state != 'error')) {
           throw const FormatException('Сначала отключите VPN.');
         }
@@ -1377,10 +1408,12 @@ class VelumClient extends ChangeNotifier {
     }
 
     currentIndex();
-    if (!_checkingSubscriptions.add(id)) {
+    if (check?._release != null || !_checkingSubscriptions.add(id)) {
       throw const FormatException('Проверка этой подписки уже идёт.');
     }
 
+    final attempt = check ?? SubscriptionCheck();
+    attempt._release = () => _checkingSubscriptions.remove(id);
     try {
       List<(String, String)> contents() => [
         for (final p in profiles)
@@ -1392,6 +1425,7 @@ class VelumClient extends ChangeNotifier {
         preview: true,
         discover: replacement,
         replacing: replacement ? source.id : null,
+        check: attempt,
       );
       currentIndex();
       // Editing a server can preserve both its ID and the number of profiles.
@@ -1445,7 +1479,8 @@ class VelumClient extends ChangeNotifier {
         },
       );
     } finally {
-      _checkingSubscriptions.remove(id);
+      // A cancelled attempt may already have been replaced by a newer one.
+      attempt._finish();
     }
   }
 

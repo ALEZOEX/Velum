@@ -30,13 +30,16 @@ class _Client extends VelumClient {
   bool failSave = false;
   Completer<void>? gate;
   late SubscriptionReview result;
+  SubscriptionCheck? pending;
 
   @override
   Future<SubscriptionReview> previewSubscriptionReplacement(
     Subscription source,
-    String newUrl,
-  ) async {
+    String newUrl, {
+    SubscriptionCheck? check,
+  }) async {
     expect(source, same(original));
+    pending = check;
     requests.add(newUrl);
     await gate?.future;
     if (failCheck) throw FormatException(newUrl);
@@ -138,6 +141,7 @@ void main() {
       client.gate = Completer<void>();
       await enter(tester, replacement);
       await tap(tester, 'Проверить');
+      expect(client.pending?.cancelled, isFalse);
       switch (action) {
         case 'edit':
           await enter(tester, '${replacement}2');
@@ -161,6 +165,7 @@ void main() {
           client.busy = true;
           client.notifyListeners();
       }
+      expect(client.pending?.cancelled, isTrue);
       client.gate!.complete();
       await tester.pumpAndSettle();
       expect(find.text('Заменить'), findsNothing);
