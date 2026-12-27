@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -126,6 +127,41 @@ def resolver_evidence(result):
             and result.get('boundRouteCheck') == ('PASS' if denied == 8 else 'FAIL'))
 
 
+GUARD_BOOT_PHASES = ['sigkill-restart-locked-journal-intact', 'reboot-unlocked-foreign-refused-rearmed-twice-removed']
+GUARD_BOOT_CLOUD = """#cloud-config
+write_files:
+  - path: /var/lib/cloud/scripts/per-boot/velum-guard
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      set -eu
+      mkdir -p /mnt/velum-f2
+      mount -o ro,nosuid,nodev /dev/sr0 /mnt/velum-f2
+      echo no-host-network > /run/velum-f2-disposable
+      systemctl mask --runtime --now serial-getty@ttyS0.service
+      action=reboot
+      if [ -f /root/velum-boot.json ]; then action=poweroff; fi
+      status=0
+      env VELUM_DISPOSABLE_VM=1 python3 -IB /mnt/velum-f2/guard-boot.py > /dev/ttyS0 2>&1 || status=$?
+      echo GUEST_EXIT:$status > /dev/ttyS0
+      if [ "$status" != 0 ]; then action=poweroff; fi
+      systemctl "$action"
+"""
+
+
+def read_guard_boot(log):
+    lines = [line for line in log.read_text(errors='replace').splitlines()
+             if line.startswith(('VELUM_GUARD_BOOT:', 'VELUM_SYSTEMD_RESULT:', 'GUEST_EXIT:'))]
+    boots = []
+    for phase, line in zip(GUARD_BOOT_PHASES, lines[::2]):
+        match = re.fullmatch('VELUM_GUARD_BOOT:' + phase + ':([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})', line)
+        if match:
+            boots.append(match[1])
+    if len(set(boots)) != 2 or lines[1::2] != ['GUEST_EXIT:0'] * 2 or len(lines) != 4:
+        raise SystemExit(f'Expected two distinct, ordered guard boots and successful guest exits, inspect {log}')
+    return dict(success=True, mode='guard-reboot', xray=True, passed=GUARD_BOOT_PHASES, boots=boots)
+
+
 def read_result(log, mode, xray, isolate_time=False):
     lines = log.read_text(errors='replace').splitlines()
     results = [line for line in lines if line.startswith('VELUM_SYSTEMD_RESULT:')]
@@ -165,6 +201,8 @@ def main():
                       help='Exercise real text authentication with a trusted archive and --polkit-debs')
     parser.add_argument('--polkit-debs', type=Path, help='Directory with pinned Debian 13.8 pkexec.deb')
     mode.add_argument('--guard-package', type=Path, help='Exercise the packaged guard and WireGuard with real systemd')
+    parser.add_argument('--guard-reboot', action='store_true',
+                        help='Check guard survival after SIGKILL and expiry on reboot with --guard-package')
     parser.add_argument('--nft-debs', type=Path, help='Directory with verified Debian nftables packages for --guard-package')
     parser.add_argument('--resolved-debs', type=Path, help='Run the separate systemd-resolved scenario with --guard-package')
     split = parser.add_mutually_exclusive_group()
@@ -193,6 +231,8 @@ def main():
         parser.error('Use --polkit-package and --polkit-debs together')
     if bool(args.nft_debs) != bool(args.guard_package):
         parser.error('Use --guard-package and --nft-debs together')
+    if args.guard_reboot and (not args.guard_package or args.resolved_debs):
+        parser.error('--guard-reboot requires --guard-package and excludes --resolved-debs')
     if args.resolved_debs and not args.guard_package:
         parser.error('--resolved-debs requires --guard-package and --nft-debs')
     if (args.probe_unguarded_split or args.split_recovery or args.isolate_guest_time) and not args.resolved_debs:
@@ -227,6 +267,10 @@ def main():
     if args.guard_package:
         guard_fixture = ROOT / 'scripts/testdata/linux-guard-recovery.py'
         inputs.extend([guard_fixture, *(args.nft_debs / (key + '.deb') for key in NFT_DEBS)])
+    if args.guard_reboot:
+        boot_fixture = ROOT / 'scripts/testdata/linux-service-boot.py'
+        guard_boot_fixture = ROOT / 'scripts/testdata/linux-guard-boot.py'
+        inputs.extend([boot_fixture, guard_boot_fixture])
     if args.resolved_debs:
         resolved_fixture = ROOT / 'scripts/testdata/linux-resolved-recovery.py'
         inputs.extend([resolved_fixture, *(args.resolved_debs / (key + '.deb') for key in RESOLVED_DEBS)])
@@ -268,7 +312,10 @@ def main():
             shutil.copyfile(polkit_fixture, seed / entry)
         (seed / 'meta-data').write_text('instance-id: velum-f2-systemd\nlocal-hostname: velum-f2-disposable\n')
         (seed / 'network-config').write_text('version: 2\nethernets: {}\n')
-        (seed / 'user-data').write_text(f'''#cloud-config
+        if args.guard_reboot:
+            shutil.copyfile(boot_fixture, seed / 'boot.py')
+            shutil.copyfile(guard_boot_fixture, seed / 'guard-boot.py')
+        (seed / 'user-data').write_text(GUARD_BOOT_CLOUD if args.guard_reboot else f'''#cloud-config
 runcmd:
   - mkdir -p /mnt/velum-f2
   - mount -o ro,nosuid,nodev /dev/sr0 /mnt/velum-f2
@@ -288,14 +335,18 @@ runcmd:
             # The NIC-less image waits for networking before cloud-init. The
             # resolver scenario then deliberately waits out negative lookups
             # across a peer outage, carrier loss and service restart.
-            timeout = 480 if args.resolved_debs else 240
+            timeout = 480 if args.resolved_debs or args.guard_reboot else 240
             subprocess.run([
                 'qemu-system-x86_64', '-accel', 'kvm', '-cpu', 'host', '-m', '1024', '-smp', '2',
-                '-display', 'none', '-serial', 'stdio', '-monitor', 'none', '-no-reboot', '-nic', 'none',
+                '-display', 'none', '-serial', 'stdio', '-monitor', 'none', '-nic', 'none',
+                *([] if args.guard_reboot else ['-no-reboot']),
                 '-drive', 'file=disk.qcow2,if=virtio,format=qcow2',
                 '-drive', 'file=seed.iso,media=cdrom,readonly=on',
             ], cwd=work, stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=True)
 
+    if args.guard_reboot:
+        print(json.dumps(read_guard_boot(args.log), indent=2))
+        return
     expected = 'guard-package' if args.guard_package else 'gui-package' if args.gui_package else 'tun-recovery'
     if args.polkit_package:
         expected = 'polkit-package'

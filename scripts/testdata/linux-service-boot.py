@@ -76,27 +76,18 @@ def verify_reboot(before, after):
         assert before[key] == after[key], key
 
 
-def main():
-    require_guest()
-    vm = SimpleNamespace(**runpy.run_path(str(ROOT / 'recovery.py')))
-    if not PENDING.exists():
-        vm.require_disposable_vm()
-        bundle = vm.unpack_package(vm.BUNDLE / 'velum-linux-x64.tar.gz')
-        vm.POLICY.parent.mkdir(parents=True, exist_ok=True)
-        user, token = vm.gui_token()
-        vm.run(bundle / 'scripts/install-linux-service.sh', '--user', user.pw_name, '--token-file', token)
-        before = check_service(vm, token)
-        assert before['daemon'] == digest(bundle / 'bin/velumd')
-        PENDING.write_text(json.dumps(before))
-        print('VELUM_BOOT:installed', flush=True)
-        return
+def install(vm):
+    vm.require_disposable_vm()
+    bundle = vm.unpack_package(vm.BUNDLE / 'velum-linux-x64.tar.gz')
+    vm.POLICY.parent.mkdir(parents=True, exist_ok=True)
+    user, token = vm.gui_token()
+    vm.run(bundle / 'scripts/install-linux-service.sh', '--user', user.pw_name, '--token-file', token)
+    before = check_service(vm, token)
+    assert before['daemon'] == digest(bundle / 'bin/velumd')
+    return bundle, token, before
 
-    # No install, start or restart is allowed to help the second boot.
-    user = pwd.getpwnam('velumtest')
-    token = Path(user.pw_dir) / 'token'
-    before = json.loads(PENDING.read_text())
-    verify_reboot(before, check_service(vm, token))
-    print('VELUM_BOOT:autostart-once', flush=True)
+
+def remove(vm, user, token, before):
     vm.run(vm.BASE / 'uninstall-service.sh')
     for path in (vm.BASE, vm.CONFIG, vm.UNIT, vm.POLICY, vm.UNIT.parent / 'multi-user.target.wants/velum.service'):
         assert not path.exists() and not path.is_symlink(), path
@@ -110,6 +101,24 @@ def main():
         assert probe.connect_ex(('127.0.0.1', 27841)) == errno.ECONNREFUSED
     assert token.lstat().st_uid == user.pw_uid and stat.S_IMODE(token.lstat().st_mode) == 0o600
     assert digest(token) == before['token']
+
+
+def main():
+    require_guest()
+    vm = SimpleNamespace(**runpy.run_path(str(ROOT / 'recovery.py')))
+    if not PENDING.exists():
+        _, _, before = install(vm)
+        PENDING.write_text(json.dumps(before))
+        print('VELUM_BOOT:installed', flush=True)
+        return
+
+    # No install, start or restart is allowed to help the second boot.
+    user = pwd.getpwnam('velumtest')
+    token = Path(user.pw_dir) / 'token'
+    before = json.loads(PENDING.read_text())
+    verify_reboot(before, check_service(vm, token))
+    print('VELUM_BOOT:autostart-once', flush=True)
+    remove(vm, user, token, before)
     PENDING.unlink()
     print('VELUM_BOOT:removed', flush=True)
 
