@@ -75,6 +75,24 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
+  test('a stale cancellation must not start a new connection', () async {
+    client.status = {'state': 'disconnected', 'connectionPending': true};
+    await service.initialize();
+    final old = item('toggle');
+    expect(old.label, 'Отменить подключение');
+    client.status = {'state': 'disconnected', 'connectionPending': false};
+    click(old);
+    await service.updateTray();
+    expect(item('toggle').label, 'Подключиться');
+    click(old);
+    await Future<void>.delayed(Duration.zero);
+    expect(requests, isEmpty);
+    click(item('toggle'));
+    click(item('toggle'));
+    await Future<void>.delayed(Duration.zero);
+    expect(requests.map((r) => r.$1), ['connect']);
+  });
+
   test(
     'chooses once without connecting and refreshes the current name',
     () async {

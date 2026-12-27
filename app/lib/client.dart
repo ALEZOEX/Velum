@@ -210,8 +210,13 @@ class VelumClient extends ChangeNotifier {
           status['activeRuleDigest'] is String &&
           status['connectionPending'] is bool);
 
+  // The service can be preparing a new request before its transport exists,
+  // or retaining a retry target after the previous transport has failed.
   bool get _pendingSession =>
       !androidVpn && status['connectionPending'] == true;
+
+  bool get pendingDesktopConnection =>
+      _pendingSession && (state == 'disconnected' || state == 'error');
 
   bool get canChangeSourcePolicy => androidVpn
       ? state == 'disconnected' || state == 'error'
@@ -571,6 +576,7 @@ class VelumClient extends ChangeNotifier {
   }) async {
     if (busy ||
         state != 'disconnected' ||
+        _pendingSession ||
         _closing ||
         _catalogTask != null ||
         _geoUpdate != null) {
@@ -585,6 +591,7 @@ class VelumClient extends ChangeNotifier {
     bool valid() =>
         !_closing &&
         state == 'disconnected' &&
+        !_pendingSession &&
         token == _catalogRevision &&
         session == diagnosticSession &&
         identical(plan, preparedGeo) &&
@@ -602,10 +609,14 @@ class VelumClient extends ChangeNotifier {
       plan.verifyReady(active, ready);
       await _queueWrite(() async {
         if (!valid()) throw _staleGeo;
-        final status = await _request('status');
+        final fresh = await _request('status');
         if (!valid() ||
-            status['state'] != 'disconnected' ||
-            status['serviceMode'] != this.status['serviceMode']) {
+            fresh['state'] != 'disconnected' ||
+            fresh['serviceMode'] != status['serviceMode'] ||
+            (!androidVpn &&
+                (fresh['connectionPending'] == true ||
+                    (supportsSubscriptionRouting &&
+                        fresh['connectionPending'] != false)))) {
           throw _staleGeo;
         }
         final next = {...settings}..remove('geoRevision');
@@ -851,6 +862,7 @@ class VelumClient extends ChangeNotifier {
   // During a background retry Android still owns the previous profile.
   bool get profileSelectionLocked =>
       busy ||
+      _pendingSession ||
       (androidVpn && (connecting || disconnecting || state == 'offline'));
   bool get proxyInboundActive => running && (mode == 'proxy' || mode.isEmpty);
   String get engineState =>
@@ -1033,6 +1045,7 @@ class VelumClient extends ChangeNotifier {
     _startTimers();
     if (settings['autoConnect'] == true &&
         state == 'disconnected' &&
+        !_pendingSession &&
         profiles.isNotEmpty) {
       await reconnect();
     } else if (usesDatasets(settings['rules']) ||
@@ -3271,6 +3284,7 @@ class VelumClient extends ChangeNotifier {
         status['activeProfile'] != data['activeProfile'] ||
         status['activeSource'] != data['activeSource'] ||
         status['activeRuleDigest'] != data['activeRuleDigest'] ||
+        status['connectionPending'] != data['connectionPending'] ||
         status['connectedAt'] != data['connectedAt'] ||
         status['serviceMode'] != data['serviceMode'] ||
         (oldUptime is int && newUptime is int && newUptime < oldUptime)) {
@@ -3866,6 +3880,7 @@ class VelumClient extends ChangeNotifier {
     final active =
         running ||
         connecting ||
+        pendingDesktopConnection ||
         (!androidVpn && state == 'offline' && _vpnRequested == true);
     return active ? disconnect() : reconnect();
   }
@@ -4149,6 +4164,7 @@ class VelumClient extends ChangeNotifier {
   bool get protectionMayBeActive =>
       running ||
       busy ||
+      _pendingSession ||
       _vpnRequested == true ||
       state == 'connecting' ||
       state == 'reconnecting' ||
@@ -4244,7 +4260,7 @@ class VelumClient extends ChangeNotifier {
     final stopConsole =
         disconnectConsole &&
         !managedByService &&
-        (running || _vpnRequested == true);
+        (running || _pendingSession || _vpnRequested == true);
     _vpnRequested = false;
     _connectionRevision++;
     _daemonRevision++;
