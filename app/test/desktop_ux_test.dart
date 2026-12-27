@@ -156,6 +156,9 @@ void main() {
 
   testWidgets('unverified proxy in the compact desktop layout', (tester) async {
     await mount(tester, size: const Size(480, 900));
+    // The fixture only has Hysteria2 servers. A lit TCP probe would
+    // suggest a check that cannot measure any of those servers.
+    expect(find.byTooltip('Нет серверов для проверки TCP'), findsOneWidget);
     await expectLater(
       find.byKey(const ValueKey('desktop-view')),
       matchesGoldenFile('goldens/desktop-running-unverified.png'),

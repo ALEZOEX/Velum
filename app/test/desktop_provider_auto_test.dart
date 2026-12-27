@@ -135,6 +135,8 @@ void main() {
       await mount(tester);
       expect(find.text('Auto · TCP 2 из 4'), findsOneWidget);
       expect(find.text('TCP 2 мс'), findsNothing);
+      expect(find.text('· XHTTP · H3 · TLS'), findsOneWidget);
+      expect(find.text('· UDP'), findsOneWidget);
       responses[second] = 19;
       await tester.tap(choose);
       await tester.pumpAndSettle();

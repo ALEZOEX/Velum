@@ -786,9 +786,12 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     final isSelected =
         selected?.id == profile.id && !client.activeProfileMismatch;
     final uri = Uri.tryParse(profile.uri);
-    final transport = !profile.tcpProbeSupported
-        ? 'UDP'
-        : uri?.queryParameters['type'] ?? 'TCP';
+    final transport = switch (profile.protocol) {
+      'HYSTERIA2' || 'WIREGUARD' => 'UDP',
+      'VLESS' when profile.proxyCheckSupported && !profile.tcpProbeSupported =>
+        'XHTTP · H3',
+      _ => uri?.queryParameters['type'] ?? 'TCP',
+    };
     final secure = uri?.queryParameters['security'] ?? '';
     final flow = (uri?.queryParameters['flow'] ?? '').contains('vision')
         ? 'VISION'
