@@ -45,15 +45,6 @@ import java.util.concurrent.TimeUnit
  * Status is an immutable snapshot, never blocked behind resolver I/O.
  */
 class VelumVpnService : VpnService() {
-    private data class Snapshot(
-        val state: String = "disconnected",
-        val error: String = "",
-        val identity: SessionIdentity? = null,
-        val started: Long = 0,
-        val traffic: SessionTraffic? = null,
-        val scopeInvalid: Boolean = false,
-        val proof: ProxyProof = ProxyProof()
-    )
     private data class Command(val generation: Long, val request: String, val reply: MethodChannel.Result)
 
     companion object {
@@ -80,7 +71,7 @@ class VelumVpnService : VpnService() {
         // a queued disconnect invalidate the old profile before any slow I/O.
         private fun visibleSession() = if (owner?.revokePending == true || generation.stopping) {
             Snapshot("disconnecting")
-        } else snapshot
+        } else snapshot.visible
 
         fun status(): String = encodeStatus(visibleSession())
 

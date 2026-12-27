@@ -14,6 +14,7 @@ fun main() {
     packageChangedDuringHandoff()
     pauseAfterFailedPersistence()
     delayedConnectReply()
+    lostDuringConnectReply()
     rejectedStartKeepsRetry()
     bindingFollowsTunnel()
 
@@ -432,6 +433,26 @@ private fun packageChangedDuringHandoff() {
             check(!route.protect { true })
         }
     }
+}
+
+private fun lostDuringConnectReply() {
+    val identity = SessionIdentity("vless://synthetic", "local")
+    val session = Snapshot("running", identity = identity, started = 100)
+    check(session.proof.record(100, 25))
+    val queue = ArrayDeque<Runnable>()
+    val replies = mutableListOf<String>()
+    connectReply(true, "", current = { true }, snapshot = { session.visible }, status = {
+        check(it.identity === identity)
+        val encoded = "${it.state}:${it.proof.read(150)}:${it.started}"
+        // The network callback invalidates the proof immediately, while
+        // worker teardown waits behind another operation.
+        if (queue.isEmpty()) NetworkEvent.LOST.enqueue({ task -> queue.addLast(task) }, session.proof) {
+            error("Worker should still be queued")
+        }
+        encoded
+    }, success = { replies.add(it) }, failure = { error(it) }).run()
+    check(queue.size == 1 && session.proof.lost)
+    check(replies == listOf("reconnecting:null:0")) { "Stale connection reply: $replies" }
 }
 
 private fun delayedConnectReply() {
