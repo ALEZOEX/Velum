@@ -15,6 +15,8 @@ class AndroidBuild {
     required this.mode,
     required this.checkedAt,
     required this.canInstall,
+    this.suppressed,
+    this.available,
   });
 
   final String version;
@@ -23,6 +25,8 @@ class AndroidBuild {
   final UpdateMode mode;
   final int checkedAt;
   final bool canInstall;
+  final String? suppressed;
+  final AndroidRelease? available;
 }
 
 /// The Android side owns the install directory, signer and permission checks.
@@ -39,7 +43,22 @@ class AndroidUpdatePlatform {
         !const ['arm64-v8a', 'x86_64'].contains(data['abi'])) {
       throw const FormatException();
     }
+    AndroidRelease? available;
+    final offer = data['available'];
+    if (offer is String && offer.isNotEmpty && offer.length <= 512) {
+      try {
+        available = AndroidRelease.cached(
+          jsonDecode(offer),
+          data['version'] as String,
+          data['abi'] as String,
+        );
+      } on FormatException {
+        // Ignore invalid cached metadata. Installation always verifies the APK.
+      }
+    }
     return AndroidBuild(
+      available: available,
+      suppressed: data['suppressed'] as String?,
       version: data['version'] as String,
       abi: data['abi'] as String,
       directory: directory,
@@ -53,8 +72,10 @@ class AndroidUpdatePlatform {
 
   Future<void> mode(UpdateMode value) => _accept('mode', value.name);
 
-  Future<int> markChecked() async =>
-      (await _channel.invokeMethod<int>('checked'))!;
+  Future<void> markChecked(AndroidRelease? value) =>
+      _accept('checked', value == null ? '' : jsonEncode(value.metadata));
+
+  Future<void> suppress(String version) => _accept('suppress', version);
 
   Future<bool> unmetered() async =>
       await _channel.invokeMethod<bool>('unmetered') == true;

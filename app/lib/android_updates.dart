@@ -60,6 +60,7 @@ class AndroidUpdates extends ChangeNotifier {
     error = null;
     note = null;
     _cancelled = false;
+    _suppressTransfer = false;
     _step(initial);
     try {
       await task();
@@ -73,11 +74,15 @@ class AndroidUpdates extends ChangeNotifier {
 
   void pause() {
     _foreground = false;
-    cancel();
+    if (cancellable) {
+      _cancelled = true;
+      _http.cancel();
+    }
   }
 
   void cancel() {
     if (!cancellable) return;
+    _suppressTransfer = step == UpdateStep.downloading;
     _cancelled = true;
     _http.cancel();
   }
@@ -91,19 +96,49 @@ class AndroidUpdates extends ChangeNotifier {
 
   bool get _stop => _closed || _cancelled || !_foreground;
 
-  /// Restoring a locally verified APK works offline. A manual policy never
-  /// contacts GitHub merely because the user opened the settings page.
+  // A verified, previously downloaded package is usable offline. Checks can
+  // still discover a newer release without silently deleting the saved APK.
+  AndroidRelease? newer;
+  String? _suppressed;
+  bool _suppressTransfer = false;
+  bool _openingPage = false;
+  DateTime? _retryAt;
+
+  bool get _throttled => _retryAt?.isAfter(_clock()) == true;
+
+  void _backoff() {
+    _retryAt = _clock().add(const Duration(minutes: 15));
+  }
+
+  void _choose(AndroidRelease? next) {
+    if (ready) {
+      newer = next != null && next.newerThan(release!) ? next : null;
+    } else {
+      release = next;
+      newer = null;
+    }
+  }
+
+  /// A manual policy never contacts GitHub merely because the user opened
+  /// settings. A second page open while loading the policy joins that load.
   Future<void> resume({bool openPage = false}) async {
-    _foreground = true;
-    if (busy || _closed) return;
+    if (_closed) return;
+    if (!openPage) _foreground = true;
+    if (!_foreground) return;
+    if (busy) {
+      if (openPage && step == UpdateStep.opening) _openingPage = true;
+      return;
+    }
+    _openingPage = openPage;
     var offer = false;
     await _execute(UpdateStep.opening, () async {
       final installed = build = await _platform.info();
       unavailable = installed == null;
       if (installed == null || _stop) return;
       mode = installed.mode;
-      final automatic = !openPage && mode != UpdateMode.manual;
-      if (!automatic && !openPage && !ready) return;
+      _suppressed = installed.suppressed;
+      final automatic = !_openingPage && mode != UpdateMode.manual;
+      if (!automatic && !_openingPage && !ready) return;
       final cache = UpdateCache(installed);
       try {
         final saved = await cache.read();
@@ -111,33 +146,35 @@ class AndroidUpdates extends ChangeNotifier {
           _step(UpdateStep.verifying);
           await _platform.verify(saved);
           release = saved;
-          ready = true;
-          offer = automatic;
-          return;
         }
-        ready = false;
+        ready = saved != null;
       } catch (_) {
         ready = false;
         error = 'Файл обновления не прошёл проверку';
         await cache.discard();
         return;
       }
+      _choose(installed.available);
       if (!automatic || _stop) return;
       final age = _clock().millisecondsSinceEpoch - installed.checkedAt;
-      if (installed.checkedAt == 0 ||
-          age < 0 ||
-          age >= const Duration(days: 1).inMilliseconds) {
+      if (!_throttled &&
+          (installed.checkedAt == 0 ||
+              age < 0 ||
+              age >= const Duration(days: 1).inMilliseconds)) {
         await _check(installed);
       }
       if (release == null || _stop) return;
-      offer = true;
-      if (mode == UpdateMode.unmetered &&
+      offer = ready || release!.version != _suppressed;
+      if (offer &&
+          !ready &&
+          !_throttled &&
+          mode == UpdateMode.unmetered &&
           await _platform.unmetered() &&
           !_stop) {
         await _download(automatic: true);
       }
     }, 'Не удалось проверить обновления Velum');
-    final version = release?.version;
+    final version = (newer ?? release)?.version;
     if (offer && !_stop && version != null && version != _offered) {
       _offered = version;
       onOffer?.call();
@@ -157,7 +194,7 @@ class AndroidUpdates extends ChangeNotifier {
 
   Future<void> check() async {
     final installed = build;
-    if (installed == null || ready || !_foreground) return;
+    if (installed == null || !_foreground) return;
     await _execute(
       UpdateStep.checking,
       () => _check(installed),
@@ -167,21 +204,35 @@ class AndroidUpdates extends ChangeNotifier {
 
   Future<void> _check(AndroidBuild installed) async {
     _step(UpdateStep.checking);
-    await _platform.markChecked();
-    if (_stop) return;
-    final body = await _http.releases();
-    if (_stop) return;
-    final next = newestAndroidRelease(
-      body,
-      installedVersion: installed.version,
-      abi: installed.abi,
-    );
-    release = next;
-    if (next == null) note = 'Подходящих новых APK нет';
+    try {
+      final body = await _http.releases();
+      if (_stop) return;
+      final next = newestAndroidRelease(
+        body,
+        installedVersion: installed.version,
+        abi: installed.abi,
+        strict: true,
+      );
+      await _platform.markChecked(next);
+      if (_closed) return;
+      _retryAt = null;
+      _choose(next);
+      if (next == null || (ready && newer == null)) {
+        note = 'Подходящих новых APK нет';
+      }
+    } catch (_) {
+      if (!_cancelled) _backoff();
+      rethrow;
+    }
   }
 
   Future<void> download() async {
-    if (build == null || release == null || ready || !_foreground) return;
+    if (build == null ||
+        release == null ||
+        (ready && newer == null) ||
+        !_foreground) {
+      return;
+    }
     await _execute(
       UpdateStep.downloading,
       () => _download(automatic: false),
@@ -190,8 +241,11 @@ class AndroidUpdates extends ChangeNotifier {
   }
 
   Future<void> _download({required bool automatic}) async {
-    final selected = release!;
+    final selected = newer ?? release!;
     final cache = UpdateCache(build!);
+    ready = false;
+    release = selected;
+    newer = null;
     received = 0;
     _step(UpdateStep.downloading);
     try {
@@ -216,15 +270,21 @@ class AndroidUpdates extends ChangeNotifier {
       if (_closed) return;
       await cache.publish(selected);
       ready = true;
+      _retryAt = null;
       note = null;
     } catch (_) {
       if (!_cancelled) {
+        _backoff();
         error = step == UpdateStep.verifying
             ? 'Файл обновления не прошёл проверку'
             : 'Загрузка прервана. Попробуйте ещё раз.';
       }
     } finally {
       if (!ready) await cache.discard();
+      if (_suppressTransfer && !_closed) {
+        await _platform.suppress(selected.version);
+        _suppressed = selected.version;
+      }
     }
   }
 
@@ -232,8 +292,12 @@ class AndroidUpdates extends ChangeNotifier {
     final installed = build;
     if (installed == null || !ready) return;
     await _execute(UpdateStep.opening, () async {
+      await _platform.suppress(release!.version);
+      _suppressed = release!.version;
       await UpdateCache(installed).discard();
       ready = false;
+      release = newer ?? release;
+      newer = null;
       note = 'Скачанный APK удалён';
     }, 'Не удалось удалить скачанный APK');
   }

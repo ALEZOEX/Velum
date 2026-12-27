@@ -183,12 +183,12 @@ class _HomeState extends State<_Home> {
   void _offerUpdate() {
     if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
     final owner = updates!;
-    final release = owner.release!;
+    final release = owner.newer ?? owner.release!;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         duration: const Duration(seconds: 8),
         content: Text(
-          owner.ready
+          owner.ready && owner.newer == null
               ? 'Velum ${release.version} готов к установке'
               : 'Доступен Velum ${release.version}',
         ),

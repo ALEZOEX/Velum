@@ -23,6 +23,9 @@ class AndroidRelease {
     'sha256': sha256,
   };
 
+  bool newerThan(AndroidRelease older) =>
+      _Version.parse(version)!.compareTo(_Version.parse(older.version)!) > 0;
+
   static AndroidRelease? cached(Object? data, String installed, String abi) {
     if (data is! Map ||
         data.length != 4 ||
@@ -109,6 +112,7 @@ AndroidRelease? newestAndroidRelease(
   String body, {
   required String installedVersion,
   required String abi,
+  bool strict = false,
 }) {
   final installed = _Version.parse(installedVersion);
   if (installed == null || !_abis.contains(abi)) return null;
@@ -116,9 +120,17 @@ AndroidRelease? newestAndroidRelease(
   try {
     releases = jsonDecode(body);
   } on FormatException {
+    if (strict) rethrow;
     return null;
   }
-  if (releases is! List) return null;
+  if (releases is! List) {
+    if (strict) throw const FormatException();
+    return null;
+  }
+  if (strict &&
+      releases.any((item) => item is! Map || item['tag_name'] is! String)) {
+    throw const FormatException();
+  }
 
   final counts = <String, int>{};
   for (final item in releases) {

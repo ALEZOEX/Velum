@@ -40,7 +40,9 @@ class MobileUpdateEntry extends StatelessWidget {
       leading: const ArenaGlyph('RefreshCw', size: 22),
       title: const Text(_title),
       subtitle: Text(
-        updates.release != null
+        updates.newer != null
+            ? 'Доступна версия ${updates.newer!.version}'
+            : updates.release != null
             ? '${updates.ready ? 'Скачана' : 'Доступна'} версия ${updates.release!.version}'
             : 'Проверить версию и настроить загрузку',
       ),
@@ -123,6 +125,7 @@ class _UpdatesPageState extends State<_UpdatesPage> {
               builder: (context, _) {
                 final release = updates.release;
                 final installed = updates.build;
+                final newer = updates.newer;
                 final hasPermission = installed?.canInstall == true;
                 final label = switch (updates.step) {
                   UpdateStep.opening => 'Проверяем установленную версию…',
@@ -214,6 +217,18 @@ class _UpdatesPageState extends State<_UpdatesPage> {
                                     'Установить',
                                     disconnected ? _confirm : null,
                                   ),
+                                if (newer != null)
+                                  OutlinedButton(
+                                    onPressed: updates.download,
+                                    child: Text(
+                                      'Заменить APK и скачать ${newer.version}',
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                TextButton(
+                                  onPressed: updates.check,
+                                  child: const Text('Проверить ещё раз'),
+                                ),
                                 TextButton(
                                   onPressed: updates.discard,
                                   child: const Text('Удалить скачанный APK'),
@@ -263,7 +278,7 @@ class _UpdatesPageState extends State<_UpdatesPage> {
                               (
                                 UpdateMode.unmetered,
                                 'Скачивать автоматически',
-                                'Проверять раз в сутки, скачивать только в безлимитной сети',
+                                'Проверять раз в сутки. Скачивать только в сети без тарификации',
                               ),
                             ])
                               ListTile(

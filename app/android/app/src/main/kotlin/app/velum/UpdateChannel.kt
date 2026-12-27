@@ -59,6 +59,8 @@ internal class UpdateChannel(
             "canInstall" to activity.packageManager.canRequestPackageInstalls(),
             "mode" to (prefs.getString("mode", "manual") ?: "manual"),
             "checkedAt" to prefs.getLong("checkedAt", 0L),
+            "available" to prefs.getString("available", "").orEmpty(),
+            "suppressed" to prefs.getString("suppressed", "").orEmpty(),
         )
     }
 
@@ -74,9 +76,18 @@ internal class UpdateChannel(
                 true
             }
             "checked" -> {
-                val time = System.currentTimeMillis()
-                check(prefs.edit().putLong("checkedAt", time).commit())
-                time
+                // Store only public release metadata, never a download URL.
+                val offer = call.arguments as String
+                require(offer.length <= 512)
+                check(prefs.edit().putLong("checkedAt", System.currentTimeMillis())
+                    .putString("available", offer).commit())
+                true
+            }
+            "suppress" -> {
+                val version = call.arguments as String
+                require(version.length in 1..64)
+                check(prefs.edit().putString("suppressed", version).commit())
+                true
             }
             "verify", "install" -> {
                 val data = call.arguments as Map<*, *>
