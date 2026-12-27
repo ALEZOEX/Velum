@@ -49,7 +49,8 @@ class MobilityTest(unittest.TestCase):
 
     def simulate(self, fault=None):
         self.events = []
-        self.witness.write_bytes(b'')
+        # A server can probe its own REALITY target before any client exists.
+        self.witness.write_bytes(b'++++++')
         wifi = dict(WIFI='1', MOBILE='2', VPN='3', under='[1]')
         mobile = dict(MOBILE='2', VPN='3', under='[2]')
         offline = dict(VPN='3', under='[]')
@@ -90,6 +91,8 @@ class MobilityTest(unittest.TestCase):
                     links = dict(offline, VPN='9')
                 return
             self.assertEqual(expected, b'test')
+            if fault == 'startup-only':
+                return
             if links == mobile and fault == 'radio':
                 radio = b'LTE'
             if links == recovered and fault == 'stale':
@@ -113,6 +116,11 @@ class MobilityTest(unittest.TestCase):
         self.assertEqual([e for e in self.events if isinstance(e, tuple)],
                          [(link, address) for link in ('[1]', '[2]', '[1]', '[]', '[4]')
                           for address in (vpn.IPV4, vpn.IPV6)])
+
+    def test_server_startup_cannot_prove_the_first_client_hello(self):
+        with self.assertRaisesRegex(vpn.Failure, 'No fresh XHTTP ClientHello on WIFI'):
+            self.simulate('startup-only')
+        self.assertFalse(any(isinstance(e, str) for e in self.events))
 
     def test_failures_restore_guest_uplinks(self):
         for fault in ('name', 'radio', 'offline', 'vpn', 'stale'):

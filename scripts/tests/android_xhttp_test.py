@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+import zipfile
 from unittest.mock import call, patch
 
 
@@ -34,6 +35,19 @@ class XHTTPRunnerTest(unittest.TestCase):
 
     def write(self, uri=URI, nonce=NONCE):
         self.fixture.write_text(json.dumps({'xhttp': uri, 'nonce': nonce.decode()}))
+
+    def test_subscription_only_entrypoint_rejected_before_touching_emulator(self):
+        apk = self.fixture.with_name('wrong.apk')
+        with zipfile.ZipFile(apk, 'w') as archive:
+            archive.writestr('AndroidManifest.xml', b'app.velum')
+            archive.writestr('assets/flutter_assets/kernel_blob.bin',
+                             b'test/velum-subscription-lab.pem')
+        args = SimpleNamespace(apk=apk, xhttp=self.fixture, hy2=False, transports=None)
+        with patch.object(vpn, 'isolation'), patch.object(vpn, 'emulator') as emulator, \
+                patch.object(vpn, 'adb', side_effect=AssertionError('no ADB')):
+            with self.assertRaisesRegex(vpn.Failure, 'subscription lab'):
+                vpn.run(args)
+            emulator.assert_not_called()
 
     def test_server_only_forwards_lab_http_and_requires_isolation(self):
         config = server.server_config(URI, {}, 30501)

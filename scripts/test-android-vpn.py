@@ -383,7 +383,8 @@ def xhttp_outage(original, original_tun, probe, witness):
         shell('svc data enable')
 
 
-def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False, witness=None):
+def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False, witness=None,
+                   before_switch=None):
     require(sum((traffic is not None, xhttp is not None, hy2)) <= 1, 'Conflicting handover probes')
     require(not hspa or traffic is not None, 'HSPA handover requires the WireGuard traffic probe')
     require(witness is None or xhttp is not None, 'SNI observation requires XHTTP')
@@ -444,7 +445,9 @@ def cellular_cycle(nonce, *, traffic=None, xhttp=None, hspa=False, hy2=False, wi
                   'HSPA' if transport == 'MOBILE' else 'Wi-Fi', flush=True)
         print('PASS active uplink', transport, status[transport], flush=True)
 
-    probe('WIFI', 'wlan0')
+    if witness is not None and before_switch is None:
+        before_switch = sni_count(witness)
+    probe('WIFI', 'wlan0', before_switch)
     previous = sni_count(witness) if witness is not None else 0
     try:
         shell('svc wifi disable')
@@ -584,16 +587,19 @@ def exercise_xhttp(nonce, *, cellular=False, witness=None):
     uid = shell('run-as app.velum id -u').strip()
     require(uid.isdigit(), 'Cannot identify Velum UID')
     if witness is not None:
-        require(sni_count(witness) == 0, 'Use a fresh XHTTP fixture for mobility')
         cellular = True
     baseline = expect_xhttp_idle(uid, required=cellular)
+    # Xray itself probes the REALITY target at startup. Check every name, but
+    # only a hello after this point can be evidence for the Android client.
+    before_switch = sni_count(witness) if witness is not None else None
 
     for index, name in enumerate(('VelumXHTTP', 'VelumBackup', 'VelumXHTTP')):
         switch(name)
         active(name)
         require(tunnels() == original, 'TUN changed during XHTTP switch')
         if cellular and index == 0:
-            cellular_cycle(nonce, xhttp=(uid, baseline), witness=witness)
+            cellular_cycle(nonce, xhttp=(uid, baseline), witness=witness,
+                           before_switch=before_switch)
             require(tunnels() == original, 'TUN changed during XHTTP handover')
             print('PASS XHTTP Reality dual-stack HTTP over Wi-Fi, mobile and Wi-Fi', flush=True)
             continue
@@ -663,12 +669,14 @@ def run(args):
     witness = None
     if getattr(args, 'xhttp_mobility', False):
         witness = args.xhttp.with_name(args.xhttp.name + '.sni')
-        require(sni_count(witness) == 0, 'Use a fresh XHTTP fixture for mobility')
+        sni_count(witness)  # Reject an absent witness or unexpected SNI before installing.
     vision = next((row['uri'] for row in json.loads(payload)['profiles'] if row['name'] == 'Vision'), None)
     require(bool(vision) == bool(args.transports), 'Missing Vision fixture')
     with zipfile.ZipFile(args.apk) as apk:
-        require('assets/flutter_assets/kernel_blob.bin' in apk.namelist(),
-                'Expected a Flutter debug APK')
+        kernel = 'assets/flutter_assets/kernel_blob.bin'
+        require(kernel in apk.namelist(), 'Expected a Flutter debug APK')
+        require(b'velum-subscription-lab.pem' not in apk.read(kernel),
+                'Use the standard app entry point, not the subscription lab APK')
         manifest = apk.read('AndroidManifest.xml')
         require(any(PACKAGE.encode(codec) in manifest for codec in ('utf-8', 'utf-16le')),
                 'Expected the Velum package in AndroidManifest.xml')
