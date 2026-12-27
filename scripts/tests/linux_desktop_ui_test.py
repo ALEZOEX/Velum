@@ -122,6 +122,21 @@ class DesktopUITest(unittest.TestCase):
         self.assertNotIn('private', output.getvalue())
 
 
+    def test_unlabelled_icon_groups_require_exact_context(self):
+        profile = (Mock(), ui.NAME + ' VLESS', [])
+        title = (Mock(), ui.NAME, [])
+        add = (Mock(), ui.ADD, ['tap'])
+        icons = [(Mock(), '', ['tap']) for _ in range(3)]
+        for node, _, _ in icons:
+            node.get_role.return_value.value_nick = 'button'
+        tabs = [(Mock(), ui.TABS, ['tap']), (Mock(), ui.INSPECTOR, ['tap'])]
+        self.assertEqual(ui.icon_action([profile, icons[0], add], ui.DETAILS), (icons[0][0], 0))
+        self.assertEqual(ui.icon_action([title, *icons, *tabs], ui.DELETE), (icons[1][0], 0))
+        for unsafe in ([profile, *icons, add], [title, icons[0], icons[1], *tabs],
+                       [title, title, *icons, *tabs], [*icons, *tabs], [profile, *icons]):
+            self.assertIsNone(ui.icon_action(unsafe, ui.DELETE))
+            self.assertIsNone(ui.icon_action(unsafe, ui.DETAILS))
+
     def test_round_trip_requires_two_processes_and_confirmation(self):
         config = Path(self.env['VELUM_CONFIG_DIR'])
         config.mkdir()
@@ -154,26 +169,33 @@ class DesktopUITest(unittest.TestCase):
             return Mock(do_action=lambda i: transition(label, new)), label, ['tap']
 
         def screen(desktop, pid):
-            field = Mock(set_text_contents=lambda text: transition(text, 'preview'))
+            field = Mock()
             name = (Mock(), ui.NAME, [])
             return {
                 'home': [button(ui.ADD, 'editing')],
-                'editing': [(field, ui.FIELD, [])],
+                'editing': [(field, ui.FIELD, []), button(ui.PASTE, 'preview')],
                 'preview': [(Mock(), ui.PREVIEW, []), button(ui.SAVE, 'saved')],
                 'saved': [name],
                 'reopened': [name, button(ui.DETAILS, 'inspector')],
-                'inspector': [name, button(ui.DELETE, 'confirm')],
+                'inspector': [name, button(ui.DELETE, 'confirm'), (Mock(), ui.INSPECTOR, [])],
                 'confirm': [name, (Mock(), ui.PROMPT, []), button(ui.CONFIRM, 'empty')],
                 'empty': [(Mock(), ui.SAVE, [])],
             }[state[0]]
 
+        clipboard = Mock(set_text=lambda text, size: events.append(text))
         glib = Mock()
         glib.MainContext.default.return_value.iteration.return_value = False
-        with patch.dict(ui.os.environ, self.env), patch.object(ui, 'process', fake_process), \
-                patch.object(ui, 'snapshot', screen), patch.object(ui.time, 'sleep',
-                side_effect=AssertionError('unexpected wait')), contextlib.redirect_stdout(io.StringIO()):
+        with (
+            patch.object(ui, 'isolated_clipboard', return_value=clipboard),
+            patch.dict(ui.os.environ, self.env),
+            patch.object(ui, 'process', fake_process),
+            patch.object(ui, 'snapshot', screen),
+            patch.object(ui.time, 'sleep', side_effect=AssertionError('unexpected wait')),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
             ui.exercise(Mock(), glib, 'velum', False)
-        self.assertEqual(events, ['launch', ui.ADD, ui.URI, ui.SAVE,
+        clipboard.clear.assert_called_once_with()
+        self.assertEqual(events, ['launch', ui.ADD, ui.URI, ui.PASTE, ui.SAVE,
                                   'launch', ui.DETAILS, ui.DELETE, ui.CONFIRM])
 
 

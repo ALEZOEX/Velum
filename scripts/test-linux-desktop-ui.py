@@ -6,7 +6,7 @@ inside a disposable unshare --map-root-user --mount --pid --fork --mount-proc
 --net environment with private tmpfs /tmp and /run. Supply fresh HOME,
 XDG_RUNTIME_DIR, VELUM_CONFIG_DIR and a synthetic VELUM_TOKEN_FILE on them.
 The caller owns isolation and teardown. No desktop or bus is reused.
-Requires Xvfb, xdotool, dbus-daemon, AT-SPI and PyGObject.
+Requires Xvfb, GTK 3, dbus-daemon, AT-SPI and PyGObject.
 """
 import argparse
 from contextlib import contextmanager
@@ -23,15 +23,18 @@ NAME = 'VelumOfflineUI'
 URI = ('vless://11111111-2222-4333-8444-555555555555@192.0.2.1:443'
        '?type=tcp&security=tls&sni=ui.invalid#' + NAME)
 ADD = 'Добавить'
+PASTE = 'Вставить'
 SAVE = 'Добавить сервер'
 FIELD = 'Ссылка или WireGuard .conf'
 PREVIEW = 'новых профилей — 1 из 1'
 DETAILS = 'Параметры сервера'
+INSPECTOR = 'Профиль JSON'
+TABS = 'QR и Параметры'
 DELETE = 'Удалить сервер'
 PROMPT = 'Удалить сервер?'
 CONFIRM = 'Продолжить'
-LABELS = (ADD, SAVE, FIELD, PREVIEW, DETAILS, DELETE, PROMPT, CONFIRM, NAME,
-          'Отмена', 'Закрыть импорт', 'Вставить', 'Серверы', 'Подключить',
+LABELS = (ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, TABS, DELETE, PROMPT, CONFIRM, NAME,
+          'Отмена', 'Закрыть импорт', PASTE, 'Серверы', 'Подключить', 'Мои серверы', 'VLESS', 'TCP', 'TLS',
           'Ожидание ссылки', 'Не удалось распознать данные')
 
 
@@ -183,7 +186,7 @@ def diagnose(rows):
     for node, name, actions in rows:
         known = [label for label in LABELS if label in name]
         safe = [a for a in actions if a in ('click', 'tap', 'activate', 'press')]
-        print(node.get_role().value_nick, known, safe, len(actions), flush=True)
+        print(node.get_role().value_nick, known, safe, len(actions), bool(name), flush=True)
 
 
 def find(rows, label, action=False):
@@ -198,6 +201,39 @@ def find(rows, label, action=False):
             return node
     require(len(matches) <= 1, 'ambiguous control ' + label)
     return matches[0] if matches else None
+
+
+def icon_action(rows, label):
+    # Flutter Linux can omit IconButton tooltips. Bound the group between
+    # the synthetic profile and the next named control, never by screen position.
+    if label not in (DETAILS, DELETE):
+        return None
+    starts = [i for i, (_, name, _) in enumerate(rows)
+              if (NAME in name and 'VLESS' in name if label == DETAILS else name == NAME)]
+    if len(starts) != 1:
+        return None
+    icons = []
+    for node, name, actions in rows[starts[0] + 1:]:
+        if name:
+            if label == DETAILS and name == ADD and len(icons) == 1:
+                return icons[0]
+            # Inspector header contains favorite, delete and close in that order.
+            if label == DELETE and TABS in name and len(icons) == 3 and find(rows, INSPECTOR):
+                return icons[1]
+            return None
+        if actions:
+            if node.get_role().value_nick != 'button' or 'tap' not in actions:
+                return None
+            icons.append((node, actions.index('tap')))
+    return None
+
+
+def isolated_clipboard():
+    import gi
+    gi.require_version('Gtk', '3.0')
+    gi.require_version('Gdk', '3.0')
+    from gi.repository import Gdk, Gtk
+    return Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
 
 
 def exercise(desktop, GLib, binary, diagnostic):
@@ -220,7 +256,8 @@ def exercise(desktop, GLib, binary, diagnostic):
                 return wait(app, label, lambda: find(refresh(), label))
 
             def press(label):
-                node, index = wait(app, label, lambda: find(refresh(), label, True))
+                node, index = wait(app, label, lambda: find(refresh(), label, True)
+                                   or icon_action(rows, label))
                 require(node.do_action(index), 'failed action ' + label)
 
             try:
@@ -229,11 +266,18 @@ def exercise(desktop, GLib, binary, diagnostic):
                     if diagnostic:
                         diagnose(rows)
                     press(ADD)
-                    field = see(FIELD)
+                    see(FIELD)
                     if diagnostic:
                         diagnose(rows)
-                    require(field.set_text_contents(URI), 'set import field')
-                    see(PREVIEW)
+                    # Flutter may acknowledge EditableText without running its input formatter.
+                    # GTK serves the synthetic clipboard via refresh() on this private X server.
+                    clipboard = isolated_clipboard()
+                    clipboard.set_text(URI, -1)
+                    try:
+                        press(PASTE)
+                        see(PREVIEW)
+                    finally:
+                        clipboard.clear()
                     press(SAVE)
                     wait(app, 'profile save', lambda: stored(config, True))
                     see(NAME)
@@ -243,7 +287,9 @@ def exercise(desktop, GLib, binary, diagnostic):
                     if diagnostic:
                         diagnose(rows)
                     press(DETAILS)
-                    see(NAME)
+                    see(INSPECTOR)
+                    if diagnostic:
+                        diagnose(rows)
                     press(DELETE)
                     see(PROMPT)
                     see(NAME)
