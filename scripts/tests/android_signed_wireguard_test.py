@@ -1,11 +1,10 @@
 """Offline signed WireGuard scenarios. No APK, NDK, process, socket or ADB access."""
-from contextlib import nullcontext, redirect_stderr
 import importlib.util
+import unittest
+from contextlib import nullcontext, redirect_stderr
 from io import StringIO
 from pathlib import Path
-import unittest
 from unittest.mock import Mock, call, patch
-
 
 spec = importlib.util.spec_from_file_location(
     'signed_wg', Path(__file__).resolve().parents[1] / 'test-android-signed-wireguard.py')
@@ -32,7 +31,8 @@ class SignedWireGuardTest(unittest.TestCase):
         self.connection = (('55', 'tun1'), (21, 32))
         e.connection.side_effect = [(('55', 'tun1'), (20, 30)), self.connection, self.connection]
         e.stage.return_value = nullcontext('peer')
-        self.sample = dict(peerPid=8, rejected=0, http4=1, http6=1, udp4=1, udp6=1, dnsA=1, dnsAAAA=1)
+        self.sample = {'peerPid': 8, 'rejected': 0, 'http4': 1, 'http6': 1,
+                       'udp4': 1, 'udp6': 1, 'dnsA': 1, 'dnsAAAA': 1}
         e.transmit.return_value = e.counters.return_value = self.sample
         e.direct.return_value = b'nc: connect: Permission denied\n\nNC=1'
         e.stopped.return_value = True
@@ -101,7 +101,7 @@ class SignedWireGuardTest(unittest.TestCase):
         self.e.connection.side_effect = [(('55', 'tun1'), (1, 2)), self.connection, (('56', 'tun1'), (24, 34))]
         with self.assertRaisesRegex(Failure, 'during outage'):
             lab.run(self.args)
-        self.e.outage.assert_called_once_with('peer')
+        self.e.outage.assert_called_once_with('peer', require_first_http4=False)
         self.e.select.assert_not_called()
 
     def test_changed_boot_or_package_aborts_before_saf(self):
@@ -131,9 +131,35 @@ class SignedWireGuardTest(unittest.TestCase):
     def test_outage_and_return(self):
         self.args.outage = True
         lab.run(self.args)
-        self.e.outage.assert_called_once_with('peer')
+        self.e.outage.assert_called_once_with('peer', require_first_http4=False)
         self.e.select.assert_called_once_with('VelumLab')
         self.e.direct.assert_called_once()
+
+    def test_unexpected_error_does_not_expose_profile_material_on_stderr(self):
+        self.e.outage.side_effect = RuntimeError('private-test-marker')
+        output = StringIO()
+        with redirect_stderr(output), self.assertRaises(SystemExit) as failure:
+            lab.main(['--disposable-local', *OPTIONS, '--preview', '8', '--outage', '--require-first-http4'])
+        self.assertEqual(failure.exception.code, 1)
+        self.assertIn('FAIL RuntimeError', output.getvalue())
+        self.assertNotIn('private-test-marker', output.getvalue())
+
+    def test_strict_outage_propagates_first_request_failure_after_recovery(self):
+        args = lab.parser().parse_args(['--disposable-local', *OPTIONS, '--preview', '8',
+                                        '--outage', '--require-first-http4'])
+        self.e.outage.side_effect = Failure('first HTTP4 lost')
+        with self.assertRaisesRegex(Failure, 'first HTTP4 lost'):
+            lab.run(args)
+        self.e.outage.assert_called_once_with('peer', require_first_http4=True)
+        self.e.select.assert_not_called()
+        self.e.direct.assert_not_called()
+
+    def test_strict_without_outage_aborts_before_guest_access(self):
+        self.args.require_first_http4 = True
+        with self.assertRaisesRegex(Failure, 'requires --outage'):
+            lab.run(self.args)
+        self.e.guard.assert_not_called()
+        self.e.install.assert_not_called()
 
     def test_negative_probes_require_working_socks_on_both_sides(self):
         session = self.e.traffic.return_value
@@ -155,11 +181,11 @@ class SignedWireGuardTest(unittest.TestCase):
         process.poll.return_value = None
         process.returncode = 0
         e.adb.side_effect = [None, Failure('partial push')]
-        with patch.dict(module, shell=e.shell), patch.dict(module['LAB'], adb=e.adb), \
-                patch('subprocess.Popen', e.popen), patch.object(Path, 'is_file', return_value=True), \
-                patch.object(Path, 'exists', return_value=False), self.assertRaisesRegex(Failure, 'partial push'):
-            with stage(Path('tmp'), Path('core'), Path('probe'), e.check):
-                self.fail('unexpected successful staging')
+        with (patch.dict(module, shell=e.shell), patch.dict(module['LAB'], adb=e.adb),
+              patch('subprocess.Popen', e.popen), patch.object(Path, 'is_file', return_value=True),
+              patch.object(Path, 'exists', return_value=False), self.assertRaisesRegex(Failure, 'partial push'),
+              stage(Path('tmp'), Path('core'), Path('probe'), e.check)):
+            self.fail('unexpected successful staging')
         self.assertEqual([c.args[0] for c in e.shell.call_args_list if c.args[0].startswith('rm ')],
                          [f'rm -f {path} && test ! -e {path}' for path in (lab.WG['PROBE'], lab.WG['DOWNLOAD'])])
         self.assertEqual(e.check.call_count, 3)
