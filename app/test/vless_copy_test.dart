@@ -146,7 +146,21 @@ void main() {
     expect(client.profiles, hasLength(2));
     expect(client.profiles[client.selected], same(source));
     expect(client.running, isTrue);
+    // Saving a personal copy must not detach the source of a live tunnel.
+    await expectLater(
+      client.removeSubscription('fixture'),
+      throwsA(isA<FormatException>().having(
+        (error) => error.message,
+        'message',
+        'Сначала отключите VPN.',
+      )),
+    );
+    expect(client.profiles, hasLength(2));
+    expect(client.subscriptions.single.id, 'fixture');
+    expect(client.running, isTrue);
+    client.state = 'disconnected';
     await client.removeSubscription('fixture');
+    expect(client.subscriptions, isEmpty);
     expect(client.profiles.single.id, copy.id);
     expect(client.profiles.single.subscriptionId, isNull);
   });
