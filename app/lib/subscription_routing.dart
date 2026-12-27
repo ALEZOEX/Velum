@@ -98,8 +98,12 @@ class SubscriptionGeoQueue {
     final ids = subscriptionGeoIds(source);
     if (ids.isEmpty) return Future.value();
     _failures.remove(id);
-    final done = _tail.then((_) async {
-      bool stale() => _work[id]?.revision != revision || !_valid(id, revision);
+    // A reconnect or catalog reset may enqueue the very same revision again.
+    // A completion belonging to the old queue must not retire that new job.
+    late final Future<void> done;
+    done = _tail.then((_) async {
+      bool ownsJob() => identical(_work[id]?.done, done);
+      bool stale() => !ownsJob() || !_valid(id, revision);
       try {
         if (stale()) return;
         await load();
@@ -112,7 +116,7 @@ class SubscriptionGeoQueue {
         // trusted revision used by other profiles. The user's scheduled
         // update preference and explicit catalog actions are independent.
         bool shouldInstall(RouteDataset entry) =>
-            entry.canInstall && (!automatic || !entry.installed);
+            entry.canInstall && !entry.installed;
         final needed = pinned.values.where(shouldInstall);
         // A provider cannot turn automatic discovery into unbounded downloads.
         // Users may explicitly request larger sets through the same review.
@@ -168,7 +172,7 @@ class SubscriptionGeoQueue {
           );
         }
       } finally {
-        if (_work[id]?.revision == revision) {
+        if (ownsJob()) {
           _work.remove(id);
           changed();
         }

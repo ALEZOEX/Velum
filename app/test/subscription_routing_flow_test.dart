@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
+import 'package:velum/route_profiles.dart';
+import 'package:velum/subscription_routing.dart';
 
 import 'fixtures/expanded_subscription_http.dart';
 import 'fixtures/subscription_http.dart';
@@ -150,7 +152,7 @@ void main() {
     plain = base64.encode(utf8.encode(first.uri));
   });
 
-  test('automatic preparation preserves an installed trusted revision', () async {
+  test('automatic preparation and retry never update an installed revision', () async {
     installed.add(_geo.first);
     previous.add(_geo.first);
     reached = Completer<void>();
@@ -166,9 +168,52 @@ void main() {
     expect(client.settings['geoAutoUpdate'], isFalse);
     await accept();
     expect(previous, {_geo.first});
+    installed.remove(_geo.last);
     await finish();
-    expect(attempts.last, _geo.first);
-    expect(previous, isEmpty);
+    expect(attempts, [..._geo.skip(1), _geo.last]);
+    expect(previous, {_geo.first});
+  });
+
+  test('a cancelled job cannot discard a new retry for the very same rules', () async {
+    final sub = Subscription(
+      id: 'one',
+      title: 'Source',
+      url: 'https://test.invalid/source',
+      suggestedRouting: RouteProfile('Xray', 'rules', [
+        {'action': 'block', 'type': 'geosite', 'value': 'unknown'},
+      ]),
+    );
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final retry = Completer<void>();
+    var loads = 0;
+    final queue = SubscriptionGeoQueue(
+      current: (_) => sub,
+      entries: () => const [],
+      changed: () {},
+      load: ({String? install}) async {
+        expect(install, isNull);
+        if (++loads == 1) {
+          started.complete();
+          await release.future;
+          throw const FormatException('obsolete');
+        }
+        await retry.future;
+      },
+    );
+    final first = queue.prepare(sub, automatic: true);
+    await started.future;
+    queue.clear();
+    final next = queue.prepare(sub, automatic: false);
+    release.complete();
+    await first;
+    expect(queue.busy(sub.id), isTrue);
+    expect(queue.error(sub.id), isEmpty);
+    retry.complete();
+    await next;
+    expect(loads, 2);
+    expect(queue.busy(sub.id), isFalse);
+    expect(queue.error(sub.id), contains('каталоге'));
   });
 
   test('pasted feed auto-fetches only trusted IDs, uses rules only after consent for this source', () async {
