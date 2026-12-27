@@ -157,6 +157,7 @@ def files_for(target, bundle, binaries):
                  'docs/adr/0003-android-xray.md', 'docs/android-licenses.md',
                  'docs/adr/0004-dns-policy.md', 'docs/adr/0005-route-policy.md',
                  'docs/adr/0007-offline-geo.md', 'docs/adr/0008-android-updates.md',
+                 'docs/adr/0009-subscription-policy.md',
                  'docs/examples/routing/README.md',
                  'docs/examples/routing/ru-direct.json',
                  'docs/examples/routing/games-proxy-ru-direct.json',
