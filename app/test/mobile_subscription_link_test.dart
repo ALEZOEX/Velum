@@ -1,0 +1,128 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
+import 'package:velum/mobile_servers.dart';
+import 'package:velum/mobile_subscription_link.dart';
+
+void main() {
+  const channel = MethodChannel('velum/private_clipboard');
+  final url =
+      'https://Example.invalid/${'secret' * 100}?key=%2f+Ab&key=b#fragment';
+
+  Future<VelumClient> open(WidgetTester tester) async {
+    final client = VelumClient.android(
+      directory: Directory('unused'),
+      request: (_, _) => fail('Unexpected request'),
+    );
+    addTearDown(client.dispose);
+    client.subscriptions.add(
+      Subscription(id: 'a', title: 'Источник', url: url),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MobileSubscriptions(
+            client: client,
+            onImport: () => fail('Unexpected import'),
+          ),
+        ),
+      ),
+    );
+    final link = find.text('Ссылка подписки');
+    await tester.ensureVisible(link);
+    await tester.pumpAndSettle();
+    await tester.tap(link);
+    await tester.pumpAndSettle();
+    return client;
+  }
+
+  Future<void> tap(WidgetTester tester, String label) async {
+    final button = find.text(label);
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
+  void masked() {
+    expect(find.textContaining('secret', skipOffstage: false), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('secret')), findsNothing);
+  }
+
+  test('only HTTPS sources without credentials expose the action', () {
+    for (final value in [
+      'http://example.invalid',
+      'https://user@example.invalid',
+      'https:///path',
+      'local',
+    ]) {
+      expect(
+        hasSubscriptionLink(Subscription(id: 'a', title: '', url: value)),
+        isFalse,
+      );
+    }
+  });
+
+  testWidgets('mask on hide, background, reopen and source replacement', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final client = await open(tester);
+    masked();
+    await tap(tester, 'Показать');
+    expect(find.text(url), findsOneWidget);
+    expect(tester.getSize(find.text(url)).height, greaterThan(160));
+    await tap(tester, 'Скрыть');
+    masked();
+    await tap(tester, 'Показать');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    masked();
+    await tap(tester, 'Показать');
+    await tap(tester, 'Закрыть');
+    await tap(tester, 'Ссылка подписки');
+    masked();
+    await tap(tester, 'Показать');
+    client.subscriptions[0] = const Subscription(
+      id: 'a',
+      title: 'Источник',
+      url: 'https://example.invalid/secret2',
+    );
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    masked();
+    expect(find.text('Копировать ссылку'), findsNothing);
+  });
+
+  testWidgets('copy original only on request, fail closed on Android', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (calls.length > 1) {
+        throw PlatformException(code: 'error', message: url);
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await open(tester);
+    expect(calls, isEmpty);
+    expect(find.textContaining('буфера обмена'), findsOneWidget);
+    await tap(tester, 'Копировать ссылку');
+    expect(calls.single.method, 'copy');
+    expect(calls.single.arguments, url);
+    expect(find.text('Ссылка скопирована'), findsOneWidget);
+    masked();
+    await tap(tester, 'Копировать ссылку');
+    expect(find.text('Не удалось скопировать ссылку'), findsOneWidget);
+    masked();
+  });
+}
