@@ -77,6 +77,34 @@ def snapshot(selected, count):
     return rows, sub
 
 
+def wait_refreshed(rows, before):
+    # UIAutomator can omit a visible SnackBar. Its exact text and lifetime
+    # are covered by mobile_subscription_feedback_test.dart. On Android,
+    # require the whole card AND proof that the identical list was re-saved.
+    expected = {HTTPS['TITLE'], f'Серверы · {COUNT}', 'Обновить',
+                'Полный список Xray · только серверы', 'Формат ответа · JSON Xray',
+                f'Распознано записей в ответе провайдера · {COUNT}',
+                f'Импортировано {COUNT}. Пропущено дублей 0.'}
+    for nodes in X['app_screens'](timeout=60):
+        labels = [line for node in nodes for line in X['label_lines'](node)]
+        if not expected.issubset(labels) or not any(s.startswith('Обновлено ') for s in labels):
+            continue
+        require(labels.count(HTTPS['TITLE']) == 1
+                and sum(s.startswith('Серверы · ') for s in labels) == 1,
+                'Ambiguous full subscription card')
+        require('Последний успешный импорт' not in labels
+                and not any(s.startswith(('Обновление не', 'Подписка обновлена.')) and
+                            s != 'Подписка обновлена. JSON Xray' for s in labels),
+                'Unexpected refresh status')
+        refreshed, updated = snapshot(185, COUNT)
+        if updated['lastUpdated'] == before['lastUpdated']:
+            continue
+        require(refreshed == rows and updated == dict(before, lastUpdated=updated['lastUpdated']),
+                'Refresh changed the profiles or the provider')
+        return refreshed, updated
+    raise LAB['Failure']('No fresh full Xray card and committed refresh timestamp')
+
+
 def exercise(server, full):
     server.expected_path = '/velum'
     server.RequestHandlerClass = Provider
@@ -129,12 +157,10 @@ def exercise(server, full):
     consumed(server)
     server.steps.append(full)
     HTTPS['refresh']('South186', COUNT)
-    HTTPS['wait_subscription'](COUNT, notice='Подписка обновлена. JSON Xray')
+    verified = wait_refreshed(rows, sub)
     consumed(server)
     HTTPS['home']('South186')
-    refreshed, updated = snapshot(185, COUNT)
-    require(refreshed == rows and updated['id'] == sub['id']
-            and updated['lastUpdated'] != sub['lastUpdated'], 'Refresh lost rows or stale metadata')
+    require(snapshot(185, COUNT) == verified, 'Refresh changed on returning home')
     UPGRADE['guard'](installed=True)
 
 

@@ -40,8 +40,14 @@ class FullTests(unittest.TestCase):
         before = ([1, 2, 3, 4], dict(id='fixture', lastUpdated=1))
         saved = (list(range(1, 188)), dict(id='fixture', lastUpdated=2, fullXray=True))
         updated = (saved[0], dict(saved[1], lastUpdated=3))
-        self.states = [before, before, saved, saved, saved, updated]
+        self.states = [before, before, saved, saved, saved, updated, updated]
         self.enterContext(patch.dict(lab.HTTPS, snapshot=Mock(side_effect=self.states)))
+        self.card = [lab.HTTPS['TITLE'], 'Серверы · 187', 'Обновить',
+                     'Полный список Xray · только серверы', 'Формат ответа · JSON Xray',
+                     'Распознано записей в ответе провайдера · 187',
+                     'Импортировано 187. Пропущено дублей 0.', 'Обновлено 27.12 12:00']
+        self.screens = Mock(return_value=[self.card])
+        self.enterContext(patch.dict(lab.X, app_screens=self.screens, label_lines=lambda line: [line]))
 
     def request(self, path):
         self.paths.append(path)
@@ -92,7 +98,7 @@ class FullTests(unittest.TestCase):
         self.assertEqual(self.paths, ['/velum', '/velum?format=xray', '/velum?format=xray'])
         self.assertEqual(self.bodies, [self.first[1], self.full[1], self.full[1]])
         self.assertEqual(lab.HTTPS['snapshot'].call_args_list,
-                         [call(0, 4)] * 2 + [call(0, 187)] + [call(185, 187)] * 3)
+                         [call(0, 4)] * 2 + [call(0, 187)] + [call(185, 187)] * 4)
         lab.UPGRADE['launch'].assert_called_once_with('South186')
         self.shell.assert_any_call('input text front186.invalid && input keyevent ENTER')
         actions = [c.args[0] if isinstance(c.args[0], str) else c.args[0].get('label')
@@ -117,9 +123,28 @@ class FullTests(unittest.TestCase):
         with self.assertRaisesRegex(Failure, 'request sequence'):
             lab.exercise(self.server, self.full)
 
+    def test_fresh_card_cannot_hide_a_duplicate_stale_or_failed_result(self):
+        for extra in ('Серверы · 4', 'VelumLab', 'Последний успешный импорт',
+                      'Обновление не подтверждено.', 'Подписка обновлена. Ссылки'):
+            self.screens.return_value = [self.card + [extra]]
+            with self.subTest(extra=extra), self.assertRaises(Failure):
+                lab.wait_refreshed(*self.states[2])
+        for missing in self.card:
+            self.screens.return_value = [[v for v in self.card if v != missing]]
+            with self.subTest(missing=missing), self.assertRaises(Failure):
+                lab.wait_refreshed(*self.states[2])
+        lab.HTTPS['snapshot'].assert_not_called()
+
+    def test_visible_old_summary_is_not_a_completed_refresh(self):
+        self.screens.return_value = [self.card, self.card + ['Подписка обновлена. JSON Xray']]
+        saved, updated = self.states[2], self.states[-1]
+        lab.HTTPS['snapshot'].side_effect = [saved, updated]
+        self.assertEqual(lab.wait_refreshed(*saved), updated)
+        self.assertEqual(lab.HTTPS['snapshot'].call_count, 2)
+
     def test_preview_write_lost_flag_and_stale_refresh_fail(self):
         for index, key, value in ((1, 'fullXray', True), (4, 'fullXray', False),
-                                  (5, 'lastUpdated', 2)):
+                                  (5, 'lastUpdated', 2), (5, 'userAgent', 'changed'), (6, 'lastUpdated', 2)):
             with self.subTest(index=index):
                 states = deepcopy(self.states)
                 rows, sub = states[index]
