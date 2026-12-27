@@ -1,0 +1,245 @@
+"""Destructive test of the packaged helper via real pkexec, only in the NIC-less VM."""
+import errno
+import http.client
+import platform
+import json
+import os
+from pathlib import Path
+import pty
+import pwd
+import re
+import runpy
+import secrets
+import select
+import stat
+import subprocess
+import termios
+import time
+from types import SimpleNamespace
+
+
+ACTION = 'app.velum.service.control'
+BOOTSTRAP = 'org.freedesktop.policykit.exec'
+PKEXEC = Path('/usr/bin/pkexec')
+USER = 'velumtest'
+ENV = {'LC_ALL': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'TERM': 'dumb'}
+
+
+def trusted(path, executable=True):
+    for part in (*reversed(path.parents), path):
+        info = part.lstat()
+        assert info.st_uid == 0 and not info.st_mode & 0o022, 'Unsafe guest path'
+        if part == path:
+            assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            assert not executable or info.st_mode & 0o111
+        else:
+            assert stat.S_ISDIR(info.st_mode)
+
+
+def admin_choice(prompt):
+    # A cloud image may also have an administrator created by cloud-init.
+    choices = re.findall(rb'^\s*(\d+)\.\s+(?:.*\()?' + USER.encode() + rb'\)?\s*$', prompt, re.M)
+    if len(choices) != 1:
+        raise RuntimeError('Expected exactly one disposable administrator')
+    return choices[0]
+
+
+def dialogue(fd, action, password):
+    # Never relay terminal contents (including PAM output) to the serial log.
+    deadline = time.monotonic() + 50
+    output = b''
+    selected = sent = False
+    while True:
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            raise RuntimeError('Timed out waiting for pkexec')
+        try:
+            block = os.read(fd, 4096)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            break
+        if not block:
+            break
+        output += block
+        if len(output) > 65536 or time.monotonic() >= deadline:
+            raise RuntimeError('Unexpected pkexec output or duration')
+        if password is None:
+            continue
+        prompt = re.sub(rb'\x1b\[[0-9;]*m', b'', output).replace(b'\r', b'')
+        if not selected and b'Choose identity to authenticate as' in prompt:
+            os.write(fd, admin_choice(prompt) + b'\n')
+            selected = True
+        if not sent and prompt.rstrip().endswith(b'Password:'):
+            if (b'==== AUTHENTICATING FOR ' + action.encode() + b' ====' not in prompt
+                    or not (selected or re.search(rb'Authenticating as: (?:.*\()?velumtest\)?\s*$', prompt, re.M))
+                    or termios.tcgetattr(fd)[3] & termios.ECHO):
+                raise RuntimeError('Unexpected Polkit action, identity or echo mode')
+            os.write(fd, password + b'\n')
+            sent = True
+    if password is None:
+        # Only log a fixed diagnostic category. The raw text can contain
+        # details from the privileged helper if authorization was cached.
+        if b'Not authorized' in output:
+            return 'not-authorized'
+        if b'No authentication agent found' in output:
+            return 'no-agent'
+        return 'unexpected-output' if output else 'empty-output'
+    if not sent or b'AUTHENTICATION COMPLETE' not in output:
+        raise RuntimeError('No successful interactive authentication')
+
+
+def invoke(user, command, action, password=None):
+    """Keep an ordinary parent process alive as the Polkit subject for each request."""
+    assert user.pw_uid != 0 and user.pw_name == USER
+    trusted(command[0])
+    trusted(command[0].parent / 'linux_service_installer.py')
+    print('VM pkexec:', action, 'interactive' if password else 'no agent',
+          command[1] if action == ACTION else 'bootstrap', flush=True)
+    args = [PKEXEC]
+    if password is None:
+        args.append('--disable-internal-agent')
+    args.extend(command)
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            os.chdir('/')
+            os.initgroups(USER, user.pw_gid)
+            os.setgid(user.pw_gid)
+            os.setuid(user.pw_uid)
+            # Replace the forked interpreter before invoking pkexec. No password,
+            # token contents, PKEXEC_UID or caller-supplied PATH in argv or env.
+            os.execve('/usr/bin/python3', [
+                'python3', '-I', '-c', 'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))',
+                *args], {**ENV, 'HOME': user.pw_dir, 'USER': USER})
+        finally:
+            os._exit(125)
+    try:
+        diagnostic = dialogue(fd, action, password)
+    finally:
+        os.close(fd)
+        _, status = os.waitpid(pid, 0)
+    code = os.waitstatus_to_exitcode(status)
+    if password is None:
+        print('VM pkexec without agent:', diagnostic, 'exit', code, flush=True)
+        assert diagnostic in ('not-authorized', 'no-agent'), 'Missing Polkit denial'
+        assert code == 127
+    else:
+        assert code == 0, f'Unexpected pkexec exit {code}'
+    return code
+
+
+def check_service(vm, user, token):
+    installed = vm.CONFIG / 'token'
+    assert stat.S_IMODE(installed.lstat().st_mode) == 0o600
+    trusted(installed, executable=False)
+    assert installed.read_bytes() == token + b'\n'
+    assert json.loads((vm.BASE / 'manifest.json').read_text())['gui_uid'] == user.pw_uid
+    assert vm.run('systemctl', 'is-active', 'velum.service') == 'active'
+    assert vm.run('systemctl', 'show', '-p', 'FragmentPath', '--value', 'velum.service') == str(vm.UNIT)
+
+    # A direct loopback connection cannot follow redirects or use a proxy.
+    def status(value):
+        client = http.client.HTTPConnection('127.0.0.1', 27841, timeout=3)
+        try:
+            client.request('GET', '/v1/status', headers={'Authorization': 'Bearer ' + value.decode('ascii')})
+            response = client.getresponse()
+            if response.status == 200:
+                state = json.load(response)
+                assert state['serviceMode'] == 'systemd' and state['state'] == 'disconnected'
+                assert state['tunAllowed'] and state['xrayAvailable']
+            return response.status
+        finally:
+            client.close()
+
+    vm.wait(lambda: status(token) == 200)
+    rejected = status(b'0' * 64)
+    assert rejected == 401
+    assert {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}
+    return rejected
+
+
+def test_polkit(vm):
+    vm.require_disposable_vm()
+    release = platform.freedesktop_os_release()
+    assert release['ID'] == 'debian' and release['VERSION_ID'] == '13'
+    deb = vm.BUNDLE.parent / 'polkit-debs/pkexec.deb'
+    version = vm.run('dpkg-deb', '-f', deb, 'Version')
+    assert vm.run('dpkg-query', '-W', '-f=${Version}', 'polkitd') == version
+    vm.run('dpkg', '--install', deb)
+    trusted(PKEXEC)
+    assert PKEXEC.stat().st_mode & stat.S_ISUID
+    bundle = vm.unpack_package(vm.BUNDLE / 'velum-linux-x64.tar.gz')
+    vm.run('useradd', '--create-home', '--groups', 'sudo', USER)
+    user = pwd.getpwnam(USER)
+    password = secrets.token_hex(24).encode()
+    subprocess.run(['/usr/sbin/chpasswd'], input=USER.encode() + b':' + password + b'\n',
+                   env=ENV, capture_output=True, check=True, timeout=15)
+    as_user = ['/usr/sbin/runuser', '-u', USER, '--', '/usr/bin/python3', '-I']
+    trusted(bundle / 'scripts/init-client.py', executable=False)
+    vm.run(*as_user, bundle / 'scripts/init-client.py')
+    original = Path(user.pw_dir) / '.config/velum/token'
+
+    def read_user_token():
+        # Read the GUI file as its owner, never as the privileged harness.
+        data = subprocess.run([*as_user, '-c', 'import sys; print(open(sys.argv[1]).read().strip())', original],
+                              capture_output=True, timeout=5, check=True).stdout.strip()
+        assert re.fullmatch(b'[0-9a-f]{64}', data)
+        return data
+
+    token = read_user_token()
+    passed = []
+    helper = vm.BASE / 'velum-service-control'
+    options = ['--token-file', original]
+    invoke(user, [bundle / 'scripts/install-linux-service.sh', *options], BOOTSTRAP, password)
+    for installed, source in [(helper, bundle / 'packaging/linux/velum-service-control'),
+                              (vm.POLICY, bundle / 'packaging/linux/app.velum.service.policy'),
+                              (vm.BASE / 'linux_service_installer.py', bundle / 'scripts/linux_service_installer.py')]:
+        trusted(installed, executable=installed != vm.POLICY)
+        assert installed.read_bytes() == source.read_bytes()
+    vm.wait(lambda: ACTION in vm.run('pkaction', check=False).splitlines())
+    check_service(vm, user, token)
+    passed.append('bootstrap-pkexec')
+
+    before = vm.invocation()
+    try:
+        denied = invoke(user, [helper, 'restart'], ACTION)
+    finally:
+        unchanged = vm.invocation() == before
+        print('VM service unchanged without agent:', unchanged, flush=True)
+    assert unchanged
+    check_service(vm, user, token)
+    passed.append('installed-restart-denied-without-agent')
+    invoke(user, [helper, 'restart'], ACTION, password)
+    assert vm.invocation() != before
+    check_service(vm, user, token)
+    passed.append('installed-restart-authenticated')
+
+    before = vm.invocation()
+    invoke(user, [helper, 'install', *options], ACTION, password)
+    assert vm.invocation() != before
+    rejected = check_service(vm, user, token)
+    passed.append('installed-reinstall-authenticated')
+    invoke(user, [helper, 'uninstall'], ACTION, password)
+    assert not any(path.exists() or path.is_symlink() for path in (vm.BASE, vm.CONFIG, vm.UNIT, vm.POLICY))
+    assert read_user_token() == token
+    passed.append('installed-uninstall-preserves-user-token')
+    return dict(mode='polkit-package', pkexec='real', agent='text', action=ACTION, xray=True,
+                passed=passed, deniedExit=denied, invalidTokenStatus=rejected)
+
+
+if __name__ == '__main__':
+    if (not __debug__ or os.geteuid() != 0 or os.environ.get('VELUM_DISPOSABLE_VM') != '1'
+            or Path(__file__).resolve() != Path('/mnt/velum-f2/polkit-qa.py')):
+        raise SystemExit('Run only via the disposable VM wrapper')
+    vm = SimpleNamespace(**runpy.run_path('/mnt/velum-f2/recovery.py'))
+    try:
+        result = test_polkit(vm)
+    except Exception as error:
+        # Keep terminal output, subprocess data and exception details out of the log.
+        trace = error.__traceback__
+        while trace.tb_next:
+            trace = trace.tb_next
+        print('VELUM_SYSTEMD_RESULT:' + json.dumps(dict(success=False, error=type(error).__name__,
+                                                       line=trace.tb_lineno)), flush=True)
+        raise SystemExit(1)
+    print('VELUM_SYSTEMD_RESULT:' + json.dumps(dict(success=True, **result)), flush=True)
