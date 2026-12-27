@@ -10,6 +10,7 @@ import 'client.dart';
 import 'desktop_qr.dart';
 import 'import_preview.dart';
 import 'imports.dart' show XrayServerFile, unwrapImport;
+import 'mobile_private_screen.dart';
 import 'mobile_qr_import.dart';
 import 'mobile_subscription_routing.dart';
 import 'profile_file.dart';
@@ -23,7 +24,10 @@ Future<bool?> showArenaImport(
 }) => showDialog<bool>(
   context: context,
   barrierColor: Colors.black.withValues(alpha: .75),
-  builder: (_) => ArenaImport(client: client, scan: scan),
+  builder: (_) {
+    final dialog = ArenaImport(client: client, scan: scan);
+    return client.androidVpn ? mobilePrivateScreen(dialog) : dialog;
+  },
 );
 
 class ArenaImport extends StatefulWidget {

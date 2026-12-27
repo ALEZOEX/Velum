@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'mobile_private_screen.dart';
+
 /// Loads the profile only after consent and forgets the code when covered.
 class ProfileQrDialog extends StatefulWidget {
   const ProfileQrDialog({
@@ -110,7 +112,7 @@ class _ProfileQrDialogState extends State<ProfileQrDialog> {
     if (qr == null) {
       return widget.prompt(context, error == null ? reveal : null, error);
     }
-    return PopScope(
+    final dialog = PopScope(
       onPopInvokedWithResult: (popped, _) {
         // The route stays mounted during the exit animation, including Back.
         if (popped && code != null) setState(() => code = null);
@@ -140,5 +142,6 @@ class _ProfileQrDialogState extends State<ProfileQrDialog> {
         ),
       ),
     );
+    return mobilePrivateScreen(dialog);
   }
 }

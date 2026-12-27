@@ -11,6 +11,7 @@ import android.os.PersistableBundle
 import android.content.Intent
 import android.net.VpnService
 import android.provider.Settings
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -24,6 +25,11 @@ class MainActivity : FlutterActivity() {
     private var geoImports: NativeRequests? = null
     private var configRequests: NativeRequests? = null
     private var apps: MethodChannel? = null
+    private var privateScreen: MethodChannel? = null
+    private var protectedContent = false
+    private var ownsSecureFlag = false
+    private var resumed = false
+    private var screenRevision = 0
     private var clipboard: MethodChannel? = null
     private var channel: MethodChannel? = null
 
@@ -39,6 +45,24 @@ class MainActivity : FlutterActivity() {
         configRequests = wireGuard
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         val context = applicationContext
+        privateScreen = MethodChannel(messenger, "velum/private_screen").apply {
+            setMethodCallHandler { call, result ->
+                val enabled = call.arguments as? Boolean
+                if (call.method != "protect" || enabled == null) {
+                    result.notImplemented()
+                } else {
+                    screenRevision++
+                    protectedContent = enabled
+                    val flag = WindowManager.LayoutParams.FLAG_SECURE
+                    if (enabled && (window.attributes.flags and flag) == 0) {
+                        window.addFlags(flag)
+                        ownsSecureFlag = true
+                    }
+                    if (!enabled) releaseScreen()
+                    result.success(true)
+                }
+            }
+        }
         clipboard = MethodChannel(messenger, "velum/private_clipboard").apply {
             setMethodCallHandler { call, result ->
                 val url = call.arguments as? String
@@ -236,12 +260,30 @@ class MainActivity : FlutterActivity() {
         } else reply.error("permission_denied", null, null)
     }
 
+    // Keep the last sensitive surface protected while Android takes the task
+    // snapshot. Give Flutter a frame to replace it before clearing the flag.
+    private fun releaseScreen() {
+        if (!resumed || protectedContent || !ownsSecureFlag) return
+        val revision = ++screenRevision
+        window.decorView.postOnAnimation {
+            window.decorView.postOnAnimation {
+                if (revision == screenRevision && resumed && !protectedContent && ownsSecureFlag) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    ownsSecureFlag = false
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        resumed = true
+        releaseScreen()
         updates?.foreground = true
     }
 
     override fun onPause() {
+        resumed = false
         channel?.let { VelumVpnService.cancelCheck(it) }
         updates?.foreground = false
         super.onPause()
@@ -264,6 +306,9 @@ class MainActivity : FlutterActivity() {
         geoImports = null
         apps?.setMethodCallHandler(null)
         apps = null
+        privateScreen?.setMethodCallHandler(null)
+        privateScreen = null
+        screenRevision++
         clipboard?.setMethodCallHandler(null)
         clipboard = null
         channel?.setMethodCallHandler(null)
