@@ -93,6 +93,8 @@ String stableId(String value) {
   return hash.toRadixString(16).padLeft(16, '0');
 }
 
+enum _ProbeTransport { tcp, udp, malformed }
+
 class Profile {
   const Profile(
     this.uri,
@@ -135,23 +137,35 @@ class Profile {
   bool get wireGuard => uri.startsWith('wireguard://');
   // A full subscription may repaint once per completed probe. Cache by
   // immutable row so replaced credentials are never retained by this lookup.
-  static final _tcpSupport = Expando<bool>();
-  bool get tcpProbeSupported => _tcpSupport[this] ??= _supportsTcp();
+  static final _probeTypes = Expando<_ProbeTransport>();
+  _ProbeTransport get _probeType => _probeTypes[this] ??= _transport();
+  bool get tcpProbeSupported => _probeType == _ProbeTransport.tcp;
+  bool get proxyCheckSupported =>
+      !wireGuard && _probeType != _ProbeTransport.malformed;
 
-  bool _supportsTcp() {
-    final parsed = Uri.parse(uri);
+  _ProbeTransport _transport() {
+    final parsed = Uri.tryParse(uri);
+    if (parsed == null) return _ProbeTransport.malformed;
     if (const {'wireguard', 'hy2', 'hysteria2'}.contains(parsed.scheme)) {
-      return false;
+      return _ProbeTransport.udp;
     }
-    if (parsed.scheme != 'vless') return true;
+    if (parsed.scheme != 'vless') return _ProbeTransport.tcp;
     // Match XHTTPProfile.Network. Only a single TLS ALPN h3 uses QUIC.
-    final fields = parsed.queryParametersAll;
-    if (fields.values.any((values) => values.length > 1)) return false;
-    final type = fields['type']?.first;
-    return !((type == 'xhttp' || type == 'splithttp') &&
-        fields['security']?.first == 'tls' &&
-        fields['alpn']?.first == 'h3');
+    try {
+      final fields = parsed.queryParametersAll;
+      if (fields.values.any((values) => values.length > 1)) {
+        return _ProbeTransport.malformed;
+      }
+      final type = fields['type']?.first;
+      final quic = (type == 'xhttp' || type == 'splithttp') &&
+          fields['security']?.first == 'tls' &&
+          fields['alpn']?.first == 'h3';
+      return quic ? _ProbeTransport.udp : _ProbeTransport.tcp;
+    } on FormatException {
+      return _ProbeTransport.malformed;
+    }
   }
+
   String get protocol {
     final scheme = Uri.parse(uri).scheme;
     return (scheme == 'hy2' ? 'hysteria2' : scheme).toUpperCase();

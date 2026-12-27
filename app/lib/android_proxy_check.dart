@@ -71,7 +71,7 @@ extension AndroidProxyCheck on VelumClient {
     }
 
     if (!current()) return null;
-    if (profile.wireGuard) throw UnsupportedError('proxyCheck');
+    if (!profile.proxyCheckSupported) throw UnsupportedError('proxyCheck');
     final job = _androidCheck = _AndroidCheck(owner);
     int? measured;
     var unsupported = false;

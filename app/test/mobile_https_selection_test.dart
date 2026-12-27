@@ -76,6 +76,30 @@ void main() {
     );
   }
 
+  test('XHTTP H3 can win without TCP, ambiguous transport cannot', () async {
+    const h3 = Profile(
+      'vless://test@quic.invalid:443?type=xhttp&security=tls&alpn=h3',
+      'HTTP/3',
+    );
+    const ambiguous = Profile(
+      'vless://test@other.invalid:443?type=xhttp&type=ws&security=tls&alpn=h3',
+      'Ambiguous',
+    );
+    final checked = <Profile>[];
+    final result = await selectMobileHttps(
+      candidates: [ambiguous, h3],
+      selected: null,
+      tcpMs: (_) => fail('A TCP probe cannot qualify a QUIC connection'),
+      cancelled: () => false,
+      measure: (p) async {
+        checked.add(p);
+        return 12;
+      },
+    );
+    expect(checked, [h3]);
+    expect(result?.profile, h3);
+  });
+
   test('ignore WireGuard and stale TCP results, allow UDP alone', () async {
     const udp = Profile('hy2://fake@s0.invalid:443', 'UDP');
     final stale = rows.first.copyWith(latencyMs: 1);

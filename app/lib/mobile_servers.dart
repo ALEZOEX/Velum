@@ -552,7 +552,7 @@ class _MobileServersState extends State<MobileServers> {
 
   List<Profile> autoTargets(Subscription source) => client
       .providerAutoCandidates(source)
-      .where((p) => p.subscriptionId == source.id && !p.wireGuard)
+      .where((p) => p.subscriptionId == source.id && p.proxyCheckSupported)
       .toList();
 
   bool canMeasure(Subscription source) =>

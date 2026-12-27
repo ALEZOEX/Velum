@@ -162,7 +162,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     if (busy ||
         profile == null ||
         !activeEndpoint ||
-        (https ? profile.wireGuard : !profile.tcpProbeSupported)) {
+        (https ? !profile.proxyCheckSupported : !profile.tcpProbeSupported)) {
       return;
     }
     final request = Object();
@@ -227,7 +227,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       final mode = await chooseMobileCheck(
         context,
         tcp: probes.count(targets) > 0,
-        https: targets.any((p) => !p.wireGuard),
+        https: targets.any((p) => p.proxyCheckSupported),
       );
       asking = false;
       if (!mounted) return;
@@ -423,7 +423,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                     ? () => measure(auto: false)
                     : null,
               ),
-              if (activeEndpoint && !profile.wireGuard)
+              if (activeEndpoint && profile.proxyCheckSupported)
                 action(
                   'Проверить HTTPS',
                   'Shield',

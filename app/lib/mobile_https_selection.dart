@@ -60,8 +60,8 @@ List<Profile> _shortlist(
 ) {
   final ranked = <({Profile profile, int? ms, int index})>[];
   for (final (index, profile) in candidates.toSet().indexed) {
-    if (profile.wireGuard) continue;
-    final udp = profile.protocol == 'HYSTERIA2';
+    if (!profile.proxyCheckSupported) continue;
+    final udp = !profile.tcpProbeSupported;
     final ms = udp ? null : tcpMs(profile);
     if (!udp && (ms == null || ms < 0)) continue;
     ranked.add((profile: profile, ms: ms, index: index));
