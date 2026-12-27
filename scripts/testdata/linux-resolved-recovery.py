@@ -657,10 +657,191 @@ def foreign_routes(vm, *, install=False):
     return rows
 
 
+def failover_monitors(vm, lab):
+    # All counters run after Guard, including during both carrier transitions.
+    for chain, interface, match in (
+            ('directData', '{ ' + lab.UPLINK + ', ' + lab.REPLACEMENT + ' }',
+             ['meta', 'l4proto', '{ tcp, udp }', 'th', 'dport', '{ 8080, 8081 }']),
+            ('primaryWG', lab.UPLINK, ['udp', 'dport', '51820']),
+            ('backupWG', lab.REPLACEMENT, ['udp', 'dport', '51820']),
+            ('outageIPv4', 'velum0', ['ip', 'daddr', '10.77.0.1', 'udp', 'dport', '8081']),
+            ('outageIPv6', 'velum0', ['ip6', 'daddr', 'fd20::1', 'udp', 'dport', '8081'])):
+        vm.run('nft', 'add', 'chain', 'inet', 'dns_probe', chain, '{ type filter hook output priority 50; }')
+        vm.run('nft', 'add', 'rule', 'inet', 'dns_probe', chain, 'oifname', interface, *match, 'counter')
+
+
+def check_egress(vm, baseline, phase):
+    observed = counts(vm)
+    changed = {key: observed[key] - baseline[key] for key in ('wire', 'directData', 'backupWG')}
+    if any(changed.values()):
+        raise RuntimeError(f'Physical egress during {phase}: {changed}')
+    return dict(directDNS=changed['wire'], directData=changed['directData'], backupWG=changed['backupWG'])
+
+
+def switch_carrier(vm, lab, *, backup):
+    # Only move the peer ends. No nmcli activation, VPN reconnect or Guard update.
+    old, new = ('peer0', 'peer1') if backup else ('peer1', 'peer0')
+    source, target = (lab.UPLINK, lab.REPLACEMENT) if backup else (lab.REPLACEMENT, lab.UPLINK)
+    gateway, dns, stale = ((lab.BACKUP_DNS, lab.RENEWED_BACKUP_DNS, lab.ENDPOINTS[1]) if backup else
+                           (GLOBAL, lab.ENDPOINTS[1], lab.RENEWED_BACKUP_DNS))
+    peer = ('ip', '-n', lab.PEER)
+    vm.run(*peer, 'link', 'set', old, 'down')
+    vm.run(*peer, 'link', 'set', new, 'up')
+    vm.run(*peer, '-6', 'addr', 'replace', ('fd00:19::2' if backup else SPLIT) + '/64', 'dev', new, 'nodad')
+
+    def switched():
+        device, = json.loads(vm.run('ip', '-j', 'link', 'show', 'dev', source))
+        if device['ifname'] != source or 'LOWER_UP' in device['flags']:
+            return False
+        for family in ('-4', '-6'):
+            routes = json.loads(vm.run('ip', '-j', family, 'route', 'show', 'table', 'main', 'default'))
+            if len(routes) != 1 or routes[0]['dev'] != target or 'linkdown' in routes[0].get('flags', []):
+                return False
+        return vm.run('nmcli', '-g', 'GENERAL.STATE', 'device', 'show', target).partition(' ')[0] == '100'
+
+    try:
+        vm.wait(switched)
+    except RuntimeError as error:
+        state = vm.run('nmcli', '-g', 'GENERAL.STATE', 'device', 'show', target, check=False)
+        defaults = [vm.run('ip', family, 'route', 'show', 'table', 'main', 'default')
+                    for family in ('-4', '-6')]
+        raise RuntimeError(f'No dual-stack fallback from {source} to {target}, NM {state}, defaults {defaults}') from error
+    check_nm(vm, target, dns, stale)
+    return check_dhcp(vm, lab, target, gateway, dns)
+
+
+def outage_data(vm):
+    evidence = {}
+    for family, address, key in ((socket.AF_INET, '10.77.0.1', 'outageIPv4'),
+                                 (socket.AF_INET6, 'fd20::1', 'outageIPv6')):
+        before = counts(vm)[key]
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(2)
+            sock.connect((address, 8081))
+            sock.send(b'/' + secrets.token_hex(16).encode())
+            try:
+                sock.recv(200)
+            except TimeoutError:
+                pass
+            else:
+                raise RuntimeError(f'Unexpected reply via backup for {address}')
+        evidence[key] = counts(vm)[key] - before
+        assert evidence[key] > 0, f'No TUN attempt for {address}'
+    return evidence
+
+
+def network_failover(vm, lab, profile, api, guard, ready, foreign, evidence):
+    results = []
+    primary = lab.UPLINK
+    dns = lab.ENDPOINTS[1]
+    failover_monitors(vm, lab)
+    nft = vm.run('nft', '-jan', 'list', 'table', 'inet', 'other_vpn')
+
+    def policy():
+        # NM may regenerate addresses on reactivation. Compare routing policy
+        # and the TUN table separately from those legitimate route changes.
+        rows = []
+        for family in ('-4', '-6'):
+            rows.append(vm.run('ip', '-j', '-N', family, 'rule', 'show'))
+            routes = json.loads(vm.run('ip', '-j', '-N', family, 'route', 'show', 'table', 'all'))
+            rows.append([route for route in routes if str(route.get('table')) == '27841'])
+        return rows
+
+    def intact():
+        assert foreign_routes(vm) == foreign
+        assert vm.run('nft', '-jan', 'list', 'table', 'inet', 'other_vpn') == nft
+
+    def traffic(tunnel):
+        for address, origin in ([('10.77.0.1', WG), ('fd20::1', '::1')] if tunnel else
+                                [(GLOBAL, GLOBAL), (SPLIT, SPLIT)]):
+            print('FAILOVER HTTP and UDP', address, flush=True)
+            lab.proof(address, origin)
+        lookup(vm, False, WG if tunnel else dns)
+
+    def connected():
+        check_split_guard(guard, primary, index)
+        check_tun(vm, True)
+        assert vm.invocation() == invocation and api('status')['state'] == 'running'
+        intact()
+
+    def protected(phase):
+        connected()
+        before = counts(vm)
+        try:
+            traffic(True)
+        finally:
+            check_egress(vm, baseline, phase)
+        after = counts(vm)
+        evidence[phase + 'WG'] = after['primaryWG'] - before['primaryWG']
+        evidence[phase + 'TunnelDNS'] = after['tunnel'] - before['tunnel']
+        assert evidence[phase + 'WG'] > 0 and evidence[phase + 'TunnelDNS'] >= 2, phase
+
+    for link in (primary, lab.REPLACEMENT):
+        vm.run('nmcli', 'connection', 'modify', link, 'connection.autoconnect', 'yes')
+        vm.run('nmcli', 'device', 'set', link, 'autoconnect', 'yes')
+    traffic(False)
+    original_policy = policy()
+    assert counts(vm)['directData'] >= 4, 'Physical HTTP/UDP monitor did not observe both controls'
+    results.append('primary-dhcp-http-udp-ipv4-ipv6-a-aaaa')
+    assert guard('enable', '--confirm-network-lock', '--interface', primary, '--protocol',
+                 'udp', '--endpoint', GLOBAL, '--port', '51820')['state'] == 'locked'
+    baseline = counts(vm)
+    lab.connect(api, profile, GLOBAL)
+    assert guard('allow-tun')['tunPresent']
+    index, invocation = socket.if_nametoindex('velum0'), vm.invocation()
+    protected('primary')
+    results.append('locked-wireguard-http-udp-ipv4-ipv6-a-aaaa')
+
+    print('FAILOVER primary carrier lost, waiting for backup DHCP', flush=True)
+    try:
+        evidence['dhcpLeases'].append(switch_carrier(vm, lab, backup=True))
+        connected()
+        lab.blocked(GLOBAL, link=lab.REPLACEMENT, hosts=(GLOBAL, 'fd00:19::2'))
+        evidence.update(outage_data(vm))
+        before = counts(vm)['tunnel']
+        lookup(vm, False, None, blocked='tunnel')
+        evidence['outageTunnelDNS'] = counts(vm)['tunnel'] - before
+    finally:
+        check_egress(vm, baseline, 'backup')
+    results.append('backup-dhcp-defaults-guard-blocks-data-and-dns')
+
+    print('FAILOVER primary carrier restored, waiting for automatic recovery', flush=True)
+    try:
+        evidence['dhcpLeases'].append(switch_carrier(vm, lab, backup=False))
+    finally:
+        check_egress(vm, baseline, 'return to primary')
+    protected('recovered')
+    results.append('primary-dhcp-same-tunnel-http-udp-ipv4-ipv6-a-aaaa')
+    assert api('disconnect', {})['state'] == 'disconnected'
+    vm.wait(lambda: not vm.TUN.exists() and ready())
+    assert not list(vm.RUNTIME.glob('net-*/journal.json'))
+    assert policy() == original_policy
+    check_tun(vm, False)
+    check_split_guard(guard, primary, None)
+    check_nm(vm, primary, dns, lab.RENEWED_BACKUP_DNS)
+    lab.blocked()
+    before = counts(vm)['attempt']
+    lookup(vm, False, None, blocked='attempt')
+    evidence['blockedDNS'] = counts(vm)['attempt'] - before
+    evidence.update(check_egress(vm, baseline, 'disconnect'))
+    results.append('disconnected-still-locked')
+    assert guard('disable')['state'] == guard('status')['state'] == 'disabled'
+    traffic(False)
+    evidence['restoredDNS'] = counts(vm)['wire'] - baseline['wire']
+    results.append('unlocked-primary-http-udp-ipv4-ipv6-a-aaaa')
+    intact()
+    results.append('foreign-routes-rules-and-firewall-intact')
+    return dict(mode='network-manager-failover', passed=results, xray=True, **evidence)
+
+
 def network_manager(vm, lab, bundle):
     # test_resolved has checked the disposable image, read-only seed and loopback-only namespace.
     dhcp = (ROOT / 'nm-dhcp').is_file()
+    failover = (ROOT / 'nm-failover').is_file()
+    assert not failover or dhcp
     lab.setup(vm, managed=True)
+    if failover:
+        vm.run('ip', '-n', lab.PEER, 'link', 'set', 'peer1', 'down')
     for deb in sorted((ROOT / 'nm-debs').glob('*.deb')):
         vm.run('dpkg-deb', '-x', deb, '/')
     Path('/etc/NetworkManager/NetworkManager.conf').write_text(
@@ -695,6 +876,9 @@ def network_manager(vm, lab, bundle):
         monitors(vm, '{ ' + primary + ', ' + replacement + ' }')
         foreign = foreign_routes(vm, install=True)
         api, guard, ready = lab.install_service(vm, bundle)
+        if failover:
+            evidence['networkManager'] = version
+            return network_failover(vm, lab, profile, api, guard, ready, foreign, evidence)
         lookup(vm, False, initial_dns)
         results.append('nm-primary-physical-a-aaaa')
         for switch in (False, True):
