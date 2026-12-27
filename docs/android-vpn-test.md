@@ -649,16 +649,16 @@ python3 -IB scripts/test-android-geo-import.py --disposable --apk "$apk" \
 двух оригиналов проверяются их байты до и после перезапуска.
 
 Для `--all-catalog` задайте в `$snapshot` абсолютный путь к каталогу `geo`
-с деревом `{geoip,geosite}/<имя>.json` либо к 45 файлам `<SHA-256>.json`.
+с деревом `{geoip,geosite}/<имя>.json` либо к 47 файлам `<SHA-256>.json`.
 Скрипт сверяет их с [каталогом](../daemon/geodata/catalog.go) и проверяет
-в интерфейсе 45 установленных наборов и отсутствие ошибок.
+в интерфейсе 47 установленных наборов и отсутствие ошибок.
 
 ```bash
 python3 -IB scripts/test-android-catalog-ui.py --disposable --apk "$apk" \
   --catalog "$snapshot" --all-catalog
 ```
 
-Для проверки пакетной установки нужны все 45 наборов. Первый тест
+Для проверки пакетной установки нужны все 47 наборов. Первый тест
 устанавливает их через системный диалог, проверяет отмену и сравнивает
 байты в приватном каталоге. Второй сверяет подпись с alpha.5 и
 проверяет результат в интерфейсе релизной сборки без `run-as`.
@@ -669,17 +669,17 @@ python3 -IB scripts/test-android-catalog-ui.py --disposable --apk "$apk" \
 python3 -IB scripts/test-android-geo-bundle.py --disposable --apk "$apk" \
   --catalog "$snapshot"
 python3 -IB scripts/test-android-signed-geo.py --disposable \
-  --previous "$alpha5" --apk "$candidate" --catalog "$snapshot" --bundle "$bundle"
+  --previous "$alpha5" --apk "$preview7" --preview 7 --catalog "$snapshot" --bundle "$bundle"
 ```
 
 В обратном порядке сначала откройте профиль пяти игровых сервисов. На
 чистом AVD тест должен увидеть запрос ровно шести зависимостей. После
-установки 45 наборов он продолжает импорт без повторного выбора файла.
+установки 47 наборов он продолжает импорт без повторного выбора файла.
 Сохранённый профиль должен оставаться неактивным до явного выбора.
 
 ```bash
 python3 -IB scripts/test-android-signed-geo-resume.py --disposable \
-  --previous "$alpha5" --apk "$preview3" --preview 3 --catalog "$snapshot" --bundle "$bundle"
+  --previous "$alpha5" --apk "$preview7" --preview 7 --catalog "$snapshot" --bundle "$bundle"
 ```
 
 На новом AVD с прямым IPv4 и IPv6 используйте исходную пару файлов
@@ -745,6 +745,28 @@ python3 -IB scripts/test-android-subscription-review.py --disposable --apk "$lab
 При повторной проверке подтверждение сохраняет полученные 188 профилей
 без повторного запроса. После перезапуска сверяются выбор последнего
 сервера и новый User-Agent.
+
+Для расширенной выдачи используйте тот же лабораторный APK. Каждый запуск
+требует нового AVD. Первая команда проверяет автоматический выбор формата,
+вторая — ручной просмотр, сохранение, поиск по SNI и повторное обновление.
+Третья проверяет замену ссылки, скрытие одного сервера, его возврат,
+отмену удаления источника и подтверждённое удаление. На стенде со сбоями
+графики эмулятора к третьей команде можно добавить `--software-rendering`.
+Этот параметр меняет способ отрисовки только для отладочного приложения.
+
+```bash
+python3 -IB scripts/test-android-full-xray.py --disposable --apk "$lab" --automatic
+python3 -IB scripts/test-android-full-xray.py --disposable --apk "$lab"
+python3 -IB scripts/test-android-provider-management.py --disposable --apk "$lab"
+python3 -IB scripts/test-android-provider-routing.py --disposable --apk "$lab" --catalog "$snapshot"
+python3 -IB scripts/test-android-provider-routing.py --disposable --apk "$lab" --missing-geo
+```
+
+С полным локальным каталогом проверьте, что правила предлагаются до согласия,
+выбор сохраняется после перезапуска и общий профиль остаётся прежним.
+При неизвестной геобазе принятие правил должно быть недоступно.
+Эти два сценария проверяют применение правил в интерфейсе и сохранение
+выбора. Для проверки пакетов через TUN нужен отдельный сетевой стенд.
 
 Оставшиеся сценарии запускайте с тем же лабораторным APK, каждый
 в новом стенде. Проверки таймера и ручного обновления различают
