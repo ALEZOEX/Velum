@@ -32,6 +32,12 @@ class _Client extends VelumClient {
     subscriptions.add(source);
     state = 'disconnected';
   }
+
+  _Client.desktop(Subscription source) : super(directory: Directory('unused')) {
+    subscriptions.add(source);
+    state = 'error';
+  }
+
   @override
   final RouteCatalog routeCatalog = {
     'geosite': {'ru'},
@@ -77,6 +83,7 @@ Future<_Client> _open(
   RouteProfile? approved,
   bool unsupported = false,
   double scale = 1,
+  bool desktop = false,
 }) async {
   final source = Subscription(
     id: 'one',
@@ -86,7 +93,7 @@ Future<_Client> _open(
     approvedRouting: approved,
     unsupportedRouting: unsupported,
   );
-  final client = _Client(source);
+  final client = desktop ? _Client.desktop(source) : _Client(source);
   addTearDown(client.dispose);
   await tester.pumpWidget(
     MaterialApp(
@@ -107,6 +114,63 @@ Future<_Client> _open(
 }
 
 void main() {
+  testWidgets(
+    'general profile and proposal have separate Geo counts on a narrow tile',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 480));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final client = await _open(tester, scale: 2);
+      expect(find.text('Выбран общий профиль'), findsOneWidget);
+      expect(find.text('Геобазы не нужны'), findsOneWidget);
+      client.settings.addAll({'routeMode': 'rules', 'rules': _old.rules});
+      client.emitChange();
+      await tester.pumpAndSettle();
+      expect(find.text('Геобаз готово · 0 из 1'), findsOneWidget);
+      expect(find.text('Геобаз готово · 1 из 2'), findsOneWidget);
+      await _tap(tester, 'Закрыть');
+      expect(
+        find.textContaining('Выбран общий профиль\nГеобаз готово · 0 из 1'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Предложение провайдера\nГеобаз готово · 1 из 2'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'desktop proxy only permits changes while idle and disconnected',
+    (tester) async {
+      final client = await _open(tester, desktop: true, approved: _old);
+      expect(find.textContaining('Через локальный прокси'), findsOneWidget);
+      expect(find.textContaining('Системные исключения'), findsOneWidget);
+      expect(find.textContaining('Android'), findsNothing);
+      await _tap(tester, 'Повторить загрузку');
+      for (final (state, busy) in [
+        ('error', false),
+        ('running', false),
+        ('disconnected', true),
+      ]) {
+        client.state = state;
+        client.busy = busy;
+        client.emitChange();
+        await tester.pumpAndSettle();
+        await _tap(tester, 'Принять новую версию');
+        await _tap(tester, 'Вернуть общий профиль');
+        expect(client.choices, isEmpty);
+      }
+      client.busy = false;
+      client.settings['mode'] = 'tun';
+      client.emitChange();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Через локальный прокси'), findsNothing);
+      await _tap(tester, 'Принять новую версию');
+      expect(client.choices, [true]);
+    },
+  );
+
   testWidgets(
     'Geo progress counts unique typed IDs and retry never implies consent',
     (tester) async {
@@ -184,7 +248,10 @@ void main() {
       final client = await _open(tester, approved: _old);
       expect(find.text('Принятая версия'), findsOneWidget);
       await _tap(tester, 'Повторить загрузку');
-      expect(find.text('Геобаз готово · 2 из 3'), findsOneWidget);
+      expect(find.text('Выбрана одобренная вами версия'), findsOneWidget);
+      expect(find.text('Геобаз готово · 0 из 1'), findsOneWidget);
+      expect(find.text('Геобаз готово · 2 из 2'), findsOneWidget);
+      expect(find.textContaining('2 из 3'), findsNothing);
       client.failSave = true;
       await _tap(tester, 'Принять новую версию');
       expect(find.textContaining('Не удалось сохранить'), findsOneWidget);
