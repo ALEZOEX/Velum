@@ -383,7 +383,7 @@ def velum_tun():
     private_dir(base)
     folder = base / ('net-' + namespace())
     private_dir(folder)
-    state = json.loads(private_bytes(folder / 'journal.json', 1024 * 1024))
+    state = json.loads(private_bytes(folder / 'journal.json', 1024 * 1024), object_pairs_hook=unique_fields)
     with open_private(folder / 'lock', 0) as lease:
         try:
             fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -396,11 +396,19 @@ def velum_tun():
     info = link.get('linkinfo', {})
     data = info.get('info_data', {})
     group = state['Mark']
+    # velumd installs resolver rules before creating the link. At that
+    # point Attempt can equal len(Objects) even though no TUN route exists.
+    objects = state['Objects']
+    if (not isinstance(objects, list) or not 1 <= len(objects) <= 2048
+            or not all(isinstance(obj, dict) and obj.get('Kind') in ('rule', 'route') for obj in objects)
+            or not any(obj['Kind'] == 'route' for obj in objects)):
+        raise RuntimeError('expected a Velum TUN route plan')
     # tunPlanHash uses compact Go JSON for Kind and base64 Wire.
-    plan = json.dumps(state['Objects'], separators=(',', ':')).encode()
-    if (state['Version'] != 1 or state['Boot'] != boot() or state['Namespace'] != namespace()
+    plan = json.dumps(objects, separators=(',', ':')).encode()
+    if (type(state['Version']) is not int or state['Version'] != 1
+            or state['Boot'] != boot() or state['Namespace'] != namespace()
             or not re.fullmatch('[a-f0-9]{32}', state['Session'])
-            or not 1 <= len(state['Objects']) <= 2048 or state['Attempt'] != len(state['Objects'])
+            or type(state['Attempt']) is not int or state['Attempt'] != len(objects)
             or state['Hash'] != hashlib.sha256(plan).hexdigest()
             or link.get('ifalias') != 'velum:' + state['Session'] or 'UP' not in link['flags']
             or info.get('info_kind') != 'tun' or data.get('type') != 'tun' or data.get('persist') is not False):
@@ -720,10 +728,11 @@ def manage_locked(args, lock, held):
             raise RuntimeError('TUN changed during preparation')
         if target and args.operation != 'revoke-tun' and not uplink_present(target, dict(socket.if_nameindex())):
             raise RuntimeError('uplink changed during preparation')
-        if journal_bytes(snapshot(lock)) != journal_bytes(objects):
-            raise RuntimeError('table changed during preparation, refusing operation')
         if args.operation in ('enable', 'set-endpoint', 'disable'):
             hold_idle_tun(held)
+        # Recheck ownership after the potentially slow ip link scan.
+        if journal_bytes(snapshot(lock)) != journal_bytes(objects):
+            raise RuntimeError('table changed during preparation, refusing operation')
         require_journal(pending)
         # One atomic batch. Deletion is by the verified table handle only.
         nft(lock, '-f', '-', commands=commands)
