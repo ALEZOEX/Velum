@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Compare a USB phone's installed Velum APK to a trusted ARM64 upgrade pair."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import zipfile
+import zlib
+
+CHECK = runpy.run_path(str(Path(__file__).with_name('check-android-apk.py')))
+ABI = 'arm64-v8a'
+
+
+class VerificationError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise VerificationError(message)
+
+
+def output(*args):
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL,
+                                   stdin=subprocess.DEVNULL, timeout=60)
+
+
+def digest(apk):
+    checksum = hashlib.sha256()
+    with apk.open('rb') as stream:
+        while block := stream.read(1024 * 1024):
+            checksum.update(block)
+    return checksum.hexdigest()
+
+
+def release(tools, apk):
+    report = output(tools / 'apksigner', 'verify', '--print-certs', apk)
+    lines = [line for line in report.splitlines()
+             if re.match(rb'Signer #\d+ certificate SHA-256 digest:', line)]
+    signer = len(lines) == 1 and re.fullmatch(
+        rb'Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64})', lines[0])
+    require(signer, 'Expected one signing certificate')
+    CHECK['check_apk'](apk, release=True, abi=ABI)
+    info = output(tools / 'aapt', 'dump', 'badging', apk)
+    package = re.match(rb"package: name='app\.velum' versionCode='([1-9][0-9]{0,9})' "
+                       rb"versionName='([^']+)'(?:\s|$)", info)
+    require(package and not any(line.startswith(b'application-debuggable') for line in info.splitlines())
+            and [line for line in info.splitlines() if line.startswith(b'native-code:')]
+            == [b"native-code: 'arm64-v8a'"], 'Expected ARM64 Velum release')
+    return int(package[1]), package[2], signer[1].lower()
+
+
+def shell(command):
+    return output('adb', '-d', 'shell', command).rstrip(b'\r\n')
+
+
+def installed(code, expected):
+    require(shell('getprop ro.product.cpu.abi') == ABI.encode()
+            and shell('getprop ro.kernel.qemu') in (b'', b'0')
+            and shell('getprop ro.boot.qemu') in (b'', b'0')
+            and shell('getprop ro.build.type') == b'user'
+            and shell('getprop ro.debuggable') == b'0'
+            and shell('am get-current-user') == b'0', 'Expected ARM64 user build and primary user')
+    require(shell('pm list packages --user 0 --show-versioncode app.velum')
+            == f'package:app.velum versionCode:{code}'.encode(), 'Unexpected installed version')
+    path = shell('pm path --user 0 app.velum')
+    match = re.fullmatch(rb'package:(/data/app/(?:~~[\w=-]+/)?app\.velum-[\w=-]+/base\.apk)', path)
+    require(match, 'Expected one installed base APK')
+    # Only the validated, shell-safe path can enter a command.
+    result = shell('sha256sum ' + match[1].decode('ascii'))
+    require(result.split() == [expected.encode(), match[1]], 'Installed APK digest mismatch')
+    require(shell('pm path --user 0 app.velum') == path, 'Package changed during verification')
+
+
+def verify(args):
+    tools = Path(os.environ['ANDROID_HOME']) / 'build-tools' / os.getenv('BUILD_TOOLS', '36.0.0')
+    previous, candidate = args.previous.absolute(), args.apk.absolute()
+    require(re.fullmatch('[a-fA-F0-9]{64}', args.sha256)
+            and digest(candidate) == args.sha256.lower(), 'Candidate APK digest mismatch')
+    old_hash = digest(previous)
+    old, _, signer = release(tools, previous)
+    new, name, next_signer = release(tools, candidate)
+    require(next_signer == signer, 'Signing certificate mismatch')
+    require(0 < args.preview and name == f'0.1.0-alpha.6-preview.{args.preview}'.encode()
+            and old < new == args.code, 'Unexpected preview or version codes')
+    require(old_hash == digest(previous) and args.sha256.lower() == digest(candidate),
+            'Local APK changed during verification')
+    if args.phase == 'before':
+        installed(old, old_hash)
+    else:
+        installed(new, args.sha256.lower())
+    print(f'{args.phase} OK arm64-v8a preview.{args.preview} {old} -> {new} signer=match')
+    print(f'previous_sha256={old_hash} candidate_sha256={args.sha256.lower()}')
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, 'Invalid arguments. See --help.\n')
+
+
+def main():
+    parser = Parser(description=__doc__, allow_abbrev=False, prog='verify-android-device.py')
+    parser.add_argument('phase', choices=('before', 'after'))
+    parser.add_argument('--previous', type=Path, required=True, help='trusted previous signed ARM64 APK')
+    parser.add_argument('--apk', type=Path, required=True)
+    parser.add_argument('--sha256', required=True, help='trusted candidate APK SHA-256')
+    parser.add_argument('--preview', type=int, required=True, help='alpha.6 preview number')
+    parser.add_argument('--code', type=int, required=True, help='expected ARM64 versionCode')
+    try:
+        verify(parser.parse_args())
+    except VerificationError as error:
+        sys.exit(str(error))
+    except (OSError, KeyError, ValueError, EOFError, RuntimeError, subprocess.SubprocessError,
+            zipfile.BadZipFile, zlib.error):
+        sys.exit('Verification failed. Check local release APKs, SDK tools and USB connection.')
+
+
+if __name__ == '__main__':
+    main()
