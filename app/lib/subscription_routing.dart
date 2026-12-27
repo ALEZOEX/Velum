@@ -108,7 +108,12 @@ class SubscriptionGeoQueue {
           for (final entry in entries())
             if (ids.contains(entry.id)) entry.id: entry,
         };
-        final needed = pinned.values.where((e) => e.canInstall);
+        // A feed may request missing data, but cannot update an already
+        // trusted revision used by other profiles. The user's scheduled
+        // update preference and explicit catalog actions are independent.
+        bool shouldInstall(RouteDataset entry) =>
+            entry.canInstall && (!automatic || !entry.installed);
+        final needed = pinned.values.where(shouldInstall);
         // A provider cannot turn automatic discovery into unbounded downloads.
         // Users may explicitly request larger sets through the same review.
         if (automatic &&
@@ -130,7 +135,7 @@ class SubscriptionGeoQueue {
             failed = true;
             continue;
           }
-          if (actual.canInstall) {
+          if (shouldInstall(actual)) {
             try {
               await load(install: id);
             } on FormatException {

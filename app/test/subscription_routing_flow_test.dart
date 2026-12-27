@@ -73,6 +73,7 @@ void main() {
   late String plain, full;
   final reads = <String>[];
   final installed = <String>{};
+  final previous = <String>{};
   final attempts = <String>[];
   final connects = <Map<String, dynamic>>[];
   String? failure;
@@ -92,6 +93,7 @@ void main() {
             if (reached != null && !reached!.isCompleted) reached!.complete();
             if (barrier != null) await barrier!.future;
             if (id == failure) return {'error': 'integrity'};
+            previous.remove(id);
             installed.add(id);
           }
           return {
@@ -104,6 +106,11 @@ void main() {
                   'version': 'd' * 40,
                   'sha256': 'a' * 64,
                   'installed': installed.contains(id),
+                  if (previous.contains(id)) ...{
+                    'updateAvailable': true,
+                    'installedVersion': 'c' * 40,
+                    'installedSha256': 'b' * 64,
+                  },
                 },
             ],
           };
@@ -132,6 +139,7 @@ void main() {
     addTearDown(() => path.delete(recursive: true));
     reads.clear();
     installed.clear();
+    previous.clear();
     attempts.clear();
     connects.clear();
     barrier = reached = null;
@@ -140,6 +148,27 @@ void main() {
     full = jsonEncode([_server(1), _server(2)]);
     final first = parseSubscription(full, fullXray: true).profiles.first;
     plain = base64.encode(utf8.encode(first.uri));
+  });
+
+  test('automatic preparation preserves an installed trusted revision', () async {
+    installed.add(_geo.first);
+    previous.add(_geo.first);
+    reached = Completer<void>();
+    barrier = Completer<void>();
+    await add();
+    await reached!.future;
+    final joined = finish();
+    barrier!.complete();
+    await joined;
+    expect(attempts, _geo.skip(1));
+    expect(previous, {_geo.first});
+    expect(client.subscriptionGeoError(source().id), isEmpty);
+    expect(client.settings['geoAutoUpdate'], isFalse);
+    await accept();
+    expect(previous, {_geo.first});
+    await finish();
+    expect(attempts.last, _geo.first);
+    expect(previous, isEmpty);
   });
 
   test('pasted feed auto-fetches only trusted IDs, uses rules only after consent for this source', () async {
