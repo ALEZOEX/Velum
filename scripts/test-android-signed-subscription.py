@@ -30,6 +30,7 @@ CANDIDATES = {
     3: ('0.1.0-alpha.6-preview.3', 19002),
     4: ('0.1.0-alpha.6-preview.4', 19003),
     5: ('0.1.0-alpha.6-preview.5', 19004),
+    6: ('0.1.0-alpha.6-preview.6', 19005),
 }
 
 
@@ -45,9 +46,9 @@ def signed_parser(description):
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--previous', type=Path, required=True)
     parser.add_argument('--apk', type=Path, required=True)
-    parser.add_argument('--preview', action=PreviewAction, nargs='?', choices=['2', '3', '4', '5'], default=0,
-                        help='Require private preview.1 (19000) or use --preview 2 (19001), '
-                             '--preview 3 (19002), --preview 4 (19003) or --preview 5 (19004). '
+    parser.add_argument('--preview', action=PreviewAction, nargs='?', default=0,
+                        choices=[str(n) for n in CANDIDATES if n >= 2],
+                        help='Use a private preview by number. Bare --preview requires preview.1 (19000). '
                              'Omit for official alpha.6 (24000).')
     return parser
 

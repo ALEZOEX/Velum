@@ -20,6 +20,7 @@ NEW = OLD.replace(b'19000', b'19001').replace(b'preview.1', b'preview.2')
 NEXT = NEW.replace(b'19001', b'19002').replace(b'preview.2', b'preview.3')
 FOURTH = NEXT.replace(b'19002', b'19003').replace(b'preview.3', b'preview.4')
 FIFTH = FOURTH.replace(b'19003', b'19004').replace(b'preview.4', b'preview.5')
+SIXTH = FIFTH.replace(b'19004', b'19005').replace(b'preview.5', b'preview.6')
 
 
 class SignedRefreshTests(unittest.TestCase):
@@ -51,11 +52,12 @@ class SignedRefreshTests(unittest.TestCase):
             (['--preview', '3'], NEW, NEXT, 19001),
             (['--preview', '4'], NEXT, FOURTH, 19002),
             (['--preview', '5'], FOURTH, FIFTH, 19003),
+            (['--preview', '6'], FIFTH, SIXTH, 19004),
         ]
         for flags, previous, current, code in pairs:
             args = parser.parse_args(base + flags)
             for before, after in [(OLD, NEXT), (OLD, NEW), (NEW, NEXT), (NEW, FOURTH), (NEXT, FOURTH),
-                                  (NEXT, FIFTH), (FOURTH, FIFTH),
+                                  (NEXT, FIFTH), (FOURTH, FIFTH), (FOURTH, SIXTH), (FIFTH, SIXTH),
                                   (previous.replace(str(code).encode(), b'24000'), current),
                                   (previous, current.replace(str(code + 1).encode(), b'24000'))]:
                 self.tools.side_effect = [before, CERT, after, CERT]
@@ -80,7 +82,7 @@ class SignedRefreshTests(unittest.TestCase):
     def test_rejects_invalid_preview_options(self):
         parser = lab.refresh_parser()
         base = ['--disposable', '--previous', 'old.apk', '--apk', 'new.apk']
-        for flags in (['--prev', '3'], ['--preview'], ['--preview', '2'], ['--preview', '6'],
+        for flags in (['--prev', '3'], ['--preview'], ['--preview', '2'], ['--preview', '7'],
                       ['--preview', '04'],
                       ['--preview', '4', '--preview', '3'], ['--preview', '03'], ['--preview', '3', '--preview', '3']):
             with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit) as error:
