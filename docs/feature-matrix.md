@@ -62,6 +62,10 @@
 | [Экспорт правил в QR](arena-flutter.md#импорт-qr-из-файла) для Velum, Happ и INCY | ? | T, виджеты | I | N |
 | [VLESS из ограниченного JSON Xray и различение подписей](subscription-import.md) | ? | T | I | T, файл и HTTPS 2 → 188, сохранение списка после HTTP 503 и сокращённого автообновления в AVD |
 | [Просмотр ответа подписки до сохранения](help/subscription-count-ru.md) | ? | T, Flutter | I | T, счётчики SNI, TCP и XHTTP, смена User-Agent с подтверждением и отменой в AVD |
+| [Полный список Xray](help/subscription-count-ru.md), отдельные VLESS и серверы из групп «Авто» | ? | T, Flutter | I | T, синтетический HTTPS |
+| Пинг, автоподбор по TCP и обновление выбранной подписки с главного экрана Android | ? | — | — | T, Flutter и AVD без VPN |
+| Ручной TCP-замер активного удалённого сервера при работающем VPN | ? | — | — | T, Kotlin и Flutter |
+| [Обновление из приложения](adr/0008-android-updates.md), добровольная автоматическая загрузка APK | ? | N | N | T, Dart и Kotlin |
 | Настройки подписки, интервал и User-Agent | ? | I | I | T, виджет |
 | Замер TCP при отключённом VPN, сортировка результатов | ? | T, Flutter | I | T, Flutter и два адреса в AVD |
 | Фильтр приложений через VpnService | ? | — | — | T, в AVD проверены трафик второго UID, исключение и возврат в VPN по IPv4 и IPv6 |
