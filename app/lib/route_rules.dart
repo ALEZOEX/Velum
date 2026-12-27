@@ -53,7 +53,30 @@ bool _validProcess(String value) {
 
 bool isDomainRule(String? type) => type == 'domain' || type == 'domainExact';
 
-String _domain(String value) {
+// Only explicit typed rules may target an entire zone. Keep this list in
+// sync with profile/settings.go. Free-form lists and exclusions require dots.
+const _singleLabelSuffixes = {
+  'ru',
+  'su',
+  'lan',
+  'local',
+  'moscow',
+  'xn--p1ai',
+  'xn--80adxhks',
+  'xn--p1acf',
+};
+
+String _domain(String type, String value, {required bool allowSingleLabel}) {
+  if (allowSingleLabel &&
+      !value.contains('.') &&
+      value.codeUnits.every((unit) => unit < 128)) {
+    final label = value.toLowerCase();
+    if (type == 'domain'
+        ? _singleLabelSuffixes.contains(label)
+        : label == 'localhost') {
+      return label;
+    }
+  }
   final name = value.toLowerCase().replaceFirst(RegExp(r'^\.'), '');
   if (name.length > 253 ||
       !name.contains('.') ||
@@ -119,6 +142,7 @@ RouteRule validateRouteRule(
   required bool android,
   RouteCatalog catalog = const {},
   bool stored = false,
+  bool allowSingleLabel = true,
 }) {
   if (raw is! Map ||
       raw.length != 3 ||
@@ -145,7 +169,7 @@ RouteRule validateRouteRule(
           'Введите точный домен без начальной точки.',
         );
       }
-      value = _domain(value);
+      value = _domain(type, value, allowSingleLabel: allowSingleLabel);
     case 'ip':
     case 'cidr':
       _subnet(type, value);
@@ -331,16 +355,22 @@ List<String?> routeWarnings(
   });
 }
 
+// Probing the suffix itself is an exact lookup, even though saving it
+// as an exact rule is unsupported.
+_Criterion _domainProbe(String domain) {
+  final suffix = _singleLabelSuffixes.contains(domain.trim().toLowerCase());
+  final rule = validateRouteRule({
+    'type': suffix ? 'domain' : 'domainExact',
+    'action': 'proxy',
+    'value': domain,
+  }, android: false);
+  return _Criterion('domainExact', rule['value']!);
+}
+
 // Mirroring profile.BuildConfigWithOutbound, only domain and GeoSite rows
 // participate in hijacked DNS. An OS routing exclusion is not a DNS rule.
 String previewDns(List<RouteRule> rules, String domain) {
-  final query = _Criterion.rule(
-    validateRouteRule({
-      'type': 'domainExact',
-      'action': 'proxy',
-      'value': domain,
-    }, android: false),
-  );
+  final query = _domainProbe(domain);
   for (final (index, rule) in rules.indexed) {
     final number = index + 1;
     if (rule['type'] == 'geosite') {
@@ -374,9 +404,10 @@ String previewRoute(
   String exclusions = '',
   void Function(int index)? onMatch,
 }) {
-  final probes = <_Criterion>[];
+  final probes = <_Criterion>[
+    if (domain.trim().isNotEmpty) _domainProbe(domain),
+  ];
   for (final entry in [
-    ('domainExact', domain),
     ('ip', ip),
     ('port', port),
     ('protocol', transport),
@@ -423,11 +454,15 @@ String previewRoute(
   late final directRules = [
     for (final value in exclusions.split(RegExp(r'[,\n]')).map((s) => s.trim()))
       if (value.isNotEmpty)
-        validateRouteRule({
-          'type': value.contains('/') ? 'cidr' : 'domain',
-          'value': value,
-          'action': 'direct',
-        }, android: false),
+        validateRouteRule(
+          {
+            'type': value.contains('/') ? 'cidr' : 'domain',
+            'value': value,
+            'action': 'direct',
+          },
+          android: false,
+          allowSingleLabel: false,
+        ),
   ];
   late final warnings = routeWarnings([...rules, ...directRules]);
   String result(String action, String exact, String partial) {

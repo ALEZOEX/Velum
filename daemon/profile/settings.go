@@ -69,7 +69,26 @@ func (s ConnectionSettings) Validate(tunAllowed bool) error {
 	}
 	return nil
 }
-func compileRule(r RouteRule) (map[string]any, error) {
+
+// Mirror the typed single-label selectors in app/lib/route_rules.dart.
+// Check before stripping a leading dot to avoid widening ".ru" to a zone.
+func allowedSingleLabel(r RouteRule, value string) bool {
+	for _, c := range r.Value {
+		if c < ' ' || c > '~' {
+			return false
+		}
+	}
+	if r.Type == "domainExact" {
+		return value == "localhost"
+	}
+	switch value {
+	case "ru", "su", "lan", "local", "moscow", "xn--p1ai", "xn--80adxhks", "xn--p1acf":
+		return true
+	}
+	return false
+}
+
+func compileRule(r RouteRule, allowSingleLabel bool) (map[string]any, error) {
 	result := map[string]any{"action": "route", "outbound": r.Action}
 	if r.Action == "block" {
 		result = map[string]any{"action": "reject"}
@@ -126,6 +145,7 @@ func compileRule(r RouteRule) (map[string]any, error) {
 		}
 		result["ip_cidr"] = []string{value}
 	case "domain", "domainExact":
+		single := allowSingleLabel && !strings.Contains(value, ".") && allowedSingleLabel(r, value)
 		field := "domain"
 		if r.Type == "domain" {
 			// Existing Velum profiles have always matched descendants too.
@@ -136,7 +156,7 @@ func compileRule(r RouteRule) (map[string]any, error) {
 		if strings.Trim(value, "0123456789.") == "" {
 			return nil, errors.New("Для адреса используйте правило IP или укажите сеть CIDR в исключениях")
 		}
-		if len(value) > 253 || !strings.Contains(value, ".") {
+		if len(value) > 253 || (!single && !strings.Contains(value, ".")) {
 			return nil, errors.New("Исключение должно быть доменом или CIDR")
 		}
 		for _, label := range strings.Split(value, ".") {
@@ -303,7 +323,7 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 	used := map[string]bool{}
 	if s.RouteMode == "rules" {
 		for _, rule := range s.Rules {
-			r, e := compileRule(rule)
+			r, e := compileRule(rule, true)
 			if e != nil {
 				return nil, e
 			}

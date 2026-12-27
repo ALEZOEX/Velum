@@ -412,7 +412,7 @@ func ApplyExclusions(cfg map[string]any, values []string) error {
 		if _, _, err := net.ParseCIDR(v); err == nil {
 			kind = "cidr"
 		}
-		r, err := compileRule(RouteRule{Action: "direct", Type: kind, Value: v})
+		r, err := compileRule(RouteRule{Action: "direct", Type: kind, Value: v}, false)
 		if err != nil {
 			return err
 		}

@@ -108,11 +108,15 @@ enum RoutePreset implements RoutingChoice {
           );
         }
         rules.add(
-          validateRouteRule({
-            'type': type,
-            'value': value,
-            'action': this == only ? 'proxy' : 'direct',
-          }, android: true),
+          validateRouteRule(
+            {
+              'type': type,
+              'value': value,
+              'action': this == only ? 'proxy' : 'direct',
+            },
+            android: true,
+            allowSingleLabel: false,
+          ),
         );
       }
     }
@@ -146,11 +150,11 @@ enum RoutePreset implements RoutingChoice {
     if (value.isEmpty) continue;
     try {
       final network = value.contains('/');
-      final rule = validateRouteRule({
-        'type': network ? 'cidr' : 'domain',
-        'value': value,
-        'action': action,
-      }, android: true);
+      final rule = validateRouteRule(
+        {'type': network ? 'cidr' : 'domain', 'value': value, 'action': action},
+        android: true,
+        allowSingleLabel: false,
+      );
       if (network) {
         final parts = value.split('/');
         final bytes = InternetAddress(parts.first).rawAddress;
@@ -189,6 +193,7 @@ bool hasBroadDirect(Iterable<dynamic> rows) => rows.any((r) {
   if (r['action'] != 'direct') return false;
   final value = r['value'] as String;
   return switch (r['type']) {
+    'domain' => !value.contains('.'),
     'protocol' => ['tcp', 'udp'].contains(value),
     'cidr' => RegExp(r'/0+$').hasMatch(value),
     'port' => RegExp(r'^0*1-65535$').hasMatch(value),
@@ -219,7 +224,7 @@ String routeImpact(RouteProfile p, String exclusions) {
     if (directFallback)
       'Если предыдущие правила не сработают, трафик TCP и UDP пойдёт напрямую. Это может раскрыть ваш IP.'
     else if (hasBroadDirect(rows))
-      'Прямое правило охватывает целую сеть, транспорт или все порты. Соединения могут раскрыть ваш IP.',
+      'Прямое правило охватывает целую доменную зону, сеть, транспорт или все порты. Соединения могут раскрыть ваш IP.',
     if (direct.isNotEmpty) 'Напрямую — ${direct.length}.',
     if (!directFallback && exclusions.trim().isNotEmpty)
       'После правил проверяются общие прямые исключения.',
