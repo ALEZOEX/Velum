@@ -21,7 +21,7 @@
         android:allowBackup="false"
         android:label="Velum"
         android:name="${applicationName}"
-        android:icon="@drawable/velum_launcher">
+        android:icon="@mipmap/velum_launcher">
         <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
         <service android:name=".VelumVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"

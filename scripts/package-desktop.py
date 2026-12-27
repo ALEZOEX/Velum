@@ -126,7 +126,7 @@ def files_for(target, bundle, binaries):
                 raise ValueError(f'Unexpected Flutter asset: {relative}')
     for name in ('AssetManifest.bin', 'NativeAssetsManifest.json', 'FontManifest.json', 'NOTICES.Z',
                  'assets/icons/LICENSE', 'assets/fonts/LICENSE', 'assets/fonts/NotoSans-Regular.ttf',
-                 'assets/tray/tray_running.png', 'assets/tray/tray_error.png',
+                 'assets/tray/velum.png', 'assets/tray/tray_running.png', 'assets/tray/tray_error.png',
                  'assets/tray/tray_connecting.png', 'assets/tray/tray_disconnected.png'):
         if 'data/flutter_assets/' + name not in files:
             raise ValueError(f'Missing Flutter asset: {name}')
@@ -181,6 +181,12 @@ def files_for(target, bundle, binaries):
     if target == 'windows':
         add(binaries, 'LICENSE.wintun', 'bin/LICENSE.wintun')
         add(ROOT, 'packaging/windows/README-WINDOWS.txt', 'README-WINDOWS.txt')
+    else:
+        # Match GtkApplication's Wayland app ID. Installers expose velum on PATH.
+        add(ROOT, 'packaging/linux/org.velum.velum.desktop',
+            'share/applications/org.velum.velum.desktop')
+        add(bundle, 'data/flutter_assets/assets/tray/velum.png',
+            'share/icons/hicolor/256x256/apps/org.velum.velum.png')
     return files
 
 

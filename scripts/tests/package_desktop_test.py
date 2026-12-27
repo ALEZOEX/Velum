@@ -47,6 +47,7 @@ class PackageTest(unittest.TestCase):
                      'data/flutter_assets/NativeAssetsManifest.json', 'data/flutter_assets/NOTICES.Z',
                      'data/flutter_assets/assets/icons/LICENSE', 'data/flutter_assets/assets/fonts/LICENSE',
                      'data/flutter_assets/FontManifest.json', 'data/flutter_assets/assets/fonts/NotoSans-Regular.ttf',
+                     'data/flutter_assets/assets/tray/velum.png',
                      'data/flutter_assets/assets/tray/tray_running.png', 'data/flutter_assets/assets/tray/tray_error.png',
                      'data/flutter_assets/assets/tray/tray_connecting.png',
                      'data/flutter_assets/assets/tray/tray_disconnected.png',
@@ -134,6 +135,12 @@ class PackageTest(unittest.TestCase):
                          'bin/LICENSE.xray', 'data/flutter_assets/NOTICES.Z', 'lib/libcnativeapi.so'):
                 self.assertEqual(package.getmember('bundle/' + name).mode, 0o644)
             self.assertEqual(package.extractfile('bundle/bin/velumd').read(), ELF + DAEMON)
+            entry = package.extractfile('bundle/share/applications/org.velum.velum.desktop').read()
+            self.assertIn(b'Icon=org.velum.velum', entry.splitlines())
+            self.assertIn(b'Exec=velum', entry.splitlines())
+            self.assertEqual(
+                package.extractfile('bundle/share/icons/hicolor/256x256/apps/org.velum.velum.png').read(),
+                package.extractfile('bundle/data/flutter_assets/assets/tray/velum.png').read())
             for member in package:
                 self.assertTrue(member.name == 'bundle' or member.name.startswith('bundle/'))
                 self.assertIn(member.mode, (0o644, 0o755))
@@ -143,6 +150,7 @@ class PackageTest(unittest.TestCase):
         with zipfile.ZipFile(self.build('windows')) as package:
             self.assertIsNone(package.testzip())
             self.assertEqual(package.read('velum.exe'), PE)
+            self.assertFalse(any(name.startswith('share/') for name in package.namelist()))
             for name in (*CORE_SUPPORT, 'bin/velumd.exe', 'bin/sing-box.exe', 'bin/xray.exe',
                          'bin/LICENSE.xray.exe', 'bin/LICENSE.sing-box', 'bin/LICENSE.wintun',
                          'LICENSE', 'NOTICE', 'docs/windows.md', 'docs/windows-service-acl.md',
@@ -159,7 +167,8 @@ class PackageTest(unittest.TestCase):
         output = self.build('linux')
         original = output.read_bytes()
         for path in (self.bin / 'xray', self.bin / 'LICENSE.xray',
-                     self.gui / 'lib/libapp.so', self.gui / 'data/flutter_assets/NOTICES.Z'):
+                     self.gui / 'lib/libapp.so', self.gui / 'data/flutter_assets/NOTICES.Z',
+                     self.gui / 'data/flutter_assets/assets/tray/velum.png'):
             with self.subTest(path=path):
                 data = path.read_bytes()
                 path.unlink()

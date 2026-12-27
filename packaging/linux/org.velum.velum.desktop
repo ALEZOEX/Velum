@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Velum
+GenericName=VPN client
+GenericName[ru]=VPN-клиент
+TryExec=velum
+Exec=velum
+Icon=org.velum.velum
+Terminal=false
+Categories=Network;

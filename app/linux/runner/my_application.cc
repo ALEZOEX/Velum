@@ -122,6 +122,13 @@ static void my_application_activate(GApplication* application) {
   g_signal_connect(window, "destroy", G_CALLBACK(window_destroyed), close_state);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  g_autofree gchar* icon_path = g_build_filename(
+      fl_dart_project_get_assets_path(project), "assets", "tray", "velum.png",
+      nullptr);
+  g_autoptr(GError) icon_error = nullptr;
+  if (!gtk_window_set_icon_from_file(window, icon_path, &icon_error)) {
+    g_warning("Could not load Velum window icon: %s", icon_error->message);
+  }
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 
