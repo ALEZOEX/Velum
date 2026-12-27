@@ -122,20 +122,10 @@ class DesktopUITest(unittest.TestCase):
         self.assertNotIn('private', output.getvalue())
 
 
-    def test_unlabelled_icon_groups_require_exact_context(self):
-        profile = (Mock(), ui.NAME + ' VLESS', [])
-        title = (Mock(), ui.NAME, [])
-        add = (Mock(), ui.ADD, ['tap'])
-        icons = [(Mock(), '', ['tap']) for _ in range(3)]
-        for node, _, _ in icons:
-            node.get_role.return_value.value_nick = 'button'
-        tabs = [(Mock(), ui.TABS, ['tap']), (Mock(), ui.INSPECTOR, ['tap'])]
-        self.assertEqual(ui.icon_action([profile, icons[0], add], ui.DETAILS), (icons[0][0], 0))
-        self.assertEqual(ui.icon_action([title, *icons, *tabs], ui.DELETE), (icons[1][0], 0))
-        for unsafe in ([profile, *icons, add], [title, icons[0], icons[1], *tabs],
-                       [title, title, *icons, *tabs], [*icons, *tabs], [profile, *icons]):
-            self.assertIsNone(ui.icon_action(unsafe, ui.DELETE))
-            self.assertIsNone(ui.icon_action(unsafe, ui.DETAILS))
+    def test_unlabelled_actions_do_not_match_profile_controls(self):
+        rows = [(Mock(), '', ['tap']), (Mock(), ui.DELETE + '?', ['tap'])]
+        self.assertIsNone(ui.find(rows, ui.DELETE, True))
+        self.assertIsNone(ui.find(rows, ui.DETAILS, True))
 
     def test_round_trip_requires_two_processes_and_confirmation(self):
         config = Path(self.env['VELUM_CONFIG_DIR'])

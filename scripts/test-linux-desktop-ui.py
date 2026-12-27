@@ -29,11 +29,10 @@ FIELD = 'Ссылка или WireGuard .conf'
 PREVIEW = 'новых профилей — 1 из 1'
 DETAILS = 'Параметры сервера'
 INSPECTOR = 'Профиль JSON'
-TABS = 'QR и Параметры'
 DELETE = 'Удалить сервер'
 PROMPT = 'Удалить сервер?'
 CONFIRM = 'Продолжить'
-LABELS = (ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, TABS, DELETE, PROMPT, CONFIRM, NAME,
+LABELS = (ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, DELETE, PROMPT, CONFIRM, NAME,
           'Отмена', 'Закрыть импорт', PASTE, 'Серверы', 'Подключить', 'Мои серверы', 'VLESS', 'TCP', 'TLS',
           'Ожидание ссылки', 'Не удалось распознать данные')
 
@@ -203,31 +202,6 @@ def find(rows, label, action=False):
     return matches[0] if matches else None
 
 
-def icon_action(rows, label):
-    # Flutter Linux can omit IconButton tooltips. Bound the group between
-    # the synthetic profile and the next named control, never by screen position.
-    if label not in (DETAILS, DELETE):
-        return None
-    starts = [i for i, (_, name, _) in enumerate(rows)
-              if (NAME in name and 'VLESS' in name if label == DETAILS else name == NAME)]
-    if len(starts) != 1:
-        return None
-    icons = []
-    for node, name, actions in rows[starts[0] + 1:]:
-        if name:
-            if label == DETAILS and name == ADD and len(icons) == 1:
-                return icons[0]
-            # Inspector header contains favorite, delete and close in that order.
-            if label == DELETE and TABS in name and len(icons) == 3 and find(rows, INSPECTOR):
-                return icons[1]
-            return None
-        if actions:
-            if node.get_role().value_nick != 'button' or 'tap' not in actions:
-                return None
-            icons.append((node, actions.index('tap')))
-    return None
-
-
 def isolated_clipboard():
     import gi
     gi.require_version('Gtk', '3.0')
@@ -256,8 +230,7 @@ def exercise(desktop, GLib, binary, diagnostic):
                 return wait(app, label, lambda: find(refresh(), label))
 
             def press(label):
-                node, index = wait(app, label, lambda: find(refresh(), label, True)
-                                   or icon_action(rows, label))
+                node, index = wait(app, label, lambda: find(refresh(), label, True))
                 require(node.do_action(index), 'failed action ' + label)
 
             try:
