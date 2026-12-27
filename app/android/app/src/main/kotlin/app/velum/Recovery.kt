@@ -170,8 +170,9 @@ internal enum class NetworkEvent {
 }
 
 /** Only the service worker replaces routes. Native dial workers can bind concurrently. */
-internal class SocketRoute<T : Any> {
-    @Volatile private var target: T? = null
+internal class SocketRoute<T : Any>(private val permitted: (T) -> Boolean = { true }) {
+    @Volatile var target: T? = null
+        private set
 
     fun clear() { target = null }
 
@@ -185,7 +186,8 @@ internal class SocketRoute<T : Any> {
 
     inline fun protect(bind: (T) -> Boolean): Boolean {
         val route = target ?: return false
-        return bind(route) && target === route
+        // Binder revocation and onLost can race a bind before worker teardown.
+        return permitted(route) && bind(route) && permitted(route) && target === route
     }
 
     fun startOnNetwork(

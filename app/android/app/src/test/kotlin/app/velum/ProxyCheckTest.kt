@@ -3,6 +3,7 @@ package app.velum
 // No Android classes or sockets: ordering between a queued worker, the
 // Flutter engine, and a cancellation delivered on the main looper.
 fun main() {
+    queuedRouteLoss()
     val active = mapOf("id" to 4, "activeProfile" to "ab01ab01ab01ab01")
     val candidate = mapOf("id" to 1L, "request" to "private body")
     check(ProxyCheckRequest.parse(active)?.id == 4L)
@@ -50,6 +51,9 @@ fun main() {
     proof.record(1000, 25)
     check(proof.read(999) == null && proof.read(1000) == 25)
     check(proof.read(60999) == 25 && proof.read(61000) == null)
+    check(proof.record(1000, 25, now = 60999))
+    check(proof.read(61000) == null) { "delayed reply extended verification" }
+    check(!proof.record(1000, 25, now = 61000))
     proof.clear()
     check(proof.read(1500) == null)
     for (bad in listOf(-1, 0, 8001)) {
@@ -78,4 +82,36 @@ fun main() {
     check(lost.lost && !lost.record(1200, 60))
     val replacement = ProxyProof()
     check(replacement.record(1300, 20) && replacement.read(1300) == 20)
+}
+
+private fun queuedRouteLoss() {
+    val generation = SessionGeneration()
+    val reader = generation.advance()
+    val proof = ProxyProof()
+    var revoked = false
+    val route = SocketRoute<ProxyProof> { it.permitsDial(generation, reader, revoked) }
+    val worker = java.util.concurrent.Executor { /* teardown queued behind DNS */ }
+    fun install(link: ProxyProof) {
+        check(route.startOnNetwork(link, { true }, {}, {}, {}, { true }) { true })
+    }
+    install(proof)
+    generation.advance() // a pending switch still needs the old reader
+    check(route.protect { true })
+    check(!route.protect {
+        NetworkEvent.LOST.enqueue(worker, route.target) { route.clear() }
+        true
+    }) { "accepted a bind after onLost while recovery was queued" }
+    check(!route.protect { error("bind on a lost link") })
+
+    val next = ProxyProof()
+    install(next)
+    check(route.protect { true })
+    generation.forget(worker, { error("not executed") }) { _, _ -> }
+    generation.advance()
+    check(generation.forgotten(reader))
+    check(!route.protect { error("bind after disconnect") })
+    val fresh = SocketRoute<ProxyProof> { it.permitsDial(generation, generation.current, revoked) }
+    check(fresh.startOnNetwork(ProxyProof(), { true }, {}, {}, {}, { true }) { true })
+    check(!fresh.protect { revoked = true; true })
+    check(!fresh.protect { error("bind after revocation") })
 }

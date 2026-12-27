@@ -173,11 +173,15 @@ class VelumVpnService : VpnService() {
                             if (sameUplink()) ms else 0
                         }
                     }.getOrDefault(0)
+                    // A suspended main looper must not restart the proof lifetime.
+                    val measuredAt = SystemClock.elapsedRealtime()
                     main.post {
+                        val now = SystemClock.elapsedRealtime()
                         if (!checks.finish(job) || !current()) {
                             reply(null, "unavailable")
                         } else if (measured in 1..8000 &&
-                            (body != null || captured.proof.record(SystemClock.elapsedRealtime(), measured))) {
+                            (if (body != null) ProxyProof.fresh(measuredAt, now)
+                             else captured.proof.record(measuredAt, measured, now))) {
                             reply(measured, "")
                         } else {
                             reply(null, if (measured == -1) "unsupported" else "unavailable")
@@ -467,7 +471,11 @@ class VelumVpnService : VpnService() {
 
         private fun changed(network: Network, event: NetworkEvent) {
             val observedId = generation.current
-            val proof = active?.takeIf { it.network == network }?.snapshot?.proof
+            // The new route may already be binding sockets in native start,
+            // before active is published or while persistence is blocked.
+            val proof = VpnEngine.route.target?.takeIf {
+                it.service === this@VelumVpnService && it.network == network
+            }?.proof
             event.enqueue(worker, proof) {
                 val id = event.sessionId(observedId, active?.readerGeneration, generation)
                 if (!canConnect(id)) return@enqueue
@@ -748,16 +756,17 @@ class VelumVpnService : VpnService() {
             message = "Не удалось запустить VPN."
             val fd = linkFd.fd
             check(fd >= 0)
+            val proof = ProxyProof()
+            val route = VpnEngine.Route(this, network, proof) {
+                owner === this && proof.permitsDial(generation, id, revokePending)
+            }
             val started = VpnEngine.route.startOnNetwork(
-                VpnEngine.Route(this, network), current = { canConnect(id) },
+                route, current = { canConnect(id) },
                 verifyLink = {
-                    // A paused TUN has no active engine but still needs a live uplink.
-                    if (existing != null) {
-                        message = "Сеть изменилась во время подключения."
-                        check(connectivity.getLinkProperties(network)?.interfaceName == name &&
-                            NetworkInterface.getByName(name)?.index == index)
-                        message = "Не удалось запустить VPN."
-                    }
+                    message = "Сеть изменилась во время подключения."
+                    check(!proof.lost && connectivity.getLinkProperties(network)?.interfaceName == name &&
+                        NetworkInterface.getByName(name)?.index == index)
+                    message = "Не удалось запустить VPN."
                 },
                 verifyApps = {
                     checkingApps = true
@@ -779,7 +788,7 @@ class VelumVpnService : VpnService() {
                 }
             )
             if (!started) return
-            val state = Snapshot("running", "", candidate.identity, SystemClock.elapsedRealtime(), startTraffic())
+            val state = Snapshot("running", "", candidate.identity, SystemClock.elapsedRealtime(), startTraffic(), proof = proof)
             message = "Не удалось сохранить параметры восстановления."
             val forget = { revokePending || generation.forgotten(id) }
             if (!candidate.persist(saved, forget) { canConnect(id) }) return

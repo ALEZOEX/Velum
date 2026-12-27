@@ -13,8 +13,11 @@ internal object VpnEngine {
         false
     }
 
-    data class Route(val service: VpnService, val network: Network)
-    val route = SocketRoute<Route>()
+    class Route(
+        val service: VpnService, val network: Network, val proof: ProxyProof,
+        val permitted: () -> Boolean
+    )
+    val route = SocketRoute<Route> { it.permitted() }
 
     external fun setup(directory: String): Boolean
     external fun geodata(directory: String, request: ByteArray): String?
