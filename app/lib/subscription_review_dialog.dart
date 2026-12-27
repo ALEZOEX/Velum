@@ -363,8 +363,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                   title: const Text('Полный список Xray'),
                   subtitle: Text(
                     _fullXray
-                        ? 'Запрос с format=xray. Импортируются только серверы VLESS. '
-                              'DNS и маршруты останутся вашими.'
+                        ? 'Запрос с format=xray для VLESS. '
+                              'Маршруты не изменятся без вашего согласия.'
                         : 'Попробуйте, если видна только часть серверов.',
                     style: theme.textTheme.bodySmall,
                   ),

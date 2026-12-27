@@ -1881,26 +1881,6 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     label: const Text('Ссылка подписки'),
                   ),
                 ],
-                const SizedBox(height: 8),
-                Tooltip(
-                  message: 'Удалить подписку',
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.square(48),
-                      foregroundColor: colors.error,
-                    ),
-                    icon: const ArenaGlyph('Trash2', size: 20),
-                    label: const Text('Удалить подписку'),
-                    onPressed:
-                        updating ||
-                            client.profileSelectionLocked ||
-                            isActive(sub)
-                        ? null
-                        : () => remove(context, sub),
-                  ),
-                ),
-                if (isActive(sub))
-                  const Text('Чтобы удалить эту подписку, отключите VPN.'),
                 if (canReview) ...[
                   const SizedBox(height: 8),
                   OutlinedButton(
@@ -1968,7 +1948,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     style: expired ? TextStyle(color: colors.error) : null,
                   ),
                 if (sub.fullXray)
-                  const Text('Полный список Xray · только серверы'),
+                  const Text('Полный список Xray'),
                 if (_importResult(sub) case final result?) ...[
                   const SizedBox(height: 8),
                   if (sub.error.isNotEmpty ||
@@ -1979,6 +1959,24 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     Text('Формат ответа · ${format.label}'),
                   Text(result),
                 ],
+                const Divider(height: 24),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Автообновление'),
+                  subtitle: Text(
+                    'Каждые ${sub.intervalMinutes} мин. в приложении',
+                  ),
+                  value: sub.autoUpdate,
+                  onChanged: updating
+                      ? null
+                      : (value) => runMobileAction(
+                          context,
+                          () => client.configureSubscription(
+                            sub.id,
+                            autoUpdate: value,
+                          ),
+                        ),
+                ),
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   expandedCrossAxisAlignment: CrossAxisAlignment.start,
@@ -2005,24 +2003,26 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   icon: const Icon(Icons.copy),
                   label: const Text('Скопировать сводку без личных данных'),
                 ),
-                const Divider(height: 24),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Автообновление'),
-                  subtitle: Text(
-                    'Каждые ${sub.intervalMinutes} мин. в приложении',
+                const Divider(height: 20),
+                Tooltip(
+                  message: 'Удалить подписку',
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                      foregroundColor: colors.error,
+                    ),
+                    icon: const ArenaGlyph('Trash2', size: 20),
+                    label: const Text('Удалить подписку'),
+                    onPressed:
+                        updating ||
+                            client.profileSelectionLocked ||
+                            isActive(sub)
+                        ? null
+                        : () => remove(context, sub),
                   ),
-                  value: sub.autoUpdate,
-                  onChanged: updating
-                      ? null
-                      : (value) => runMobileAction(
-                          context,
-                          () => client.configureSubscription(
-                            sub.id,
-                            autoUpdate: value,
-                          ),
-                        ),
                 ),
+                if (isActive(sub))
+                  const Text('Чтобы удалить эту подписку, отключите VPN.'),
               ],
             ),
           ),

@@ -126,7 +126,7 @@ def wait_refreshed(rows, before):
     # are covered by mobile_subscription_feedback_test.dart. On Android,
     # require the whole card AND proof that the identical list was re-saved.
     expected = {HTTPS['TITLE'], f'Серверы · {COUNT}', 'Обновить',
-                'Полный список Xray · только серверы', 'Формат ответа · JSON Xray',
+                'Полный список Xray', 'Формат ответа · JSON Xray',
                 f'Распознано записей в ответе провайдера · {COUNT}',
                 f'Импортировано {COUNT}. Пропущено дублей 0.'}
     for nodes in X['app_screens'](timeout=60):

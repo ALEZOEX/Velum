@@ -664,18 +664,24 @@ class _ArenaImportState extends State<ArenaImport> {
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                   title: const Text('Полный список Xray'),
-                  subtitle: fullXray == true
-                      ? const Text(
-                          'Запрос с format=xray. Только серверы VLESS. '
-                          'Проверенные геобазы загрузятся автоматически. '
-                          'Правила включаются с вашего согласия.',
-                        )
-                      : mobile && fullXray == null && userAgent == null
-                      ? const Text(
-                          'Проверим расширенный список и загрузим нужные '
-                          'геобазы. Правила включаются с вашего согласия.',
-                        )
-                      : null,
+                  subtitle: switch (fullXray) {
+                    true when mobile => const Text(
+                      'Запрос с format=xray для VLESS. Загрузим недостающие '
+                      'геобазы. Правила включаются с вашего согласия.',
+                    ),
+                    true => const Text(
+                      'Запрос с format=xray. Только серверы VLESS. '
+                      'DNS и маршруты останутся вашими. '
+                      'Автоподбор выполняет Velum.',
+                    ),
+                    null when mobile && userAgent == null => const Text(
+                      'Для подходящих подписок проверим расширенный список '
+                      'и загрузим недостающие геобазы. Правила включаются '
+                      'с вашего согласия.',
+                    ),
+                    false when mobile => const Text('Только исходная ссылка'),
+                    _ => null,
+                  },
                   value: fullXray ?? false,
                   onChanged: busy
                       ? null
