@@ -88,10 +88,12 @@ def active(version):
 
 def install_profile(old, damaged):
     CATALOG['open_catalog']()
-    ui(active(OLD), STAGE)
+    # A fresh install has no databases to upgrade. The file activation
+    # control must only become available after we install the baseline.
+    ui(active(OLD), SIGNED['BUNDLE']['IMPORT'], 'Подготовить обновление')
     with pick(SIGNED['BUNDLE']['IMPORT'], old):
         tap(ui('Установить (1)', SIGNED['BUNDLE']['PROMPT'], 'Отмена', unique=True, timeout=60))
-        ui('Установлено из файла — 1 из 1.', timeout=60)
+        ui('Установлено из файла — 1 из 1.', active(OLD), STAGE, timeout=60)
     with pick(STAGE, damaged):
         ui(ERROR, active(OLD), STAGE, timeout=60)
     # A cold start and an actual connection below check the retained old file.
