@@ -93,11 +93,11 @@ def linked_source(server, full, saved):
     require(HTTPS['snapshot'](191, COUNT) == saved, 'Selection changed subscription')
 
 
-def refresh(server, reordered, saved):
+def refresh(server, reordered, saved, *, current='South192', selected=191):
     rows, before = saved
     consumed(server)
     server.steps.append(reordered)
-    HTTPS['refresh']('South192', COUNT)
+    HTTPS['refresh'](current, COUNT)
     for nodes in X['app_screens'](timeout=60):
         labels = {line for node in nodes for line in X['label_lines'](node)}
         if server.steps or not {HTTPS['TITLE'], 'Серверы · 193', 'Обновить'} <= labels:
@@ -107,11 +107,11 @@ def refresh(server, reordered, saved):
         if sub['lastUpdated'] == before['lastUpdated']:
             continue
         require(state['version'] == 2 and type(state['selected']) is int
-                and state['selected'] == 1 and state['profiles'] == rows[::-1]
+                and state['selected'] == COUNT - 1 - selected and state['profiles'] == rows[::-1]
                 and sub == dict(before, lastUpdated=sub['lastUpdated']),
                 'Reordering lost the selected SNI, identities or Auto membership')
         consumed(server)
-        HTTPS['home']('South192')
+        HTTPS['home'](current)
         return state
     raise LAB['Failure']('No committed full Xray refresh')
 
