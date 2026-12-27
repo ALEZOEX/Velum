@@ -11,6 +11,8 @@ import re
 import runpy
 import secrets
 import select
+import shutil
+import socket
 import stat
 import subprocess
 import termios
@@ -88,17 +90,22 @@ def dialogue(fd, action, password):
         raise RuntimeError('No successful interactive authentication')
 
 
-def invoke(user, command, action, password=None):
+def invoke(user, command, action, password=None, *, probe=None):
     """Keep an ordinary parent process alive as the Polkit subject for each request."""
     assert user.pw_uid != 0 and user.pw_name == USER
     trusted(command[0])
     trusted(command[0].parent / 'linux_service_installer.py')
     print('VM pkexec:', action, 'interactive' if password else 'no agent',
           command[1] if action == ACTION else 'bootstrap', flush=True)
-    args = [PKEXEC]
     if password is None:
-        args.append('--disable-internal-agent')
-    args.extend(command)
+        # Keep this denial independent of controller behavior and PTY fallback.
+        args = ['/usr/bin/python3', '-I', '-c',
+                'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))',
+                PKEXEC, '--disable-internal-agent', *command]
+    else:
+        trusted(probe)
+        operation = 'install' if action == BOOTSTRAP else command[1]
+        args = [probe, '--polkit', operation, *command]
     pid, fd = pty.fork()
     if pid == 0:
         try:
@@ -108,9 +115,7 @@ def invoke(user, command, action, password=None):
             os.setuid(user.pw_uid)
             # Replace the forked interpreter before invoking pkexec. No password,
             # token contents, PKEXEC_UID or caller-supplied PATH in argv or env.
-            os.execve('/usr/bin/python3', [
-                'python3', '-I', '-c', 'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))',
-                *args], {**ENV, 'HOME': user.pw_dir, 'USER': USER})
+            os.execve(args[0], args, {**ENV, 'HOME': user.pw_dir, 'USER': USER})
         finally:
             os._exit(125)
     try:
@@ -158,6 +163,14 @@ def check_service(vm, user, token):
     return rejected
 
 
+def check_stopped(vm):
+    assert vm.run('systemctl', 'is-active', 'velum.service', check=False) == 'inactive'
+    assert vm.run('systemctl', 'show', '-p', 'MainPID', '--value', 'velum.service') == '0'
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+        client.settimeout(3)
+        assert client.connect_ex(('127.0.0.1', 27841)) == errno.ECONNREFUSED
+
+
 def test_polkit(vm):
     vm.require_disposable_vm()
     release = platform.freedesktop_os_release()
@@ -169,6 +182,10 @@ def test_polkit(vm):
     trusted(PKEXEC)
     assert PKEXEC.stat().st_mode & stat.S_ISUID
     bundle = vm.unpack_package(vm.BUNDLE / 'velum-linux-x64.tar.gz')
+    probe = bundle / 'gui-qa'
+    assert not probe.exists() and not probe.is_symlink()
+    shutil.copy(vm.BUNDLE / 'gui-qa', probe)
+    trusted(probe)
     vm.run('useradd', '--create-home', '--groups', 'sudo', USER)
     user = pwd.getpwnam(USER)
     password = secrets.token_hex(24).encode()
@@ -190,7 +207,11 @@ def test_polkit(vm):
     passed = []
     helper = vm.BASE / 'velum-service-control'
     options = ['--token-file', original]
-    invoke(user, [bundle / 'scripts/install-linux-service.sh', *options], BOOTSTRAP, password)
+
+    def authenticate(command, action=ACTION):
+        invoke(user, command, action, password, probe=probe)
+
+    authenticate([bundle / 'scripts/install-linux-service.sh', *options], BOOTSTRAP)
     for installed, source in [(helper, bundle / 'packaging/linux/velum-service-control'),
                               (vm.POLICY, bundle / 'packaging/linux/app.velum.service.policy'),
                               (vm.BASE / 'linux_service_installer.py', bundle / 'scripts/linux_service_installer.py')]:
@@ -209,21 +230,34 @@ def test_polkit(vm):
     assert unchanged
     check_service(vm, user, token)
     passed.append('installed-restart-denied-without-agent')
-    invoke(user, [helper, 'restart'], ACTION, password)
+    authenticate([helper, 'stop'])
+    check_stopped(vm)
+    passed.append('installed-stop-authenticated')
+    authenticate([helper, 'start'])
+    assert vm.invocation() != before
+    check_service(vm, user, token)
+    passed.append('installed-start-authenticated')
+
+    before = vm.invocation()
+    authenticate([helper, 'restart'])
     assert vm.invocation() != before
     check_service(vm, user, token)
     passed.append('installed-restart-authenticated')
 
     before = vm.invocation()
-    invoke(user, [helper, 'install', *options], ACTION, password)
+    authenticate([helper, 'install', *options])
     assert vm.invocation() != before
     rejected = check_service(vm, user, token)
     passed.append('installed-reinstall-authenticated')
-    invoke(user, [helper, 'uninstall'], ACTION, password)
+    authenticate([helper, 'stop'])
+    check_stopped(vm)
+    passed.append('installed-stop-before-uninstall')
+    authenticate([helper, 'uninstall'])
     assert not any(path.exists() or path.is_symlink() for path in (vm.BASE, vm.CONFIG, vm.UNIT, vm.POLICY))
     assert read_user_token() == token
     passed.append('installed-uninstall-preserves-user-token')
     return dict(mode='polkit-package', pkexec='real', agent='text', action=ACTION, xray=True,
+                controller='LinuxServiceController',
                 passed=passed, deniedExit=denied, invalidTokenStatus=rejected)
 
 

@@ -4,7 +4,7 @@ import 'dart:io';
 import '../../app/lib/linux_service.dart';
 
 // The guest runs this executable beside bundle/velum as an unprivileged user.
-// Only stat runs here. The VM fixture checks the entire pkexec request before
+// In mocked mode only stat runs here. The VM checks the pkexec request before
 // executing its own expected command and returning the process result.
 Future<ProcessResult> run(String executable, List<String> arguments) async {
   if (executable == '/usr/bin/stat') {
@@ -28,11 +28,39 @@ Future<void> main(List<String> args) async {
   if (!File('/run/velum-f2-disposable').existsSync()) {
     throw StateError('Use the disposable Linux VM wrapper');
   }
-  final controller = LinuxServiceController(runner: run);
+  final real = args.first == '--polkit';
+  final action = real ? args[1] : args.first;
+  var invoked = false;
+
+  Future<ProcessResult> interactive(
+    String executable,
+    List<String> arguments,
+  ) async {
+    if (executable == '/usr/bin/stat') return run(executable, arguments);
+    // Compare every argument with the guest harness's independent expectation.
+    // Inherit the guest PTY so the internal text agent can authenticate.
+    if (invoked ||
+        executable != '/usr/bin/pkexec' ||
+        jsonEncode(arguments) != jsonEncode(args.sublist(2)) ||
+        !stdin.hasTerminal ||
+        !stdout.hasTerminal) {
+      throw StateError('Unexpected interactive request');
+    }
+    invoked = true;
+    final child = await Process.start(
+      executable,
+      arguments,
+      mode: ProcessStartMode.inheritStdio,
+    );
+    return ProcessResult(child.pid, await child.exitCode, '', '');
+  }
+
+  final controller = LinuxServiceController(runner: real ? interactive : run);
   try {
-    final result = args.first == 'install'
-        ? await controller.install(tokenFile: args[1])
-        : await controller.control(args.first);
+    final result = action == 'install'
+        ? await controller.install(tokenFile: args.last)
+        : await controller.control(action);
+    if (real && !invoked) throw StateError('Missing interactive request');
     exitCode = result.exitCode;
   } on FormatException catch (error) {
     stderr.writeln(error.message);
