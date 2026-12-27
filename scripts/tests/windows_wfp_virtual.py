@@ -136,6 +136,22 @@ def check_userspace_peer(child):
     require(addresses == [], 'Unexpected TCP listener or incomplete gVisor inspection')
 
 
+def check_probe_receipts(output):
+    # The witnesses see the requests, but cannot confirm the client received
+    # every reply or distinguish a selective denial from a broken loopback.
+    allowed = 'tcp4=connected udp4=delivered dns-udp4=delivered tcp6=connected udp6=delivered dns-udp6=delivered'
+    blocked = 'tcp4=WSAEACCES udp4=blocked dns-udp4=blocked tcp6=WSAEACCES udp6=blocked dns-udp6=blocked'
+    expected = []
+    for phase in PHASES:
+        expected.extend(f'WFP_VIRTUAL_ACK {phase} {network}' for network in ('tcp4', 'udp4', 'tcp6', 'udp6'))
+        verdict = blocked if phase == 'guard' else allowed
+        expected.append(f'WFP_VIRTUAL_LOOPBACK {phase} {verdict}')
+        expected.append(f'WFP_CONTROL_CONNECTED {allowed}')
+    expected.append('WFP_VIRTUAL_RESTORED')
+    receipts = [line for line in output.splitlines() if line.startswith('WFP_')]
+    require(receipts == expected, 'Incomplete or unexpected WFP virtual probe receipts')
+
+
 def exercise(temp, directory, before, nonce):
     core = temp / 'sing-box-wfp-lab.exe'
     probe = temp / 'velum-wfp-probe.exe'
@@ -160,7 +176,7 @@ def exercise(temp, directory, before, nonce):
             print(result.stdout)
             result.check_returncode()
             check_userspace_peer(child)
-            require(result.stdout.splitlines().count('WFP_VIRTUAL_RESTORED') == 1, 'Missing restoration receipt')
+            check_probe_receipts(result.stdout)
             require(child.poll() is None and active_index(before, runtime.snapshot(ADAPTER)) == index,
                     'Lost Wintun fixture during probe')
 
