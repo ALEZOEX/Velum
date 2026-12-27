@@ -24,6 +24,33 @@ bool canDiscoverXray(
     original.profiles.isNotEmpty &&
     original.profiles.every((p) => p.uri.startsWith('vless://'));
 
+/// Explain a skipped request without exposing the source or its headers.
+/// Only offer a manual VLESS check for a link feed with VLESS servers.
+String? skippedXrayMessage(
+  Subscription sub,
+  Uri source,
+  SubscriptionImport original,
+  Map<String, String> headers,
+) {
+  if (sub.fullXray ||
+      sub.originalOnly ||
+      (original.format != SubscriptionFormat.links &&
+          original.format != SubscriptionFormat.encodedLinks) ||
+      !original.profiles.any((p) => p.uri.startsWith('vless://'))) {
+    return null;
+  }
+  const skipped = 'Полный список Xray не запрашивали.';
+  if (sub.userAgent != 'Velum/0.2') return '$skipped Задан свой User-Agent.';
+  if (sub.hiddenServers.isNotEmpty) return '$skipped Есть скрытые серверы.';
+  if (source.path.isEmpty || source.hasQuery || source.hasFragment) {
+    return '$skipped Velum не меняет такую ссылку автоматически.';
+  }
+  if (headers['profile-title']?.trim().isEmpty ?? true) {
+    return '$skipped Провайдер не указал название подписки.';
+  }
+  return '$skipped Автопоиск доступен для списков VLESS в Base64.';
+}
+
 /// Alias groups are indivisible. A label that disappeared or became ambiguous
 /// cannot safely inherit a favourite, a local alias or the current selection.
 /// Canonical keys are transient and must never be logged or persisted.

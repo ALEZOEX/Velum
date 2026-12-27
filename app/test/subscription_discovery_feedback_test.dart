@@ -1,0 +1,144 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_import.dart';
+import 'package:velum/client.dart';
+import 'package:velum/subscription_review.dart';
+import 'package:velum/subscription_review_dialog.dart';
+
+const _url = 'https://provider.invalid/private-token';
+const _reason =
+    'Список Xray не принят. Не все исходные серверы удалось сопоставить.';
+
+class _Client extends VelumClient {
+  _Client()
+    : super.android(
+        directory: Directory('unused'),
+        request: (_, _) => fail('Unexpected platform call'),
+      );
+
+  final checks = <bool?>[];
+  bool failImport = false;
+
+  @override
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+    bool? fullXray,
+    bool resetSourceFormat = false,
+  }) async {
+    if (failImport) {
+      throw const FormatException('Подписка вернула HTTP 403. $_url');
+    }
+    lastImportSummary = 'Импортировано 4 из 4. Пропущено дублей 0.';
+    subscriptions.add(
+      Subscription(
+        id: 'sub-${stableId(text)}',
+        title: 'Test',
+        url: text,
+        importSummary: lastImportSummary,
+        importFormat: SubscriptionFormat.encodedLinks,
+      ),
+    );
+  }
+
+  @override
+  String? discoveryMessage(Subscription source) => _reason;
+
+  @override
+  Future<SubscriptionReview> previewSubscription(
+    Subscription source, {
+    String? userAgent,
+    bool? fullXray,
+  }) async {
+    checks.add(fullXray);
+    throw const FormatException('Подписка вернула HTTP 403. $_url');
+  }
+}
+
+void main() {
+  late _Client client;
+
+  Future<void> tap(WidgetTester tester, String label) async {
+    final button = find.text(label);
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> paste(WidgetTester tester, {bool fail = false}) async {
+    client = _Client()..failImport = fail;
+    addTearDown(client.dispose);
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    showArenaImport(tester.element(find.byType(Scaffold)), client);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('arena-import-input')),
+      _url,
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, 'Добавить провайдера');
+  }
+
+  testWidgets('short paste offers an explicit full check without auto-retry', (
+    tester,
+  ) async {
+    await paste(tester);
+    expect(find.textContaining('4 из 4'), findsOneWidget);
+    expect(find.textContaining(_reason), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    await tap(tester, 'Проверить полный список');
+    expect(find.text(_reason), findsOneWidget);
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isTrue,
+    );
+    expect(client.checks, isEmpty);
+    await tap(tester, 'Проверить');
+    expect(client.checks, [true]);
+    expect(find.textContaining('HTTP 403'), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    expect(find.text('Сохранить'), findsNothing);
+    await tap(tester, 'Отмена');
+  });
+
+  testWidgets('initial HTTPS error also redacts provider text', (tester) async {
+    await paste(tester, fail: true);
+    expect(find.textContaining('HTTP 403'), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    expect(client.checks, isEmpty);
+  });
+
+  testWidgets('review separates declined counts from the next request', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    client = _Client();
+    addTearDown(client.dispose);
+    const source = Subscription(
+      id: 'a',
+      title: 'Test',
+      url: _url,
+      error: 'Обновление получило меньше серверов (4 вместо 193). Проверьте ответ подписки.',
+      declinedReply: DeclinedReply(
+        received: 5,
+        imported: 4,
+        format: SubscriptionFormat.links,
+      ),
+    );
+    client.subscriptions.add(source);
+    reviewSubscription(tester.element(find.byType(Scaffold)), client, source);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('4 вместо 193'), findsOneWidget);
+    expect(find.textContaining('Распознано 5 · Дубликаты 1'), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    expect(find.textContaining(_reason), findsNothing);
+    expect(client.checks, isEmpty);
+    await tap(tester, 'Отмена');
+  });
+}

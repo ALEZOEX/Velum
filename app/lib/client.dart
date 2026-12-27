@@ -18,6 +18,7 @@ import 'route_rules.dart';
 import 'subscription_agent.dart';
 import 'subscription_discovery.dart';
 import 'subscription_parse.dart';
+import 'subscription_privacy.dart';
 import 'subscription_response.dart';
 import 'subscription_routing.dart';
 import 'subscription_source.dart';
@@ -776,6 +777,11 @@ class VelumClient extends ChangeNotifier {
   final List<Profile> profiles = [];
   final List<Subscription> subscriptions = [];
   String lastImportSummary = '';
+
+  // Follow the exact saved revision, even if another import finishes next.
+  // Never serialize discovery results or retain a deleted subscription.
+  final _discovery = Expando<String>();
+  String? discoveryMessage(Subscription source) => _discovery[source];
   final Set<String> updatingSubscriptions = {};
   final Set<String> _checkingSubscriptions = {};
   final Map<String, DateTime> _lastAutoAttempt = {};
@@ -1264,6 +1270,8 @@ class VelumClient extends ChangeNotifier {
               subscriptions[index],
             ).copyWith(userAgent: userAgent);
           }
+          final saved = index < 0 ? subscriptions.last : subscriptions[index];
+          _discovery[saved] = fetched.discoveryMessage;
           _replaceSubscriptionProfiles(id, fetched.profiles);
         },
         validate: () {
@@ -1348,6 +1356,7 @@ class VelumClient extends ChangeNotifier {
       SubscriptionCounts? counts,
       int autoGroups,
       bool discovered,
+      String? discoveryMessage,
     })
   >
   _fetchSubscription(
@@ -1378,9 +1387,9 @@ class VelumClient extends ChangeNotifier {
         preview: preview,
         fullXray: subscription.fullXray,
       );
-      if (discover &&
-          !_closing &&
-          check?.cancelled != true &&
+      String? discoveryMessage;
+      final search = discover && !_closing && check?.cancelled != true;
+      if (search &&
           canDiscoverXray(subscription, source, feed.parsed, response.headers)) {
         try {
           final expanded = await fetchSubscriptionResponse(
@@ -1406,11 +1415,28 @@ class VelumClient extends ChangeNotifier {
             feed = candidate;
             discovered = true;
             subscription = subscription.copyWith(fullXray: true);
+            discoveryMessage = 'Найден и сохранён расширенный список Xray.';
+          } else {
+            discoveryMessage =
+                candidate.parsed.profiles.length <= feed.parsed.profiles.length
+                ? 'В ответе Xray серверов не больше, чем в исходном списке.'
+                : 'Список Xray не принят. Не все исходные серверы удалось сопоставить.';
           }
-        } on FormatException {
+        } on FormatException catch (error) {
           // Optional discovery must never discard a valid compact response.
           // Once upgraded, a refresh goes straight to Xray and cannot fall back.
+          final reason = safeSubscriptionReviewMessage(error.message);
+          discoveryMessage = reason == null
+              ? 'Не удалось проверить расширенный список Xray.'
+              : 'Список Xray не принят. $reason';
         }
+      } else if (search) {
+        discoveryMessage = skippedXrayMessage(
+          subscription,
+          source,
+          feed.parsed,
+          response.headers,
+        );
       }
       final (:parsed, :counts, :hidden) = feed;
       String? header(String name) => response.headers[name];
@@ -1479,6 +1505,7 @@ class VelumClient extends ChangeNotifier {
         counts: counts,
         autoGroups: parsed.autoGroups,
         discovered: discovered,
+        discoveryMessage: discoveryMessage,
       );
     } finally {
       check?._http = null;
@@ -2002,6 +2029,7 @@ class VelumClient extends ChangeNotifier {
             return;
           }
           subscriptions[index] = _keepSettings(fetched.subscription, current);
+          _discovery[subscriptions[index]] = fetched.discoveryMessage;
           _replaceSubscriptionProfiles(id, fetched.profiles);
         },
         validate: () {

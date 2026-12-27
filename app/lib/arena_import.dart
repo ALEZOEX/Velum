@@ -16,6 +16,7 @@ import 'mobile_qr_import.dart';
 import 'mobile_subscription_routing.dart';
 import 'profile_file.dart';
 import 'subscription_agent.dart';
+import 'subscription_review_dialog.dart';
 import 'wireguard.dart';
 
 Future<bool?> showArenaImport(
@@ -284,6 +285,18 @@ class _ArenaImportState extends State<ArenaImport> {
     }
   }
 
+  String _subscriptionFailure(FormatException failure) {
+    final message = failure.message;
+    final issue = validateSubscriptionAgent(userAgent?.trim());
+    if (issue != null && message == issue) return issue;
+    if (message == 'Лимит — 100 подписок.' ||
+        message == 'Подписка изменилась во время загрузки. Повторите импорт.') {
+      return message;
+    }
+    return safeReviewFailure(failure) ??
+        'Не удалось импортировать подписку. Проверьте ссылку и формат ответа.';
+  }
+
   Future<void> submit() async {
     if (busy || picking || (preview == null && wireGuard == null)) return;
     setState(() {
@@ -323,9 +336,52 @@ class _ArenaImportState extends State<ArenaImport> {
           ? null
           : client.subscriptions.where((s) => s.id == subId).firstOrNull;
       if ((mobile || preview?.remote == true) && summary.isNotEmpty) {
-        ScaffoldMessenger.of(context)
+        final discovery = mobile && sub != null
+            ? client.discoveryMessage(sub)
+            : null;
+        final messenger = ScaffoldMessenger.of(context);
+        Widget feedback = Text(summary);
+        if (discovery != null && sub != null) {
+          feedback = ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .65,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (safeImportCounts(sub) case final counts?) Text(counts),
+                  Text(discovery),
+                  if (!sub.fullXray)
+                    TextButton(
+                      onPressed: () {
+                        if (!nav.mounted || nav.overlay == null) return;
+                        messenger.hideCurrentSnackBar();
+                        unawaited(
+                          reviewSubscription(
+                            nav.overlay!.context,
+                            client,
+                            sub,
+                            preferFullXray: true,
+                          ),
+                        );
+                      },
+                      child: const Text('Проверить полный список'),
+                    ),
+                ],
+              ),
+            ),
+          );
+        }
+        messenger
           ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text(summary)));
+          ..showSnackBar(
+            SnackBar(
+              content: feedback,
+              duration: Duration(seconds: discovery == null ? 4 : 10),
+            ),
+          );
       }
       nav.pop();
       if (sub != null && sub.suggestedRouting != null &&
@@ -336,7 +392,9 @@ class _ArenaImportState extends State<ArenaImport> {
       if (mounted) {
         setState(() {
           error = e is FormatException
-              ? e.message
+              ? preview?.remote == true
+                    ? _subscriptionFailure(e)
+                    : e.message
               : 'Не удалось импортировать данные.';
           busy = false;
         });
