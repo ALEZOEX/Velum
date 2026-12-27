@@ -26,6 +26,7 @@ import time
 HERE = Path(__file__).resolve().parent
 LAB = runpy.run_path(str(HERE / 'test-android-vpn.py'))
 keypair = runpy.run_path(str(HERE / 'tests/wireguard_runtime.py'))['keypair']
+ACTIVE_PING_HOST = '192.0.2.37'
 PORT = 51820
 MARKER = b'velum-android-wireguard'
 HTTP_HISTORY = 64
@@ -54,7 +55,7 @@ def require(condition, message):
         raise Failure(message)
 
 
-def isolation():
+def isolation(*, active_ping=False):
     # Refuse the initial namespaces and an ordinary host root even before
     # invoking ip. Each namespace must belong to this mapped test user.
     require(sys.platform == 'linux' and sys.flags.isolated and os.geteuid() == 0
@@ -75,11 +76,17 @@ def isolation():
             finally:
                 os.close(owner)
     LAB['isolation']()
+    check_loopback(active_ping=active_ping)
+
+
+def check_loopback(*, active_ping):
     rows = json.loads(subprocess.check_output(
         ['ip', '-j', 'addr', 'show', 'dev', 'lo'], timeout=5, stderr=subprocess.DEVNULL))
     addresses = {(a['local'], a['prefixlen']) for a in rows[0]['addr_info']}
-    require(addresses == {('127.0.0.1', 8), ('::1', 128), ('2001:db8:aaaa::1', 128)},
-            'Unexpected loopback addresses for VelumLab')
+    expected = {('127.0.0.1', 8), ('::1', 128), ('2001:db8:aaaa::1', 128)}
+    if active_ping:
+        expected.add((ACTIVE_PING_HOST, 32))
+    require(addresses == expected, 'Unexpected loopback addresses for VelumLab')
 
 
 def atomic_write(path, data):
