@@ -25,7 +25,7 @@ class WindowsRuntimeTest(unittest.TestCase):
     def setUp(self):
         self.before = {
             'routes': ['3|0.0.0.0/0|10.0.0.1|20|10', '3|10.0.0.0/24|0.0.0.0|20|10'],
-            'dns': ['3|2|10.0.0.2'], 'adapter': [], 'source': [],
+            'dns': ['3|2|10.0.0.2'], 'adapter': [], 'source': [], 'source6': [],
         }
         self.active = deepcopy(self.before)
         self.active['adapter'] = [17]
@@ -562,6 +562,150 @@ class WindowsRuntimeTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'Existing dns changed'):
                 runtime.wait_for_adapter(child, self.before)
             delay.assert_not_called()
+
+    def dual_state(self):
+        state = deepcopy(self.active)
+        state['source6'] = [17]
+        state['routes'].append('17|2001:db8:19::/126|::|256|15')
+        state['dns'].append('17|23|')
+        return state
+
+    def test_dual_stack_waits_for_both_addresses_routes_and_dns(self):
+        state = self.dual_state()
+        for field in ('source6', 'routes', 'dns'):
+            partial = deepcopy(state)
+            partial[field].pop()
+            with self.subTest(field=field), patch.object(runtime, 'snapshot', side_effect=[partial, state]), \
+                    patch.object(runtime.time, 'sleep') as delay:
+                self.assertEqual(runtime.wait_for_adapter(Mock(poll=lambda: None), self.before, dual=True), 17)
+                delay.assert_called_once_with(0.5)
+
+    def test_dual_stack_rejects_peer_overrides_foreign_addresses_and_dns(self):
+        for field, row in [('routes', '17|192.0.2.2/32|0.0.0.0|256|15'),
+                           ('routes', '17|2001:db8:19::2/128|::|256|15'),
+                           ('routes', '17|2001:db8:19::/126|fe80::1|256|15'),
+                           ('routes', '17|::/1|::|256|15'), ('routes', '3|2001:db8:19::2/128|::|256|15'),
+                           ('source6', 3), ('dns', '17|23|2001:db8:19::2')]:
+            state = self.dual_state()
+            state[field].append(row)
+            with self.subTest(row=row), self.assertRaises(RuntimeError):
+                runtime.check_active(self.before, state, dual=True)
+
+    def test_ipv6_overlap_refuses_even_first_launch(self):
+        for prefix in ('2001:db8::/32', '2001:db8:19::2/128'):
+            state = deepcopy(self.before)
+            state['routes'].append(f'3|{prefix}|::|10|10')
+            with self.subTest(prefix=prefix), patch.object(runtime, 'wintun_http') as launch, \
+                    self.assertRaisesRegex(RuntimeError, 'overlaps'):
+                runtime.test_wintun(None, None, state, [])
+            launch.assert_not_called()
+
+    def test_restart_requires_restored_network(self):
+        with patch.object(runtime, 'wintun_http') as http, patch.object(runtime, 'wintun_datagrams') as udp, \
+                patch.object(runtime, 'snapshot', return_value=self.active) as snap, \
+                patch.object(runtime.time, 'monotonic', side_effect=[0, 46, 50]):
+            with self.assertRaisesRegex(RuntimeError, 'return to baseline'):
+                runtime.test_wintun(None, None, self.before, [])
+            http.assert_called_once()
+            udp.assert_not_called()
+            snap.return_value = self.before
+            runtime.test_wintun(None, None, self.before, [])
+            udp.assert_called_once()
+
+    def test_datagram_rules_allow_only_local_udp_and_dns_for_exact_peers(self):
+        config = runtime.datagram_config(4001, 4002, 4003)
+        inbound, = config['inbounds']
+        self.assertEqual(inbound['stack'], 'gvisor')
+        self.assertEqual(inbound['address'], ['192.0.2.1/30', '2001:db8:19::1/126'])
+        self.assertIs(inbound['auto_route'], False)
+        self.assertIs(inbound['strict_route'], False)
+        self.assertEqual(config['dns']['servers'], [{'type': 'udp', 'tag': 'fixture',
+                                                     'server': '127.0.0.1', 'server_port': 4003}])
+        udp4, udp6, dns, deny = config['route']['rules']
+        peers = ['192.0.2.2/32', '2001:db8:19::2/128']
+        for rule, peer, port in zip((udp4, udp6), peers, (4001, 4002)):
+            self.assertEqual(rule, {'inbound': ['probe'], 'ip_cidr': [peer], 'network': 'udp',
+                                    'port': 18080, 'action': 'route', 'outbound': 'local',
+                                    'override_address': '127.0.0.1', 'override_port': port})
+        self.assertEqual(dns, {'inbound': ['probe'], 'ip_cidr': peers, 'network': 'udp',
+                               'port': 53, 'action': 'hijack-dns'})
+        self.assertEqual(deny, {'action': 'reject'})
+
+    def test_dns_exchange_requires_matching_question_and_restored_client_id(self):
+        source = ('127.0.0.1', 35001)
+        for ipv6, kind, address in [(False, 1, '192.0.2.2'), (True, 28, '2001:db8:19::2')]:
+            query, replies = runtime.dns_packets(ipv6)
+            self.assertEqual(query[-4:], runtime.struct.pack('!HH', kind, 1))
+            self.assertTrue(replies[0].endswith(runtime.ipaddress.ip_address(address).packed))
+            upstream_id = bytes(x ^ 255 for x in query[:2])
+            upstream = upstream_id + query[2:]
+            with self.subTest(ipv6=ipv6), patch.object(runtime, 'dns_packets', return_value=(query, replies)):
+                client, server = Mock(), Mock()
+                server.recvfrom.return_value = upstream, source
+                client.recv.return_value = replies[1]
+                runtime.datagram_exchange(client, server, ipv6=ipv6, dns=True)
+                server.sendto.assert_called_once_with(upstream_id + replies[0][2:], source)
+                for bad in (upstream_id + replies[0][2:], replies[0][:-1], query):
+                    client.recv.return_value = bad
+                    with self.assertRaisesRegex(RuntimeError, 'datagram response'):
+                        runtime.datagram_exchange(client, server, ipv6=ipv6, dns=True)
+                server.recvfrom.return_value = upstream[:-1], source
+                with self.assertRaisesRegex(RuntimeError, 'DNS question'):
+                    runtime.datagram_exchange(client, server, ipv6=ipv6, dns=True)
+
+    def test_udp_rejects_echo_unexpected_sender_and_wrong_challenge(self):
+        client, server = Mock(), Mock()
+        query = b'Q' * 32
+        with patch.object(runtime.secrets, 'token_bytes', side_effect=[query, b'A' * 32] * 3):
+            client.recv.return_value = query
+            for host, message, error in [('127.0.0.1', query, 'datagram response'),
+                                         ('192.0.2.1', query, 'Non-loopback'),
+                                         ('127.0.0.1', b'other', 'UDP challenge')]:
+                server.recvfrom.return_value = message, (host, 35001)
+                with self.subTest(error=error), self.assertRaisesRegex(RuntimeError, error):
+                    runtime.datagram_exchange(client, server, ipv6=False, dns=False)
+            server.sendto.assert_called_once_with(b'A' * 32, ('127.0.0.1', 35001))
+
+    def test_dual_stack_pins_each_client_to_the_new_adapter(self):
+        sockets = [MagicMock() for _ in range(7)]
+        for n, sock in enumerate(sockets):
+            sock.__enter__.return_value = sock
+            sock.getsockname.return_value = ('127.0.0.1', 4000 + n)
+        child = Mock(poll=lambda: None)
+        with tempfile.TemporaryDirectory() as temp, patch.object(runtime.socket, 'socket', side_effect=sockets), \
+                patch.object(runtime.subprocess, 'run'), patch.object(runtime, 'process', return_value=nullcontext(child)), \
+                patch.object(runtime, 'snapshot', return_value=self.dual_state()), \
+                patch.object(runtime, 'datagram_exchange') as exchange:
+            runtime.wintun_datagrams('core', Path(temp), self.before, [])
+        self.assertEqual(exchange.call_count, 4)
+        for n, client in enumerate(sockets[3:]):
+            ipv6, dns = n >= 2, n % 2 == 1
+            if ipv6:
+                client.setsockopt.assert_called_once_with(runtime.socket.IPPROTO_IPV6, 31, (17).to_bytes(4, sys.byteorder))
+            else:
+                client.setsockopt.assert_called_once_with(runtime.socket.IPPROTO_IP, 31, b'\0\0\0\x11')
+            client.bind.assert_called_once_with(('2001:db8:19::1' if ipv6 else '192.0.2.1', 0))
+            client.connect.assert_called_once_with(('2001:db8:19::2' if ipv6 else '192.0.2.2', 53 if dns else 18080))
+            self.assertEqual(exchange.call_args_list[n], call(client, sockets[2 if dns else int(ipv6)],
+                                                              ipv6=ipv6, dns=dns))
+        for sock in sockets:
+            sock.__exit__.assert_called_once()
+
+    def test_failed_second_session_still_checks_final_cleanup_and_records_failure(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'RUNNER_TEMP': temp, 'GITHUB_SHA': 'abc'}), \
+                patch.object(runtime, 'check_vm'), patch.object(runtime.subprocess, 'check_output', return_value='1.12.12'), \
+                patch.object(runtime, 'wintun_http'), patch.object(runtime.time, 'sleep'), \
+                patch.object(runtime, 'wintun_datagrams', side_effect=RuntimeError('DNS failure')), \
+                patch.object(runtime, 'snapshot', side_effect=[self.before, self.before, self.dual_state(), self.before]):
+            engines = Path(temp) / 'velum-windows-runtime'
+            engines.mkdir()
+            for exe in ('sing-box.exe', 'velumd.exe'):
+                (engines / exe).write_bytes(b'test')
+            with patch('builtins.print'), self.assertRaisesRegex(RuntimeError, 'DNS failure'):
+                runtime.run('wintun')
+            report = json.loads((Path(temp) / 'velum-runtime-wintun.json').read_text())
+            self.assertFalse(report['passed'])
+            self.assertIn('final routes, DNS and test adapter match baseline', report['checks'])
 
     def test_fixture_redirects_only_to_loopback_then_rejects(self):
         config = runtime.tun_config(45239)
