@@ -4,6 +4,7 @@ import 'client.dart';
 import 'guard_dialog.dart';
 import 'network_mode_control.dart';
 import 'arena_icons.dart';
+import 'arena_style.dart';
 
 class ArenaSettings extends StatefulWidget {
   static const palettes = [
@@ -79,9 +80,11 @@ class _ArenaSettingsState extends State<ArenaSettings> {
   String screen = 'main';
   late Map<String, dynamic> appearance = {...widget.appearance};
   VelumClient get client => widget.client;
-  bool get locked => client.busy || client.state == 'running';
-  Color get acid => Theme.of(context).colorScheme.primary;
-  Color get secondary => Theme.of(context).colorScheme.onSurfaceVariant;
+  bool get locked =>
+      client.busy || client.running || client.connecting || client.disconnecting;
+  ColorScheme get colors => Theme.of(context).colorScheme;
+  Color get acid => colors.primary;
+  Color get secondary => colors.onSurfaceVariant;
   Future<void> save(Map<String, dynamic> patch) async {
     try {
       await client.saveSettings(patch);
@@ -129,7 +132,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
               ? 'Выключен в ОС (проверьте подключение)'
               : 'Выключен в ОС · активируется автоматически при старте VPN';
         }
-        return 'Выключен в ОС · системный трафик не перенаправляется';
+        return 'Выключен в ОС';
       case SystemProxyStatus.unsupported:
         return 'Не поддерживается в текущем окружении';
     }
@@ -154,6 +157,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 760),
       child: SingleChildScrollView(
+        key: PageStorageKey('arena-settings-$screen'),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
         child: screen == 'main' ? mainScreen() : subScreen(),
       ),
@@ -203,12 +207,6 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           onTap: () => setState(() => screen = 'theme'),
           accent: true,
         ),
-        row(
-          Icons.language,
-          'Язык',
-          null,
-          trailing: select('ru', const {'ru': 'Русский'}, null),
-        ),
       ]),
       group('Соединение', [
         row(
@@ -218,7 +216,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
               ? client.tunAllowed
                     ? 'Трафик системы с учётом правил'
                     : 'Для TUN требуется системная служба'
-              : 'Системный трафик не перенаправляется',
+              : 'Для приложений, которые используют прокси Velum',
           trailing: NetworkModeControl(client: client, compact: true),
           accent: true,
         ),
@@ -229,6 +227,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           trailing: toggle(
             client.settings['autoConnect'] == true,
             (v) => save({'autoConnect': v}),
+            label: 'Автоподключение',
           ),
           accent: true,
         ),
@@ -236,7 +235,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           row(
             Icons.shield_outlined,
             'Сетевой фильтр Linux',
-            'Журнал фильтра · Только чтение',
+            'Журнал и сверка правил. Фильтр вручную включает администратор.',
             trailing: chevron(),
             onTap: () => showDialog<void>(
               context: context,
@@ -246,73 +245,15 @@ class _ArenaSettingsState extends State<ArenaSettings> {
         else
           row(
             Icons.shield_outlined,
-            'Kill Switch',
-            'Блокировка при обрыве пока не реализована',
-            trailing: toggle(false, null),
-            iconColor: const Color(0xfffb7185),
+            'Блокировка при обрыве',
+            'Velum не блокирует прямой выход в сеть при обрыве VPN.',
           ),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            row(
-              Icons.wifi,
-              'Прокси в локальной сети',
-              'SOCKS5 :${client.settings['proxyPort'] ?? 2080} · HTTP :${client.settings['proxyPort'] ?? 2080}',
-              trailing: toggle(false, null),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(left: 48, bottom: 14),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final protocol in ['SOCKS5', 'HTTP'])
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: .3),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: .1),
-                        ),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        '$protocol:  ${client.settings['proxyPort'] ?? 2080}',
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                    ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0x26a855f7),
-                      border: Border.all(color: const Color(0x4dc084fc)),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ArenaGlyph('Send', size: 12, color: acid),
-                        const SizedBox(width: 5),
-                        const Text(
-                          'Telegram',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+        row(
+          Icons.wifi,
+          'Порт локального прокси',
+          'HTTP и SOCKS5 · 127.0.0.1:${client.settings['proxyPort'] ?? 2080}',
+          trailing: chevron(),
+          onTap: () => setState(() => screen = 'advanced'),
         ),
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -326,11 +267,12 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                 !client.systemProxySupported
                     ? null
                     : (v) => _toggleSystemProxy(v),
+                label: 'Системный прокси',
               ),
               iconColor: client.settings['systemProxy'] == true
                   ? acid
                   : (client.systemProxyStatus == SystemProxyStatus.conflict
-                      ? const Color(0xfff59e0b)
+                      ? colors.warningInk
                       : null),
             ),
             if (client.settings['systemProxy'] == true &&
@@ -341,7 +283,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                   'Внимание: системные настройки прокси были изменены сторонней программой.',
                   style: TextStyle(
                     fontSize: 11,
-                    color: const Color(0xfff59e0b).withValues(alpha: .9),
+                    color: colors.warningInk.withValues(alpha: .9),
                   ),
                 ),
               ),
@@ -353,7 +295,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                   'Внимание: системный прокси активен, но VPN не подключен. Сайты станут доступны после подключения к серверу.',
                   style: TextStyle(
                     fontSize: 11,
-                    color: const Color(0xfff59e0b).withValues(alpha: .9),
+                    color: colors.warningInk.withValues(alpha: .9),
                   ),
                 ),
               ),
@@ -365,7 +307,9 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                   client.systemProxyUnsupportedReason,
                   style: TextStyle(
                     fontSize: 11,
-                    color: Colors.white.withValues(alpha: .5),
+                    color: colors.isDark
+                        ? Colors.white.withValues(alpha: .5)
+                        : secondary,
                   ),
                 ),
               ),
@@ -374,76 +318,41 @@ class _ArenaSettingsState extends State<ArenaSettings> {
         row(
           Icons.vertical_align_bottom_outlined,
           'Сворачивать в системный трей',
-          'При закрытии окно сворачивается в трей, а соединение остаётся активным',
+          'Если трей доступен, закрытие окна не прервёт соединение',
           trailing: toggle(
             client.settings['minimizeToTray'] == true,
             (v) => save({'minimizeToTray': v}),
+            label: 'Сворачивать в системный трей',
           ),
         ),
       ]),
       group('Туннель', [
-        Column(
-          children: [
-            row(
-              Icons.account_tree_outlined,
-              'Профили маршрутизации',
-              client.settings['routeMode'] == 'rules'
-                  ? 'Пользовательские правила'
-                  : 'Выключено (весь трафик через VPN)',
-              trailing: toggle(
-                client.settings['routeMode'] == 'rules',
-                locked
-                    ? null
-                    : (v) => save({'routeMode': v ? 'rules' : 'global'}),
-              ),
-              accent: true,
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 14),
-              child: Material(
-                color: Colors.black.withValues(alpha: .25),
-                borderRadius: BorderRadius.circular(16),
-                child: InkWell(
-                  onTap: widget.onRouting,
-                  borderRadius: BorderRadius.circular(16),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    child: Row(
-                      children: [
-                        const Text(
-                          'Маршрутизация',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          'Настроить',
-                          style: TextStyle(
-                            color: acid,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        chevron(),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
+        row(
+          Icons.account_tree_outlined,
+          'Правила общего профиля',
+          client.settings['routeMode'] == 'rules'
+              ? 'Применяется первое совпавшее правило'
+              : 'Глобальный режим · сохранённые правила выключены',
+          trailing: toggle(
+            client.settings['routeMode'] == 'rules',
+            locked ? null : (v) => save({'routeMode': v ? 'rules' : 'global'}),
+            label: 'Правила общего профиля',
+          ),
+          accent: true,
         ),
         row(
           Icons.apps_outlined,
-          'Прокси по приложениям',
-          'Все приложения используют общий маршрут',
-          trailing: configure(),
-          onTap: () => setState(() => screen = 'per-app'),
+          'Профили маршрутизации',
+          client.running && client.activeProfileMismatch
+              ? 'Проверьте сервер и правила текущего подключения.'
+              : client.usingSubscriptionRouting
+              ? 'Действуют правила подписки. Для изменения общего профиля отключитесь.'
+              : locked
+              ? 'Для редактирования правил отключитесь.'
+              : 'Для правил по приложениям выберите «Добавить правило» → «Процесс». '
+                    'Определение процесса зависит от ОС и режима подключения.',
+          trailing: chevron(),
+          onTap: widget.onRouting,
           accent: true,
         ),
         row(
@@ -453,25 +362,14 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           trailing: toggle(
             client.settings['fragment'] == true,
             locked ? null : (v) => save({'fragment': v}),
+            label: 'Фрагментирование',
           ),
           accent: true,
         ),
         row(
-          Icons.sensors_outlined,
-          'Шумовые пакеты (Noises)',
-          'Пока не поддерживается текущим ядром клиента',
-          trailing: toggle(false, null),
-        ),
-        row(
-          Icons.layers_outlined,
-          'Мультиплексирование (Mux)',
-          'Настройка пока не реализована',
-          trailing: toggle(false, null),
-        ),
-        row(
           Icons.language,
-          'Тип IP',
-          null,
+          'IPv6 в TUN',
+          'Выбор IPv4 не блокирует IPv6 за пределами туннеля.',
           trailing: select(
             client.settings['ipv6'] == true ? 'dual' : 'ipv4',
             const {'dual': 'IPv4 + IPv6', 'ipv4': 'IPv4'},
@@ -480,8 +378,10 @@ class _ArenaSettingsState extends State<ArenaSettings> {
         ),
         row(
           null,
-          'Дополнительные адреса в обход прокси',
-          'Домены и подсети, идущие всегда напрямую',
+          'Прямые исключения',
+          locked
+              ? 'Для изменения исключений отключитесь.'
+              : '«Действия с профилем» → «Прямые исключения». Домены и подсети учитываются после правил.',
           trailing: chevron(),
           onTap: widget.onRouting,
         ),
@@ -496,36 +396,17 @@ class _ArenaSettingsState extends State<ArenaSettings> {
         ),
         row(
           null,
-          'Настройки пинга',
-          'TCP рукопожатие до узла',
-          trailing: select('tcp', const {'tcp': 'TCP'}, null),
-        ),
-        row(
-          null,
-          'Пинг при обновлении',
-          'Автоматическая проверка пока не реализована',
-          trailing: toggle(false, null),
-        ),
-        row(
-          Icons.key_outlined,
-          'Зашифровать ссылку (crypt1)',
-          'Генератор защищённых ссылок velum:// и incy://',
+          'Проверка TCP после обновления',
+          'Обновите одну подписку вручную и нажмите «Проверить TCP». '
+          'Проверяются только порты серверов при отключённом VPN.',
           trailing: chevron(),
-          onTap: () => setState(() => screen = 'crypt1'),
-          accent: true,
+          onTap: widget.onSubscriptions,
         ),
       ]),
       group('О приложении', [
         row(
-          Icons.fingerprint,
-          'HWID устройства',
-          'Идентификатор устройства не передаётся',
-          trailing: toggle(false, null),
-          accent: true,
-        ),
-        row(
           Icons.memory_outlined,
-          'Журнал и конфигурация ядра',
+          'Журнал и настройки клиента',
           'Просмотр событий подключения и диагностика',
           trailing: chevron(),
           onTap: widget.onLogs,
@@ -542,12 +423,12 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           Icons.restart_alt,
           'Сбросить настройки по умолчанию',
           null,
-          iconColor: const Color(0xfffb7185),
+          iconColor: colors.isDark ? const Color(0xfffb7185) : colors.error,
           onTap: locked ? null : reset,
         ),
       ]),
       Text(
-        'Velum Desktop · Linux · sing-box',
+        'Velum Desktop · sing-box',
         textAlign: TextAlign.center,
         style: TextStyle(fontSize: 11, color: secondary.withValues(alpha: .7)),
       ),
@@ -559,7 +440,11 @@ class _ArenaSettingsState extends State<ArenaSettings> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Сбросить настройки?'),
-        content: const Text('Профили и подписки сохранятся.'),
+        scrollable: true,
+        content: const Text(
+          'Профили маршрутизации и их правила будут удалены. '
+          'Серверы и подписки сохранятся.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -586,12 +471,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              switch (screen) {
-                'theme' => 'Тема оформления',
-                'per-app' => 'Прокси по приложениям',
-                'crypt1' => 'Зашифровать ссылку',
-                _ => 'Дополнительные настройки',
-              },
+              screen == 'theme' ? 'Тема оформления' : 'Дополнительные настройки',
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
           ),
@@ -611,65 +491,8 @@ class _ArenaSettingsState extends State<ArenaSettings> {
       const SizedBox(height: 16),
       if (screen == 'theme')
         ...themeScreen()
-      else if (screen == 'advanced')
-        widget.advancedSettings
-      else if (screen == 'per-app') ...[
-        card(
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                row(
-                  Icons.apps_outlined,
-                  'Прокси по приложениям',
-                  'Правила процессов доступны в маршрутизации',
-                  trailing: toggle(false, null),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Выберите процесс в редакторе правил. Определение процессов и применимость правил зависят от платформы и режима подключения.',
-                  style: TextStyle(fontSize: 12, color: secondary),
-                ),
-                const SizedBox(height: 16),
-                OutlinedButton(
-                  onPressed: widget.onRouting,
-                  child: const Text('Открыть правила маршрутизации'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ] else ...[
-        card(
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Генератор защищённых ссылок',
-                  style: TextStyle(
-                    color: acid,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'crypt1 ещё не подключён к Flutter-клиенту. Импорт обычной подписки доступен в разделе провайдеров.',
-                  style: TextStyle(fontSize: 12, height: 1.5),
-                ),
-                const SizedBox(height: 16),
-                OutlinedButton(
-                  onPressed: widget.onSubscriptions,
-                  child: const Text('Открыть подписки'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
+      else
+        widget.advancedSettings,
     ],
   );
 
@@ -679,7 +502,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
       Icons.brightness_6_outlined,
       'Режим темы',
       null,
-      trailing: select(client.settings['theme'] as String? ?? 'system', const {
+      trailing: select(client.settings['theme'] as String? ?? 'dark', const {
         'system': 'Системная',
         'dark': 'Тёмная',
         'light': 'Светлая',
@@ -712,7 +535,9 @@ class _ArenaSettingsState extends State<ArenaSettings> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: .3),
+                color: colors.isDark
+                    ? Colors.black.withValues(alpha: .3)
+                    : colors.surfaceContainerLow,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: Colors.white.withValues(alpha: .08)),
               ),
@@ -728,22 +553,24 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                     child: ArenaGlyph('Shield', size: 20, color: acid),
                   ),
                   const SizedBox(width: 12),
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Пример сервера',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Пример сервера',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ),
-                      SizedBox(height: 2),
-                      Text(
-                        'Финляндия · Хельсинки #1',
-                        style: TextStyle(fontSize: 11),
-                      ),
-                    ],
+                        SizedBox(height: 2),
+                        Text(
+                          'Финляндия · Хельсинки #1',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -923,7 +750,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                   if (i > 0)
                     Divider(
                       height: 1,
-                      color: Colors.white.withValues(alpha: .06),
+                      color: colors.overlayInk.withValues(alpha: .06),
                     ),
                   children[i],
                 ],
@@ -936,9 +763,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
   );
   Widget card(Widget child, {Color? borderColor}) => Container(
     decoration: BoxDecoration(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xc71a0e31)
-          : Theme.of(context).colorScheme.surfaceContainerLowest,
+      color: colors.panel,
       borderRadius: BorderRadius.circular(24),
       border: Border.all(color: borderColor ?? const Color(0x38a855f7)),
     ),
@@ -1020,11 +845,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
       Icons.account_tree_outlined: 'GitBranch',
       Icons.apps_outlined: 'AppWindow',
       Icons.grid_view_outlined: 'Grid',
-      Icons.sensors_outlined: 'Radio',
-      Icons.layers_outlined: 'Layers',
       Icons.sync_outlined: 'RefreshCw',
-      Icons.key_outlined: 'KeyRound',
-      Icons.fingerprint: 'Fingerprint',
       Icons.memory_outlined: 'Cpu',
       Icons.tune_outlined: 'Settings',
       Icons.restart_alt: 'RotateCcw',
@@ -1033,7 +854,12 @@ class _ArenaSettingsState extends State<ArenaSettings> {
     return ArenaGlyph(names[icon] ?? 'Settings', size: size, color: color);
   }
 
-  Widget toggle(bool value, ValueChanged<bool>? onChanged) => Semantics(
+  Widget toggle(
+    bool value,
+    ValueChanged<bool>? onChanged, {
+    String? label,
+  }) => Semantics(
+    label: label,
     toggled: value,
     enabled: onChanged != null,
     onTap: onChanged == null ? null : () => onChanged(!value),
@@ -1049,7 +875,11 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           height: 24,
           padding: const EdgeInsets.all(2),
           decoration: BoxDecoration(
-            color: value ? acid : Colors.white.withValues(alpha: .16),
+            color: value
+                ? acid
+                : colors.isDark
+                ? Colors.white.withValues(alpha: .16)
+                : colors.outline,
             borderRadius: BorderRadius.circular(12),
           ),
           child: AnimatedAlign(
@@ -1059,10 +889,12 @@ class _ArenaSettingsState extends State<ArenaSettings> {
             child: Container(
               width: 20,
               height: 20,
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: Color(0xff0b0616),
-                boxShadow: [
+                color: colors.isDark
+                    ? const Color(0xff0b0616)
+                    : colors.onPrimary,
+                boxShadow: const [
                   BoxShadow(
                     color: Color(0x33000000),
                     blurRadius: 2,
@@ -1084,7 +916,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
     height: 32,
     padding: const EdgeInsets.symmetric(horizontal: 10),
     decoration: BoxDecoration(
-      color: const Color(0x55140a26),
+      color: colors.isDark ? const Color(0x55140a26) : colors.surfaceContainerLow,
       borderRadius: BorderRadius.circular(12),
       border: Border.all(color: Colors.white.withValues(alpha: .1)),
     ),
@@ -1112,13 +944,6 @@ class _ArenaSettingsState extends State<ArenaSettings> {
     ),
   );
   Widget chevron() => ArenaGlyph('ChevronRight', size: 16, color: secondary);
-  Widget configure() => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Text('Настроить', style: TextStyle(fontSize: 12, color: secondary)),
-      chevron(),
-    ],
-  );
   Widget swatches(List<Color> colors, double size) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -1147,7 +972,10 @@ class _ArenaSettingsState extends State<ArenaSettings> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         side: const BorderSide(color: Color(0x33c084fc)),
       ),
-      child: const ArenaGlyph('ArrowLeft', size: 16),
+      child: Semantics(
+        label: 'Назад к настройкам',
+        child: const ArenaGlyph('ArrowLeft', size: 16),
+      ),
     ),
   );
 }

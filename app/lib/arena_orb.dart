@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'arena_icons.dart';
+import 'arena_style.dart';
 
 class ArenaOrb extends StatelessWidget {
   const ArenaOrb({
@@ -20,7 +21,8 @@ class ArenaOrb extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final acid = Theme.of(context).colorScheme.primary;
+    final colors = Theme.of(context).colorScheme;
+    final acid = colors.primary;
     return SizedBox(
       width: 192,
       height: 192,
@@ -50,7 +52,9 @@ class ArenaOrb extends StatelessWidget {
               ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: .52),
+                  color: Colors.black.withValues(
+                    alpha: colors.isDark ? .52 : .16,
+                  ),
                   offset: const Offset(0, 14),
                   blurRadius: 34,
                 ),
@@ -83,7 +87,11 @@ class ArenaOrb extends StatelessWidget {
                       : ArenaGlyph(
                           running && verified ? 'Shield' : 'Power',
                           size: running ? 64 : 60,
-                          color: running ? acid : const Color(0xffcfc3ea),
+                          color: running
+                              ? acid
+                              : colors.isDark
+                              ? const Color(0xffcfc3ea)
+                              : colors.secondary,
                         ),
                 ),
               ),

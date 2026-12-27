@@ -79,7 +79,7 @@ void main() {
       await client.refresh();
       await tester.pumpAndSettle();
       expect(
-        tester.widget<MaterialApp>(app).theme!.colorScheme.primary,
+        tester.widget<MaterialApp>(app).darkTheme!.colorScheme.primary,
         const Color(0xff80ff72),
       );
       await tester.pumpWidget(const SizedBox());

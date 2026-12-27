@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import 'arena_style.dart';
+
 class ArenaGlyph extends StatelessWidget {
   const ArenaGlyph(this.name, {super.key, this.size = 16, this.color});
   final String name;
@@ -38,6 +40,11 @@ Widget arenaSmallButton(
   child: Builder(
     builder: (context) {
       final color = Theme.of(context).colorScheme;
+      final ink = acid
+          ? color.primary
+          : color.isDark
+          ? const Color(0xffd8ccf0)
+          : color.onSurfaceVariant;
       return IconButton(
         onPressed: onTap,
         tooltip: tooltip,
@@ -46,8 +53,10 @@ Widget arenaSmallButton(
         style: IconButton.styleFrom(
           backgroundColor: acid
               ? color.primary.withValues(alpha: .14)
-              : const Color(0xa61a0e31),
-          foregroundColor: acid ? color.primary : const Color(0xffd8ccf0),
+              : color.isDark
+              ? const Color(0xa61a0e31)
+              : color.surfaceContainerLowest,
+          foregroundColor: ink,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
             side: BorderSide(
@@ -57,10 +66,7 @@ Widget arenaSmallButton(
             ),
           ),
         ),
-        icon: ArenaGlyph(
-          glyph,
-          color: acid ? color.primary : const Color(0xffd8ccf0),
-        ),
+        icon: ArenaGlyph(glyph, color: ink),
       );
     },
   ),

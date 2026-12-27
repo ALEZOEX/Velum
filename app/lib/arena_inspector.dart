@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'arena_icons.dart';
+import 'arena_style.dart';
 import 'client.dart';
 import 'wireguard.dart';
 
@@ -68,7 +69,7 @@ class _ArenaInspectorState extends State<ArenaInspector> {
           ? const JsonEncoder.withIndent('  ').convert(p.toJson())
           : p.uri;
       return Dialog(
-        backgroundColor: const Color(0xff1a0e31),
+        backgroundColor: colors.dialogSurface,
         insetPadding: const EdgeInsets.all(16),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
@@ -120,7 +121,9 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                       icon: ArenaGlyph(
                         'Star',
                         color: p.favorite
-                            ? const Color(0xfffacc15)
+                            ? colors.isDark
+                                  ? const Color(0xfffacc15)
+                                  : colors.warningInk
                             : colors.onSurfaceVariant,
                       ),
                     ),
@@ -131,9 +134,11 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                           Navigator.pop(context);
                           widget.onAction('delete');
                         },
-                        icon: const ArenaGlyph(
+                        icon: ArenaGlyph(
                           'Trash2',
-                          color: Color(0xfffda4af),
+                          color: colors.isDark
+                              ? const Color(0xfffda4af)
+                              : colors.error,
                         ),
                       ),
                     IconButton(
@@ -148,7 +153,9 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                 Container(
                   padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: .3),
+                    color: colors.isDark
+                        ? Colors.black.withValues(alpha: .3)
+                        : colors.surfaceContainerLowest,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Row(
@@ -162,7 +169,9 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                             onPressed: () => setState(() => json = entry.$1),
                             style: TextButton.styleFrom(
                               backgroundColor: json == entry.$1
-                                  ? const Color(0x809333ea)
+                                  ? colors.isDark
+                                        ? const Color(0x809333ea)
+                                        : colors.secondaryContainer
                                   : Colors.transparent,
                               padding: const EdgeInsets.symmetric(vertical: 6),
                               minimumSize: Size.zero,
@@ -195,20 +204,26 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                         gradient: RadialGradient(
                           colors: [
                             colors.secondary.withValues(alpha: .22),
-                            const Color(0xeb0a0514),
+                            colors.isDark
+                                ? const Color(0xeb0a0514)
+                                : Colors.white,
                           ],
                         ),
                       ),
                       child: QrImageView(
                         data: p.uri,
                         padding: EdgeInsets.zero,
-                        eyeStyle: const QrEyeStyle(
+                        eyeStyle: QrEyeStyle(
                           eyeShape: QrEyeShape.square,
-                          color: Color(0xfff5f2ff),
+                          color: colors.isDark
+                              ? const Color(0xfff5f2ff)
+                              : Colors.black,
                         ),
-                        dataModuleStyle: const QrDataModuleStyle(
+                        dataModuleStyle: QrDataModuleStyle(
                           dataModuleShape: QrDataModuleShape.square,
-                          color: Color(0xfff5f2ff),
+                          color: colors.isDark
+                              ? const Color(0xfff5f2ff)
+                              : Colors.black,
                         ),
                       ),
                     ),
@@ -217,7 +232,9 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: .3),
+                      color: colors.isDark
+                          ? Colors.black.withValues(alpha: .3)
+                          : colors.surfaceContainerLowest,
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: .1),
@@ -273,7 +290,9 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                 ] else
                   Container(
                     padding: const EdgeInsets.all(14),
-                    color: Colors.black.withValues(alpha: .3),
+                    color: colors.isDark
+                        ? Colors.black.withValues(alpha: .3)
+                        : colors.surfaceContainerLowest,
                     child: SelectableText(
                       source,
                       style: TextStyle(
@@ -287,7 +306,9 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: .4),
+                    color: colors.isDark
+                        ? Colors.black.withValues(alpha: .4)
+                        : colors.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
                       color: Colors.white.withValues(alpha: .1),

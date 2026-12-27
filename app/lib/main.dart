@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'app_version.dart';
 import 'backup_file.dart';
 import 'client.dart';
+import 'desktop_subscription_refresh.dart';
 import 'mobile.dart';
 import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
@@ -86,7 +87,7 @@ class _VelumAppState extends State<VelumApp> {
     debugShowCheckedModeBanner: false,
     theme: theme(Brightness.light),
     darkTheme: theme(Brightness.dark),
-    themeMode: ThemeMode.dark,
+    themeMode: arenaThemeMode(client.settings['theme']),
     home: Home(client: client, trayService: trayService),
   );
 }
@@ -318,6 +319,10 @@ class _HomeState extends State<Home> {
         ),
       ),
     };
+    final activeColor = scheme.isDark ? Colors.white : scheme.onSurface;
+    final inactiveColor = scheme.isDark
+        ? const Color(0xa6d8ccf0)
+        : scheme.onSurfaceVariant;
     return Scaffold(
       body: SafeArea(
         child: Stack(
@@ -349,7 +354,9 @@ class _HomeState extends State<Home> {
                                   shaderCallback: (rect) => LinearGradient(
                                     colors: [
                                       scheme.primary,
-                                      const Color(0xffc084fc),
+                                      scheme.isDark
+                                          ? const Color(0xffc084fc)
+                                          : scheme.secondary,
                                     ],
                                   ).createShader(rect),
                                   child: const Text(
@@ -363,13 +370,15 @@ class _HomeState extends State<Home> {
                                   ),
                                 ),
                                 const SizedBox(width: 10),
-                                const Flexible(
+                                Flexible(
                                   child: Text(
                                     'v$appVersion',
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 12,
-                                      color: Color(0x8ce9d5ff),
+                                      color: scheme.isDark
+                                          ? const Color(0x8ce9d5ff)
+                                          : scheme.onSurfaceVariant,
                                     ),
                                   ),
                                 ),
@@ -399,7 +408,7 @@ class _HomeState extends State<Home> {
                           width: 1,
                           height: 16,
                           margin: const EdgeInsets.symmetric(horizontal: 8),
-                          color: Colors.white.withValues(alpha: .1),
+                          color: scheme.overlayInk.withValues(alpha: .1),
                         ),
                         for (final entry in [
                           ('Minus', 'minimize'),
@@ -417,7 +426,9 @@ class _HomeState extends State<Home> {
                               icon: ArenaGlyph(
                                 entry.$1,
                                 size: 14,
-                                color: const Color(0xa6e9d5ff),
+                                color: scheme.isDark
+                                    ? const Color(0xa6e9d5ff)
+                                    : scheme.onSurfaceVariant,
                               ),
                             ),
                           ),
@@ -440,13 +451,17 @@ class _HomeState extends State<Home> {
                     height: (wideDock ? 52 : 66) + extraHeight.clamp(0, 40) * 1.2,
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
-                      color: const Color(0xe00e071b),
+                      color: scheme.isDark
+                          ? const Color(0xe00e071b)
+                          : scheme.surfaceContainerLowest,
                       borderRadius: BorderRadius.circular(40),
                       border: Border.all(color: const Color(0x38a855f7)),
-                      boxShadow: const [
+                      boxShadow: [
                         BoxShadow(
-                          color: Color(0xa6000000),
-                          offset: Offset(0, 14),
+                          color: scheme.isDark
+                              ? const Color(0xa6000000)
+                              : const Color(0x33000000),
+                          offset: const Offset(0, 14),
                           blurRadius: 40,
                         ),
                       ],
@@ -499,7 +514,7 @@ class _HomeState extends State<Home> {
                                               size: 16,
                                               color: page == entry.$1
                                                   ? scheme.primary
-                                                  : const Color(0xa6d8ccf0),
+                                                  : inactiveColor,
                                             ),
                                             const SizedBox(width: 8),
                                             Flexible(
@@ -512,8 +527,8 @@ class _HomeState extends State<Home> {
                                                   height: 1.2,
                                                   fontWeight: FontWeight.bold,
                                                   color: page == entry.$1
-                                                      ? Colors.white
-                                                      : const Color(0xa6d8ccf0),
+                                                      ? activeColor
+                                                      : inactiveColor,
                                                 ),
                                               ),
                                             ),
@@ -527,7 +542,7 @@ class _HomeState extends State<Home> {
                                               size: 16,
                                               color: page == entry.$1
                                                   ? scheme.primary
-                                                  : const Color(0xa6d8ccf0),
+                                                  : inactiveColor,
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
@@ -539,8 +554,8 @@ class _HomeState extends State<Home> {
                                                 height: 1.2,
                                                 fontWeight: FontWeight.bold,
                                                 color: page == entry.$1
-                                                    ? Colors.white
-                                                    : const Color(0xa6d8ccf0),
+                                                    ? activeColor
+                                                    : inactiveColor,
                                               ),
                                             ),
                                           ],
@@ -562,7 +577,9 @@ class _HomeState extends State<Home> {
                 right: 24,
                 child: Center(
                   child: Material(
-                    color: const Color(0xff120924),
+                    color: scheme.isDark
+                        ? const Color(0xff120924)
+                        : scheme.surfaceContainerLowest,
                     borderRadius: BorderRadius.circular(30),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -1477,11 +1494,16 @@ class _HomeState extends State<Home> {
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: locked
+                  onPressed: locked ||
+                          client.updatingSubscriptions.contains(s.id)
                       ? null
                       : () => action(
-                          () => client.updateSubscription(s.id),
-                          success: 'Подписка обновлена',
+                          () => refreshDesktopSubscription(
+                            context,
+                            client,
+                            s,
+                            stillVisible: () => page == 2,
+                          ),
                         ),
                   icon: const Icon(Icons.sync, size: 18),
                   label: const Text('Обновить'),
@@ -1767,7 +1789,7 @@ class _HomeState extends State<Home> {
       setting(
         'Тема',
         'Системная тема следует настройкам рабочего стола.',
-        dropdown(client.settings['theme'] as String? ?? 'system', const {
+        dropdown(client.settings['theme'] as String? ?? 'dark', const {
           'system': 'Системная',
           'light': 'Светлая',
           'dark': 'Тёмная',

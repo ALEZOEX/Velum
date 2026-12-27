@@ -233,6 +233,11 @@ class MobileSettings extends StatelessWidget {
           ),
         ),
         section('Palette', 'Оформление', [
+          appearance(context, 'Режим темы', 'theme', const [
+            ('system', 'Системная'),
+            ('dark', 'Тёмная'),
+            ('light', 'Светлая'),
+          ]),
           appearance(context, 'Тема', 'themeId', [
             for (final item in ArenaSettings.palettes) (item.$1, item.$2),
           ]),

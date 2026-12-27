@@ -2,27 +2,86 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+ThemeMode arenaThemeMode(Object? value) => switch (value) {
+  'system' => ThemeMode.system,
+  'light' => ThemeMode.light,
+  _ => ThemeMode.dark,
+};
+
+extension ArenaColors on ColorScheme {
+  bool get isDark => brightness == Brightness.dark;
+  Color get panel => isDark ? const Color(0xc71a0e31) : surfaceContainerLowest;
+  Color get dialogSurface => isDark ? const Color(0xff1a0e31) : surface;
+  Color get overlayInk => isDark ? Colors.white : onSurface;
+  Color get selectedTab =>
+      isDark ? const Color(0x8c9333ea) : secondaryContainer;
+  Color get warningInk =>
+      isDark ? const Color(0xfff59e0b) : const Color(0xff784000);
+}
+
 ThemeData arenaTheme(
   Brightness brightness, {
   String themeId = 'velum-acid-violet',
 }) {
   final dark = brightness == Brightness.dark;
-  var scheme =
+  // Keep the neon hues for dark surfaces and deeper inks for light ones.
+  final (neon, accent, base, low, primaryInk, secondaryInk) = switch (themeId) {
+    'hyper-amethyst' => (
+      0xffccff00,
+      0xff9333ea,
+      0xff0e0520,
+      0xff190b36,
+      0xff475400,
+      0xff6524ac,
+    ),
+    'cyber-orchid' => (
+      0xff80ff72,
+      0xffd946ef,
+      0xff0d0618,
+      0xff1a0b2b,
+      0xff006131,
+      0xff922097,
+    ),
+    'acid-matrix' => (
+      0xffa3ff12,
+      0xff8b5cf6,
+      0xff080910,
+      0xff101220,
+      0xff335b00,
+      0xff5233ac,
+    ),
+    'incy-emerald' => (
+      0xff9ef01a,
+      0xff4ade80,
+      0xff08120a,
+      0xff0b140d,
+      0xff205729,
+      0xff006044,
+    ),
+    _ => (
+      0xffb8ff14,
+      0xffa855f7,
+      0xff0b0616,
+      0xff130a24,
+      0xff395600,
+      0xff7435a8,
+    ),
+  };
+  final secondary = Color(dark ? accent : secondaryInk);
+  Color tint(double amount) => Color.lerp(Colors.white, secondary, amount)!;
+  final scheme =
       ColorScheme.fromSeed(
         seedColor: const Color(0xffa855f7),
         brightness: brightness,
       ).copyWith(
-        primary: dark ? const Color(0xffb8ff14) : const Color(0xff4b6500),
+        primary: Color(dark ? neon : primaryInk),
         onPrimary: dark ? const Color(0xff182000) : Colors.white,
-        secondary: dark ? const Color(0xffc591ff) : const Color(0xff7435a8),
-        secondaryContainer: dark
-            ? const Color(0xff30203f)
-            : const Color(0xffeddbff),
-        surface: dark ? const Color(0xff0b0616) : const Color(0xfffaf6ff),
+        secondary: secondary,
+        secondaryContainer: dark ? const Color(0xff30203f) : tint(.12),
+        onSecondaryContainer: dark ? null : secondary,
+        surface: dark ? Color(base) : tint(.04),
         surfaceContainerLowest: dark ? const Color(0xff160e25) : Colors.white,
-        surfaceContainerLow: dark
-            ? const Color(0xff1b112c)
-            : const Color(0xfff0e8f7),
+        surfaceContainerLow: dark ? Color(low) : tint(.08),
         outlineVariant: dark
             ? const Color(0xff3a294f)
             : const Color(0xffd6c5e2),
@@ -31,46 +90,6 @@ ThemeData arenaTheme(
             ? const Color(0xffb8a8cb)
             : const Color(0xff645071),
       );
-  final palette = switch (themeId) {
-    'hyper-amethyst' => [
-      const Color(0xffccff00),
-      const Color(0xff9333ea),
-      const Color(0xff0e0520),
-      const Color(0xff190b36),
-    ],
-    'cyber-orchid' => [
-      const Color(0xff80ff72),
-      const Color(0xffd946ef),
-      const Color(0xff0d0618),
-      const Color(0xff1a0b2b),
-    ],
-    'acid-matrix' => [
-      const Color(0xffa3ff12),
-      const Color(0xff8b5cf6),
-      const Color(0xff080910),
-      const Color(0xff101220),
-    ],
-    'incy-emerald' => [
-      const Color(0xff9ef01a),
-      const Color(0xff4ade80),
-      const Color(0xff08120a),
-      const Color(0xff0b140d),
-    ],
-    _ => [
-      const Color(0xffb8ff14),
-      const Color(0xffa855f7),
-      const Color(0xff0b0616),
-      const Color(0xff130a24),
-    ],
-  };
-  if (dark) {
-    scheme = scheme.copyWith(
-      primary: palette[0],
-      secondary: palette[1],
-      surface: palette[2],
-      surfaceContainerLow: palette[3],
-    );
-  }
   return ThemeData(
     useMaterial3: true,
     fontFamily: 'ArenaSans',
@@ -155,24 +174,28 @@ class _ArenaPattern extends CustomPainter {
           colors: [
             colors.surfaceContainerLow,
             colors.surface,
-            const Color(0xff05020a),
+            colors.isDark
+                ? const Color(0xff05020a)
+                : colors.surfaceContainerLowest,
           ],
           stops: const [0, .62, 1],
         ).createShader(bounds),
     );
     final glow = Paint()
-      ..color = colors.secondary.withValues(alpha: .22)
+      ..color = colors.secondary.withValues(alpha: colors.isDark ? .22 : .07)
       ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 125);
     canvas.drawCircle(const Offset(148, 116), 260, glow);
     glow.color = (connected ? colors.primary : colors.secondary).withValues(
-      alpha: .14,
+      alpha: colors.isDark ? .14 : .05,
     );
     canvas.drawCircle(Offset(size.width - 134, size.height - 118), 230, glow);
     if (pattern != 'aurora-clean' && !_drawComposition(canvas, size)) {
       final paint = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.15
-        ..color = colors.secondary.withValues(alpha: intensity / 100 * .35);
+        ..color = colors.secondary.withValues(
+          alpha: intensity / 100 * (colors.isDark ? .35 : .12),
+        );
       for (
         var y = 0.0;
         y < size.height;
@@ -210,7 +233,7 @@ class _ArenaPattern extends CustomPainter {
               2.2,
               Paint()
                 ..color = colors.primary.withValues(
-                  alpha: intensity / 100 * .35,
+                  alpha: intensity / 100 * (colors.isDark ? .35 : .12),
                 ),
             );
           } else if (pattern == 'dot-constellation') {
@@ -329,7 +352,7 @@ class _ArenaPattern extends CustomPainter {
     }.contains(pattern)) {
       return false;
     }
-    final alpha = intensity.clamp(0, 100) / 100;
+    final alpha = intensity.clamp(0, 100) / 100 * (colors.isDark ? 1 : .35);
     final line = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1
