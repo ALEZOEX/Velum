@@ -55,10 +55,6 @@ class VelumVpnService : VpnService() {
         val proof: ProxyProof = ProxyProof()
     )
     private data class Command(val generation: Long, val request: String, val reply: MethodChannel.Result)
-    private data class Active(
-        val generation: Long, val body: String, val network: Network,
-        val ip: String, val linkIndex: Int, val snapshot: Snapshot
-    )
 
     companion object {
         private const val CHANNEL = "velum-vpn"
@@ -442,7 +438,7 @@ class VelumVpnService : VpnService() {
         val intent = Intent(VpnService.SERVICE_INTERFACE).setClass(this, VelumVpnService::class.java)
         applicationContext.bindService(intent, localConnection, flags)
     }, unbind = { applicationContext.unbindService(localConnection) })
-    @Volatile private var active: Active? = null // worker writes, manual probe reads
+    @Volatile private var active: ActiveSession<Network, Snapshot>? = null // worker writes, manual probe reads
     private var observed: ScheduledFuture<*>? = null
     private var desired: SessionRequest? = null
     private val retry = RetrySchedule()
@@ -472,7 +468,7 @@ class VelumVpnService : VpnService() {
         private fun changed(network: Network, event: NetworkEvent) {
             val observedId = generation.current
             worker.execute {
-                val id = event.sessionId(observedId, active?.generation, generation)
+                val id = event.sessionId(observedId, active?.readerGeneration, generation)
                 if (!canConnect(id)) return@execute
                 val accepted = desired ?: return@execute
                 // While a manual replacement is queued, a lost reader still
@@ -786,7 +782,7 @@ class VelumVpnService : VpnService() {
             message = "Не удалось сохранить параметры восстановления."
             val forget = { revokePending || generation.forgotten(id) }
             if (!candidate.persist(saved, forget) { canConnect(id) }) return
-            active = Active(id, body, network, ip, index, state)
+            active = ActiveSession(id, body, network, ip, index, state)
             desired = candidate
             retry.resetBackoff()
             snapshot = state
@@ -819,7 +815,9 @@ class VelumVpnService : VpnService() {
                     schedule(id, retry.nextSeconds())
                 }
                 Recovery.KEEP_ACTIVE -> {
-                    snapshot = checkNotNull(active).snapshot
+                    val retained = checkNotNull(active).retainedBy(id)
+                    active = retained
+                    snapshot = retained.snapshot
                     notifyState("Предыдущий туннель активен")
                     schedule(id, 60)
                 }

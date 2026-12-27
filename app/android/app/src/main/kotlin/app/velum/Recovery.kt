@@ -128,6 +128,17 @@ internal class SessionGeneration {
     }
 }
 
+// Keep the private request out of generated toString output.
+internal class ActiveSession<N : Any, S : Any>(
+    val generation: Long, val body: String, val network: N,
+    val ip: String, val linkIndex: Int, val snapshot: S,
+    val readerGeneration: Long = generation
+) {
+    // A rejected switch gives probes a fresh operation ID. A queued
+    // network loss still targets the reader created before that switch.
+    fun retainedBy(id: Long) = ActiveSession(id, body, network, ip, linkIndex, snapshot, readerGeneration)
+}
+
 /** Decisions run on the session worker, against the link it still owns. */
 internal enum class NetworkEvent {
     AVAILABLE, LOST, UPDATED;
