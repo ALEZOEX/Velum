@@ -234,6 +234,22 @@ class ResolvedWireTest(unittest.TestCase):
     LOCKED = dict(state='locked', interface='f2uplink', endpoint='198.18.0.2', protocol='udp', port=51820,
                   tunPresent=True, uplinkPresent=True)
 
+    def test_network_manager_profile_down_alone_does_not_prove_carrier_loss(self):
+        lab = SimpleNamespace(UPLINK='f2uplink', PEER='velum-lab')
+        vm = Mock()
+        active = json.dumps([dict(ifname=lab.UPLINK, flags=['UP', 'LOWER_UP'])])
+        unplugged = json.dumps([dict(ifname=lab.UPLINK, flags=['UP', 'NO-CARRIER'])])
+        vm.run.side_effect = ['', '', active, unplugged]
+        def wait(check):
+            self.assertFalse(check())
+            self.assertTrue(check())
+        vm.wait.side_effect = wait
+        resolved['unplug_primary'](vm, lab)
+        self.assertEqual(vm.run.call_args_list[:2], [
+            call('nmcli', '--wait', '20', 'connection', 'down', lab.UPLINK),
+            call('ip', '-n', lab.PEER, 'link', 'set', 'peer0', 'down')])
+        vm.wait.assert_called_once()
+
     def test_network_manager_requires_replacement_dns_and_both_default_routes(self):
         link, dns = guard_guest['REPLACEMENT'], guard_guest['BACKUP_DNS']
         old = resolved['GLOBAL']

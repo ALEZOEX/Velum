@@ -599,6 +599,19 @@ def activate_nm(vm, link, dns, old):
         assert route['dev'] == link, route
 
 
+def unplug_primary(vm, lab):
+    vm.run('nmcli', '--wait', '20', 'connection', 'down', lab.UPLINK)
+    # Deactivating a profile can leave carrier and the established WireGuard
+    # socket's path intact. Disconnect the opposite end of the actual veth.
+    vm.run('ip', '-n', lab.PEER, 'link', 'set', 'peer0', 'down')
+
+    def disconnected():
+        device, = json.loads(vm.run('ip', '-j', 'link', 'show', 'dev', lab.UPLINK))
+        return device['ifname'] == lab.UPLINK and 'LOWER_UP' not in device['flags']
+
+    vm.wait(disconnected)
+
+
 def network_manager(vm, lab, bundle):
     # test_resolved has checked the disposable image, read-only seed and loopback-only namespace.
     lab.setup(vm, managed=True)
@@ -642,7 +655,7 @@ def network_manager(vm, lab, bundle):
 
         # The installed service and guard are pinned to primary. Losing that
         # path must not silently authorize the replacement's DNS or endpoint.
-        vm.run('nmcli', '--wait', '20', 'connection', 'down', primary)
+        unplug_primary(vm, lab)
         activate_nm(vm, replacement, lab.BACKUP_DNS, GLOBAL)
         check_split_guard(guard, primary, index)
         check_tun(vm, True)

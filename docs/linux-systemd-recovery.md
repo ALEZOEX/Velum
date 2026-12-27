@@ -360,8 +360,9 @@ different IPv4 DNS server. Fresh A and AAAA queries to the resolved stub
 must first get the primary server's answers and then the WireGuard peer's
 answers with the guard enabled.
 
-With the TUN still selected, nmcli takes down the primary connection and
-activates the replacement. The test checks the new default routes and
+With the TUN still selected, nmcli deactivates the primary profile. The
+fixture also takes down the peer end of the primary veth and checks that
+carrier is gone before nmcli activates the replacement. The test checks the new default routes and
 resolver address, removal of the old DNS address and preservation of the
 TUN index. The service stays pinned to its original interface. Lookups must
 reach the TUN and fail while that path is unavailable. After disconnect,
