@@ -316,6 +316,11 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		if remote == "" {
 			remote = primaryServer(cfg)
 		}
+		if runtime.GOOS == "windows" {
+			if err = validateWindowsTUNEndpoint(remote, activeInterface, net.InterfaceByName); err != nil {
+				return err
+			}
+		}
 		if err = excludeTunServer(cfg, remote); err != nil {
 			return err
 		}
@@ -792,14 +797,15 @@ func (s *service) inspectSession(checkInterface bool) {
 	s.mu.Lock()
 	cmd, epoch := s.cmd, s.controlGeneration
 	iface := ""
+	windowsTUN := runtime.GOOS == "windows" && s.tunActive
 	if checkInterface && s.state == "running" && s.endpoint == nil {
 		iface = s.activeInterface
 	}
 	s.mu.Unlock()
 	var missingInterface bool
 	if iface != "" {
-		_, err := net.InterfaceByName(iface)
-		missingInterface = err != nil
+		adapter, err := net.InterfaceByName(iface)
+		missingInterface = err != nil || windowsTUN && !windowsTUNUplinkReady(adapter)
 	}
 	if !s.tryLifecycle() {
 		return

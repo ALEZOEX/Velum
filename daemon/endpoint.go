@@ -311,3 +311,28 @@ func (p *endpointPin) status() map[string]any {
 	}
 	return map[string]any{"host": p.Host, "ip": p.IP.String(), "answers": values, "interface": p.Interface, "needsReconnect": p.NeedsReconnect, "dnsErrors": p.DNSErrors, "message": p.Message, "expiresAt": expires}
 }
+
+// Validate the actual transport (including Xray) before replacing the old
+// session. An unresolved name cannot produce an exact TUN route exclusion.
+func validateWindowsTUNEndpoint(remote, iface string, lookup func(string) (*net.Interface, error)) error {
+	ip, err := netip.ParseAddr(remote)
+	if err != nil || ip.Zone() != "" {
+		return errors.New("Для Windows TUN требуется IP-адрес сервера без зоны")
+	}
+	if _, err = safeEndpointIPs([]netip.Addr{ip}); err != nil {
+		return err
+	}
+	if iface == "" {
+		return nil // sing-box tracks the default adapter itself.
+	}
+	adapter, err := lookup(iface)
+	if err != nil || !windowsTUNUplinkReady(adapter) {
+		return fmt.Errorf("Исходящий интерфейс %s недоступен или является TUN Velum", iface)
+	}
+	return nil
+}
+
+// Windows keeps disconnected adapters in the interface list.
+func windowsTUNUplinkReady(adapter *net.Interface) bool {
+	return adapter.Flags&net.FlagUp != 0 && !strings.EqualFold(adapter.Name, "Velum")
+}
