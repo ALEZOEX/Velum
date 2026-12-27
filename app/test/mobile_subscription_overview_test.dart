@@ -283,6 +283,131 @@ void main() {
     },
   );
 
+  testWidgets('refresh all is sequential and one tap starts one batch', (
+    t,
+  ) async {
+    await mount(t, [north.copyWith(error: ''), south.copyWith(error: '')]);
+    final all = find.text('Обновить все (2)');
+    expect(
+      t.getSize(find.widgetWithText(TextButton, 'Обновить все (2)')).height,
+      greaterThanOrEqualTo(48),
+    );
+    await t.tap(all);
+    await t.tap(all);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a']);
+    expect(find.text('Обновление · 1 из 2'), findsOneWidget);
+    client.responses.single.complete(false);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a', 'b']);
+    expect(find.text('Обновление · 2 из 2'), findsOneWidget);
+    client.responses.last.complete(true);
+    await t.pumpAndSettle();
+    expect(find.text('Обновлено подписок · 1 из 2'), findsOneWidget);
+    expect(find.textContaining('private-'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('refresh search excludes hidden, busy, edited and new sources', (
+    t,
+  ) async {
+    client.updatingSubscriptions.add('busy');
+    await mount(t, [
+      north.copyWith(error: ''),
+      south,
+      for (final id in ['busy', 'edited', 'ok'])
+        Subscription(
+          id: id,
+          title: 'Север $id',
+          url: 'https://example.invalid/$id',
+        ),
+    ]);
+    await search(t, 'север');
+    expect(find.textContaining('Обновить все'), findsNothing);
+    await t.tap(find.text('Обновить найденные (3)'));
+    await t.pumpAndSettle();
+    expect(client.requests, ['a']);
+    client.subscriptions[3] = client.subscriptions[3].copyWith(title: 'Другой');
+    client.subscriptions.add(
+      const Subscription(
+        id: 'later',
+        title: 'Север новый',
+        url: 'https://example.invalid/late',
+      ),
+    );
+    client.responses.single.complete(true);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a', 'ok']);
+    client.responses.last.complete(true);
+    await t.pumpAndSettle();
+    expect(find.text('Обновлено подписок · 2 из 3'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('stopping a batch finishes only the active request', (t) async {
+    await mount(t, [north.copyWith(error: ''), south.copyWith(error: '')]);
+    await t.tap(find.text('Обновить все (2)'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Остановить после текущей'));
+    await t.pumpAndSettle();
+    expect(find.text('Завершаем текущую…'), findsOneWidget);
+    expect(client.requests, ['a']);
+    client.responses.single.complete(true);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a']);
+    expect(find.text('Остановлено · обновлено 1 из 2'), findsOneWidget);
+    expect(find.text('Обновить все (2)'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('changing the search stops the remaining batch', (t) async {
+    await mount(t, [north.copyWith(error: ''), south.copyWith(error: '')]);
+    await t.tap(find.text('Обновить все (2)'));
+    await t.pumpAndSettle();
+    await search(t, 'север');
+    expect(find.text('Завершаем текущую…'), findsOneWidget);
+    client.responses.single.complete(true);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a']);
+    expect(find.text('Остановлено · обновлено 1 из 2'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('manual refresh skips non-HTTPS and already updating rows', (
+    t,
+  ) async {
+    client.updatingSubscriptions.add('busy');
+    await mount(t, [
+      north.copyWith(error: ''),
+      south.copyWith(error: ''),
+      const Subscription(
+        id: 'busy',
+        title: 'В работе',
+        url: 'https://busy.invalid',
+      ),
+      const Subscription(
+        id: 'http',
+        title: 'Локальная',
+        url: 'http://example.invalid',
+      ),
+      const Subscription(
+        id: 'auth',
+        title: 'Другая',
+        url: 'https://u:private-key@example.invalid',
+      ),
+    ]);
+    expect(find.textContaining('Обновить все'), findsNothing);
+    await t.tap(find.text('Обновить (2)'));
+    await t.pumpAndSettle();
+    client.updatingSubscriptions.add('b');
+    client.responses.single.complete(true);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a']);
+    expect(find.text('Обновлено подписок · 1 из 2'), findsOneWidget);
+    expect(find.textContaining('private-'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('leaving the page stops pending retries', (t) async {
     await mount(t, [north, south]);
     await t.tap(find.text('Повторить обновление (2)'));
