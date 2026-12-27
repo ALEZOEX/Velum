@@ -1544,7 +1544,9 @@ class VelumClient extends ChangeNotifier {
     // Keep that URI only for an unambiguous equivalent VLESS row. Never
     // extend this to host, SNI or other configuration changes below.
     Profile? liveEquivalent;
-    if (xray && unmatched.isNotEmpty) {
+    // Query order and escaping can change in either direction between
+    // Xray and links. Require the same fields and complete set of labels.
+    if (unmatched.isNotEmpty) {
       final matched = matchingVlessRows(
         profiles.where((p) => p.subscriptionId == id),
         replacements,
