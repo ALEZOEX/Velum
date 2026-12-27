@@ -62,6 +62,29 @@ DHCP_LEASES = [
     {'address': f'198.{net}.0.1/24', 'gateway': f'198.{net}.0.2', 'dns': f'198.{net}.0.3'}
     for net in (18, 19)
 ]
+FAILOVER_SCENARIOS = [
+    'primary-dhcp-http-udp-ipv4-ipv6-a-aaaa',
+    'locked-wireguard-http-udp-ipv4-ipv6-a-aaaa',
+    'backup-dhcp-defaults-guard-blocks-data-and-dns',
+    'primary-dhcp-same-tunnel-http-udp-ipv4-ipv6-a-aaaa',
+    'disconnected-still-locked',
+    'unlocked-primary-http-udp-ipv4-ipv6-a-aaaa',
+    'foreign-routes-rules-and-firewall-intact',
+]
+FAILOVER_MINIMUM = dict(primaryTunnelDNS=2, outageTunnelDNS=2, recoveredTunnelDNS=2,
+                       blockedDNS=2, restoredDNS=2, primaryWG=1, recoveredWG=1,
+                       outageIPv4=1, outageIPv6=1)
+
+
+def failover_evidence(result):
+    return (result.get('passed') == FAILOVER_SCENARIOS
+            and result.get('dhcpLeases') == [*DHCP_LEASES, DHCP_LEASES[0]]
+            and all(type(result.get(key)) is int and result[key] >= minimum
+                    for key, minimum in FAILOVER_MINIMUM.items())
+            and all(type(result.get(key)) is int and result[key] == 0
+                    for key in ('directDNS', 'directData', 'backupWG')))
+
+
 POLKIT_SCENARIOS = [
     'bootstrap-pkexec',
     'installed-restart-denied-without-agent',
@@ -180,6 +203,7 @@ def read_result(log, mode, xray, isolate_time=False):
                 or mode == 'network-manager-dhcp' and result.get('dhcpLeases') != DHCP_LEASES
                 or type(result.get('directDNS')) is not int or result['directDNS'] != 0
                 or any(type(result.get(key)) is not int or result[key] < 2 for key in NM_COUNTERS))
+            or mode == 'network-manager-failover' and not failover_evidence(result)
             or mode == 'polkit-package' and (
                 result.get('passed') != POLKIT_SCENARIOS or result.get('pkexec') != 'real'
                 or result.get('agent') != 'text' or result.get('action') != 'app.velum.service.control'
@@ -210,6 +234,9 @@ def main():
                        help='Switch two NetworkManager profiles under the guard, requires --resolved-debs')
     parser.add_argument('--network-manager-dhcp', action='store_true',
                         help='Obtain IPv4 leases from the isolated peer, requires --network-manager-debs')
+    parser.add_argument('--network-manager-failover', action='store_true',
+                        help='Check pinned guard refusal on backup and recovery on primary carrier return, '
+                             'requires --network-manager-dhcp')
     split.add_argument('--probe-unguarded-split', action='store_true',
                        help='Diagnose physical split DNS without the guard, requires --resolved-debs')
     split.add_argument('--split-recovery', action='store_true',
@@ -242,6 +269,9 @@ def main():
         parser.error('--network-manager-debs requires --resolved-debs and excludes --isolate-guest-time')
     if args.network_manager_dhcp and not args.network_manager_debs:
         parser.error('--network-manager-dhcp requires --network-manager-debs')
+
+    if args.network_manager_failover and not args.network_manager_dhcp:
+        parser.error('--network-manager-failover requires --network-manager-dhcp')
 
     image = args.image.resolve(strict=True)
     probe = ROOT / 'scripts/testdata/linux_gui_vm.dart'
@@ -298,6 +328,8 @@ def main():
                 stage_debs(args.network_manager_debs, seed / 'nm-debs', NM_DEBS, max_size=2_500_000)
                 if args.network_manager_dhcp:
                     (seed / 'nm-dhcp').touch()
+                if args.network_manager_failover:
+                    (seed / 'nm-failover').touch()
             if args.probe_unguarded_split:
                 (seed / 'probe-unguarded-split').touch()
             if args.split_recovery:
@@ -356,6 +388,8 @@ runcmd:
             expected = 'split-recovery'
         if args.network_manager_debs:
             expected = 'network-manager-dhcp' if args.network_manager_dhcp else 'network-manager'
+            if args.network_manager_failover:
+                expected = 'network-manager-failover'
     result = read_result(args.log, expected, bool(package or args.xray), args.isolate_guest_time)
     print(json.dumps(result, indent=2))
 

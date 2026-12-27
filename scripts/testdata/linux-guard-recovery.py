@@ -191,12 +191,12 @@ def tunnel_proof():
             assert answer[6:8] == b'\0\1' and b'\x77' * length in answer[12:]
 
 
-def blocked(retired=None):
+def blocked(retired=None, *, link=UPLINK, hosts=(ENDPOINTS[0], 'fd00:18::2')):
     # A refused/absent origin or an unanswered ARP request is insufficient.
-    for family, host in [(socket.AF_INET, ENDPOINTS[0]), (socket.AF_INET6, 'fd00:18::2')]:
+    for family, host in zip((socket.AF_INET, socket.AF_INET6), hosts, strict=True):
         for port in (53, 8081, *([51820] if host == retired else [])):
             with socket.socket(family, socket.SOCK_DGRAM) as sock:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, UPLINK.encode() + b'\0')
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, link.encode() + b'\0')
                 try:
                     sock.sendto(b'direct', (host, port))
                 except PermissionError:

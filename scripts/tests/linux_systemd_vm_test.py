@@ -135,7 +135,7 @@ class RecoveryVMTest(unittest.TestCase):
             with self.subTest(update=update), self.assertRaises(SystemExit):
                 verify({**proof, **update})
 
-    def run_diagnostic(self, flag, proof, *, dhcp=False):
+    def run_diagnostic(self, flag, proof, *, dhcp=False, failover=False):
         image = self.root / 'disk.qcow2'
         bundle = self.root / 'bundle.tar.gz'
         for path in (image, bundle, self.root / 'nftables.deb', self.root / 'systemd-resolved.deb'):
@@ -147,6 +147,8 @@ class RecoveryVMTest(unittest.TestCase):
         managed = flag == '--network-manager-debs'
         if dhcp:
             args.append('--network-manager-dhcp')
+        if failover:
+            args.append('--network-manager-failover')
         (self.root / 'network-manager.deb').write_bytes(b'local-fixture')
 
         def fake_process(command, **options):
@@ -157,6 +159,7 @@ class RecoveryVMTest(unittest.TestCase):
                 self.assertEqual((seed / 'isolate-guest-time').is_file(), not managed)
                 self.assertEqual((seed / 'nm-debs/network-manager.deb').is_file(), managed)
                 self.assertEqual((seed / 'nm-dhcp').is_file(), dhcp)
+                self.assertEqual((seed / 'nm-failover').is_file(), failover)
                 for name in ('resolved-qa.py', 'guard-qa.py', 'nft-debs/nftables.deb', 'resolved-debs/systemd-resolved.deb'):
                     self.assertTrue((seed / name).is_file(), name)
             elif command[0] == 'qemu-system-x86_64':
@@ -210,6 +213,31 @@ class RecoveryVMTest(unittest.TestCase):
             wrapper['main']()
         self.assertEqual(error.exception.code, 2)
 
+    def test_failover_requires_dhcp_and_separate_complete_evidence(self):
+        leases = wrapper['DHCP_LEASES']
+        mode = 'network-manager-failover'
+        proof = dict(success=True, mode=mode, xray=True, passed=wrapper['FAILOVER_SCENARIOS'],
+                     dhcpLeases=[*leases, leases[0]], directDNS=0, directData=0, backupWG=0,
+                     **wrapper['FAILOVER_MINIMUM'])
+        self.run_diagnostic('--network-manager-debs', proof, dhcp=True, failover=True)
+        invalid = [dict(mode='network-manager-dhcp'), dict(passed=proof['passed'][:-1]),
+                   dict(dhcpLeases=leases), dict(dhcpLeases=[*leases, leases[1]])]
+        for key, minimum in wrapper['FAILOVER_MINIMUM'].items():
+            invalid.extend(({key: minimum - 1}, {key: True}))
+        for key in ('directDNS', 'directData', 'backupWG'):
+            invalid.extend(({key: 1}, {key: False}, {key: None}))
+        for change in invalid:
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **change}) + '\nGUEST_EXIT:0\n')
+                self.read(self.log, mode, True)
+        args = ['wrapper', '--image', 'image', '--guard-package', 'bundle', '--log', 'log',
+                '--nft-debs', 'nft', '--resolved-debs', 'resolved', '--network-manager-debs', 'nm',
+                '--network-manager-failover']
+        with (patch('sys.argv', args), patch('os.geteuid', return_value=1000),
+              redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
+            wrapper['main']()
+        self.assertEqual(error.exception.code, 2)
+
     def test_network_manager_requires_resolved_and_excludes_other_diagnostics(self):
         base = ['wrapper', '--image', 'image', '--guard-package', 'bundle', '--log', 'log',
                 '--nft-debs', 'nft', '--network-manager-debs', 'nm']
@@ -257,6 +285,99 @@ class RecoveryVMTest(unittest.TestCase):
 class ResolvedWireTest(unittest.TestCase):
     LOCKED = dict(state='locked', interface='f2uplink', endpoint='198.18.0.2', protocol='udp', port=51820,
                   tunPresent=True, uplinkPresent=True)
+
+    def test_failover_requires_same_tun_and_one_connection_for_all_phases(self):
+        scenario = resolved['network_failover']
+        first, second = wrapper['DHCP_LEASES']
+        lab = Mock(UPLINK='f2uplink', REPLACEMENT='f2backup', ENDPOINTS=guard_guest['ENDPOINTS'],
+                   RENEWED_BACKUP_DNS=second['dns'])
+        vm = Mock()
+        vm.run.return_value = '[]'
+        vm.RUNTIME.glob.return_value = []
+
+        def guard_reply(cmd, *args):
+            if cmd == 'enable':
+                return dict(state='locked')
+            if cmd == 'allow-tun':
+                return dict(tunPresent=True)
+            if call('disable') in guard.call_args_list:
+                return dict(state='disabled')
+            return dict(self.LOCKED, tunPresent=call('disconnect', {}) not in api.call_args_list)
+
+        guard = Mock(side_effect=guard_reply)
+        api = Mock(side_effect=lambda cmd, *args: dict(state='running' if cmd == 'status' else 'disconnected'))
+        counters = dict(wire=0, attempt=0, tunnel=0, directData=4, primaryWG=0, backupWG=0)
+
+        def lookup(vm, split, expected, *, blocked=None):
+            channel = blocked or ('tunnel' if expected == resolved['WG'] else 'wire')
+            counters[channel] += 2
+            if expected == resolved['WG']:
+                counters['primaryWG'] += 2
+
+        switch = Mock(side_effect=lambda vm, lab, backup: second if backup else first)
+        with (patch.dict(scenario.__globals__, check_tun=Mock(), check_nm=Mock(), failover_monitors=Mock(),
+                         counts=lambda vm: counters.copy(), lookup=lookup, foreign_routes=lambda vm: [],
+                         outage_data=lambda vm: dict(outageIPv4=1, outageIPv6=1), switch_carrier=switch),
+              patch('socket.if_nametoindex', return_value=7) as index, redirect_stdout(io.StringIO())):
+            proof = scenario(vm, lab, 'profile', api, guard, Mock(), [], dict(dhcpLeases=[first]))
+            self.assertTrue(wrapper['failover_evidence'](proof))
+            self.assertEqual(switch.call_args_list, [call(vm, lab, backup=True), call(vm, lab, backup=False)])
+            lab.connect.assert_called_once_with(api, 'profile', resolved['GLOBAL'])
+            self.assertEqual([c.args[0] for c in api.call_args_list], ['status'] * 3 + ['disconnect'])
+            self.assertEqual([c.args[0] for c in guard.call_args_list if c.args[0] != 'status'],
+                             ['enable', 'allow-tun', 'disable'])
+            self.assertEqual(lab.proof.call_count, 8)
+            guard.reset_mock()
+            api.reset_mock()
+            index.side_effect = [7, 7, 7, 8]
+            with self.assertRaises(AssertionError):
+                scenario(vm, lab, 'profile', api, guard, Mock(), [], dict(dhcpLeases=[first]))
+
+    def test_carrier_changes_wait_for_both_real_routes_without_nm_activation(self):
+        switch = resolved['switch_carrier']
+        lab = SimpleNamespace(**guard_guest)
+        vm = Mock()
+        active = json.dumps([dict(ifname=lab.UPLINK, flags=['LOWER_UP'])])
+        down = json.dumps([dict(ifname=lab.UPLINK, flags=[])])
+        route = json.dumps([dict(dev=lab.REPLACEMENT)])
+        vm.run.side_effect = ['', '', '', active, down, route, '[]', down, route, route, '100 (connected)']
+        def wait(check):
+            self.assertFalse(check())
+            self.assertFalse(check())
+            self.assertTrue(check())
+        vm.wait.side_effect = wait
+        with patch.dict(switch.__globals__, check_nm=Mock(), check_dhcp=Mock(return_value='lease')):
+            self.assertEqual(switch(vm, lab, backup=True), 'lease')
+        self.assertEqual(vm.run.call_args_list[:2], [
+            call('ip', '-n', lab.PEER, 'link', 'set', 'peer0', 'down'),
+            call('ip', '-n', lab.PEER, 'link', 'set', 'peer1', 'up')])
+        self.assertEqual([c.args for c in vm.run.call_args_list if c.args[0] == 'nmcli'],
+                         [('nmcli', '-g', 'GENERAL.STATE', 'device', 'show', lab.REPLACEMENT)])
+
+    def test_failover_rejects_leaks_or_counter_resets_across_transition(self):
+        check = resolved['check_egress']
+        baseline = dict(wire=4, directData=5, backupWG=1)
+        with patch.dict(check.__globals__, counts=lambda vm: current):
+            current = dict(baseline, primaryWG=8)
+            self.assertEqual(check(None, baseline, 'backup'), dict(directDNS=0, directData=0, backupWG=0))
+            for key, value in baseline.items():
+                for change in (1, -1):
+                    current = {**baseline, key: value + change}
+                    with self.subTest(key=key, change=change), self.assertRaisesRegex(RuntimeError, 'backup'):
+                        check(None, baseline, 'backup')
+
+    def test_outage_requires_both_tun_attempts_and_no_reply(self):
+        probe = resolved['outage_data']
+        with (patch('socket.socket') as create, patch.dict(probe.__globals__, counts=lambda vm: next(samples))):
+            sock = create.return_value.__enter__.return_value
+            for v4, v6, reply in ((1, 1, False), (0, 1, False), (1, 0, False), (1, 1, True)):
+                samples = iter([dict(outageIPv4=0), dict(outageIPv4=v4), dict(outageIPv6=0), dict(outageIPv6=v6)])
+                sock.recv.side_effect = [TimeoutError(), b'leak' if reply else TimeoutError()]
+                if v4 and v6 and not reply:
+                    self.assertEqual(probe(None), dict(outageIPv4=1, outageIPv6=1))
+                else:
+                    with self.assertRaises((AssertionError, RuntimeError)):
+                        probe(None)
 
     def test_peer_ack_requires_a_matching_offer_and_request(self):
         offers = set()
