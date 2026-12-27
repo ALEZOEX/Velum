@@ -104,6 +104,54 @@ void main() {
     expect(find.text('Копировать ссылку'), findsNothing);
   });
 
+  testWidgets('returning from another route never reveals a link or draft', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final copies = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      copies.add(call);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final client = await open(tester);
+    client.state = 'disconnected';
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+
+    Future<void> coverAndReturn() async {
+      final context = tester.element(find.byType(AlertDialog));
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (_) => const AlertDialog(title: Text('Другой экран')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      masked();
+      Navigator.of(context).pop();
+      await tester.pumpAndSettle();
+      masked();
+      expect(find.text('Ссылка скрыта'), findsOneWidget);
+      expect(copies, isEmpty);
+    }
+
+    await tap(tester, 'Показать');
+    expect(find.text(url), findsOneWidget);
+    await coverAndReturn();
+    await tap(tester, 'Изменить ссылку');
+    await tester.enterText(
+      find.byType(TextField),
+      'https://new.invalid/secret',
+    );
+    await tester.tap(find.byTooltip('Показать'));
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.obscureText, isFalse);
+    await coverAndReturn();
+    expect(field.controller!.text, isEmpty);
+  });
+
   testWidgets('a replaced source with the same URL requires reopening', (
     tester,
   ) async {
