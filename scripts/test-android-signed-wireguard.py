@@ -1,22 +1,21 @@
-#!/usr/bin/env python3
 """Exercise WireGuard on a trusted signed x86_64 APK in an empty AOSP 34 VelumLab.
 
 Run python3 -IB scripts/test-android-signed-wireguard.py --disposable-local
 --previous alpha5.apk --apk candidate.apk --preview 8 --ndk "$NDK" --core "$CORE"
 inside the private local WireGuard lab from docs/android-vpn-test.md. Leave
 port 19080 free for the built-in SOCKS peer. For --outage prepare both Wi-Fi
-and mobile data beforehand. Discard the AVD on every exit. The test enables
+and mobile data beforehand. Add --require-first-http4 to reject a lost
+first request even during a change of uplink. Discard the AVD on every exit. The test enables
 Always-on and Lockdown and force-stops Velum after switching back to SOCKS.
 Checks apply to the observed probes, not continuous leak prevention.
 """
 import argparse
-from contextlib import contextmanager
 import os
-from pathlib import Path
 import runpy
 import tempfile
 import threading
-
+from contextlib import contextmanager
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REC = runpy.run_path(str(HERE / 'test-android-signed-recovery.py'))
@@ -55,7 +54,7 @@ def stop(pid, check):
     print('PASS Lockdown denied direct TCP and UDP without a TUN', flush=True)
 
 
-def exercise(server, folder, uid, check, outage):
+def exercise(server, folder, uid, check, *, outage, require_first_http4):
     check()
     REC['traffic'](server, uid)
     # The shared SAF import checks the original tunnel using the standard
@@ -71,7 +70,7 @@ def exercise(server, folder, uid, check, outage):
             and all(a > b for a, b in zip(after, before, strict=True)),
             'WireGuard service or VPN changed, or TUN traffic was not bidirectional')
     if outage:
-        WG['outage'](folder)
+        WG['outage'](folder, require_first_http4=require_first_http4)
         check()
         require(REC['owner'](uid) == pid and REC['ROUTES']['connection']()[0] == identity,
                 'WireGuard service or VPN changed during outage')
@@ -98,6 +97,7 @@ def exercise(server, folder, uid, check, outage):
 
 def run(args):
     require(args.disposable_local, 'Requires --disposable-local')
+    require(not args.require_first_http4 or args.outage, '--require-first-http4 requires --outage')
     links = PREP['guard'](disposable_local=True)
     require(not args.outage or {'WIFI', 'MOBILE'} <= links.keys(),
             'Prepare both emulated uplinks for --outage')
@@ -116,7 +116,8 @@ def run(args):
             require(REC['guest']('lockdown', code) == original, 'Guest boot ID or Velum UID changed')
 
         with WG['stage'](root, core, guest, check) as folder:
-            exercise(server, folder, original[1], check, args.outage)
+            exercise(server, folder, original[1], check, outage=args.outage,
+                     require_first_http4=args.require_first_http4)
     print(f'PASS signed versionCode={code} SAF WireGuard, dual-stack HTTP/UDP/DNS, '
           'SOCKS return, Lockdown and fixture cleanup', flush=True)
 
@@ -131,16 +132,22 @@ def parser():
                      choices=[str(n) for n in release['CANDIDATES'] if n >= 2],
                      help='Bare --preview selects preview.1. Omit for official alpha.6.')
     cli.add_argument('--outage', action='store_true', help='Disable and restore both guest uplinks')
+    cli.add_argument('--require-first-http4', action='store_true',
+                     help='Require the first HTTP4 reply after enabling Wi-Fi, even while the uplink changes')
     return cli
 
 
-if __name__ == '__main__':
+def main(argv=None):
     cli = parser()
     try:
-        run(cli.parse_args())
+        run(cli.parse_args(argv))
     except (LAB['Failure'], SIGNED['LAB']['Failure'], REC['ROUTES']['LAB']['Failure'],
             PREP['LAB']['Failure'], PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure'],
             WG['LAB']['Failure'], WG['PEER']['Failure'], WG['PEER']['LAB']['Failure']) as error:
         cli.exit(1, f'FAIL {error}\n')
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - prevent unexpected command errors leaking profile data
         cli.exit(1, f'FAIL {type(error).__name__}. Check lab, peer, NDK and APK inputs.\n')
+
+
+if __name__ == '__main__':
+    main()
