@@ -86,6 +86,7 @@ void main() {
     WidgetTester tester,
     Future<String?> Function() select, {
     bool domain = false,
+    String existingName = 'old.exe',
   }) async {
     saved = null;
     final client = _WindowsClient();
@@ -103,7 +104,7 @@ void main() {
                       ? null
                       : {
                           'type': 'process',
-                          'value': 'old.exe',
+                          'value': existingName,
                           'action': 'block',
                         },
                   chooseFile: ({required bool windows}) {
@@ -185,11 +186,22 @@ void main() {
     expect(saved?['value'], 'EpicWebHelper.exe');
   });
 
-  testWidgets('a selected literal filename may contain a comma', (tester) async {
+  testWidgets('a selected literal filename may contain a comma', (
+    tester,
+  ) async {
     await mount(tester, () async => r'C:\Games\One.exe, Two.exe');
     await tap(tester, choose);
     await tap(tester, 'Сохранить');
     expect(saved?['value'], 'One.exe, Two.exe');
+  });
+
+  testWidgets('reopening a saved literal does not require the file again', (
+    tester,
+  ) async {
+    const literal = 'One.exe, Two.exe';
+    await mount(tester, () async => null, existingName: literal);
+    await tap(tester, 'Сохранить');
+    expect(saved?['value'], literal);
   });
 
   testWidgets('a late selection cannot replace a newer manual edit', (

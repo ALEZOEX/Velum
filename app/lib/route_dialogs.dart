@@ -98,7 +98,10 @@ Widget _error(BuildContext context, String message) =>
     Text(message, style: TextStyle(color: Theme.of(context).colorScheme.error));
 
 // A picker result identifies one literal file even if its name looks like a list.
-final _windowsProcessList = RegExp(r'\.exe[,\s]+.+\.exe$', caseSensitive: false);
+final _windowsProcessList = RegExp(
+  r'\.exe[,\s]+.+\.exe$',
+  caseSensitive: false,
+);
 
 Future<RouteRule?> editRouteRule(
   BuildContext context,
@@ -269,7 +272,13 @@ Future<RouteRule?> editRouteRule(
                   try {
                     if (type == 'process' && windows) {
                       validateWindowsProcessName(value);
+                      // A saved literal can be reopened while the application
+                      // is uninstalled or its volume is unavailable.
+                      final unchanged =
+                          existing?['type'] == 'process' &&
+                          existing?['value'] == value;
                       if (!fromPicker &&
+                          !unchanged &&
                           _windowsProcessList.hasMatch(value)) {
                         throw const FormatException(
                           'Введите одно имя .exe. Если это одно приложение, выберите файл.',
