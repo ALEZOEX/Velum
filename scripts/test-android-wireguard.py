@@ -393,8 +393,9 @@ def stage(root, core, guest_probe, check):
         LOCK['wait_until'](started, 20, 'No WireGuard profile')
         with contextlib.ExitStack() as stack:
             for src, dest in ((profile, DOWNLOAD), (guest_probe, PROBE)):
-                LAB['adb']('push', str(src), dest)
+                # A failed push can leave a partial profile or executable.
                 stack.callback(remove_fixture, dest, check)
+                LAB['adb']('push', str(src), dest)
             shell(f'chmod 0700 {PROBE}')
             shell('am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE '
                   f'-d file://{DOWNLOAD} >/dev/null')
@@ -548,6 +549,14 @@ def hspa_handover(folder):
     return previous
 
 
+def build_probe(root, ndk):
+    guest = root / 'wgc'
+    clang = ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang'
+    subprocess.run([clang, '-std=c17', '-O2', '-Werror', '-Wall', '-Wextra',
+                    HERE / 'testdata/android-wireguard-client.c', '-o', guest], check=True, timeout=60)
+    return guest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--core', type=Path, required=True, help='Pinned desktop sing-box fixture binary')
@@ -574,10 +583,7 @@ def main():
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix='velum-android-wg.') as tmp:
         root = Path(tmp)
-        guest = root / 'wgc'
-        clang = args.ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang'
-        subprocess.run([clang, '-std=c17', '-O2', '-Werror', '-Wall', '-Wextra',
-                        HERE / 'testdata/android-wireguard-client.c', '-o', guest], check=True)
+        guest = build_probe(root, args.ndk)
         with stage(root, args.core.resolve(strict=True), guest, check) as folder:
             import_from_downloads()
             if args.hspa_handover:
