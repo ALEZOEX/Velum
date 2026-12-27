@@ -135,6 +135,25 @@ void main() {
     },
   );
 
+  testWidgets('a changed source clears even a revealed replacement draft', (
+    tester,
+  ) async {
+    final client = await _open(tester);
+    await enter(tester, replacement);
+    await tester.tap(find.byTooltip('Показать'));
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.obscureText, isFalse);
+    client.subscriptions[0] = original.copyWith();
+    client.notifyListeners();
+    expect(field.controller!.text, isEmpty);
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Копировать ссылку'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('private|token')), findsNothing);
+    expect(client.requests, isEmpty);
+  });
+
   for (final action in ['edit', 'cancel', 'background', 'busy']) {
     testWidgets('discard delayed preview on $action', (tester) async {
       final client = await _open(tester);

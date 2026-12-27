@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -24,9 +25,12 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: MobileSubscriptions(
-            client: client,
-            onImport: () => fail('Unexpected import'),
+          body: ListenableBuilder(
+            listenable: client,
+            builder: (_, _) => MobileSubscriptions(
+              client: client,
+              onImport: () => fail('Unexpected import'),
+            ),
           ),
         ),
       ),
@@ -98,6 +102,43 @@ void main() {
     await tester.pumpAndSettle();
     masked();
     expect(find.text('Копировать ссылку'), findsNothing);
+  });
+
+  testWidgets('a replaced source with the same URL requires reopening', (
+    tester,
+  ) async {
+    final client = await open(tester);
+    await tap(tester, 'Показать');
+    client.subscriptions[0] = client.subscriptions.single.copyWith();
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    masked();
+    expect(find.text('Копировать ссылку'), findsNothing);
+    await tap(tester, 'Закрыть');
+    await tap(tester, 'Ссылка подписки');
+    masked();
+    await tap(tester, 'Показать');
+    expect(find.text(url), findsOneWidget);
+  });
+
+  testWidgets('delayed copy feedback does not survive backgrounding', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final copy = Completer<bool>();
+    messenger.setMockMethodCallHandler(channel, (_) => copy.future);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await open(tester);
+    await tap(tester, 'Показать');
+    await tap(tester, 'Копировать ссылку');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    copy.complete(true);
+    await tester.pumpAndSettle();
+    masked();
+    expect(find.text('Ссылка скопирована'), findsNothing);
+    await tap(tester, 'Копировать ссылку');
+    expect(find.text('Ссылка скопирована'), findsOneWidget);
   });
 
   testWidgets('copy original only on request, fail closed on Android', (

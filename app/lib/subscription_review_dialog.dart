@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'subscription_agent.dart';
+import 'subscription_privacy.dart';
 import 'subscription_review.dart';
 
 // Backups can contain arbitrary strings. Only show known aggregate counters,
@@ -125,6 +126,9 @@ class _ReviewDialog extends StatefulWidget {
   State<_ReviewDialog> createState() => _ReviewDialogState();
 }
 
+String? _reviewFailure(Object error) =>
+    error is FormatException ? safeSubscriptionReviewMessage(error.message) : null;
+
 class _ReviewDialogState extends State<_ReviewDialog> {
   final _feedbackKey = GlobalKey();
   final _copyFeedbackKey = GlobalKey();
@@ -197,9 +201,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       _copyFeedback = null;
     } catch (error) {
       if (revision == _revision) {
-        _error = error is FormatException
-            ? error.message
-            : 'Не удалось проверить ответ. Повторите попытку.';
+        _error = _reviewFailure(error) ??
+            'Не удалось проверить ответ. Повторите попытку.';
       }
     } finally {
       if (mounted && route.isActive) {
@@ -304,9 +307,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       setState(() {
         _saving = false;
         _review = null;
-        _error = error is FormatException
-            ? error.message
-            : 'Не удалось сохранить серверы. Проверьте ответ ещё раз.';
+        _error = _reviewFailure(error) ??
+            'Не удалось сохранить серверы. Проверьте ответ ещё раз.';
       });
       _revealFeedback();
       return;

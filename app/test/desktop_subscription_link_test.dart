@@ -69,10 +69,15 @@ void main() {
     await tap(settings);
     await tap(find.text('Управление подпиской'));
     expect(counts, findsOneWidget);
-    client.subscriptions[0] = source.copyWith(importSummary: url);
+    client.subscriptions[0] = source.copyWith(
+      importSummary: url,
+      error: 'Подписка вернула HTTP 403. $url?token=private',
+    );
     client.notifyListeners();
     await tester.pumpAndSettle();
     expect(counts, findsNothing);
+    expect(find.textContaining('HTTP 403'), findsOneWidget);
+    expect(find.textContaining('token=private'), findsNothing);
     expect(find.textContaining('secret'), findsNothing);
     await tap(link);
     expect(find.text('Ссылка скрыта'), findsOneWidget);
