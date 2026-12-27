@@ -122,20 +122,25 @@ class PromptTest(unittest.TestCase):
             self.write.assert_not_called()
 
     def test_denial_requires_diagnostic_and_exit_without_answering(self):
-        for diagnostic, code in [(b'Not authorized', 127), (b'not found', 127), (b'Not authorized', 0)]:
+        for diagnostic, code, accepted in [(b'Not authorized', 127, True),
+                                            (b'No authentication agent found.', 127, True),
+                                            (b'not found', 127, False), (b'Not authorized', 0, False),
+                                            (b'', 0, False)]:
             invoke = guest['invoke']
-            with (patch.dict(invoke.__globals__, trusted=Mock()),
+            safe_log = io.StringIO()
+            with (patch.dict(invoke.__globals__, trusted=Mock()), redirect_stdout(safe_log),
                   patch('pty.fork', return_value=(99, 7)), patch('os.waitpid', return_value=(99, code << 8)),
                   patch('os.close'), patch('select.select', return_value=([7], [], [])),
-                  patch('os.read', side_effect=[diagnostic, b'']), patch('os.write') as write):
+                  patch('os.read', side_effect=[diagnostic + b' sensitive-output', b'']), patch('os.write') as write):
                 user = Mock(pw_name='velumtest', pw_uid=1001)
                 args = (user, [Path('/fixture'), 'restart'], guest['ACTION'])
-                if diagnostic == b'Not authorized' and code == 127:
+                if accepted:
                     self.assertEqual(invoke(*args), 127)
                 else:
                     with self.assertRaises(AssertionError):
                         invoke(*args)
                 write.assert_not_called()
+                self.assertNotIn('sensitive-output', safe_log.getvalue())
 
     def test_rejects_missing_authentication_complete(self):
         with self.assertRaises(RuntimeError):

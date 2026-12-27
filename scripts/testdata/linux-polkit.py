@@ -77,9 +77,14 @@ def dialogue(fd, action, password):
             os.write(fd, password + b'\n')
             sent = True
     if password is None:
-        # Require a genuine refusal in addition to exit 127.
-        assert b'Not authorized' in output, 'Missing Polkit denial'
-    elif not sent or b'AUTHENTICATION COMPLETE' not in output:
+        # Only log a fixed diagnostic category. The raw text can contain
+        # details from the privileged helper if authorization was cached.
+        if b'Not authorized' in output:
+            return 'not-authorized'
+        if b'No authentication agent found' in output:
+            return 'no-agent'
+        return 'unexpected-output' if output else 'empty-output'
+    if not sent or b'AUTHENTICATION COMPLETE' not in output:
         raise RuntimeError('No successful interactive authentication')
 
 
@@ -109,12 +114,17 @@ def invoke(user, command, action, password=None):
         finally:
             os._exit(125)
     try:
-        dialogue(fd, action, password)
+        diagnostic = dialogue(fd, action, password)
     finally:
         os.close(fd)
         _, status = os.waitpid(pid, 0)
     code = os.waitstatus_to_exitcode(status)
-    assert code == (127 if password is None else 0), f'Unexpected pkexec exit {code}'
+    if password is None:
+        print('VM pkexec without agent:', diagnostic, 'exit', code, flush=True)
+        assert diagnostic in ('not-authorized', 'no-agent'), 'Missing Polkit denial'
+        assert code == 127
+    else:
+        assert code == 0, f'Unexpected pkexec exit {code}'
     return code
 
 
@@ -191,8 +201,12 @@ def test_polkit(vm):
     passed.append('bootstrap-pkexec')
 
     before = vm.invocation()
-    denied = invoke(user, [helper, 'restart'], ACTION)
-    assert vm.invocation() == before
+    try:
+        denied = invoke(user, [helper, 'restart'], ACTION)
+    finally:
+        unchanged = vm.invocation() == before
+        print('VM service unchanged without agent:', unchanged, flush=True)
+    assert unchanged
     check_service(vm, user, token)
     passed.append('installed-restart-denied-without-agent')
     invoke(user, [helper, 'restart'], ACTION, password)
