@@ -204,8 +204,10 @@ func TestF11ConcurrentConnectsKeepOnlyLatestGeneration(t *testing.T) {
 			t.Fatalf("superseded connect did not report cancellation: %d %s", result.Code, result.Body)
 		}
 	}
+	assertSessionSnapshot(t, s, "disconnected", "", "", true)
 	close(release)
 	last := awaitF11(t, responses[2], "latest connect")
+	assertSessionSnapshot(t, s, "disconnected", "", "", false)
 	if last.Code != http.StatusBadRequest || !strings.Contains(last.Body.String(), lookupErr.Error()) {
 		t.Fatalf("latest result was lost: %d %s", last.Code, last.Body)
 	}

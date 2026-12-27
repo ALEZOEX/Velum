@@ -65,16 +65,18 @@ func (s *service) controlCurrentLocked(epoch uint64) bool {
 func (s *service) beginControl(parent context.Context) (context.Context, uint64, context.CancelFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.beginControlLocked(parent)
+	return s.beginControlLocked(parent, true)
 }
 
-func (s *service) beginControlLocked(parent context.Context) (context.Context, uint64, context.CancelFunc) {
+func (s *service) beginControlLocked(parent context.Context, starting bool) (context.Context, uint64, context.CancelFunc) {
 	if s.controlCancel != nil {
 		s.controlCancel()
 	}
 	s.controlGeneration++
 	ctx, cancel := context.WithCancel(parent)
 	s.controlCancel = cancel
+	s.starting = starting
+	s.publishStatusLocked()
 	if s.closing {
 		cancel()
 	}
@@ -96,6 +98,7 @@ func (s *service) shutdown() error {
 	s.mu.Lock()
 	if !s.closing {
 		s.closing = true
+		s.starting = false
 		s.controlGeneration++
 		if s.controlCancel != nil {
 			s.controlCancel()
@@ -114,6 +117,17 @@ func (s *service) shutdown() error {
 }
 
 func (s *service) controlledConnect(ctx context.Context, epoch uint64, req ConnectRequest) error {
+	// A successful commit clears starting together with the session identity.
+	// Retire a failed preparation before returning its HTTP status, unless
+	// a newer command already owns that flag.
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.controlGeneration == epoch && s.starting {
+			s.starting = false
+			s.publishStatusLocked()
+		}
+	}()
 	// Validation and DNS are outside the lifecycle queue. A newer command cancels
 	// this context and its epoch check prevents late results from starting a core.
 	pin, e := s.prepareEndpoint(ctx, req)
@@ -256,7 +270,7 @@ func (s *service) handleControl(w http.ResponseWriter, r *http.Request) bool {
 		// command or shutdown can still cancel it via controlCancel.
 		parent = context.WithoutCancel(parent)
 	}
-	ctx, epoch, finish := s.beginControlLocked(parent)
+	ctx, epoch, finish := s.beginControlLocked(parent, r.URL.Path != "/v1/disconnect")
 	s.reconnectAt = time.Time{} // Explicit commands supersede a pending retry.
 	s.mu.Unlock()
 	defer finish()
@@ -321,7 +335,7 @@ func (s *service) automaticReconnect(ctx context.Context, epoch uint64, req Conn
 		s.mu.Unlock()
 		return
 	}
-	autoCtx, autoEpoch, finish := s.beginControlLocked(ctx)
+	autoCtx, autoEpoch, finish := s.beginControlLocked(ctx, true)
 	s.mu.Unlock()
 	defer finish()
 

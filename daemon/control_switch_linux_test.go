@@ -32,13 +32,13 @@ func TestFailedRoutingSwitchKeepsRunningSession(t *testing.T) {
 			s, pin := observedEndpoint(t)
 			s.interfaceName = "lo"
 			s.geoDir = filepath.Join(t.TempDir(), "empty-geo")
-			s.activeProfile, s.verified = "original", true
+			s.activeProfile, s.activeSource, s.verified = "original", "local", true
 			cmd := s.cmd
-			original := &ConnectRequest{URI: endpointTestURI(), Settings: ConnectionSettings{RouteMode: "global"}}
+			original := &ConnectRequest{URI: endpointTestURI(), ProfileSource: "local", Settings: ConnectionSettings{RouteMode: "global"}}
 			s.desired = original
 
 			// A rules-only switch can resolve the same hostname to another IP.
-			candidate := ConnectRequest{URI: original.URI, Settings: ConnectionSettings{
+			candidate := ConnectRequest{URI: original.URI, ProfileSource: "ab01ab01ab01ab01", Settings: ConnectionSettings{
 				RouteMode: "rules", Rules: []RouteRule{{Action: "direct", Type: "geoip", Value: "ru"}},
 			}}
 			body, err := json.Marshal(candidate)
@@ -69,6 +69,7 @@ func TestFailedRoutingSwitchKeepsRunningSession(t *testing.T) {
 			if s.desired != original || s.desired.Settings.RouteMode != "global" || len(s.desired.Settings.Rules) != 0 {
 				t.Fatal("failed rules became the reconnect target")
 			}
+			assertSessionSnapshot(t, s, "running", "original", "local", false)
 			status := endpointRequest(s, "/v1/status", nil)
 			var view struct {
 				State, ActiveProfile, Error string
@@ -126,4 +127,27 @@ func TestSupersededSwitchReportsCoreExit(t *testing.T) {
 	if s.controlGeneration != 2 || s.desired != original || !strings.Contains(s.lastError, "unavailable") {
 		t.Fatal("late resolver changed the latest command or reconnect target")
 	}
+}
+
+func TestProfileSourceF10Reconnect(t *testing.T) {
+	s, pin := observedEndpoint(t)
+	const source = "0123456789abcdef"
+	s.desired = &ConnectRequest{URI: endpointTestURI(), ProfileSource: source}
+	s.activeProfile, s.activeSource = "original", source
+	// F10 has already observed an address change. Keep the fixture offline.
+	pin.NeedsReconnect = true
+	s.publishStatusLocked()
+	assertSessionSnapshot(t, s, "running", "original", source, false)
+
+	// Stop at DNS preparation, before any real TUN operation.
+	s.endpointLookup = func(context.Context, string) (endpointAnswer, error) {
+		assertSessionSnapshot(t, s, "running", "original", source, true)
+		return endpointAnswer{}, errors.New("fixture DNS failure")
+	}
+	reply := endpointRequest(s, "/v1/reconnect", map[string]any{})
+	if reply.Code != http.StatusBadRequest || !strings.Contains(reply.Body.String(), "fixture DNS failure") {
+		t.Fatalf("unexpected reconnect reply %d %s", reply.Code, reply.Body)
+	}
+	assertSessionBody(t, reply.Body.Bytes(), "running", "original", source, false)
+	assertSessionSnapshot(t, s, "running", "original", source, false)
 }
