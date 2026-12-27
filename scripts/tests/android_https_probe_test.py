@@ -227,6 +227,31 @@ class AndroidTest(unittest.TestCase):
         with self.assertRaisesRegex(Failure, 'Unexpected verified'):
             lab.active(self.server, self.row, reconnect=True)
 
+    def test_outage_requires_new_uplink_live_vpn_new_request_and_unexpired_proof(self):
+        wireless = {'MOBILE': '11', 'WIFI': '12', 'under': '[12]'}
+        restored = {'WIFI': '13', 'under': '[13]'}
+        before = ('123', 'fixture')
+        for case in ('stale', 'same', 'expired', 'replaced', 'no-head', 'ok'):
+            with self.subTest(case=case):
+                server = fixture()
+                for event in ('rejected', 'rejected', 'head204', 'head204'):
+                    server.record(event)
+                self.frames = [self.card(lab.VERIFIED)] if case == 'stale' else [
+                    self.card(lab.ACTIVE), self.card(lab.VERIFIED)]
+                self.session.return_value = ('124', 'fixture') if case == 'replaced' else before
+                self.tap.side_effect = None if case == 'no-head' else lambda _: server.record('head204')
+                links = Mock(side_effect=[wireless, {}, wireless if case == 'same' else restored])
+                with patch.dict(lab.LAB, emulator=Mock(), uplinks=links), patch.object(lab, 'shell') as shell, \
+                        patch.object(lab.time, 'monotonic', return_value=60 if case == 'expired' else 10), \
+                        patch('builtins.print'):
+                    if case == 'ok':
+                        lab.prove_again_after_outage(server, self.row, before, 0)
+                    else:
+                        with self.assertRaises(Failure):
+                            lab.prove_again_after_outage(server, self.row, before, 0)
+                self.assertEqual(shell.call_args_list, [call(f'svc {cmd}') for cmd in (
+                    'data disable', 'wifi disable', 'wifi enable', 'data enable')])
+
     def test_false_success_and_disconnected_failure_are_rejected(self):
         with self.assertRaisesRegex(Failure, 'Unexpected verified'):
             lab.home(lab.GOOD, lab.ACTIVE, detail=lab.FAILED)

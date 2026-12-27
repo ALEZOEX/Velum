@@ -8,7 +8,7 @@ python3 -IB scripts/test-android-https-probe.py --stage-core /private/new-build
 Build a debug APK only in /private/new-build/app. Then, inside the
 test-android-signed-active-ping.py namespaces with an empty AOSP 34 VelumLab,
 run python3 -IB scripts/test-android-https-probe.py --disposable --cert-dir
-/private/new-directory --apk debug.apk. Discard directory, APK and AVD on exit.
+/private/new-directory --apk debug.apk [--outage]. Discard directory, APK and AVD on exit.
 """
 import argparse
 from collections import Counter
@@ -21,6 +21,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 import zipfile
 import zlib
 
@@ -207,7 +208,44 @@ def session(row):
     return network, saved
 
 
-def active(server, row, *, consent=False, reconnect=False):
+def prove_again_after_outage(server, row, before, started):
+    """Keep the original VPN, invalidate the old proof before its natural expiry."""
+    LAB['emulator']()
+    initial = LAB['uplinks']()
+    require('WIFI' in initial and initial.get('under') == '[' + initial['WIFI'] + ']',
+            'Need an active Wi-Fi uplink for the verified session')
+    try:
+        if 'MOBILE' in initial:
+            shell('svc data disable')
+        try:
+            shell('svc wifi disable')
+            ui('Повторное подключение…', STOP, GOOD, timeout=25)
+            require(not {'MOBILE', 'WIFI'}.intersection(LAB['uplinks']()),
+                    'Expected both uplinks to be absent')
+            require(session(row) == before, 'Lost VPN during isolated outage')
+        finally:
+            LAB['emulator']()
+            shell('svc wifi enable')
+        # A stale UI is a failure even if it would expire on its own later.
+        home(GOOD, ACTIVE)
+        require(time.monotonic() - started < 55, 'Cannot distinguish expiry from invalidation')
+        current = LAB['uplinks']()
+        require('WIFI' in current and current['WIFI'] != initial['WIFI'] and
+                current.get('under') == '[' + current['WIFI'] + ']', 'Missing replacement Wi-Fi')
+        require(session(row) == before, 'Expected original VPN after Wi-Fi replacement')
+        server.expect(2, 2)
+        tap(ui(CHECK, GOOD, STOP, ACTIVE, unique=True))
+        home(GOOD, VERIFIED)
+        server.expect(2, 3)
+        require(session(row) == before, 'Verification changed the recovered VPN')
+    finally:
+        if 'MOBILE' in initial:
+            LAB['emulator']()
+            shell('svc data enable')
+    print('PASS old proof withdrawn before expiry, fresh 204 over new Wi-Fi on same VPN', flush=True)
+
+
+def active(server, row, *, consent=False, reconnect=False, outage=False):
     name = row['name']
     tap(ui(POWER, name, OFF, unique=True, timeout=90))
     if consent:
@@ -220,7 +258,7 @@ def active(server, row, *, consent=False, reconnect=False):
         home(name, ACTIVE)
         before = session(row)
         if reconnect:
-            server.expect(2, 2)
+            server.expect(2, 3 if outage else 2)
             return before[0]
         button = ui(CHECK, name, STOP, ACTIVE, unique=True)
         if name == BAD:
@@ -230,9 +268,12 @@ def active(server, row, *, consent=False, reconnect=False):
             server.expect(1, 0)
         else:
             server.expect(2, 1)
+            started = time.monotonic()
             tap(button)
             home(name, VERIFIED)
             server.expect(2, 2)
+            if outage:
+                prove_again_after_outage(server, row, before, started)
         require(before == session(row), 'VPN or saved session changed during HTTPS check')
         return before[0]
     finally:
@@ -242,7 +283,7 @@ def active(server, row, *, consent=False, reconnect=False):
         UPGRADE['guard'](installed=True)
 
 
-def exercise(server):
+def exercise(server, *, outage=False):
     rows = server.profiles()
     data = json.loads(LAB['profiles'](None)[0])
     data['profiles'] = rows
@@ -264,8 +305,8 @@ def exercise(server):
     UPGRADE['guard'](installed=True)
     print('PASS idle HTTPS selection, same TCP endpoint with different credentials', flush=True)
 
-    original = active(server, rows[1])
-    require(active(server, rows[1], reconnect=True) != original, 'Expected a new VPN network')
+    original = active(server, rows[1], outage=outage)
+    require(active(server, rows[1], reconnect=True, outage=outage) != original, 'Expected a new VPN network')
     selected(rows, 1)
 
 
@@ -283,11 +324,11 @@ def run(args):
         thread = threading.Thread(target=server.serve_forever, args=(.1,))
         thread.start()
         try:
-            exercise(server)
+            exercise(server, outage=args.outage)
         finally:
             server.shutdown()
             thread.join()
-    server.expect(2, 2)
+    server.expect(2, 3 if args.outage else 2)
     print('PASS active HTTPS 204, same VPN, verification reset after reconnect, disconnected')
 
 
@@ -299,8 +340,11 @@ if __name__ == '__main__':
     mode.add_argument('--disposable', action='store_true')
     parser.add_argument('--cert-dir', type=Path)
     parser.add_argument('--apk', type=Path)
+    parser.add_argument('--outage', action='store_true', help='Require proof invalidation across a Wi-Fi outage')
     args = parser.parse_args()
     try:
+        if args.outage and not args.disposable:
+            parser.error('--outage requires --disposable')
         if args.generate:
             if args.apk or args.cert_dir:
                 parser.error('Use --generate alone')
