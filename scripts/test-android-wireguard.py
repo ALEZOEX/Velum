@@ -214,10 +214,10 @@ def diagnose_http4(folder, before, nonce, links, end=None):
     return end
 
 
-def transmit(folder, *, require_dns=False):
+def transmit(folder, *, require_dns=False, observe_links=network_sample):
     guard()
     LAB['expect_tunnels'](1)
-    links = network_sample()
+    links = observe_links()
     before = counters(folder)
     nonce = secrets.token_hex(16)
     after = None
@@ -236,7 +236,7 @@ def transmit(folder, *, require_dns=False):
     return after
 
 
-def outage(folder):
+def outage(folder, *, require_first_http4=False):
     guard()
     initial = LAB['uplinks']()
     original = LAB['tunnels']()
@@ -281,12 +281,20 @@ def outage(folder):
     first_nonce = None
     first_received = False
     first_result = None
+    recovered_wifi = None
+
+    def converged(links):
+        nonlocal recovered_wifi
+        if ready(links):
+            recovered_wifi = links['WIFI']
+            return True
+        return False
 
     def recovered():
         nonlocal first_nonce, first_received, first_result
         links = observe()
         if first_nonce or not uplinks.intersection(links):
-            return ready(links)
+            return converged(links)
         # Always sample the first attempt, even if polling missed the
         # intermediate state and the VPN already announces Wi-Fi.
         if ready(links):
@@ -332,18 +340,37 @@ def outage(folder):
         else:
             first_result = 'NO-REPLY (VPN uplink absent or changed)'
         print('First HTTP4:', first_result, flush=True)
-        return ready(after)
+        return converged(after)
 
     LOCK['wait_until'](recovered, 60, 'No Wi-Fi recovery with both uplinks')
-    delta = changes(offline, counters(folder))
-    print('OBSERVED peer requests before the recovery check', delta,
-          f'+{time.monotonic() - restore_started:.3f}s', flush=True)
-    after = transmit(folder)
-    changes(offline, after)
-    if http_received(offline, after, 'http4', first_nonce) and not first_received:
+    wifi_elapsed = time.monotonic() - restore_started
+    snapshot = counters(folder)
+    delta = changes(offline, snapshot)
+    seen_by_wifi = http_received(offline, snapshot, 'http4', first_nonce)
+    print(f'OBSERVED VPN on Wi-Fi with both uplinks +{wifi_elapsed:.3f}s',
+          'first HTTP4 matched:', seen_by_wifi, 'peer delta:', delta, flush=True)
+
+    def check_wifi():
+        # A new Wi-Fi network can also satisfy ready(). Pin the Android
+        # network sampled at convergence across the fresh traffic check.
+        links = observe()
+        require(ready(links) and links['WIFI'] == recovered_wifi,
+                'Uplinks changed during recovery traffic')
+        return links
+
+    after = transmit(folder, observe_links=check_wifi)
+    changes(snapshot, after)
+    seen_by_end = http_received(offline, after, 'http4', first_nonce)
+    if seen_by_end and not first_received:
         print('OBSERVED first HTTP4 request reached the peer after the initial sample', flush=True)
-    require(ready(observe()), 'Uplinks changed during recovery traffic')
+    check_wifi()
+    receipt = ('initial' if first_received else 'by-wifi' if seen_by_wifi
+               else 'during-recheck' if seen_by_end else 'not-seen')
+    print('OBSERVED first HTTP4 receipt=' + receipt, 'fresh HTTP4=PASS dual-stack=PASS',
+          f'+{time.monotonic() - restore_started:.3f}s', 'first result=' + first_result, flush=True)
     require(first_result != 'FAILED', 'First HTTP4 failed on a ready or unchanged VPN uplink')
+    require(not require_first_http4 or first_result == 'PASS',
+            'First HTTP4 received no reply during transition despite successful recovery')
     print('PASS WireGuard outage, same VPN and TUN, data restored on Wi-Fi, first HTTP4:',
           first_result, flush=True)
 
@@ -530,11 +557,15 @@ def main():
     handover.add_argument('--hspa-handover', action='store_true',
                           help='Require an HSPA modem and fresh peer DNS on Wi-Fi, mobile and Wi-Fi again')
     parser.add_argument('--outage', action='store_true', help='Temporarily disable both guest uplinks')
+    parser.add_argument('--require-first-http4', action='store_true',
+                        help='With --outage, also require a reply while the VPN uplink is changing')
     parser.add_argument('--reboot', action='store_true',
                         help='Reboot only a fresh local VelumLab prepared with --disposable-local')
     parser.add_argument('--crash', action='store_true')
     parser.add_argument('--force-stop', action='store_true')
     args = parser.parse_args()
+    if args.require_first_http4 and not args.outage:
+        parser.error('--require-first-http4 requires --outage')
     check = local_guard if args.reboot else guard
     check()
     if args.hspa_handover:
@@ -558,7 +589,7 @@ def main():
             if args.handover:
                 LAB['cellular_cycle'](None, traffic=lambda: transmit(folder))
             if args.outage:
-                outage(folder)
+                outage(folder, require_first_http4=args.require_first_http4)
             if args.crash:
                 crash(folder)
             if args.force_stop:

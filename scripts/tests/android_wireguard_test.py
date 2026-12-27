@@ -353,7 +353,8 @@ class Outage(unittest.TestCase):
 
     def exercise(self, *, offline=None, tunnels=None, leak=None, early=b'NO-REPLY timeout stage=receive',
                  late_loss=False, restore_error=False, guard_error=False, transition=True,
-                 first=None, second=None, receipt=None, rejection=None):
+                 first=None, second=None, receipt=None, rejection=None, strict=False,
+                 before_recheck=None, after_recheck=None):
         self.log = StringIO()
         self.events = []
         samples = [self.ready, self.ready, self.ready, self.offline, offline or self.offline]
@@ -361,7 +362,9 @@ class Outage(unittest.TestCase):
             samples.extend([first or dict(self.mobile, under='[]'), second or dict(self.restored, under='[8]')])
         else:
             samples.extend([self.restored, second or self.restored])
-        samples.extend([self.restored, self.restored, self.restored])
+        if samples[-1] != self.restored:
+            samples.append(self.restored)
+        samples.extend([before_recheck or self.restored, after_recheck or self.restored])
         counts = dict(http4=0, http6=0, udp4=0, udp6=0, dnsA=0, dnsAAAA=0,
                       empty4=0, empty6=0, peerPid=33, rejected=0)
         nonces = {}
@@ -419,6 +422,8 @@ class Outage(unittest.TestCase):
 
         def wait(predicate, seconds, message):
             probe.require(any(predicate() for _ in range(3)), message)
+            if receipt == 'by-wifi' and 'early-http4' in nonces:
+                received('http4', nonces['early-http4'])
 
         with patch('subprocess.Popen', side_effect=AssertionError('Offline tests only')), \
                 patch.object(probe, 'guard', side_effect=guarded), \
@@ -427,7 +432,42 @@ class Outage(unittest.TestCase):
                 patch.dict(probe.LOCK, wait_until=wait), \
                 patch.dict(probe.LAB, uplinks=Mock(side_effect=samples), tunnels=current_tunnels,
                            expect_tunnels=lambda n: self.assertEqual(n, 1)), redirect_stdout(self.log):
-            probe.outage(None)
+            probe.outage(None, require_first_http4=strict)
+
+    def test_strict_transition_requires_reply_independently_of_peer_receipt(self):
+        for receipt, timing in [(None, 'not-seen'), ('current', 'initial'),
+                                ('by-wifi', 'by-wifi'), ('late', 'during-recheck')]:
+            with self.subTest(receipt=receipt), self.assertRaisesRegex(Failure, 'no reply during transition'):
+                self.exercise(receipt=receipt, strict=True)
+            self.assertEqual(self.events.count('early-http4'), 1)
+            self.assertEqual(self.events.count('traffic'), 2)
+            log = self.log.getvalue()
+            self.assertIn('VPN on Wi-Fi with both uplinks +', log)
+            self.assertIn(f'first HTTP4 receipt={timing} fresh HTTP4=PASS dual-stack=PASS', log)
+            self.assertNotIn('PASS WireGuard outage', log)
+        self.exercise(early=b'PASS', strict=True)
+        self.assertIn('data restored on Wi-Fi, first HTTP4: PASS', self.log.getvalue())
+        with self.assertRaisesRegex(Failure, 'no reply during transition'):
+            self.exercise(first=self.mobile, second=self.restored, strict=True)
+        self.assertIn('first result=NO-REPLY', self.log.getvalue())
+        with self.assertRaisesRegex(Failure, 'No peer traffic for http4'):
+            self.exercise(strict=True, late_loss=True)
+        self.assertNotIn('fresh HTTP4=PASS', self.log.getvalue())
+
+    def test_fresh_traffic_must_use_the_observed_recovery_network(self):
+        replacement = dict(self.restored, WIFI='10', under='[10]')
+        for when in ('before_recheck', 'after_recheck'):
+            with self.subTest(when=when), self.assertRaisesRegex(Failure, 'Uplinks changed'):
+                self.exercise(early=b'PASS', **{when: replacement})
+            self.assertEqual(self.events.count('traffic'), 1 if when == 'before_recheck' else 2)
+            self.assertNotIn('fresh HTTP4=PASS', self.log.getvalue())
+
+    def test_strict_option_requires_outage_before_device_access(self):
+        with patch.object(probe, 'guard', side_effect=AssertionError('unexpected device access')), \
+                patch('sys.argv', ['wg', '--core', '.', '--ndk', '.', '--require-first-http4']), \
+                patch('sys.stderr', new_callable=StringIO) as error, self.assertRaises(SystemExit):
+            probe.main()
+        self.assertIn('--require-first-http4 requires --outage', error.getvalue())
 
     def test_initial_loss_reported_before_fresh_traffic_on_wifi(self):
         self.exercise()
