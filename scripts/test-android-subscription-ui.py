@@ -138,7 +138,7 @@ def check_store(selected, count=COUNT):
 
 
 def select_by_sni(current, count):
-    require(count in (2, COUNT), 'Unexpected fixture size')
+    require(count in (2, 4, COUNT), 'Unexpected fixture size')
     target, sni = (LAST, SNI) if count == COUNT else ('South002', 'front2.invalid')
     tap(ui(current, 'Подключить VPN', unique=True))
     ui('Выбор сервера')

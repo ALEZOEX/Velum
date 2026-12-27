@@ -167,6 +167,27 @@ class FullTests(unittest.TestCase):
         lab.tap.assert_called_once_with('Подписки')
         lab.UPGRADE['guard'].assert_called_once_with(installed=True)
 
+    def test_refresh_retries_discovery_and_preserves_a_selected_xhttp(self):
+        rows = self.setup_automatic()
+        choose = Mock()
+        self.enterContext(patch.dict(lab.X, select_by_sni=choose))
+        refresh = Mock(side_effect=lambda *_: lab.HTTPS['import_url']())
+        self.enterContext(patch.dict(lab.HTTPS, refresh=refresh))
+        saved = (rows, dict(id='same', fullXray=True, lastUpdated=2))
+        lab.HTTPS['snapshot'].side_effect = [
+            (rows, dict(id='same', lastUpdated=1)), saved, saved,
+        ]
+        lab.automatic(self.first, self.full, existing=True)
+        self.assertEqual(len(self.bodies), 4)
+        self.assertIn(b'503', self.bodies[1][0].splitlines()[0])
+        self.assertEqual(self.bodies[0][1], self.bodies[2][1])
+        self.assertEqual(self.bodies[3][1], self.full[1])
+        choose.assert_called_once_with(lab.HTTPS['FIRST'], 4)
+        refresh.assert_called_once_with('South002', 4)
+        self.assertEqual(lab.HTTPS['snapshot'].call_args_list,
+                         [call(1, 4, expected_format='encodedLinks'), call(1, 187), call(1, 187)])
+        lab.UPGRADE['launch'].assert_called_once_with('South002')
+
     def test_automatic_rejects_missing_reordered_repeated_or_extra_requests(self):
         raw, full = '/velum', '/velum?format=xray'
         for paths in [(raw,), (full, raw), (raw, raw), (raw, full, full), (raw, full + '&x=1')]:

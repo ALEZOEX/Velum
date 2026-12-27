@@ -4,7 +4,8 @@
 Run python3 -IB scripts/test-android-full-xray.py --disposable --apk lab.apk
 in the fresh isolated AOSP lab with the debug-only entry point described in
 test-android-subscription-https.py. Add --automatic in a separate fresh lab
-to check discovery on ordinary HTTPS paste. Discard the lab and AVD afterwards.
+to check discovery on ordinary HTTPS paste, or --existing to retry discovery
+when refreshing four previously saved servers. Discard the lab and AVD afterwards.
 """
 import argparse
 import base64
@@ -229,26 +230,50 @@ def exercise(server, full):
     UPGRADE['guard'](installed=True)
 
 
-def automatic(first, full):
+def automatic(first, full, *, existing=False):
     links = initial_links(first)
     short = (200, base64.b64encode('\n'.join(links).encode()), None)
-    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[short, full]) as server:
+    initial = (503, b'Unavailable', None) if existing else full
+    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[short, initial]) as server:
         server.RequestHandlerClass = AutomaticProvider
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
         HTTPS['import_url']()
         consumed(server)
-        rows, _ = snapshot(0, COUNT)
+        if existing:
+            X['select_by_sni'](HTTPS['FIRST'], 4)
+            _, before = HTTPS['snapshot'](1, 4, expected_format='encodedLinks')
+            require(not before.get('fullXray'), 'Failed discovery pinned the Xray format')
+            server.steps.extend([short, full])
+            HTTPS['refresh']('South002', 4)
+            HTTPS['wait_subscription'](COUNT)
+            consumed(server)
+            rows, sub = snapshot(1, COUNT)
+            require(sub['id'] == before['id'] and sub['lastUpdated'] != before['lastUpdated'],
+                    'Refresh did not update the existing subscription')
+        else:
+            rows, sub = snapshot(0, COUNT)
         require([link_fields(row['uri']) for row in rows[:4]] == list(map(link_fields, links)),
                 'Full response changed the original four VLESS profiles')
-        tap(ui('Подписки', HTTPS['FIRST'], 'Подключить VPN', unique=True))
-        HTTPS['wait_subscription'](COUNT)
+        if existing:
+            UPGRADE['guard'](installed=True)
+            shell('am force-stop app.velum')
+            require(not shell('pidof app.velum || true').strip(), 'App still running')
+            UPGRADE['launch']('South002')
+            require(snapshot(1, COUNT) == (rows, sub), 'Restart changed refreshed profiles or SNI')
+            consumed(server)
+        else:
+            tap(ui('Подписки', HTTPS['FIRST'], 'Подключить VPN', unique=True))
+            HTTPS['wait_subscription'](COUNT)
         UPGRADE['guard'](installed=True)
-    print(f'PASS ordinary HTTPS paste, 4 Base64 links to {COUNT} Xray servers, VPN off', flush=True)
+    action = 'existing HTTPS refresh after 503' if existing else 'ordinary HTTPS paste'
+    print(f'PASS {action}, 4 Base64 links to {COUNT} Xray servers, VPN off', flush=True)
 
 
 def run(args):
     HTTPS['install_lab'](args)
     first, full = responses()
+    if args.existing:
+        return automatic(first, full, existing=True)
     if args.automatic:
         return automatic(first, full)
     with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[first]) as server:
@@ -259,8 +284,11 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
-    parser.add_argument('--automatic', action='store_true',
-                        help='Require automatic format=xray discovery on ordinary HTTPS import')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--automatic', action='store_true',
+                      help='Require automatic format=xray discovery on ordinary HTTPS import')
+    mode.add_argument('--existing', action='store_true',
+                      help='Retry discovery when refreshing existing Base64 profiles')
     parser.add_argument('--apk', type=Path, required=True)
     try:
         run(parser.parse_args())

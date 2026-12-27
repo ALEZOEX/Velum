@@ -762,7 +762,14 @@ python3 -IB scripts/test-android-full-xray.py --disposable --apk "$lab"
 python3 -IB scripts/test-android-provider-management.py --disposable --apk "$lab"
 python3 -IB scripts/test-android-provider-routing.py --disposable --apk "$lab" --catalog "$snapshot"
 python3 -IB scripts/test-android-provider-routing.py --disposable --apk "$lab" --missing-geo
+python3 -IB scripts/test-android-full-xray.py --disposable --apk "$lab" --existing
 ```
+
+Последний вариант начинается с четырёх ссылок VLESS в Base64. На запрос
+полного списка сервер отвечает HTTP 503. В приложении выбирают XHTTP по
+SNI, затем нажимают «Обновить». На этот раз поставщик возвращает и полный
+список. После перезапуска должны остаться 187 профилей, тот же источник
+и выбранный сервер. Автообновление по таймеру эта проверка не запускает.
 
 С полным локальным каталогом проверьте, что правила предлагаются до согласия,
 выбор сохраняется после перезапуска и общий профиль остаётся прежним.
