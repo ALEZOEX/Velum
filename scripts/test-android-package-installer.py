@@ -90,7 +90,11 @@ def allow_files_if_needed():
     if LAB['label'](action) == PROMPT:
         return
     PREP['confirm'](action, 'Settings')
-    tap(PREP['system_ui']('com.android.settings', 'Allow from this source', 'Files'))
+    try:
+        switch = PREP['system_ui']('com.android.settings', 'Allow from this source', 'Files')
+    except PREP['LAB']['Failure']:
+        raise LAB['Failure']('Could not confirm Files as the installation source. Permission unchanged.') from None
+    tap(switch)
     PREP['LOCK']['wait_until'](
         lambda: b'REQUEST_INSTALL_PACKAGES: allow' in shell(
             f'cmd appops get {FILES} REQUEST_INSTALL_PACKAGES'),

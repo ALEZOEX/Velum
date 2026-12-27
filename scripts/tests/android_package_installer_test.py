@@ -113,6 +113,18 @@ class PackageInstallerTests(unittest.TestCase):
         self.assertEqual([c.args[1] for c in self.e.confirm.call_args_list],
                          ['Settings', 'Cancel', 'Update'])
 
+    def test_settings_for_another_source_must_not_grant_permission(self):
+        # AOSP sometimes shows "Sounds" even after tapping the APK in Files.
+        # Do not toggle a permission or match on the switch label alone.
+        self.e.ui.return_value = {'text': 'Settings'}
+        self.e.system.side_effect = lab.PREP['LAB']['Failure']('No Files identity')
+        with self.assertRaisesRegex(Failure, 'Files as the installation source'):
+            lab.allow_files_if_needed()
+        self.e.system.assert_called_once_with(
+            'com.android.settings', 'Allow from this source', 'Files')
+        self.e.tap.assert_not_called()
+        self.e.shell.assert_not_called()
+
     def test_require_disposable_and_guard(self):
         self.args.disposable = False
         with self.assertRaises(Failure):
