@@ -144,6 +144,36 @@ class GuardRecovery(unittest.TestCase):
             self.split()
         guard.nft.assert_not_called()
 
+    def test_allow_tun_waits_for_route_plan_after_resolver_rules(self):
+        folder = guard.TUN_ROOT / 'net-1-2'
+        folder.mkdir(parents=True)
+        session = 'b' * 32
+        link = dict(ifname='velum0', ifindex=7, ifalias='velum:' + session, group=76000, flags=['UP'],
+                    linkinfo=dict(info_kind='tun', info_data=dict(type='tun', persist=False)))
+        guard.socket.if_nameindex.return_value = [(2, 'lab0'), (7, 'velum0')]
+        guard.ip.side_effect = None
+        guard.ip.return_value = [link]
+        saved = encode(self.state(self.policy))
+        self.path.write_bytes(saved)
+        guard.snapshot.return_value = listing(self.policy)
+
+        def publish(objects):
+            plan = json.dumps(objects, separators=(',', ':')).encode()
+            state = dict(Version=1, Boot=guard.boot(), Namespace=guard.namespace(), Mark=link['group'],
+                         Session=session, Objects=objects, Attempt=len(objects), Hash=hashlib.sha256(plan).hexdigest())
+            (folder / 'journal.json').write_text(json.dumps(state))
+
+        with (folder / 'lock').open('xb') as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rules = [dict(Kind='rule', Wire='AQ=='), dict(Kind='rule', Wire='Ag==')]
+            publish(rules)
+            with self.assertRaisesRegex(RuntimeError, 'route plan'):
+                self.manage('allow-tun')
+            guard.nft.assert_not_called()
+            self.assertEqual(self.path.read_bytes(), saved)
+            publish([*rules, dict(Kind='route', Wire='Aw==')])
+            self.assertEqual(guard.velum_tun(), dict(index=7, session=session, group=76000))
+
     def test_enable_and_rotate_require_an_idle_lease_even_before_the_link_exists(self):
         folder = guard.TUN_ROOT / 'net-1-2'
         folder.mkdir(parents=True)

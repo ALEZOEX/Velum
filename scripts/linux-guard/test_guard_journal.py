@@ -314,6 +314,20 @@ class JournalChanges(unittest.TestCase):
         self.assertEqual(guard.manage(SimpleNamespace(operation='recover'), 0)['state'], 'locked')
         self.assertEqual(self.path.read_bytes(), self.original)
 
+    def test_disable_preserves_chain_added_during_last_tun_scan(self):
+        def scan(*args):
+            if self.path.read_bytes() != self.original:
+                self.objects = [*self.objects, {'chain': {'name': 'foreign', 'handle': 7}}]
+            return self.tun_links(*args)
+
+        guard.ip.side_effect = scan
+        with self.assertRaisesRegex(RuntimeError, 'table changed during preparation'):
+            guard.manage(SimpleNamespace(operation='disable'), 0)
+        self.assertFalse(self.commits)
+        self.assertIn('pending', guard.read_journal()[0])
+        with self.assertRaisesRegex(RuntimeError, 'differs from both'):
+            guard.manage(SimpleNamespace(operation='recover'), 0)
+
     def test_unchanged_disable(self):
         unrelated = [dict(ifname='other0', ifalias='foreign'), dict(ifname='other1')]
         guard.ip.side_effect = [unrelated, unrelated]
