@@ -31,15 +31,23 @@ fun main() {
 
     var live = true
     var bound = false
+    var initialized: Socket? = null
+    var openError = false
     var time = 7L
     var connects = 0
     var closed = 0
     var onConnect: () -> Unit = { time += 12 }
-    fun ping(bind: () -> Boolean) = measureTcp(ip, 8443, { live }, {
+    fun ping(bind: () -> Boolean) = measureTcp(ip, 8443, { live }, { socket ->
+        check(initialized === socket) { "Android protect must receive an initialized descriptor" }
         time += 100
         bind().also { bound = it }
     }, { time }) {
         object : Socket() {
+            override fun getReuseAddress(): Boolean {
+                if (openError) throw java.net.SocketException("Unavailable")
+                initialized = this
+                return false
+            }
             override fun connect(endpoint: SocketAddress, timeout: Int) {
                 check(bound && timeout == 2500 && endpoint == InetSocketAddress(ip, 8443))
                 connects++
@@ -60,4 +68,9 @@ fun main() {
     check(runCatching { ping { true } }.exceptionOrNull() is SocketTimeoutException && closed == 4)
     onConnect = { live = false }
     check(ping { true } == null && connects == 3 && closed == 5)
+    live = true
+    openError = true
+    check(runCatching { ping { error("bind after socket creation failed") } }
+        .exceptionOrNull() is java.net.SocketException)
+    check(connects == 3 && closed == 6)
 }

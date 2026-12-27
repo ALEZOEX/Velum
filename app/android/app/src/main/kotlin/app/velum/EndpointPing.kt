@@ -48,6 +48,10 @@ internal fun measureTcp(
     if (!current()) return null
     val target = InetSocketAddress(ip, port)
     return open().use { socket ->
+        // Android creates a Socket's FD lazily. VpnService.protect(Socket)
+        // reads it directly. Force creation as Network.bindSocket does,
+        // without changing options, choosing a local address or connecting.
+        socket.getReuseAddress()
         if (!bind(socket) || !current()) return null
         val start = clock()
         socket.connect(target, 2500)
