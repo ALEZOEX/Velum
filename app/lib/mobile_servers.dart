@@ -6,6 +6,7 @@ import 'arena_icons.dart';
 import 'arena_orb.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
+import 'mobile_auto_check.dart';
 import 'mobile_probes.dart';
 import 'mobile_profile_qr.dart';
 import 'mobile_profile_info.dart';
@@ -113,7 +114,8 @@ class _MobileServersState extends State<MobileServers> {
   bool favorites = false;
   bool choosing = false;
   Subscription? autoSource;
-  Object? autoRequest;
+  MobileAutoCheck? autoRequest;
+  bool asking = false;
   String sort = 'name';
   String? subscriptionId;
 
@@ -188,6 +190,7 @@ class _MobileServersState extends State<MobileServers> {
   void didUpdateWidget(MobileServers oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (client != oldWidget.client) {
+      autoRequest?.cancel();
       autoSource = null;
       autoRequest = null;
       probes
@@ -340,12 +343,12 @@ class _MobileServersState extends State<MobileServers> {
 
   @override
   void dispose() {
+    probes.removeListener(update);
+    autoRequest?.cancel();
     search.dispose();
     scroll.dispose();
     lifecycle.dispose();
-    probes
-      ..removeListener(update)
-      ..dispose();
+    probes.dispose();
     super.dispose();
   }
 
@@ -549,7 +552,7 @@ class _MobileServersState extends State<MobileServers> {
 
   List<Profile> autoTargets(Subscription source) => client
       .providerAutoCandidates(source)
-      .where((p) => p.subscriptionId == source.id && p.tcpProbeSupported)
+      .where((p) => p.subscriptionId == source.id && !p.wireGuard)
       .toList();
 
   bool canMeasure(Subscription source) =>
@@ -559,19 +562,25 @@ class _MobileServersState extends State<MobileServers> {
 
   void cancelAuto() {
     if (autoRequest == null) return;
-    autoRequest = null;
-    autoSource = null;
-    probes.cancel();
+    final request = autoRequest;
+    setState(() {
+      autoRequest = null;
+      autoSource = null;
+    });
+    request?.cancel();
   }
 
   Future<void> chooseAuto(Subscription source, List<Profile> targets) async {
     final owner = client;
     final original = owner.profiles.elementAtOrNull(owner.selected);
-    if (original == null || choosing || autoRequest != null || probes.running) {
+    if (original == null ||
+        asking ||
+        choosing ||
+        autoRequest != null ||
+        probes.running) {
       return;
     }
     final session = owner.diagnosticSession;
-    final request = Object();
     bool valid() =>
         mounted &&
         client == owner &&
@@ -582,30 +591,48 @@ class _MobileServersState extends State<MobileServers> {
         listEquals(targets, autoTargets(source));
     if (!valid()) return;
 
+    asking = true;
+    final mode = await chooseMobileCheck(
+      context,
+      tcp: probes.count(targets) > 0,
+      https: true,
+    );
+    asking = false;
+    if (mode == null || !valid()) return;
+    final request = MobileAutoCheck(probes, targets, original, mode);
     // Invalidate queued writes as well as sockets. A cancelled worker can
     // finish after the next tap on this same subscription.
     void changed() {
       if (autoRequest == request && !valid()) cancelAuto();
     }
 
-    autoRequest = request;
-    autoSource = source;
+    setState(() {
+      autoRequest = request;
+      autoSource = source;
+    });
     owner.addListener(changed);
+    final ({Profile profile, String label})? choice;
     try {
-      await probes.start(targets);
+      choice = await request.measure(() => setState(() {}));
     } finally {
       owner.removeListener(changed);
     }
     if (!mounted || autoRequest != request) return;
     if (!valid()) return cancelAuto();
-    final best = probes.best(targets);
-    if (best == null) {
+    if (choice == null) {
       cancelAuto();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Ни один сервер не ответил по TCP')),
+        SnackBar(
+          content: Text(
+            mode == MobileCheckMode.https
+                ? request.failure
+                : 'Ни один сервер не ответил по TCP',
+          ),
+        ),
       );
       return;
     }
+    final best = choice.profile;
     var applied = best == original;
     if (!applied) {
       setState(() => choosing = true);
@@ -620,11 +647,17 @@ class _MobileServersState extends State<MobileServers> {
       setState(() => choosing = false);
     }
     if (autoRequest != request) return;
-    autoRequest = null;
-    autoSource = null;
+    setState(() {
+      autoRequest = null;
+      autoSource = null;
+    });
     if (applied &&
         owner.profiles.elementAtOrNull(owner.selected) == best &&
         probes.allowed) {
+      if (mode == MobileCheckMode.https) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(choice.label)));
+      }
       finishSelection(best);
     }
   }
@@ -661,20 +694,24 @@ class _MobileServersState extends State<MobileServers> {
               ),
               if (active && choosing)
                 const Text('Сохранение выбора…')
+              else if (active && autoRequest?.progress != null)
+                Text('Стоп · ${autoRequest!.progress}')
               else if (active) ...[
                 probeProgress(
                   () => Text('Стоп · ${probes.completed}/${probes.total}'),
                 ),
                 probeProgress(
                   () => LinearProgressIndicator(
-                    value: probes.completed / probes.total,
+                    value: probes.total == 0
+                        ? 0
+                        : probes.completed / probes.total,
                   ),
                 ),
               ] else
                 Text(
                   client.running
-                      ? 'Отключите VPN для замера TCP'
-                      : 'Выбрать по минимальной задержке TCP',
+                      ? 'Отключите VPN для автоподбора'
+                      : 'Выбрать по HTTPS или TCP',
                 ),
             ],
           ),
@@ -1234,7 +1271,10 @@ class _MobileServersState extends State<MobileServers> {
                                   ),
                                 if (profile.tcpProbeSupported)
                                   PopupMenuItem(
-                                    enabled: probes.allowed && !probes.running,
+                                    enabled:
+                                        autoRequest == null &&
+                                        probes.allowed &&
+                                        !probes.running,
                                     onTap: () {
                                       if (mounted) probes.start([profile]);
                                     },
