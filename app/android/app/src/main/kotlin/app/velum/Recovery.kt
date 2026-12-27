@@ -170,8 +170,9 @@ internal enum class NetworkEvent {
 }
 
 /** Only the service worker replaces routes. Native dial workers can bind concurrently. */
-internal class SocketRoute<T : Any> {
-    @Volatile private var target: T? = null
+internal class SocketRoute<T : Any>(private val permitted: (T) -> Boolean = { true }) {
+    @Volatile var target: T? = null
+        private set
 
     fun clear() { target = null }
 
@@ -185,7 +186,8 @@ internal class SocketRoute<T : Any> {
 
     inline fun protect(bind: (T) -> Boolean): Boolean {
         val route = target ?: return false
-        return bind(route) && target === route
+        // Binder revocation and onLost can race a bind before worker teardown.
+        return permitted(route) && bind(route) && permitted(route) && target === route
     }
 
     fun startOnNetwork(
@@ -302,6 +304,24 @@ internal interface SessionStorage {
     fun read(): String?
     fun save(body: String)
     fun clear()
+}
+
+// A storage failure is not an empty profile picker. Do not expose exception
+// text (it may contain private data), modify storage, or retry on a read error.
+internal fun readRestoreRequest(
+    read: () -> String?, current: () -> Boolean, failure: (String) -> Unit
+): String? {
+    if (!current()) return null
+    val body = try {
+        read()
+    } catch (_: Exception) {
+        if (current()) failure("Не удалось прочитать параметры восстановления VPN.")
+        return null
+    }
+    // A disconnect or a binder revoke may have arrived during I/O.
+    if (!current()) return null
+    if (body == null) failure("Откройте Velum и выберите профиль.")
+    return body
 }
 
 // AtomicFile.delete() has no success result. A retained request can be

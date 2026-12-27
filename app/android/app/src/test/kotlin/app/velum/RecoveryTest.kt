@@ -2,6 +2,7 @@ package app.velum
 
 // No Android SDK stubs. Run with scripts/test-android-recovery.sh.
 fun main() {
+    restoreReadStatus()
     profileSource()
     lostNetworkAndReturn()
     availableBeforeLinkReady()
@@ -57,6 +58,32 @@ fun main() {
     repeat(10000) { check(retry.nextSeconds() == 300L) }
     retry.resetBackoff()
     check(retry.nextSeconds() == 5L)
+}
+
+private fun restoreReadStatus() {
+    val errors = mutableListOf<String>()
+    fun restore(read: () -> String?) = readRestoreRequest(read, { true }) { errors.add(it) }
+    check(restore { "saved" } == "saved" && errors.isEmpty())
+    check(restore { null } == null)
+    check(errors.single() == "Откройте Velum и выберите профиль.")
+    errors.clear()
+    check(restore { throw java.io.IOException("private path") } == null)
+    check(errors.single() == "Не удалось прочитать параметры восстановления VPN.")
+
+    // A revoke during the read owns both the status and the cleanup.
+    val generation = SessionGeneration()
+    val id = generation.advance()
+    for (outcome in listOf("saved", null, "exception")) {
+        var revoked = false
+        val body = readRestoreRequest({
+            revoked = true
+            if (outcome == "exception") throw SecurityException()
+            outcome
+        }, { generation.canConnect(id, revoked) }) { error("stale failure") }
+        check(body == null)
+        check(readRestoreRequest({ throw AssertionError("read after revoke") },
+            { generation.canConnect(id, revoked) }) { error("stale failure") } == null)
+    }
 }
 
 private fun profileSource() {

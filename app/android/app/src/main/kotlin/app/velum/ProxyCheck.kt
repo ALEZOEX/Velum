@@ -88,6 +88,11 @@ internal class ProxyProof {
     @Volatile var lost = false
         private set
 
+    // A pending switch can keep the reader alive. A stop permanently
+    // invalidates its generation even when another start follows immediately.
+    fun permitsDial(generation: SessionGeneration, reader: Long, revoked: Boolean) =
+        !lost && !revoked && !generation.forgotten(reader)
+
     @Synchronized fun clear() { result = null }
 
     // A replacement uplink has its own snapshot. No queued main-looper
@@ -97,12 +102,16 @@ internal class ProxyProof {
         result = null
     }
 
-    @Synchronized fun record(now: Long, ms: Int): Boolean {
-        result = if (!lost && ms in 1..8000) Result(now, ms) else null
+    @Synchronized fun record(at: Long, ms: Int, now: Long = at): Boolean {
+        result = if (!lost && ms in 1..8000 && fresh(at, now)) Result(at, ms) else null
         return result != null
     }
 
-    @Synchronized fun read(now: Long) = result?.takeIf { now - it.at in 0L until 60_000L }?.ms
+    @Synchronized fun read(now: Long) = result?.takeIf { fresh(it.at, now) }?.ms
+
+    companion object {
+        fun fresh(at: Long, now: Long) = now - at in 0L until 60_000L
+    }
 }
 
 internal fun NetworkEvent.enqueue(
