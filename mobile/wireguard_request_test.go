@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"velum/daemon/geodata"
 	"velum/daemon/wireguardprofile"
 )
 
@@ -32,10 +33,15 @@ func TestWireGuardRequestAmbiguity(t *testing.T) {
 	if endpoint([]byte(good)) != "192.0.2.1" {
 		t.Fatal("canonical WireGuard URI rejected")
 	}
+	selected := strings.Replace(good, `"ipv6":true`, `"ipv6":true,"geoRevision":"`+geodata.ReviewedVersion+`"`, 1)
+	if r, err := parseRequest([]byte(selected)); err != nil || r.Settings.GeoRevision != geodata.ReviewedVersion {
+		t.Fatal("lost reviewed catalog selection", err)
+	}
 	for name, body := range map[string]string{
 		"alias hides WG from Android": `{"uri":"` + other + `","URI":"` + uri + `","settings":` + settings + `}`,
 		"alias hides WG from Go":      `{"uri":"` + uri + `","URI":"` + other + `","settings":` + settings + `}`,
 		"escaped URI":                 `{"\u0075ri":"` + strings.Replace(uri, "wireguard://", `wireguard:\/\/`, 1) + `","uri":"` + other + `","settings":` + settings + `}`,
+		"unknown revision":            strings.Replace(selected, geodata.ReviewedVersion, "latest", 1),
 		"repeated settings":           strings.Replace(good, `"settings"`, `"settings":{"ipv6":false},"settings"`, 1),
 		"case alias":                  strings.Replace(good, `"ipv6":true`, `"ipv6":false,"IPV6":true`, 1),
 		"escaped duplicate":           strings.Replace(good, `"ipv6":true`, `"ipv6":false,"ipv\u0036":true`, 1),

@@ -12,7 +12,7 @@ import (
 // MaxImportRequest allows one padded base64 source and its JSON envelope.
 const MaxImportRequest = ((MaxSize+2)/3)*4 + 128
 
-// ImportRequest accepts exactly a catalog ID and the original source bytes.
+// ImportRequest accepts a catalog ID, original source bytes and optional revision.
 // Both JNI and the desktop API bound the body before passing it here.
 func ImportRequest(ctx context.Context, dir string, body []byte) ([]byte, error) {
 	if len(body) == 0 || len(body) > MaxImportRequest {
@@ -22,12 +22,17 @@ func ImportRequest(ctx context.Context, dir string, body []byte) ([]byte, error)
 		return nil, err
 	}
 
-	var id, data string
+	var id, data, revision string
 	p := parser{dec: json.NewDecoder(bytes.NewReader(body))}
 	if !p.object(func(name string) bool {
 		switch name {
 		case "id":
 			return p.dec.Decode(&id) == nil
+		case "revision":
+			tok, err := p.dec.Token()
+			var ok bool
+			revision, ok = tok.(string)
+			return err == nil && ok
 		case "data":
 			return p.dec.Decode(&data) == nil
 		default:
@@ -40,7 +45,8 @@ func ImportRequest(ctx context.Context, dir string, body []byte) ([]byte, error)
 		return nil, ErrInvalid
 	}
 
-	target, ok := lookup(id)
+	targets, _ := revisionCatalog(revision)
+	target, ok := findSource(targets, id)
 	if !ok {
 		return nil, ErrUnknown
 	}
@@ -59,5 +65,5 @@ func ImportRequest(ctx context.Context, dir string, body []byte) ([]byte, error)
 		return nil, ErrIntegrity
 	}
 	// Import verifies the digest and schema before opening the cache.
-	return Import(ctx, dir, id, raw)
+	return importRevision(ctx, dir, id, revision, raw)
 }

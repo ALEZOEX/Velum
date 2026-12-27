@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 
+import 'geo_file_match.dart';
 import 'imports.dart';
 import 'linux_service.dart';
 import 'models.dart';
@@ -169,6 +170,7 @@ class VelumClient extends ChangeNotifier {
   final bool androidVpn;
   final Future<String?> Function()? _pickWireGuard;
 
+  GeoRevision get geoRevision => GeoRevision.read(settings);
   List<RouteDataset> _datasets = const [];
   List<RouteDataset> get datasets => _datasets;
   bool get catalogAvailable => daemonRequest != null || _token.isNotEmpty;
@@ -256,6 +258,7 @@ class VelumClient extends ChangeNotifier {
   }
 
   void _forgetCatalog() {
+    _preparedGeo = null;
     _providerGeo.clear();
     _lastGeoCheck = null;
     _catalogRevision++;
@@ -352,6 +355,7 @@ class VelumClient extends ChangeNotifier {
         const FormatException('Обновите список геобаз перед загрузкой.'),
       );
     }
+    _preparedGeo = null;
     final revision = ++_catalogRevision;
     final task = _loadCatalog(revision, install, file: file).whenComplete(() {
       if (revision == _catalogRevision) {
@@ -363,12 +367,222 @@ class VelumClient extends ChangeNotifier {
     return task;
   }
 
+  Future<Map<String, dynamic>> _geoRequest(
+    GeoRevision revision, {
+    String? install,
+    String? data,
+  }) {
+    final version = revision.override;
+    final path = data != null
+        ? 'geodata/import'
+        : install == null && !androidVpn && version != null
+        ? 'geodata?revision=$version'
+        : 'geodata';
+    return _request(
+      path,
+      install != null || androidVpn && version != null
+          ? {'id': ?install, 'revision': ?version, 'data': ?data}
+          : null,
+    ).timeout(const Duration(seconds: 25));
+  }
+
+  // Staging must never publish candidate rows to rule editors or callbacks.
+  Future<List<RouteDataset>> _inspectGeo(
+    GeoRevision revision, {
+    String? install,
+    String? data,
+  }) async {
+    try {
+      final reply = await _geoRequest(revision, install: install, data: data);
+      if (reply.containsKey('error')) throw const FormatException();
+      return RouteDataset.parse(reply);
+    } catch (_) {
+      throw FormatException(
+        install == null
+            ? 'Не удалось проверить версию геобаз. Проверьте службу.'
+            : 'Не удалось установить и проверить $install. Версия не изменена.',
+      );
+    }
+  }
+
+  GeoRevisionPlan? _preparedGeo;
+  GeoRevisionPlan? get preparedGeo =>
+      identical(_preparedGeo?.entries, _datasets) ? _preparedGeo : null;
+
+  static const _staleGeo = FormatException(
+    'Каталог или подключение изменились. Подготовьте версию ещё раз.',
+  );
+
+  /// Returns the number of files still needed, or null on user cancellation.
+  /// A file request is strictly local, including when a pack is incomplete.
+  Future<int?> prepareGeoRevision({
+    required bool Function() current,
+    required void Function(String) progress,
+    ({Uint8List bytes, Future<bool> Function(List<String>) confirm})? offline,
+  }) async {
+    if (_catalogTask != null || _geoUpdate != null || busy || _closing) {
+      throw const FormatException('Дождитесь завершения операции.');
+    }
+    _preparedGeo = null;
+    final token = ++_catalogRevision;
+    final session = diagnosticSession;
+    final source = geoRevision;
+    final target = source.alternative;
+    final snapshot = datasets;
+    void validate() {
+      if (_closing ||
+          busy ||
+          token != _catalogRevision ||
+          session != diagnosticSession ||
+          geoRevision != source ||
+          !current()) {
+        throw _staleGeo;
+      }
+    }
+
+    validate();
+    final active = await _inspectGeo(source);
+    validate();
+    verifyGeoInventory(active, source, previous: snapshot, sameInstalled: true);
+    var rows = await _inspectGeo(target);
+    validate();
+    final plan = GeoRevisionPlan(source, target, snapshot, rows);
+    final files = <String, Uint8List>{};
+    if (offline != null) {
+      // Validate the entire pack before confirmation or the first cache write.
+      // Only titles are shared with the confirmation UI, never the byte copies.
+      const mismatch = FormatException(
+        'Файл не совпадает с выбранной версией геобаз. Проверьте версию и целостность файла.',
+      );
+      try {
+        for (final file in await matchGeoFiles(rows, offline.bytes)) {
+          if (!plan.requiredIds.contains(file.entry.id)) throw mismatch;
+          files[file.entry.id] = file.bytes;
+        }
+      } on FormatException {
+        throw mismatch;
+      }
+      validate();
+      final titles = [
+        for (final row in rows)
+          if (files.containsKey(row.id) && !row.installed) row.title,
+      ];
+      if (!await offline.confirm(titles)) return null;
+      validate();
+    }
+    for (final id in plan.requiredIds) {
+      final row = rows.firstWhere((e) => e.id == id);
+      if (row.installed || offline != null && !files.containsKey(id)) continue;
+      if (!row.canInstall) throw FormatException('Набор $id недоступен.');
+      progress(id);
+      // matchGeoFiles returned private, digest-checked copies. Send these
+      // exact bytes for the service to verify again under the target pin.
+      String? data;
+      if (offline != null) {
+        final bytes = files[id]!;
+        try {
+          data = bytes.length > 32768
+              ? await compute(base64Encode, bytes)
+              : base64Encode(bytes);
+        } catch (_) {
+          throw const FormatException('Не удалось подготовить файл геобазы.');
+        }
+      }
+      validate();
+      final next = await _inspectGeo(target, install: id, data: data);
+      validate();
+      verifyGeoInventory(next, target, previous: rows);
+      if (!next.any((e) => e.id == id && e.installed)) {
+        throw FormatException('Служба не подтвердила установку $id.');
+      }
+      rows = next;
+    }
+    final remaining = rows
+        .where((row) => plan.requiredIds.contains(row.id) && !row.installed)
+        .length;
+    if (remaining > 0) return remaining;
+    plan.verifyReady(active, rows);
+    _preparedGeo = plan;
+    notifyListeners();
+    return 0;
+  }
+
+  Future<void> activateGeoRevision(
+    GeoRevisionPlan plan, {
+    required bool Function() current,
+  }) async {
+    if (busy ||
+        state != 'disconnected' ||
+        _closing ||
+        _catalogTask != null ||
+        _geoUpdate != null) {
+      throw const FormatException(
+        'Отключите VPN и дождитесь завершения операций.',
+      );
+    }
+    if (!identical(plan, preparedGeo)) throw _staleGeo;
+    final token = ++_catalogRevision;
+    final session = diagnosticSession;
+    final original = settings;
+    bool valid() =>
+        !_closing &&
+        state == 'disconnected' &&
+        token == _catalogRevision &&
+        session == diagnosticSession &&
+        identical(plan, preparedGeo) &&
+        geoRevision == plan.source &&
+        identical(settings, original) &&
+        current();
+    if (!valid()) throw _staleGeo;
+    busy = true;
+    notifyListeners();
+    try {
+      final active = await _inspectGeo(plan.source);
+      if (!valid()) throw _staleGeo;
+      final ready = await _inspectGeo(plan.target);
+      if (!valid()) throw _staleGeo;
+      plan.verifyReady(active, ready);
+      await _queueWrite(() async {
+        if (!valid()) throw _staleGeo;
+        final status = await _request('status');
+        if (!valid() ||
+            status['state'] != 'disconnected' ||
+            status['serviceMode'] != this.status['serviceMode']) {
+          throw _staleGeo;
+        }
+        final next = {...settings}..remove('geoRevision');
+        if (plan.target.override case final version?) {
+          next['geoRevision'] = version;
+        }
+        final saved = await _save(
+          document: {..._document(), 'settings': next},
+          current: valid,
+        );
+        if (!saved) throw _staleGeo;
+        settings = next;
+        _forgetCatalog();
+        _datasets = ready;
+        geoUpdateError = '';
+        _afterSave();
+      });
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw const FormatException('Не удалось сохранить выбор версии геобаз.');
+    } finally {
+      _preparedGeo = null;
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> _loadCatalog(
     int revision,
     String? install, {
     (RouteDataset, Uint8List)? file,
   }) async {
     final session = diagnosticSession;
+    final active = geoRevision;
     final expected = file?.$1;
     String? data;
     // Local failures leave the active inventory intact. Hash and encode the
@@ -395,10 +609,7 @@ class VelumClient extends ChangeNotifier {
     }
     String? failure;
     try {
-      final response = await _request(
-        data == null ? 'geodata' : 'geodata/import',
-        install == null ? null : {'id': install, 'data': ?data},
-      ).timeout(const Duration(seconds: 25));
+      final response = await _geoRequest(active, install: install, data: data);
       if ((androidVpn || expected != null) && response.containsKey('error')) {
         failure = switch (response['error']) {
           'cache' => DatasetIssue.cache.message,
@@ -411,6 +622,12 @@ class VelumClient extends ChangeNotifier {
         throw const FormatException();
       }
       final entries = RouteDataset.parse(response);
+      // Legacy daemons can advertise an earlier default catalog. They
+      // cannot serve an opted-in snapshot, or make it the default.
+      if (active != GeoRevision.standard ||
+          entries.any((row) => row.version == GeoRevision.updated.version)) {
+        verifyGeoInventory(entries, active);
+      }
       if (install != null &&
           !entries.any(
             (e) =>
@@ -428,6 +645,7 @@ class VelumClient extends ChangeNotifier {
       }
       if (_closing ||
           revision != _catalogRevision ||
+          active != geoRevision ||
           (expected != null && session != diagnosticSession)) {
         throw StateError('Stale inventory');
       }
@@ -2057,6 +2275,11 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> saveSettings(Map<String, dynamic> value) async {
+    // Revision changes require the separate, verified catalog flow.
+    if (value.containsKey('geoRevision')) {
+      throw const FormatException('Выберите версию в разделе «Геобазы».');
+    }
+    value = {...value};
     // A feed update carries a complete routing snapshot. The user can change
     // it while we validate datasets or wait for an earlier write to finish.
     final feedBase = value.containsKey('routeFeeds') ? settings : null;
@@ -2108,7 +2331,11 @@ class VelumClient extends ChangeNotifier {
     if (androidVpn && profiles.any((profile) => profile.wireGuard)) {
       throw const FormatException(wireGuardSecret);
     }
-    final document = {'format': 'velum-backup', ..._document()};
+    final document = {
+      'format': 'velum-backup',
+      ..._document(),
+      'settings': {...settings}..remove('geoRevision'),
+    };
     final pretty = const JsonEncoder.withIndent('  ').convert(document);
     if (utf8.encode(pretty).length <= 4 * maxImportBytes) return pretty;
     // Whitespace can push a valid store past the restore limit. Even the
@@ -2143,7 +2370,16 @@ class VelumClient extends ChangeNotifier {
       }
     }
     await _mutate(
-      () => _applyDocument(document),
+      () {
+        // The choice belongs to this device. Even a backup without a
+        // revision must not silently revert an approved local update.
+        final restored = document['settings'] as Map<String, dynamic>;
+        restored.remove('geoRevision');
+        if (geoRevision.override case final version?) {
+          restored['geoRevision'] = version;
+        }
+        _applyDocument(document);
+      },
       allowRecovery: true,
       // Android backups cannot contain WireGuard profiles.
       removing: () => profiles,
@@ -2635,7 +2871,12 @@ class VelumClient extends ChangeNotifier {
     Map<String, dynamic> value, {
     bool retainLegacy = true,
   }) {
-    if (value.keys.any((k) => !defaultSettings.containsKey(k))) {
+    if (GeoRevision.read(value) == GeoRevision.standard) {
+      value.remove('geoRevision');
+    }
+    if (value.keys.any(
+      (k) => k != 'geoRevision' && !defaultSettings.containsKey(k),
+    )) {
       throw const FormatException('Неизвестный параметр настроек.');
     }
     for (final key in [
@@ -3356,6 +3597,7 @@ class VelumClient extends ChangeNotifier {
     if (identical(before, after)) return true;
     const keys = {
       ..._networkKeys,
+      'geoRevision',
       'routeProfile',
       'routeProfiles',
       'routeFeeds',
@@ -3406,6 +3648,7 @@ class VelumClient extends ChangeNotifier {
       'exclusions': direct,
       'settings': {
         for (final key in _networkKeys) key: network[key],
+        'geoRevision': ?GeoRevision.read(network).override,
         if (network['routeMode'] == 'global') 'rules': const [],
       },
     };

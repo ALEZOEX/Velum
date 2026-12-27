@@ -5,10 +5,11 @@ Run python3 -IB scripts/test-android-signed-refresh.py --disposable --previous
 preview1.apk --apk preview2.apk with a trusted preview.1 x86_64 release in a
 fresh isolated English AOSP 34 VelumLab as in test-android-preserve.py.
 Only synthetic local JSON is imported. No VPN, network or private storage
-access. For upgrades to previews 3 through 7 use --preview with the target number.
+access. For upgrades to previews 3 through 8 use --preview with the target number.
 Discard the AVD afterwards.
 """
 import argparse
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -35,8 +36,61 @@ def select_last():
                      'VLESS · XHTTP · TLS', check_count=True)
 
 
+MANAGEMENT = runpy.run_path(str(Path(__file__).with_name('test-android-provider-management.py')))
+ROUTING = PROBE['GEO']['ROUTING']
+PROFILE = 'MigrationLab'
+
+
+def extra_profiles():
+    # Keep the original endpoint and credentials. Only the names and SNI differ.
+    rows = json.loads(SUB['fixture']())[:5]
+    for index, row in enumerate(rows, 1):
+        row['remarks'] = f'Extra{index}'
+        stream = row['outbounds'][0]['streamSettings']
+        stream[stream['security'] + 'Settings']['serverName'] = f'extra{index}.invalid'
+    return json.dumps(rows).encode()
+
+
+def add_favorite():
+    # The quick picker has no edit menu. Use the full Servers tab.
+    tap(ui('Серверы', 'Подключить VPN', unique=True))
+    tap(SIGNED['control']())
+    shell('input text extra5.invalid && input keyevent ENTER')
+    tap(MANAGEMENT['screen']('Extra5', 'SNI · extra5.invalid',
+                             'Профилей 1 из 193  ·  TCP-адресов 1', menu=True))
+    tap(ui('В избранное', 'Параметры сервера', unique=True))
+    SIGNED['control']('Extra5', 'SNI · extra5.invalid', 'В избранном')
+
+
+def prepare_migration():
+    tap(ui('Добавить сервер или подписку', LAST, unique=True))
+    SUB['import_file'](data=extra_profiles(), first=LAST, preview='JSON Xray · новых профилей — 5 из 5')
+    add_favorite()
+    ROUTING['restart_editor'](1)
+    profile = {'format': 'velum-routing', 'name': PROFILE, 'routeMode': 'rules',
+               'rules': [{'type': 'domain', 'value': 'blocked.invalid', 'action': 'block'},
+                         {'type': 'domain', 'value': 'direct.invalid', 'action': 'direct'}]}
+    ROUTING['import_profile'](json.dumps(profile).encode())
+    tap(ROUTING['restart_editor'](2))
+    ui('Выбор профиля', 'Основной', PROFILE)
+
+
+def verify_migration():
+    tap(ui('Избранное', LAST, unique=True))
+    tap(SIGNED['control']('Extra5'))
+    ui('Extra5', 'Подключить VPN', unique=True)
+    SIGNED['choose']('Extra5', 'Group001%stcp.invalid', FIRST, 'tcp.invalid',
+                     'VLESS · TCP · REALITY', check_count=False)
+    SIGNED['choose'](FIRST, 'Group094%sxhttp.invalid', LAST, 'xhttp.invalid',
+                     'VLESS · XHTTP · TLS', check_count=True, total=193)
+    tap(ROUTING['restart_editor'](2))
+    ui('Выбор профиля', 'Основной', PROFILE)
+    PROBE['GEO']['exercise_selection'](PROFILE, 2)
+
+
 def run(args):
     require(args.disposable, 'Requires --disposable')
+    require(not args.migration or args.preview == 8, '--migration requires --preview 8')
     previous, current = args.previous.resolve(strict=True), args.apk.resolve(strict=True)
     for path in (previous, current):
         CHECK['check_apk'](path, release=True, abi='x86_64')
@@ -52,8 +106,16 @@ def run(args):
     SUB['import_file'](data=PROBE['GROUPS']['fixture'](), first=FIRST)
     select_last()
 
+    if args.migration:
+        prepare_migration()
     UPGRADE['install'](current, new, replace=True)
     UPGRADE['launch'](LAST)
+    if args.migration:
+        verify_migration()
+        UPGRADE['guard'](installed=True)
+        print(f'PASS signed upgrade {old} -> {new} retained 193 profiles, selection, '
+              'favorite, SNI search and two routing rules', flush=True)
+        return
     # Check the opposite end of the list, then restore and verify the XHTTP row.
     SIGNED['choose'](LAST, 'Group001%stcp.invalid', FIRST, 'tcp.invalid',
                      'VLESS · TCP · REALITY', check_count=True)
@@ -71,6 +133,8 @@ def refresh_parser():
     parser.add_argument('--preview', action=SIGNED['PreviewAction'],
                         choices=[str(n) for n in PAIRS if n is not None],
                         help='Upgrade from the preceding preview. Omit for preview.1 to preview.2.')
+    parser.add_argument('--migration', action='store_true',
+                        help='For --preview 8, add five manual profiles, a favorite and routing rules.')
     return parser
 
 

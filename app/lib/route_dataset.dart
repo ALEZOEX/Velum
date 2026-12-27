@@ -13,8 +13,29 @@ enum DatasetIssue {
   final String message;
 }
 
+// Only revisions bundled with Velum may be selected. The standard revision
+// has no wire or storage override, including after switching back.
+enum GeoRevision {
+  standard('45a96d80ce08dff8da0a4b8e3832ca5c6ebf0088', 'Стандартная'),
+  updated('3136ff1071dc3189e43f31912dce6e48b63610ad', 'Обновлённая');
+
+  const GeoRevision(this.version, this.name);
+  final String version, name;
+  String get label => '$name · ${version.substring(0, 8)}';
+  String? get override => this == standard ? null : version;
+  GeoRevision get alternative => this == standard ? updated : standard;
+
+  static GeoRevision read(Map<String, dynamic> settings) {
+    if (!settings.containsKey('geoRevision')) return standard;
+    return values.firstWhere(
+      (e) => settings['geoRevision'] == e.version,
+      orElse: () => throw const FormatException('Неизвестная версия геобаз.'),
+    );
+  }
+}
+
 /// Metadata reported by the authenticated service. An installation request
-/// carries exactly one advertised ID. URLs and hashes never come from the UI.
+/// carries a pinned revision and ID. URLs and hashes never come from the UI.
 class RouteDataset {
   const RouteDataset._(
     this.id,
@@ -120,3 +141,82 @@ bool usesDatasets(Object? rows) =>
       (row) =>
           row is Map && (row['type'] == 'geoip' || row['type'] == 'geosite'),
     );
+
+/// Match every row, even when two revisions share identical file bytes.
+/// A legacy daemon can accept a query string while ignoring the revision.
+void verifyGeoInventory(
+  List<RouteDataset> entries,
+  GeoRevision revision, {
+  List<RouteDataset>? previous,
+  bool sameInstalled = false,
+}) {
+  const invalid = FormatException(
+    'Служба не подтвердила версию геобаз. Обновите службу и список наборов.',
+  );
+  if (entries.isEmpty ||
+      (previous != null && previous.length != entries.length)) {
+    throw invalid;
+  }
+  final before = {
+    for (final row in previous ?? const <RouteDataset>[]) row.id: row,
+  };
+  for (final entry in entries) {
+    if (entry.version != revision.version ||
+        entry.updateAvailable ||
+        entry.installed &&
+            (entry.installedVersion != entry.version ||
+                entry.installedSha256 != entry.sha256)) {
+      throw invalid;
+    }
+    if (previous == null) continue;
+    final old = before[entry.id];
+    if (old == null ||
+        old.sha256 != entry.sha256 ||
+        old.size != entry.size ||
+        old.count != entry.count ||
+        sameInstalled && old.issue != entry.issue ||
+        (old.installed || sameInstalled) && old.installed != entry.installed) {
+      throw invalid;
+    }
+  }
+}
+
+/// Snapshot used for both preparation and the final pre-commit rescan.
+class GeoRevisionPlan {
+  GeoRevisionPlan(this.source, this.target, this.entries, this.candidate) {
+    verifyGeoInventory(entries, source);
+    verifyGeoInventory(candidate, target);
+    if (entries.any((row) => row.issue != null)) {
+      throw const FormatException(
+        'Исправьте ошибки установленных наборов перед сменой версии.',
+      );
+    }
+    final ids = entries.map((row) => row.id).toSet();
+    if (ids.length != candidate.length ||
+        !candidate.every((e) => ids.contains(e.id))) {
+      throw const FormatException(
+        'Состав каталога изменился. Обновите список.',
+      );
+    }
+  }
+
+  final GeoRevision source, target;
+  final List<RouteDataset> entries, candidate;
+
+  late final requiredIds = Set<String>.unmodifiable({
+    for (final entry in entries)
+      if (entry.installed) entry.id,
+  });
+
+  void verifyReady(List<RouteDataset> current, List<RouteDataset> ready) {
+    verifyGeoInventory(current, source, previous: entries, sameInstalled: true);
+    verifyGeoInventory(ready, target, previous: candidate);
+    if (!ready
+        .where((row) => row.installed)
+        .map((e) => e.id)
+        .toSet()
+        .containsAll(requiredIds)) {
+      throw const FormatException('Не все наборы новой версии установлены.');
+    }
+  }
+}

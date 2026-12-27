@@ -51,12 +51,14 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
   bool batching = false;
   bool importing = false;
   Object? _fileImport;
+  Object? _versionOperation;
   bool stop = false;
   final results = <String>[];
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && batching) {
+    if (state != AppLifecycleState.resumed &&
+        (batching || _versionOperation != null)) {
       setState(() => stop = true);
     }
   }
@@ -73,8 +75,8 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     super.didUpdateWidget(oldWidget);
     if (identical(widget.client, oldWidget.client)) return;
     // A native picker or write can still complete after a client switch.
-    if (_fileImport != null) {
-      _fileImport = null;
+    if (_fileImport != null || _versionOperation != null) {
+      _fileImport = _versionOperation = null;
       importing = batching = loading = false;
     }
     if (!loading && !batching) load();
@@ -90,6 +92,8 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
   Future<void> load([RouteDataset? entry]) async {
     if (loading || batching) return;
     if (entry != null) {
+      final client = widget.client;
+      final session = client.diagnosticSession;
       FocusScope.of(context).unfocus();
       final accepted = await confirmRouteAction(
         context,
@@ -97,7 +101,14 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
         'Источник — raw.githubusercontent.com/MetaCubeX/meta-rules-dat.\nОбъём — ${entry.size} байт. Служба проверит SHA-256 перед установкой.',
         'Скачать',
       );
-      if (!mounted || !accepted || loading) return;
+      if (!mounted ||
+          !accepted ||
+          loading ||
+          client != widget.client ||
+          session != client.diagnosticSession ||
+          !client.datasets.contains(entry)) {
+        return;
+      }
     }
     setState(() {
       loading = true;
@@ -629,10 +640,194 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     );
   }
 
+  Future<void> changeVersion(
+    GeoRevisionPlan? plan, {
+    bool fromFile = false,
+  }) async {
+    if (loading || batching) return;
+    FocusScope.of(context).unfocus();
+    final route = ModalRoute.of(context);
+    final client = widget.client;
+    final session = client.diagnosticSession;
+    final entries = client.datasets;
+    final target = client.geoRevision.alternative;
+    final count = entries.where((row) => row.installed).length;
+    final applying = plan != null;
+    Future<bool> confirmVersion() => applying
+        ? confirmRouteAction(
+            context,
+            'Сменить версию геобаз?',
+            '${target.label}. Проверено наборов — $count.\n\n'
+                'Новые списки адресов и доменов будут действовать во всех профилях, включая одобренные правила подписок. '
+                'Например, при прямом маршруте geoip:ru дополнительные адреса могут пойти в обход VPN. '
+                'Изменится и список блокируемых рекламных доменов.\n\n'
+                'Сами правила и режим сохранятся. Выбор действует со следующего подключения.',
+            'Применить версию',
+          )
+        : confirmRouteAction(
+            context,
+            'Подготовить другую версию?',
+            '${target.label}. Установленных наборов — $count.\n\n'
+                'Velum скачает недостающие файлы для этих наборов с '
+                'raw.githubusercontent.com/MetaCubeX/meta-rules-dat и проверит SHA-256. '
+                'Текущая версия останется активной до отдельного подтверждения.',
+            'Подготовить',
+          );
+
+    final operation = Object();
+    Uint8List? bytes;
+    if (fromFile) {
+      // The Android system picker pauses the app. Track the picker separately
+      // until it returns, then cancel on any further background transition.
+      setState(() {
+        _fileImport = operation;
+        loading = true;
+      });
+      try {
+        bytes = await pickGeoFile(android: client.androidVpn);
+        if (_fileImport != operation) return;
+      } on FormatException catch (e) {
+        if (mounted && _fileImport == operation) error = e.message;
+      } finally {
+        if (mounted && _fileImport == operation) {
+          _fileImport = null;
+          setState(() => loading = false);
+        }
+      }
+      if (bytes == null) return;
+    }
+    if (!mounted ||
+        widget.client != client ||
+        route?.isCurrent != true ||
+        client.diagnosticSession != session ||
+        !identical(entries, client.datasets)) {
+      return;
+    }
+    _versionOperation = operation;
+    bool current() =>
+        mounted &&
+        _versionOperation == operation &&
+        widget.client == client &&
+        route?.isCurrent == true &&
+        client.diagnosticSession == session &&
+        identical(entries, client.datasets) &&
+        !stop;
+
+    stop = false;
+    final accepted = fromFile || await confirmVersion();
+    if (!accepted || !current() || loading || batching) {
+      if (_versionOperation == operation) _versionOperation = null;
+      return;
+    }
+    setState(() {
+      loading = true;
+      batching = !applying;
+      importing = fromFile;
+      results.clear();
+      error = null;
+    });
+    try {
+      if (applying) {
+        await client.activateGeoRevision(plan, current: current);
+      } else {
+        Future<bool> confirmFiles(List<String> titles) {
+          if (!mounted || !current()) return Future.value(false);
+          final summary = titles.isEmpty
+              ? 'Все выбранные файлы уже проверены.'
+              : 'Проверены размер и SHA-256. Установим из файла следующие наборы\n${titles.join('\n')}';
+          return confirmRouteAction(
+            context,
+            'Подготовить из файла?',
+            '${target.label}. $summary\n\n'
+                'Подготовка пройдёт без скачивания. Текущая версия останется активной до отдельного подтверждения.',
+            'Подготовить',
+          );
+        }
+
+        final remaining = await client.prepareGeoRevision(
+          current: current,
+          offline: bytes == null ? null : (bytes: bytes, confirm: confirmFiles),
+          progress: (id) => setState(() {
+            results
+              ..clear()
+              ..add(
+                fromFile
+                    ? 'Установка из файла · $id'
+                    : 'Загрузка и проверка · $id',
+              );
+          }),
+        );
+        if (!mounted || _versionOperation != operation || remaining == null) {
+          return;
+        }
+        if (remaining > 0) {
+          results
+            ..clear()
+            ..add(
+              'Осталось подготовить наборов — $remaining. Выберите следующий файл.',
+            );
+          return;
+        }
+      }
+      if (!mounted || _versionOperation != operation) return;
+      results
+        ..clear()
+        ..add(
+          applying
+              ? 'Выбрана версия «${target.label}».'
+              : 'Подготовлено наборов — $count. Текущая версия сохранена.',
+        );
+    } on FormatException catch (e) {
+      if (mounted && _versionOperation == operation) {
+        results.clear();
+        error = stop ? 'Подготовка остановлена.' : e.message;
+      }
+    } finally {
+      if (mounted && _versionOperation == operation) {
+        _versionOperation = null;
+        setState(() => loading = batching = importing = false);
+      }
+    }
+  }
+
+  Widget revisionControl() {
+    final client = widget.client;
+    final active = client.geoRevision;
+    final plan = client.preparedGeo;
+    final disconnect = plan != null && client.state != 'disconnected';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Версия геобаз · ${active.label}'),
+        OutlinedButton(
+          onPressed: loading || client.busy || disconnect
+              ? null
+              : () => changeVersion(plan),
+          child: Text(
+            plan != null
+                ? 'Выбрать «${plan.target.label}»'
+                : active == GeoRevision.standard
+                ? 'Подготовить обновление'
+                : 'Подготовить возврат к стандартной версии',
+            textAlign: TextAlign.center,
+          ),
+        ),
+        if (plan == null && client.datasets.any((row) => row.installed))
+          OutlinedButton(
+            onPressed: loading || client.busy
+                ? null
+                : () => changeVersion(null, fromFile: true),
+            child: const Text('Подготовить из файла'),
+          ),
+        if (disconnect) const Text('Для смены версии отключите VPN.'),
+      ],
+    );
+  }
+
   Widget autoUpdate() => SwitchListTile.adaptive(
     contentPadding: EdgeInsets.zero,
     title: const Text('Автообновление геобаз'),
-    subtitle: const Text('Раз в сутки для установленных наборов.'),
+    subtitle: const Text('Раз в сутки в пределах выбранной версии.'),
     value: widget.client.settings['geoAutoUpdate'] == true,
     onChanged: loading
         ? null
@@ -785,6 +980,10 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                     spacing: 10,
                     children: [
                       const Text('Наборы GeoIP и GeoSite'),
+                      if (catalog.isNotEmpty &&
+                          catalog.first.version ==
+                              widget.client.geoRevision.version)
+                        revisionControl(),
                       if (compact) ...[
                         FilledButton.tonal(
                           onPressed: loading ? null : importFiles,
@@ -814,7 +1013,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
                         children: [
                           if (compact) autoUpdate(),
                           const Text(
-                            'Наборы MetaCubeX/meta-rules-dat загружаются по запросу или при включённом автообновлении. Обновления применяются при следующем подключении. Версии и SHA-256 закреплены в каждой сборке Velum. Обновляйте приложение для получения новых версий.',
+                            'Наборы MetaCubeX/meta-rules-dat загружаются по запросу или при включённом автообновлении. Обновления применяются при следующем подключении. Версии и SHA-256 закреплены в каждой сборке Velum. Смена версии требует отдельного подтверждения.',
                           ),
                           if (!widget.client.androidVpn)
                             const Text(
