@@ -128,8 +128,8 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                       ),
                     ),
                     if (p.subscriptionId == null)
-                      IconButton(
-                        tooltip: 'Удалить сервер',
+                      arenaLabeledIconButton(
+                        label: 'Удалить сервер',
                         onPressed: () {
                           Navigator.pop(context);
                           widget.onAction('delete');

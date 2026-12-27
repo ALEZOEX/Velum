@@ -887,8 +887,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                 SizedBox(
                   width: 32,
                   height: 32,
-                  child: IconButton(
-                    tooltip: 'Параметры сервера',
+                  child: arenaLabeledIconButton(
+                    label: 'Параметры сервера',
                     padding: EdgeInsets.zero,
                     icon: ArenaGlyph('MoreHorizontal', size: 18, color: muted),
                     onPressed: () => widget.onInspect(client.indexOf(profile)),

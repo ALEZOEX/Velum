@@ -71,6 +71,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Desktop profile actions expose one spoken label each', (
+    tester,
+  ) async {
+    client.profiles.add(
+      const Profile('hy2://test@192.0.2.1:443', 'Test', id: 'test'),
+    );
+    await mount(tester);
+    await tester.pumpAndSettle();
+    for (final label in ['Параметры сервера', 'Удалить сервер']) {
+      final action = find.bySemanticsLabel(label);
+      expect(find.byTooltip(label), findsOneWidget);
+      expect(action, findsOneWidget);
+      expect(
+        tester.getSemantics(action),
+        isSemantics(label: label, tooltip: '', isButton: true, hasTapAction: true),
+      );
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Удалить сервер?'), findsOneWidget);
+    expect(client.toggleCalls, 0);
+  });
+
   testWidgets('Empty connection requires profile and explains import', (
     tester,
   ) async {
