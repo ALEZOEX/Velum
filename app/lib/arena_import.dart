@@ -38,15 +38,17 @@ class _ArenaImportState extends State<ArenaImport> {
   String? error;
   String? wireGuard;
   String? userAgent;
+  bool fromFile = false;
+  bool fullXray = false;
 
   String draft = '';
   ImportPreview? preview;
   Timer? previewTimer;
 
-  void capture(String value) {
+  void capture(String value, {bool file = false}) {
     if (busy) return;
     input.clear();
-    updateDraft(value);
+    updateDraft(value, file: file);
   }
 
   // Keep complete pasted payloads out of the controller, undo history and
@@ -66,13 +68,15 @@ class _ArenaImportState extends State<ArenaImport> {
     return pasted || draft.isEmpty ? TextEditingValue.empty : next;
   }
 
-  void updateDraft(String value, {bool typing = false}) {
+  void updateDraft(String value, {bool typing = false, bool file = false}) {
     previewTimer?.cancel();
     final secret = isWireGuardText(value);
     setState(() {
       error = secret && mobile ? wireGuardFileOnly : null;
       wireGuard = secret && !mobile ? value : null;
       userAgent = null;
+      fromFile = file;
+      fullXray = false;
       draft = secret ? '' : value;
       preview = null;
     });
@@ -240,7 +244,7 @@ class _ArenaImportState extends State<ArenaImport> {
         throw const FormatException('Файл слишком большой.');
       }
       final value = decodeProfileFile(await file.readAsBytes());
-      if (mounted) capture(value);
+      if (mounted) capture(value, file: true);
     } catch (e) {
       if (mounted) {
         setState(
@@ -268,7 +272,12 @@ class _ArenaImportState extends State<ArenaImport> {
         final agent = value == null || value.isEmpty ? null : value;
         final issue = validateSubscriptionAgent(agent);
         if (issue != null) throw FormatException(issue);
-        await widget.client.importText(draft, title: title, userAgent: agent);
+        await widget.client.importText(
+          draft,
+          title: title,
+          userAgent: agent,
+          fullXray: fullXray ? true : null,
+        );
       }
       if (!mounted) return;
       final summary = widget.client.lastImportSummary;
@@ -589,6 +598,21 @@ class _ArenaImportState extends State<ArenaImport> {
                   ),
                 ),
               ],
+              if (isSub && !fromFile)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text('Полный список Xray'),
+                  subtitle: const Text(
+                    'Запросить format=xray и взять только серверы VLESS. '
+                    'Правила и DNS провайдера не применяются. '
+                    'Вместо его балансировщика Velum подбирает сервер локально.',
+                  ),
+                  value: fullXray,
+                  onChanged: busy
+                      ? null
+                      : (value) => setState(() => fullXray = value == true),
+                ),
               if (isSub) ...[
                 const SizedBox(height: 8),
                 TextButton.icon(
