@@ -18,6 +18,7 @@ import 'subscription_agent.dart';
 import 'subscription_discovery.dart';
 import 'subscription_parse.dart';
 import 'subscription_response.dart';
+import 'subscription_routing.dart';
 import 'subscription_source.dart';
 import 'subscription_review.dart';
 import 'system_proxy.dart';
@@ -161,7 +162,80 @@ class VelumClient extends ChangeNotifier {
   int _catalogRevision = 0;
   Future<void>? _catalogTask;
 
+  Subscription? _subscription(String? id) =>
+      id == null || _closing || _disposed
+          ? null
+          : subscriptions.where((s) => s.id == id).firstOrNull;
+
+  late final _providerGeo = SubscriptionGeoQueue(
+    current: _subscription,
+    load: refreshRouteCatalog,
+    entries: () => datasets,
+    changed: notifyListeners,
+  );
+
+  bool preparingSubscriptionGeo(String id) => _providerGeo.busy(id);
+  String subscriptionGeoError(String id) => _providerGeo.error(id);
+
+  Future<void> prepareSubscriptionGeo(Subscription source) =>
+      androidVpn && subscriptions.contains(source)
+      ? _providerGeo.prepare(source, automatic: false)
+      : Future.value();
+
+  void _prepareProviderGeo(String id) {
+    final sub = _subscription(id);
+    if (androidVpn && sub != null && subscriptionGeoIds(sub).isNotEmpty) {
+      unawaited(_providerGeo.prepare(sub, automatic: true));
+    }
+  }
+
+  /// Approval freezes one local copy. Updating a feed cannot authorize
+  /// additional direct routes or remove an existing block rule.
+  Future<void> setSubscriptionRouting(
+    Subscription source, {
+    required bool enabled,
+  }) async {
+    void validate() {
+      if (!androidVpn ||
+          _closing ||
+          _disposed ||
+          (state != 'disconnected' && state != 'error') ||
+          updatingSubscriptions.contains(source.id) ||
+          !subscriptions.contains(source)) {
+        throw const FormatException(
+          'Отключите VPN и откройте актуальную версию правил.',
+        );
+      }
+    }
+    if (busy) throw const FormatException('Дождитесь завершения операции.');
+    validate();
+    busy = true;
+    notifyListeners();
+    try {
+      final policy = source.suggestedRouting;
+      if (enabled) {
+        if (policy == null || source.unsupportedRouting) {
+          throw const FormatException('Нет совместимых правил подписки.');
+        }
+        if (usesDatasets(policy.rules)) await refreshRouteCatalog();
+        validate();
+        storedSubscriptionRouting(policy.toJson());
+        routeRules(policy.rules, android: true, catalog: routeCatalog);
+      }
+      await _mutate(() {
+        subscriptions[subscriptions.indexOf(source)] = source.copyWith(
+          approvedRouting: enabled ? policy : null,
+          replaceApproval: true,
+        );
+      }, validate: validate);
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   void _forgetCatalog() {
+    _providerGeo.clear();
     _lastGeoCheck = null;
     _catalogRevision++;
     _datasets = const [];
@@ -224,8 +298,8 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  /// GET inspects the local inventory only. POST is reserved for an explicit
-  /// download or an opt-in update of a previously installed entry.
+  /// GET inspects the local inventory. POST requires a pinned ID selected by
+  /// the user, a manual subscription import or an opt-in background update.
   Future<void> refreshRouteCatalog({String? install}) =>
       _catalogOperation(install);
 
@@ -550,7 +624,8 @@ class VelumClient extends ChangeNotifier {
         state == 'disconnected' &&
         profiles.isNotEmpty) {
       await reconnect();
-    } else if (usesDatasets(settings['rules'])) {
+    } else if (usesDatasets(settings['rules']) ||
+        (androidVpn && subscriptions.any((s) => subscriptionGeoIds(s).isNotEmpty))) {
       try {
         await refreshRouteCatalog();
       } on FormatException catch (error) {
@@ -779,6 +854,7 @@ class VelumClient extends ChangeNotifier {
         },
       );
       lastImportSummary = fetched.subscription.importSummary;
+      _prepareProviderGeo(id);
     } else {
       final parsed = parseSubscription(payload);
       late final List<Profile> additions;
@@ -810,6 +886,7 @@ class VelumClient extends ChangeNotifier {
       before?.userAgent == current?.userAgent &&
       before?.fullXray == current?.fullXray &&
       before?.originalOnly == current?.originalOnly &&
+      before?.approvedRouting == current?.approvedRouting &&
       before?.lastUpdated == current?.lastUpdated &&
       setEquals(before?.hiddenServers, current?.hiddenServers);
 
@@ -939,6 +1016,9 @@ class VelumClient extends ChangeNotifier {
                   'Скрыто $hidden.',
           importFormat: parsed.format,
           autoTransports: parsed.autoTransports,
+          replaceSuggestion: true,
+          suggestedRouting: androidVpn ? parsed.routing : null,
+          unsupportedRouting: androidVpn && parsed.unsupportedRouting,
           supportUrl: _safeWebUrl(header('support-url')),
           webpageUrl: _safeWebUrl(header('profile-web-page-url')),
           announceText: (header('announce') ?? '').substring(
@@ -1325,9 +1405,9 @@ class VelumClient extends ChangeNotifier {
         format: result.subscription.importFormat!,
         userAgentChanged: source.userAgent != request.userAgent,
         autoGroups: result.autoGroups,
-        onApply: () {
+        onApply: () async {
           late final int index;
-          return _mutate(
+          await _mutate(
             () {
               subscriptions[index] = result.subscription;
               if (replacement) {
@@ -1357,6 +1437,7 @@ class VelumClient extends ChangeNotifier {
               }
             },
           );
+          _prepareProviderGeo(request.id);
         },
       );
     } finally {
@@ -1435,6 +1516,9 @@ class VelumClient extends ChangeNotifier {
         },
       );
       if (!automatic && warning != null) message = warning!;
+      if (index >= 0 && warning == null && (!automatic || settings['geoAutoUpdate'] == true)) {
+        _prepareProviderGeo(id);
+      }
     } catch (error) {
       if (_closing) return;
       final text = error is FormatException
@@ -1995,6 +2079,7 @@ class VelumClient extends ChangeNotifier {
   String routeSaveWarning = '';
 
   void _afterSave([String? appliedRoute]) {
+    if (androidVpn) _providerGeo.prune();
     if (appliedRoute != null ||
         !running ||
         _unsavedRoute == settings['routeProfile']) {
@@ -2205,6 +2290,8 @@ class VelumClient extends ChangeNotifier {
           (row.containsKey('fullXray') && row['fullXray'] is! bool) ||
           (row.containsKey('originalOnly') && row['originalOnly'] is! bool) ||
           (row['fullXray'] == true && row['originalOnly'] == true) ||
+          (row.containsKey('unsupportedRouting') && row['unsupportedRouting'] is! bool) ||
+          (row['unsupportedRouting'] == true && row['suggestedRouting'] != null) ||
           (row['autoUpdate'] != null && row['autoUpdate'] is! bool)) {
         throw const FormatException('Некорректные параметры подписки.');
       }
@@ -2237,6 +2324,12 @@ class VelumClient extends ChangeNotifier {
           originalOnly: row['originalOnly'] == true,
           hiddenServers: _readServerHashes(row, 'hiddenServers'),
           autoTransports: _readServerHashes(row, 'autoTransports'),
+          suggestedRouting: storedSubscriptionRouting(row['suggestedRouting']),
+          // A portable backup does not grant consent to a direct route.
+          approvedRouting: retainLegacy && androidVpn
+              ? storedSubscriptionRouting(row['approvedRouting'])
+              : null,
+          unsupportedRouting: row['unsupportedRouting'] == true,
           autoUpdate: row['autoUpdate'] as bool? ?? false,
           intervalMinutes: minutes,
           lastUpdated: date('lastUpdated'),
@@ -2929,6 +3022,12 @@ class VelumClient extends ChangeNotifier {
         'Проверьте активный сервер и состояние службы.',
       );
     }
+    if (androidVpn &&
+        _subscription(profiles[selected].subscriptionId)?.approvedRouting != null) {
+      throw const FormatException(
+        'У этого сервера собственные правила. Отключите VPN и выберите общую маршрутизацию в подписке.',
+      );
+    }
     if (mode != settings['mode']) {
       throw const FormatException(
         'Режим службы отличается от настроек. Сначала проверьте режим подключения.',
@@ -2974,7 +3073,19 @@ class VelumClient extends ChangeNotifier {
     _connectionWork = _connectionWork.then((_) async {
       if (_closing || revision != _connectionRevision) return;
       await _runCommand(() async {
-        final network = policy == null
+        final target = connect ? candidate ?? profiles.elementAtOrNull(selected) : null;
+        if (connect && target == null) {
+          throw const FormatException('Выберите сервер.');
+        }
+        final provider = androidVpn
+            ? _subscription(target?.subscriptionId)?.approvedRouting
+            : null;
+        if (provider != null && policy != null) {
+          throw const FormatException('Проверьте правила подписки.');
+        }
+        final network = provider != null
+            ? {...settings, 'routeMode': provider.mode, 'rules': provider.rules}
+            : policy == null
             ? settings
             : _validateSettings({...original, ...policy});
         if (connect &&
@@ -3001,12 +3112,22 @@ class VelumClient extends ChangeNotifier {
             'Соединение или настройки изменились. Выберите профиль ещё раз.',
           );
         }
-        if (androidVpn && connect && candidate == null) {
-          _pendingAndroidProfile = profiles[selected].fingerprint;
+        if (androidVpn && target != null) {
+          // A catalog read can overlap provider replacement or deletion.
+          // Never send a different profile under an earlier policy snapshot.
+          if (indexOf(target) < 0 ||
+              profiles[indexOf(target)].uri != target.uri ||
+              (candidate == null && profiles[selected].id != target.id) ||
+              _subscription(target.subscriptionId)?.approvedRouting != provider) {
+            throw const FormatException('Сервер или правила изменились. Повторите подключение.');
+          }
+          _pendingAndroidProfile = target.fingerprint;
         }
         final data = await _request(
           connect ? 'connect' : 'disconnect',
-          connect ? _connectBody(candidate ?? profiles[selected], network) : {},
+          connect
+              ? _connectBody(target!, network, providerRules: provider != null)
+              : {},
         );
         if (revision != _connectionRevision) return;
         // A request can start while the replacement command is in flight.
@@ -3088,8 +3209,9 @@ class VelumClient extends ChangeNotifier {
 
   Map<String, dynamic> _connectBody(
     Profile profile,
-    Map<String, dynamic> network,
-  ) {
+    Map<String, dynamic> network, {
+    required bool providerRules,
+  }) {
     final rules = network['routeMode'] == 'rules'
         ? routeRules(
             network['rules'],
@@ -3097,7 +3219,7 @@ class VelumClient extends ChangeNotifier {
             catalog: routeCatalog,
           )
         : const <RouteRule>[];
-    final direct = exclusions
+    final direct = (providerRules ? '' : exclusions)
         .split(RegExp(r'[,\n]'))
         .map((v) => v.trim())
         .where((v) => v.isNotEmpty)

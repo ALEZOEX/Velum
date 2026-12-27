@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'route_profiles.dart';
+
 // Only legacy VMess links encode the entire configuration in the authority.
 // UUID@host links use regular URI fields, including bracketed IPv6 hosts.
 bool isVmessJson(Uri parsed) =>
@@ -283,6 +285,9 @@ class Subscription {
     this.fullXray = false,
     this.originalOnly = false,
     this.autoTransports = const {},
+    this.suggestedRouting,
+    this.approvedRouting,
+    this.unsupportedRouting = false,
     this.hiddenServers = const {},
     this.autoUpdate = false,
     this.intervalMinutes = 360,
@@ -306,6 +311,9 @@ class Subscription {
   final bool fullXray;
   final bool originalOnly;
   final Set<String> autoTransports;
+  final RouteProfile? suggestedRouting;
+  final RouteProfile? approvedRouting;
+  final bool unsupportedRouting;
   final Set<String> hiddenServers;
   final bool autoUpdate;
   final int intervalMinutes;
@@ -341,6 +349,11 @@ class Subscription {
     bool? fullXray,
     bool? originalOnly,
     Set<String>? autoTransports,
+    RouteProfile? suggestedRouting,
+    bool replaceSuggestion = false,
+    bool? unsupportedRouting,
+    RouteProfile? approvedRouting,
+    bool replaceApproval = false,
     Set<String>? hiddenServers,
     bool? autoUpdate,
     int? intervalMinutes,
@@ -367,6 +380,9 @@ class Subscription {
     autoTransports: autoTransports == null
         ? this.autoTransports
         : Set.unmodifiable(autoTransports),
+    suggestedRouting: replaceSuggestion ? suggestedRouting : this.suggestedRouting,
+    unsupportedRouting: unsupportedRouting ?? this.unsupportedRouting,
+    approvedRouting: replaceApproval ? approvedRouting : this.approvedRouting,
     hiddenServers: hiddenServers == null
         ? this.hiddenServers
         : Set.unmodifiable(hiddenServers),
@@ -408,6 +424,9 @@ class Subscription {
     if (fullXray) 'fullXray': true,
     if (originalOnly) 'originalOnly': true,
     if (autoTransports.isNotEmpty) 'autoTransports': autoTransports.toList(),
+    if (suggestedRouting != null) 'suggestedRouting': suggestedRouting!.toJson(),
+    if (approvedRouting != null) 'approvedRouting': approvedRouting!.toJson(),
+    if (unsupportedRouting) 'unsupportedRouting': true,
     if (hiddenServers.isNotEmpty) 'hiddenServers': hiddenServers.toList(),
     'autoUpdate': autoUpdate,
     'intervalMinutes': intervalMinutes,

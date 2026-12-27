@@ -1,0 +1,187 @@
+import 'dart:async';
+
+import 'models.dart';
+import 'route_dataset.dart';
+import 'route_profiles.dart';
+
+/// Validate the same restricted vocabulary on disk as at extraction. A policy
+/// for one source must never inherit the global list of direct exclusions.
+RouteProfile? storedSubscriptionRouting(Object? raw) {
+  if (raw == null) return null;
+  final profile = RouteProfile.parse(raw, android: true, stored: true);
+  final rules = profile.rules;
+  const invalid = FormatException('Проверьте правила подписки.');
+  if (profile.name != 'Xray' || profile.mode != 'rules' || rules.length < 2) {
+    throw invalid;
+  }
+  for (final (index, row) in rules.indexed) {
+    if (index >= rules.length - 2) {
+      final expected = index == rules.length - 2 ? 'tcp' : 'udp';
+      if (row['type'] != 'protocol' ||
+          row['action'] != 'proxy' ||
+          row['value'] != expected) {
+        throw invalid;
+      }
+    } else if (!const {
+      'domain',
+      'domainExact',
+      'ip',
+      'cidr',
+      'geoip',
+      'geosite',
+    }.contains(row['type'])) {
+      throw invalid;
+    }
+  }
+  return immutableSubscriptionRouting(profile);
+}
+
+RouteProfile immutableSubscriptionRouting(RouteProfile profile) =>
+    profile.copyWith(
+      rules: List.unmodifiable(
+        profile.rules.map((row) => Map<String, String>.unmodifiable(row)),
+      ),
+    );
+
+Set<String> subscriptionGeoIds(Subscription source) => {
+  for (final profile in [source.approvedRouting, source.suggestedRouting])
+    if (profile != null)
+      for (final rule in profile.rules)
+        if (rule['type'] == 'geosite' || rule['type'] == 'geoip')
+          '${rule['type']}:${rule['value']}',
+};
+
+/// One queue over the existing authenticated catalog. No network URL,
+/// filepath, digest or version is accepted from a subscription. Coalesce
+/// identical work and drop stale requests as providers change or disappear.
+class SubscriptionGeoQueue {
+  SubscriptionGeoQueue({
+    required this.current,
+    required this.load,
+    required this.entries,
+    required this.changed,
+  });
+
+  final Subscription? Function(String id) current;
+  final Future<void> Function({String? install}) load;
+  final List<RouteDataset> Function() entries;
+  final void Function() changed;
+
+  Future<void> _tail = Future.value();
+  final _work = <String, ({Object revision, Future<void> done})>{};
+  final _failures = <String, ({Object revision, String error})>{};
+
+  Object _revision(Subscription source) =>
+      (source.suggestedRouting, source.approvedRouting);
+
+  bool _valid(String id, Object revision) {
+    final source = current(id);
+    return source != null && _revision(source) == revision;
+  }
+
+  bool busy(String id) {
+    final job = _work[id];
+    return job != null && _valid(id, job.revision);
+  }
+
+  String error(String id) {
+    final failure = _failures[id];
+    return failure != null && _valid(id, failure.revision) ? failure.error : '';
+  }
+
+  Future<void> prepare(Subscription source, {required bool automatic}) {
+    final id = source.id;
+    final revision = _revision(source);
+    if (!_valid(id, revision)) return Future.value();
+    final pending = _work[id];
+    if (pending?.revision == revision) return pending!.done;
+    final ids = subscriptionGeoIds(source);
+    if (ids.isEmpty) return Future.value();
+    _failures.remove(id);
+    final done = _tail.then((_) async {
+      bool stale() => _work[id]?.revision != revision || !_valid(id, revision);
+      try {
+        if (stale()) return;
+        await load();
+        if (stale()) return;
+        final pinned = {
+          for (final entry in entries())
+            if (ids.contains(entry.id)) entry.id: entry,
+        };
+        final needed = pinned.values.where((e) => e.canInstall);
+        // A provider cannot turn automatic discovery into unbounded downloads.
+        // Users may explicitly request larger sets through the same review.
+        if (automatic &&
+            (needed.length > 8 ||
+                needed.fold<int>(0, (n, e) => n + e.size) > 8 * 1024 * 1024)) {
+          throw const FormatException(
+            'Для большого набора подтвердите загрузку.',
+          );
+        }
+        var failed = false;
+        for (final id in ids) {
+          if (stale()) return;
+          final expected = pinned[id];
+          final actual = entries().where((e) => e.id == id).firstOrNull;
+          if (expected == null ||
+              actual == null ||
+              expected.sha256 != actual.sha256 ||
+              expected.version != actual.version) {
+            failed = true;
+            continue;
+          }
+          if (actual.canInstall) {
+            try {
+              await load(install: id);
+            } on FormatException {
+              failed = true;
+            }
+          }
+        }
+        if (stale()) return;
+        final missing = ids.difference({
+          for (final e in entries())
+            if (e.installed) e.id,
+        });
+        if (ids.length != pinned.length) {
+          throw const FormatException(
+            'Часть геобаз отсутствует в доверенном каталоге Velum.',
+          );
+        }
+        if (missing.isNotEmpty || failed) {
+          throw const FormatException(
+            'Не все геобазы удалось скачать и проверить.',
+          );
+        }
+      } catch (e) {
+        if (!stale()) {
+          _failures[id] = (
+            revision: revision,
+            error: e is FormatException
+                ? e.message
+                : 'Не удалось подготовить геобазы.',
+          );
+        }
+      } finally {
+        if (_work[id]?.revision == revision) {
+          _work.remove(id);
+          changed();
+        }
+      }
+    });
+    _tail = done;
+    _work[id] = (revision: revision, done: done);
+    changed();
+    return done;
+  }
+
+  void clear() {
+    _work.clear();
+    _failures.clear();
+  }
+
+  void prune() {
+    _work.removeWhere((id, job) => !_valid(id, job.revision));
+    _failures.removeWhere((id, failure) => !_valid(id, failure.revision));
+  }
+}

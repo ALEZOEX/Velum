@@ -1,8 +1,11 @@
 import 'dart:convert';
 
 import 'models.dart';
+import 'route_profiles.dart';
 import 'sip008.dart';
 import 'subscription_base64.dart';
+import 'subscription_routing.dart';
+import 'subscription_xray_rules.dart';
 import 'xray_subscription.dart';
 
 const maxImportBytes = 1024 * 1024;
@@ -202,9 +205,13 @@ class SubscriptionImport {
     this.format, {
     this.autoGroups = 0,
     this.autoTransports = const {},
+    this.routing,
+    this.unsupportedRouting = false,
   });
   final int autoGroups;
   final Set<String> autoTransports;
+  final RouteProfile? routing;
+  final bool unsupportedRouting;
   final List<Profile> profiles;
   final int received;
   final bool keepLabels;
@@ -299,6 +306,8 @@ SubscriptionImport parseSubscription(
   }
   var autoGroups = 0;
   Set<String> autoTransports = const {};
+  RouteProfile? routing;
+  var unsupportedRouting = false;
   final encoded = !_isJson(payload) && !payload.contains('://');
   final sections = encoded
       ? decodeSubscriptionSections(payload, maxProfiles)
@@ -313,6 +322,14 @@ SubscriptionImport parseSubscription(
       lines = result.links;
       autoGroups = result.autoGroups;
       autoTransports = result.autoTransports;
+      try {
+        final policy = sharedXrayRouting(decoded);
+        if (policy != null) routing = immutableSubscriptionRouting(policy);
+      } on FormatException {
+        // A provider can legitimately offer a different policy for each
+        // server. Keep usable credentials, never merge incompatible routes.
+        unsupportedRouting = true;
+      }
       format = SubscriptionFormat.xray;
     } else if (decoded is Map<String, dynamic> &&
         decoded.containsKey('servers')) {
@@ -356,6 +373,8 @@ SubscriptionImport parseSubscription(
     format,
     autoGroups: autoGroups,
     autoTransports: autoTransports,
+    routing: routing,
+    unsupportedRouting: unsupportedRouting,
   );
   final identities = <String>{};
   for (final (index, line) in lines.indexed) {
