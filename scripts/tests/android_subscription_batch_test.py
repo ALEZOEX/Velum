@@ -5,7 +5,7 @@ import json
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location(
     'batch_lab', Path(__file__).resolve().parents[1] / 'test-android-subscription-batch.py')
@@ -36,6 +36,24 @@ def state():
 
 
 class BatchTest(unittest.TestCase):
+    def test_import_context_tracks_home_state_and_target(self):
+        for second, context, target in (
+            (False, ('Добавить сервер',), lab.URLS[0]),
+            (True, (lab.HTTPS['FIRST'], 'Подключить VPN'), lab.URLS[1]),
+        ):
+            with self.subTest(second=second):
+                actions = []
+                ui = Mock()
+                start = lab.HTTPS['import_url']
+                with patch.dict(start.__globals__, ui=ui,
+                                tap=lambda _: None, shell=actions.append,
+                                hide_keyboard=lambda: None), \
+                        patch.dict(lab.X, control=lambda: {'focused': 'true'}), \
+                        patch.dict(lab.LAB, control_center=lambda _: (10, 30)):
+                    start(second_source=second)
+                self.assertEqual(ui.call_args_list[0].args, ('Добавить сервер или подписку', *context))
+                self.assertEqual(actions[0], f'input text {target}')
+
     def test_expanded_two_source_fixture_preserves_global_order(self):
         first = json.loads(lab.response(1, 2)[1])
         second = json.loads(lab.response(*range(3, lab.COUNT + 1))[1])

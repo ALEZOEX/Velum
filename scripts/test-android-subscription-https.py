@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Exercise HTTPS subscription import and refresh in a disposable VelumLab.
 
 Run python3 -IB scripts/test-android-subscription-https.py --disposable --apk lab.apk
@@ -10,11 +9,9 @@ Pass --custom-agent to enter Fixture/1.0 once in the mobile import form.
 Discard both the AVD and lab build after the run.
 """
 import argparse
-from contextlib import contextmanager
 import gzip
 import http.server
 import json
-from pathlib import Path
 import runpy
 import ssl
 import subprocess
@@ -22,7 +19,8 @@ import tempfile
 import threading
 import xml.etree.ElementTree as ET
 import zipfile
-
+from contextlib import contextmanager
+from pathlib import Path
 
 X = runpy.run_path(str(Path(__file__).with_name('test-android-subscription-ui.py')))
 LAB, UPGRADE = X['LAB'], X['UPGRADE']
@@ -131,14 +129,18 @@ def agent_field():
     return fields[0]
 
 
-def import_url(custom_agent=False, *, full_xray=False, first=FIRST, review_rules=False):
-    tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
+def import_url(custom_agent=False, *, full_xray=False, first=FIRST, review_rules=False,
+               second_source=False):
+    # After the first import the selected profile replaces the empty-state CTA.
+    context = (first, 'Подключить VPN') if second_source else ('Добавить сервер',)
+    tap(ui('Добавить сервер или подписку', *context, unique=True, timeout=90))
     ui('Вставить', 'Файл')
     tap(X['control']())
     # Wait for the text input connection. Injecting keys immediately after a
     # tap can drop the leading character while the IME is attaching.
     require(X['control']().get('focused') == 'true', 'Import input has no focus')
-    shell(f'input text {URL}')
+    source = URL + '2' if second_source else URL
+    shell(f'input text {source}')
     hide_keyboard()
     ui('HTTPS-подписка')
     x, y = LAB['control_center'](ui('Файл', unique=True))

@@ -9,7 +9,6 @@ import runpy
 import subprocess
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
 
 MANAGEMENT = runpy.run_path(str(Path(__file__).with_name('test-android-provider-management.py')))
 HTTPS, X, LAB, UPGRADE = (MANAGEMENT[key] for key in ('HTTPS', 'X', 'LAB', 'UPGRADE'))
@@ -83,9 +82,7 @@ def exercise(server):
     HTTPS['import_url']()
     consumed(server)
     server.steps[second] = response(3, 4)
-    # import_url reads its fixture URL from its own runpy module globals.
-    with patch.dict(HTTPS['import_url'].__globals__, URL=URLS[1]):
-        HTTPS['import_url']()
+    HTTPS['import_url'](second_source=True)
     consumed(server)
     tap(ui('Подписки', HTTPS['FIRST'], 'Подключить VPN', unique=True))
     button = screen(ALL, 'Подписок 2', 'Серверов 4', absent=(RETRY,))
