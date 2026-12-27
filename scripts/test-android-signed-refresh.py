@@ -66,12 +66,12 @@ def prepare_migration():
     tap(ui('Добавить сервер или подписку', LAST, unique=True))
     SUB['import_file'](data=extra_profiles(), first=LAST, preview='JSON Xray · новых профилей — 5 из 5')
     add_favorite()
-    ROUTING['restart_editor'](1)
+    ROUTING['restart_editor'](1, home=LAST)
     profile = {'format': 'velum-routing', 'name': PROFILE, 'routeMode': 'rules',
                'rules': [{'type': 'domain', 'value': 'blocked.invalid', 'action': 'block'},
                          {'type': 'domain', 'value': 'direct.invalid', 'action': 'direct'}]}
     ROUTING['import_profile'](json.dumps(profile).encode())
-    tap(ROUTING['restart_editor'](2))
+    tap(ROUTING['restart_editor'](2, home=LAST))
     ui('Выбор профиля', 'Основной', PROFILE)
 
 
@@ -83,9 +83,9 @@ def verify_migration():
                      'VLESS · TCP · REALITY', check_count=False)
     SIGNED['choose'](FIRST, 'Group094%sxhttp.invalid', LAST, 'xhttp.invalid',
                      'VLESS · XHTTP · TLS', check_count=True, total=193)
-    tap(ROUTING['restart_editor'](2))
+    tap(ROUTING['restart_editor'](2, home=LAST))
     ui('Выбор профиля', 'Основной', PROFILE)
-    PROBE['GEO']['exercise_selection'](PROFILE, 2)
+    PROBE['GEO']['exercise_selection'](PROFILE, 2, home=LAST)
 
 
 def run(args):

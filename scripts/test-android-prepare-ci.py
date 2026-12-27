@@ -94,8 +94,11 @@ def local_processes(tmp, proc=Path('/proc')):
                 handles.add(os.readlink(fd))
             except FileNotFoundError:
                 continue  # Transient file descriptor.
-        require(listeners.get(5037 if kind == 'adb' else 5560) in handles,
-                'Expected private ADB and emulator console listeners')
+        port = 5037 if kind == 'adb' else 5560
+        listener = listeners.get(port)
+        require(listener in handles,
+                f'Expected private ADB and emulator console listeners ({kind}, port {port}, '
+                f'listener present={listener is not None})')
         if kind == 'emulator':
             images = {str(tmp / 'avd/VelumLab.avd' / name)
                       for name in ('userdata-qemu.img', 'userdata-qemu.img.qcow2')}

@@ -125,10 +125,12 @@ class SignedRefreshTests(unittest.TestCase):
         timeline = iter(e.mock_calls)
         for expected in [call.ui('Профилей 1 из 188'), call.import_file(**e.import_file.call_args.kwargs),
                          call.ui('В избранное', 'Параметры сервера', unique=True),
-                         call.editor(1), call.profile(e.profile.call_args.args[0]), call.editor(2),
+                         call.editor(1, home=lab.LAST), call.profile(e.profile.call_args.args[0]),
+                         call.editor(2, home=lab.LAST),
                          call.install(args.apk, 19007, replace=True), call.launch(lab.LAST),
                          call.ui('Избранное', lab.LAST, unique=True), call.control('Extra5'),
-                         call.ui('Профилей 1 из 193'), call.editor(2), call.exercise('MigrationLab', 2)]:
+                         call.ui('Профилей 1 из 193'), call.editor(2, home=lab.LAST),
+                         call.exercise('MigrationLab', 2, home=lab.LAST)]:
             self.assertIn(expected, timeline)
 
     def test_preview_four_rejects_changed_signer_before_install(self):

@@ -71,6 +71,9 @@ jobs:
           python3 -IB scripts/tests/android_subscription_truncated_test.py
           python3 -IB scripts/tests/android_signed_ci_test.py
           python3 -IB scripts/tests/android_signed_refresh_test.py
+          python3 -IB scripts/tests/android_signed_expanded_test.py
+          python3 -IB scripts/tests/android_signed_https_rejection_test.py
+          python3 -IB scripts/tests/android_signed_soak_test.py
           python3 -IB scripts/tests/android_signed_subscription_test.py
           python3 -IB scripts/tests/android_signed_geo_test.py
           python3 -IB scripts/tests/android_signed_geo_routing_test.py
@@ -82,6 +85,7 @@ jobs:
           python3 -IB scripts/tests/android_signed_geo_traffic_test.py
           python3 -IB scripts/tests/android_signed_groups_test.py
           python3 -IB scripts/tests/android_signed_recovery_test.py
+          python3 -IB scripts/tests/android_signed_revoke_test.py
           python3 -IB scripts/tests/android_signed_sections_test.py
           python3 -IB scripts/tests/android_signed_vpn_test.py
           python3 -IB scripts/tests/android_signed_xhttp_test.py

@@ -92,7 +92,7 @@ def verified_profile(path):
     return data
 
 
-def exercise_selection(name, rule_count):
+def exercise_selection(name, rule_count, *, home='Добавить сервер'):
     UPGRADE['guard'](installed=True)
     tap(ui(name, 'Выбор профиля', 'Основной', unique=True))
     CATALOG['control'](f'Правил в работе — {rule_count}. Напрямую — 1. Проверьте правила до подключения.')
@@ -103,13 +103,13 @@ def exercise_selection(name, rule_count):
     UPGRADE['guard'](installed=True)
     shell('am force-stop app.velum')
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
-    tap(ui('Настройки', 'Добавить сервер', unique=True, timeout=90))
+    tap(ui('Настройки', home, unique=True, timeout=90))
     tap(ui('Профили маршрутизации', 'Приложения VPN', unique=True))
     ui('Действия с профилем', 'Готовые режимы', unique=True)
     tap(CATALOG['control'](name, 'Выбор профиля · 2'))
     tap(ui('Основной', 'Выбор профиля', name, unique=True))
     CATALOG['control']('Основной', 'Выбор профиля · 2')
-    tap(ROUTING['restart_editor'](2))
+    tap(ROUTING['restart_editor'](2, home=home))
     ui('Выбор профиля', 'Основной', name)
 
 

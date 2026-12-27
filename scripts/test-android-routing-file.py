@@ -25,11 +25,11 @@ EXAMPLE = HERE.parent / 'docs/examples/routing/games-proxy-ru-direct.json'
 EXAMPLE_SHA = 'b44ec0931f497998a396fd72f644cc3970be897274897e3c8bc44b9dba2b3afe'
 
 
-def restart_editor(count):
+def restart_editor(count, *, home='Добавить сервер'):
     UPGRADE['guard'](installed=True)
     shell('am force-stop app.velum')
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
-    tap(ui('Настройки', 'Добавить сервер', unique=True, timeout=90))
+    tap(ui('Настройки', home, unique=True, timeout=90))
     tap(ui('Профили маршрутизации', 'Приложения VPN', unique=True))
     ui('Действия с профилем', 'Готовые режимы', unique=True)
     return CATALOG['control']('Основной', f'Выбор профиля · {count}')
