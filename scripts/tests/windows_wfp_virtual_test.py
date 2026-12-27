@@ -12,6 +12,34 @@ import windows_wfp_virtual as lab
 
 
 class VirtualTest(unittest.TestCase):
+    def test_complete_ordered_probe_receipts(self):
+        allowed = 'tcp4=connected udp4=delivered dns-udp4=delivered tcp6=connected udp6=delivered dns-udp6=delivered'
+        blocked = 'tcp4=WSAEACCES udp4=blocked dns-udp4=blocked tcp6=WSAEACCES udp6=blocked dns-udp6=blocked'
+        lines = ['=== RUN   TestHostedVirtualProbe']
+        for phase, verdict in [('before', allowed), ('guard', blocked), ('after', allowed)]:
+            lines.extend([f'WFP_VIRTUAL_ACK {phase} tcp4', f'WFP_VIRTUAL_ACK {phase} udp4',
+                          f'WFP_VIRTUAL_ACK {phase} tcp6', f'WFP_VIRTUAL_ACK {phase} udp6',
+                          f'WFP_VIRTUAL_LOOPBACK {phase} {verdict}', f'WFP_CONTROL_CONNECTED {allowed}'])
+        lines.extend(['WFP_VIRTUAL_RESTORED', 'PASS'])
+        output = '\r\n'.join(lines)
+        lab.check_probe_receipts(output)
+        for index in range(1, len(lines) - 1):
+            with self.subTest(index=index), self.assertRaisesRegex(RuntimeError, 'receipts'):
+                lab.check_probe_receipts('\n'.join(lines[:index] + lines[index + 1:]))
+        reordered = lines.copy()
+        reordered[1], reordered[2] = reordered[2], reordered[1]
+        for bad in [
+            '\n'.join(reordered),
+            output.replace('guard tcp4', 'guard udp4'),
+            output.replace(blocked, allowed),
+            output.replace(f'WFP_CONTROL_CONNECTED {allowed}', f'WFP_CONTROL_CONNECTED {blocked}'),
+            output.replace('LOOPBACK after', 'LOOPBACK before'),
+            output + '\nWFP_VIRTUAL_RESTORED',
+            'WFP_VIRTUAL_RESTORED',
+        ]:
+            with self.assertRaisesRegex(RuntimeError, 'receipts'):
+                lab.check_probe_receipts(bad)
+
     def test_userspace_peer_never_uses_an_inbound_tcp_listener(self):
         child = Mock(pid=789)
         child.poll.return_value = None
