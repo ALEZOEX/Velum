@@ -183,3 +183,34 @@ func TestF11CrashAfterCommitBeforeHTTPReturnSchedulesRetry(t *testing.T) {
 		t.Fatalf("lost ordinary crash retry: retry=%v state=%s", s.reconnectAt, s.state)
 	}
 }
+
+func TestF11CrashAfterRejectedReplacementBeforeHTTPReturn(t *testing.T) {
+	crashed := make(chan struct{})
+	lookupErr := errors.New("replacement DNS unavailable")
+	s := &service{
+		state: "running", tun: true, cmd: &exec.Cmd{}, done: crashed,
+		desired: &ConnectRequest{URI: validVLESS, Settings: ConnectionSettings{Reconnect: true}},
+		endpointLookup: func(context.Context, string) (endpointAnswer, error) {
+			return endpointAnswer{}, lookupErr
+		},
+	}
+	ctx, epoch, finish := s.beginControl(t.Context())
+	defer finish()
+	if err := s.controlledConnect(ctx, epoch, ConnectRequest{URI: endpointTestURI()}); !errors.Is(err, lookupErr) {
+		t.Fatalf("unexpected replacement error: %v", err)
+	}
+	// The old session survived preparation. Its crash while the handler
+	// writes the rejection must still trigger the configured recovery.
+	assertSessionSnapshot(t, s, "running", "", "", false)
+	close(crashed)
+	s.inspectProcess()
+	if s.reconnectAt.IsZero() || s.cmd != nil || s.desired == nil || s.desired.URI != validVLESS {
+		t.Fatalf("lost original session retry: retry=%v state=%s", s.reconnectAt, s.state)
+	}
+	assertSessionSnapshot(t, s, "error", "", "", true)
+	stop := endpointRequest(s, "/v1/disconnect", struct{}{})
+	if stop.Code != http.StatusOK || !s.reconnectAt.IsZero() || s.desired != nil {
+		t.Fatalf("disconnect did not cancel recovery: %d %s", stop.Code, stop.Body)
+	}
+	assertSessionSnapshot(t, s, "disconnected", "", "", false)
+}
