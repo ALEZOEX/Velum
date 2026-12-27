@@ -56,6 +56,9 @@ jobs:
           python3 -IB scripts/tests/android_subscription_ui_test.py
           python3 -IB scripts/tests/android_subscription_https_test.py
           python3 -IB scripts/tests/android_subscription_review_test.py
+          python3 -IB scripts/tests/android_full_xray_test.py
+          python3 -IB scripts/tests/android_home_actions_test.py
+          python3 -IB scripts/tests/android_xhttp_mobility_test.py
           python3 -IB scripts/tests/android_subscription_schedule_test.py
           python3 -IB scripts/tests/android_subscription_manual_test.py
           python3 -IB scripts/tests/android_subscription_groups_test.py
@@ -74,6 +77,7 @@ jobs:
           python3 -IB scripts/tests/android_signed_groups_test.py
           python3 -IB scripts/tests/android_signed_sections_test.py
           python3 -IB scripts/tests/android_signed_vpn_test.py
+          python3 -IB scripts/tests/android_signed_active_ping_test.py
           python3 -IB scripts/tests/android_signed_dns_overlap_test.py
           python3 -IB scripts/tests/android_signed_app_scope_test.py
       - name: Check routing witnesses and Vision controls without ADB

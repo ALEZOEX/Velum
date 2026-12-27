@@ -113,6 +113,7 @@ jobs:
           python3 -I scripts/tests/linux_soak_test.py
           python3 -IB scripts/tests/linux_geo_recovery_test.py
           python3 -IB scripts/tests/linux_game_profiles_test.py
+          python3 -IB scripts/tests/linux_game_priority_test.py
           python3 -IB scripts/tests/linux_game_outage_test.py
           python3 -I scripts/tests/linux_systemd_vm_test.py
           python3 -I scripts/tests/linux_service_boot_test.py
