@@ -2,8 +2,12 @@ package app.velum
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PersistableBundle
 import android.content.Intent
 import android.net.VpnService
 import android.provider.Settings
@@ -20,6 +24,7 @@ class MainActivity : FlutterActivity() {
     private var geoImports: NativeRequests? = null
     private var configRequests: NativeRequests? = null
     private var apps: MethodChannel? = null
+    private var clipboard: MethodChannel? = null
     private var channel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -34,6 +39,28 @@ class MainActivity : FlutterActivity() {
         configRequests = wireGuard
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         val context = applicationContext
+        clipboard = MethodChannel(messenger, "velum/private_clipboard").apply {
+            setMethodCallHandler { call, result ->
+                val url = call.arguments as? String
+                when {
+                    call.method != "copy" -> result.notImplemented()
+                    url == null || !hasWindowFocus() || url.length > 8192 ||
+                        !url.startsWith("https://", ignoreCase = true) ||
+                        url.any { it.isISOControl() } -> result.success(false)
+                    else -> try {
+                        val clip = ClipData.newPlainText("Velum", url)
+                        clip.description.extras = PersistableBundle().apply {
+                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        }
+                        context.getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(clip)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.error("unavailable", null, null)
+                    }
+                }
+            }
+        }
         updates = UpdateChannel(this, messenger) {
             pending == null && VelumVpnService.readyForUpdate()
         }
@@ -210,6 +237,8 @@ class MainActivity : FlutterActivity() {
         geoImports = null
         apps?.setMethodCallHandler(null)
         apps = null
+        clipboard?.setMethodCallHandler(null)
+        clipboard = null
         channel?.setMethodCallHandler(null)
         channel = null
         super.cleanUpFlutterEngine(flutterEngine)
