@@ -632,7 +632,17 @@ func coreRequest(parent context.Context, address, secret, path string, target an
 	if response.StatusCode != 200 {
 		return errors.New("Ядро не подтвердило доступность сервера")
 	}
-	return json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(target)
+	// A valid JSON prefix alone must not confirm a successful measurement.
+	body := &io.LimitedReader{R: response.Body, N: (4 << 20) + 1}
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	if decoder.Decode(&extra) != io.EOF || body.N == 0 {
+		return errors.New("Некорректный ответ API ядра")
+	}
+	return nil
 }
 func (s *service) refreshStats() { s.refreshStatsContext(context.Background()) }
 func (s *service) refreshStatsContext(ctx context.Context) {
@@ -938,6 +948,9 @@ func probeContext(parent context.Context, uri string) map[string]any {
 	}
 	if out["type"] == "hysteria2" {
 		return map[string]any{"ok": false, "error": "TCP-проверка неприменима к UDP-протоколу Hysteria 2; используйте проверку соединения", "kind": "tcp", "latencyMs": nil}
+	}
+	if out["xhttp_network"] == "udp" {
+		return map[string]any{"ok": false, "error": "TCP-проверка неприменима к XHTTP через HTTP/3 (UDP); используйте проверку соединения", "kind": "tcp", "latencyMs": nil}
 	}
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
