@@ -157,6 +157,7 @@ void main() {
     expect(client.running, isTrue);
     expect(client.verified, isFalse);
     expect(sent!['uri'], profiles.split('\n').last);
+    expect(sent!['profileSource'], 'local');
     expect(sent!['settings']['mode'], 'tun');
     expect(sent!['settings']['mtu'], 1350);
     expect(sent!['settings']['ipv6'], false);
@@ -225,9 +226,17 @@ void main() {
       contains('Android не разрешил'),
       reason: 'a background poll must not hide a permission error',
     );
-    connect = (_) => jsonEncode(running);
+    connect = (body) {
+      expect(body['uri'], profiles.split('\n').first);
+      return jsonEncode({
+        ...running,
+        'activeProfile': client.profiles.first.fingerprint,
+        'activeSource': 'local',
+      });
+    };
     await client.toggle();
     expect(client.running, isTrue);
+    expect(client.activeProfileMismatch, isFalse);
     expect(client.message, isEmpty);
     await client.refresh();
     expect(client.running, isFalse);
@@ -381,6 +390,10 @@ void main() {
     expect(client.message, 'Некорректный ответ службы VPN.');
     expect(client.running, isFalse);
     connect = (_) => '{"state":"running","uptimeSeconds":"bad"}';
+    await client.toggle();
+    expect(client.message, 'Некорректный ответ службы VPN.');
+    expect(client.running, isFalse);
+    connect = (_) => jsonEncode({...running, 'activeSource': 'invalid-source'});
     await client.toggle();
     expect(client.message, 'Некорректный ответ службы VPN.');
     expect(client.running, isFalse);

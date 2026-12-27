@@ -519,9 +519,12 @@ class VelumClient extends ChangeNotifier {
   bool? _pendingProxyPreference;
   bool? _vpnRequested;
   String? _pendingAndroidProfile;
-  // Android hashes only the URI. Different feeds can share that URI while
-  // authorizing different routes. A null source denotes a personal profile.
-  ({String fingerprint, String? source, bool known})? _androidOwner;
+  // Two providers may use the same URI under different policies. Keep the
+  // active marker in the service's accepted request, never in the backup.
+  ({String fingerprint, String? source})? _androidOwner;
+  static String _sourceMarker(String? id) => id == null
+      ? 'local'
+      : crypto.sha256.convert(utf8.encode(id)).toString().substring(0, 16);
   bool _recoveryPending = true;
   String? _lastProxyAttempt;
   String _proxyError = '';
@@ -587,8 +590,7 @@ class VelumClient extends ChangeNotifier {
   bool _matchesActive(Profile profile) {
     final owner = _androidOwner;
     return profile.fingerprint == activeProfile &&
-        (owner == null ||
-            owner.known && profile.subscriptionId == owner.source);
+        (owner == null || _sourceMarker(profile.subscriptionId) == owner.source);
   }
 
   bool isActiveSubscription(String id) {
@@ -597,7 +599,7 @@ class VelumClient extends ChangeNotifier {
     if (owner == null) {
       return profiles.elementAtOrNull(selected)?.subscriptionId == id;
     }
-    if (owner.known) return owner.source == id;
+    if (owner.source != null) return owner.source == _sourceMarker(id);
     return profiles.any(
       (p) => p.subscriptionId == id && p.fingerprint == owner.fingerprint,
     );
@@ -610,11 +612,17 @@ class VelumClient extends ChangeNotifier {
       return;
     }
     if ((!running && !connecting) || activeProfile.isEmpty) return;
+    final reported = status['activeSource'];
+    if (reported is String && reported.isNotEmpty) {
+      _androidOwner = (fingerprint: activeProfile, source: reported);
+      return;
+    }
+    // Older accepted requests do not carry the source marker. A successful
+    // explicit switch can still resolve an ambiguous session in this process.
     if (accepted != null && accepted.fingerprint == activeProfile) {
       _androidOwner = (
         fingerprint: activeProfile,
-        source: accepted.subscriptionId,
-        known: true,
+        source: _sourceMarker(accepted.subscriptionId),
       );
       return;
     }
@@ -626,8 +634,7 @@ class VelumClient extends ChangeNotifier {
     };
     _androidOwner = (
       fingerprint: activeProfile,
-      source: sources.length == 1 ? sources.single : null,
-      known: sources.length == 1,
+      source: sources.length == 1 ? _sourceMarker(sources.single) : null,
     );
   }
 
@@ -654,16 +661,7 @@ class VelumClient extends ChangeNotifier {
         if (bytes.length > 4 * maxImportBytes) {
           throw const FormatException('Файл профилей слишком большой.');
         }
-        final raw = jsonDecode(utf8.decode(bytes));
-        final document = _validatedDocument(raw);
-        final savedOwner = androidVpn ? raw['androidOwner'] : null;
-        if (savedOwner case {
-          'fingerprint': final String fingerprint,
-          'source': final String? source,
-          'known': final bool known,
-        }) {
-          _androidOwner = (fingerprint: fingerprint, source: source, known: known);
-        }
+        final document = _validatedDocument(jsonDecode(utf8.decode(bytes)));
         _applyDocument(document);
         if (document['migrated'] == true) {
           final original = File('${directory.path}/profiles.v1.backup.json');
@@ -2169,16 +2167,7 @@ class VelumClient extends ChangeNotifier {
     await _prepareDirectory();
     final tmp = File('${_file.path}.${Random.secure().nextInt(1 << 32)}.tmp');
     try {
-      final local = document ?? _document();
-      // Attach only to an existing local write, never to a portable backup.
-      if (_androidOwner case final owner?) {
-        local['androidOwner'] = {
-          'fingerprint': owner.fingerprint,
-          'source': owner.source,
-          'known': owner.known,
-        };
-      }
-      final bytes = utf8.encode(jsonEncode(local));
+      final bytes = utf8.encode(jsonEncode(document ?? _document()));
       if (bytes.length > 4 * maxImportBytes) {
         throw const FormatException(
           'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.',
@@ -2836,6 +2825,7 @@ class VelumClient extends ChangeNotifier {
     if (state != data['state'] ||
         mode != (data['mode'] ?? '') ||
         status['activeProfile'] != data['activeProfile'] ||
+        status['activeSource'] != data['activeSource'] ||
         status['connectedAt'] != data['connectedAt'] ||
         status['serviceMode'] != data['serviceMode'] ||
         (oldUptime is int && newUptime is int && newUptime < oldUptime)) {
@@ -2850,6 +2840,7 @@ class VelumClient extends ChangeNotifier {
     if (androidVpn &&
         (state != data['state'] ||
             activeProfile != (data['activeProfile'] ?? '') ||
+            status['activeSource'] != data['activeSource'] ||
             (data['error'] as String? ?? '').isNotEmpty ||
             message != _androidActionError)) {
       _androidActionError = '';
@@ -3238,7 +3229,7 @@ class VelumClient extends ChangeNotifier {
           // Never send a different profile under an earlier policy snapshot.
           if (indexOf(target) < 0 ||
               profiles[indexOf(target)].uri != target.uri ||
-              (candidate == null && profiles[selected].id != target.id) ||
+              (candidate == null && indexOf(target) != selected) ||
               _subscription(target.subscriptionId)?.approvedRouting != provider) {
             throw const FormatException('Сервер или правила изменились. Повторите подключение.');
           }
@@ -3257,6 +3248,13 @@ class VelumClient extends ChangeNotifier {
           data,
           accepted: (data['error'] as String? ?? '').isEmpty ? target : null,
         );
+        if (androidVpn &&
+            target != null &&
+            (running || _androidRouteRetry) &&
+            activeProfile.isNotEmpty &&
+            !_matchesActive(target)) {
+          throw const FormatException('Служба не подтвердила смену сервера.');
+        }
         if (policy != null) {
           if (_closing ||
               (!running && !_androidRouteRetry) ||
@@ -3285,29 +3283,8 @@ class VelumClient extends ChangeNotifier {
             );
           }
         }
-        // An initial connect has no selection write. Persist its owner even
-        // when a previous session used this URI under a different source.
-        if (androidVpn &&
-            target != null &&
-            candidate == null &&
-            policy == null &&
-            (running || _androidRouteRetry) &&
-            _matchesActive(target)) {
-          try {
-            await _queueWrite(() => _save());
-          } catch (_) {
-            throw const FormatException(
-              'VPN подключён. Не удалось сохранить источник сервера.',
-            );
-          }
-        }
         // Preserve the current selection until the daemon accepts the replacement.
         if (candidate != null && running) {
-          if (androidVpn &&
-              activeProfile.isNotEmpty &&
-              candidate.fingerprint != activeProfile) {
-            throw const FormatException('Служба не подтвердила смену сервера.');
-          }
           final index = indexOf(candidate);
           if (index < 0) {
             throw const FormatException(
@@ -3382,6 +3359,8 @@ class VelumClient extends ChangeNotifier {
     }
     return {
       'uri': profile.uri,
+      if (androidVpn && !profile.wireGuard)
+        'profileSource': _sourceMarker(profile.subscriptionId),
       'exclusions': direct,
       'settings': {
         for (final key in _networkKeys) key: network[key],

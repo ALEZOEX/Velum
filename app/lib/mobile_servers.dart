@@ -1579,10 +1579,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     );
   }
 
-  bool isActive(Subscription sub) =>
-      client.running &&
-      client.profiles.isNotEmpty &&
-      client.profiles[client.selected].subscriptionId == sub.id;
+  bool isActive(Subscription sub) => client.isActiveSubscription(sub.id);
 
   Future<void> remove(BuildContext context, Subscription sub) async {
     final confirmed = await confirmRemoval(

@@ -22,6 +22,8 @@ void main() {
     addTearDown(() => path.delete(recursive: true));
     final connects = <String>[];
     var reject = false;
+    var acknowledgePrevious = false;
+    String? acceptedSource;
     var state = 'disconnected';
     final fingerprint = const Profile(_same, 'Node').fingerprint;
     VelumClient open() {
@@ -31,7 +33,12 @@ void main() {
           if (method == 'connect') {
             expect(body!['uri'], _same);
             if (reject) throw const FormatException('Rejected');
-            connects.add(body['settings']['routeMode'] as String);
+            final source = body['profileSource'] as String;
+            expect(source, matches(RegExp(r'^[a-f0-9]{16}$')));
+            if (!acknowledgePrevious) {
+              connects.add(body['settings']['routeMode'] as String);
+              acceptedSource = source;
+            }
             state = 'running';
           }
           return {
@@ -39,6 +46,7 @@ void main() {
             'mode': 'tun',
             'serviceMode': 'android',
             if (state != 'disconnected') 'activeProfile': fingerprint,
+            if (state != 'disconnected') 'activeSource': acceptedSource,
           };
         },
       );
@@ -70,6 +78,11 @@ void main() {
     await client.select(1);
     await client.reconnect();
     expect(connects, ['rules']);
+    final previous = acceptedSource!;
+    expect(
+      await File('${path.path}/profiles.json').readAsString(),
+      isNot(contains(previous)),
+    );
     expect(client.activeProfileMismatch, isFalse);
     await serve(_b, _other, () => client.updateSubscription(b));
     expect(client.profiles[client.selected].subscriptionId, a);
@@ -93,8 +106,16 @@ void main() {
     expect(client.activeProfileMismatch, isTrue);
     expect(client.isActiveSubscription(b), isTrue);
     reject = false;
+    // The returned URI alone must not confirm a different provider's rules.
+    acknowledgePrevious = true;
+    await client.activateProfile(0);
+    expect(client.activeProfileMismatch, isTrue);
+    expect(client.isActiveSubscription(b), isTrue);
+    expect(client.message, contains('не подтвердила смену сервера'));
+    acknowledgePrevious = false;
     await client.activateProfile(0);
     expect(connects, ['rules', 'global']);
+    expect(acceptedSource, isNot(previous));
     expect(client.activeProfileMismatch, isFalse);
     expect(client.isActiveSubscription(a), isTrue);
     await client.removeSubscription(b);

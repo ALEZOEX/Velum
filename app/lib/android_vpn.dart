@@ -7,6 +7,7 @@ import 'client.dart';
 
 const _vpn = MethodChannel('app.velum/vpn');
 const _apps = MethodChannel('app.velum/apps');
+final _sourceMarker = RegExp(r'^(?:local|[0-9a-f]{16})$');
 const _states = {
   'disconnected',
   'connecting',
@@ -109,6 +110,9 @@ Future<Map<String, dynamic>> _request(
           data['mode'] is String? &&
           data['error'] is String? &&
           data['activeProfile'] is String? &&
+          (!data.containsKey('activeSource') ||
+              (data['activeSource'] is String &&
+                  _sourceMarker.hasMatch(data['activeSource'] as String))) &&
           data['uptimeSeconds'] is int? &&
           data['uploadTotal'] is int? &&
           data['downloadTotal'] is int?) {
