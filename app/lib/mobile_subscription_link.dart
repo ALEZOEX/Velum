@@ -36,7 +36,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   late final AppLifecycleListener lifecycle;
   final input = TextEditingController();
   SubscriptionReview? review;
-  Object? request;
+  SubscriptionCheck? request;
   bool editing = false;
   bool saving = false;
   bool revealed = false;
@@ -92,6 +92,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   }
 
   void invalidate() {
+    request?.cancel();
     request = null;
     review?.discard();
     review = null;
@@ -107,6 +108,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
 
   @override
   void dispose() {
+    request?.cancel();
     review?.discard();
     input.dispose();
     lifecycle.dispose();
@@ -126,7 +128,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
         review != null) {
       return;
     }
-    final token = Object();
+    final token = SubscriptionCheck();
     FocusScope.of(context).unfocus();
     setState(() {
       request = token;
@@ -138,6 +140,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
       result = await widget.client.previewSubscriptionReplacement(
         widget.sub,
         input.text.trim(),
+        check: token,
       );
     } catch (_) {
       // Neither transport nor parser errors are safe to display.
@@ -204,7 +207,14 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<void>(
+    onPopInvokedWithResult: (popped, _) {
+      if (popped) request?.cancel();
+    },
+    child: _dialog(context),
+  );
+
+  Widget _dialog(BuildContext context) {
     final visible = available && current;
     return AlertDialog(
       insetPadding: const EdgeInsets.all(16),
