@@ -20,6 +20,8 @@ class _Client extends Fake implements VelumClient {
   @override
   final bool androidVpn;
   @override
+  bool get supportsSubscriptionRouting => androidVpn;
+  @override
   final profiles = <Profile>[];
   @override
   String get lastImportSummary => '';

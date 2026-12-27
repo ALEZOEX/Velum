@@ -10,9 +10,12 @@ final _input = find.byKey(const ValueKey('arena-import-input'));
 const _label = 'Полный список Xray';
 
 class _Client extends Fake implements VelumClient {
-  _Client(this.androidVpn);
+  _Client(this.androidVpn, {required this.sourceAware});
+  final bool sourceAware;
   @override
   final bool androidVpn;
+  @override
+  bool get supportsSubscriptionRouting => androidVpn || sourceAware;
   @override
   final subscriptions = <Subscription>[];
   @override
@@ -42,8 +45,12 @@ Future<void> _tap(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
-Future<_Client> _preview(WidgetTester tester, {bool android = true}) async {
-  final client = _Client(android);
+Future<_Client> _preview(
+  WidgetTester tester, {
+  bool android = true,
+  bool sourceAware = false,
+}) async {
+  final client = _Client(android, sourceAware: sourceAware);
   await tester.binding.setSurfaceSize(const Size(360, 640));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
@@ -74,6 +81,11 @@ void main() {
   ) async {
     final client = await _preview(tester, android: false);
     expect(find.textContaining('проверим расширенный'), findsOneWidget);
+    expect(
+      find.textContaining('DNS и маршруты останутся вашими'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('с вашего согласия'), findsNothing);
     await _tap(tester, 'Запрашивать только исходную ссылку');
     expect(find.text('Только исходная ссылка'), findsOneWidget);
     expect(client.imports, isEmpty);
@@ -81,6 +93,19 @@ void main() {
     expect(client.imports, [(_source, null, false)]);
   });
 
+  testWidgets('capable desktop explains geodata and separate rules consent', (
+    tester,
+  ) async {
+    final client = await _preview(tester, android: false, sourceAware: true);
+    expect(find.textContaining('загрузим недостающие геобазы'), findsOneWidget);
+    expect(find.textContaining('с вашего согласия'), findsOneWidget);
+    await _tap(tester, _label);
+    expect(find.textContaining('format=xray'), findsOneWidget);
+    expect(find.textContaining('с вашего согласия'), findsOneWidget);
+    expect(client.imports, isEmpty);
+    await _tap(tester, 'Добавить провайдера');
+    expect(client.imports, [(_source, null, true)]);
+  });
 
   testWidgets('reimport shows saved Xray and sends an explicit opt-out', (
     tester,
@@ -104,7 +129,6 @@ void main() {
     await _tap(tester, 'Добавить провайдера');
     expect(client.imports.single.$3, isFalse);
   });
-
 
   testWidgets(
     'primary action stays in view on a compact phone without scrolling',
@@ -152,7 +176,9 @@ void main() {
     expect(client.imports, [(_other, null, null)]);
   });
 
-  testWidgets('a saved opt-out can be reset only by the explicit button', (tester) async {
+  testWidgets('a saved opt-out can be reset only by the explicit button', (
+    tester,
+  ) async {
     final client = await _preview(tester);
     client.subscriptions.add(
       Subscription(
