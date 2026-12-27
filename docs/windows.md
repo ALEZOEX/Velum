@@ -291,9 +291,16 @@ The connection screen reports four separate values:
 - active connection mode
 - selected server and measured latency
 
-`Подключено` is shown only after the daemon reports `state: running`. A TUN
-initialization failure is returned as an API error, never as a successful
-connection.
+With a running daemon and core the GUI displays `Ядро запущено`.
+`Соединение проверено` requires a successful HTTPS check of the current
+session and expires after 60 seconds. A pending attempt can be cancelled
+even if the local profile list is empty. TUN initialization failures are API
+errors. An active listener alone does not establish internet access.
+
+For [source-specific rules](adr/0009-subscription-policy.md) update both the
+desktop application and the installed service. The GUI checks the provider
+and rule digest reported by the running service. A server URI alone cannot
+identify which provider supplied the active policy.
 
 ## Verification status
 

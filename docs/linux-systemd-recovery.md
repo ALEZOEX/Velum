@@ -58,6 +58,28 @@ file and serial log in `$work`. If Xray is unavailable, omit `make xray` and
 `--xray bin/xray`. That run switches between two VLESS Vision endpoints and
 reports `"xray": false`.
 
+## Packaged Polkit and reboot tests
+
+The following commands require the same verified Debian guest image
+(`IMAGE`), release archive (`PACKAGE`) and a private empty directory
+(`WORK`). Supply a directory containing the pinned `pkexec.deb` in
+`POLKIT` and the nftables packages described below in `NFT`.
+The wrapper checks package hashes before boot. Run each command as an
+ordinary user on a machine with KVM access.
+
+```sh
+python3 -IB scripts/test-linux-systemd-vm.py --image "$IMAGE" \
+  --polkit-package "$PACKAGE" --polkit-debs "$POLKIT" --log "$WORK/polkit.serial"
+python3 -IB scripts/test-linux-systemd-vm.py --image "$IMAGE" \
+  --guard-package "$PACKAGE" --nft-debs "$NFT" --guard-reboot --log "$WORK/reboot.serial"
+```
+
+The text agent exercises the packaged installer and helper, including
+refusal when no agent can authenticate. A desktop prompt still needs a
+graphical session. The reboot test requires two distinct guest boot IDs.
+It distinguishes persistence after a killed daemon from loss of the filter
+on a new boot. A foreign table must survive the reactivation attempt.
+
 ## What runs inside the guest
 
 The fixture requires QEMU/KVM virtualization, an explicit disposable marker
