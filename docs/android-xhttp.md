@@ -130,9 +130,15 @@ python3 -IB scripts/test-android-signed-xhttp.py --disposable --preview 7 \
 `.routes` в начале должен быть пустым. Понадобятся NDK проекта,
 эмулируемый HSPA, Wi-Fi и доступ к таблицам TCP из Android shell.
 До установки приложения подготовьте обе сети внутри этого стенда.
+Для исходной проверки связи с HSPA и Wi-Fi нужен и второй локальный
+сервер. Оставьте его запущенным до завершения подготовки, дождитесь
+его строки `READY`. Остановите оба сервера при выходе из стенда.
 В `preview` укажите номер проверяемой сборки.
 
 ```bash
+python3 -uIB scripts/test-android-peer.py --nonce velum-android-test &
+peer_pid=$!
+# После READY
 python3 -IB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_uplinks"](disposable_local=True)'
 python3 -IB scripts/test-android-signed-xhttp.py --disposable --preview "$preview" \
   --previous "$alpha5" --apk "$candidate" --xhttp "$lab/profiles.json" \
