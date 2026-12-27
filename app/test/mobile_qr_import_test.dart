@@ -20,6 +20,7 @@ class _Client extends Fake implements VelumClient {
     String? title,
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     imports.add(text);
     if (fail) throw FormatException('sensitive: $text');

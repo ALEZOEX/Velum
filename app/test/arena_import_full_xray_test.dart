@@ -19,6 +19,7 @@ class _Client extends Fake implements VelumClient {
   @override
   String get lastImportSummary => '';
   final imports = <(String, String?, bool?)>[];
+  bool resetRequested = false;
 
   @override
   Future<void> importText(
@@ -26,7 +27,9 @@ class _Client extends Fake implements VelumClient {
     String? title,
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
+    resetRequested = resetSourceFormat;
     imports.add((text, userAgent, fullXray));
   }
 }
@@ -133,6 +136,26 @@ void main() {
     );
     await _tap(tester, 'Добавить провайдера');
     expect(client.imports, [(_other, null, null)]);
+  });
+
+  testWidgets('a saved opt-out can be reset only by the explicit button', (tester) async {
+    final client = await _preview(tester);
+    client.subscriptions.add(
+      Subscription(
+        id: 'sub-${stableId(_other)}',
+        url: _other,
+        title: 'Saved',
+        originalOnly: true,
+      ),
+    );
+    await tester.enterText(_input, _other);
+    await tester.pumpAndSettle();
+    expect(find.text('Только исходная ссылка'), findsOneWidget);
+    await _tap(tester, 'Включить поиск расширенного списка');
+    expect(find.text('Только исходная ссылка'), findsNothing);
+    await _tap(tester, 'Добавить провайдера');
+    expect(client.imports, [(_other, null, null)]);
+    expect(client.resetRequested, isTrue);
   });
 
   testWidgets('local keys have no Xray option', (tester) async {

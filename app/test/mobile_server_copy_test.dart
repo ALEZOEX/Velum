@@ -33,6 +33,7 @@ class _Client extends VelumClient {
     String? title,
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     imports++;
     if (failImport) throw FormatException(text);

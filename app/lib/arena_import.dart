@@ -42,6 +42,7 @@ class _ArenaImportState extends State<ArenaImport> {
   String? userAgent;
   bool fromFile = false;
   bool? fullXray;
+  bool resetSourceFormat = false;
 
   String draft = '';
   ImportPreview? preview;
@@ -79,6 +80,7 @@ class _ArenaImportState extends State<ArenaImport> {
       userAgent = null;
       fromFile = file;
       fullXray = null;
+      resetSourceFormat = false;
       draft = secret ? '' : value;
       preview = null;
     });
@@ -289,6 +291,7 @@ class _ArenaImportState extends State<ArenaImport> {
           title: title,
           userAgent: agent,
           fullXray: fullXray,
+          resetSourceFormat: resetSourceFormat && fullXray == null,
         );
       }
       if (!mounted) return;
@@ -691,7 +694,10 @@ class _ArenaImportState extends State<ArenaImport> {
                 TextButton(
                   onPressed: busy
                       ? null
-                      : () => setState(() => fullXray = fullXray == null ? false : null),
+                      : () => setState(() {
+                          resetSourceFormat = fullXray == false;
+                          fullXray = resetSourceFormat ? null : false;
+                        }),
                   child: Text(fullXray == null
                       ? 'Запрашивать только исходную ссылку'
                       : 'Включить поиск расширенного списка'),

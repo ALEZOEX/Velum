@@ -120,6 +120,19 @@ void main() {
     expect(client.subscriptions.single.originalOnly, isTrue);
     expect(client.profiles, hasLength(4));
   });
+  test('pasting again respects opt-out until the explicit discovery action', () async {
+    await add(xray: false);
+    await add();
+    expect(calls, ['compact', 'compact']);
+    await run(() => client.importText(url, resetSourceFormat: true));
+    expect(calls, ['compact', 'compact', 'compact', 'full']);
+    expect(client.subscriptions.single.originalOnly, isFalse);
+    expect(client.subscriptions.single.fullXray, isTrue);
+    expect(client.profiles, hasLength(rows.length));
+    calls.clear();
+    await run(() => client.importText(url, resetSourceFormat: true));
+    expect(calls, ['compact', 'full']);
+  });
   test('query strings and custom identities are never rewritten', () async {
     url = '$subscriptionTestUrl?token=redacted';
     await add();

@@ -792,6 +792,7 @@ class VelumClient extends ChangeNotifier {
     String? title,
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     lastImportSummary = '';
     if (utf8.encode(text).length > maxImportBytes) {
@@ -807,6 +808,9 @@ class VelumClient extends ChangeNotifier {
       if (agentError != null) throw FormatException(agentError);
       final id = 'sub-${stableId(payload)}';
       final existing = subscriptions.where((s) => s.id == id).firstOrNull;
+      // Re-importing through a QR code or a file must preserve an existing
+      // opt-out. Only the explicit "enable discovery" action clears it.
+      final reset = androidVpn && resetSourceFormat && fullXray == null;
       final initial =
           existing ??
           Subscription(
@@ -817,8 +821,8 @@ class VelumClient extends ChangeNotifier {
       final fetched = await _fetchSubscription(
         initial.copyWith(
           userAgent: userAgent,
-          fullXray: fullXray,
-          originalOnly: fullXray == null ? null : !fullXray,
+          fullXray: reset ? false : fullXray,
+          originalOnly: reset ? false : fullXray == null ? null : !fullXray,
         ),
         discover: fullXray == null,
       );

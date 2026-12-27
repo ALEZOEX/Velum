@@ -30,6 +30,7 @@ class _Client extends Fake implements VelumClient {
     String? title,
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     imported.add(text);
   }
