@@ -128,6 +128,83 @@ class _ArenaLogsState extends State<ArenaLogs> {
     ],
   );
 
+  // Keep the output visible when controls wrap in short desktop windows.
+  Widget _controls(int count, double maxHeight) => ConstrainedBox(
+    constraints: BoxConstraints(maxHeight: maxHeight),
+    child: SingleChildScrollView(
+      primary: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              Wrap(
+                children: [
+                  TextButton(
+                    onPressed: () => setState(() => config = false),
+                    style: TextButton.styleFrom(
+                      backgroundColor: !config
+                          ? const Color(0x8c9333ea)
+                          : Colors.transparent,
+                    ),
+                    child: const Text(
+                      'Журнал sing-box',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() => config = true),
+                    style: TextButton.styleFrom(
+                      backgroundColor: config
+                          ? const Color(0x8c9333ea)
+                          : Colors.transparent,
+                    ),
+                    child: const Text(
+                      'settings.json',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton.icon(
+                    onPressed: () => config
+                        ? Clipboard.setData(ClipboardData(text: settings))
+                        : widget.client.clearLocalLogs(),
+                    icon: ArenaGlyph(config ? 'Copy' : 'Trash2', size: 14),
+                    label: Text(
+                      config ? 'Копировать' : 'Очистить',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Закрыть журнал',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const ArenaGlyph('X'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const Divider(),
+          const SizedBox(height: 12),
+          if (!config) ...[_filters(count), const SizedBox(height: 8)],
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
     bindings: {
@@ -158,110 +235,46 @@ class _ArenaLogsState extends State<ArenaLogs> {
         ),
         child: Padding(
           padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                spacing: 12,
-                runSpacing: 8,
-                children: [
-                  Wrap(
-                    children: [
-                      TextButton(
-                        onPressed: () => setState(() => config = false),
-                        style: TextButton.styleFrom(
-                          backgroundColor: !config
-                              ? const Color(0x8c9333ea)
-                              : Colors.transparent,
-                        ),
-                        child: const Text(
-                          'Журнал sing-box',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
+          child: LayoutBuilder(
+            builder: (context, bounds) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _controls(lines.length, bounds.maxHeight * .65),
+                Flexible(
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 320),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0x8c000000),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: .1),
                       ),
-                      TextButton(
-                        onPressed: () => setState(() => config = true),
-                        style: TextButton.styleFrom(
-                          backgroundColor: config
-                              ? const Color(0x8c9333ea)
-                              : Colors.transparent,
-                        ),
-                        child: const Text(
-                          'settings.json',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextButton.icon(
-                        onPressed: () => config
-                            ? Clipboard.setData(ClipboardData(text: settings))
-                            : widget.client.clearLocalLogs(),
-                        icon: ArenaGlyph(config ? 'Copy' : 'Trash2', size: 14),
-                        label: Text(
-                          config ? 'Копировать' : 'Очистить',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Закрыть журнал',
-                        onPressed: () => Navigator.pop(context),
-                        icon: const ArenaGlyph('X'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const Divider(),
-              const SizedBox(height: 12),
-              if (!config) ...[
-                _filters(lines.length),
-                const SizedBox(height: 8),
-              ],
-              Flexible(
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 320),
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0x8c000000),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: .1),
                     ),
-                  ),
-                  child: SingleChildScrollView(
-                    controller: scroll,
-                    child: SelectableText(
-                      config
-                          ? settings
-                          : widget.client.logs.isEmpty
-                          ? 'Журнал пуст — включите соединение или проверку пинга'
-                          : lines.isEmpty
-                          ? 'Нет подходящих записей'
-                          : lines.join('\n'),
-                      style: TextStyle(
-                        fontFamily: 'ArenaMono',
-                        fontSize: 12,
-                        color: config
-                            ? const Color(0xffd9f99d)
-                            : const Color(0xffe9d5ff),
+                    child: SingleChildScrollView(
+                      controller: scroll,
+                      child: SelectableText(
+                        config
+                            ? settings
+                            : widget.client.logs.isEmpty
+                            ? 'Журнал пуст — включите соединение или проверку пинга'
+                            : lines.isEmpty
+                            ? 'Нет подходящих записей'
+                            : lines.join('\n'),
+                        style: TextStyle(
+                          fontFamily: 'ArenaMono',
+                          fontSize: 12,
+                          color: config
+                              ? const Color(0xffd9f99d)
+                              : const Color(0xffe9d5ff),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
