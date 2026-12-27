@@ -30,24 +30,24 @@ OTHER_PRESETS = {
 }
 
 
-def choose_preset():
+def choose_preset(title=PRESET):
     tap(ui('Готовые режимы', 'Действия с профилем', unique=True))
     # Start gestures inside the bottom sheet even when it occupies only
     # part of the display. Flutter may omit off-screen rows from the tree.
     swipes = 0
     for nodes in CATALOG['SUBSCRIPTION']['app_screens']():
-        matches = [node for node in nodes if LAB['label'](node) == PRESET]
+        matches = [node for node in nodes if LAB['label'](node) == title]
         if matches:
-            require(len(matches) == 1, 'Ambiguous five-game preset')
+            require(len(matches) == 1, 'Ambiguous Geo preset')
             tap(matches[0])
             return
         rows = [node for node in nodes if LAB['label'](node) in OTHER_PRESETS]
         if rows:
-            require(swipes < 6, 'Five-game preset not found after scrolling')
+            require(swipes < 6, 'Geo preset not found after scrolling')
             x, y = max(map(LAB['control_center'], rows), key=lambda point: point[1])
             shell(f'input swipe {x} {y} {x} {y // 2} 400')
             swipes += 1
-    raise LAB['Failure']('Timed out waiting for the five-game preset')
+    raise LAB['Failure']('Timed out waiting for the Geo preset')
 
 
 def open_geo():
