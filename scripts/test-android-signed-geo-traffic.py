@@ -62,13 +62,13 @@ class DirectHandler(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def direct_sink(accepted=None):
+def direct_sink(accepted=None, *, address=RU):
     PREP['PEER']['isolation']()
     routes = json.loads(subprocess.check_output(
-        ['ip', '-j', 'route', 'get', RU], timeout=5, stderr=subprocess.DEVNULL))
+        ['ip', '-j', 'route', 'get', address], timeout=5, stderr=subprocess.DEVNULL))
     require(len(routes) == 1 and routes[0].get('type') == 'local' and routes[0].get('dev') == 'lo',
             'Expected the synthetic RU local route on isolated lo')
-    with ROUTES['DirectServer']((RU, PORT), DirectHandler) as server:
+    with ROUTES['DirectServer']((address, PORT), DirectHandler) as server:
         server.marker = secrets.token_hex(16).encode() + b':'
         server.accepted = accepted
         thread = threading.Thread(target=server.serve_forever, args=(0.1,))
