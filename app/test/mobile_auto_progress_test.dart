@@ -71,8 +71,9 @@ void main() {
                   client: client,
                   connect: (host, port) async {
                     dials++;
-                    if (outcome == 'offline')
+                    if (outcome == 'offline') {
                       throw const SocketException('offline');
+                    }
                     return ConnectionTask.fromSocket(
                       Future<Socket>.value(_Socket()),
                       () {},
@@ -105,7 +106,9 @@ void main() {
         } else if (outcome == 'failure') {
           expect(calls, List.filled(6, 'proxyCheck'));
           expect(
-            find.textContaining('HTTPS не прошёл ни один из 6'),
+            find.textContaining(
+              'Проверено 6 из 6 · HTTPS не прошёл · выбор не изменён',
+            ),
             findsOneWidget,
           );
         } else {
@@ -121,7 +124,10 @@ void main() {
             await t.pump(const Duration(seconds: 12));
             await t.pump(const Duration(seconds: 2));
             await t.pumpAndSettle();
-            expect(find.textContaining('Время HTTPS истекло'), findsOneWidget);
+            expect(
+              find.textContaining('Время проверки HTTPS истекло'),
+              findsOneWidget,
+            );
           }
           pending.complete({'latencyMs': 1});
           await t.pumpAndSettle();

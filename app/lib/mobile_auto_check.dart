@@ -91,12 +91,12 @@ class MobileAutoCheck {
 
   String get failure {
     if (timedOut) {
-      return 'Время HTTPS истекло · проверено $_checked из $_total · выбор не изменён';
+      return 'Время проверки HTTPS истекло · проверено $_checked из $_total · выбор не изменён';
     }
     if (_total == 0) {
       return 'После замера TCP нет кандидатов для HTTPS · выбор не изменён';
     }
-    return 'HTTPS не прошёл ни один из $_checked · выбор не изменён';
+    return 'Проверено $_checked из $_total · HTTPS не прошёл · выбор не изменён';
   }
 
   void cancel() {
