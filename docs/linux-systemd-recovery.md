@@ -326,6 +326,54 @@ requires the matching `isolatedGuestTime` value in the guest report.
 Success with that control does not establish leak-free startup with active
 background applications. The ordinary run leaves the service untouched.
 
+## Optional NetworkManager uplink change
+
+Use the verified Debian image, Linux archive, nftables and resolved packages
+above. The extra packages below supply NetworkManager 1.52.1, nmcli and the
+runtime libraries missing from the image. The wrapper checks SHA-256 pins
+from the same signed trixie index. Only the disposable guest extracts them.
+
+```sh
+set -eu
+mkdir "$work/nm-debs"
+while read -r name path; do
+  curl -fsS --proto '=https' --max-filesize 2500000 \
+    "https://deb.debian.org/debian/pool/main/$path" -o "$work/nm-debs/$name.deb"
+done <<'PACKAGES'
+network-manager n/network-manager/network-manager_1.52.1-1_amd64.deb
+libcurl3t64-gnutls c/curl/libcurl3t64-gnutls_8.14.1-2+deb13u7_amd64.deb
+libngtcp2-16 n/ngtcp2/libngtcp2-16_1.11.0-1+deb13u1_amd64.deb
+libngtcp2-crypto-gnutls8 n/ngtcp2/libngtcp2-crypto-gnutls8_1.11.0-1+deb13u1_amd64.deb
+libndp0 libn/libndp/libndp0_1.9-1+b1_amd64.deb
+libnm0 n/network-manager/libnm0_1.52.1-1_amd64.deb
+PACKAGES
+python3 -I scripts/test-linux-systemd-vm.py --image "$work/$image" \
+  --guard-package dist/velum-linux-x64.tar.gz --nft-debs "$work/nft-debs" \
+  --resolved-debs "$work/resolved-debs" --network-manager-debs "$work/nm-debs" \
+  --log "$work/velum-network-manager.log"
+```
+
+The `network-manager` run uses two static Ethernet profiles on separate
+guest veth pairs. NetworkManager supplies DNS to systemd-resolved and leaves
+`velum0` unmanaged. Each profile has IPv4 and IPv6 default routes and a
+different IPv4 DNS server. Fresh A and AAAA queries to the resolved stub
+must first get the primary server's answers and then the WireGuard peer's
+answers with the guard enabled.
+
+With the TUN still selected, nmcli takes down the primary connection and
+activates the replacement. The test checks the new default routes and
+resolver address, removal of the old DNS address and preservation of the
+TUN index. The service stays pinned to its original interface. Lookups must
+reach the TUN and fail while that path is unavailable. After disconnect,
+the guard must still block physical DNS attempts. Only explicit unlock
+allows the replacement server to answer both queries.
+
+The host requires all five stages, `directDNS=0`, `blockedDNS>=2` and
+`restoredDNS>=2`. The counters cover TCP and UDP ports 53 and 853 across
+both uplinks. This scenario checks a controlled profile switch. It leaves
+DHCP, Wi-Fi roaming, suspend, automatic VPN migration and application
+resolver selection untested.
+
 ## Verification record
 
 On 2026-12-20, two hosted guests tested the same archive from `fdb9af6`

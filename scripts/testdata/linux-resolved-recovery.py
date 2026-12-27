@@ -28,6 +28,7 @@ PORT_BASE = 30100
 PROBES = tuple((host, proto, port) for host in (GLOBAL, SPLIT)
                for proto in ('udp', 'tcp') for port in (53, 853))
 ANSWERS = {
+    '198.19.0.2': {1: '192.0.2.44', 28: '2001:db8::44'},
     GLOBAL: {1: '192.0.2.11', 28: '2001:db8::11'},
     SPLIT: {1: '192.0.2.22', 28: '2001:db8::22'},
     WG: {1: '192.0.2.33', 28: '2001:db8::33'},
@@ -135,32 +136,40 @@ def configure(vm, link):
     vm.run('systemd-sysusers', 'systemd-resolve.conf')
     dropin = Path('/run/systemd/resolved.conf.d/99-velum-lab.conf')
     dropin.parent.mkdir(parents=True, exist_ok=True)
-    dropin.write_text(f'[Resolve]\nDNS={GLOBAL}\nFallbackDNS=\nLLMNR=no\nMulticastDNS=no\n'
+    global_dns = GLOBAL if link else ''
+    dropin.write_text(f'[Resolve]\nDNS={global_dns}\nFallbackDNS=\nLLMNR=no\nMulticastDNS=no\n'
                       'DNSSEC=no\nDNSOverTLS=no\nCache=no\nDNSStubListener=yes\n')
     vm.run('systemctl', 'daemon-reload')
     vm.run('systemctl', 'reload', 'dbus.service')
     vm.run('systemctl', 'restart', 'systemd-resolved.service')
+    if link is None:
+        return  # NetworkManager supplies all physical DNS settings.
     vm.run('resolvectl', 'dns', link, SPLIT)
     vm.run('resolvectl', 'domain', link, '~' + CORP)
     vm.run('resolvectl', 'default-route', link, 'no')
 
 
-def check_links(vm, link, tun, *, split=False):
-    def values(command, device):
-        line = vm.run('resolvectl', command, device)
-        name, sep, value = line.partition(':')
-        assert sep and name == f'Link {socket.if_nametoindex(device)} ({device})', line
-        return value.split()
+def link_values(vm, command, device):
+    line = vm.run('resolvectl', command, device)
+    name, sep, value = line.partition(':')
+    assert sep and name == f'Link {socket.if_nametoindex(device)} ({device})', line
+    return value.split()
 
+
+def check_links(vm, link, tun, *, split=False):
     assert vm.run('systemctl', 'is-active', 'systemd-resolved.service') == 'active'
-    assert values('dns', link) == [SPLIT]
-    assert values('domain', link) == ['~' + CORP]
-    assert values('default-route', link) == ['no']
+    assert link_values(vm, 'dns', link) == [SPLIT]
+    assert link_values(vm, 'domain', link) == ['~' + CORP]
+    assert link_values(vm, 'default-route', link) == ['no']
+    check_tun(vm, tun, split=split)
+
+
+def check_tun(vm, tun, *, split=False):
     if tun:
-        assert values('dns', 'velum0') == TUN_DNS
+        assert link_values(vm, 'dns', 'velum0') == TUN_DNS
         domains = ['~.', '~' + CORP] if split else ['~.']
-        assert sorted(values('domain', 'velum0')) == domains
-        assert values('default-route', 'velum0') == ['yes']
+        assert sorted(link_values(vm, 'domain', 'velum0')) == domains
+        assert link_values(vm, 'default-route', 'velum0') == ['yes']
     else:
         assert not vm.TUN.exists()
         for command in ('dns', 'domain', 'default-route'):
@@ -580,11 +589,93 @@ def guarded_split(vm, link, guard, index, *, publish):
     check_split_guard(guard, link, index)
 
 
+def activate_nm(vm, link, dns, old):
+    vm.run('nmcli', '--wait', '20', 'connection', 'up', link)
+    assert vm.run('nmcli', '-g', 'GENERAL.CONNECTION', 'device', 'show', link) == link
+    vm.wait(lambda: link_values(vm, 'dns', link) == [dns]
+            and old not in vm.run('resolvectl', 'dns').split())
+    for family in ('-4', '-6'):
+        route, = json.loads(vm.run('ip', '-j', family, 'route', 'show', 'table', 'main', 'default'))
+        assert route['dev'] == link, route
+
+
+def network_manager(vm, lab, bundle):
+    # test_resolved has checked the disposable image, read-only seed and loopback-only namespace.
+    lab.setup(vm, managed=True)
+    for deb in sorted((ROOT / 'nm-debs').glob('*.deb')):
+        vm.run('dpkg-deb', '-x', deb, '/')
+    Path('/etc/NetworkManager/NetworkManager.conf').write_text(
+        '[main]\nplugins=keyfile\nno-auto-default=*\ndns=systemd-resolved\nrc-manager=unmanaged\n'
+        '[keyfile]\nunmanaged-devices=interface-name:velum0\n')
+    configure(vm, None)
+    vm.run('systemctl', 'start', 'NetworkManager.service')
+    version = vm.run('nmcli', '--version')
+    print('NetworkManager', version, flush=True)
+    primary, replacement = lab.UPLINK, lab.REPLACEMENT
+    for link, net, dns in ((primary, '18', GLOBAL), (replacement, '19', lab.BACKUP_DNS)):
+        vm.run('nmcli', 'device', 'set', link, 'managed', 'yes')
+        vm.run('nmcli', 'connection', 'add', 'type', 'ethernet', 'ifname', link, 'con-name', link,
+               'autoconnect', 'no', 'ipv4.method', 'manual', 'ipv4.addresses', f'198.{net}.0.1/24',
+               'ipv4.gateway', dns, 'ipv4.dns', dns, 'ipv6.method', 'manual',
+               'ipv6.addresses', f'fd00:{net}::1/64', 'ipv6.gateway', f'fd00:{net}::2',
+               'ipv6.may-fail', 'no')
+
+    activate_nm(vm, primary, GLOBAL, lab.BACKUP_DNS)
+    monitors(vm, '{ ' + primary + ', ' + replacement + ' }')
+    RECEIPTS.touch(mode=0o600, exist_ok=False)
+    api, guard, ready = lab.install_service(vm, bundle)
+    results = []
+    with contextlib.ExitStack() as stack:
+        profile = lab.wg_peer(bundle / 'bin/sing-box', stack, vm.wait)
+        lookup(vm, False, GLOBAL)
+        results.append('nm-primary-physical-a-aaaa')
+        assert guard('enable', '--confirm-network-lock', '--interface', primary, '--protocol',
+                     'udp', '--endpoint', GLOBAL, '--port', '51820')['state'] == 'locked'
+        wire = counts(vm)['wire']
+        lab.connect(api, profile, GLOBAL)
+        assert guard('allow-tun')['tunPresent']
+        index = socket.if_nametoindex('velum0')
+        check_split_guard(guard, primary, index)
+        check_tun(vm, True)
+        lookup(vm, False, WG)
+        results.append('nm-locked-wireguard-a-aaaa')
+
+        # The installed service and guard are pinned to primary. Losing that
+        # path must not silently authorize the replacement's DNS or endpoint.
+        vm.run('nmcli', '--wait', '20', 'connection', 'down', primary)
+        activate_nm(vm, replacement, lab.BACKUP_DNS, GLOBAL)
+        check_split_guard(guard, primary, index)
+        check_tun(vm, True)
+        lookup(vm, False, None, blocked='tunnel')
+        no_physical_dns(vm, wire, 'NetworkManager default route and DNS switch')
+        results.append('nm-replacement-uplink-no-direct-dns')
+
+        assert api('disconnect', {})['state'] == 'disconnected'
+        vm.wait(lambda: not vm.TUN.exists() and ready())
+        check_tun(vm, False)
+        check_split_guard(guard, primary, None)
+        before = counts(vm)['attempt']
+        lookup(vm, False, None, blocked='attempt')
+        blocked = counts(vm)['attempt'] - before
+        leaked = no_physical_dns(vm, wire, 'disconnect with replacement DNS')
+        results.append('nm-disconnect-still-locked')
+
+        assert guard('disable')['state'] == 'disabled'
+        lookup(vm, False, lab.BACKUP_DNS)
+        restored = counts(vm)['wire'] - wire
+        assert restored >= 2
+        results.append('nm-unlock-restores-replacement-a-aaaa')
+    return {'mode': 'network-manager', 'passed': results, 'xray': True, 'networkManager': version,
+            'directDNS': leaked, 'blockedDNS': blocked, 'restoredDNS': restored}
+
+
 def test_resolved(vm, bundle):
     vm.require_disposable_vm()
     assert Path(__file__).resolve().parent == ROOT and (bundle / 'bin/xray').is_file()
     os.environ.update(LC_ALL='C', SYSTEMD_COLORS='0')
     lab = SimpleNamespace(**runpy.run_path(str(ROOT / 'guard-qa.py')))
+    if (ROOT / 'nm-debs').is_dir():
+        return network_manager(vm, lab, bundle)
     link = lab.UPLINK
     peer = ('ip', 'netns', 'exec', lab.PEER)
     isolate_time = (ROOT / 'isolate-guest-time').is_file()

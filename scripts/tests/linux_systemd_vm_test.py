@@ -143,14 +143,17 @@ class RecoveryVMTest(unittest.TestCase):
         digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
         args = ['wrapper', '--image', str(image), '--guard-package', str(bundle), '--log', str(self.log),
                 '--nft-debs', str(self.root), '--resolved-debs', str(self.root), flag,
-                '--isolate-guest-time']
+                str(self.root) if flag == '--network-manager-debs' else '--isolate-guest-time']
+        managed = flag == '--network-manager-debs'
+        (self.root / 'network-manager.deb').write_bytes(b'local-fixture')
 
         def fake_process(command, **options):
             if command[0] == 'genisoimage':
                 seed = Path(command[-1])
                 for name in ('probe-unguarded-split', 'split-recovery'):
                     self.assertEqual((seed / name).is_file(), flag == '--' + name)
-                self.assertTrue((seed / 'isolate-guest-time').is_file())
+                self.assertEqual((seed / 'isolate-guest-time').is_file(), not managed)
+                self.assertEqual((seed / 'nm-debs/network-manager.deb').is_file(), managed)
                 for name in ('resolved-qa.py', 'guard-qa.py', 'nft-debs/nftables.deb', 'resolved-debs/systemd-resolved.deb'):
                     self.assertTrue((seed / name).is_file(), name)
             elif command[0] == 'qemu-system-x86_64':
@@ -161,14 +164,37 @@ class RecoveryVMTest(unittest.TestCase):
 
         with (patch('os.geteuid', return_value=1000), patch('sys.argv', args),
               patch.dict(wrapper['NFT_DEBS'], {'nftables': digest}, clear=True),
+              patch.dict(wrapper['NM_DEBS'], {'network-manager': digest}, clear=True),
               patch.dict(wrapper['RESOLVED_DEBS'], {'systemd-resolved': digest}, clear=True),
               patch('subprocess.run', side_effect=fake_process) as fake, redirect_stdout(io.StringIO())):
             wrapper['main']()
             self.assertEqual(fake.call_count, 3)
         with self.assertRaises(SystemExit):
             self.read(self.log, 'resolved-package', True, True)
-        with self.assertRaises(SystemExit):
-            self.read(self.log, proof['mode'], True)
+        if not managed:
+            with self.assertRaises(SystemExit):
+                self.read(self.log, proof['mode'], True)
+
+    def test_network_manager_requires_both_controls_and_no_egress(self):
+        proof = dict(success=True, mode='network-manager', xray=True, passed=wrapper['NM_SCENARIOS'],
+                     directDNS=0, restoredDNS=2, blockedDNS=2)
+        self.run_diagnostic('--network-manager-debs', proof)
+        for change in (dict(passed=proof['passed'][:-1]), dict(mode='resolved-package'),
+                       dict(directDNS=1), dict(directDNS=False), dict(blockedDNS=1),
+                       dict(restoredDNS=1), dict(blockedDNS=None)):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **change}) + '\nGUEST_EXIT:0\n')
+                self.read(self.log, 'network-manager', True)
+
+    def test_network_manager_requires_resolved_and_excludes_other_diagnostics(self):
+        base = ['wrapper', '--image', 'image', '--guard-package', 'bundle', '--log', 'log',
+                '--nft-debs', 'nft', '--network-manager-debs', 'nm']
+        for flag in (None, '--isolate-guest-time', '--split-recovery', '--probe-unguarded-split'):
+            extra = ['--resolved-debs', 'resolved', flag] if flag else []
+            with (self.subTest(flag=flag), patch('sys.argv', base + extra), patch('os.geteuid', return_value=1000),
+                  redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
+                wrapper['main']()
+            self.assertEqual(error.exception.code, 2)
 
     def test_separate_unguarded_probe_only_stages_the_selected_inputs(self):
         proof = dict(success=True, mode='unguarded-split', xray=True, passed=wrapper['SPLIT_PROBE_SCENARIOS'],
@@ -207,6 +233,25 @@ class RecoveryVMTest(unittest.TestCase):
 class ResolvedWireTest(unittest.TestCase):
     LOCKED = dict(state='locked', interface='f2uplink', endpoint='198.18.0.2', protocol='udp', port=51820,
                   tunPresent=True, uplinkPresent=True)
+
+    def test_network_manager_requires_replacement_dns_and_both_default_routes(self):
+        link, dns = guard_guest['REPLACEMENT'], guard_guest['BACKUP_DNS']
+        old = resolved['GLOBAL']
+        vm = Mock()
+        vm.wait.side_effect = lambda ready: self.assertTrue(ready())
+        current = f'Link 8 ({link}): {dns}'
+        route = json.dumps([dict(dev=link)])
+        good = ['', link, current, current, route, route]
+        with patch('socket.if_nametoindex', return_value=8):
+            vm.run.side_effect = good
+            resolved['activate_nm'](vm, link, dns, old)
+            for index, wrong in ((1, 'other'), (2, current.replace(dns, old)), (3, current + ' ' + old),
+                                 (4, '[{"dev":"other"}]'), (5, '[{"dev":"other"}]')):
+                calls = good.copy()
+                calls[index] = wrong
+                vm.run.side_effect = calls
+                with self.subTest(index=index), self.assertRaises(AssertionError):
+                    resolved['activate_nm'](vm, link, dns, old)
 
     def test_split_domain_needs_locked_guard_and_current_tun_before_publish(self):
         trial = resolved['guarded_split']
@@ -646,7 +691,8 @@ class ResolvedWireTest(unittest.TestCase):
                     self.assertTrue(packet.endswith(b'\0\0\x29\x04\xd0' + bytes(6)))
                     self.assertEqual(saved, [host + ' ' + query.hex()])
                     answers.add(resolved['parse_response'](request, packet))
-                self.assertEqual(len(answers), 3)
+                self.assertIn(guard_guest['BACKUP_DNS'], resolved['ANSWERS'])
+                self.assertEqual(len(answers), 4)
 
     def test_no_reply_for_other_names_or_short_queries(self):
         for packet in [b'', bytes(8), b'\x12\x34\x01\0\0\1' + bytes(6) + b'\x20' + b'ab' * 16 + b'\x05other\0\0\1\0\1']:

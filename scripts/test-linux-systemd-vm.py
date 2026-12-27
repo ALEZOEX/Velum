@@ -23,6 +23,22 @@ NFT_DEBS = {
 RESOLVED_DEBS = {
     'systemd-resolved': 'cd8c1bf424def250b2c289859ee4513ddbe8b103b4fa0211dec21fe0d97e5f69',
 }
+# NetworkManager and nmcli runtime libraries absent from the pinned guest.
+NM_DEBS = {
+    'network-manager': '1e1f7aab8916b1346d39c844688409184a589a9e7f8377f9932ad95ebb7aafea',
+    'libcurl3t64-gnutls': '9475c591b338b81859ee6d06bf2a9fbb01b52f184c235afa7f6e7f1652136e55',
+    'libngtcp2-16': '627eec81ebbd48c4e6091f5cd9dc5070b792b7075000eed60ab08c7daa961caf',
+    'libngtcp2-crypto-gnutls8': '2a7f109c0c4db6a800e4661c5e5e34e1f1f83c8162482276183d1ada9da7c96c',
+    'libndp0': '0fb30f4ea50198ead2a49d594b0951c455ac351051cb7dd7d2df5ce3e6d4954d',
+    'libnm0': '6d394ef5bf05c82e10abc5a79c96f9aeb5719601212a9728b43c006e4d4ad146',
+}
+NM_SCENARIOS = [
+    'nm-primary-physical-a-aaaa',
+    'nm-locked-wireguard-a-aaaa',
+    'nm-replacement-uplink-no-direct-dns',
+    'nm-disconnect-still-locked',
+    'nm-unlock-restores-replacement-a-aaaa',
+]
 GUARD_SCENARIOS = [
     'wireguard-enable-http-udp-ipv4-ipv6-dns',
     'lock-survived-cgroup-sigkill-and-restart',
@@ -53,12 +69,12 @@ SPLIT_RECOVERY_SCENARIOS = [
 ]
 
 
-def stage_debs(source, destination, pins):
+def stage_debs(source, destination, pins, *, max_size=2_000_000):
     destination.mkdir()
     for package, digest in pins.items():
         name = package + '.deb'
         path = source / name
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > max_size:
             raise ValueError(f'Expected a regular Debian package {name}')
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
@@ -94,6 +110,10 @@ def read_result(log, mode, xray, isolate_time=False):
             or result.get('xray') is not xray
             or mode in ('resolved-package', 'unguarded-split', 'split-recovery')
             and result.get('isolatedGuestTime') is not isolate_time
+            or mode == 'network-manager' and (
+                result.get('passed') != NM_SCENARIOS
+                or any(type(result.get(key)) is not int for key in ('directDNS', 'restoredDNS', 'blockedDNS'))
+                or result['directDNS'] != 0 or result['restoredDNS'] < 2 or result['blockedDNS'] < 2)
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
             or mode == 'unguarded-split' and result.get('passed') != SPLIT_PROBE_SCENARIOS
             or mode in ('resolved-package', 'split-recovery') and not resolver_evidence(result)):
@@ -111,6 +131,8 @@ def main():
     parser.add_argument('--nft-debs', type=Path, help='Directory with verified Debian nftables packages for --guard-package')
     parser.add_argument('--resolved-debs', type=Path, help='Run the separate systemd-resolved scenario with --guard-package')
     split = parser.add_mutually_exclusive_group()
+    split.add_argument('--network-manager-debs', type=Path,
+                       help='Switch two NetworkManager profiles under the guard, requires --resolved-debs')
     split.add_argument('--probe-unguarded-split', action='store_true',
                        help='Diagnose physical split DNS without the guard, requires --resolved-debs')
     split.add_argument('--split-recovery', action='store_true',
@@ -134,6 +156,9 @@ def main():
         parser.error('--resolved-debs requires --guard-package and --nft-debs')
     if (args.probe_unguarded_split or args.split_recovery or args.isolate_guest_time) and not args.resolved_debs:
         parser.error('DNS diagnostics require --resolved-debs')
+
+    if args.network_manager_debs and (not args.resolved_debs or args.isolate_guest_time):
+        parser.error('--network-manager-debs requires --resolved-debs and excludes --isolate-guest-time')
 
     image = args.image.resolve(strict=True)
     probe = ROOT / 'scripts/testdata/linux_gui_vm.dart'
@@ -159,6 +184,8 @@ def main():
     if args.resolved_debs:
         resolved_fixture = ROOT / 'scripts/testdata/linux-resolved-recovery.py'
         inputs.extend([resolved_fixture, *(args.resolved_debs / (key + '.deb') for key in RESOLVED_DEBS)])
+    if args.network_manager_debs:
+        inputs.extend(args.network_manager_debs / (key + '.deb') for key in NM_DEBS)
     if args.log.exists() and any(args.log.samefile(path) for path in inputs):
         parser.error('The diagnostic log must not overwrite an input file')
 
@@ -177,6 +204,8 @@ def main():
         if args.resolved_debs:
             stage_debs(args.resolved_debs, seed / 'resolved-debs', RESOLVED_DEBS)
             shutil.copyfile(resolved_fixture, seed / 'resolved-qa.py')
+            if args.network_manager_debs:
+                stage_debs(args.network_manager_debs, seed / 'nm-debs', NM_DEBS, max_size=2_500_000)
             if args.probe_unguarded_split:
                 (seed / 'probe-unguarded-split').touch()
             if args.split_recovery:
@@ -219,6 +248,8 @@ runcmd:
         expected = 'unguarded-split' if args.probe_unguarded_split else 'resolved-package'
         if args.split_recovery:
             expected = 'split-recovery'
+        if args.network_manager_debs:
+            expected = 'network-manager'
     result = read_result(args.log, expected, bool(package or args.xray), args.isolate_guest_time)
     print(json.dumps(result, indent=2))
 
