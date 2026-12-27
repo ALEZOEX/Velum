@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Exercise batch refresh and retry in a fresh disposable AOSP 34 lab.
+
+Use the isolated lab_subscription debug build from test-android-subscription-https.py.
+Discard the AVD afterwards. No VPN or clipboard.
+"""
+import argparse
+import json
+from pathlib import Path
+import runpy
+import subprocess
+from unittest.mock import patch
+import zipfile
+
+
+MANAGEMENT = runpy.run_path(str(Path(__file__).with_name('test-android-provider-management.py')))
+HTTPS, X, LAB, UPGRADE = (MANAGEMENT[key] for key in ('HTTPS', 'X', 'LAB', 'UPGRADE'))
+require, shell, tap, ui = (HTTPS[key] for key in ('require', 'shell', 'tap', 'ui'))
+screen, consumed = MANAGEMENT['screen'], MANAGEMENT['consumed']
+PATHS = ('/velum', '/velum2')
+URLS = (HTTPS['URL'], MANAGEMENT['NEXT_URL'])
+ALL = 'Обновить все (2)'
+RETRY = 'Повторить обновление (1)'
+
+
+class BatchProvider(HTTPS['Fixture']):
+    def do_GET(self):
+        # The lab HTTPServer handles one request at a time. Match by path
+        # independently of the order in which the UI presents the sources.
+        steps = self.server.steps
+        if self.path not in steps:
+            self.server.unexpected = True
+            self.send_error(400)
+            return
+        self.server.steps = [steps.pop(self.path)]
+        self.path = '/velum'
+        try:
+            super().do_GET()
+        finally:
+            self.server.unexpected |= bool(self.server.steps)
+            self.server.steps = steps
+
+
+def response(*indices):
+    rows = json.loads(X['fixture'](6))
+    return 200, json.dumps([rows[i - 1] for i in indices]).encode(), None
+
+
+def saved(left, right, *, failed=False):
+    state = X['check_store'](0, left + right)
+    sources = state['subscriptions']
+    by_url = {sub['url']: sub for sub in sources}
+    require(len(sources) == 2 and set(by_url) == set(URLS)
+            and len({sub['id'] for sub in sources if sub['id']}) == 2,
+            'Expected two distinct sources')
+    result = []
+    for url, count in zip(URLS, (left, right)):
+        sub = by_url[url]
+        rows = [row for row in state['profiles'] if row['subscriptionId'] == sub['id']]
+        error = HTTPS['ERROR'] if failed and url == URLS[0] else ''
+        require(len(rows) == count and sub['error'] == error and sub['lastUpdated']
+                and sub['title'] == HTTPS['TITLE'] and sub['importFormat'] == 'xray'
+                and sub['userAgent'] == HTTPS['DEFAULT_AGENT']
+                and sub['importSummary'] == f'Импортировано {count} из {count}. Пропущено дублей 0.',
+                'Unexpected batch source state')
+        result.append((rows, sub))
+    return result
+
+
+def updated(before, after):
+    rows, sub = before
+    current, source = after
+    require(current[:len(rows)] == rows and source['id'] == sub['id']
+            and source['lastUpdated'] != sub['lastUpdated'], 'Missing committed refresh')
+
+
+def exercise(server):
+    first, second = PATHS
+    server.RequestHandlerClass = BatchProvider
+    server.steps[first] = response(1, 2)
+    HTTPS['import_url']()
+    consumed(server)
+    server.steps[second] = response(3, 4)
+    # import_url reads its fixture URL from its own runpy module globals.
+    with patch.dict(HTTPS['import_url'].__globals__, URL=URLS[1]):
+        HTTPS['import_url']()
+    consumed(server)
+    tap(ui('Подписки', HTTPS['FIRST'], 'Подключить VPN', unique=True))
+    button = screen(ALL, 'Подписок 2', 'Серверов 4', absent=(RETRY,))
+    original, other = saved(2, 2)
+    server.steps.update({first: (503, b'', None), second: response(3, 4, 5)})
+    tap(button)
+    retry = screen(RETRY, ALL, 'Ошибок 1', 'Серверов 5')
+    consumed(server)
+    failed, refreshed = saved(2, 3, failed=True)
+    require(failed == (original[0], dict(original[1], error=HTTPS['ERROR'])),
+            'HTTP 503 changed the last successful snapshot')
+    updated(other, refreshed)
+    server.steps[first] = response(1, 2, 6)
+    tap(retry)
+    screen(ALL, 'Серверов 6', absent=(RETRY, 'Ошибок 1'))
+    consumed(server)
+    recovered, untouched = saved(3, 3)
+    updated(original, recovered)
+    require(untouched == refreshed, 'Retry changed the healthy source')
+
+
+def run(args):
+    HTTPS['install_lab'](args)
+    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps={}) as server:
+        launch = 'am start -W -n app.velum/.MainActivity'
+        if args.software_rendering:
+            launch += ' --ez enable-software-rendering true --ez enable-impeller false'
+        shell(launch, timeout=45)
+        exercise(server)
+        UPGRADE['guard'](installed=True)
+    print('PASS two HTTPS sources, partial failure and selective retry')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--apk', type=Path, required=True)
+    parser.add_argument('--software-rendering', action='store_true')
+    try:
+        run(parser.parse_args())
+    except (LAB['Failure'], OSError, ValueError, TypeError, KeyError, IndexError,
+            subprocess.SubprocessError, zipfile.BadZipFile) as error:
+        parser.exit(1, f'FAIL {type(error).__name__} in batch lab.\n')
