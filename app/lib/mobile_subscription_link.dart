@@ -40,19 +40,21 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   bool editing = false;
   bool saving = false;
   bool revealed = false;
-  bool copying = false;
+  Object? copyRequest;
+  bool expired = false;
   String? feedback;
 
-  bool get available => widget.client.subscriptions.any(
-    (source) => source.id == widget.sub.id && source.url == widget.sub.url,
-  );
+  // A refresh or reimport can reuse the same ID and URL. Only the source
+  // revision that opened this dialog may reveal, copy or replace its link.
+  bool get available =>
+      !expired && widget.client.subscriptions.contains(widget.sub);
 
   bool get canEdit {
     final client = widget.client;
     return !client.busy &&
         (client.state == 'disconnected' || client.state == 'error') &&
         !client.updatingSubscriptions.contains(widget.sub.id) &&
-        client.subscriptions.contains(widget.sub);
+        available;
   }
 
   String? get destination {
@@ -84,7 +86,8 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   }
 
   void checkSource() {
-    if (!available || (editing && !canEdit)) {
+    if (!available) expired = true;
+    if (expired || (editing && !canEdit)) {
       mask();
     } else {
       setState(() {});
@@ -101,6 +104,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
 
   void mask() => setState(() {
     invalidate();
+    copyRequest = null;
     editing = false;
     revealed = false;
     input.clear();
@@ -178,10 +182,11 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   }
 
   Future<void> copy() async {
-    if (copying || !available || ModalRoute.isCurrentOf(context) != true) {
+    if (copyRequest != null || !available || !current) {
       return;
     }
-    setState(() => copying = true);
+    final token = Object();
+    setState(() => copyRequest = token);
     final url = widget.sub.url;
     var success = false;
     try {
@@ -197,9 +202,9 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
     } catch (_) {
       // Platform errors may include the clipboard payload.
     }
-    if (!mounted) return;
+    if (!mounted || token != copyRequest) return;
     setState(() {
-      copying = false;
+      copyRequest = null;
       feedback = success
           ? 'Ссылка скопирована'
           : 'Не удалось скопировать ссылку';
@@ -226,7 +231,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
           if (saving)
             const Text('Сохраняем подписку…')
           else if (!visible)
-            const Text('Ссылка недоступна')
+            const Text('Ссылка недоступна. Откройте подписку заново.')
           else if (editing) ...[
             const Text('Проверьте адрес перед отправкой запроса.'),
             TextField(
@@ -273,7 +278,8 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
               ),
           ] else ...[
             const Text(
-              'Ссылка даёт доступ к подписке. Не передавайте её другим людям. '
+              '«Показать» откроет сохранённую ссылку целиком, включая код доступа. '
+              'Не передавайте её другим людям. '
               'После копирования другие приложения могут прочитать её из буфера обмена.',
             ),
             const SizedBox(height: 12),
@@ -297,11 +303,11 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
               child: Text(revealed ? 'Скрыть' : 'Показать'),
             ),
             FilledButton(
-              onPressed: copying ? null : copy,
+              onPressed: copyRequest == null ? copy : null,
               child: const Text('Копировать ссылку'),
             ),
             TextButton(
-              onPressed: canEdit && !copying
+              onPressed: canEdit && copyRequest == null
                   ? () => setState(() {
                       revealed = false;
                       feedback = null;

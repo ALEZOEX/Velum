@@ -314,6 +314,31 @@ void main() {
     expect(find.text('Проверить ответ'), findsNothing);
   });
 
+  testWidgets('fetch and save errors never echo authentication data', (
+    tester,
+  ) async {
+    var calls = 0;
+    await _open(tester, (_) async {
+      if (++calls == 1) {
+        throw const FormatException(
+          'Подписка вернула HTTP 403. https://example.invalid/?auth=private',
+        );
+      }
+      return _sample(
+        () async => throw const FormatException('access_token=private'),
+        current: 3,
+      );
+    }, []);
+    await _tap(tester, 'Проверить');
+    expect(find.textContaining('HTTP 403'), findsOneWidget);
+    expect(find.textContaining('private'), findsNothing);
+    await _tap(tester, 'Проверить');
+    await _tap(tester, 'Сохранить');
+    expect(find.textContaining('Не удалось сохранить'), findsOneWidget);
+    expect(find.textContaining('private'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('private')), findsNothing);
+  });
+
   testWidgets('safe messages only, failed or stale save requires recheck', (
     tester,
   ) async {

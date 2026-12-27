@@ -20,6 +20,7 @@ import 'arena_import.dart';
 import 'arena_logs.dart';
 import 'arena_inspector.dart';
 import 'arena_icons.dart';
+import 'subscription_privacy.dart';
 import 'subscription_review_dialog.dart';
 import 'tray_service.dart';
 import 'exit_dialogs.dart';
@@ -1455,7 +1456,8 @@ class _HomeState extends State<Home> {
               Padding(
                 padding: const EdgeInsets.only(top: 10),
                 child: Text(
-                  s.error,
+                  safeSubscriptionReviewMessage(s.error) ??
+                      'Не удалось обновить подписку. Проверьте подключение и формат ответа.',
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.error,
                     fontSize: 12,
