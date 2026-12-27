@@ -109,3 +109,25 @@ func TestConnectGeoRevision(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectRejectsAmbiguousGeoSelection(t *testing.T) {
+	const direct = `"routeMode":"rules","rules":[{"type":"geosite","value":"category-ads","action":"direct"}]`
+	const reviewed = `"geoRevision":"` + geodata.ReviewedVersion + `"`
+	for _, tc := range []struct{ name, fields string }{
+		{"null", `"geoRevision":null`},
+		{"duplicate", reviewed + `,"geoRevision":""`},
+		{"escaped duplicate", reviewed + `,"geo\u0052evision":""`},
+		{"case alias", reviewed + `,"GeoRevision":""`},
+		{"merged settings", reviewed + `},"settings":{"geoRevision":""`},
+		{"unknown field", reviewed + `,"path":"local"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"settings":{` + direct + "," + tc.fields + `}}`
+			r := httptest.NewRequest("POST", "/v1/connect", strings.NewReader(body))
+			var req ConnectRequest
+			if decodeBody(httptest.NewRecorder(), r, &req) == nil && req.Settings.Validate(true) == nil {
+				t.Fatalf("accepted ambiguous direct route with revision %q", req.Settings.GeoRevision)
+			}
+		})
+	}
+}

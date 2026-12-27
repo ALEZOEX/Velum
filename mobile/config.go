@@ -22,7 +22,8 @@ type request struct {
 func parseRequest(body []byte) (request, error) {
 	var r request
 	if len(body) > 1<<20 || json.Unmarshal(body, &r) != nil ||
-		r.Settings.Mode != "tun" || r.Settings.Interface != "" || r.Settings.Validate(true) != nil || !validWireGuardRequest(body) {
+		r.Settings.Mode != "tun" || r.Settings.Interface != "" || r.Settings.Validate(true) != nil ||
+		!profile.ValidGeoSelection(body) || !validWireGuardRequest(body) {
 		return request{}, errors.New("invalid VPN settings")
 	}
 	for _, rule := range r.Settings.Rules {

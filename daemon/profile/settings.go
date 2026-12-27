@@ -1,6 +1,8 @@
 package profile
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/netip"
@@ -39,6 +41,39 @@ type ConnectionSettings struct {
 	Reconnect   bool        `json:"reconnect,omitempty"`
 	ProxyPort   int         `json:"proxyPort,omitempty"`
 	Interface   string      `json:"interface,omitempty"`
+}
+
+// ValidGeoSelection checks a syntactically valid connection request after
+// typed decoding. encoding/json merges repeated objects, folds field names
+// and silently ignores null for strings. None may change the selected catalog.
+// Omission retains the legacy default. Validate checks the revision itself.
+func ValidGeoSelection(body []byte) bool {
+	for _, name := range []string{"settings", "geoRevision"} {
+		d := json.NewDecoder(bytes.NewReader(body))
+		if start, err := d.Token(); err != nil || start != json.Delim('{') {
+			return false
+		}
+		var selected json.RawMessage
+		for d.More() {
+			token, err := d.Token()
+			key, ok := token.(string)
+			var value json.RawMessage
+			if err != nil || !ok || d.Decode(&value) != nil {
+				return false
+			}
+			if strings.EqualFold(key, name) {
+				if key != name || selected != nil {
+					return false
+				}
+				selected = value
+			}
+		}
+		if selected == nil {
+			return true
+		}
+		body = selected
+	}
+	return len(body) > 0 && body[0] == '"'
 }
 
 func (s ConnectionSettings) Validate(tunAllowed bool) error {

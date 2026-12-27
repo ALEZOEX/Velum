@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 
 	"velum/daemon/geodata"
+	"velum/daemon/profile"
 )
 
 // Never use a request-provided path, the cwd or a privileged user's HOME.
@@ -103,4 +105,19 @@ func writeGeoResult(w http.ResponseWriter, body []byte, err error, fallback stri
 func geoError(w http.ResponseWriter, code int, message string) {
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+// UnmarshalJSON preserves decodeBody's strict field checks while the original
+// JSON is still available for checking the Geo selector on both desktop OSes.
+func (req *ConnectRequest) UnmarshalJSON(body []byte) error {
+	type wire ConnectRequest
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.DisallowUnknownFields()
+	if err := d.Decode((*wire)(req)); err != nil {
+		return err
+	}
+	if !profile.ValidGeoSelection(body) {
+		return geodata.ErrInvalid
+	}
+	return nil
 }
