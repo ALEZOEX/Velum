@@ -948,8 +948,10 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Очистить мои серверы?'),
-        content: const Text(
-          'Будут удалены отдельно добавленные профили. Подписки сохранятся.',
+        scrollable: true,
+        content: Text(
+          'Будут удалены отдельно добавленные профили. Подписки сохранятся.'
+          '${client.autoConnectRemovalNotice(null)}',
         ),
         actions: [
           TextButton(

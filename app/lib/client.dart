@@ -1500,8 +1500,58 @@ class VelumClient extends ChangeNotifier {
         : null;
   }
 
+  // Two subscriptions may share the same URI and assign opposite routing
+  // policies. A refresh must never move auto-connect to another source.
+  void _keepSelection(
+    Profile? before, {
+    String? equivalentId,
+    int fallback = 0,
+  }) {
+    if (before == null) {
+      selected = 0;
+      return;
+    }
+    final id = equivalentId ?? before.id;
+    var sameSource = -1;
+    for (var i = 0; i < profiles.length; i++) {
+      final row = profiles[i];
+      if (row.subscriptionId != before.subscriptionId) continue;
+      if (row.id == id) {
+        selected = i;
+        return;
+      }
+      if (sameSource < 0) sameSource = i;
+    }
+    if (sameSource >= 0) {
+      selected = sameSource;
+      return;
+    }
+    // Keep a visible row for manual selection. Persist this preference in
+    // the same write as the deletion, including on an empty profile list.
+    selected = fallback;
+    if (settings['autoConnect'] == true) {
+      settings = {...settings, 'autoConnect': false};
+    }
+  }
+
+  String autoConnectRemovalNotice(String? source, {Profile? server}) {
+    final current = profiles.elementAtOrNull(selected);
+    if (settings['autoConnect'] != true ||
+        current == null ||
+        current.subscriptionId != source ||
+        (server != null &&
+            profiles.any(
+              (p) => p.subscriptionId == source && p.id != server.id,
+            ))) {
+      return '';
+    }
+    return '\n\nАвтоподключение при запуске отключится. '
+        'Выберите сервер и включите автоподключение снова в настройках.';
+  }
+
   void _replaceSubscriptionProfiles(String id, List<Profile> replacements) {
-    var chosen = profiles.isEmpty ? null : profiles[selected].id;
+    final selection = profiles.elementAtOrNull(selected);
+    var chosen = selection?.id;
     final previous = <String, Profile>{
       for (final p in profiles.where((p) => p.subscriptionId == id))
         p.providerUri: p,
@@ -1718,8 +1768,7 @@ class VelumClient extends ChangeNotifier {
           : insertion,
       next,
     );
-    final nextIndex = profiles.indexWhere((p) => p.id == chosen);
-    selected = nextIndex < 0 ? 0 : nextIndex;
+    _keepSelection(selection, equivalentId: chosen);
   }
 
   // Validate in the write queue before changing any rows. Rolling back a
@@ -1887,7 +1936,12 @@ class VelumClient extends ChangeNotifier {
       // Favourites and local names are merged separately during replacement.
       final counts = result.counts!;
       final age = Stopwatch()..start();
+      String notice() => replacement || result.profiles.isEmpty
+          ? autoConnectRemovalNotice(id)
+          : '';
+      final removalNotice = notice();
       return SubscriptionReview(
+        removalNotice: removalNotice,
         current: before.length,
         received: result.received,
         hidden: result.hidden,
@@ -1904,13 +1958,12 @@ class VelumClient extends ChangeNotifier {
             () {
               subscriptions[index] = result.subscription;
               if (replacement) {
-                final chosen = profiles.isEmpty ? null : profiles[selected].id;
+                final chosen = profiles.elementAtOrNull(selected);
                 final offset = profiles.indexWhere((p) => p.subscriptionId == id);
                 profiles.removeWhere((p) => p.subscriptionId == id);
                 final start = offset < 0 ? profiles.length : offset;
                 profiles.insertAll(start, result.profiles);
-                final retained = profiles.indexWhere((p) => p.id == chosen);
-                selected = retained < 0 ? start : retained;
+                _keepSelection(chosen, fallback: start);
               } else {
                 _replaceSubscriptionProfiles(id, result.profiles);
               }
@@ -1920,6 +1973,7 @@ class VelumClient extends ChangeNotifier {
             validate: () {
               index = currentIndex();
               if (age.elapsed > const Duration(minutes: 5) ||
+                  removalNotice != notice() ||
                   !listEquals(before, contents())) {
                 throw const FormatException('Проверьте ответ подписки ещё раз.');
               }
@@ -2126,10 +2180,9 @@ class VelumClient extends ChangeNotifier {
       throw const FormatException('Сначала отключите VPN.');
     }
     subscriptions.removeWhere((s) => s.id == id);
-    final chosen = profiles.isEmpty ? null : profiles[selected].id;
+    final chosen = profiles.elementAtOrNull(selected);
     profiles.removeWhere((p) => p.subscriptionId == id);
-    final nextIndex = profiles.indexWhere((p) => p.id == chosen);
-    selected = nextIndex < 0 ? 0 : nextIndex;
+    _keepSelection(chosen);
   }, changesSourcePolicy: () => _subscription(id)?.approvedRouting != null);
 
   int _existingProfile(String id) {
@@ -2196,10 +2249,9 @@ class VelumClient extends ChangeNotifier {
     final target = profiles[index];
     await _mutate(
       () {
-        final chosen = profiles[selected].id;
+        final chosen = profiles[selected];
         profiles.removeAt(_existingProfile(target.id));
-        final nextIndex = profiles.indexWhere((p) => p.id == chosen);
-        selected = nextIndex < 0 ? 0 : nextIndex;
+        _keepSelection(chosen);
       },
       removing: () {
         if (profiles[_existingProfile(target.id)].uri != target.uri) {
@@ -2224,7 +2276,7 @@ class VelumClient extends ChangeNotifier {
           hiddenServers: {...source.hiddenServers, profile.providerDigest},
         );
         profiles.remove(profile);
-        selected = max(0, profiles.indexWhere((p) => p.id == chosen!.id));
+        _keepSelection(chosen);
       },
       validate: () {
         index = subscriptions.indexWhere((s) => identical(s, source));

@@ -193,6 +193,19 @@ void main() {
     },
   );
 
+  test('approval of a different URL does not transfer auto-connect', () async {
+    await client.select(0);
+    await client.saveSettings({'autoConnect': true});
+    final review = await serve(
+      () => client.previewSubscriptionReplacement(source, _next),
+    );
+    expect(review.removalNotice, contains('Автоподключение'));
+    expect(client.settings['autoConnect'], isTrue);
+    await review.apply();
+    expect(client.profiles[client.selected].uri, _row(7));
+    expect(client.settings['autoConnect'], isFalse);
+  });
+
   test('discarding the replacement keeps the old feed', () async {
     final review = await serve(
       () => client.previewSubscriptionReplacement(source, _next),

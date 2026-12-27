@@ -85,7 +85,8 @@ void main() {
     );
     expect(client.activeProfileMismatch, isFalse);
     await serve(_b, _other, () => client.updateSubscription(b));
-    expect(client.profiles[client.selected].subscriptionId, a);
+    expect(client.profiles[client.selected].subscriptionId, b);
+    expect(client.profiles[client.selected].uri, _other);
     expect(client.activeProfileMismatch, isTrue);
     await client.refresh();
     expect(client.activeProfileMismatch, isTrue);
