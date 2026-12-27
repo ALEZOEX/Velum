@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
@@ -54,6 +55,8 @@ class _MobileServersState extends State<MobileServers> {
   String query = '';
   bool favorites = false;
   bool choosing = false;
+  Subscription? autoSource;
+  Object? autoRequest;
   String sort = 'name';
   String? subscriptionId;
 
@@ -110,13 +113,26 @@ class _MobileServersState extends State<MobileServers> {
       }
     }
     probes = MobileProbes(client, connect: widget.connect)..addListener(update);
-    lifecycle = AppLifecycleListener(onInactive: () => probes.cancel());
+    lifecycle = AppLifecycleListener(
+      onInactive: () {
+        cancelAuto();
+        probes.cancel();
+      },
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false) cancelAuto();
   }
 
   @override
   void didUpdateWidget(MobileServers oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (client != oldWidget.client) {
+      autoSource = null;
+      autoRequest = null;
       probes
         ..removeListener(update)
         ..dispose();
@@ -137,6 +153,7 @@ class _MobileServersState extends State<MobileServers> {
   }
 
   void changeView(VoidCallback change) {
+    cancelAuto();
     setState(change);
     if (tabKey case final key?) {
       PageStorage.maybeOf(context)?.writeState(context, (
@@ -473,6 +490,143 @@ class _MobileServersState extends State<MobileServers> {
     );
   }
 
+  List<Profile> autoTargets(Subscription source) => client
+      .providerAutoCandidates(source)
+      .where((p) => p.subscriptionId == source.id && p.tcpProbeSupported)
+      .toList();
+
+  bool canMeasure(Subscription source) =>
+      probes.allowed &&
+      !client.profileSelectionLocked &&
+      !client.updatingSubscriptions.contains(source.id);
+
+  void cancelAuto() {
+    if (autoRequest == null) return;
+    autoRequest = null;
+    autoSource = null;
+    probes.cancel();
+  }
+
+  Future<void> chooseAuto(Subscription source, List<Profile> targets) async {
+    final owner = client;
+    final original = owner.profiles.elementAtOrNull(owner.selected);
+    if (original == null || choosing || autoRequest != null || probes.running) {
+      return;
+    }
+    final session = owner.diagnosticSession;
+    final request = Object();
+    bool valid() =>
+        mounted &&
+        client == owner &&
+        owner.diagnosticSession == session &&
+        owner.profiles.elementAtOrNull(owner.selected) == original &&
+        canMeasure(source) &&
+        owner.subscriptions.contains(source) &&
+        listEquals(targets, autoTargets(source));
+    if (!valid()) return;
+
+    // Invalidate queued writes as well as sockets. A cancelled worker can
+    // finish after the next tap on this same subscription.
+    void changed() {
+      if (autoRequest == request && !valid()) cancelAuto();
+    }
+
+    autoRequest = request;
+    autoSource = source;
+    owner.addListener(changed);
+    try {
+      await probes.start(targets);
+    } finally {
+      owner.removeListener(changed);
+    }
+    if (!mounted || autoRequest != request) return;
+    if (!valid()) return cancelAuto();
+    final best = probes.best(targets);
+    if (best == null) {
+      cancelAuto();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ни один сервер не ответил по TCP')),
+      );
+      return;
+    }
+    var applied = best == original;
+    if (!applied) {
+      setState(() => choosing = true);
+      await runMobileAction(context, () async {
+        applied = await owner.selectAutomatic(
+          original,
+          best,
+          allowed: () => autoRequest == request && valid(),
+        );
+      });
+      if (!mounted) return;
+      setState(() => choosing = false);
+    }
+    if (autoRequest != request) return;
+    autoRequest = null;
+    autoSource = null;
+    if (applied &&
+        owner.profiles.elementAtOrNull(owner.selected) == best &&
+        probes.allowed) {
+      finishSelection(best);
+    }
+  }
+
+  Widget autoRow(Subscription source, List<Profile> targets) {
+    final active = autoSource == source;
+    final enabled = active
+        ? !choosing
+        : !choosing &&
+              autoRequest == null &&
+              !probes.running &&
+              canMeasure(source);
+    final title = MobileSubscriptions._title(source);
+    final name = client.subscriptions.length == 1
+        ? title
+        : '№${client.subscriptions.indexOf(source) + 1} $title';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: MobileCard(
+        child: ListTile(
+          enabled: enabled,
+          leading: Icon(
+            active ? Icons.stop_circle_outlined : Icons.auto_awesome,
+            color: enabled ? Theme.of(context).colorScheme.primary : null,
+          ),
+          title: const Text('Авто'),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Профилей ${targets.length} · $name',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (active && choosing)
+                const Text('Сохранение выбора…')
+              else if (active) ...[
+                probeProgress(
+                  () => Text('Стоп · ${probes.completed}/${probes.total}'),
+                ),
+                probeProgress(
+                  () => LinearProgressIndicator(
+                    value: probes.completed / probes.total,
+                  ),
+                ),
+              ] else
+                Text(
+                  client.running
+                      ? 'Отключите VPN для замера TCP'
+                      : 'Выбрать по минимальной задержке TCP',
+                ),
+            ],
+          ),
+          onTap: active ? cancelAuto : () => chooseAuto(source, targets),
+        ),
+      ),
+    );
+  }
+
   Future<void> choose(Profile profile) async {
     final index = client.indexOf(profile);
     if (choosing ||
@@ -481,6 +635,7 @@ class _MobileServersState extends State<MobileServers> {
         client.profileSelectionLocked) {
       return;
     }
+    cancelAuto();
     if (index != client.selected || client.activeProfileMismatch) {
       setState(() => choosing = true);
       final ok = await runMobileAction(
@@ -501,6 +656,10 @@ class _MobileServersState extends State<MobileServers> {
       }
       if (client.indexOf(profile) != client.selected) return;
     }
+    finishSelection(profile);
+  }
+
+  void finishSelection(Profile profile) {
     if (widget.initialSubscriptionId != null) {
       _sourceView[profile] = subscriptionId == widget.initialSubscriptionId
           ? (query: query, sort: sort)
@@ -810,9 +969,14 @@ class _MobileServersState extends State<MobileServers> {
               child: const Text('Все серверы этой подписки'),
             ),
           ),
-        if (probes.running ||
-            profiles.isNotEmpty &&
-                (!widget.quickPick || filtered || sort == 'tcp'))
+        if (needle.isEmpty && !favorites && !active && client.androidVpn)
+          for (final sub in source == null ? client.subscriptions : [source])
+            if (autoTargets(sub) case final targets when targets.isNotEmpty)
+              SliverToBoxAdapter(child: autoRow(sub, targets)),
+        if (autoRequest == null &&
+            (probes.running ||
+                profiles.isNotEmpty &&
+                    (!widget.quickPick || filtered || sort == 'tcp')))
           SliverToBoxAdapter(
             child: probeControls(profiles, filtered: filtered),
           ),
