@@ -836,6 +836,61 @@ void main() {
     );
   }, skip: !Platform.isLinux);
 
+  testWidgets('Active VPN keeps ping and refresh above compact navigation', (
+    tester,
+  ) async {
+    prepare();
+    client.subscriptions.add(
+      const Subscription(
+        id: 'north',
+        title: 'Север',
+        url: 'https://example.invalid/north',
+      ),
+    );
+    client.profiles[0] = parseProfile(
+      'vless://11111111-1111-4111-8111-111111111111@192.0.2.1:443?security=tls&type=xhttp&sni=front.example.org#Хельсинки',
+      subscriptionId: 'north',
+    );
+    client
+      ..state = 'running'
+      ..mode = 'tun'
+      ..status = {
+        'activeProfile': client.profiles.first.fingerprint,
+        'verified': false,
+        'uptimeSeconds': 3182,
+        'traffic': {
+          'source': 'tun',
+          'bytes': 1558000,
+          'uploadRate': 297,
+          'downloadRate': 16500,
+        },
+      };
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 48);
+    addTearDown(tester.view.resetPadding);
+    await mount(tester, const Size(360, 640));
+    for (final name in ['Пинг', 'Обновить']) {
+      final button = find.widgetWithText(TextButton, name);
+      expect(button.hitTestable(), findsOneWidget);
+      expect(tester.widget<TextButton>(button).enabled, isTrue);
+    }
+    final hint = find.text('Автоподбор доступен при выключенном VPN');
+    expect(
+      tester.getBottomLeft(hint).dy,
+      lessThanOrEqualTo(tester.getTopLeft(find.byType(NavigationBar)).dy),
+    );
+    expect(find.textContaining('Трафик VPN-интерфейса'), findsOneWidget);
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byKey(const ValueKey('mobile-view')),
+        matchesGoldenFile('goldens/mobile-active-compact.png'),
+      );
+    }
+    await tester.tap(find.text('Пинг'));
+    await tester.pumpAndSettle();
+    expect(calls.where((method) => method == 'endpointPing'), hasLength(1));
+    expect(client.running, isTrue);
+  });
+
   testWidgets('Velum Android active tunnel reference with bundled Noto fonts', (
     tester,
   ) async {

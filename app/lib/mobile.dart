@@ -538,7 +538,8 @@ class _ConnectionState extends State<_Connection> {
         },
       ),
     );
-    final status = Column(
+    final theme = Theme.of(context).textTheme;
+    Widget status({required bool compact}) => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -548,14 +549,15 @@ class _ConnectionState extends State<_Connection> {
           child: Text(
             title,
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.bold,
-              color: active
-                  ? colors.primary
-                  : state == 'error'
-                  ? colors.error
-                  : colors.onSurface,
-            ),
+            style: (compact ? theme.titleMedium : theme.headlineSmall)
+                ?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  color: active
+                      ? colors.primary
+                      : state == 'error'
+                      ? colors.error
+                      : colors.onSurface,
+                ),
           ),
         ),
         if (!pending) ...[
@@ -573,7 +575,9 @@ class _ConnectionState extends State<_Connection> {
                 ? 'Нажмите для отключения'
                 : 'Нажмите для подключения',
             textAlign: TextAlign.center,
-            style: TextStyle(color: colors.onSurfaceVariant),
+            style: compact
+                ? theme.bodySmall?.copyWith(color: colors.onSurfaceVariant)
+                : TextStyle(color: colors.onSurfaceVariant),
           ),
         ],
         if (client.message.isNotEmpty) ...[
@@ -587,7 +591,7 @@ class _ConnectionState extends State<_Connection> {
         if (active && client.uptimeSeconds >= 0) ...[
           if (client.status['uptimeSeconds'] != null)
             Padding(
-              padding: const EdgeInsets.only(top: 12),
+              padding: EdgeInsets.only(top: compact ? 4 : 12),
               child: Wrap(
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -605,17 +609,6 @@ class _ConnectionState extends State<_Connection> {
                   ),
                 ],
               ),
-            ),
-          if (traffic
-              case {'source': final String source, 'bytes': final int bytes}
-              when bytes > 0 && (source == 'tun' || source == 'uid'))
-            MobileTraffic(
-              key: ValueKey((client.liveRouteSession, source)),
-              uptime: client.status['uptimeSeconds'] as int?,
-              appOnly: source == 'uid',
-              bytes: bytes,
-              downloadRate: traffic['downloadRate'],
-              uploadRate: traffic['uploadRate'],
             ),
         ],
       ],
@@ -682,27 +675,51 @@ class _ConnectionState extends State<_Connection> {
           const SizedBox(height: 10),
           MobileCard(child: MobileRouting(client: client, compact: true)),
         ],
+        // The first sample can arrive mid-tap. Keep telemetry below actions
+        // so the connection controls stay in reach when rates appear.
+        if (traffic
+            case {'source': final String source, 'bytes': final int bytes}
+            when active &&
+                client.uptimeSeconds >= 0 &&
+                bytes > 0 &&
+                (source == 'tun' || source == 'uid'))
+          MobileTraffic(
+            key: ValueKey((client.liveRouteSession, source)),
+            uptime: client.status['uptimeSeconds'] as int?,
+            appOnly: source == 'uid',
+            bytes: bytes,
+            downloadRate: traffic['downloadRate'],
+            uploadRate: traffic['uploadRate'],
+          ),
       ],
     );
     final connection = LayoutBuilder(
       builder: (context, box) {
         final split =
             box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
-        final diameter = (box.maxHeight * (split ? .54 : .30)).clamp(
-          112.0,
-          192.0,
+        final compact = !split && box.maxHeight < 500 && box.maxWidth >= 300;
+        final orb = SizedBox.square(
+          dimension: compact
+              ? 96.0
+              : (box.maxHeight * (split ? .54 : .30)).clamp(112.0, 192.0),
+          child: FittedBox(child: power),
         );
-        final control = Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox.square(
-              dimension: diameter,
-              child: FittedBox(child: power),
-            ),
-            const SizedBox(height: 12),
-            status,
-          ],
-        );
+        final control = compact
+            ? Row(
+                children: [
+                  orb,
+                  const SizedBox(width: 12),
+                  Expanded(child: status(compact: true)),
+                ],
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  orb,
+                  const SizedBox(height: 12),
+                  status(compact: false),
+                ],
+              );
         return SingleChildScrollView(
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: box.maxHeight),
@@ -717,8 +734,14 @@ class _ConnectionState extends State<_Connection> {
                       ],
                     )
                   : Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [control, const SizedBox(height: 24), details],
+                      mainAxisAlignment: compact && active
+                          ? MainAxisAlignment.start
+                          : MainAxisAlignment.center,
+                      children: [
+                        control,
+                        SizedBox(height: compact ? 12 : 24),
+                        details,
+                      ],
                     ),
             ),
           ),
