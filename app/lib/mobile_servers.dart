@@ -1950,36 +1950,36 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
+                OverflowBar(
+                  alignment: MainAxisAlignment.spaceBetween,
+                  spacing: 12,
                   children: [
-                    ArenaGlyph('Layers', size: 22, color: colors.primary),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ArenaGlyph('Layers', size: 22, color: colors.primary),
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: Text(
                             names[sub.id]!,
                             style: Theme.of(context).textTheme.titleMedium
                                 ?.copyWith(fontWeight: FontWeight.bold),
                           ),
-                          TextButton.icon(
-                            style: TextButton.styleFrom(
-                              alignment: Alignment.centerLeft,
-                              minimumSize: const Size.square(48),
-                              padding: EdgeInsets.zero,
-                            ),
-                            onPressed: count == 0
-                                ? null
-                                : () => _showServers(sub),
-                            label: Text('Серверы · $count'),
-                            iconAlignment: IconAlignment.end,
-                            icon: count == 0
-                                ? null
-                                : const Icon(Icons.chevron_right, size: 20),
-                          ),
-                        ],
+                        ),
+                      ],
+                    ),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        alignment: Alignment.centerLeft,
+                        minimumSize: const Size.square(48),
+                        padding: EdgeInsets.zero,
                       ),
+                      onPressed: count == 0 ? null : () => _showServers(sub),
+                      label: Text('Серверы · $count'),
+                      iconAlignment: IconAlignment.end,
+                      icon: count == 0
+                          ? null
+                          : const Icon(Icons.chevron_right, size: 20),
                     ),
                   ],
                 ),
@@ -1989,11 +1989,21 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     contentPadding: EdgeInsets.zero,
                     enabled: !updating,
                     leading: const Icon(Icons.edit_outlined),
-                    title: const Text('Изменить'),
-                    subtitle: const Text('Название и интервал обновления'),
+                    title: const Text('Название и интервал обновления'),
+                    subtitle: const Text('Изменить'),
+                    trailing: const Icon(Icons.chevron_right),
                     onTap: updating ? null : () => _options(context, sub),
                   ),
                 ),
+                if (hasSubscriptionLink(sub))
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.link),
+                    title: const Text('Ссылка подписки'),
+                    subtitle: const Text('Показать или изменить адрес'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => showSubscriptionLink(context, client, sub),
+                  ),
                 SubscriptionRoutingTile(client: client, source: sub),
                 if (sub.hiddenServers.isNotEmpty) ...[
                   Text('Скрыто серверов · ${sub.hiddenServers.length}'),
@@ -2015,17 +2025,6 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   icon: const Icon(Icons.refresh),
                   label: Text(updating ? 'Обновление…' : 'Обновить'),
                 ),
-                if (hasSubscriptionLink(sub)) ...[
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.square(48),
-                    ),
-                    onPressed: () => showSubscriptionLink(context, client, sub),
-                    icon: const Icon(Icons.link),
-                    label: const Text('Ссылка подписки'),
-                  ),
-                ],
                 if (canReview) ...[
                   const SizedBox(height: 8),
                   OutlinedButton(
@@ -2041,6 +2040,29 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     ),
                   ),
                 ],
+                const SizedBox(height: 8),
+                Tooltip(
+                  message: 'Удалить подписку',
+                  // The button already has this label. Android otherwise
+                  // exposes a second, non-actionable accessibility node.
+                  excludeFromSemantics: true,
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                      foregroundColor: colors.error,
+                    ),
+                    icon: const ArenaGlyph('Trash2', size: 20),
+                    label: const Text('Удалить подписку'),
+                    onPressed:
+                        updating ||
+                            client.profileSelectionLocked ||
+                            isActive(sub)
+                        ? null
+                        : () => remove(context, sub),
+                  ),
+                ),
+                if (isActive(sub))
+                  const Text('Чтобы удалить эту подписку, отключите VPN.'),
                 const SizedBox(height: 12),
                 if (sub.error.isNotEmpty)
                   Text(
@@ -2103,6 +2125,12 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     Text('Формат ответа · ${format.label}'),
                   Text(result),
                 ],
+                TextButton.icon(
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  onPressed: updating ? null : () => _copySummary(sub, count),
+                  icon: const Icon(Icons.copy),
+                  label: const Text('Скопировать сводку без личных данных'),
+                ),
                 const Divider(height: 24),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -2142,35 +2170,6 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     ),
                   ],
                 ),
-                TextButton.icon(
-                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-                  onPressed: updating ? null : () => _copySummary(sub, count),
-                  icon: const Icon(Icons.copy),
-                  label: const Text('Скопировать сводку без личных данных'),
-                ),
-                const Divider(height: 20),
-                Tooltip(
-                  message: 'Удалить подписку',
-                  // The button already has this label. Android otherwise
-                  // exposes a second, non-actionable accessibility node.
-                  excludeFromSemantics: true,
-                  child: TextButton.icon(
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size.square(48),
-                      foregroundColor: colors.error,
-                    ),
-                    icon: const ArenaGlyph('Trash2', size: 20),
-                    label: const Text('Удалить подписку'),
-                    onPressed:
-                        updating ||
-                            client.profileSelectionLocked ||
-                            isActive(sub)
-                        ? null
-                        : () => remove(context, sub),
-                  ),
-                ),
-                if (isActive(sub))
-                  const Text('Чтобы удалить эту подписку, отключите VPN.'),
               ],
             ),
           ),
