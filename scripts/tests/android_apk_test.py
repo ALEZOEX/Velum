@@ -69,6 +69,8 @@ class AndroidApkTest(unittest.TestCase):
         for release in (False, True):
             for name, data in (('assets/' + LAB_CA.decode(), b'fixture'),
                                ('assets/VELUM-SUBSCRIPTION-LAB.PEM', b'fixture'),
+                               ('assets/VELUM-PROBE-LAB.PEM', b'fixture'),
+                               ('lib/x86_64/libvelum.so', bytes(1024 * 1024 - 7) + b'velum-probe-lab.pem'),
                                ('assets/https', bytes(1024 * 1024 - 22) + b'velum-subscription-lab.pem'),
                                ('classes2.dex', b'prefix' + LAB_CA),
                                ('assets/fixture', bytes(1024 * 1024 - 4) + LAB_CA + b'suffix'),

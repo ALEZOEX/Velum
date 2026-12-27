@@ -72,6 +72,24 @@ class PeerTest(unittest.TestCase):
             sock.sendall(target)
             self.assertEqual(lab.peer.take(stream, 10)[:2], bytes([5, expected]))
 
+    def test_only_the_disposable_overlay_gets_the_ca_and_rejection_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            dest = Path(temp) / 'lab'
+            overlay = lab.stage_overlay(dest, self.folder)
+            target = dest / 'mobile/proxy_check_target.go'
+            replacements = json.loads(overlay.read_text())['Replace']
+            self.assertEqual(list(replacements), [str(target)])
+            contents = Path(replacements[str(target)]).read_text()
+            self.assertIn(lab.LAB_MARKER.decode(), contents)
+            self.assertIn('BEGIN CERTIFICATE', contents)
+            self.assertNotIn('PRIVATE KEY', contents)
+            self.assertNotIn('SystemCertPool', contents)
+            self.assertIn('return nil', target.read_text())
+            self.assertNotIn('BEGIN CERTIFICATE', target.read_text())
+            self.assertFalse((dest / 'app/android/app/src/main/jniLibs').exists())
+            with self.assertRaises(FileExistsError):
+                lab.stage_overlay(dest, self.folder)
+
     def test_require_disposable_namespace_and_embedded_lab_root_before_bind(self):
         with tempfile.TemporaryDirectory() as temp:
             apk = Path(temp) / 'fake.apk'

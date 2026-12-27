@@ -39,7 +39,7 @@ LAB_TRUST = r'''
 '''
 
 
-def stage(destination):
+def stage_sources(destination):
     root = destination.absolute()
     if root.parent.resolve(strict=True) != root.parent or any(c.isspace() for c in str(root)):
         raise ValueError('Use a path without symlinks, .. or whitespace')
@@ -65,6 +65,11 @@ def stage(destination):
                 with source.extractfile(entry) as src, target.open('xb') as dst:
                     shutil.copyfileobj(src, dst)
 
+    return root
+
+
+def stage(destination):
+    root = stage_sources(destination)
     config = root / 'mobile/config.go'
     code = config.read_text()
     imports = 'import (\n'

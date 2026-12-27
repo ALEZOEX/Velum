@@ -3,7 +3,9 @@
 
 Generate a one-day root and leaf with
 python3 -IB scripts/test-android-https-probe.py --generate /private/new-directory
-Use only ca.pem in the disposable Go debug build overlay. Then, inside the
+python3 -IB scripts/test-android-https-probe.py --stage-core /private/new-build
+    --cert-dir /private/new-directory
+Build a debug APK only in /private/new-build/app. Then, inside the
 test-android-signed-active-ping.py namespaces with an empty AOSP 34 VelumLab,
 run python3 -IB scripts/test-android-https-probe.py --disposable --cert-dir
 /private/new-directory --apk debug.apk. Discard directory, APK and AVD on exit.
@@ -11,6 +13,7 @@ run python3 -IB scripts/test-android-https-probe.py --disposable --cert-dir
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import runpy
 import secrets
@@ -35,6 +38,31 @@ BAD, GOOD = 'ProbeRejected', 'ProbeWorking'
 POWER, STOP = 'Подключить VPN', 'Отключить VPN'
 OFF, ACTIVE, VERIFIED = 'VPN выключен', 'Туннель запущен', 'Соединение проверено'
 CHECK, FAILED = 'Проверить HTTPS', 'HTTPS не прошёл'
+LAB_MARKER = b'velum-probe-lab.pem'
+
+
+def stage_overlay(destination, folder):
+    # Export committed files only. The untrusted test CA never enters the
+    # checkout, system trust store, Gradle properties or a signing command.
+    cert = (folder / 'ca.pem').read_text()
+    pem = LAB['lab_ca'](cert)
+    root = runpy.run_path(str(HERE / 'build-android-hy2-lab.py'))['stage_sources'](destination)
+    target = root / 'mobile/proxy_check_target.go'
+    code = target.read_text()
+    anchor = 'func proxyCheckRoots() *x509.CertPool { return nil }'
+    if code.count(anchor) != 1 or 'const proxyCheckHost = "example.com"' not in code:
+        raise ValueError('Review the probe lab overlay after trust policy changes')
+    # The marker is part of the parsed PEM constant and survives stripping.
+    # An empty pool must fail closed instead of selecting public system roots.
+    value = json.dumps((LAB_MARKER + b'\n' + pem).decode('ascii'))
+    source = root / 'lab-proxy-check.go'
+    source.write_text(code.replace(anchor, 'func proxyCheckRoots() *x509.CertPool {\n'
+                                   '\tpool := x509.NewCertPool()\n'
+                                   f'\tpool.AppendCertsFromPEM([]byte({value}))\n'
+                                   '\treturn pool\n}'))
+    overlay = root / 'probe-overlay.json'
+    overlay.write_text(json.dumps({'Replace': {str(target): str(source)}}))
+    return overlay
 
 
 def generate(folder):
@@ -248,7 +276,7 @@ def run(args):
     code = UPGRADE['version'](apk)
     root = LAB['lab_ca']((args.cert_dir / 'ca.pem').read_text())
     with zipfile.ZipFile(apk) as archive:
-        require(root.strip() in archive.read('lib/x86_64/libvelum.so'),
+        require(LAB_MARKER + b'\n' + root.strip() in archive.read('lib/x86_64/libvelum.so'),
                 'Missing ephemeral test CA in debug core')
     with ProbeServer(args.cert_dir) as server:
         UPGRADE['install'](apk, code, replace=False)
@@ -267,6 +295,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--generate', type=Path)
+    mode.add_argument('--stage-core', type=Path)
     mode.add_argument('--disposable', action='store_true')
     parser.add_argument('--cert-dir', type=Path)
     parser.add_argument('--apk', type=Path)
@@ -276,6 +305,13 @@ if __name__ == '__main__':
             if args.apk or args.cert_dir:
                 parser.error('Use --generate alone')
             generate(args.generate)
+        elif args.stage_core:
+            if args.apk or not args.cert_dir:
+                parser.error('Use --stage-core with --cert-dir')
+            overlay = stage_overlay(args.stage_core, args.cert_dir)
+            env = dict(os.environ, GOFLAGS=f'-overlay={overlay}', GOPROXY='off', GOWORK='off')
+            subprocess.run(['bash', 'scripts/build-android-core.sh'], cwd=overlay.parent, env=env, check=True)
+            print(f'Test trust only. Build debug APK in {overlay.parent / "app"}')
         else:
             run(args)
     except (LAB['Failure'], PREP['LAB']['Failure'],
