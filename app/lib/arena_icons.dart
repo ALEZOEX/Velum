@@ -65,3 +65,21 @@ Widget arenaSmallButton(
     },
   ),
 );
+
+// Flutter Linux exposes button labels to AT-SPI but can omit tooltips.
+// Keep a single spoken label and the visual tooltip for pointer users.
+Widget arenaLabeledIconButton({
+  required String label,
+  required VoidCallback onPressed,
+  required Widget icon,
+  EdgeInsetsGeometry? padding,
+}) => Tooltip(
+  message: label,
+  excludeFromSemantics: true,
+  child: MergeSemantics(
+    child: Semantics(
+      label: label,
+      child: IconButton(onPressed: onPressed, padding: padding, icon: icon),
+    ),
+  ),
+);
