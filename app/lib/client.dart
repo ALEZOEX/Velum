@@ -883,7 +883,7 @@ class VelumClient extends ChangeNotifier {
     return _initialization ??= _initialize();
   }
 
-  Future<void> _initialize() async {
+  Future<void> _loadProfiles() async {
     try {
       await _prepareDirectory();
       if (await _file.exists()) {
@@ -909,6 +909,12 @@ class VelumClient extends ChangeNotifier {
           'Не удалось прочитать локальные профили. Проверьте каталог Velum.';
       _storageError = message;
     }
+  }
+
+  Future<void> _initialize() async {
+    // An edit submitted during startup must see the loaded document or its
+    // read error. Keep platform requests outside the storage queue.
+    await _queueWrite(_loadProfiles);
     if (_closing) return;
     if (!androidVpn) {
       if (_posixDesktop) await _ensureClientToken();
@@ -2464,6 +2470,7 @@ class VelumClient extends ChangeNotifier {
     }
     await _prepareDirectory();
     final tmp = File('${_file.path}.${Random.secure().nextInt(1 << 32)}.tmp');
+    var committed = false;
     try {
       final bytes = utf8.encode(jsonEncode(document ?? _document()));
       if (bytes.length > 4 * maxImportBytes) {
@@ -2474,9 +2481,12 @@ class VelumClient extends ChangeNotifier {
       await _privateWrite(tmp, bytes);
       if (current != null && (_closing || !current())) return false;
       await tmp.rename(_file.path);
+      committed = true;
       return true;
     } finally {
-      if (await tmp.exists()) {
+      // After rename the old path is gone. A failed cleanup probe must
+      // never roll memory back behind an already committed deletion.
+      if (!committed && await tmp.exists()) {
         await tmp.delete();
       }
     }
