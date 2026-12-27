@@ -2003,6 +2003,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                 const Divider(height: 20),
                 Tooltip(
                   message: 'Удалить подписку',
+                  // The button already has this label. Android otherwise
+                  // exposes a second, non-actionable accessibility node.
+                  excludeFromSemantics: true,
                   child: TextButton.icon(
                     style: TextButton.styleFrom(
                       minimumSize: const Size.square(48),

@@ -56,6 +56,13 @@ void main() {
       client.state = 'disconnected';
       client.notifyListeners();
       await tester.pumpAndSettle();
+      expect(tester.getSemantics(remove).label, 'Удалить подписку');
+      expect(
+        tester.widget<Tooltip>(
+          find.ancestor(of: remove, matching: find.byType(Tooltip)).first,
+        ).excludeFromSemantics,
+        isTrue,
+      );
       await tester.tap(remove);
       await tester.pumpAndSettle();
       expect(find.textContaining('«А» и все её серверы'), findsOneWidget);
