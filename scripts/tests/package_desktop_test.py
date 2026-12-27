@@ -102,6 +102,7 @@ class PackageTest(unittest.TestCase):
                 self.assertIn('docs/help/geo-quickstart-ru.md', docs)
                 self.assertIn('docs/sip008.md', docs)
                 self.assertIn('docs/adr/0007-offline-geo.md', docs)
+                self.assertIn('docs/adr/0008-android-updates.md', docs)
                 self.assertEqual({name for name in docs if name.startswith('docs/examples/')},
                                  examples | {'docs/examples/routing/README.md'})
                 for name in examples:
