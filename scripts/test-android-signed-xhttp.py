@@ -57,10 +57,12 @@ def fixture(path, *, full_xray=False):
     return data, nonce
 
 
-def check_traffic(witness, nonce, **import_options):
+def check_traffic(witness, nonce, *, routes=None, **import_options):
     def traffic(before):
         for address in (LAB['IPV4'], LAB['IPV6']):
             LAB['http'](address, nonce, xhttp=True)
+        if routes is not None:
+            routes()
         require(LAB['sni_count'](witness) > before,
                 'No new ClientHello with the expected XHTTP SNI')
 

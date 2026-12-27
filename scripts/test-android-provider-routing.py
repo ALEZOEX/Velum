@@ -148,18 +148,23 @@ def exercise(server, site):
     UPGRADE['guard'](installed=True)
 
 
+def install_catalog(catalog):
+    files = GEO['CATALOG']['fixtures'](catalog, all_catalog=True)
+    GEO['CATALOG']['open_catalog']()
+    GEO['check_store']({})
+    GEO['import_bundle'](GEO['bundle'](files), cancel_first=False)
+    GEO['check_store'](files)
+    shell('am force-stop app.velum')
+    return files
+
+
 def run(args):
     HTTPS['install_lab'](args)
     site = MISSING if args.missing_geo else 'epicgames' if args.catalog else None
     with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=list(responses(site))) as server:
         server.RequestHandlerClass = FULL['AutomaticProvider']
         if args.catalog:
-            files = GEO['CATALOG']['fixtures'](args.catalog, all_catalog=True)
-            GEO['CATALOG']['open_catalog']()
-            GEO['check_store']({})
-            GEO['import_bundle'](GEO['bundle'](files), cancel_first=False)
-            GEO['check_store'](files)
-            shell('am force-stop app.velum')
+            files = install_catalog(args.catalog)
         exercise(server, site)
         if args.catalog:
             GEO['check_store'](files)

@@ -49,6 +49,20 @@ class XHTTPRunnerTest(unittest.TestCase):
                 vpn.run(args)
             emulator.assert_not_called()
 
+    def test_geo_metadata_can_only_reach_the_local_controls(self):
+        config = server.server_config(URI, {}, 30501, dns_port=30502)
+        deny, http, dns = config['outbounds']
+        self.assertEqual(deny['protocol'], 'blackhole')
+        self.assertEqual(http['settings']['redirect'], '127.0.0.1:30501')
+        self.assertEqual(dns['settings'], {
+            'redirect': '127.0.0.1:30502',
+            'finalRules': [dict(action='allow', network='udp', ip=['127.0.0.1/32'], port='30502')]})
+        ips, names, query = config['routing']['rules']
+        self.assertEqual(ips['ip'], ['198.51.100.10/32', '2001:db8::10/128', '2.16.21.17/32'])
+        self.assertEqual(names['domain'], ['full:store.epicgames.com', 'full:fakeepicgames.com'])
+        self.assertEqual(query, dict(type='field', network='udp', port='53', ip=['192.0.2.53/32'],
+                                     outboundTag='dns'))
+
     def test_server_only_forwards_lab_http_and_requires_isolation(self):
         config = server.server_config(URI, {}, 30501)
         inbound, = config['inbounds']

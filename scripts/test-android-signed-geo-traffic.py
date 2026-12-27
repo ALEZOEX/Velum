@@ -45,6 +45,8 @@ class DirectHandler(socketserver.StreamRequestHandler):
     def handle(self):
         if not PEER['peer'].isolated():
             return
+        if self.server.accepted is not None:
+            self.server.accepted.set()
         try:
             request = bytearray()
             while len(request) < 1024:
@@ -60,7 +62,7 @@ class DirectHandler(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def direct_sink():
+def direct_sink(accepted=None):
     PREP['PEER']['isolation']()
     routes = json.loads(subprocess.check_output(
         ['ip', '-j', 'route', 'get', RU], timeout=5, stderr=subprocess.DEVNULL))
@@ -68,6 +70,7 @@ def direct_sink():
             'Expected the synthetic RU local route on isolated lo')
     with ROUTES['DirectServer']((RU, PORT), DirectHandler) as server:
         server.marker = secrets.token_hex(16).encode() + b':'
+        server.accepted = accepted
         thread = threading.Thread(target=server.serve_forever, args=(0.1,))
         thread.start()
         try:
@@ -152,6 +155,25 @@ def exercise(snapshot, marker):
         UPGRADE['guard'](installed=True)
 
 
+@contextmanager
+def guest_probe(ndk):
+    clang = ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang'
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / 'probe'
+        subprocess.run([clang, '-std=c17', '-O2', '-Werror', '-Wall', '-Wextra',
+                        '-x', 'c', '-', '-o', probe], input=ROUTES['SOURCE'].encode(),
+                       check=True, timeout=60)
+        path = ROUTES['CLIENT']
+        shell(f'umask 077; set -C; : > {path}')
+        try:
+            shell(f'cat >> {path} && chmod 700 {path}', data=probe.read_bytes())
+            yield
+        finally:
+            LAB['isolation']()
+            LAB['emulator']()
+            shell(f'rm -f {path} && test ! -e {path}')
+
+
 def run(args):
     require(args.disposable, 'Requires --disposable')
     PREP['guard'](disposable_local=True)
@@ -163,24 +185,11 @@ def run(args):
     for name in GAMES:
         PEER['DOMAINS'][name] = (RU, '2001:db8::17')
         PEER['TARGETS'].add(name)
-    clang = args.ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang'
-    with tempfile.TemporaryDirectory() as tmp, direct_sink() as marker, PEER['route_peer']() as snapshot:
-        probe = Path(tmp) / 'probe'
-        subprocess.run([clang, '-std=c17', '-O2', '-Werror', '-Wall', '-Wextra',
-                        '-x', 'c', '-', '-o', probe], input=ROUTES['SOURCE'].encode(),
-                       check=True, timeout=60)
-        path = ROUTES['CLIENT']
-        shell(f'umask 077; set -C; : > {path}')
-        try:
-            shell(f'cat >> {path} && chmod 700 {path}', data=probe.read_bytes())
-            http(snapshot, RU, RU, marker, preflight=True)
-            UPGRADE['install'](apk, code, replace=False)
-            import_geo(bundle, profile)
-            exercise(snapshot, marker)
-        finally:
-            LAB['isolation']()
-            LAB['emulator']()
-            shell(f'rm -f {path} && test ! -e {path}')
+    with direct_sink() as marker, PEER['route_peer']() as snapshot, guest_probe(args.ndk):
+        http(snapshot, RU, RU, marker, preflight=True)
+        UPGRADE['install'](apk, code, replace=False)
+        import_geo(bundle, profile)
+        exercise(snapshot, marker)
     print(f'PASS signed versionCode={code} {CATALOG["TOTAL"]} Geo, five games, '
           'RU direct, proxy DNS, disconnected', flush=True)
 

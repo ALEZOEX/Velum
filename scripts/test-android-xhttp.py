@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A loopback-only VLESS XHTTP/Reality fixture for the isolated Android lab."""
 import argparse
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import http.client
 import http.server
 import importlib.util
@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import signal
 import socket
@@ -34,6 +35,13 @@ PATH = '/xhttp-test'
 
 
 class Origin(lab.Origin):
+    def do_GET(self):
+        trace = getattr(self.server, 'trace', None)
+        if trace is not None:
+            # Only the normal dual-stack controls should reach the proxy.
+            trace.write(b'H' if self.headers.get('Host') == 'velum.test' else b'!')
+        super().do_GET()
+
     def end_headers(self):
         # A previous response from the same fixture cannot prove a new uplink.
         match = re.fullmatch(r'/probe/([0-9a-f]{32})', getattr(self, 'path', ''))
@@ -64,12 +72,12 @@ def credentials(core, folder, nonce):
     return {'xhttp': uri, 'nonce': nonce}, handshake, reality
 
 
-def server_config(uri, reality, origin_port):
+def server_config(uri, reality, origin_port, *, dns_port=None):
     user = urlsplit(uri).username
     allowed = {'type': 'field', 'network': 'tcp', 'port': str(lab.HTTP_PORT),
                'ip': [lab.IPV4 + '/32', lab.IPV6 + '/128'], 'outboundTag': 'origin'}
     # Unmatched traffic uses the first outbound. Never offer unrestricted relay.
-    return {
+    config = {
         'log': {'loglevel': 'none'},
         'inbounds': [{'listen': LOCAL, 'port': XHTTP, 'protocol': 'vless',
                       'settings': {'clients': [{'id': user}], 'decryption': 'none'},
@@ -83,6 +91,54 @@ def server_config(uri, reality, origin_port):
                                     'finalRules': [{'action': 'allow', 'network': 'tcp',
                                                     'ip': [LOCAL + '/32'], 'port': str(origin_port)}]}}],
     }
+    if dns_port is not None:
+        # Route controls are opt-in. The RU address is synthetic metadata,
+        # never a dial target. A misrouted request must receive a response
+        # instead of silently vanishing into the fixture's default deny.
+        allowed['ip'].append('2.16.21.17/32')
+        config['routing']['rules'].extend([
+            dict(type='field', network='tcp', port=str(lab.HTTP_PORT),
+                 domain=['full:store.epicgames.com', 'full:fakeepicgames.com'], outboundTag='origin'),
+            dict(type='field', network='udp', port='53', ip=['192.0.2.53/32'], outboundTag='dns'),
+        ])
+        config['outbounds'].append({
+            'protocol': 'freedom', 'tag': 'dns',
+            'settings': {'redirect': f'{LOCAL}:{dns_port}', 'finalRules': [
+                dict(action='allow', network='udp', ip=[LOCAL + '/32'], port=str(dns_port)),
+            ]},
+        })
+    return config
+
+
+@contextmanager
+def observe_routes(folder, output, origin):
+    lab.check_isolation()
+    peer = runpy.run_path(str(ROOT / 'scripts/test-android-route-peer.py'))
+    peer['enable_geo']()
+
+    class LocalDNS(socketserver.BaseRequestHandler):
+        def handle(self):
+            data, sock = self.request
+            reply = peer['dns_reply'](data)
+            if reply is not None:
+                # Never store names, queries or response data. Unrelated
+                # Android connectivity checks are not part of this test.
+                key, response = reply
+                trace.write({('A', 'other.test'): b'4', ('AAAA', 'other.test'): b'6'}.get(key, b'!'))
+                sock.sendto(response, self.client_address)
+
+    source = folder / 'routes'
+    witness = output.with_name(output.name + '.routes')
+    with source.open('xb', buffering=0) as trace:
+        os.link(source, witness)
+        origin.trace = trace
+        try:
+            with lab.serve(socketserver.UDPServer((LOCAL, 0), LocalDNS)) as port:
+                yield port
+        finally:
+            origin.trace = None
+            if witness.exists() and os.path.samestat(source.stat(), witness.lstat()):
+                witness.unlink()
 
 
 def client_config(uri):
@@ -212,6 +268,8 @@ def main():
     parser.add_argument('--self-test', action='store_true')
     parser.add_argument('--observe-sni', action='store_true',
                         help='record localhost ClientHello checks beside the fixture for --xhttp-mobility')
+    parser.add_argument('--observe-routes', action='store_true',
+                        help='enable isolated subscription route controls and a synthetic DNS peer')
     args = parser.parse_args()
     lab.check_isolation()
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,128}', args.nonce):
@@ -234,13 +292,15 @@ def main():
         folder = Path(tmp)
         output = parent / args.profiles.name if args.profiles else folder / 'self-test.json'
         profiles, handshake, reality = credentials(core, folder, args.nonce)
-        with http.server.ThreadingHTTPServer((LOCAL, 0), Origin) as origin:
+        with http.server.ThreadingHTTPServer((LOCAL, 0), Origin) as origin, \
+                (observe_routes(folder, output, origin) if args.observe_routes
+                 else nullcontext()) as dns_port:
             origin.nonce = args.nonce.encode('ascii')
             origin.transport = 'xhttp'
             worker = threading.Thread(target=origin.serve_forever, daemon=True)
             worker.start()
             try:
-                config = server_config(profiles['xhttp'], reality, origin.server_port)
+                config = server_config(profiles['xhttp'], reality, origin.server_port, dns_port=dns_port)
                 target = (observe_sni(folder, output) if args.observe_sni else
                           lab.engine(core, folder, 'handshake', handshake, HANDSHAKE))
                 with target as tls, \
