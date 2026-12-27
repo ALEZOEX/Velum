@@ -28,6 +28,8 @@ API_PORT = 27841
 ADAPTER = 'Velum-CI'
 SUBNET = ipaddress.ip_network('192.0.2.0/30')
 LOCAL, PEER = map(str, SUBNET.hosts())
+SUBNET6 = ipaddress.ip_network('2001:db8:19::/126')
+LOCAL6, PEER6 = str(SUBNET6[1]), str(SUBNET6[2])
 TEST_PORT = 18080
 
 
@@ -80,6 +82,9 @@ def snapshot(adapter=ADAPTER):
           source = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
             $_.IPAddress -eq '192.0.2.1' -and $_.PrefixLength -eq 30 -and $_.AddressState -eq 'Preferred'
           } | ForEach-Object { [int]$_.InterfaceIndex })
+          source6 = @(Get-NetIPAddress -AddressFamily IPv6 | Where-Object {
+            $_.IPAddress -eq '2001:db8:19::1' -and $_.PrefixLength -eq 126 -and $_.AddressState -eq 'Preferred'
+          } | ForEach-Object { [int]$_.InterfaceIndex })
         } | ConvertTo-Json -Compress
     """.replace('__TEST_ADAPTER__', adapter))
 
@@ -94,10 +99,10 @@ def check_baseline(state):
 
 
 class RoutePending(RuntimeError):
-    """Only our on-link route can still be pending after a valid snapshot."""
+    """The new adapter is still acquiring its local network settings."""
 
 
-def check_active(before, active):
+def check_active(before, active, *, dual=False):
     require(len(active['adapter']) == 1 and active['source'] == active['adapter'],
             'Missing or ambiguous Wintun address')
     index = active['adapter'][0]
@@ -106,23 +111,33 @@ def check_active(before, active):
     for field in ('routes', 'dns'):
         require([r for r in active[field] if not r.startswith(prefix)] == before[field],
                 f'Existing {field} changed during Wintun test')
-    # sing-tun v0.7.3 clears IPv4 DNS when auto_route is off. The IPv4-only
-    # fixture does not configure IPv6, so Windows may report IPv6 defaults.
+    # Windows may report its built-in IPv6 defaults even with no configured servers.
     ipv4 = f'{index}|2|'
     require(all(row == ipv4 for row in active['dns'] if row.startswith(ipv4)),
             'Unexpected Wintun IPv4 DNS servers')
+    if dual:
+        defaults = ','.join(f'fec0:0:0:ffff::{n}%1' for n in (1, 2, 3))
+        require(all(row in (ipv4, f'{index}|23|', f'{index}|23|{defaults}') for row in active['dns']
+                    if row.startswith(prefix)), 'Unexpected Wintun DNS servers')
+        require(not active['source6'] or active['source6'] == [index], 'Ambiguous Wintun IPv6 address')
     routes = [r.split('|') for r in active['routes'] if r.startswith(prefix)]
     for row in routes:
         network = ipaddress.ip_network(row[1])
-        require((network.version == 4 and network.subnet_of(SUBNET)) or
-                network.is_link_local or network.is_multicast or str(network) == '255.255.255.255/32',
-                'Wintun added an unexpected route')
+        if network.is_link_local or network.is_multicast or str(network) == '255.255.255.255/32':
+            continue
+        ipv4_route = row[1] in (str(SUBNET), f'{LOCAL}/32', '192.0.2.3/32') and row[2] == '0.0.0.0'
+        ipv6_route = row[1] in (str(SUBNET6), f'{LOCAL6}/128') and row[2] == '::'
+        require(ipv4_route or (dual and ipv6_route), 'Wintun added an unexpected route')
     if not any(r[1:3] == [str(SUBNET), '0.0.0.0'] for r in routes):
         raise RoutePending('Missing on-link route')
+    if dual and not any(r[1:3] == [str(SUBNET6), '::'] for r in routes):
+        raise RoutePending('Missing on-link IPv6 route')
+    if dual and (not active['source6'] or not any(r.startswith(f'{index}|23|') for r in active['dns'])):
+        raise RoutePending('Missing preferred Wintun IPv6 address or DNS snapshot')
     return index
 
 
-def wait_for_adapter(child, before):
+def wait_for_adapter(child, before, *, dual=False):
     # Routes and DNS are sampled before addresses. A single snapshot can
     # observe the address before the connected route or IPv4 DNS row.
     deadline = time.monotonic() + 50
@@ -133,7 +148,7 @@ def wait_for_adapter(child, before):
         active = snapshot()
         if active['source'] and active['adapter']:
             try:
-                index = check_active(before, active)
+                index = check_active(before, active, dual=dual)
                 if f'{index}|2|' in active['dns']:
                     return index
                 reason = 'Missing Wintun IPv4 DNS snapshot'
@@ -244,7 +259,7 @@ def tun_config(port):
     }
 
 
-def test_wintun(core, directory, before, checks):
+def wintun_http(core, directory, before, checks):
     with fixture() as (port, nonce):
         config = directory / 'probe.json'
         config.write_text(json.dumps(tun_config(port)), encoding='utf-8')
@@ -270,6 +285,109 @@ def test_wintun(core, directory, before, checks):
             checks.append('HTTP nonce through Wintun and sing-box to loopback')
             require(child.poll() is None, 'Wintun core stopped before teardown')
         checks.append('clean Wintun core shutdown')
+
+
+def datagram_config(port4, port6, dns_port):
+    config = tun_config(port4)
+    # gVisor retains the on-link destination for exact matching. No TCP listener.
+    inbound, = config['inbounds']
+    inbound.update(stack='gvisor', address=[f'{LOCAL}/30', f'{LOCAL6}/126'])
+    peers = [f'{PEER}/32', f'{PEER6}/128']
+    config['dns'] = {'servers': [{'type': 'udp', 'tag': 'fixture', 'server': LOOPBACK,
+                                  'server_port': dns_port}], 'final': 'fixture', 'disable_cache': True}
+    config['route']['rules'] = [
+        {'inbound': ['probe'], 'network': 'udp', 'ip_cidr': [peer], 'port': TEST_PORT,
+         'action': 'route', 'outbound': 'local', 'override_address': LOOPBACK, 'override_port': port}
+        for peer, port in zip(peers, (port4, port6))
+    ] + [
+        {'inbound': ['probe'], 'network': 'udp', 'ip_cidr': peers, 'port': 53, 'action': 'hijack-dns'},
+        {'action': 'reject'},
+    ]
+    return config
+
+
+def dns_packets(ipv6):
+    # A unique .test question and a documentation address. Never call getaddrinfo.
+    name = b'\x20' + secrets.token_hex(16).encode('ascii') + b'\x04test\x00'
+    identifier = secrets.token_bytes(2)
+    kind = struct.pack('!HH', 28 if ipv6 else 1, 1)
+    question = name + kind
+    query = identifier + struct.pack('!5H', 0x0100, 1, 0, 0, 0) + question
+    address = ipaddress.ip_address(PEER6 if ipv6 else PEER).packed
+    answer = kind + struct.pack('!IH', 60, len(address)) + address
+    header = identifier + struct.pack('!5H', 0x8180, 1, 1, 0, 0)
+    # The DNS router can unpack and repack the answer without name compression.
+    return query, (header + question + b'\xc0\x0c' + answer, header + question + name + answer)
+
+
+def datagram_exchange(client, server, *, ipv6, dns):
+    if dns:
+        query, answers = dns_packets(ipv6)
+    else:
+        query, answers = secrets.token_bytes(32), (secrets.token_bytes(32),)
+    client.send(query)
+    packet, source = server.recvfrom(2048)
+    require(source[0] == LOOPBACK, 'Non-loopback datagram source')
+    if dns:
+        # sing-box allocates an upstream transaction ID and restores the original on return.
+        require(packet[2:] == query[2:], 'Unexpected DNS question')
+        response = packet[:2] + answers[0][2:]
+    else:
+        require(packet == query, 'Unexpected UDP challenge')
+        response = answers[0]
+    server.sendto(response, source)
+    require(client.recv(2048) in answers, 'Unexpected datagram response')
+
+
+def wintun_datagrams(core, directory, before, checks):
+    with ExitStack() as stack:
+        servers = [stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) for _ in range(3)]
+        for server in servers:
+            server.settimeout(8)
+            server.bind((LOOPBACK, 0))
+        config = directory / 'datagrams.json'
+        settings = datagram_config(*(s.getsockname()[1] for s in servers))
+        config.write_text(json.dumps(settings), encoding='utf-8')
+        subprocess.run([core, 'check', '-c', config], cwd=directory, check=True, timeout=15)
+        with process([core, 'run', '-c', config], directory) as child:
+            index = wait_for_adapter(child, before, dual=True)
+            for ipv6, local, peer, witness in [(False, LOCAL, PEER, servers[0]), (True, LOCAL6, PEER6, servers[1])]:
+                family = socket.AF_INET6 if ipv6 else socket.AF_INET
+                for dns, port, server in [(False, TEST_PORT, witness), (True, 53, servers[2])]:
+                    with socket.socket(family, socket.SOCK_DGRAM) as client:
+                        client.settimeout(8)
+                        # Winsock IPV6_UNICAST_IF uses host order, IP_UNICAST_IF uses network order.
+                        if ipv6:
+                            client.setsockopt(socket.IPPROTO_IPV6, 31, struct.pack('=I', index))
+                        else:
+                            client.setsockopt(socket.IPPROTO_IP, 31, struct.pack('!I', index))
+                        client.bind((local, 0))
+                        client.connect((peer, port))
+                        datagram_exchange(client, server, ipv6=ipv6, dns=dns)
+                    checks.append(f'IPv{6 if ipv6 else 4} {"hijack-dns" if dns else "UDP"} through restarted Wintun')
+            active = snapshot()
+            require(check_active(before, active, dual=True) == index and f'{index}|2|' in active['dns']
+                    and child.poll() is None, 'Wintun changed during datagram probes')
+        checks.append('clean dual-stack Wintun core shutdown')
+
+
+def wait_for_baseline(before):
+    deadline = time.monotonic() + 45
+    while snapshot() != before:
+        require(time.monotonic() < deadline, 'Routes, DNS or adapter did not return to baseline')
+        time.sleep(1)
+
+
+def test_wintun(core, directory, before, checks):
+    require(not before['source6'], 'Existing Wintun IPv6 test address')
+    for row in before['routes']:
+        route = ipaddress.ip_network(row.split('|')[1])
+        require(not (route.version == 6 and route.prefixlen and route.overlaps(SUBNET6)),
+                'An existing route overlaps the synthetic IPv6 subnet')
+    wintun_http(core, directory, before, checks)
+    wait_for_baseline(before)
+    checks.append('routes, DNS and test adapter match baseline before Wintun restart')
+    wintun_datagrams(core, directory, before, checks)
 
 
 def api(token, endpoint, payload=None):
@@ -637,10 +755,7 @@ def run(case, from_package=False):
                 else:
                     test_wintun(core, Path(private), before, checks)
         finally:
-            deadline = time.monotonic() + 45
-            while snapshot() != before:
-                require(time.monotonic() < deadline, 'Routes, DNS or adapter did not return to baseline')
-                time.sleep(1)
+            wait_for_baseline(before)
             checks.append('final routes, DNS and test adapter match baseline')
         evidence['passed'] = True
     finally:
