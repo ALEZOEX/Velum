@@ -62,6 +62,39 @@ void main() {
     },
   );
 
+  test('public Android previews stay out of automatic updates', () {
+    const preview = '$next-preview.6';
+    const tag = 'android-v$preview';
+    final catalog = jsonEncode([
+      {
+        'tag_name': tag,
+        'prerelease': true,
+        'draft': false,
+        'assets': [
+          for (final abi in [arm, x64])
+            {
+              ...asset(next, abi),
+              'name': 'velum-android-$abi-alpha.6-preview.6.apk',
+              'browser_download_url':
+                  '$base$tag/velum-android-$abi-alpha.6-preview.6.apk',
+            },
+        ],
+      },
+      release('0.1.0-alpha.5'),
+    ]);
+    for (final abi in [arm, x64]) {
+      AndroidRelease? update(String from) => newestAndroidRelease(
+        catalog,
+        installedVersion: from,
+        abi: abi,
+        strict: true,
+      );
+      expect(update('0.1.0-alpha.4')?.version, '0.1.0-alpha.5');
+      expect(update('0.1.0-alpha.5'), isNull);
+      expect(update(preview), isNull);
+    }
+  });
+
   test('preview can advance to its numbered release, never downgrade', () {
     final entries = [release(next)];
     expect(choose(entries, installed: '$next-preview.5')?.version, next);
