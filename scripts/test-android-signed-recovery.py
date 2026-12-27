@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Crash the signed VPN service twice without reopening the app.
 
 Run python3 -uIB scripts/test-android-signed-recovery.py --disposable
@@ -12,7 +11,6 @@ or the initiator of an automatic restart.
 """
 import hashlib
 import os
-from pathlib import Path
 import re
 import runpy
 import secrets
@@ -23,6 +21,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from pathlib import Path
 
 VPN = runpy.run_path(str(Path(__file__).with_name('test-android-signed-vpn.py')))
 SIGNED, SUB, UPGRADE = VPN['SIGNED'], VPN['SUB'], VPN['UPGRADE']
@@ -38,6 +37,12 @@ POLICIES = {
 BOOT = 'cat /proc/sys/kernel/random/boot_id'
 PID = 'pidof app.velum || [ "$?" = 1 ]'
 SERVICE = 'dumpsys activity services app.velum/.VelumVpnService'
+LAB_ERRORS = (LAB['Failure'], SIGNED['LAB']['Failure'], ROUTES['LAB']['Failure'],
+              PREP['LAB']['Failure'], PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure'])
+
+
+class StalledVPN(LAB['Failure']):
+    """The original process and VPN are still behind Android's crash dialog."""
 
 
 # Open the pidfd BEFORE reading procfs. If the task disappears during
@@ -271,6 +276,20 @@ input tap {x} {y}
     print('OBSERVED system Close app confirmation sent once, not autonomous', flush=True)
 
 
+def probe_stalled(server, policy, code, original, previous):
+    """Sample the old tunnel after the deadline, without dismissing the dialog."""
+    try:
+        uid = original[1]
+        require(guest(policy, code) == original and owner(uid) == previous[0]
+                and ROUTES['connection']()[0] == previous[1], 'Session changed before probe')
+        require(traffic(server, uid) == previous and guest(policy, code) == original
+                and crash_dialog()[0] == 'velum-close', 'Session or dialog changed during probe')
+    except LAB_ERRORS + (OSError, ValueError, subprocess.SubprocessError):
+        print('UNVERIFIED original VPN traffic during crash dialog', flush=True)
+        return
+    print('OBSERVED original VPN served fresh IPv4+IPv6 HTTP during crash dialog, no restart', flush=True)
+
+
 def recover(policy, previous, seconds=90, *, confirmation=None):
     started = time.monotonic()
     last = None
@@ -291,7 +310,10 @@ def recover(policy, previous, seconds=90, *, confirmation=None):
             status = 'original' if pid == previous[0] else ('replacement' if pid else 'absent')
             reason = ('No automatic replacement process and VPN within deadline' if not confirmation
                       else 'No replacement process and VPN within confirmation test deadline')
-            raise LAB['Failure'](f'{reason}. process={status} systemDialog={state} tapSent={tap_sent}')
+            stalled = (not confirmation and pid == previous[0] and count == 1
+                       and network == previous[1][0] and state == 'velum-close')
+            failure = StalledVPN if stalled else LAB['Failure']
+            raise failure(f'{reason}. process={status} systemDialog={state} tapSent={tap_sent}')
         if confirmation and not tap_sent and pid == previous[0]:
             _, target = crash_dialog()
             if target:
@@ -334,7 +356,12 @@ def exercise(server, policy, code, interval, *, fixture=None, acknowledge=False)
             sigkill(fixture, original, previous[0])
         else:
             shell('am crash --user 0 app.velum')
-        recover(policy, previous, confirmation=confirmation)
+        try:
+            recover(policy, previous, confirmation=confirmation)
+        except StalledVPN:
+            # Even a successful data sample cannot satisfy the restart check.
+            probe_stalled(server, policy, code, original, previous)
+            raise
         require(guest(policy, code) == original, 'Guest or UID changed after crash')
         previous = traffic(server, uid, previous)
         require(guest(policy, code) == original, 'Guest or UID changed during probes')
@@ -378,8 +405,7 @@ if __name__ == '__main__':
     parser.add_argument('--interval', type=int, default=65, help='Seconds after first recovery (0..300)')
     try:
         run(parser.parse_args())
-    except (LAB['Failure'], SIGNED['LAB']['Failure'], ROUTES['LAB']['Failure'],
-            PREP['LAB']['Failure'], PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure']) as error:
+    except LAB_ERRORS as error:
         parser.exit(1, f'FAIL {error}\n')
     except (OSError, EOFError, ValueError, TypeError, KeyError, RuntimeError,
             subprocess.SubprocessError, zipfile.BadZipFile, zlib.error) as error:

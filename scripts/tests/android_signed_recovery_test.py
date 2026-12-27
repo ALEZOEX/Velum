@@ -1,10 +1,10 @@
 """Offline recovery checks. No sockets, SDK, subprocesses or Android guest."""
-from argparse import Namespace
 import hashlib
 import importlib.util
+import unittest
+from argparse import Namespace
 from io import StringIO
 from pathlib import Path
-import unittest
 from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location(
@@ -124,7 +124,7 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(self.commands.count(CRASH), 2)
                 self.assertEqual([address for address, _ in self.probes],
                                  [lab.LAB['IPV4'], lab.LAB['IPV6']] * 4)
-                self.assertEqual(len(set(nonce for _, nonce in self.probes)), 8)
+                self.assertEqual(len({nonce for _, nonce in self.probes}), 8)
         self.assertEqual(self.log.getvalue().count('UNVERIFIED direct TCP'), 2)
         self.assertNotIn('OBSERVED direct TCP denied', self.log.getvalue())
 
@@ -143,14 +143,47 @@ class Recovery(unittest.TestCase):
 
     def test_default_second_crash_times_out_without_confirmation(self):
         self.wait_for_dialog = True
-        self.dialogs = iter([DIALOG])
+        self.dialogs = iter([DIALOG, DIALOG])
         with patch.object(lab.time, 'monotonic', side_effect=[0, 1, 66, 156, 157]), \
                 self.assertRaisesRegex(Failure, 'No automatic replacement.*original systemDialog=velum-close'):
             lab.exercise(self.server, self.kind, 19007, 65)
         self.assertEqual(self.commands.count(CRASH), 2)
-        self.assertEqual(sum(c.startswith('uiautomator dump') for c in self.commands), 1)
+        self.assertEqual(sum(c.startswith('uiautomator dump') for c in self.commands), 2)
+        self.assertEqual([x for x, _ in self.probes], [lab.LAB['IPV4'], lab.LAB['IPV6']] * 4)
+        self.assertEqual(len({n for _, n in self.probes}), 8)
+        self.assertIn('OBSERVED original VPN served', self.log.getvalue())
         self.assertFalse(self.taps)
         self.assertNotIn('PASS normal crash 2', self.log.getvalue())
+
+    def test_timeout_probe_rejects_replaced_session_or_missing_dialog(self):
+        boot = lab.guest(self.kind, 19007)
+        for pid, network, dialog in [(124, '101', DIALOG), (123, '103', DIALOG), (123, '101', HOME)]:
+            with self.subTest(pid=pid, network=network, dialog=dialog == DIALOG):
+                self.probes.clear()
+                self.pid = pid
+                self.dialogs = iter([dialog])
+                lab.probe_stalled(self.server, self.kind, 19007, boot, (b'123', (network, 'tun0')))
+                if pid != 123 or network != '101':
+                    self.assertFalse(self.probes)
+                self.assertNotIn('OBSERVED original VPN served', self.log.getvalue())
+                self.assertFalse(self.taps)
+
+    def test_failed_probe_preserves_timeout_and_redacts_error(self):
+        self.wait_for_dialog = True
+        self.dialogs = iter([DIALOG])
+
+        def broken_http(address, nonce):
+            if self.commands.count(CRASH) == 2:
+                raise Failure('private-value')
+            self.http(address, nonce)
+
+        with patch.object(lab.time, 'monotonic', side_effect=[0, 1, 66, 156, 157]), \
+                patch.dict(lab.LAB, http=broken_http), \
+                self.assertRaisesRegex(Failure, 'No automatic replacement.*original') as error:
+            lab.exercise(self.server, self.kind, 19007, 65)
+        self.assertIn('UNVERIFIED original VPN', self.log.getvalue())
+        self.assertNotIn('private-value', str(error.exception) + self.log.getvalue())
+        self.assertFalse(self.taps)
 
     def test_confirmation_only_on_second_crash_once_with_fresh_probes(self):
         self.wait_for_dialog = True
@@ -161,7 +194,7 @@ class Recovery(unittest.TestCase):
         self.local_avd.assert_called_once_with(Path('/fixture'))
         self.assertEqual((self.pid, self.network), (125, 103))
         self.assertEqual([a for a, _ in self.probes], [lab.LAB['IPV4'], lab.LAB['IPV6']] * 4)
-        self.assertEqual(len(set(n for _, n in self.probes)), 8)
+        self.assertEqual(len({n for _, n in self.probes}), 8)
         self.assertIn('PASS normal crash 2 (Close app confirmation required, not autonomous)', self.log.getvalue())
         self.assertNotIn('private-value', self.log.getvalue())
 
@@ -245,7 +278,7 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(self.signals, [pid, pid + 1])
                 self.assertNotIn(CRASH, self.commands)
                 self.assertEqual([a for a, _ in self.probes], [lab.LAB['IPV4'], lab.LAB['IPV6']] * 4)
-                self.assertEqual(len(set(n for _, n in self.probes)), 8)
+                self.assertEqual(len({n for _, n in self.probes}), 8)
                 self.assertIn(f'PASS {self.kind} SIGKILL 2', self.log.getvalue())
         self.assertEqual(self.local_avd.call_count, 6)
 
@@ -281,7 +314,7 @@ class Recovery(unittest.TestCase):
 
     def test_no_retry_or_recovery_on_missing_or_stale_acknowledgement(self):
         for reply in (b'', b'SIGKILL 122 10123 exited\n', b'SIGKILL 123 10124 exited\n'):
-            with patch.object(lab, 'shell', side_effect=lambda c, **kw:
+            with patch.object(lab, 'shell', side_effect=lambda c, reply=reply, **kw:
                               reply if kw else self.shell(c)) as shell, patch.object(lab, 'recover') as recover:
                 with self.assertRaisesRegex(Failure, 'Unconfirmed'):
                     self.exercise(FIXTURE)
@@ -355,7 +388,7 @@ class Recovery(unittest.TestCase):
             self.log.seek(0)
             self.log.truncate()
             with patch.dict(lab.LAB, tunnels=Mock(side_effect=[[], returned, [1]])), \
-                    patch.dict(lab.LOCK, direct_tcp=lambda: result):
+                    patch.dict(lab.LOCK, direct_tcp=Mock(return_value=result)):
                 if result.startswith(b'timeout'):
                     with self.assertRaisesRegex(lab.LOCK['lab']['Failure'], 'Missing explicit'):
                         lab.recover(self.kind, (b'99', ('55', 'tun0')))
