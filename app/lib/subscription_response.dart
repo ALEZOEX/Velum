@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' show GZipDecoderWeb, InputMemoryStream;
@@ -8,7 +9,8 @@ import 'package:archive/archive.dart' show GZipDecoderWeb, InputMemoryStream;
 import 'imports.dart';
 
 const _idleTimeout = Duration(seconds: 10);
-const _tooLarge = _InvalidResponse('Подписка больше 1 МБ.');
+_InvalidResponse _tooLarge(int limit) =>
+    _InvalidResponse('Подписка больше ${limit ~/ (1024 * 1024)} МБ.');
 const _incomplete = _InvalidResponse('Сервер вернул неполный ответ подписки.');
 
 // Only our own diagnostics may be shown or saved. Even a FormatException
@@ -20,11 +22,14 @@ class _InvalidResponse extends FormatException {
 // Stop expansion synchronously, including when a peer sends one very dense
 // chunk and keeps the response open. Do not retain these intermediate bytes.
 class _InflateBudget implements Sink<List<int>> {
-  int remaining = maxImportBytes;
+  _InflateBudget(this.limit) : remaining = limit;
+
+  final int limit;
+  int remaining;
 
   @override
   void add(List<int> data) {
-    if (data.length > remaining) throw _tooLarge;
+    if (data.length > remaining) throw _tooLarge(limit);
     remaining -= data.length;
   }
 
@@ -48,18 +53,19 @@ void _guardGzipChunk(ByteConversionSink guard, List<int> chunk) {
   if (chunk.isNotEmpty) guard.addSlice(chunk, start, chunk.length, false);
 }
 
-Future<Uint8List> _readBody(
+Future<String> _readBody(
   StreamIterator<List<int>> chunks, {
+  required int limit,
   required bool compressed,
   required int? length,
 }) async {
   final wire = BytesBuilder();
   final guard = compressed
-      ? gzip.decoder.startChunkedConversion(_InflateBudget())
+      ? gzip.decoder.startChunkedConversion(_InflateBudget(limit))
       : null;
   while (await chunks.moveNext()) {
     final chunk = chunks.current;
-    if (chunk.length > maxImportBytes - wire.length) throw _tooLarge;
+    if (chunk.length > limit - wire.length) throw _tooLarge(limit);
     wire.add(chunk);
     try {
       if (guard != null) _guardGzipChunk(guard, chunk);
@@ -70,13 +76,43 @@ Future<Uint8List> _readBody(
     }
   }
   if (length != null && length != wire.length) throw _incomplete;
-  final data = wire.takeBytes();
-  if (!compressed) return data;
+  try {
+    guard?.close();
+  } on _InvalidResponse {
+    rethrow;
+  } catch (_) {
+    throw _incomplete;
+  }
+  return _decodeBody(wire.takeBytes(), compressed, limit);
+}
+
+// Keep the worker independent of the client, request URL and headers.
+Future<String> _decodeBody(Uint8List data, bool compressed, int limit) async {
+  String decode() {
+    final bytes = compressed ? _verifyGzip(data, limit) : data;
+    final String body;
+    try {
+      body = utf8.decode(bytes);
+    } on FormatException {
+      throw const _InvalidResponse('Ожидается подписка в UTF-8.');
+    }
+    if (body.trim().isEmpty) {
+      throw const _InvalidResponse('Сервер вернул пустой ответ подписки.');
+    }
+    return body;
+  }
+
+  if (data.length > maxImportBytes || (compressed && limit > maxImportBytes)) {
+    return Isolate.run(decode);
+  }
+  return decode();
+}
+
+Uint8List _verifyGzip(Uint8List data, int limit) {
   if (data.length < 20 || data[0] != 0x1f || data[1] != 0x8b || data[2] != 8) {
     throw _incomplete;
   }
   try {
-    guard!.close();
     // dart:io may finish a truncated stream without reporting an error.
     // Use the portable decoder to require a complete DEFLATE stream, CRC
     // and size for EACH member. Its lazy reader bounds the second pass too.
@@ -84,8 +120,8 @@ Future<Uint8List> _readBody(
       InputMemoryStream(data),
       verify: true,
     );
-    final body = reader.readBytes(maxImportBytes + 1).toUint8List();
-    if (body.length > maxImportBytes) throw _tooLarge;
+    final body = reader.readBytes(limit + 1).toUint8List();
+    if (body.length > limit) throw _tooLarge(limit);
     return body;
   } on _InvalidResponse {
     rethrow;
@@ -98,8 +134,10 @@ Future<Uint8List> _readBody(
 Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
   HttpClient client,
   Uri source,
-  String userAgent,
-) async {
+  String userAgent, {
+  bool fullXray = false,
+}) async {
+  final limit = fullXray ? maxFullXrayBytes : maxImportBytes;
   if (source.scheme != 'https' ||
       source.host.isEmpty ||
       source.userInfo.isNotEmpty) {
@@ -146,7 +184,7 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
       }
       final declared = header(HttpHeaders.contentLengthHeader);
       length = declared == null ? null : int.parse(declared);
-      if (length != null && length > maxImportBytes) throw _tooLarge;
+      if (length != null && length > limit) throw _tooLarge(limit);
     } catch (_) {
       // Reading repeated transport headers can itself throw before we listen.
       await response.listen(null).cancel();
@@ -154,24 +192,16 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
     }
 
     final chunks = StreamIterator(response.timeout(_idleTimeout));
-    final Uint8List bytes;
+    final String body;
     try {
-      bytes = await _readBody(
+      body = await _readBody(
         chunks,
+        limit: limit,
         compressed: compressed,
         length: length,
       ).timeout(const Duration(seconds: 30));
     } finally {
       await chunks.cancel();
-    }
-    final String body;
-    try {
-      body = utf8.decode(bytes);
-    } on FormatException {
-      throw const _InvalidResponse('Ожидается подписка в UTF-8.');
-    }
-    if (body.trim().isEmpty) {
-      throw const _InvalidResponse('Сервер вернул пустой ответ подписки.');
     }
     final headers = <String, String>{};
     for (final name in const [
