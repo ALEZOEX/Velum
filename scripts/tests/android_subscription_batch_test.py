@@ -2,11 +2,10 @@
 import importlib.util
 import io
 import json
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
-import unittest
 from unittest.mock import patch
-
 
 spec = importlib.util.spec_from_file_location(
     'batch_lab', Path(__file__).resolve().parents[1] / 'test-android-subscription-batch.py')
@@ -28,15 +27,29 @@ def request(server, path, agent=lab.HTTPS['DEFAULT_AGENT']):
 
 
 def state():
-    sources = [dict(id=str(i), url=url, title=lab.HTTPS['TITLE'], error='',
-                    lastUpdated='initial', importFormat='xray', userAgent=lab.HTTPS['DEFAULT_AGENT'],
-                    importSummary='Импортировано 2 из 2. Пропущено дублей 0.')
+    sources = [{'id': str(i), 'url': url, 'title': lab.HTTPS['TITLE'], 'error': '',
+                'lastUpdated': 'initial', 'importFormat': 'xray', 'userAgent': lab.HTTPS['DEFAULT_AGENT'],
+                'importSummary': 'Импортировано 2 из 2. Пропущено дублей 0.'}
                for i, url in enumerate(lab.URLS)]
-    rows = [dict(subscriptionId=str(i // 2), id=str(i)) for i in range(4)]
-    return dict(subscriptions=sources, profiles=rows)
+    rows = [{'subscriptionId': str(i // 2), 'id': str(i)} for i in range(4)]
+    return {'subscriptions': sources, 'profiles': rows}
 
 
 class BatchTest(unittest.TestCase):
+    def test_expanded_two_source_fixture_preserves_global_order(self):
+        first = json.loads(lab.response(1, 2)[1])
+        second = json.loads(lab.response(*range(3, lab.COUNT + 1))[1])
+        self.assertEqual(len(second), 186)
+        self.assertEqual(first + second, json.loads(lab.X['fixture']()))
+
+    def test_refresh_must_advance_time_and_keep_existing_rows(self):
+        before = ([{'id': 'a'}], {'id': 'source', 'lastUpdated': 'initial'})
+        changed = {'id': 'source', 'lastUpdated': 'later'}
+        for after in (before, ([{'id': 'b'}], changed), ([], changed)):
+            with self.assertRaises(lab.LAB['Failure']):
+                lab.updated(before, after)
+        lab.updated(before, ([{'id': 'a'}, {'id': 'c'}], changed))
+
     def test_order_and_extra_requests(self):
         first, second = lab.PATHS
         server = SimpleNamespace(steps={first: (503, b'', None), second: lab.response(3, 4, 5)},
@@ -69,6 +82,9 @@ class BatchTest(unittest.TestCase):
                 lab.saved(2, 2, failed=True)
             right[1]['error'] = ''
             store['profiles'][0]['subscriptionId'] = '1'
+            with self.assertRaises(lab.LAB['Failure']):
+                lab.saved(2, 2)
+            store['profiles'][2]['subscriptionId'] = '0'
             with self.assertRaises(lab.LAB['Failure']):
                 lab.saved(2, 2)
 

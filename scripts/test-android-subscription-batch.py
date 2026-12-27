@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Exercise batch refresh and retry in a fresh disposable AOSP 34 lab.
 
 Use the isolated lab_subscription debug build from test-android-subscription-https.py.
@@ -6,12 +5,11 @@ Discard the AVD afterwards. No VPN or clipboard.
 """
 import argparse
 import json
-from pathlib import Path
 import runpy
 import subprocess
-from unittest.mock import patch
 import zipfile
-
+from pathlib import Path
+from unittest.mock import patch
 
 MANAGEMENT = runpy.run_path(str(Path(__file__).with_name('test-android-provider-management.py')))
 HTTPS, X, LAB, UPGRADE = (MANAGEMENT[key] for key in ('HTTPS', 'X', 'LAB', 'UPGRADE'))
@@ -19,6 +17,7 @@ require, shell, tap, ui = (HTTPS[key] for key in ('require', 'shell', 'tap', 'ui
 screen, consumed = MANAGEMENT['screen'], MANAGEMENT['consumed']
 PATHS = ('/velum', '/velum2')
 URLS = (HTTPS['URL'], MANAGEMENT['NEXT_URL'])
+COUNT = HTTPS['COUNT']
 ALL = 'Обновить все (2)'
 RETRY = 'Повторить обновление (1)'
 
@@ -42,23 +41,26 @@ class BatchProvider(HTTPS['Fixture']):
 
 
 def response(*indices):
-    rows = json.loads(X['fixture'](6))
+    rows = json.loads(X['fixture'](max(indices)))
     return 200, json.dumps([rows[i - 1] for i in indices]).encode(), None
 
 
-def saved(left, right, *, failed=False):
-    state = X['check_store'](0, left + right)
+def saved(left, right, *, failed=False, selected=0):
+    state = X['check_store'](selected, left + right)
     sources = state['subscriptions']
     by_url = {sub['url']: sub for sub in sources}
     require(len(sources) == 2 and set(by_url) == set(URLS)
             and len({sub['id'] for sub in sources if sub['id']}) == 2,
             'Expected two distinct sources')
     result = []
-    for url, count in zip(URLS, (left, right)):
+    offset = 0
+    for url, count in zip(URLS, (left, right), strict=True):
         sub = by_url[url]
-        rows = [row for row in state['profiles'] if row['subscriptionId'] == sub['id']]
+        rows = state['profiles'][offset:offset + count]
+        offset += count
         error = HTTPS['ERROR'] if failed and url == URLS[0] else ''
-        require(len(rows) == count and sub['error'] == error and sub['lastUpdated']
+        require(len(rows) == count and all(row['subscriptionId'] == sub['id'] for row in rows)
+                and sub['error'] == error and sub['lastUpdated']
                 and sub['title'] == HTTPS['TITLE'] and sub['importFormat'] == 'xray'
                 and sub['userAgent'] == HTTPS['DEFAULT_AGENT']
                 and sub['importSummary'] == f'Импортировано {count} из {count}. Пропущено дублей 0.',
@@ -88,21 +90,32 @@ def exercise(server):
     tap(ui('Подписки', HTTPS['FIRST'], 'Подключить VPN', unique=True))
     button = screen(ALL, 'Подписок 2', 'Серверов 4', absent=(RETRY,))
     original, other = saved(2, 2)
-    server.steps.update({first: (503, b'', None), second: response(3, 4, 5)})
+    # Keep profiles in source order so check_store validates every SNI,
+    # transport and ID across both sources, including the last XHTTP entry.
+    server.steps.update({first: (503, b'', None), second: response(*range(3, COUNT + 1))})
     tap(button)
-    retry = screen(RETRY, ALL, 'Ошибок 1', 'Серверов 5')
+    retry = screen(RETRY, ALL, 'Ошибок 1', f'Серверов {COUNT}')
     consumed(server)
-    failed, refreshed = saved(2, 3, failed=True)
-    require(failed == (original[0], dict(original[1], error=HTTPS['ERROR'])),
+    failed, refreshed = saved(2, COUNT - 2, failed=True)
+    require(failed == (original[0], {**original[1], 'error': HTTPS['ERROR']}),
             'HTTP 503 changed the last successful snapshot')
     updated(other, refreshed)
-    server.steps[first] = response(1, 2, 6)
+    server.steps[first] = response(1, 2)
     tap(retry)
-    screen(ALL, 'Серверов 6', absent=(RETRY, 'Ошибок 1'))
+    screen(ALL, f'Серверов {COUNT}', absent=(RETRY, 'Ошибок 1'))
     consumed(server)
-    recovered, untouched = saved(3, 3)
+    recovered, untouched = saved(2, COUNT - 2)
     updated(original, recovered)
     require(untouched == refreshed, 'Retry changed the healthy source')
+    HTTPS['home'](HTTPS['FIRST'])
+    X['select_by_sni'](HTTPS['FIRST'], COUNT)
+    UPGRADE['guard'](installed=True)
+    shell('am force-stop app.velum')
+    require(not shell('pidof app.velum || true').strip(), 'App still running')
+    UPGRADE['launch'](HTTPS['LAST'])
+    require(saved(2, COUNT - 2, selected=COUNT - 1) == [recovered, untouched],
+            'Source data or XHTTP selection changed on restart')
+    consumed(server)
 
 
 def run(args):
@@ -114,7 +127,7 @@ def run(args):
         shell(launch, timeout=45)
         exercise(server)
         UPGRADE['guard'](installed=True)
-    print('PASS two HTTPS sources, partial failure and selective retry')
+    print(f'PASS two HTTPS sources, 4 to {COUNT} profiles, partial failure, selective retry and XHTTP restart')
 
 
 if __name__ == '__main__':
@@ -124,6 +137,8 @@ if __name__ == '__main__':
     parser.add_argument('--software-rendering', action='store_true')
     try:
         run(parser.parse_args())
-    except (LAB['Failure'], OSError, ValueError, TypeError, KeyError, IndexError,
+    except LAB['Failure'] as error:
+        parser.exit(1, f'FAIL {error}\n')
+    except (OSError, ValueError, TypeError, KeyError, IndexError,
             subprocess.SubprocessError, zipfile.BadZipFile) as error:
         parser.exit(1, f'FAIL {type(error).__name__} in batch lab.\n')
