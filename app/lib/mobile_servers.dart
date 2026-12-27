@@ -770,8 +770,14 @@ class _MobileServersState extends State<MobileServers> {
 
   Future<_Removal?> _chooseRemoval(Profile profile) async {
     final title = 'Удалить сервер «${profile.name}»?';
+    final warning = client.autoConnectRemovalNotice(
+      profile.subscriptionId,
+      server: profile,
+    );
     if (profile.subscriptionId == null || profile.wireGuard) {
-      return await confirmRemoval(context, title) ? _Removal.once : null;
+      return await confirmRemoval(context, title + warning)
+          ? _Removal.once
+          : null;
     }
     return showDialog<_Removal>(
       context: context,
@@ -789,6 +795,7 @@ class _MobileServersState extends State<MobileServers> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 8,
             children: [
+              if (warning.isNotEmpty) Text(warning.trim()),
               const Text(
                 'При следующем обновлении сервер вернётся, если он ещё есть у провайдера.',
               ),
@@ -1737,7 +1744,8 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   Future<void> remove(BuildContext context, Subscription sub) async {
     final confirmed = await confirmRemoval(
       context,
-      'Удалить подписку «${mobileSourceTitle(sub)}» и все её серверы?',
+      'Удалить подписку «${mobileSourceTitle(sub)}» и все её серверы?'
+      '${client.autoConnectRemovalNotice(sub.id)}',
     );
     if (!context.mounted ||
         !confirmed ||

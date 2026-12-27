@@ -54,6 +54,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Подтвердите удаление'), findsNothing);
       client.state = 'disconnected';
+      client.settings['autoConnect'] = true;
       client.notifyListeners();
       await tester.pumpAndSettle();
       expect(tester.getSemantics(remove).label, 'Удалить подписку');
@@ -66,10 +67,12 @@ void main() {
       await tester.tap(remove);
       await tester.pumpAndSettle();
       expect(find.textContaining('«А» и все её серверы'), findsOneWidget);
+      expect(find.textContaining('Автоподключение при запуске'), findsOneWidget);
       await tester.tap(find.text('Отмена'));
       await tester.pumpAndSettle();
       expect(client.subscriptions, hasLength(2));
       expect(client.profiles, hasLength(4));
+      expect(client.settings['autoConnect'], isTrue);
       await tester.tap(remove);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Удалить'));
@@ -85,6 +88,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(client.subscriptions.single.id, 'b');
       expect(client.profiles.map((p) => p.id), ['3', '4']);
+      expect(client.settings['autoConnect'], isFalse);
     },
   );
 
@@ -116,6 +120,7 @@ void main() {
         subscriptionId: 'a',
       );
       client.profiles.add(server);
+      client.settings['autoConnect'] = true;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -156,10 +161,12 @@ void main() {
       await tap(find.text('Серверы · 1'));
       await tap(find.byTooltip('Действия с сервером'));
       await tap(find.text('Удалить'));
+      expect(find.textContaining('Автоподключение при запуске'), findsOneWidget);
       await save(
         find.text(hide ? 'Скрыть при обновлениях' : 'Удалить один раз'),
       );
       expect(client.profiles, isEmpty);
+      expect(client.settings['autoConnect'], isFalse);
       expect(client.subscriptions.single.hiddenServers, {
         if (hide) server.providerDigest,
       });

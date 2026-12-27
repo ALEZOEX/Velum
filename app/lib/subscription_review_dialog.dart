@@ -265,7 +265,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
           insetPadding: const EdgeInsets.all(16),
           title: const Text('Заменить список серверов?'),
           content: Text(
-            'Было ${review.current}, останется ${review.imported}.',
+            'Было ${review.current}, останется ${review.imported}.'
+            '${review.removalNotice}',
           ),
           actions: [
             TextButton(

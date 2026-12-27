@@ -1247,9 +1247,16 @@ class _HomeState extends State<Home> {
       case 'delete':
         if (await confirm(
           'Удалить сервер?',
-          'Сервер «${p.name}» будет удалён с этого устройства.',
+          'Сервер «${p.name}» будет удалён с этого устройства.'
+          '${client.autoConnectRemovalNotice(p.subscriptionId, server: p)}',
         )) {
-          await action(() => client.remove(index));
+          await action(() {
+            final current = client.indexOf(p);
+            if (current < 0 || client.profiles[current].uri != p.uri) {
+              throw const FormatException('Профиль изменился. Выберите заново.');
+            }
+            return client.remove(current);
+          });
         }
     }
   }
@@ -1410,7 +1417,8 @@ class _HomeState extends State<Home> {
                       case 'delete':
                         if (await confirm(
                           'Удалить подписку?',
-                          'Подписка и её серверы будут удалены с этого устройства.',
+                          'Подписка и её серверы будут удалены с этого устройства.'
+                          '${client.autoConnectRemovalNotice(s.id)}',
                         )) {
                           await action(() => client.removeSubscription(s.id));
                         }

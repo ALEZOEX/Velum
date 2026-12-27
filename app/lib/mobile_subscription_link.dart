@@ -275,6 +275,10 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
               const Text(
                 'Новая подписка заменит ссылку, список серверов и данные провайдера, включая трафик и срок действия.',
               ),
+              if (widget.sub.approvedRouting != null)
+                const Text('Правила прежней подписки не перенесутся.'),
+              if (result.removalNotice.isNotEmpty)
+                Text(result.removalNotice.trim()),
               FilledButton(onPressed: replace, child: const Text('Заменить')),
             ] else
               FilledButton(
