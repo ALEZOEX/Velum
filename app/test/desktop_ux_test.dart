@@ -184,6 +184,86 @@ void main() {
     },
   );
 
+  const checked = {
+    'state': 'running',
+    'mode': 'proxy',
+    'verified': true,
+    'latencyMs': 37,
+    'connectedAt': '2026-03-01T10:00:00Z',
+  };
+
+  testWidgets('only a manual HTTPS check starts a minute of verification', (
+    tester,
+  ) async {
+    final client = await mount(tester);
+    final check = find.text('Проверить');
+    final success = find.text('Соединение проверено');
+    // A previous GUI may have checked this still-running service hours ago.
+    pending.complete(checked);
+    await client.refresh();
+    await tester.pump();
+    expect(success, findsNothing);
+    expect(client.latencyMs, isNull);
+
+    await tester.tap(check);
+    await tester.pump();
+    expect(success, findsOneWidget);
+    expect(find.text('37 мс'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 59));
+    await client.refresh();
+    await tester.pump();
+    expect(success, findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(success, findsNothing);
+    expect(find.text('37 мс'), findsNothing);
+    expect(find.text('Ядро запущено'), findsWidgets);
+    await client.refresh();
+    await tester.pump();
+    expect(client.verified, isFalse);
+    expect(calls, ['status', 'check', 'status', 'status']);
+
+    await tester.tap(check);
+    await tester.pump();
+    expect(success, findsOneWidget);
+    pending = Completer();
+    await tester.tap(check);
+    await tester.pump();
+    expect(success, findsNothing);
+    expect(find.text('37 мс'), findsNothing);
+    pending.completeError(const FormatException('Проверка HTTPS не прошла'));
+    await tester.pumpAndSettle();
+    expect(find.text('Проверка HTTPS не прошла'), findsWidgets);
+    expect(client.verified, isFalse);
+    expect(client.latencyMs, isNull);
+  });
+
+  testWidgets('a stale poll cannot revoke a later check or revive a session', (
+    tester,
+  ) async {
+    final client = await mount(tester);
+    final earlier = pending;
+    final poll = client.refresh();
+    pending = Completer()..complete(checked);
+    await client.checkConnection();
+    earlier.complete({'state': 'error'});
+    await poll;
+    expect(client.verified, isTrue);
+    pending = Completer()
+      ..complete({...checked, 'connectedAt': '2026-03-01T10:01:00Z'});
+    await client.refresh();
+    expect(client.verified, isFalse);
+    expect(client.latencyMs, isNull);
+    await client.checkConnection();
+    expect(client.verified, isTrue);
+    pending = Completer();
+    final lost = client.refresh();
+    pending.completeError(const SocketException('offline'));
+    await lost;
+    expect(client.state, 'offline');
+    expect(client.verified, isFalse);
+    expect(client.latencyMs, isNull);
+  });
+
   testWidgets('double click before the next frame cannot undo a connection', (
     tester,
   ) async {
