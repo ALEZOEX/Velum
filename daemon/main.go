@@ -100,7 +100,7 @@ type service struct {
 	starting                                             bool
 	closing                                              bool
 	statusOnce                                           sync.Once
-	statusCache                                          atomic.Value
+	statusCache                                          atomic.Pointer[statusSnapshot]
 	endpoint                                             *endpointPin
 	endpointLookup                                       endpointLookupFunc
 	mu                                                   sync.Mutex
@@ -118,6 +118,7 @@ type service struct {
 	proxyPort                                            int
 	connectedAt                                          time.Time
 	verified                                             bool
+	verifiedAt                                           time.Time
 	latencyMs                                            *int64
 	activeProfile, activeSource, activeRuleDigest        string
 	desired                                              *ConnectRequest
@@ -742,6 +743,17 @@ func (s *service) refreshStatsContext(ctx context.Context) {
 	s.sampleAt = now
 	s.publishStatusLocked()
 }
+
+// A manual HTTPS check is a sample, not a continuous liveness signal.
+const verificationTTL = time.Minute
+
+func verificationFresh(at time.Time) bool {
+	// Include time asleep even on systems whose monotonic clock pauses.
+	now := time.Now()
+	age := now.UTC().Sub(at)
+	return age >= 0 && age < verificationTTL && now.Sub(at) < verificationTTL
+}
+
 func (s *service) check() error {
 	_, err := s.checkContext(context.Background())
 	return err
@@ -817,12 +829,13 @@ func (s *service) checkContext(ctx context.Context) ([]byte, error) {
 		return nil, errors.New(s.lastError)
 	}
 	s.verified = true
+	s.verifiedAt = time.Now()
 	s.latencyMs = result.Delay
 	s.lastError = ""
 	s.logs.add("info", "HTTPS через выбранный сервер проверен")
 	// Capture the checked session before releasing the lock to a replacement.
 	s.publishStatusLocked()
-	return s.statusCache.Load().([]byte), nil
+	return s.cachedStatus(), nil
 }
 func (s *service) deadCoreLocked() string {
 	if s.xrayCmd != nil {
@@ -985,7 +998,7 @@ func (s *service) statusView() map[string]any {
 	if failure := s.deadCoreLocked(); state == "running" && failure != "" {
 		state, verified, latency, message = "error", false, nil, failure
 	}
-	if state != "running" || !verified {
+	if state != "running" || !verified || !verificationFresh(s.verifiedAt) {
 		verified, latency = false, nil
 	}
 	engineState := "stopped"

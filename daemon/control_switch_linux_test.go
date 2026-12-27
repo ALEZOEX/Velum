@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFailedRoutingSwitchKeepsRunningSession(t *testing.T) {
@@ -33,6 +34,7 @@ func TestFailedRoutingSwitchKeepsRunningSession(t *testing.T) {
 			s.interfaceName = "lo"
 			s.geoDir = filepath.Join(t.TempDir(), "empty-geo")
 			s.activeProfile, s.activeSource, s.verified = "original", "local", true
+			s.verifiedAt = time.Now()
 			cmd := s.cmd
 			original := &ConnectRequest{URI: endpointTestURI(), ProfileSource: "local", Settings: ConnectionSettings{RouteMode: "global"}}
 			s.desired = original
@@ -89,6 +91,7 @@ func TestSupersededSwitchReportsCoreExit(t *testing.T) {
 	s, pin := observedEndpoint(t)
 	original := &ConnectRequest{URI: endpointTestURI()}
 	s.desired, s.activeProfile, s.verified = original, "original", true
+	s.verifiedAt = time.Now()
 	s.done = make(chan struct{})
 	cmd := s.cmd
 	started, release := make(chan struct{}), make(chan struct{})

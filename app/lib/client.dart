@@ -791,6 +791,7 @@ class VelumClient extends ChangeNotifier {
   bool busy = false;
   bool pinging = false;
   Timer? _timer;
+  Timer? _desktopCheckExpiry;
   bool _statusPaused = false;
   bool _statusTimerStarted = false;
   Timer? _subscriptionTimer;
@@ -3271,7 +3272,19 @@ class VelumClient extends ChangeNotifier {
 
   void _markOffline() => _apply({...status, 'state': 'offline'});
 
-  void _apply(Map<String, dynamic> data, {Profile? accepted}) {
+  void _clearDesktopCheck() {
+    _desktopCheckExpiry?.cancel();
+    _desktopCheckExpiry = null;
+    if (verified || status['latencyMs'] != null) {
+      status = {...status, 'verified': false, 'latencyMs': null};
+    }
+  }
+
+  void _apply(
+    Map<String, dynamic> data, {
+    Profile? accepted,
+    bool checkedHere = false,
+  }) {
     if (_closing) return;
     _daemonRevision++;
     // Keep diagnostics across ordinary polls. Count every transition so a
@@ -3279,7 +3292,8 @@ class VelumClient extends ChangeNotifier {
     // Android reports elapsed time but no connectedAt.
     final oldUptime = status['uptimeSeconds'];
     final newUptime = data['uptimeSeconds'];
-    if (state != data['state'] ||
+    final sessionChanged =
+        state != data['state'] ||
         mode != (data['mode'] ?? '') ||
         status['activeProfile'] != data['activeProfile'] ||
         status['activeSource'] != data['activeSource'] ||
@@ -3287,9 +3301,9 @@ class VelumClient extends ChangeNotifier {
         status['connectionPending'] != data['connectionPending'] ||
         status['connectedAt'] != data['connectedAt'] ||
         status['serviceMode'] != data['serviceMode'] ||
-        (oldUptime is int && newUptime is int && newUptime < oldUptime)) {
-      _routeRevision++;
-    }
+        (oldUptime is int && newUptime is int && newUptime < oldUptime);
+    if (sessionChanged) _routeRevision++;
+    final previousDelay = status['latencyMs'];
     if (data['state'] == 'offline' ||
         status['serviceMode'] != data['serviceMode']) {
       _forgetCatalog();
@@ -3306,6 +3320,23 @@ class VelumClient extends ChangeNotifier {
     }
     status = data;
     state = data['state'] as String? ?? 'offline';
+    if (!androidVpn) {
+      // Status has no measurement timestamp. A poll (even on GUI startup)
+      // can revoke a local check, but cannot establish or renew one.
+      final delay = data['latencyMs'];
+      if (!running || !verified || delay is! int || delay < 0) {
+        _clearDesktopCheck();
+      } else if (checkedHere) {
+        _desktopCheckExpiry = Timer(const Duration(minutes: 1), () {
+          _clearDesktopCheck();
+          notifyListeners();
+        });
+      } else if (_desktopCheckExpiry == null ||
+          sessionChanged ||
+          previousDelay != delay) {
+        _clearDesktopCheck();
+      }
+    }
     _trackSessionOwner(accepted);
     mode = data['mode'] as String? ?? '';
     message = _storageError.isNotEmpty
@@ -3566,7 +3597,15 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> checkConnection() async => _runCommand(() async {
-    _apply(await _request('check', {}));
+    if (androidVpn) {
+      _apply(await _request('check', {}));
+      return;
+    }
+    final revision = ++_daemonRevision;
+    _clearDesktopCheck();
+    notifyListeners();
+    final reply = await _request('check', {});
+    if (revision == _daemonRevision) _apply(reply, checkedHere: true);
   });
   Future<void> reconnect() {
     if (_closing || profiles.isEmpty) return Future<void>.value();
@@ -4265,6 +4304,7 @@ class VelumClient extends ChangeNotifier {
     _connectionRevision++;
     _daemonRevision++;
     _timer?.cancel();
+    _desktopCheckExpiry?.cancel();
     _subscriptionTimer?.cancel();
     for (final client in _httpClients.toList()) {
       client.close(force: true);

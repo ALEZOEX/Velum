@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func proxyHealthRequest(s *service) *httptest.ResponseRecorder {
@@ -50,7 +51,7 @@ func TestProxyHealthOnlyPublishesMeasuredDelay(t *testing.T) {
 			}))
 			defer api.Close()
 			old := int64(21)
-			s := &service{state: "running", activeProfile: "current", verified: true, latencyMs: &old,
+			s := &service{state: "running", activeProfile: "current", verified: true, verifiedAt: time.Now(), latencyMs: &old,
 				apiAddress: strings.TrimPrefix(api.URL, "http://"), apiSecret: "local-test"}
 			reply := proxyHealthRequest(s)
 			var got map[string]any
@@ -116,6 +117,42 @@ func TestProxyHealthSuperseded(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProxyHealthExpiresEvenWhenStatusIsLocked(t *testing.T) {
+	delay := int64(21)
+	s := &service{state: "running", verified: true, verifiedAt: time.Now().Add(-30 * time.Second), latencyMs: &delay}
+	s.ensureStatusCache()
+	check := func(fresh bool, want any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.writeStatus(w)
+		var view map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		if view["state"] != "running" || view["verified"] != fresh || view["latencyMs"] != want {
+			t.Fatalf("unexpected status: %s", w.Body)
+		}
+	}
+	check(true, float64(21))
+	s.mu.Lock()
+	func() {
+		defer s.mu.Unlock()
+		check(true, float64(21))
+		// Advance both stored timestamps without sleeping or republishing.
+		snapshot := *s.statusCache.Load()
+		if !snapshot.verifiedAt.Equal(s.verifiedAt) {
+			t.Fatal("publication changed the measurement time")
+		}
+		s.verifiedAt = time.Now().Add(-time.Minute)
+		snapshot.verifiedAt = s.verifiedAt
+		s.statusCache.Store(&snapshot)
+		check(false, nil)
+	}()
+	check(false, nil)
+	s.verifiedAt = time.Now().Add(time.Hour)
+	check(false, nil)
 }
 
 func TestProxyHealthUnverifiedStatusHidesPreviousDelay(t *testing.T) {
