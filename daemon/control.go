@@ -153,6 +153,11 @@ func (s *service) controlledConnect(ctx context.Context, epoch uint64, req Conne
 		defer s.mu.Unlock()
 		if s.controlGeneration == epoch && s.starting {
 			s.starting = false
+			// A rejected replacement can leave the old core running.
+			// Writing the HTTP error must not suppress its crash recovery.
+			if s.state == "running" {
+				s.controlCancel = nil
+			}
 			s.publishStatusLocked()
 		}
 	}()
