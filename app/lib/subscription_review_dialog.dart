@@ -13,8 +13,11 @@ final _importCounts = RegExp(
   r'^Импортировано (\d{1,3}) из (\d{1,3})\. Пропущено дублей (\d{1,3})\.(?: Скрыто (\d{1,3})\.)?$',
 );
 
+String? safeImportCounts(Subscription source) =>
+    _importCounts.stringMatch(source.importSummary);
+
 String desktopSubscriptionSummary(Subscription source) {
-  final counts = _importCounts.stringMatch(source.importSummary);
+  final counts = safeImportCounts(source);
   return [
     if (source.fullXray)
       'Источник · полный список Xray'
@@ -67,6 +70,16 @@ Future<void> reviewSubscription(
       context,
       customAgent: source.userAgent != defaults.userAgent,
       fullXray: source.fullXray || preferFullXray,
+      previousResult: source.error.isEmpty
+          ? client.discoveryMessage(source)
+          : [
+              'Последнее обновление отклонено.',
+              safeSubscriptionReviewMessage(source.error) ??
+                  'Не удалось обновить подписку.',
+              if (DeclinedReply.change(source.error) != null &&
+                  source.declinedReply != null)
+                source.declinedReply!.summary,
+            ].join('\n'),
       fetch: (agent, fullXray) {
         final current = revision;
         if (current == null) {
@@ -99,12 +112,14 @@ Future<bool> showSubscriptionReview(
   BuildContext context, {
   required FetchSubscriptionReview fetch,
   bool fullXray = false,
+  String? previousResult,
   required bool customAgent,
 }) async =>
     await showDialog<bool>(
       context: context,
       builder: (_) => _ReviewDialog(
         fetch: fetch,
+        previousResult: previousResult,
         customAgent: customAgent,
         fullXray: fullXray,
       ),
@@ -114,11 +129,13 @@ Future<bool> showSubscriptionReview(
 class _ReviewDialog extends StatefulWidget {
   const _ReviewDialog({
     required this.fetch,
+    required this.previousResult,
     required this.customAgent,
     required this.fullXray,
   });
 
   final FetchSubscriptionReview fetch;
+  final String? previousResult;
   final bool fullXray;
   final bool customAgent;
 
@@ -126,8 +143,14 @@ class _ReviewDialog extends StatefulWidget {
   State<_ReviewDialog> createState() => _ReviewDialogState();
 }
 
-String? _reviewFailure(Object error) =>
-    error is FormatException ? safeSubscriptionReviewMessage(error.message) : null;
+String? safeReviewFailure(Object error) {
+  if (error is! FormatException) return null;
+  if (error.message == 'Invalid subscription source') {
+    return 'Не удалось изменить параметры ссылки для запроса Xray. '
+        'Уточните ссылку у провайдера.';
+  }
+  return safeSubscriptionReviewMessage(error.message);
+}
 
 class _ReviewDialogState extends State<_ReviewDialog> {
   final _feedbackKey = GlobalKey();
@@ -201,7 +224,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       _copyFeedback = null;
     } catch (error) {
       if (revision == _revision) {
-        _error = _reviewFailure(error) ??
+        _error =
+            safeReviewFailure(error) ??
             'Не удалось проверить ответ. Повторите попытку.';
       }
     } finally {
@@ -308,7 +332,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       setState(() {
         _saving = false;
         _review = null;
-        _error = _reviewFailure(error) ??
+        _error =
+            safeReviewFailure(error) ??
             'Не удалось сохранить серверы. Проверьте ответ ещё раз.';
       });
       _revealFeedback();
@@ -362,6 +387,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                     style: theme.textTheme.titleLarge,
                   ),
                 ),
+                if (widget.previousResult case final previous?) Text(previous),
                 const Text(
                   'При проверке Velum отправит провайдеру HTTPS-запрос. '
                   'До сохранения прежние серверы останутся на месте.',

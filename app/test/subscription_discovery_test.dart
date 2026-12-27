@@ -93,6 +93,10 @@ void _discoveryTests({required bool android}) {
       expect(client.profiles.every((p) => p.sni.isNotEmpty), isTrue);
       expect(client.subscriptions.single.fullXray, isTrue);
       expect(client.subscriptions.single.url, url);
+      expect(
+        client.discoveryMessage(client.subscriptions.single),
+        contains('Найден'),
+      );
       full = 'not-json';
       await expectLater(update(), throwsFormatException);
       expect(calls, ['compact', 'full', 'full']);
@@ -236,6 +240,48 @@ void _discoveryTests({required bool android}) {
     await run(() => client.importText(url, resetSourceFormat: true));
     expect(calls, ['compact', 'full']);
   });
+  test('results are private and follow only the imported revision', () async {
+    full = 'https://private.invalid/key';
+    await add();
+    final failed = client.subscriptions.single;
+    final reason = client.discoveryMessage(failed);
+    expect(reason, contains('Xray'));
+    expect(reason, isNot(contains('private')));
+    expect(jsonEncode(failed.toJson()), isNot(contains(reason!)));
+
+    url = '$subscriptionTestUrl?token=redacted';
+    await add();
+    expect(
+      client.discoveryMessage(client.subscriptions.last),
+      'Полный список Xray не запрашивали. Velum не меняет такую ссылку автоматически.',
+    );
+    expect(client.discoveryMessage(failed), reason);
+    expect(client.discoveryMessage(failed.copyWith(title: 'New')), isNull);
+
+    url = subscriptionTestUrl;
+    full = jsonEncode(rows.take(4).toList());
+    await add();
+    expect(
+      client.discoveryMessage(client.subscriptions.first),
+      contains('не больше'),
+    );
+    full = expanded.replaceFirst('name0.invalid', 'changed.invalid');
+    await add();
+    expect(
+      client.discoveryMessage(client.subscriptions.first),
+      contains('сопоставить'),
+    );
+    expect(calls, [
+      'compact',
+      'full',
+      'compact',
+      'compact',
+      'full',
+      'compact',
+      'full',
+    ]);
+  });
+
   test('query strings and custom identities are never rewritten', () async {
     url = '$subscriptionTestUrl?token=redacted';
     await add();
