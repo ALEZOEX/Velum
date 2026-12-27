@@ -62,10 +62,22 @@ class PackageInstallerTests(unittest.TestCase):
             return hashlib.sha256(data).hexdigest().encode() + b'  file\n'
         if command.startswith('cmd appops get com.android.documentsui '):
             return b'REQUEST_INSTALL_PACKAGES: allow; time=1s'
+        if command.startswith('am start -W -a android.intent.action.MAIN'):
+            self.assertTrue(command.endswith('-n com.android.documentsui/.LauncherActivity'))
+            return b'Status: ok\n'
         if command.startswith(('am start ', 'am broadcast ', 'am force-stop ', 'input keyevent BACK',
                                'umask ', 'cat >> /sdcard/Download/', 'rm -f /sdcard/Download/')):
             return b''
         self.fail('Unexpected shell operation')
+
+    def test_unresolved_files_does_not_drive_an_unrelated_window(self):
+        for result in (b'', b'Error: Activity not started', b'Status: timeout\n',
+                       b'Error: component refused\nStatus: ok\n'):
+            with self.subTest(result=result), patch.object(lab, 'shell', return_value=result):
+                with self.assertRaisesRegex(Failure, 'Files launcher'):
+                    lab.open_candidate('synthetic.apk')
+        self.e.pick.assert_not_called()
+        self.e.confirm.assert_not_called()
 
     def test_preview_8_to_9_cancel_restart_retry(self):
         lab.run(self.args)

@@ -70,8 +70,16 @@ def check_profiles(code, digest):
 
 
 def open_candidate(name):
-    shell(f'am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {FILES}')
+    # A package-only MAIN intent can be unresolved on the stock image even
+    # though am exits successfully. Use its exported launcher alias. Still
+    # require the actual Downloads list and file tile in DocumentsUI.
+    result = shell(f'am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER '
+                   f'-n {FILES}/.LauncherActivity', timeout=45)
+    require(b'Status: ok' in result.splitlines() and b'Error:' not in result,
+            'AOSP Files launcher did not start')
+    print('Opened AOSP Files, locating the staged APK in Downloads', flush=True)
     REFRESH['SUB']['pick_file'](name)
+    print('Selected APK in AOSP Files, waiting for system consent', flush=True)
 
 
 def allow_files_if_needed():
