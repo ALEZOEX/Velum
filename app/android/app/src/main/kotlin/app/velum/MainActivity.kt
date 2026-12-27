@@ -12,7 +12,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private var pending: Pair<String, MethodChannel.Result>? = null
+    @Volatile private var pending: Pair<String, MethodChannel.Result>? = null
+    private var updates: UpdateChannel? = null
     private var scan: MethodChannel.Result? = null
     private var picker: LocalDocumentPicker? = null
     private var geoRequests: NativeRequests? = null
@@ -33,6 +34,9 @@ class MainActivity : FlutterActivity() {
         configRequests = wireGuard
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         val context = applicationContext
+        updates = UpdateChannel(this, messenger) {
+            pending == null && VelumVpnService.readyForUpdate()
+        }
         apps = MethodChannel(messenger, "app.velum/apps",
             io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue()).apply {
             setMethodCallHandler { call, result ->
@@ -176,7 +180,19 @@ class MainActivity : FlutterActivity() {
         } else reply.error("permission_denied", null, null)
     }
 
+    override fun onResume() {
+        super.onResume()
+        updates?.foreground = true
+    }
+
+    override fun onPause() {
+        updates?.foreground = false
+        super.onPause()
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        updates?.close()
+        updates = null
         cancelPermission()
         scan?.success(null)
         scan = null

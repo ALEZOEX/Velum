@@ -77,7 +77,7 @@ class VelumVpnService : VpnService() {
         private val events = ArrayDeque<JSONObject>()
         @Volatile private var owner: VelumVpnService? = null
         @Volatile private var snapshot = Snapshot()
-        private var pending: Command? = null // main looper only
+        @Volatile private var pending: Command? = null // main looper writes
 
         // A binder revoke can precede the main-looper callback. Both it and
         // a queued disconnect invalidate the old profile before any slow I/O.
@@ -86,6 +86,9 @@ class VelumVpnService : VpnService() {
         } else snapshot
 
         fun status(): String = encodeStatus(visibleSession())
+
+        fun readyForUpdate(): Boolean = pending == null && owner?.tunnel == null &&
+            owner?.active == null && visibleSession().state == "disconnected"
 
         private fun encodeStatus(current: Snapshot): String {
             val now = SystemClock.elapsedRealtime()

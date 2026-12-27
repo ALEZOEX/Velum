@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'android_protection.dart';
+import 'android_updates.dart';
 import 'app_version.dart';
 import 'arena_icons.dart';
 import 'arena_settings.dart';
@@ -9,10 +10,12 @@ import 'client.dart';
 import 'mobile_actions.dart';
 import 'mobile_app_scope.dart';
 import 'mobile_diagnostics.dart';
+import 'mobile_updates.dart';
 
 class MobileSettings extends StatelessWidget {
-  const MobileSettings({super.key, required this.client});
+  const MobileSettings({super.key, required this.client, this.updates});
   final VelumClient client;
+  final AndroidUpdates? updates;
 
   Future<void> save(BuildContext context, String key, Object value) async {
     await runMobileAction(context, () => client.saveSettings({key: value}));
@@ -235,6 +238,12 @@ class MobileSettings extends StatelessWidget {
           ]),
           appearance(context, 'Фон', 'patternId', ArenaSettings.patterns),
         ]),
+        if (updates case final owner?) ...[
+          MobileCard(
+            child: MobileUpdateEntry(client: client, updates: owner),
+          ),
+          const SizedBox(height: 12),
+        ],
         Text('Velum v$appVersion', style: theme.textTheme.bodySmall),
       ],
     );

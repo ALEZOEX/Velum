@@ -14,6 +14,34 @@ class AndroidRelease {
   final int size;
   final String sha256;
   final Uri url;
+
+  // Persist the selected identity only, never the temporary CDN link.
+  Map<String, Object> get metadata => {
+    'version': version,
+    'abi': abi,
+    'size': size,
+    'sha256': sha256,
+  };
+
+  static AndroidRelease? cached(Object? data, String installed, String abi) {
+    if (data is! Map ||
+        data.length != 4 ||
+        data['abi'] != abi ||
+        data['version'] is! String ||
+        !_abis.contains(abi)) {
+      return null;
+    }
+    final version = _Version.parse(data['version'] as String);
+    final current = _Version.parse(installed);
+    if (version == null ||
+        version.preview ||
+        current == null ||
+        (current.stable && !version.stable) ||
+        version.compareTo(current) <= 0) {
+      return null;
+    }
+    return _candidate(version, abi, data['size'], data['sha256']);
+  }
 }
 
 const _base = 'https://github.com/ALEZOEX/Velum/releases/download/';
@@ -139,20 +167,29 @@ AndroidRelease? _apk(Object? assets, _Version version, String abi) {
       match['state'] != 'uploaded') {
     return null;
   }
-  final size = match['size'];
   final digest = match['digest'];
+  if (digest is! String || !digest.startsWith('sha256:')) return null;
+  return _candidate(version, abi, match['size'], digest.substring(7));
+}
+
+AndroidRelease? _candidate(
+  _Version version,
+  String abi,
+  Object? size,
+  Object? digest,
+) {
   if (size is! int ||
       size <= 0 ||
       size > 160 * 1024 * 1024 ||
       digest is! String ||
-      !RegExp(r'^sha256:[0-9a-fA-F]{64}$').hasMatch(digest)) {
+      !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(digest)) {
     return null;
   }
   return AndroidRelease(
     version: version.text,
     abi: abi,
     size: size,
-    sha256: digest.substring(7).toLowerCase(),
-    url: Uri.parse(url),
+    sha256: digest.toLowerCase(),
+    url: Uri.parse(version.download(abi)),
   );
 }

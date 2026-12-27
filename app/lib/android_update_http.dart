@@ -141,8 +141,7 @@ class _Transfer {
   final _client = HttpClient()
     ..connectionTimeout = _idle
     ..autoUncompress = false
-    ..userAgent = 'Velum'
-    ..findProxy = (_) => 'DIRECT';
+    ..userAgent = 'Velum';
   final _stopped = Completer<void>();
   StreamIterator<List<int>>? _reader;
 

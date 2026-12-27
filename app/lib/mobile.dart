@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 
+import 'android_updates.dart';
 import 'android_vpn.dart';
 import 'arena_icons.dart';
 import 'arena_import.dart';
@@ -17,6 +19,7 @@ import 'mobile_servers.dart';
 import 'mobile_settings.dart';
 import 'mobile_routing.dart';
 import 'mobile_traffic.dart';
+import 'mobile_updates.dart';
 
 /// The activity can be recreated while Android continues to own the VPN.
 class MobileApp extends StatelessWidget {
@@ -157,6 +160,56 @@ class _HomeState extends State<_Home> {
 
   int page = 0;
   VelumClient get client => widget.client;
+  AndroidUpdates? updates;
+  AppLifecycleListener? updateLifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!client.androidVpn || !Platform.isAndroid) return;
+    final owner = updates = AndroidUpdates(onOffer: _offerUpdate);
+    updateLifecycle = AppLifecycleListener(
+      onResume: () => unawaited(owner.resume()),
+      onHide: owner.pause,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(owner.resume());
+      }
+    });
+  }
+
+  void _offerUpdate() {
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    final owner = updates!;
+    final release = owner.release!;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text(
+          owner.ready
+              ? 'Velum ${release.version} готов к установке'
+              : 'Доступен Velum ${release.version}',
+        ),
+        action: SnackBarAction(
+          label: 'Открыть',
+          onPressed: () {
+            if (mounted && ModalRoute.isCurrentOf(context) == true) {
+              showAndroidUpdates(context, client, owner);
+            }
+          },
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    updateLifecycle?.dispose();
+    updates?.dispose();
+    super.dispose();
+  }
 
   void goTo(int index) {
     FocusScope.of(context).unfocus();
@@ -257,7 +310,7 @@ class _HomeState extends State<_Home> {
         onImport: openImport,
         onSelected: () => goTo(0),
       ),
-      3 => MobileSettings(client: client),
+      3 => MobileSettings(client: client, updates: updates),
       _ => _Connection(
         client: client,
         onServers: () => goTo(1),
