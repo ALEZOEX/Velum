@@ -51,7 +51,8 @@ class VelumVpnService : VpnService() {
         val identity: SessionIdentity? = null,
         val started: Long = 0,
         val traffic: SessionTraffic? = null,
-        val scopeInvalid: Boolean = false
+        val scopeInvalid: Boolean = false,
+        val proof: ProxyProof = ProxyProof()
     )
     private data class Command(val generation: Long, val request: String, val reply: MethodChannel.Result)
     private data class Active(
@@ -87,7 +88,7 @@ class VelumVpnService : VpnService() {
 
         fun status(): String = encodeStatus(visibleSession())
 
-        fun readyForUpdate(): Boolean = pending == null && owner?.tunnel == null &&
+        fun readyForUpdate(): Boolean = checks.idle && pending == null && owner?.tunnel == null &&
             owner?.active == null && visibleSession().state == "disconnected"
 
         private fun encodeStatus(current: Snapshot): String {
@@ -99,7 +100,10 @@ class VelumVpnService : VpnService() {
                 if (current.scopeInvalid) put("scopeInvalid", true)
                 put("tunAllowed", true)
                 put("serviceMode", "android")
-                put("verified", false)
+                val latency = if (current.state == "running" && owner?.active?.snapshot === current &&
+                    visibleSession() === current) current.proof.read(now) else null
+                put("verified", latency != null)
+                if (latency != null) put("latencyMs", latency)
                 put("activeProfile", current.identity?.fingerprint.orEmpty())
                 current.identity?.source?.let { put("activeSource", it) }
                 put("uptimeSeconds", if (current.started == 0L) 0 else (now - current.started) / 1000)
@@ -125,6 +129,70 @@ class VelumVpnService : VpnService() {
         }
 
         private val probes = ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS, SynchronousQueue())
+        private val checks = ProbeGate()
+
+        fun cancelCheck(channel: Any, id: Long? = null) = checks.cancel(channel, id)
+
+        internal fun proxyCheck(
+            context: Context, channel: Any, request: ProxyCheckRequest,
+            reply: (Int?, String) -> Unit
+        ) {
+            val service = owner
+            val session = service?.active
+            val captured = visibleSession()
+            val generationId = generation.current
+            val body = request.body
+            fun current(): Boolean {
+                if (generation.current != generationId || generation.stopping ||
+                    pending != null || owner !== service || visibleSession() !== captured) return false
+                if (body != null) return service == null &&
+                    (captured.state == "disconnected" || captured.state == "error")
+                return service != null && session != null && service.canConnect(generationId) &&
+                    service.active === session && session.snapshot === captured && captured.state == "running" &&
+                    captured.identity?.fingerprint == request.profile && captured.identity?.source == request.source
+            }
+            if (!current()) return reply(null, "unavailable")
+            val job = checks.start(channel, request.id) ?: return reply(null, "unavailable")
+            if (body == null) captured.proof.clear()
+            // Prospective checks and VPN preparation share one worker. Active
+            // checks must never stall teardown, recovery, or a server switch.
+            val executor: java.util.concurrent.Executor = if (body == null) probes else worker
+            try {
+                executor.execute {
+                    val measured = runCatching {
+                        if (!checks.current(job) || !current()) return@runCatching 0
+                        if (body != null) {
+                            AndroidProxyCheck.candidate(context, body, checks, job, ::current)
+                        } else {
+                            fun sameUplink(): Boolean {
+                                val link = service!!.connectivity.getLinkProperties(session!!.network)
+                                val name = link?.interfaceName ?: return false
+                                return NetworkInterface.getByName(name)?.index == session.linkIndex &&
+                                    service.physicalNetwork() == session.network
+                            }
+                            if (!sameUplink() || !checks.watch(job) { VpnEngine.stopCheck(job.number) }) {
+                                return@runCatching 0
+                            }
+                            val ms = VpnEngine.checkActive(job.number)
+                            if (sameUplink()) ms else 0
+                        }
+                    }.getOrDefault(0)
+                    main.post {
+                        if (!checks.finish(job) || !current()) {
+                            reply(null, "unavailable")
+                        } else if (measured in 1..8000) {
+                            if (body == null) captured.proof.record(SystemClock.elapsedRealtime(), measured)
+                            reply(measured, "")
+                        } else {
+                            reply(null, if (measured == -1) "unsupported" else "unavailable")
+                        }
+                    }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                checks.finish(job)
+                reply(null, "unavailable")
+            }
+        }
 
         // Go matches JSON field names case-insensitively. Refuse ambiguous bodies
         // instead of measuring a different port from the one selected by Go.
@@ -265,6 +333,7 @@ class VelumVpnService : VpnService() {
         }
 
         fun connect(context: Context, body: String, reply: MethodChannel.Result) {
+            checks.cancel()
             if (pending != null) {
                 reply.error("vpn_error", "Подключение уже выполняется.", null)
                 return
@@ -293,6 +362,7 @@ class VelumVpnService : VpnService() {
         }
 
         private fun finishSession(context: Context, reply: MethodChannel.Result?, revoked: Boolean) {
+            checks.cancel()
             // After process death or before onCreate, a saved request can
             // outlive the service. Explicit disconnect still has to erase it.
             val service = owner
@@ -420,6 +490,7 @@ class VelumVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        checks.cancel()
         owner = this
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "VPN Velum", NotificationManager.IMPORTANCE_LOW)
@@ -502,6 +573,7 @@ class VelumVpnService : VpnService() {
             notifyState(if (state == "running") "Туннель активен" else "Подготовка VPN")
             return START_STICKY
         }
+        checks.cancel()
         val id = command?.generation ?: generation.advance()
         // A cancelled cold CONNECT or stale STOP needs no wake listener.
         registerWakeReceiver()
@@ -554,12 +626,7 @@ class VelumVpnService : VpnService() {
     @Suppress("DEPRECATION")
     private fun physicalNetwork(): Network? = connectivity.allNetworks.mapNotNull { network ->
         val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
-        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) ||
-            (Build.VERSION.SDK_INT >= 28 &&
-                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED))) return@mapNotNull null
+        if (!caps.usableUplink()) return@mapNotNull null
         val score = (if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 4 else 0) +
             (if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 2
              else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) 1 else 0)
@@ -701,6 +768,7 @@ class VelumVpnService : VpnService() {
                     checkingApps = false
                 },
                 closeActive = {
+                    checks.cancel()
                     replaced = true
                     if (existing != null) {
                         snapshot = Snapshot("reconnecting", identity = desired?.identity)
@@ -784,6 +852,7 @@ class VelumVpnService : VpnService() {
     }
 
     private fun stopEngine(retainTunnel: Boolean = true) {
+        checks.cancel()
         retry.clearDeadline()
         observed?.cancel(false)
         observed = null
@@ -812,6 +881,7 @@ class VelumVpnService : VpnService() {
     override fun onRevoke() {
         // Android can notify us off the main thread just before onDestroy.
         revokePending = true
+        if (owner === this) checks.cancel()
         main.post {
             if (owner !== this) return@post
             pending?.reply?.error("permission_denied", "Разрешение VPN отозвано.", null)
@@ -825,6 +895,7 @@ class VelumVpnService : VpnService() {
         if (wakeRegistered) unregisterReceiver(wakeReceiver)
         if (registered) connectivity.unregisterNetworkCallback(observer)
         if (owner === this) {
+            checks.cancel()
             owner = null
             generation.advance()
             if (snapshot.state != "error") snapshot = Snapshot()

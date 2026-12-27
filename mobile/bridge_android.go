@@ -3,6 +3,7 @@ package main
 /*
 #include <stdlib.h>
 int protect_socket(int fd);
+int bind_probe(long long id, int fd);
 */
 import "C"
 
@@ -88,13 +89,60 @@ func velumPrepare(data *C.char, n C.int, ip, name *C.char, index, mtu C.int) C.i
 		return 0
 	}
 	p := &androidPlatform{fd: -1, name: C.GoString(name), index: int32(index), mtu: int32(mtu), protect: func(fd int32) bool { return C.protect_socket(C.int(fd)) != 0 }}
-	candidate, routes, err := newMobileService(cfg, p)
+	candidate, err := newProxySession(cfg, p, bridge)
 	if err != nil {
 		bridge.close()
 		return 0
 	}
-	engine.candidate = &session{candidate, p, bridge, routes}
+	engine.candidate = candidate
 	return 1
+}
+
+var checks probeJobs
+
+//export velumStopCheck
+func velumStopCheck(id C.longlong) {
+	checks.stop(int64(id))
+}
+
+//export velumCheckActive
+func velumCheckActive(id C.longlong) C.int {
+	return C.int(checks.run(int64(id), func(ctx context.Context) int {
+		engine.Lock()
+		s := engine.active
+		engine.Unlock()
+		result := s.checkProxy(ctx)
+		engine.Lock()
+		defer engine.Unlock()
+		if engine.active != s {
+			return 0
+		}
+		return result
+	}))
+}
+
+// Only the serial VPN worker may call this entry. No probe owns the TUN
+// or changes the global socket route for an established tunnel.
+//
+//export velumCheckCandidate
+func velumCheckCandidate(id C.longlong, data *C.char, n C.int, ip, name *C.char, index, mtu C.int) C.int {
+	if data == nil || n <= 0 || n > 1<<20 || ip == nil || name == nil || index <= 0 {
+		return 0
+	}
+	return C.int(checks.run(int64(id), func(ctx context.Context) int {
+		engine.Lock()
+		idle, directory := engine.active == nil && engine.candidate == nil, engine.directory
+		engine.Unlock()
+		if !idle || directory == "" {
+			return 0
+		}
+		p := &androidPlatform{fd: -1, name: C.GoString(name), index: int32(index), mtu: int32(mtu),
+			protect: func(fd int32) bool {
+				return ctx.Err() == nil && C.bind_probe(id, C.int(fd)) != 0 && ctx.Err() == nil
+			}}
+		defer p.closed.Store(true)
+		return checkCandidateProxy(ctx, unsafe.Slice((*byte)(unsafe.Pointer(data)), int(n)), C.GoString(ip), directory, p)
+	}))
 }
 
 //export velumRoutes

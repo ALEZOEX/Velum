@@ -1,0 +1,91 @@
+package app.velum
+
+// Keep credentials out of exception text, cancellation messages and toString().
+internal class ProxyCheckRequest private constructor(
+    val id: Long, val body: String?, val profile: String?, val source: String?
+) {
+    companion object {
+        private val marker = Regex("[0-9a-f]{16}")
+
+        private fun id(value: Any?): Long? = when (value) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }?.takeIf { it > 0 }
+
+        fun cancellation(value: Any?): Long? {
+            val args = value as? Map<*, *> ?: return null
+            return if (args.size == 1) id(args["id"]) else null
+        }
+
+        fun parse(value: Any?): ProxyCheckRequest? {
+            val args = value as? Map<*, *> ?: return null
+            val id = id(args["id"]) ?: return null
+            if ("request" in args) {
+                val body = args["request"] as? String ?: return null
+                if (args.size != 2 || body.length !in 1..MAX_SESSION_CHARS) return null
+                return ProxyCheckRequest(id, body, null, null)
+            }
+            val profile = args["activeProfile"] as? String ?: return null
+            val source = args["activeSource"] as? String
+            if (!marker.matches(profile) || args.size != (if (source == null) 2 else 3) ||
+                (source != null && source != "local" && !marker.matches(source))) return null
+            return ProxyCheckRequest(id, null, profile, source)
+        }
+    }
+}
+
+/**
+ * A Flutter request number is local to one engine. The native number must
+ * never be recycled, including when a new Activity starts again at one.
+ */
+internal class ProbeGate {
+    class Ticket(val owner: Any, val request: Long, val number: Long)
+
+    private var sequence = 0L
+    @Volatile private var running: Ticket? = null
+    private var interrupt: (() -> Unit)? = null
+    val idle get() = running == null
+
+    @Synchronized fun start(owner: Any, request: Long): Ticket? {
+        if (request <= 0 || !idle) return null
+        return Ticket(owner, request, ++sequence).also { running = it }
+    }
+
+    fun current(job: Ticket) = running === job
+
+    // A worker must arm the next cancellation hook before starting I/O.
+    @Synchronized fun watch(job: Ticket, cancel: () -> Unit): Boolean {
+        if (!current(job)) return false
+        interrupt = cancel
+        return true
+    }
+
+    @Synchronized fun finish(job: Ticket): Boolean {
+        if (!current(job)) return false
+        running = null
+        interrupt = null
+        return true
+    }
+
+    fun cancel(owner: Any? = null, request: Long? = null) {
+        val action = synchronized(this) {
+            val job = running ?: return
+            if (owner != null && job.owner !== owner || request != null && job.request != request) return
+            val action = interrupt
+            finish(job)
+            action
+        }
+        action?.invoke()
+    }
+}
+
+// Proof belongs to exactly one running snapshot, never the saved profile.
+// A manual HTTPS success is an observation, not continuous monitoring.
+internal class ProxyProof {
+    private class Result(val at: Long, val ms: Int)
+    @Volatile private var result: Result? = null
+    fun clear() { result = null }
+    fun record(now: Long, ms: Int) { result = if (ms in 1..8000) Result(now, ms) else null }
+    fun read(now: Long) = result?.takeIf { now - it.at in 0L until 60_000L }?.ms
+}
