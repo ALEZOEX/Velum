@@ -81,8 +81,10 @@ class AppUpdateTests(unittest.TestCase):
             call(self.args.apk, '0.1.0-alpha.6')])
         self.assertEqual(e.system.call_args_list, [
             call('com.android.settings', 'Allow from this source', 'Velum'),
-            call('com.android.packageinstaller', 'Velum', resource='android:id/button2', timeout=60),
-            call('com.android.packageinstaller', 'Velum', resource='android:id/button1', timeout=60)])
+            call('com.android.packageinstaller', 'Velum', 'Do you want to update this app?',
+                 resource='com.android.packageinstaller:id/button2', timeout=60),
+            call('com.android.packageinstaller', 'Velum', 'Do you want to update this app?',
+                 resource='com.android.packageinstaller:id/button1', timeout=60)])
         self.assertEqual(e.confirm.call_args_list, [
             call(e.system.return_value, 'Cancel'), call(e.system.return_value, 'Update')])
         e.ui.assert_any_call('Файл обновления не прошёл проверку', timeout=60)

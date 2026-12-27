@@ -126,8 +126,11 @@ def permit_source():
 def system_update(*, cancel):
     tap(ui('Установить', 'Готово к установке', unique=True))
     tap(ui('Продолжить', 'Обновить Velum?', 'Отмена', unique=True))
-    button = PREP['system_ui'](INSTALLER, 'Velum', resource='android:id/button2' if cancel
-                               else 'android:id/button1', timeout=60)
+    # The AOSP 34 installer owns its button resources, unlike the VPN consent
+    # dialog. Confirm the full replacement prompt as well as the package.
+    resource = INSTALLER + (':id/button2' if cancel else ':id/button1')
+    button = PREP['system_ui'](INSTALLER, 'Velum', 'Do you want to update this app?',
+                               resource=resource, timeout=60)
     require(installed(OLD), 'Version changed before system confirmation')
     PREP['confirm'](button, 'Cancel' if cancel else 'Update')
 
@@ -154,11 +157,13 @@ def run(args):
     system_update(cancel=True)
     ui('Установить', timeout=60)
     require(installed(OLD), 'Cancellation changed the installed version')
+    print('PASS package installer cancellation kept the previous APK', flush=True)
     shell('input keyevent BACK')
     tap(ui(TITLE, unique=True))
     system_update(cancel=False)
     PREP['LOCK']['wait_until'](lambda: installed(NEW), 90, 'System update not installed')
     check_installed_apk(digest)
+    print('PASS system installation and exact installed bytes', flush=True)
     shell('am force-stop app.velum')
     UPGRADE['launch'](LAST)
     SIGNED['choose'](LAST, 'Group001%stcp.invalid', FIRST, 'tcp.invalid',
