@@ -128,6 +128,23 @@ internal class SessionGeneration {
     }
 }
 
+internal class Snapshot(
+    val state: String = "disconnected",
+    val error: String = "",
+    val identity: SessionIdentity? = null,
+    val started: Long = 0,
+    val traffic: SessionTraffic? = null,
+    val scopeInvalid: Boolean = false,
+    val proof: ProxyProof = ProxyProof()
+) {
+    // onLost invalidates the proof before the worker can detach the reader.
+    // Keep a stable replacement so connectReply sees the transition once,
+    // even if the worker is still blocked during its second status read.
+    private val reconnecting: Snapshot? =
+        if (state == "running") Snapshot("reconnecting", identity = identity) else null
+    val visible: Snapshot get() = if (reconnecting != null && proof.lost) reconnecting else this
+}
+
 // Keep the private request out of generated toString output.
 internal class ActiveSession<N : Any, S : Any>(
     val generation: Long, val body: String, val network: N,
