@@ -5,6 +5,8 @@ import 'package:characters/characters.dart' show StringCharacters;
 import 'models.dart' show Profile, stableId;
 
 const _limit = 500;
+// Bound validation work even when every aggregate repeats the same nodes.
+const _candidateLimit = 2000;
 const _countError = FormatException('Допустимо от 1 до $_limit профилей.');
 
 /// Reject repeated properties before choosing a subscription format.
@@ -77,16 +79,18 @@ List<String> xrayLinksFromJson(Object? decoded) =>
         'Импорт отменён. JSON-профиль ${index + 1} из ${rows.length} содержит неизвестные или несовместимые настройки. Поддерживаются независимые VLESS TCP или XHTTP с TLS либо Reality.',
       );
     }
-    if (links.length > _limit || candidates.length > _limit) throw _countError;
+    if (links.length > _limit || candidates.length > _candidateLimit) {
+      throw _countError;
+    }
   }
   if (candidates.isNotEmpty) {
     // Auto groups commonly repeat the same credentials under generated tags.
     // Prefer named, standalone rows regardless of feed order. Only remove the
     // display label from a canonical URI, never its SNI, path or credentials.
     String transport(_SourceLink source) => source.uri.split('#').first;
-    final named = links.map(transport).toSet();
+    final seen = links.map(transport).toSet();
     for (final candidate in candidates) {
-      if (!named.contains(transport(candidate))) links.add(candidate);
+      if (seen.add(transport(candidate))) links.add(candidate);
     }
     if (links.length > _limit) throw _countError;
   }
