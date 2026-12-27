@@ -120,6 +120,7 @@ function Invoke-Installer([string]$action, [bool]$success, [string]$binary = $da
   }
   $output = & $binary @arguments 2>&1
   $code = $LASTEXITCODE
+  Assert-DesktopData
   if ($gui -and !$success -and ($code -ne 1 -or ($output -join ' ') -match 'S-1-[0-9]+-')) {
     throw 'Unexpected GUI refusal exit code or disclosure of a SID.'
   }
@@ -177,6 +178,61 @@ function Get-TreeSnapshot([string[]]$paths = (@($root, (Join-Path $root 'bin')) 
   # Never print the snapshot. It includes a digest of the API token.
   ConvertTo-Json -InputObject ([ordered]@{ objects = $objects }) -Depth 4 -Compress
 }
+# Match VelumClient's default path for the installing account. Never create or
+# inspect desktop data on a manually supplied VM, or use an environment override.
+function New-DesktopFixture {
+  $userDir = [Environment]::GetFolderPath('UserProfile')
+  $clientHome = if ($null -eq $env:HOME) { $env:USERPROFILE } else { $env:HOME }
+  if ((Test-Path Env:VELUM_CONFIG_DIR) -or !$userDir -or $clientHome -ne $userDir) {
+    throw 'Expected the default desktop configuration path in the hosted runner profile.'
+  }
+  $parent = Join-Path $userDir '.config'
+  $dir = Join-Path $parent 'velum'
+  $createdParent = !(Test-Path -LiteralPath $parent)
+  foreach ($path in @($userDir, $parent)) {
+    if ($path -eq $parent -and $createdParent) { New-Item -ItemType Directory -Path $parent | Out-Null }
+    $item = Get-Item -LiteralPath $path -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'Refusing redirected desktop fixture path.'
+    }
+  }
+  # No -Force. Existing directories (even empty ones) belong to someone else.
+  if (Test-Path -LiteralPath $dir) { throw 'Refusing pre-existing desktop data.' }
+  New-Item -ItemType Directory -Path $dir | Out-Null
+  $profiles = Join-Path $dir 'profiles.json'
+  $backup = Join-Path $dir 'proxy_backup.json'
+  $desktop = @{
+    version = 2; selected = 0; subscriptions = @(); exclusions = 'example.invalid'
+    profiles = @(@{ id = 'fixture'; uri = 'trojan://synthetic@192.0.2.1:443?serverName=edge.invalid#Shared'; favorite = $true })
+    settings = @{ theme = 'dark'; proxyPort = 2180; autoConnect = $false }
+  }
+  $backend = 'Windows WinINet API'
+  $journal = @{
+    version = 2; backend = $backend; id = [guid]::NewGuid().ToString('N')
+    original = @{ desktopEnvironment = $backend; enabled = $false; raw = @{ flags = 1 } }
+    applied = @{ desktopEnvironment = $backend; enabled = $true; port = 2180; raw = @{ flags = 3; server = '127.0.0.1:2180' } }
+  }
+  New-Item -ItemType File -Path $profiles -Value ($desktop | ConvertTo-Json -Depth 6) | Out-Null
+  New-Item -ItemType File -Path $backup -Value ($journal | ConvertTo-Json -Depth 6) | Out-Null
+  $paths = @($dir, $profiles, $backup)
+  return @{
+    paths = $paths; ancestors = @($userDir, $parent); snapshot = (Get-TreeSnapshot $paths)
+    createdParent = $createdParent; parentId = [VelumF1Access]::FileId($parent)
+  }
+}
+function Assert-DesktopData {
+  if (!$desktopFixture) { return }
+  foreach ($path in $desktopFixture.ancestors + $desktopFixture.paths) {
+    if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      throw 'Unexpected desktop fixture redirection.'
+    }
+  }
+  if ([VelumF1Access]::FileId($desktopFixture.ancestors[1]) -cne $desktopFixture.parentId -or
+      (Get-TreeSnapshot $desktopFixture.paths) -cne $desktopFixture.snapshot) {
+    throw 'Service operation changed the desktop profile store or proxy journal.'
+  }
+}
+
 function Get-EventSourceSnapshot {
   if (!(Test-Path -LiteralPath $eventSource)) { return 'absent' }
   $key = Get-Item -LiteralPath $eventSource
@@ -572,7 +628,9 @@ $userCreated = $false
 $xrayCreated = $false
 $workspace = Join-Path (Split-Path $root) ('Velum-F1-SCM-' + [Guid]::NewGuid().ToString('N'))
 $ownsRoot = $false
+$desktopFixture = $null
 try {
+  if ($env:GITHUB_ACTIONS -ceq 'true') { $desktopFixture = New-DesktopFixture }
   $user = New-LocalUser -Name $userName -Password (ConvertTo-SecureString $password -AsPlainText -Force) -Description 'Disposable Velum F1 ACL probe'
   $userCreated = $true
   $userSid = $user.SID.Value
@@ -863,6 +921,17 @@ try {
   Test-ConfiguredUpgrade
   Test-EventSourceOwnership
   Assert-OutsideUnchanged
+  if ($desktopFixture) {
+    Assert-DesktopData
+    # Delete only the unchanged fixtures after all operations succeeded.
+    # Leave unexpected contents for VM disposal, never recursively delete.
+    $dir, $profiles, $backup = $desktopFixture.paths
+    [IO.File]::Delete($profiles)
+    [IO.File]::Delete($backup)
+    [IO.Directory]::Delete($dir)
+    if ($desktopFixture.createdParent) { [IO.Directory]::Delete($desktopFixture.ancestors[1]) }
+    Pass 'desktop profiles and proxy journal retained file IDs, timestamps, bytes and ACLs through refusals, failed start, retry, upgrade, downgrade and removal'
+  }
 } finally {
   # Only this clean VM's newly created service/tree/account may be cleaned.
   # Unknown children/reparse points cause refusal rather than recursive deletion.

@@ -218,8 +218,12 @@ jobs:
     name: Windows service security unit tests
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -234,7 +238,7 @@ jobs:
           go test -c -o "$env:RUNNER_TEMP\velum-f1.test.exe" .
           if ($LASTEXITCODE -ne 0) { throw 'Windows fixture test compilation failed.' }
           & ..\scripts\test-windows-service-acl.ps1 -TestBinary "$env:RUNNER_TEMP\velum-f1.test.exe" -DisposableVM
-      - name: Real SCM and standard-user ACL checks in disposable hosted VM
+      - name: Real SCM upgrades, desktop data preservation and standard-user ACLs in disposable hosted VM
         working-directory: daemon
         shell: pwsh
         run: |
