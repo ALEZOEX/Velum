@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'client.dart';
 import 'geo_file_picker.dart';
 import 'live_routes.dart';
+import 'mobile_subscription_routing.dart';
 import 'route_catalog_page.dart';
 import 'route_dataset.dart';
 import 'route_dialogs.dart';
@@ -205,6 +206,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       (!client.running ||
           (client.activeProfile.isNotEmpty &&
               !client.activeProfileMismatch &&
+              !client.usingSubscriptionRouting &&
               profiles.others.isNotEmpty));
 
   Future<void> usePreset() async {
@@ -969,7 +971,37 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     );
   }
 
-  Widget header() {
+  Widget sessionCard() {
+    final mismatch = client.activeProfileMismatch;
+    final id = client.profiles.elementAtOrNull(client.selected)?.subscriptionId;
+    final source = client.subscriptions
+        .where((s) => s.id == id && s.approvedRouting != null)
+        .firstOrNull;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: ListTile(
+        leading: const Icon(Icons.alt_route_rounded),
+        title: Text(
+          mismatch
+              ? 'Подключён другой сервер'
+              : 'Действуют правила подписки',
+        ),
+        subtitle: Text(
+          mismatch
+              ? 'Правила выбранного сервера могут отличаться от действующих. Для смены профиля отключитесь.'
+              : 'Чтобы вернуть общий профиль, отключитесь и откройте правила в настройках подписки.',
+        ),
+        trailing: mismatch || source == null
+            ? null
+            : const Icon(Icons.chevron_right),
+        onTap: mismatch || source == null
+            ? null
+            : () => showSubscriptionRouting(context, client, source),
+      ),
+    );
+  }
+
+  Widget header({bool sessionOnly = false}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 12,
@@ -989,38 +1021,43 @@ class _ArenaRoutingState extends State<ArenaRouting> {
             ),
           ],
         ),
-        profileCard(),
-        if (client.routeSaveWarning.isNotEmpty)
-          Text(client.routeSaveWarning, style: TextStyle(color: colors.error)),
-        if (profiles.active.mode == 'rules' &&
-            hasBroadDirect(profiles.active.rules))
+        if (sessionOnly)
+          sessionCard()
+        else ...[
+          profileCard(),
+          if (client.routeSaveWarning.isNotEmpty)
+            Text(client.routeSaveWarning, style: TextStyle(color: colors.error)),
+          if (profiles.active.mode == 'rules' &&
+              hasBroadDirect(profiles.active.rules))
+            Text(
+              'Есть широкое правило прямого выхода. Проверьте его порядок.',
+              style: TextStyle(color: colors.error),
+            ),
+          if (saving) const LinearProgressIndicator(),
           Text(
-            'Есть широкое правило прямого выхода. Проверьте его порядок.',
-            style: TextStyle(color: colors.error),
+            'DNS перехватывается до правил. Общие прямые исключения действуют после правил.',
+            style: TextStyle(color: colors.onSurfaceVariant),
           ),
-        if (saving) const LinearProgressIndicator(),
-        Text(
-          'DNS перехватывается до правил. Общие прямые исключения действуют после правил.',
-          style: TextStyle(color: colors.onSurfaceVariant),
-        ),
-        if (invalid.isNotEmpty)
-          Text(
-            'В старых правилах есть ошибки. Исправьте их перед подключением по правилам или экспортом.',
-            style: TextStyle(color: colors.error),
-          ),
-        if (locked && !saving)
-          const Text(
-            'Выбор профиля переподключит VPN. Для редактирования отключитесь.',
-          ),
+          if (invalid.isNotEmpty)
+            Text(
+              'В старых правилах есть ошибки. Исправьте их перед подключением по правилам или экспортом.',
+              style: TextStyle(color: colors.error),
+            ),
+          if (locked && !saving)
+            const Text(
+              'Выбор профиля переподключит VPN. Для редактирования отключитесь.',
+            ),
+        ],
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
-            FilledButton.icon(
-              onPressed: locked ? null : () => editRule(),
-              icon: const Icon(Icons.add),
-              label: const Text('Добавить правило'),
-            ),
+            if (!sessionOnly)
+              FilledButton.icon(
+                onPressed: locked ? null : () => editRule(),
+                icon: const Icon(Icons.add),
+                label: const Text('Добавить правило'),
+              ),
             if (client.running)
               OutlinedButton.icon(
                 onPressed: () => showDialog<void>(
@@ -1030,13 +1067,14 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                 icon: const Icon(Icons.hub_outlined),
                 label: const Text('Активные маршруты'),
               ),
-            OutlinedButton.icon(
-              onPressed: invalid.isNotEmpty
-                  ? null
-                  : () => showRoutePreview(context, client, profiles.active),
-              icon: const Icon(Icons.play_arrow_outlined),
-              label: const Text('Симуляция'),
-            ),
+            if (!sessionOnly)
+              OutlinedButton.icon(
+                onPressed: invalid.isNotEmpty
+                    ? null
+                    : () => showRoutePreview(context, client, profiles.active),
+                icon: const Icon(Icons.play_arrow_outlined),
+                label: const Text('Симуляция'),
+              ),
             OutlinedButton.icon(
               onPressed: () => Navigator.push(
                 context,
@@ -1178,16 +1216,22 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 820),
-          child: LayoutBuilder(
-            builder: (context, bounds) => _RuleList(
-              key: ValueKey(profiles.active.name),
-              profiles: profiles,
-              header: header(),
-              bottomPadding: client.androidVpn ? 24 : 112,
-              row: (index, filtered) =>
-                  ruleRow(index, bounds.maxWidth, filtered),
-            ),
-          ),
+          child: client.running &&
+                  (client.activeProfileMismatch || client.usingSubscriptionRouting)
+              ? ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
+                  children: [header(sessionOnly: true)],
+                )
+              : LayoutBuilder(
+                  builder: (context, bounds) => _RuleList(
+                    key: ValueKey(profiles.active.name),
+                    profiles: profiles,
+                    header: header(),
+                    bottomPadding: client.androidVpn ? 24 : 112,
+                    row: (index, filtered) =>
+                        ruleRow(index, bounds.maxWidth, filtered),
+                  ),
+                ),
         ),
       );
     },
