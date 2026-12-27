@@ -134,14 +134,14 @@ def local_avd(tmp):
     local_processes(tmp)
 
 
-def guard(disposable_local=False):
+def guard(disposable_local=False, *, active_ping=False):
     if disposable_local:
         tmp = Path(os.environ.get('TMPDIR', ''))
         local_environment(os.environ, tmp)
     else:
         require(all(os.environ.get(key) == value for key, value in HOSTED.items()),
                 'Requires the hosted Velum Android dispatch job')
-    PEER['isolation']()  # Includes private PID, mount, user, network and ADB guards.
+    PEER['isolation'](active_ping=active_ping)  # Includes private PID, mount, user, network and ADB guards.
     if disposable_local:
         usb = Path('/dev/bus/usb')
         require(not usb.exists() or not any(usb.iterdir()), 'Hide USB devices in the lab mount namespace')
