@@ -117,10 +117,12 @@ void main() {
     addTearDown(next.shutdown);
     expect(next.profiles, hasLength(2), reason: next.message);
     expect(
-      attempts.map((request) => (
-        request['profileSource'],
-        request['settings']['rules'].first['action'],
-      )),
+      attempts.map(
+        (request) => (
+          request['profileSource'],
+          request['settings']['rules'].first['action'],
+        ),
+      ),
       isNot(contains((_a, 'direct'))),
       reason: 'A grants direct access to a domain blocked by B',
     );
