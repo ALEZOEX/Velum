@@ -133,8 +133,25 @@ class Profile {
   String get fingerprint =>
       sha256.convert(utf8.encode(uri)).toString().substring(0, 16);
   bool get wireGuard => uri.startsWith('wireguard://');
-  bool get tcpProbeSupported =>
-      !wireGuard && !['hy2', 'hysteria2'].contains(Uri.parse(uri).scheme);
+  // A full subscription may repaint once per completed probe. Cache by
+  // immutable row so replaced credentials are never retained by this lookup.
+  static final _tcpSupport = Expando<bool>();
+  bool get tcpProbeSupported => _tcpSupport[this] ??= _supportsTcp();
+
+  bool _supportsTcp() {
+    final parsed = Uri.parse(uri);
+    if (const {'wireguard', 'hy2', 'hysteria2'}.contains(parsed.scheme)) {
+      return false;
+    }
+    if (parsed.scheme != 'vless') return true;
+    // Match XHTTPProfile.Network. Only a single TLS ALPN h3 uses QUIC.
+    final fields = parsed.queryParametersAll;
+    if (fields.values.any((values) => values.length > 1)) return false;
+    final type = fields['type']?.first;
+    return !((type == 'xhttp' || type == 'splithttp') &&
+        fields['security']?.first == 'tls' &&
+        fields['alpn']?.first == 'h3');
+  }
   String get protocol {
     final scheme = Uri.parse(uri).scheme;
     return (scheme == 'hy2' ? 'hysteria2' : scheme).toUpperCase();

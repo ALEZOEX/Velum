@@ -2189,38 +2189,51 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> pingProfiles([List<int>? indices]) async {
-    if (_closing || pinging) {
-      return;
-    }
-    final ids = (indices ?? List<int>.generate(profiles.length, (i) => i))
-        .where((i) => i >= 0 && i < profiles.length)
-        .map((i) => profiles[i].id)
-        .toList();
+    await _probeBatch([
+      for (final i in indices ?? List.generate(profiles.length, (i) => i))
+        if (i >= 0 && i < profiles.length) profiles[i],
+    ]);
+  }
+
+  /// Auto uses only this run's responses. Keep the immutable rows intact so
+  /// edits and subscription refreshes invalidate a pending choice.
+  Future<Map<Profile, int>> probeAutomatic(
+    List<Profile> targets, {
+    required bool Function() allowed,
+  }) => _probeBatch(targets, autoAllowed: allowed);
+
+  Future<Map<Profile, int>> _probeBatch(
+    List<Profile> targets, {
+    bool Function()? autoAllowed,
+  }) async {
+    bool current() => !_closing && (autoAllowed?.call() ?? true);
+    if (pinging || !current()) return const {};
+    final replies = <Profile, int>{};
     pinging = true;
     notifyListeners();
     var cursor = 0;
     Future<void> worker() async {
-      while (cursor < ids.length && !_closing) {
-        final id = ids[cursor++];
-        final profile = profiles.where((p) => p.id == id).firstOrNull;
-        if (profile == null) {
-          continue;
-        }
+      while (cursor < targets.length && current()) {
+        final profile = targets[cursor++];
+        if (!profiles.contains(profile)) continue;
         int? ms;
         if (!profile.tcpProbeSupported) {
-          final index = profiles.indexWhere((p) => p.id == id);
-          if (index >= 0) {
+          final index = profiles.indexOf(profile);
+          if (autoAllowed == null && index >= 0) {
             profiles[index] = profiles[index].copyWith(clearLatency: true);
           }
           continue;
         }
         try {
           final result = await _request('probe', {'uri': profile.uri});
-          if (result['ok'] == true && result['latencyMs'] is int) {
-            ms = result['latencyMs'] as int;
+          final latency = result['latencyMs'];
+          if (result['ok'] == true && latency is int && latency >= 0) {
+            ms = latency;
           }
         } catch (_) {
-          if (_closing) return;
+          if (!current()) return;
+          // Auto needs a reachable daemon to confirm the disconnected state.
+          if (autoAllowed != null) continue;
           final watch = Stopwatch()..start();
           try {
             final socket = await Socket.connect(
@@ -2234,8 +2247,12 @@ class VelumClient extends ChangeNotifier {
             ms = null;
           }
         }
-        if (_closing) return;
-        final index = profiles.indexWhere((p) => p.id == id);
+        if (!current()) return;
+        final index = profiles.indexOf(profile);
+        if (autoAllowed != null) {
+          if (index >= 0 && ms != null) replies[profile] = ms;
+          continue;
+        }
         if (index >= 0) {
           profiles[index] = profiles[index].copyWith(
             latencyMs: ms,
@@ -2248,8 +2265,9 @@ class VelumClient extends ChangeNotifier {
     }
 
     try {
-      await Future.wait(List.generate(min(4, ids.length), (_) => worker()));
-      await _mutate(() {});
+      await Future.wait(List.generate(min(4, targets.length), (_) => worker()));
+      if (autoAllowed == null && !_closing) await _mutate(() {});
+      return current() ? replies : const {};
     } finally {
       pinging = false;
       notifyListeners();

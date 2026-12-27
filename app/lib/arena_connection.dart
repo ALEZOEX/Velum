@@ -1,5 +1,4 @@
-import 'dart:math' as math;
-
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -116,6 +115,109 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       ),
     ),
   );
+  Subscription? _choosing;
+
+  bool _canChoose(Subscription source) =>
+      client.state == 'disconnected' &&
+      !client.protectionMayBeActive &&
+      !client.profileSelectionLocked &&
+      !client.updatingSubscriptions.contains(source.id);
+
+  Future<void> _chooseAuto(Subscription source, List<Profile> targets) async {
+    final owner = client;
+    final original = owner.profiles.elementAtOrNull(owner.selected);
+    if (original == null || owner.pinging || _choosing != null) return;
+    final session = owner.diagnosticSession;
+    final initialProvider = provider;
+    var cancelled = false;
+    bool valid() =>
+        !cancelled &&
+        mounted &&
+        client == owner &&
+        provider == initialProvider &&
+        session == owner.diagnosticSession &&
+        original == owner.profiles.elementAtOrNull(owner.selected) &&
+        _canChoose(source) &&
+        listEquals(targets, owner.providerAutoCandidates(source));
+    if (!valid()) return;
+    void changed() {
+      if (!valid()) cancelled = true;
+    }
+
+    setState(() => _choosing = source);
+    owner.addListener(changed);
+    try {
+      final replies = await owner.probeAutomatic(
+        targets.where((p) => p.tcpProbeSupported).toList(),
+        allowed: () =>
+            !cancelled &&
+            mounted &&
+            client == owner &&
+            provider == initialProvider,
+      );
+      if (!valid()) return;
+      Profile? best;
+      for (final p in targets) {
+        final ms = replies[p];
+        if (ms == null) continue;
+        if (best == null ||
+            ms < replies[best]! ||
+            (ms == replies[best] && p == original)) {
+          best = p;
+        }
+      }
+      if (best == null) {
+        note('Auto · ни один сервер не ответил по TCP');
+        return;
+      }
+      final applied =
+          best == original ||
+          await owner.selectAutomatic(original, best, allowed: valid);
+      if (mounted &&
+          owner == client &&
+          applied &&
+          owner.profiles.elementAtOrNull(owner.selected) == best) {
+        note('Auto · выбран ${best.name} · TCP ${replies[best]} мс');
+      }
+    } finally {
+      owner.removeListener(changed);
+      if (mounted) setState(() => _choosing = null);
+    }
+  }
+
+  Widget _autoRow(Subscription source) {
+    final targets = client.providerAutoCandidates(source);
+    if (targets.isEmpty) return const SizedBox.shrink();
+    final count = targets.where((p) => p.tcpProbeSupported).length;
+    final available = count > 0 && _canChoose(source);
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      children: [
+        label(
+          'Auto · TCP $count из ${targets.length}',
+          weight: FontWeight.w700,
+        ),
+        if (count == 0)
+          label('Проверка TCP недоступна', color: muted)
+        else if (_choosing == source)
+          label('Проверяем TCP…', color: muted)
+        else if (client.state == 'offline')
+          label('Служба недоступна', color: muted)
+        else if (client.protectionMayBeActive || client.state != 'disconnected')
+          label('Для выбора отключите VPN', color: muted)
+        else
+          TextButton(
+            onPressed: !available || client.pinging || _choosing != null
+                ? null
+                : () => perform(() => _chooseAuto(source, targets)),
+            child: const Text('Проверить и выбрать'),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: client,
@@ -132,10 +234,12 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       final visible = client.profiles
           .where((p) => p.subscriptionId == current?.id)
           .toList();
+      final tcp = visible.where((p) => p.tcpProbeSupported).toList();
       if (sort == 'name') visible.sort((a, b) => a.name.compareTo(b.name));
       if (sort == 'ping') {
         visible.sort(
-          (a, b) => (a.latencyMs ?? 999999).compareTo(b.latencyMs ?? 999999),
+          (a, b) => (a.tcpProbeSupported ? a.latencyMs ?? 999999 : 999999)
+              .compareTo(b.tcpProbeSupported ? b.latencyMs ?? 999999 : 999999),
         );
       }
       return Align(
@@ -312,15 +416,17 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                           ],
                           smallButton(
                             Icons.bolt,
-                            'Проверить пинг (TCP)',
-                            client.pinging
+                            tcp.isEmpty
+                                ? 'Нет серверов для проверки TCP'
+                                : 'Проверить пинг (TCP)',
+                            client.pinging || tcp.isEmpty || _choosing != null
                                 ? null
                                 : () => perform(
                                     () => client.pingProfiles(
-                                      visible.map(client.indexOf).toList(),
+                                      tcp.map(client.profiles.indexOf).toList(),
                                     ),
                                   ),
-                            highlighted: true,
+                            highlighted: tcp.isNotEmpty && !client.pinging,
                           ),
                           const SizedBox(width: 6),
                           smallButton(
@@ -333,6 +439,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                         ],
                       ),
                       if (current != null) ..._metadata(current),
+                      if (current != null && current.autoTransports.isNotEmpty)
+                        _autoRow(current),
                       if (!collapsed) ...[
                         const SizedBox(height: 14),
                         for (final profile in visible)
@@ -622,7 +730,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                   !subscription.fullXray &&
                   hasSubscriptionLink(subscription))
                 TextButton(
-                  onPressed: client.busy ||
+                  onPressed:
+                      client.busy ||
                           client.updatingSubscriptions.contains(subscription.id)
                       ? null
                       : () => reviewSubscription(
@@ -677,24 +786,13 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     final isSelected =
         selected?.id == profile.id && !client.activeProfileMismatch;
     final uri = Uri.tryParse(profile.uri);
-    final transport = profile.wireGuard
+    final transport = !profile.tcpProbeSupported
         ? 'UDP'
         : uri?.queryParameters['type'] ?? 'TCP';
     final secure = uri?.queryParameters['security'] ?? '';
     final flow = (uri?.queryParameters['flow'] ?? '').contains('vision')
         ? 'VISION'
         : '';
-    final pings = client.profiles
-        .where(
-          (p) =>
-              p.subscriptionId == profile.subscriptionId && p.latencyMs != null,
-        )
-        .map((p) => p.latencyMs!)
-        .toList();
-    final fastest =
-        profile.latencyMs != null &&
-        pings.isNotEmpty &&
-        profile.latencyMs == pings.reduce(math.min);
     return Container(
       decoration: decoration(selected: isSelected, radius: 16),
       child: Material(
@@ -721,28 +819,14 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          if (fastest) ...[
-                            const ArenaGlyph(
-                              'Zap',
-                              size: 14,
-                              color: Color(0xfffacc15),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          Expanded(
-                            child: Text(
-                              profile.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
+                      Text(
+                        profile.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       const SizedBox(height: 4),
                       Wrap(
@@ -776,9 +860,9 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                     ],
                   ),
                 ),
-                if (profile.latencyMs != null) ...[
+                if (profile.tcpProbeSupported && profile.latencyMs != null) ...[
                   const SizedBox(width: 8),
-                  label('${profile.latencyMs} мс', size: 12, color: acid),
+                  label('TCP ${profile.latencyMs} мс', size: 12, color: acid),
                 ],
                 SizedBox(
                   width: 32,
