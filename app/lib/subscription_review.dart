@@ -12,6 +12,7 @@ class SubscriptionReview {
     required this.xhttp,
     required this.format,
     required this.userAgentChanged,
+    this.autoGroups = 0,
     required Future<void> Function() this._onApply,
   });
 
@@ -23,6 +24,7 @@ class SubscriptionReview {
   final int xhttp;
   final SubscriptionFormat format;
   final bool userAgentChanged;
+  final int autoGroups;
 
   int get duplicates => received - imported;
   bool get shrinks => imported < current;

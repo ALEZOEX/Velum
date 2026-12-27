@@ -16,6 +16,7 @@ class _Client extends VelumClient {
 
   final requests = <(Subscription, String?)>[];
   int saves = 0;
+  final formats = <bool?>[];
 
   @override
   Future<void> updateSubscription(String id) async => fail('Unexpected update');
@@ -24,8 +25,10 @@ class _Client extends VelumClient {
   Future<SubscriptionReview> previewSubscription(
     Subscription source, {
     String? userAgent,
+    bool? fullXray,
   }) async {
     requests.add((source, userAgent));
+    formats.add(fullXray);
     return SubscriptionReview(
       current: profiles.length,
       received: 188,
@@ -40,7 +43,10 @@ class _Client extends VelumClient {
           throw const FormatException('Подписка изменилась.');
         }
         saves++;
-        subscriptions[0] = source.copyWith(userAgent: userAgent);
+        subscriptions[0] = source.copyWith(
+          userAgent: userAgent,
+          fullXray: fullXray,
+        );
         notifyListeners();
       },
     );
@@ -161,7 +167,32 @@ void main() {
     expect(find.byType(Dialog), findsNothing);
   });
 
-  for (final change in ['removed and added again', 'agent', 'URL']) {
+  testWidgets(
+    'switching full Xray invalidates previous results until checked again',
+    (tester) async {
+      await mount(tester, sub.copyWith(lastUpdated: DateTime.utc(2026)));
+      await tap(tester, review);
+      await tap(tester, find.text('Проверить'));
+      expect(client.formats, [false]);
+      await tap(tester, find.text('Полный список Xray'));
+      expect(find.text('Сохранить'), findsNothing);
+      expect(client.formats, [false]);
+      expect(client.subscriptions.single.fullXray, isFalse);
+      await tap(tester, find.text('Проверить'));
+      expect(client.formats, [false, true]);
+      await tap(tester, find.text('Сохранить'));
+      expect(client.subscriptions.single.fullXray, isTrue);
+      expect(client.requests, hasLength(2));
+      await tap(tester, review);
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      await tap(tester, find.text('Полный список Xray'));
+      await tap(tester, find.text('Отмена'));
+      expect(client.subscriptions.single.fullXray, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final change in ['removed and added again', 'agent', 'URL', 'format']) {
     testWidgets('review cannot retarget a saved source after $change', (
       tester,
     ) async {
@@ -173,6 +204,8 @@ void main() {
         client.subscriptions.clear();
         client.notifyListeners();
         client.subscriptions.add(source.copyWith());
+      } else if (change == 'format') {
+        client.subscriptions[0] = source.copyWith(fullXray: true);
       } else if (change == 'URL') {
         client.subscriptions[0] = const Subscription(
           id: 'a',
@@ -194,28 +227,34 @@ void main() {
     });
   }
 
-  testWidgets('review old profiles without lastUpdated and identify smaller replies', (
-    tester,
-  ) async {
-    client.profiles.add(
-      Profile('socks5://example.invalid:1080', 'Node', subscriptionId: sub.id),
-    );
-    await mount(tester, sub);
-    expect(review, findsOneWidget);
-    for (final action in ['Автообновление', 'Обновление']) {
-      client.subscriptions[0] = sub.copyWith(
-        error: '$action получило меньше серверов (2 вместо 188). '
-            'Проверьте ответ подписки.',
+  testWidgets(
+    'review old profiles without lastUpdated and identify smaller replies',
+    (tester) async {
+      client.profiles.add(
+        Profile(
+          'socks5://example.invalid:1080',
+          'Node',
+          subscriptionId: sub.id,
+        ),
       );
-      client.notifyListeners();
-      await tester.pumpAndSettle();
-      expect(find.textContaining('2 вместо 188'), findsOneWidget);
-      expect(find.textContaining('Прежний список сохранён'), findsOneWidget);
-    }
-    expect(client.requests, isEmpty);
-    await tap(tester, review);
-    expect(find.byType(Dialog), findsOneWidget);
-  });
+      await mount(tester, sub);
+      expect(review, findsOneWidget);
+      for (final action in ['Автообновление', 'Обновление']) {
+        client.subscriptions[0] = sub.copyWith(
+          error:
+              '$action получило меньше серверов (2 вместо 188). '
+              'Проверьте ответ подписки.',
+        );
+        client.notifyListeners();
+        await tester.pumpAndSettle();
+        expect(find.textContaining('2 вместо 188'), findsOneWidget);
+        expect(find.textContaining('Прежний список сохранён'), findsOneWidget);
+      }
+      expect(client.requests, isEmpty);
+      await tap(tester, review);
+      expect(find.byType(Dialog), findsOneWidget);
+    },
+  );
 
   testWidgets('offer review after a failure, disable during refresh', (
     tester,

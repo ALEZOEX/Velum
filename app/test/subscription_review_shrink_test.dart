@@ -21,7 +21,7 @@ void main() {
       final result = showSubscriptionReview(
         tester.element(find.byType(Scaffold)),
         customAgent: false,
-        fetch: (_) async => SubscriptionReview(
+        fetch: (_, _) async => SubscriptionReview(
           current: current,
           received: 2,
           imported: 2,

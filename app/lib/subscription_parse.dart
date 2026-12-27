@@ -7,9 +7,18 @@ typedef SubscriptionCounts = ({int withSni, int tcp, int xhttp});
 
 // Keep the worker's closure independent of the client, its sockets and headers.
 Future<({SubscriptionImport parsed, SubscriptionCounts? counts})>
-parseFetchedSubscription(String body, String id, {bool preview = false}) async {
+parseFetchedSubscription(
+  String body,
+  String id, {
+  bool preview = false,
+  bool fullXray = false,
+}) async {
   ({SubscriptionImport parsed, SubscriptionCounts? counts}) parse() {
-    final parsed = parseSubscription(body, subscriptionId: id);
+    final parsed = parseSubscription(
+      body,
+      subscriptionId: id,
+      fullXray: fullXray,
+    );
     if (!preview) return (parsed: parsed, counts: null);
     var tcp = 0;
     var xhttp = 0;

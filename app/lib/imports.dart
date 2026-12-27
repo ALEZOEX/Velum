@@ -6,6 +6,8 @@ import 'subscription_base64.dart';
 import 'xray_subscription.dart';
 
 const maxImportBytes = 1024 * 1024;
+// Explicit full feeds can repeat the provider's routing table for every node.
+const maxFullXrayBytes = 8 * maxImportBytes;
 const maxProfiles = 500;
 
 // Uri.tryParse may percent-encode subsequent rows into the path of a
@@ -197,8 +199,10 @@ class SubscriptionImport {
     this.profiles,
     this.received,
     this.keepLabels,
-    this.format,
-  );
+    this.format, {
+    this.autoGroups = 0,
+  });
+  final int autoGroups;
   final List<Profile> profiles;
   final int received;
   final bool keepLabels;
@@ -220,6 +224,7 @@ List<Profile> parseSubscriptionBody(String input, {String? subscriptionId}) =>
 int _jsonDocumentEnd(String payload, int start) {
   var depth = 0;
   var quoted = false;
+  var structural = 0;
   for (var i = start; i < payload.length; i++) {
     final char = payload[i];
     if (quoted && char == '\\') {
@@ -227,7 +232,13 @@ int _jsonDocumentEnd(String payload, int start) {
     } else if (char == '"') {
       quoted = !quoted;
     } else if (!quoted) {
+      // Bound the object graph before handing larger feeds to jsonDecode.
       if (char == '[' || char == '{') depth++;
+      if (depth > 64 ||
+          ((char == '[' || char == '{' || char == ',') &&
+              ++structural > 250000)) {
+        throw const FormatException('Слишком сложная структура JSON.');
+      }
       if (char == ']' || char == '}') {
         depth--;
         if (depth == 0) return i + 1;
@@ -269,11 +280,22 @@ Object? _decodeJsonFeed(List<String> sections) {
   return rows;
 }
 
-SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
-  if (utf8.encode(input).length > maxImportBytes) {
-    throw const FormatException('Подписка больше 1 МБ.');
+SubscriptionImport parseSubscription(
+  String input, {
+  String? subscriptionId,
+  bool fullXray = false,
+}) {
+  final limit = fullXray ? maxFullXrayBytes : maxImportBytes;
+  if (utf8.encode(input).length > limit) {
+    throw FormatException('Подписка больше ${limit ~/ maxImportBytes} МБ.');
   }
-  final payload = unwrapImport(input);
+  final payload = fullXray ? input.trim() : unwrapImport(input);
+  if (fullXray && !_isJson(payload)) {
+    throw const FormatException(
+      'Провайдер не вернул JSON Xray. Проверьте поддержку полного списка.',
+    );
+  }
+  var autoGroups = 0;
   final encoded = !_isJson(payload) && !payload.contains('://');
   final sections = encoded
       ? decodeSubscriptionSections(payload, maxProfiles)
@@ -283,7 +305,13 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
   final SubscriptionFormat format;
   if (json) {
     final decoded = _decodeJsonFeed(sections);
-    if (decoded is Map<String, dynamic> && decoded.containsKey('servers')) {
+    if (fullXray) {
+      final result = xrayServersFromJson(decoded);
+      lines = result.links;
+      autoGroups = result.autoGroups;
+      format = SubscriptionFormat.xray;
+    } else if (decoded is Map<String, dynamic> &&
+        decoded.containsKey('servers')) {
       lines = sip008Links(decoded, limit: maxProfiles);
       format = encoded
           ? SubscriptionFormat.encodedSip008
@@ -322,6 +350,7 @@ SubscriptionImport parseSubscription(String input, {String? subscriptionId}) {
     lines.length,
     json || subscriptionId != null,
     format,
+    autoGroups: autoGroups,
   );
   final identities = <String>{};
   for (final (index, line) in lines.indexed) {

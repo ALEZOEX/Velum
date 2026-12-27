@@ -1053,6 +1053,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         error == 'Ожидается список ссылок или Base64-подписка.' ||
         error == 'Лимит — 500 профилей.' ||
         error == 'Подписка больше 1 МБ.' ||
+        error == 'Подписка больше 8 МБ.' ||
+        error == 'Слишком сложная структура JSON.' ||
+        error == 'Провайдер не вернул JSON Xray. Проверьте поддержку полного списка.' ||
         error == 'Допустимо от 1 до 500 профилей.') {
       return error;
     }
@@ -1668,6 +1671,8 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                         : 'До ${arenaDate(expires)}',
                     style: expired ? TextStyle(color: colors.error) : null,
                   ),
+                if (sub.fullXray)
+                  const Text('Полный список Xray · только серверы'),
                 if (_importResult(sub) case final result?) ...[
                   const SizedBox(height: 8),
                   if (sub.error.isNotEmpty)

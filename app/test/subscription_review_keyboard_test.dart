@@ -39,7 +39,7 @@ Future<void> _open(
   showSubscriptionReview(
     tester.element(find.byType(Scaffold)),
     customAgent: true,
-    fetch: fetch,
+    fetch: (agent, _) => fetch(agent),
   ).then(results.add);
   await tester.pumpAndSettle();
 }

@@ -11,8 +11,9 @@ import 'subscription_review.dart';
 Future<void> reviewSubscription(
   BuildContext context,
   VelumClient client,
-  Subscription source,
-) async {
+  Subscription source, {
+  bool preferFullXray = false,
+}) async {
   const defaults = Subscription(id: '', title: '', url: '');
   if (client.updatingSubscriptions.contains(source.id) ||
       !client.subscriptions.contains(source)) {
@@ -28,7 +29,8 @@ Future<void> reviewSubscription(
           (s) =>
               s.id == source.id &&
               s.url == source.url &&
-              s.userAgent == source.userAgent,
+              s.userAgent == source.userAgent &&
+              s.fullXray == source.fullXray,
         )
         .firstOrNull;
   }
@@ -39,14 +41,19 @@ Future<void> reviewSubscription(
     saved = await showSubscriptionReview(
       context,
       customAgent: source.userAgent != defaults.userAgent,
-      fetch: (agent) {
+      fullXray: source.fullXray || preferFullXray,
+      fetch: (agent, fullXray) {
         final current = revision;
         if (current == null) {
           throw const FormatException(
             'Подписка или её настройки изменились. Откройте проверку заново.',
           );
         }
-        return client.previewSubscription(current, userAgent: agent);
+        return client.previewSubscription(
+          current,
+          userAgent: agent,
+          fullXray: fullXray,
+        );
       },
     );
   } finally {
@@ -58,21 +65,33 @@ Future<void> reviewSubscription(
   );
 }
 
+typedef _FetchReview = Future<SubscriptionReview> Function(String?, bool);
+
 Future<bool> showSubscriptionReview(
   BuildContext context, {
-  required Future<SubscriptionReview> Function(String?) fetch,
+  required _FetchReview fetch,
+  bool fullXray = false,
   required bool customAgent,
 }) async =>
     await showDialog<bool>(
       context: context,
-      builder: (_) => _ReviewDialog(fetch: fetch, customAgent: customAgent),
+      builder: (_) => _ReviewDialog(
+        fetch: fetch,
+        customAgent: customAgent,
+        fullXray: fullXray,
+      ),
     ) ??
     false;
 
 class _ReviewDialog extends StatefulWidget {
-  const _ReviewDialog({required this.fetch, required this.customAgent});
+  const _ReviewDialog({
+    required this.fetch,
+    required this.customAgent,
+    required this.fullXray,
+  });
 
-  final Future<SubscriptionReview> Function(String?) fetch;
+  final _FetchReview fetch;
+  final bool fullXray;
   final bool customAgent;
 
   @override
@@ -84,6 +103,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
   final _copyFeedbackKey = GlobalKey();
   SubscriptionReview? _review;
   String _agent = '';
+  late bool _fullXray = widget.fullXray;
   String? _error;
   bool _fetching = false;
   bool _saving = false;
@@ -97,9 +117,10 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     super.dispose();
   }
 
-  void _edit(String value) {
+  void _edit(String value, {bool? fullXray}) {
     setState(() {
       _agent = value;
+      _fullXray = fullXray ?? _fullXray;
       _revision++;
       _review?.discard();
       _review = null;
@@ -140,7 +161,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       _error = null;
     });
     try {
-      final result = await widget.fetch(agent);
+      final result = await widget.fetch(agent, _fullXray);
       if (!mounted || !route.isActive || revision != _revision) {
         result.discard();
         return;
@@ -331,6 +352,22 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                   '${widget.customAgent ? 'ранее заданный' : 'стандартный'} User-Agent.',
                   style: theme.textTheme.bodySmall,
                 ),
+                CheckboxListTile(
+                  value: _fullXray,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Полный список Xray'),
+                  subtitle: Text(
+                    _fullXray
+                        ? 'Запрос с format=xray. Импортируются только серверы VLESS. '
+                              'DNS и маршруты останутся вашими.'
+                        : 'Попробуйте, если видна только часть серверов.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  onChanged: _saving
+                      ? null
+                      : (value) => _edit(_agent, fullXray: value),
+                ),
                 OutlinedButton(
                   style: buttonStyle,
                   onPressed: _fetching || review != null ? null : _check,
@@ -348,6 +385,11 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                     liveRegion: true,
                     child: Text(_counters(review)),
                   ),
+                  if (review.autoGroups > 0)
+                    const Text(
+                      'Серверы из групп «Авто» учтены без повторов. '
+                      'На Android для выбора по задержке нажмите «Автоподбор» на главной.',
+                    ),
                   if (review.duplicates > 0)
                     const Text(
                       'При импорте Velum объединит повторяющиеся записи.',

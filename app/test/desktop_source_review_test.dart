@@ -15,6 +15,7 @@ class _Client extends VelumClient {
   Future<SubscriptionReview> previewSubscription(
     Subscription source, {
     String? userAgent,
+    bool? fullXray,
   }) async {
     previews.add(source);
     return SubscriptionReview(

@@ -35,7 +35,7 @@ void main() {
       final result = showSubscriptionReview(
         tester.element(find.byType(Scaffold)),
         customAgent: true,
-        fetch: (agent) async {
+        fetch: (agent, _) async {
           agents.add(agent);
           return preview;
         },

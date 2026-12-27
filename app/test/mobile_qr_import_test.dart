@@ -17,6 +17,7 @@ class _Client extends Fake implements VelumClient {
     String text, {
     String? title,
     String? userAgent,
+    bool? fullXray,
   }) async {
     imports.add(text);
     if (fail) throw FormatException('sensitive: $text');

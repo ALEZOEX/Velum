@@ -152,6 +152,7 @@ class _Client extends VelumClient {
     String text, {
     String? title,
     String? userAgent,
+    bool? fullXray,
   }) =>
       perform(() => super.importText(text, title: title));
 

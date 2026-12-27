@@ -28,7 +28,7 @@ Future<void> _open(
     showSubscriptionReview(
       tester.element(find.byType(Scaffold)),
       customAgent: true,
-      fetch: (_) async => SubscriptionReview(
+      fetch: (_, _) async => SubscriptionReview(
         current: 2,
         received: 188,
         imported: 185,

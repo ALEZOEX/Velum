@@ -87,9 +87,8 @@ class Profile {
   // While the service still uses the original URI, remember the provider's
   // raw label, including '#' (empty string means the fragment was removed).
   final String? providerSuffix;
-  String get providerUri => providerSuffix == null
-      ? uri
-      : '${uri.split('#').first}$providerSuffix';
+  String get providerUri =>
+      providerSuffix == null ? uri : '${uri.split('#').first}$providerSuffix';
 
   // Matches the first eight SHA-256 bytes returned by the VPN service.
   String get fingerprint =>
@@ -274,6 +273,7 @@ class Subscription {
     required this.url,
     required this.title,
     this.userAgent = 'Velum/0.2',
+    this.fullXray = false,
     this.autoUpdate = false,
     this.intervalMinutes = 360,
     this.lastUpdated,
@@ -293,6 +293,7 @@ class Subscription {
   final String url;
   final String title;
   final String userAgent;
+  final bool fullXray;
   final bool autoUpdate;
   final int intervalMinutes;
   final DateTime? lastUpdated;
@@ -324,6 +325,7 @@ class Subscription {
   Subscription copyWith({
     String? title,
     String? userAgent,
+    bool? fullXray,
     bool? autoUpdate,
     int? intervalMinutes,
     DateTime? lastUpdated,
@@ -344,6 +346,7 @@ class Subscription {
     url: url,
     title: title ?? this.title,
     userAgent: userAgent ?? this.userAgent,
+    fullXray: fullXray ?? this.fullXray,
     autoUpdate: autoUpdate ?? this.autoUpdate,
     intervalMinutes: intervalMinutes ?? this.intervalMinutes,
     lastUpdated: lastUpdated ?? this.lastUpdated,
@@ -353,15 +356,17 @@ class Subscription {
     expires: replaceUserInfo ? expires : expires ?? this.expires,
     error:
         error ??
-        (userAgent != null &&
-                userAgent != this.userAgent &&
+        ((userAgent != null && userAgent != this.userAgent ||
+                    fullXray != null && fullXray != this.fullXray) &&
                 DeclinedReply.change(this.error) != null
             ? ''
             : this.error),
     // A successful fetch clears the error. A later error replaces the entire
     // attempt. Changing the request identity also invalidates its diagnostics.
     declinedReply:
-        error == null && (userAgent == null || userAgent == this.userAgent)
+        error == null &&
+            (userAgent == null || userAgent == this.userAgent) &&
+            (fullXray == null || fullXray == this.fullXray)
         ? this.declinedReply
         : declinedReply,
     importSummary: importSummary ?? this.importSummary,
@@ -375,6 +380,7 @@ class Subscription {
     'url': url,
     'title': title,
     'userAgent': userAgent,
+    if (fullXray) 'fullXray': true,
     'autoUpdate': autoUpdate,
     'intervalMinutes': intervalMinutes,
     'lastUpdated': lastUpdated?.toIso8601String(),

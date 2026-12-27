@@ -39,15 +39,34 @@ List<String> xrayLinks(String input) =>
 
 /// Extract only self-contained VLESS transports. Remote JSON
 /// must never become the configuration of a local or privileged VPN process.
-List<String> xrayLinksFromJson(Object? decoded) {
+List<String> xrayLinksFromJson(Object? decoded) =>
+    _xrayLinks(decoded, serversOnly: false).links;
+
+/// This is a separate, opt-in import mode for providers which only include
+/// aggregated nodes in full configs. Only validated transports ever leave it.
+({List<String> links, int autoGroups}) xrayServersFromJson(Object? decoded) =>
+    _xrayLinks(decoded, serversOnly: true);
+
+({List<String> links, int autoGroups}) _xrayLinks(
+  Object? decoded, {
+  required bool serversOnly,
+}) {
   final rows = decoded is List ? decoded : [decoded];
   if (rows.isEmpty || rows.length > _limit) throw _countError;
   final links = <_SourceLink>[];
+  final candidates = <_SourceLink>[];
+  var autoGroups = 0;
   for (final (index, row) in rows.indexed) {
     try {
-      links.addAll(
-        _recordLinks(row as _Object).take(_limit + 1 - links.length),
-      );
+      if (serversOnly) {
+        final group = _serverRecord(row as _Object);
+        if (group.balanced) autoGroups++;
+        (group.balanced ? candidates : links).addAll(group.links);
+      } else {
+        links.addAll(
+          _recordLinks(row as _Object).take(_limit + 1 - links.length),
+        );
+      }
     } on _RecordIssue catch (issue) {
       throw FormatException(
         'Импорт отменён. JSON-профиль ${index + 1} из ${rows.length} содержит ${issue.reason}',
@@ -58,9 +77,20 @@ List<String> xrayLinksFromJson(Object? decoded) {
         'Импорт отменён. JSON-профиль ${index + 1} из ${rows.length} содержит неизвестные или несовместимые настройки. Поддерживаются независимые VLESS TCP или XHTTP с TLS либо Reality.',
       );
     }
+    if (links.length > _limit || candidates.length > _limit) throw _countError;
+  }
+  if (candidates.isNotEmpty) {
+    // Auto groups commonly repeat the same credentials under generated tags.
+    // Prefer named, standalone rows regardless of feed order. Only remove the
+    // display label from a canonical URI, never its SNI, path or credentials.
+    String transport(_SourceLink source) => source.uri.split('#').first;
+    final named = links.map(transport).toSet();
+    for (final candidate in candidates) {
+      if (!named.contains(transport(candidate))) links.add(candidate);
+    }
     if (links.length > _limit) throw _countError;
   }
-  return _distinguishGroups(links);
+  return (links: _distinguishGroups(links), autoGroups: autoGroups);
 }
 
 typedef _SourceLink = ({
@@ -269,6 +299,65 @@ _Object _recordFields(_Object raw) {
     if (rules is! List || rules.isNotEmpty) throw _RecordIssue.routing;
   }
   return record;
+}
+
+/// Never merge remote routing, listeners, DNS or health check URLs into
+/// Velum. Only consider a balancer's nodes as copies of standalone servers.
+({bool balanced, List<_SourceLink> links}) _serverRecord(_Object raw) {
+  if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
+    return (balanced: false, links: _recordLinks(raw).toList());
+  }
+  final record = _fields(
+    raw,
+    'remarks name outbounds log inbounds routing dns policy stats observatory burstObservatory',
+  );
+  final outbounds = record['outbounds'] as List;
+  _require(outbounds.isNotEmpty && outbounds.length <= _limit + 3);
+  final routing = record['routing'] as _Object?;
+  final balancers = routing?.entries
+      .where((e) => e.key.toLowerCase() == 'balancers')
+      .map((e) => e.value)
+      .toList();
+  _require(balancers == null || balancers.length <= 1);
+  final groups = balancers?.firstOrNull as List?;
+  final balanced = groups != null && groups.isNotEmpty;
+  if (balanced) {
+    for (final group in groups) {
+      final selectors =
+          (group as _Object).entries
+                  .singleWhere((e) => e.key.toLowerCase() == 'selector')
+                  .value
+              as List;
+      _require(
+        selectors.isNotEmpty &&
+            selectors.every((s) => _text(s).trim().isNotEmpty),
+      );
+    }
+  }
+
+  final proxies = <_Object>[];
+  final tags = <String>{};
+  for (final entry in outbounds) {
+    final item = _fields(entry, _outboundKeys);
+    final tag = _text(item['tag']).trim();
+    _require(tag.isEmpty || tags.add(tag));
+    if (const ['freedom', 'blackhole', 'dns'].contains(item['protocol'])) {
+      continue;
+    }
+    // Unknown outbound types and unsupported transport settings fail the
+    // entire preview so a partial response cannot replace a working list.
+    _require(item['protocol'] == 'vless');
+    proxies.add(item);
+  }
+  _require(proxies.isNotEmpty);
+  final links = <_SourceLink>[];
+  for (final proxy in proxies) {
+    final tag = _text(proxy['tag']).trim();
+    final grouped = proxies.length > 1 || balanced;
+    _require(!grouped || tag.isNotEmpty);
+    links.add(_sourceLink(proxy, record: record, tag: grouped ? tag : null));
+  }
+  return (balanced: balanced, links: links);
 }
 
 Iterable<_SourceLink> _recordLinks(_Object raw) sync* {

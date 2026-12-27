@@ -28,6 +28,7 @@ class _Client extends Fake with ChangeNotifier implements VelumClient {
     String text, {
     String? title,
     String? userAgent,
+    bool? fullXray,
   }) async {
     imports.add(text);
   }

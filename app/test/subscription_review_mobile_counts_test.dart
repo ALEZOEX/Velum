@@ -58,7 +58,7 @@ void main() {
     final dialog = showSubscriptionReview(
       tester.element(find.byType(Scaffold)),
       customAgent: false,
-      fetch: (_) async => SubscriptionReview(
+      fetch: (_, _) async => SubscriptionReview(
         current: 188,
         received: preview.parsed.received,
         imported: preview.parsed.profiles.length,

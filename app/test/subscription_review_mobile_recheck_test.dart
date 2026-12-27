@@ -21,7 +21,7 @@ void main() {
       final result = showSubscriptionReview(
         tester.element(find.byType(Scaffold)),
         customAgent: true,
-        fetch: (agent) async {
+        fetch: (agent, _) async {
           final count = agent == 'Example/1' ? 188 : 2;
           return SubscriptionReview(
             current: 190 - count,

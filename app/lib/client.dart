@@ -17,6 +17,7 @@ import 'route_rules.dart';
 import 'subscription_agent.dart';
 import 'subscription_parse.dart';
 import 'subscription_response.dart';
+import 'subscription_source.dart';
 import 'subscription_review.dart';
 import 'system_proxy.dart';
 import 'windows_service_install.dart';
@@ -713,6 +714,7 @@ class VelumClient extends ChangeNotifier {
     String text, {
     String? title,
     String? userAgent,
+    bool? fullXray,
   }) async {
     lastImportSummary = '';
     if (utf8.encode(text).length > maxImportBytes) {
@@ -736,7 +738,7 @@ class VelumClient extends ChangeNotifier {
             title: _cleanTitle(title ?? source.host),
           );
       final fetched = await _fetchSubscription(
-        initial.copyWith(userAgent: userAgent),
+        initial.copyWith(userAgent: userAgent, fullXray: fullXray),
       );
       if (_closing) return;
       late final int index;
@@ -799,6 +801,7 @@ class VelumClient extends ChangeNotifier {
   bool _sameSubscriptionSource(Subscription? before, Subscription? current) =>
       before?.url == current?.url &&
       before?.userAgent == current?.userAgent &&
+      before?.fullXray == current?.fullXray &&
       before?.lastUpdated == current?.lastUpdated;
 
   // The user can edit settings while the HTTP request is in flight.
@@ -816,6 +819,7 @@ class VelumClient extends ChangeNotifier {
       List<Profile> profiles,
       int received,
       SubscriptionCounts? counts,
+      int autoGroups,
     })
   >
   _fetchSubscription(Subscription subscription, {bool preview = false}) async {
@@ -827,13 +831,15 @@ class VelumClient extends ChangeNotifier {
     try {
       final response = await fetchSubscriptionResponse(
         client,
-        source,
+        subscription.fullXray ? xraySubscriptionSource(source) : source,
         subscription.userAgent,
+        fullXray: subscription.fullXray,
       );
       final (:parsed, :counts) = await parseFetchedSubscription(
         response.body,
         subscription.id,
         preview: preview,
+        fullXray: subscription.fullXray,
       );
       String? header(String name) => response.headers[name];
       final info = <String, int>{};
@@ -890,6 +896,7 @@ class VelumClient extends ChangeNotifier {
         profiles: parsed.profiles,
         received: parsed.received,
         counts: counts,
+        autoGroups: parsed.autoGroups,
       );
     } finally {
       _httpClients.remove(client);
@@ -1089,6 +1096,7 @@ class VelumClient extends ChangeNotifier {
   Future<SubscriptionReview> previewSubscription(
     Subscription source, {
     String? userAgent,
+    bool? fullXray,
   }) async {
     final id = source.id;
     int currentIndex() {
@@ -1114,7 +1122,7 @@ class VelumClient extends ChangeNotifier {
     try {
       final agent = userAgent ?? source.userAgent;
       final result = await _fetchSubscription(
-        source.copyWith(userAgent: agent),
+        source.copyWith(userAgent: agent, fullXray: fullXray),
         preview: true,
       );
       currentIndex();
@@ -1136,6 +1144,7 @@ class VelumClient extends ChangeNotifier {
         xhttp: counts.xhttp,
         format: result.subscription.importFormat!,
         userAgentChanged: source.userAgent != agent,
+        autoGroups: result.autoGroups,
         onApply: () {
           late final int index;
           return _mutate(
@@ -1881,6 +1890,7 @@ class VelumClient extends ChangeNotifier {
           ua is! String ||
           ua.length > 256 ||
           ua.contains(RegExp(r'[\r\n]')) ||
+          (row.containsKey('fullXray') && row['fullXray'] is! bool) ||
           (row['autoUpdate'] != null && row['autoUpdate'] is! bool)) {
         throw const FormatException('Некорректные параметры подписки.');
       }
@@ -1909,6 +1919,7 @@ class VelumClient extends ChangeNotifier {
           url: row['url'] as String,
           title: _cleanTitle(row['title'] as String),
           userAgent: ua,
+          fullXray: row['fullXray'] == true,
           autoUpdate: row['autoUpdate'] as bool? ?? false,
           intervalMinutes: minutes,
           lastUpdated: date('lastUpdated'),

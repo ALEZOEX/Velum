@@ -81,7 +81,7 @@ void main() {
     final dialog = showSubscriptionReview(
       tester.element(find.byType(Scaffold)),
       customAgent: false,
-      fetch: (_) async => review,
+      fetch: (_, _) async => review,
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Проверить'));
@@ -146,7 +146,7 @@ void main() {
     final dialog = showSubscriptionReview(
       tester.element(find.byType(Scaffold)),
       customAgent: false,
-      fetch: (_) async => review,
+      fetch: (_, _) async => review,
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Проверить'));

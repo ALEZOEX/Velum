@@ -38,7 +38,7 @@ Future<void> _open(
             onPressed: () async {
               final saved = await showSubscriptionReview(
                 context,
-                fetch: fetch,
+                fetch: (agent, _) => fetch(agent),
                 customAgent: true,
               );
               results.add(saved);
