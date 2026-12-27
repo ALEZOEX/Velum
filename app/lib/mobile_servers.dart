@@ -11,6 +11,7 @@ import 'mobile_profile_qr.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_server_copy.dart';
 import 'mobile_subscription_link.dart';
+import 'mobile_subscription_routing.dart';
 import 'server_transport.dart';
 import 'subscription_agent.dart';
 import 'subscription_review_dialog.dart';
@@ -1848,6 +1849,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     onTap: updating ? null : () => _options(context, sub),
                   ),
                 ),
+                SubscriptionRoutingTile(client: client, source: sub),
                 if (sub.hiddenServers.isNotEmpty) ...[
                   Text('Скрыто серверов · ${sub.hiddenServers.length}'),
                   TextButton.icon(

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'arena_icons.dart';
 import 'arena_routing.dart';
 import 'client.dart';
+import 'mobile_subscription_routing.dart';
 import 'route_catalog_page.dart';
 import 'route_preset.dart';
 import 'route_rules.dart';
@@ -17,7 +18,34 @@ class MobileRouting extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: client,
-    builder: (context, _) => _tile(context),
+    builder: (context, _) {
+      final id = client.profiles.elementAtOrNull(client.selected)?.subscriptionId;
+      final source = id == null
+          ? null
+          : client.subscriptions.where((s) => s.id == id).firstOrNull;
+      if (source == null ||
+          (source.approvedRouting == null &&
+              source.suggestedRouting == null &&
+              !source.unsupportedRouting)) {
+        return _tile(context);
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: SubscriptionRoutingTile(client: client, source: source),
+          ),
+          if (source.approvedRouting == null)
+            _tile(context)
+          else if (!compact)
+            ExpansionTile(
+              title: const Text('Общий профиль для остальных серверов'),
+              children: [_tile(context)],
+            ),
+        ],
+      );
+    },
   );
 
   String? _geoNotice(List<dynamic> rows) {

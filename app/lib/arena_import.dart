@@ -11,6 +11,7 @@ import 'desktop_qr.dart';
 import 'import_preview.dart';
 import 'imports.dart' show maxImportBytes, unwrapImport;
 import 'mobile_qr_import.dart';
+import 'mobile_subscription_routing.dart';
 import 'subscription_agent.dart';
 import 'wireguard.dart';
 
@@ -292,12 +293,24 @@ class _ArenaImportState extends State<ArenaImport> {
       }
       if (!mounted) return;
       final summary = widget.client.lastImportSummary;
+      final client = widget.client;
+      final nav = Navigator.of(context);
+      final subId = mobile && preview?.remote == true
+          ? 'sub-${stableId(unwrapImport(draft))}'
+          : null;
+      final sub = subId == null
+          ? null
+          : client.subscriptions.where((s) => s.id == subId).firstOrNull;
       if (mobile && summary.isNotEmpty) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(SnackBar(content: Text(summary)));
       }
-      Navigator.pop(context);
+      nav.pop();
+      if (sub != null && sub.suggestedRouting != null &&
+          sub.approvedRouting == null && nav.overlay != null) {
+        unawaited(showSubscriptionRouting(nav.overlay!.context, client, sub));
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -654,13 +667,13 @@ class _ArenaImportState extends State<ArenaImport> {
                   subtitle: fullXray == true
                       ? const Text(
                           'Запрос с format=xray. Только серверы VLESS. '
-                          'DNS и маршруты останутся вашими. '
-                          'Автоподбор выполняет Velum.',
+                          'Проверенные геобазы загрузятся автоматически. '
+                          'Правила включаются с вашего согласия.',
                         )
                       : mobile && fullXray == null && userAgent == null
                       ? const Text(
-                          'Автоматически проверим, есть ли у провайдера '
-                          'расширенный список и правила.',
+                          'Проверим расширенный список и загрузим нужные '
+                          'геобазы. Правила включаются с вашего согласия.',
                         )
                       : null,
                   value: fullXray ?? false,
