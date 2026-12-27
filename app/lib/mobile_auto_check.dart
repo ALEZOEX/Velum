@@ -6,6 +6,8 @@ import 'client.dart';
 import 'mobile_https_selection.dart';
 import 'mobile_probes.dart';
 
+const _httpsSeconds = 30;
+
 enum MobileCheckMode { https, tcp }
 
 Future<MobileCheckMode?> chooseMobileCheck(
@@ -37,7 +39,7 @@ Future<MobileCheckMode?> chooseMobileCheck(
             const SizedBox(height: 12),
             Text(
               https
-                  ? '${tcp ? "Сначала измерим TCP. " : ""}Проверим доступ к example.com по HTTPS через несколько серверов. До 6 запросов за 30 секунд. Расходуется трафик.'
+                  ? '${tcp ? "Сначала измерим задержку по TCP. " : ""}Проверим доступ к example.com по HTTPS через несколько серверов. До 6 запросов. На этап HTTPS отводится $_httpsSeconds с. Расходуется трафик.'
                   : 'Нет серверов для проверки HTTPS.',
             ),
             const SizedBox(height: 8),
@@ -76,17 +78,31 @@ class MobileAutoCheck {
   final List<Profile> targets;
   final Profile selected;
   final MobileCheckMode mode;
-  String? progress;
+  int _checked = 0;
+  int _total = 0;
+  int _remaining = _httpsSeconds;
+
+  // Null keeps the callers' live TCP counter and progress bar during preflight.
+  String? get progress =>
+      _total == 0 ? null : 'HTTPS $_checked из $_total · до $_remaining с';
   bool _cancelled = false;
+  Timer? _deadline;
   bool timedOut = false;
 
-  String get failure => timedOut
-      ? 'Время проверки HTTPS истекло · выбор не изменён'
-      : 'HTTPS не прошёл · выбор не изменён';
+  String get failure {
+    if (timedOut) {
+      return 'Время HTTPS истекло · проверено $_checked из $_total · выбор не изменён';
+    }
+    if (_total == 0) {
+      return 'После замера TCP нет кандидатов для HTTPS · выбор не изменён';
+    }
+    return 'HTTPS не прошёл ни один из $_checked · выбор не изменён';
+  }
 
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;
+    _deadline?.cancel();
     probes.cancel();
     if (progress != null) probes.client.cancelAndroidProxyCheck(this);
   }
@@ -105,7 +121,12 @@ class MobileAutoCheck {
               label: 'Выбран лучший · ${probes.label(profile)}',
             );
     }
-    final deadline = Timer(const Duration(seconds: 30), () {
+    _deadline = Timer.periodic(const Duration(seconds: 1), (timer) {
+      _remaining = _httpsSeconds - timer.tick;
+      if (_remaining > 0) {
+        update();
+        return;
+      }
       timedOut = true;
       cancel();
     });
@@ -118,7 +139,8 @@ class MobileAutoCheck {
             probes.client.checkAndroidProxy(owner: this, candidate: p),
         cancelled: () => _cancelled || !probes.allowed,
         onProgress: (done, total) {
-          progress = 'HTTPS $done из $total';
+          _checked = done;
+          _total = total;
           update();
         },
       );
@@ -126,7 +148,7 @@ class MobileAutoCheck {
           ? null
           : (profile: best.profile, label: 'Выбран по HTTPS · ${best.ms} мс');
     } finally {
-      deadline.cancel();
+      _deadline?.cancel();
     }
   }
 }
