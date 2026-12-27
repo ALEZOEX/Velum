@@ -245,6 +245,15 @@ func number(value string) (uint16, bool) {
 var labelPattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 func endpoint(value string) (string, uint16, bool) {
+	// Allow horizontal padding around the port separator only. Keep the
+	// address, IPv6 brackets and port intact for strict validation below.
+	if i := strings.LastIndexByte(value, ':'); i >= 0 {
+		host := strings.TrimRight(value[:i], " \t")
+		port := strings.TrimLeft(value[i+1:], " \t")
+		if len(host)+1+len(port) != len(value) {
+			value = host + ":" + port
+		}
+	}
 	host, service, err := net.SplitHostPort(value)
 	port, ok := number(service)
 	if err != nil || !ok || port == 0 {
@@ -281,15 +290,25 @@ func key(text string) []byte {
 }
 
 func validKeys(private, public, psk string) bool {
-	if private == public || (psk != "" && (key(psk) == nil || psk == private || psk == public)) {
+	if private == public {
 		return false
 	}
 	local, err := ecdh.X25519().NewPrivateKey(key(private))
 	if err != nil {
 		return false
 	}
+	localPublic := local.PublicKey()
+	// Neither public key can serve as a shared secret. The client's public
+	// key is derived locally and does not appear in the configuration.
+	if psk != "" {
+		secret := key(psk)
+		defer clear(secret)
+		if secret == nil || psk == private || psk == public || bytes.Equal(secret, localPublic.Bytes()) {
+			return false
+		}
+	}
 	remote, err := ecdh.X25519().NewPublicKey(key(public))
-	if err != nil || remote.Equal(local.PublicKey()) {
+	if err != nil || remote.Equal(localPublic) {
 		return false
 	}
 	// Reject low-order public keys. No handshake or network I/O occurs.

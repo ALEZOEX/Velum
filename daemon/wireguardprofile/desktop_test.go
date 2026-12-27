@@ -164,3 +164,38 @@ func TestWireGuardIPv6OnlyRoutesCaptureBothFamilies(t *testing.T) {
 		})
 	}
 }
+
+func TestWireGuardEndpointSpacing(t *testing.T) {
+	for _, tc := range []struct{ name, endpoint, authority string }{
+		{"IPv4", "192.0.2.1 \t: 51820", "192.0.2.1:51820"},
+		{"IPv6", "[2001:DB8:0::1]\t :\t51820", "[2001:db8::1]:51820"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := strings.NewReplacer(
+				"192.0.2.1:51820", tc.endpoint,
+				"10.77.0.1, fd20::1", "10.77.0.1",
+				"0.0.0.0/0, ::/0", "10.77.0.1/32, fd20::/64",
+			).Replace(config())
+			p, err := Import(text)
+			if err != nil || p.Authority() != tc.authority {
+				t.Fatal("import did not return the canonical authority")
+			}
+			payload := base64.RawURLEncoding.EncodeToString([]byte(text))
+			s := profile.ConnectionSettings{Mode: "tun", RouteMode: "rules", Rules: []profile.RouteRule{{Type: "port", Value: "443", Action: "proxy"}}}
+			build := func(authority string) (map[string]any, error) {
+				return BuildDesktopConfig(Scheme+authority+"/"+payload, true, "", s, nil)
+			}
+			cfg, err := build(tc.authority)
+			if err != nil {
+				t.Fatal("failed to restore imported profile")
+			}
+			checkSplitPolicy(t, cfg, "10.77.0.1", []string{"10.77.0.1/32", "fd20::/64"})
+			if cfg, err := build(tc.endpoint); cfg != nil || err == nil {
+				t.Fatal("accepted whitespace in the saved authority")
+			}
+		})
+	}
+	for _, bad := range []string{"192.0.2. 1 : 51820", "192.0.2.1 : 51 820", "[2001:db8:: 1] : 51820", "2001:db8::1 : 51820", "[192.0.2.1] : 51820", "192.0.2.1 : +1", "192.0.2.1 : \t"} {
+		assertRejected(t, strings.Replace(config(), "192.0.2.1:51820", bad, 1))
+	}
+}
