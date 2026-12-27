@@ -344,6 +344,31 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('a queued source cannot be replaced under the same id', (
+    t,
+  ) async {
+    await mount(t, [
+      north.copyWith(error: ''),
+      south.copyWith(error: ''),
+      const Subscription(id: 'gone', title: 'Запад', url: 'https://x.invalid'),
+      const Subscription(id: 'ok', title: 'Восток', url: 'https://y.invalid'),
+    ]);
+    await t.tap(find.text('Обновить все (4)'));
+    await t.pumpAndSettle();
+    expect(client.requests, ['a']);
+    client.subscriptions
+      ..removeWhere((s) => s.id == 'gone' || s.id == 'b')
+      ..add(south.copyWith(error: ''));
+    client.responses.single.complete(true);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a', 'ok']);
+    client.responses.last.complete(true);
+    await t.pumpAndSettle();
+    expect(find.text('Обновлено подписок · 2 из 4'), findsOneWidget);
+    expect(client.subscriptions.last.lastUpdated, isNull);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('stopping a batch finishes only the active request', (t) async {
     await mount(t, [north.copyWith(error: ''), south.copyWith(error: '')]);
     await t.tap(find.text('Обновить все (2)'));
