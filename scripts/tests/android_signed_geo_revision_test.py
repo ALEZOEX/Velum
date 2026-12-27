@@ -92,7 +92,10 @@ class SignedRevisionTests(unittest.TestCase):
         timeline = iter(e.mock_calls)
         for step in (call.guard(disposable_local=True), call.candidate(self.args),
                      call.install('signed.apk', 19007, replace=False),
-                     call.tap('Установить (1)'), call.tap(lab.STAGE),
+                     call.ui(lab.active(lab.OLD), lab.SIGNED['BUNDLE']['IMPORT'], 'Подготовить обновление'),
+                     call.tap('Установить (1)'),
+                     call.ui('Установлено из файла — 1 из 1.', lab.active(lab.OLD), lab.STAGE, timeout=60),
+                     call.tap(lab.STAGE),
                      call.ui(lab.ERROR, lab.active(lab.OLD), lab.STAGE, timeout=60),
                      call.preset('GeoIP RU напрямую'), call.tap('Выбрать профиль'),
                      call.tap(lab.STAGE), call.tap('Подготовить'), call.tap('Отмена'),
