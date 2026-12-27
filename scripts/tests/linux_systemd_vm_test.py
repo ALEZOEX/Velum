@@ -135,7 +135,7 @@ class RecoveryVMTest(unittest.TestCase):
             with self.subTest(update=update), self.assertRaises(SystemExit):
                 verify({**proof, **update})
 
-    def run_diagnostic(self, flag, proof):
+    def run_diagnostic(self, flag, proof, *, dhcp=False):
         image = self.root / 'disk.qcow2'
         bundle = self.root / 'bundle.tar.gz'
         for path in (image, bundle, self.root / 'nftables.deb', self.root / 'systemd-resolved.deb'):
@@ -145,6 +145,8 @@ class RecoveryVMTest(unittest.TestCase):
                 '--nft-debs', str(self.root), '--resolved-debs', str(self.root), flag,
                 str(self.root) if flag == '--network-manager-debs' else '--isolate-guest-time']
         managed = flag == '--network-manager-debs'
+        if dhcp:
+            args.append('--network-manager-dhcp')
         (self.root / 'network-manager.deb').write_bytes(b'local-fixture')
 
         def fake_process(command, **options):
@@ -154,6 +156,7 @@ class RecoveryVMTest(unittest.TestCase):
                     self.assertEqual((seed / name).is_file(), flag == '--' + name)
                 self.assertEqual((seed / 'isolate-guest-time').is_file(), not managed)
                 self.assertEqual((seed / 'nm-debs/network-manager.deb').is_file(), managed)
+                self.assertEqual((seed / 'nm-dhcp').is_file(), dhcp)
                 for name in ('resolved-qa.py', 'guard-qa.py', 'nft-debs/nftables.deb', 'resolved-debs/systemd-resolved.deb'):
                     self.assertTrue((seed / name).is_file(), name)
             elif command[0] == 'qemu-system-x86_64':
@@ -187,6 +190,25 @@ class RecoveryVMTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **change}) + '\nGUEST_EXIT:0\n')
                 self.read(self.log, 'network-manager', True)
+
+    def test_dhcp_requires_two_distinct_leases_and_locked_dns_controls(self):
+        proof = dict(success=True, mode='network-manager-dhcp', xray=True, passed=wrapper['DHCP_SCENARIOS'],
+                     directDNS=0, dhcpLeases=wrapper['DHCP_LEASES'], **dict.fromkeys(wrapper['NM_COUNTERS'], 2))
+        self.run_diagnostic('--network-manager-debs', proof, dhcp=True)
+        first, second = proof['dhcpLeases']
+        for change in (dict(mode='network-manager'), dict(passed=wrapper['NM_SCENARIOS']),
+                       dict(directDNS=1), dict(restoredDNS=1), dict(primaryBlockedDNS=0),
+                       dict(dhcpLeases=None), dict(dhcpLeases=[first, first]),
+                       dict(dhcpLeases=[first, dict(second, dns=first['dns'])])):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **change}) + '\nGUEST_EXIT:0\n')
+                self.read(self.log, proof['mode'], True)
+        args = ['wrapper', '--image', 'image', '--core', 'core', '--daemon', 'daemon', '--log', 'log',
+                '--network-manager-dhcp']
+        with (patch('sys.argv', args), patch('os.geteuid', return_value=1000),
+              redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
+            wrapper['main']()
+        self.assertEqual(error.exception.code, 2)
 
     def test_network_manager_requires_resolved_and_excludes_other_diagnostics(self):
         base = ['wrapper', '--image', 'image', '--guard-package', 'bundle', '--log', 'log',
@@ -235,6 +257,53 @@ class RecoveryVMTest(unittest.TestCase):
 class ResolvedWireTest(unittest.TestCase):
     LOCKED = dict(state='locked', interface='f2uplink', endpoint='198.18.0.2', protocol='udp', port=51820,
                   tunPresent=True, uplinkPresent=True)
+
+    def test_peer_ack_requires_a_matching_offer_and_request(self):
+        offers = set()
+        reply = partial(guard_guest['dhcp_reply'], gateway='198.19.0.2', dns='198.19.0.3', offers=offers)
+        header = bytearray(240)
+        header[:3] = b'\x01\x01\x06'
+        header[4:8] = b'test'
+        header[28:34] = bytes(range(6))
+        header[236:] = guard_guest['DHCP_COOKIE']
+        header = bytes(header)
+        discover = header + b'\x35\x01\x01\xff'
+        request = header + b'\x35\x01\x03\x36\x04\xc6\x13\x00\x02\x32\x04\xc6\x13\x00\x01\xff'
+        self.assertIsNone(reply(request))
+        offer, kind, mac, address = reply(discover)
+        self.assertEqual((kind, mac, address), (2, '00:01:02:03:04:05', '198.19.0.1'))
+        self.assertEqual(offer[16:20], b'\xc6\x13\x00\x01')
+        for index in (0, 4, 28, 236, 248, 254, 255):
+            bad = bytearray(request)
+            bad[index] ^= 1
+            with self.subTest(index=index):
+                self.assertIsNone(reply(bytes(bad)))
+        ack, kind, *_ = reply(request)
+        self.assertEqual(kind, 5)
+        self.assertEqual(ack[4:8], b'test')
+        self.assertEqual(ack[240:243], b'\x35\x01\x05')
+        self.assertIn(b'\x03\x04\xc6\x13\x00\x02\x06\x04\xc6\x13\x00\x03', ack)
+
+    def test_dhcp_requires_matching_peer_nm_kernel_and_resolved(self):
+        link, gateway, dns = 'f2backup', '198.19.0.2', '198.19.0.3'
+        device = dict(address='00:01:02:03:04:05', addr_info=[dict(family='inet', local='198.19.0.1', prefixlen=24)])
+        options = f'DHCP4.OPTION[1]:dhcp_server_identifier = {gateway}\nDHCP4.OPTION[2]:domain_name_servers = {dns}'
+        receipt = f"{device['address']} 198.19.0.1/24 {gateway} {dns}"
+        good = [json.dumps([device]), json.dumps([dict(dev=link, gateway=gateway)]), options, f'Link 7 ({link}): {dns}']
+        vm, lab = Mock(), Mock()
+        with patch('socket.if_nametoindex', return_value=7):
+            def verify(rows, peer):
+                vm.run.side_effect = rows
+                lab.DHCP_RECEIPTS.read_text.return_value = peer
+                return resolved['check_dhcp'](vm, lab, link, gateway, dns)
+            self.assertEqual(verify(good, receipt), wrapper['DHCP_LEASES'][1])
+            with self.assertRaises(AssertionError):
+                verify(good, '')
+            for index in range(len(good)):
+                rows = good.copy()
+                rows[index] = rows[index].replace('198.19.', '198.18.')
+                with self.subTest(index=index), self.assertRaises(AssertionError):
+                    verify(rows, receipt)
 
     def test_network_manager_profile_down_alone_does_not_prove_carrier_loss(self):
         lab = SimpleNamespace(UPLINK='f2uplink', PEER='velum-lab')
