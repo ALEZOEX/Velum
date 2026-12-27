@@ -63,6 +63,7 @@ void main() {
       find.textContaining('Блокировка трафика не проверялась'),
       findsOneWidget,
     );
+    expect(find.textContaining('После перезагрузки Linux'), findsOneWidget);
     expect(find.textContaining('nftables'), findsOneWidget);
     expect(requests, [('guard', null), ('guard', null)]);
     final verify = find.text('Сверить фильтр');

@@ -118,7 +118,13 @@ class _GuardDialogState extends State<GuardDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Блокировка трафика не проверялась. Даже совпадение правил с журналом не подтверждает защиту сети.',
+                    'Блокировка трафика не проверялась. Совпадение правил '
+                    'с журналом не подтверждает защиту сети.',
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'После перезагрузки Linux фильтр Velum нужно включить '
+                    'вручную. Запуск VPN сам по себе его не включает.',
                   ),
                   const SizedBox(height: 16),
                   Semantics(
