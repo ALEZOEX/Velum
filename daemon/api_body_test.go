@@ -60,3 +60,32 @@ func TestDecodeBodyLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestRuleDigestScopeAndEncoding(t *testing.T) {
+	// Exercise the encoder independently of provider validation.
+	req := ConnectRequest{ProfileSource: "ab01ab01ab01ab01", Settings: ConnectionSettings{
+		RouteMode: "rules", GeoRevision: "rev", Rules: []RouteRule{{Action: "proxy", Type: "domain", Value: "<a>&b"}},
+	}}
+	if got := req.ruleDigest(); got != "cdbcd3997de0c77a4e206266b44b1a4a32544b4bc00e3ad53e1e634520e697af" {
+		t.Fatalf("unexpected encoding or revision: %s", got)
+	}
+	for _, tc := range []struct {
+		name       string
+		source     profileSource
+		mode       string
+		exclusions []string
+	}{
+		{"legacy", "", "rules", nil},
+		{"local", "local", "rules", nil},
+		{"global", req.ProfileSource, "global", nil},
+		{"exclusions", req.ProfileSource, "rules", []string{"example.org"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := req
+			candidate.ProfileSource, candidate.Settings.RouteMode, candidate.Exclusions = tc.source, tc.mode, tc.exclusions
+			if got := candidate.ruleDigest(); got != "" {
+				t.Fatalf("unexpected rule digest %q", got)
+			}
+		})
+	}
+}

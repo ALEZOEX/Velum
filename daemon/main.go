@@ -4,6 +4,7 @@ import (
 	"velum/daemon/profile"
 	"velum/daemon/wireguardprofile"
 
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -66,6 +67,28 @@ type ConnectRequest struct {
 	Exclusions       []string           `json:"exclusions,omitempty"`
 	Settings         ConnectionSettings `json:"settings,omitempty"`
 }
+
+// ruleDigest identifies the ordered client rules for status reconciliation.
+// It is neither an authorization token nor a digest of generated core rules.
+func (req ConnectRequest) ruleDigest() string {
+	if req.ProfileSource == "" || req.ProfileSource == "local" || req.Settings.RouteMode != "rules" || len(req.Exclusions) != 0 {
+		return ""
+	}
+	fields := make([]string, 0, 2+3*len(req.Settings.Rules))
+	fields = append(fields, "velum-rules-v1", req.Settings.GeoRevision)
+	for _, rule := range req.Settings.Rules {
+		fields = append(fields, rule.Action, rule.Type, rule.Value)
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(fields); err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}))
+	return hex.EncodeToString(sum[:])
+}
+
 type service struct {
 	geoDir                                               string
 	lifecycleOnce                                        sync.Once
@@ -96,7 +119,7 @@ type service struct {
 	connectedAt                                          time.Time
 	verified                                             bool
 	latencyMs                                            *int64
-	activeProfile, activeSource                          string
+	activeProfile, activeSource, activeRuleDigest        string
 	desired                                              *ConnectRequest
 	reconnectAt                                          time.Time
 	reconnectAttempts                                    int
@@ -173,6 +196,7 @@ func (s *service) stopCore() error {
 	}
 	s.connectedAt = time.Time{}
 	s.activeInterface, s.activeProfile, s.activeSource = "", "", ""
+	s.activeRuleDigest = ""
 	s.publishStatusLocked()
 	return s.tunCleanupErr
 }
@@ -217,6 +241,7 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	if err := req.Settings.Validate(s.tun); err != nil {
 		return err
 	}
+	ruleDigest := req.ruleDigest()
 	tun := s.tun
 	if req.Settings.Mode != "" {
 		tun = req.Settings.Mode == "tun"
@@ -567,6 +592,7 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	digest := sha256.Sum256([]byte(req.URI))
 	s.activeProfile = hex.EncodeToString(digest[:8])
 	s.activeSource = string(req.ProfileSource)
+	s.activeRuleDigest = ruleDigest
 	s.starting = false
 	s.endpoint = req.endpoint
 	req.endpoint = nil
@@ -963,9 +989,11 @@ func (s *service) statusView() map[string]any {
 		verified, latency = false, nil
 	}
 	engineState := "stopped"
+	ruleDigest := ""
 	switch state {
 	case "running":
 		engineState = "running"
+		ruleDigest = s.activeRuleDigest
 	case "error":
 		engineState = "error"
 	}
@@ -976,7 +1004,8 @@ func (s *service) statusView() map[string]any {
 	// when automatic retries are disabled. An explicit stop forgets it.
 	pending := s.starting || state != "running" && s.desired != nil
 	return map[string]any{
-		"profileSourceSupported": true, "activeSource": s.activeSource, "connectionPending": pending,
+		"profileSourceSupported": true, "activeSource": s.activeSource,
+		"activeRuleDigest": ruleDigest, "connectionPending": pending,
 		"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode,
 		"proxy": fmt.Sprintf("127.0.0.1:%d", port), "connectedAt": at, "uptimeSeconds": uptime,
 		"verified": verified, "latencyMs": latency, "activeProfile": s.activeProfile,
