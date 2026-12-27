@@ -48,8 +48,11 @@ func TestEndpointConnectDisconnectCancelsBlockedDNS(t *testing.T) {
 				return endpointAnswer{}, ctx.Err()
 			}
 			done := make(chan *httptest.ResponseRecorder, 1)
-			go func() { done <- endpointRequest(s, "/v1/connect", ConnectRequest{URI: endpointTestURI()}) }()
+			go func() {
+				done <- endpointRequest(s, "/v1/connect", ConnectRequest{URI: endpointTestURI(), ProfileSource: "local"})
+			}()
 			<-started
+			assertSessionSnapshot(t, s, "disconnected", "", "", true)
 			status := endpointRequest(s, "/v1/status", nil)
 			if status.Code != 200 || !strings.Contains(status.Body.String(), "disconnected") {
 				t.Fatalf("blocked DNS froze/widened state: %s", status.Body.String())
@@ -69,6 +72,7 @@ func TestEndpointConnectDisconnectCancelsBlockedDNS(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("cancelled DNS command did not finish")
 			}
+			assertSessionSnapshot(t, s, "disconnected", "", "", false)
 			if s.cmd != nil || s.endpoint != nil || s.desired != nil || s.state != "disconnected" {
 				t.Fatalf("late DNS changed final configuration: %+v", s.status())
 			}

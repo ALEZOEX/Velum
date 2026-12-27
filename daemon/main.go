@@ -33,12 +33,36 @@ import (
 	"time"
 )
 
+// profileSource is opaque client metadata. It never selects routing or guard policy.
+type profileSource string
+
+func (src profileSource) validate() error {
+	if src == "" || src == "local" {
+		return nil
+	}
+	if len(src) == 16 && strings.TrimLeft(string(src), "0123456789abcdef") == "" {
+		return nil
+	}
+	return errors.New("Некорректный источник профиля")
+}
+
+func (src *profileSource) UnmarshalJSON(data []byte) error {
+	// JSON null would silently decode as an empty string (legacy client).
+	var value *string
+	if err := json.Unmarshal(data, &value); err != nil || value == nil {
+		return errors.New("Некорректный источник профиля")
+	}
+	*src = profileSource(*value)
+	return src.validate()
+}
+
 type ConnectRequest struct {
 	resolvedServer   netip.Addr
 	endpoint         *endpointPin
 	operationContext context.Context
 	operationEpoch   uint64
 	URI              string             `json:"uri"`
+	ProfileSource    profileSource      `json:"profileSource,omitempty"`
 	Exclusions       []string           `json:"exclusions,omitempty"`
 	Settings         ConnectionSettings `json:"settings,omitempty"`
 }
@@ -50,6 +74,7 @@ type service struct {
 	controlGeneration                                    uint64
 	checkGeneration                                      uint64
 	controlCancel                                        context.CancelFunc
+	starting                                             bool
 	closing                                              bool
 	statusOnce                                           sync.Once
 	statusCache                                          atomic.Value
@@ -71,7 +96,7 @@ type service struct {
 	connectedAt                                          time.Time
 	verified                                             bool
 	latencyMs                                            *int64
-	activeProfile                                        string
+	activeProfile, activeSource                          string
 	desired                                              *ConnectRequest
 	reconnectAt                                          time.Time
 	reconnectAttempts                                    int
@@ -147,7 +172,7 @@ func (s *service) stopCore() error {
 		s.lastError = s.tunCleanupErr.Error()
 	}
 	s.connectedAt = time.Time{}
-	s.activeInterface, s.activeProfile = "", ""
+	s.activeInterface, s.activeProfile, s.activeSource = "", "", ""
 	s.publishStatusLocked()
 	return s.tunCleanupErr
 }
@@ -186,6 +211,9 @@ func (s *service) connect(uri string, exclusions ...string) error {
 	return s.connectRequest(ConnectRequest{URI: uri, Exclusions: exclusions})
 }
 func (s *service) connectRequest(req ConnectRequest) (result error) {
+	if err := req.ProfileSource.validate(); err != nil {
+		return err
+	}
 	if err := req.Settings.Validate(s.tun); err != nil {
 		return err
 	}
@@ -538,6 +566,8 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	s.proxyPort = proxyPort
 	digest := sha256.Sum256([]byte(req.URI))
 	s.activeProfile = hex.EncodeToString(digest[:8])
+	s.activeSource = string(req.ProfileSource)
+	s.starting = false
 	s.endpoint = req.endpoint
 	req.endpoint = nil
 	req.operationContext = nil
@@ -942,7 +972,19 @@ func (s *service) statusView() map[string]any {
 	if message == "" && s.endpoint != nil {
 		message = s.endpoint.Message
 	}
-	return map[string]any{"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode, "proxy": fmt.Sprintf("127.0.0.1:%d", port), "connectedAt": at, "uptimeSeconds": uptime, "verified": verified, "latencyMs": latency, "activeProfile": s.activeProfile, "uploadTotal": s.uploadTotal, "downloadTotal": s.downloadTotal, "uploadRate": s.uploadRate, "downloadRate": s.downloadRate, "tunAllowed": s.tun, "reconnectAttempts": s.reconnectAttempts, "xrayAvailable": s.xray != "", "engine": engine, "engineState": engineState, "serviceMode": s.serviceMode}
+	// A stopped core may still have a target for /v1/reconnect, even
+	// when automatic retries are disabled. An explicit stop forgets it.
+	pending := s.starting || state != "running" && s.desired != nil
+	return map[string]any{
+		"profileSourceSupported": true, "activeSource": s.activeSource, "connectionPending": pending,
+		"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode,
+		"proxy": fmt.Sprintf("127.0.0.1:%d", port), "connectedAt": at, "uptimeSeconds": uptime,
+		"verified": verified, "latencyMs": latency, "activeProfile": s.activeProfile,
+		"uploadTotal": s.uploadTotal, "downloadTotal": s.downloadTotal,
+		"uploadRate": s.uploadRate, "downloadRate": s.downloadRate,
+		"tunAllowed": s.tun, "reconnectAttempts": s.reconnectAttempts, "xrayAvailable": s.xray != "",
+		"engine": engine, "engineState": engineState, "serviceMode": s.serviceMode,
+	}
 }
 func probeContext(parent context.Context, uri string) map[string]any {
 	out, err := endpointOutbound(uri)

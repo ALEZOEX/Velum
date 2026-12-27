@@ -33,8 +33,11 @@ func TestF11DisconnectDuringCoreStartupReapsChild(t *testing.T) {
 		return ctx.Err()
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- endpointRequest(s, "/v1/connect", ConnectRequest{URI: validVLESS}) }()
+	go func() {
+		done <- endpointRequest(s, "/v1/connect", ConnectRequest{URI: validVLESS, ProfileSource: "local"})
+	}()
 	childDone := awaitF11(t, started, "start of fake sing-box")
+	assertSessionSnapshot(t, s, "connecting", "", "", true)
 	status := endpointRequest(s, "/v1/status", nil)
 	if !strings.Contains(status.Body.String(), `"state":"connecting"`) {
 		t.Errorf("starting child published as running: %s", status.Body)
@@ -43,6 +46,7 @@ func TestF11DisconnectDuringCoreStartupReapsChild(t *testing.T) {
 	if stop.Code != http.StatusOK || !strings.Contains(stop.Body.String(), `"state":"disconnected"`) {
 		t.Fatalf("disconnect returned %d: %s", stop.Code, stop.Body)
 	}
+	assertSessionSnapshot(t, s, "disconnected", "", "", false)
 	awaitF11(t, childDone, "system wait for fake sing-box")
 	reply := awaitF11(t, done, "superseded startup")
 	if reply.Code != http.StatusConflict {
