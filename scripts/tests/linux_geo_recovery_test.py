@@ -8,13 +8,89 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 
 path = Path(__file__).resolve().parents[1] / 'test-linux-network.py'
 spec = importlib.util.spec_from_file_location('lab', path)
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
+
+
+class GeoRevisionTest(unittest.TestCase):
+    def test_snapshots_reach_only_the_isolated_lab(self):
+        with patch.object(lab.sys, 'platform', 'linux'), patch.object(lab, 'XRAY', Mock()), \
+                patch.object(lab.os, 'readlink', return_value='host'), patch.object(lab.subprocess, 'run') as run, \
+                patch.object(lab, 'isolated') as isolated, contextlib.redirect_stderr(io.StringIO()):
+            for args in (['--geo-dir', 'other'], ['--sni-only'], ['--import-geo-api']):
+                with self.assertRaises(SystemExit) as error:
+                    lab.main(['--geo-snapshots', 'unused', *args])
+                self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+            isolated.assert_not_called()
+            lab.main(['--geo-snapshots', 'fixture'])
+            command = run.call_args.args[0]
+            self.assertIn('--net', command)
+            lab.main(command[command.index('--isolated'):])
+            isolated.assert_called_once_with(0, None, False, 0, (), geo_snapshots=Path('fixture').resolve())
+
+    def test_snapshot_rejects_stale_inventory_bad_bytes_and_wrong_install(self):
+        with tempfile.TemporaryDirectory() as root:
+            version, name = lab.GEO_REVIEWED, 'geoip:ru'
+            path = Path(root) / version / 'geo/geoip/ru.json'
+            path.parent.mkdir(parents=True)
+            data = b'fixture'
+            digest = hashlib.sha256(data).hexdigest()
+            row = {'id': name, 'version': version, 'size': len(data), 'sha256': digest}
+            stale = dict(row, version=lab.GEO_DEFAULT)
+            installed = dict(row, installed=True, installedVersion=version, installedSha256=digest)
+            for raw, inventory, result in [(data, stale, installed), (b'changed', row, installed),
+                                           (data, row, dict(installed, installedVersion=lab.GEO_DEFAULT))]:
+                path.write_bytes(raw)
+                api = Mock(side_effect=[{'entries': [inventory]}, {'entries': [result]}])
+                with self.assertRaises(AssertionError):
+                    lab.import_geo_snapshot(api, Path(root), version, name)
+                self.assertEqual(api.call_count, 1 if result == installed else 2)
+            path.write_bytes(data)
+            api = Mock(side_effect=[{'entries': [row]}, {'entries': [installed]}])
+            lab.import_geo_snapshot(api, Path(root), version, name)
+            self.assertEqual(api.call_args_list, [
+                call('geodata?revision=' + version),
+                call('geodata/import', {'id': name, 'revision': version, 'data': base64.b64encode(data).decode()})])
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_only_explicit_selection_changes_both_routes(self):
+        @contextlib.contextmanager
+        def policy(label, *, settings):
+            self.assertNotIn('geoRevision', settings)
+            yield {'uri': 'local', 'settings': settings}
+
+        running = {'state': 'running'}
+        api = Mock(side_effect=[{'error': 'geosite:category-ads'}, running, running, running])
+        tcp, udp = Mock(), Mock()
+        with patch.object(lab, 'import_geo_snapshot') as install, patch.object(lab, 'print'):
+            lab.check_geo_revisions(api, 'root', policy, tcp, udp, 'proxy', 'direct')
+        self.assertEqual(install.call_args_list, [
+            call(api, 'root', version, name) for version in (lab.GEO_DEFAULT, lab.GEO_REVIEWED)
+            for name in ('geoip:ru', 'geosite:category-ads')])
+        rejected, status, selected, rollback = api.call_args_list
+        self.assertEqual(rejected, call('connect', selected.args[1], 400))
+        self.assertEqual(status, call('status'))
+        default = rollback.args[1]
+        self.assertNotIn('geoRevision', default['settings'])
+        self.assertEqual(selected, call('connect', dict(default, settings=dict(
+            default['settings'], geoRevision=lab.GEO_REVIEWED))))
+        self.assertEqual(rollback, call('connect', default))
+        for index in range(5):
+            added, removed = '2.27.74.17', '31.40.201.17'
+            new = index == 3
+            a, b = ('direct', removed) if new else (added, 'direct')
+            self.assertEqual(udp.call_args_list[index*2:index*2+2], [
+                call(a, address=added), call(b, address=removed)])
+            self.assertEqual(tcp.call_args_list[index*6:index*6+6], [
+                call(a, added), call(b, removed), call('direct' if new else 'proxy', host='probe.doubleclick.ne.jp'),
+                call('proxy' if new else 'direct', host='probe.51.la'),
+                call('direct', host='probe.doubleclick.net'), call('proxy', host='fixture.test')])
 
 
 class GeoRecoveryTest(unittest.TestCase):
