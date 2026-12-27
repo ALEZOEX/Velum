@@ -1,16 +1,17 @@
 """Offline Windows GUI probe contracts. Never launch Velum or load UI Automation."""
 import json
-from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from urllib.parse import urlsplit
-
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/test-windows-desktop-ui.ps1'
+VIEW = ROOT / 'scripts/testdata/WindowsFlutterView.cs'
 SOURCE = SCRIPT.read_text(encoding='utf-8-sig')
 POWERSHELL = shutil.which('powershell') or shutil.which('pwsh')
 
@@ -52,15 +53,22 @@ class DesktopUiTest(unittest.TestCase):
         self.assertIn('Remove-Item -LiteralPath $dir', after)
 
     def test_only_process_scoped_navigation_and_selection_are_invoked(self):
-        self.assertNotRegex(SOURCE, r'(?i)RootElement|SendKeys|SendInput|mouse_event|Clipboard|SetFocus')
-        self.assertIn('$window.Current.ProcessId -ne $app.Id', SOURCE)
-        self.assertIn('$info.ProcessId -ne $app.Id', SOURCE)
-        self.assertIn('$found.Count -gt 1', SOURCE)
-        self.assertEqual(SOURCE.count('.Invoke()'), 3)
-        self.assertEqual(re.findall(r"\(Wait-VelumButton '([^']+)'\)\.Invoke\(\)", SOURCE),
+        view = VIEW.read_text(encoding='utf-8')
+        self.assertNotRegex(SOURCE + view, r'(?i)RootElement|SendKeys|SendInput|mouse_event|Clipboard|SetFocus')
+        self.assertIn('[WindowsFlutterView]::new($hwnd, $app.Id)', SOURCE)
+        self.assertIn('owner != process', view)
+        self.assertIn('VerifyOwner(parent);', view)
+        self.assertIn('FindWindowEx(parent, IntPtr.Zero, "FLUTTERVIEW", null)', view)
+        self.assertLess(view.index('VerifyOwner(view);'), view.index('AccessibleObjectFromWindow(view,'))
+        self.assertIn('match != null) throw', view)
+        self.assertEqual(view.count('.accDoDefaultAction('), 1)
+        self.assertLess(view.rindex('VerifyOwner(view);'), view.index('.accDoDefaultAction('))
+        self.assertIn("$Label -cnotin @('Серверы','VelumFixtureB','Подключение')", SOURCE)
+        self.assertEqual(re.findall(r"Wait-VelumButton '([^']+)' -Activate", SOURCE),
                          ['Серверы', 'VelumFixtureB', 'Подключение'])
-        self.assertEqual(re.findall(r"Wait-VelumButton '([^']+)' -Disabled", SOURCE),
+        self.assertEqual(re.findall(r"Wait-VelumButton '([^']+)' -Selected", SOURCE),
                          ['VelumFixtureA', 'VelumFixtureB'])
+        self.assertEqual(SOURCE.count("Wait-VelumButton 'Подключить'"), 2)
         self.assertTrue(SCRIPT.read_bytes().startswith(b'\xef\xbb\xbf'))  # Windows PowerShell 5.1
 
     def test_client_still_guards_http_and_offline_selection(self):
@@ -71,6 +79,27 @@ class DesktopUiTest(unittest.TestCase):
         self.assertLess(request.index('await _tokenFile.readAsString()'),
                         request.index('HttpClient()'))
         self.assertIn('if (!running) return select(index);', client)
+
+    @unittest.skipUnless(POWERSHELL and os.name == 'nt', 'Windows PowerShell unavailable')
+    def test_native_selection_and_visibility_filters(self):
+        # Compile and exercise the real matcher without opening a window or invoking COM.
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'matcher.ps1'
+            path.write_text(r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -Path $args[0] -ReferencedAssemblies 'System.dll','Accessibility.dll'
+if (![WindowsFlutterView]::Matches('VelumFixtureA', "VelumFixtureA`nSOCKS5")) { throw 'Merged row' }
+if ([WindowsFlutterView]::Matches('VelumFixtureA', 'VelumFixtureAB')) { throw 'Prefix' }
+if ([WindowsFlutterView]::Matches('Серверы', 'Мои Серверы')) { throw 'Partial button' }
+if (![WindowsFlutterView]::ExpectedState(2, $true)) { throw 'Selected' }
+if (![WindowsFlutterView]::ExpectedState(0, $false)) { throw 'Available' }
+if ([WindowsFlutterView]::ExpectedState(0, $true)) { throw 'Missing selection' }
+foreach ($state in 1,2,0x8000,0x10000) {
+    if ([WindowsFlutterView]::ExpectedState($state, $false)) { throw 'Unavailable or selected' }
+}
+""", encoding='utf-8-sig')
+            subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-File', str(path),
+                            str(VIEW)], check=True, timeout=30)
 
     @unittest.skipUnless(POWERSHELL, 'PowerShell unavailable')
     def test_powershell_parser_and_persistence_refusals(self):

@@ -15,7 +15,8 @@ if (!$ConfirmDisposable -or [Environment]::OSVersion.Platform -ne 'Win32NT' -or
     throw 'Refusing GUI probe outside an interactive disposable Windows Build job with -ConfirmDisposable.'
 }
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Path (Join-Path $PSScriptRoot 'testdata\WindowsFlutterView.cs') `
+    -ReferencedAssemblies 'System.dll','Accessibility.dll'
 $release = (Resolve-Path -LiteralPath "$PSScriptRoot\..\app\build\windows\x64\runner\Release").Path
 $exe = Join-Path $release 'velum.exe'
 if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or
@@ -24,49 +25,29 @@ if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or
     throw 'Expected a fresh Windows GUI build without an existing Velum instance or service.'
 }
 
-# Match complete labels. A server row may merge its name, transport and address
-# into one accessible name. Never use coordinates, focus, or global input.
-function Wait-VelumButton([string]$Label, [switch]$Disabled) {
+# A selected row is checked via its native selected state. Never click the
+# connection button or retry an action after dispatch, even on a COM error.
+function Wait-VelumButton([string]$Label, [switch]$Selected, [switch]$Activate) {
+    if ($Activate -and ($Selected -or $Label -cnotin @('Серверы','VelumFixtureB','Подключение'))) {
+        throw 'Unexpected desktop action'
+    }
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $condition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [Windows.Automation.ControlType]::Button)
+    $status = 'waiting for main window'
     do {
         $app.Refresh()
         if ($app.HasExited) { throw "Velum exited before finding $Label" }
         $hwnd = $app.MainWindowHandle
         if ($hwnd -ne [IntPtr]::Zero) {
-            try {
-                $window = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
-                if ($window.Current.ProcessId -ne $app.Id) { throw 'Unexpected window owner' }
-                $buttons = $window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)
-                $found = @(
-                    foreach ($button in $buttons) {
-                        $info = $button.Current
-                        if ($info.ProcessId -ne $app.Id -or $info.IsOffscreen) { continue }
-                        if ($info.Name -ceq $Label -or
-                            ($Label -in @('VelumFixtureA', 'VelumFixtureB') -and
-                             ($info.Name -split '\s+') -ccontains $Label)) {
-                            $button
-                        }
-                    }
-                )
-                if ($found.Count -gt 1) { throw "Ambiguous button: $Label" }
-                if ($found.Count -eq 1 -and $found[0].Current.IsEnabled -eq (!$Disabled)) {
-                    if ($Disabled) { return }
-                    $pattern = $null
-                    if ($found[0].TryGetCurrentPattern(
-                        [Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-                        return $pattern
-                    }
-                }
-            } catch [Windows.Automation.ElementNotAvailableException] {
-                # Flutter may replace the semantics tree while navigating.
+            $view = [WindowsFlutterView]::new($hwnd, $app.Id)
+            if ($view.Probe($Label, $Selected.IsPresent, $Activate.IsPresent)) {
+                Write-Host "Verified $Label ($($view.Status))"
+                return
             }
+            $status = $view.Status
         }
         Start-Sleep -Milliseconds 200
     } while ($timer.Elapsed.TotalSeconds -lt 20)
-    throw "UI Automation did not expose a unique visible button in the expected state: $Label (disabled=$Disabled)"
+    throw "MSAA did not expose a unique visible button $Label (selected=$Selected, $status)"
 }
 
 $fixture = @'
@@ -125,15 +106,15 @@ try {
     $start.EnvironmentVariables['VELUM_TOKEN_FILE'] = $token
     $app = [Diagnostics.Process]::Start($start)
 
-    $null = Wait-VelumButton 'Подключить'
-    $null = Wait-VelumButton 'Настройки'
-    (Wait-VelumButton 'Серверы').Invoke()
-    Wait-VelumButton 'VelumFixtureA' -Disabled
-    (Wait-VelumButton 'VelumFixtureB').Invoke()
-    Wait-VelumButton 'VelumFixtureB' -Disabled
-    $null = Wait-VelumButton 'VelumFixtureA'
-    (Wait-VelumButton 'Подключение').Invoke()
-    $null = Wait-VelumButton 'Подключить'
+    Wait-VelumButton 'Подключить'
+    Wait-VelumButton 'Настройки'
+    Wait-VelumButton 'Серверы' -Activate
+    Wait-VelumButton 'VelumFixtureA' -Selected
+    Wait-VelumButton 'VelumFixtureB' -Activate
+    Wait-VelumButton 'VelumFixtureB' -Selected
+    Wait-VelumButton 'VelumFixtureA'
+    Wait-VelumButton 'Подключение' -Activate
+    Wait-VelumButton 'Подключить'
 
     # WM_CLOSE exercises the runner's closeRequested -> closeConfirmed path.
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
