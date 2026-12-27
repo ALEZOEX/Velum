@@ -411,6 +411,31 @@ void main() {
     expect(MobileProbes.lastLabel(client, replacement), isNull);
   });
 
+  test(
+    'HTTPS shortlist cannot reuse TCP labels across profiles or batches',
+    () async {
+      final probes = MobileProbes(client, connect: network.connect);
+      addTearDown(probes.dispose);
+      final first = client.profiles.first;
+      final alias = parseProfile('trojan://other@a.invalid:443#Alias');
+      client.profiles.add(alias);
+      final run = probes.start([first]);
+      network.tasks.single.complete(_Socket());
+      await run;
+      expect(probes.latestMs(first), greaterThanOrEqualTo(0));
+      expect(probes.label(alias), probes.label(first));
+      expect(probes.latestMs(alias), isNull);
+
+      final next = probes.start([alias]);
+      expect(probes.latestMs(first), isNull);
+      probes.cancel();
+      await next;
+      expect(probes.latestMs(first), isNull);
+      expect(probes.latestMs(alias), isNull);
+      expect(probes.label(first), isNotNull);
+    },
+  );
+
   test('VMess DNS case aliases share one measurement per port', () async {
     final vmess = base64.encode(
       utf8.encode(

@@ -64,6 +64,10 @@ class MobileProbes extends ChangeNotifier {
 
   int count(Iterable<Profile> profiles) => _targets(profiles).length;
 
+  /// Ignore display history, including measurements from a cancelled batch.
+  int? latestMs(Profile profile) =>
+      allowed && !running ? _latest[_key(profile)] : null;
+
   Profile? best(Iterable<Profile> visible) {
     if (!allowed || running || _latest.isEmpty) return null;
     final selected = client.profiles.elementAtOrNull(client.selected);
