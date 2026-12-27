@@ -1,5 +1,6 @@
 """Offline recovery checks. No sockets, SDK, subprocesses or Android guest."""
 from argparse import Namespace
+import hashlib
 import importlib.util
 from io import StringIO
 from pathlib import Path
@@ -12,6 +13,9 @@ lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
 Failure = lab.LAB['Failure']
 CRASH = 'am crash --user 0 app.velum'
+BOOT_ID = b'abcdef00-abcd-abcd-abcd-012345678901'
+FIXTURE = (BOOT_ID, b'inert')
+UID_QUERY = 'pm list packages -U --uid 10123 --user 0'
 
 
 class Recovery(unittest.TestCase):
@@ -21,6 +25,10 @@ class Recovery(unittest.TestCase):
         self.log = self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.enterContext(patch.object(lab.time, 'sleep'))
         self.commands = []
+        self.signals = []
+        self.enterContext(patch.dict(lab.os.environ, TMPDIR='/fixture'))
+        self.local_avd = Mock()
+        self.enterContext(patch.dict(lab.PREP, local_avd=self.local_avd))
         self.probes = []
         self.pid, self.network = 123, 101
         self.uid, self.service_uid = 10123, 123
@@ -38,8 +46,22 @@ class Recovery(unittest.TestCase):
         return {'normal': (b'null', b'null'), 'always-on': (b'app.velum', b'0'),
                 'lockdown': (b'app.velum', b'1')}[self.kind]
 
-    def shell(self, command):
+    def shell(self, command, *, data=None):
         self.commands.append(command)
+        if data is not None:
+            self.assertEqual(data, FIXTURE[1])
+            self.assertIn(hashlib.sha256(data).hexdigest(), command)
+            self.assertIn(BOOT_ID.decode(), command)
+            self.assertIn('getprop ro.boot.qemu.avd_name', command)
+            self.assertIn('getprop ro.build.type', command)
+            self.assertIn(f'[ "$(pidof app.velum)" = {self.pid} ]', command)
+            self.assertRegex(command, rf'\nsu 0 /data/local/tmp/velum-recovery-[a-f0-9]{{32}} '
+                                      rf'{self.pid} {self.uid}\n$')
+            self.signals.append(self.pid)
+            result = f'SIGKILL {self.pid} {self.uid} exited\n'.encode()
+            self.pid += 1
+            self.network += 1
+            return result
         if command == CRASH:
             self.pid += 1
             self.network += 1
@@ -50,7 +72,10 @@ class Recovery(unittest.TestCase):
             'pm list packages -3 -u': b'package:app.velum',
             'pm list packages --show-versioncode app.velum': b'package:app.velum versionCode:19007',
             'pm list packages -U --user 0 app.velum': f'package:app.velum uid:{self.uid}'.encode(),
-            lab.BOOT: b'abcdef00-abcd-abcd-abcd-012345678901',
+            lab.BOOT: BOOT_ID,
+            'getprop ro.build.type': b'userdebug',
+            'getprop ro.debuggable': b'1',
+            UID_QUERY: b'package:app.velum uid:10123',
             lab.PID: str(self.pid).encode(),
             lab.SERVICE: (f'  * ServiceRecord{{cad u0 app.velum/.VelumVpnService}}\n'
                           f'    app=ProcessRecord{{bf2 {self.pid}:app.velum/u0a{self.service_uid}}}\n').encode()
@@ -63,8 +88,8 @@ class Recovery(unittest.TestCase):
     def connection(self):
         return (str(self.network), 'tun0'), (len(self.probes), len(self.probes))
 
-    def exercise(self):
-        lab.exercise(self.server, self.kind, 19007, 0)
+    def exercise(self, fixture=None):
+        lab.exercise(self.server, self.kind, 19007, 0, fixture=fixture)
 
     def test_two_crashes_without_gui_and_fresh_dual_stack_payloads(self):
         for self.kind in lab.POLICIES:
@@ -79,8 +104,75 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.log.getvalue().count('UNVERIFIED direct TCP'), 2)
         self.assertNotIn('OBSERVED direct TCP denied', self.log.getvalue())
 
+    def test_sigkill_rechecks_local_avd_and_replacement_before_second_signal(self):
+        for self.kind in lab.POLICIES:
+            with self.subTest(self.kind):
+                self.signals.clear()
+                self.probes.clear()
+                pid = self.pid
+                self.exercise(FIXTURE)
+                self.assertEqual(self.signals, [pid, pid + 1])
+                self.assertNotIn(CRASH, self.commands)
+                self.assertEqual([a for a, _ in self.probes], [lab.LAB['IPV4'], lab.LAB['IPV6']] * 4)
+                self.assertEqual(len(set(n for _, n in self.probes)), 8)
+                self.assertIn(f'PASS {self.kind} SIGKILL 2', self.log.getvalue())
+        self.assertEqual(self.local_avd.call_count, 6)
+
+    def test_sigkill_requires_paired_flags_and_userdebug_before_build(self):
+        for enabled, ndk in ((False, Path('ndk')), (True, None)):
+            with self.assertRaisesRegex(Failure, 'Supply'):
+                lab.run(Namespace(disposable=True, interval=0, sigkill=enabled, ndk=ndk))
+        with patch.object(lab, 'shell', return_value=b'user'), self.assertRaisesRegex(Failure, 'userdebug'):
+            lab.kill_fixture(Path('ndk'))
+
+    def test_sigkill_builds_only_embedded_source(self):
+        def compile_fixture(command, **kwargs):
+            self.assertEqual(command[0].name, 'x86_64-linux-android34-clang')
+            self.assertEqual(kwargs['input'], lab.KILL_SOURCE.encode())
+            self.assertTrue(kwargs['check'])
+            command[-1].write_bytes(FIXTURE[1])
+
+        with patch('subprocess.run', side_effect=compile_fixture):
+            self.assertEqual(lab.kill_fixture(Path('ndk')), FIXTURE)
+
+    def test_changed_boot_shared_uid_or_lost_isolation_prevents_signal(self):
+        with self.assertRaisesRegex(Failure, 'Guest changed'):
+            self.exercise((b'0' * 36, FIXTURE[1]))
+        with patch.object(lab, 'shell', side_effect=lambda c, **kw:
+                          b'package:app.velum uid:10123\npackage:other uid:10123'
+                          if c == UID_QUERY else self.shell(c, **kw)), self.assertRaisesRegex(Failure, 'package'):
+            self.exercise(FIXTURE)
+        self.local_avd.side_effect = Failure('isolation')
+        with self.assertRaisesRegex(Failure, 'isolation'):
+            self.exercise(FIXTURE)
+        self.assertFalse(self.signals)
+        self.assertNotIn(CRASH, self.commands)
+
+    def test_no_retry_or_recovery_on_missing_or_stale_acknowledgement(self):
+        for reply in (b'', b'SIGKILL 122 10123 exited\n', b'SIGKILL 123 10124 exited\n'):
+            with patch.object(lab, 'shell', side_effect=lambda c, **kw:
+                              reply if kw else self.shell(c)) as shell, patch.object(lab, 'recover') as recover:
+                with self.assertRaisesRegex(Failure, 'Unconfirmed'):
+                    self.exercise(FIXTURE)
+                self.assertEqual(sum(bool(c.kwargs) for c in shell.call_args_list), 1)
+                recover.assert_not_called()
+        self.assertNotIn(CRASH, self.commands)
+
+    def test_failed_signal_command_stops_even_if_process_was_replaced(self):
+        def interrupted(command, **kwargs):
+            result = self.shell(command, **kwargs)
+            if kwargs:
+                raise Failure('adb shell failed')
+            return result
+
+        with patch.object(lab, 'shell', side_effect=interrupted), self.assertRaisesRegex(Failure, 'adb'):
+            self.exercise(FIXTURE)
+        self.assertEqual(self.signals, [123])
+        self.assertNotIn(CRASH, self.commands)
+        self.assertNotIn('PASS', self.log.getvalue())
+
     def test_fresh_guest_and_certificate_required_before_install(self):
-        args = Namespace(disposable=True, interval=0)
+        args = Namespace(disposable=True, interval=0, sigkill=False, ndk=None)
         with patch.dict(lab.PREP, guard=Mock(side_effect=Failure('guard'))) as prep, \
                 patch.dict(lab.SIGNED, candidate=Mock(side_effect=Failure('signer'))) as signed:
             with self.assertRaisesRegex(Failure, 'guard'):
@@ -94,11 +186,14 @@ class Recovery(unittest.TestCase):
     def test_wrong_device_policy_or_guest_stops_before_crash(self):
         for override in (patch.dict(lab.LAB, adb=lambda _: b'List of devices attached\nphone\tdevice'),
                          patch.dict(lab.LOCK, policy=lambda: (b'other', b'0')),
-                         patch.dict(lab.LOCK, policy=Mock(side_effect=[self.policy(), (b'app.velum', b'1')])),
+                         patch.dict(lab.LOCK, policy=Mock(side_effect=[self.policy(), (b'app.velum', b'1')] * 2)),
                          patch.object(self, 'uid', 1000), patch.object(self, 'service_uid', 21),
                          patch.object(self, 'pid', '123 456')):
-            with override, self.assertRaises(Failure):
-                self.exercise()
+            with override:
+                for fixture in (FIXTURE, None):
+                    with self.assertRaises(Failure):
+                        self.exercise(fixture)
+            self.assertFalse(self.signals)
             self.assertNotIn(CRASH, self.commands)
 
     def test_same_pid_or_network_is_not_recovery(self):
