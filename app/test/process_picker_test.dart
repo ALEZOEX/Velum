@@ -167,6 +167,31 @@ void main() {
     },
   );
 
+  testWidgets('manual launcher and helper list requires separate rules', (
+    tester,
+  ) async {
+    await mount(tester, () async => null);
+    for (final separator in [', ', ' ']) {
+      await tester.enterText(
+        find.byKey(process),
+        '$name${separator}EpicWebHelper.exe',
+      );
+      await tap(tester, 'Сохранить');
+      expect(saved, isNull);
+      expect(find.textContaining('Введите одно имя'), findsOneWidget);
+    }
+    await tester.enterText(find.byKey(process), 'EpicWebHelper.exe');
+    await tap(tester, 'Сохранить');
+    expect(saved?['value'], 'EpicWebHelper.exe');
+  });
+
+  testWidgets('a selected literal filename may contain a comma', (tester) async {
+    await mount(tester, () async => r'C:\Games\One.exe, Two.exe');
+    await tap(tester, choose);
+    await tap(tester, 'Сохранить');
+    expect(saved?['value'], 'One.exe, Two.exe');
+  });
+
   testWidgets('a late selection cannot replace a newer manual edit', (
     tester,
   ) async {

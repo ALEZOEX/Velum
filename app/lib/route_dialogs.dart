@@ -97,6 +97,9 @@ class _FormDialog extends StatelessWidget {
 Widget _error(BuildContext context, String message) =>
     Text(message, style: TextStyle(color: Theme.of(context).colorScheme.error));
 
+// A picker result identifies one literal file even if its name looks like a list.
+final _windowsProcessList = RegExp(r'\.exe[,\s]+.+\.exe$', caseSensitive: false);
+
 Future<RouteRule?> editRouteRule(
   BuildContext context,
   VelumClient client, {
@@ -108,6 +111,7 @@ Future<RouteRule?> editRouteRule(
   var picking = false;
   var revision = 0;
   var fieldKey = 0;
+  bool fromPicker = false;
   var type = existing?['type'] ?? 'domain';
   var value = existing?['value'] ?? '';
   var action = existing?['action'] ?? 'direct';
@@ -165,6 +169,7 @@ Future<RouteRule?> editRouteRule(
             if (selected != null) {
               value = selected;
               fieldKey++;
+              fromPicker = true;
               error = null;
             } else if (failure != null) {
               error = failure;
@@ -190,6 +195,7 @@ Future<RouteRule?> editRouteRule(
               (v) => refresh(() {
                 if (type == v) return;
                 revision++;
+                fromPicker = false;
                 type = v;
                 value = '';
                 error = null;
@@ -214,6 +220,7 @@ Future<RouteRule?> editRouteRule(
                   hint: hints[type],
                   change: (v) {
                     revision++;
+                    fromPicker = false;
                     value = v;
                   },
                 ),
@@ -241,7 +248,7 @@ Future<RouteRule?> editRouteRule(
             if (type == 'process')
               Text(
                 windows
-                    ? 'Правило действует на все файлы .exe с тем же именем в любых папках. Учитывается регистр.'
+                    ? 'Правило действует на все файлы .exe с тем же именем в любых папках. Учитывается регистр. Для каждого помощника создайте отдельное правило.'
                     : 'Введите имя процесса или абсолютный путь. При выборе файла ELF сохранится полный путь с раскрытыми символьными ссылками.',
               ),
             if (missing)
@@ -262,6 +269,12 @@ Future<RouteRule?> editRouteRule(
                   try {
                     if (type == 'process' && windows) {
                       validateWindowsProcessName(value);
+                      if (!fromPicker &&
+                          _windowsProcessList.hasMatch(value)) {
+                        throw const FormatException(
+                          'Введите одно имя .exe. Если это одно приложение, выберите файл.',
+                        );
+                      }
                     }
                     final result = validateRouteRule(
                       {'type': type, 'action': action, 'value': value},
