@@ -6,7 +6,6 @@ alpha5.apk --apk candidate.apk --preview 8 in a fresh isolated English AOSP
 34 x86_64 VelumLab as in test-android-preserve.py. Only the candidate is
 installed. No network, CA, private storage inspection or VPN. Discard the AVD.
 """
-import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -22,10 +21,11 @@ require, shell, ui, tap = (SUB[key] for key in ('require', 'shell', 'ui', 'tap')
 
 
 def fixture():
-    # The pretty HTTPS response exceeds the local file limit of 1 MiB.
+    # Use the actual, non-minified lab response to exercise the larger
+    # full-file budget. Ordinary text imports still have a 1 MiB limit.
     _, full, _ = EXPANDED['responses']()
-    data = json.dumps(json.loads(full[1]), ensure_ascii=False, separators=(',', ':')).encode()
-    require(len(data) <= 1024 * 1024, 'Expanded file exceeds local import limit')
+    data = full[1]
+    require(1024 * 1024 < len(data) <= 8 * 1024 * 1024, 'Expected a full Xray file larger than 1 MiB')
     return data
 
 
@@ -43,7 +43,8 @@ def run(args):
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
     SUB['import_file'](data=fixture(), first='North001',
-                       preview='JSON Xray · новых профилей — 193 из 193')
+                       preview='JSON Xray · новых профилей — 193 из 193',
+                       submit='Добавить только серверы')
     # Local import saves standalone profiles. The 191-member Auto card
     # requires a connected subscription, as tested by the HTTPS probe.
     choose = SIGNED['choose']

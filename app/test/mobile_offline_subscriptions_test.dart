@@ -48,14 +48,15 @@ void main() {
     final file = File('${directory.path}/подписка.json')
       ..writeAsStringSync(body);
     final saved = File('${directory.path}/profiles.json');
-    const channel = MethodChannel('plugins.flutter.io/file_selector');
+    const channel = MethodChannel('app.velum/vpn');
     final messenger = tester.binding.defaultBinaryMessenger;
     String? selection;
     var picks = 0;
     messenger.setMockMethodCallHandler(channel, (call) async {
-      expect(call.method, 'openFile');
+      expect(call.method, 'pickProfiles');
+      expect(call.arguments, isNull);
       picks++;
-      return selection == null ? null : [selection];
+      return selection == null ? null : File(selection).readAsBytesSync();
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     tester.view.physicalSize = const Size(390, 844);

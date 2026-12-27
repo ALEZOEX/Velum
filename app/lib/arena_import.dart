@@ -9,9 +9,10 @@ import 'arena_icons.dart';
 import 'client.dart';
 import 'desktop_qr.dart';
 import 'import_preview.dart';
-import 'imports.dart' show maxImportBytes, unwrapImport;
+import 'imports.dart' show XrayServerFile, unwrapImport;
 import 'mobile_qr_import.dart';
 import 'mobile_subscription_routing.dart';
+import 'profile_file.dart';
 import 'subscription_agent.dart';
 import 'wireguard.dart';
 
@@ -45,6 +46,8 @@ class _ArenaImportState extends State<ArenaImport> {
   bool resetSourceFormat = false;
 
   String draft = '';
+  int revision = 0;
+  XrayServerFile? serverFile;
   ImportPreview? preview;
   Timer? previewTimer;
 
@@ -73,8 +76,10 @@ class _ArenaImportState extends State<ArenaImport> {
 
   void updateDraft(String value, {bool typing = false, bool file = false}) {
     previewTimer?.cancel();
+    ++revision;
     final secret = isWireGuardText(value);
     setState(() {
+      serverFile = null;
       error = secret && mobile ? wireGuardFileOnly : null;
       wireGuard = secret && !mobile ? value : null;
       userAgent = null;
@@ -97,16 +102,19 @@ class _ArenaImportState extends State<ArenaImport> {
 
   Future<void> inspect(String value) async {
     ImportPreview result;
+    final ticket = revision;
+    XrayServerFile? extracted;
     try {
-      final parsed = await parseImportDraft(value);
-      if (!mounted || draft != value) return;
+      final parsed = await parseImportDraft(value, fromFile: fromFile);
+      if (!mounted || ticket != revision) return;
+      if (parsed is XrayServerFile) extracted = parsed;
       result = parsed == null
           ? ImportPreview.subscription
           : ImportPreview.local(parsed, widget.client.profiles);
     } catch (_) {
       result = ImportPreview.invalid;
     }
-    if (!mounted || draft != value) return;
+    if (!mounted || ticket != revision) return;
     if (result.remote && !fromFile) {
       final id = 'sub-${stableId(unwrapImport(value))}';
       final saved = widget.client.subscriptions
@@ -116,10 +124,14 @@ class _ArenaImportState extends State<ArenaImport> {
         fullXray ??= saved.fullXray;
       }
     }
-    setState(() => preview = result);
+    setState(() {
+      serverFile = extracted;
+      preview = result;
+    });
   }
 
   bool busy = false;
+  bool picking = false;
   bool get mobile => widget.client.androidVpn;
   @override
   void initState() {
@@ -244,34 +256,31 @@ class _ArenaImportState extends State<ArenaImport> {
   }
 
   Future<void> pick() async {
+    if (busy || picking) return;
+    picking = true;
+    final ticket = revision;
+    final route = ModalRoute.of(context);
+    bool current() =>
+        mounted && !busy && ticket == revision && route?.isCurrent == true;
     try {
-      final file = await openFile(
-        acceptedTypeGroups: [
-          XTypeGroup(
-            label: 'Конфигурация',
-            extensions: ['txt', 'sub', if (!mobile) 'conf', 'json'],
-          ),
-        ],
-      );
-      if (file == null) return;
-      if (await file.length() > maxImportBytes) {
-        throw const FormatException('Файл слишком большой.');
-      }
-      final value = decodeProfileFile(await file.readAsBytes());
-      if (mounted) capture(value, file: true);
+      final value = await pickProfileFile(android: mobile);
+      if (value != null && current()) capture(value, file: true);
     } catch (e) {
-      if (mounted) {
+      if (current()) {
+        capture('');
         setState(
           () => error = e is FormatException
               ? e.message
               : 'Не удалось прочитать файл.',
         );
       }
+    } finally {
+      picking = false;
     }
   }
 
   Future<void> submit() async {
-    if (busy || (preview == null && wireGuard == null)) return;
+    if (busy || picking || (preview == null && wireGuard == null)) return;
     setState(() {
       busy = true;
       error = null;
@@ -279,8 +288,11 @@ class _ArenaImportState extends State<ArenaImport> {
     try {
       final title = name.text.trim().isEmpty ? null : name.text.trim();
       final config = wireGuard;
+      final servers = serverFile;
       if (config != null) {
         await widget.client.importWireGuard(config, title: title);
+      } else if (servers != null) {
+        await widget.client.importXrayServers(servers);
       } else {
         final value = preview?.remote == true ? userAgent?.trim() : null;
         final agent = value == null || value.isEmpty ? null : value;
@@ -368,6 +380,8 @@ class _ArenaImportState extends State<ArenaImport> {
                       ? 'Добавление...'
                       : wireGuard != null
                       ? 'Добавить WireGuard'
+                      : serverFile != null
+                      ? 'Добавить только серверы'
                       : isSub
                       ? 'Добавить провайдера'
                       : 'Добавить сервер',

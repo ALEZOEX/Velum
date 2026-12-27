@@ -1176,25 +1176,34 @@ class VelumClient extends ChangeNotifier {
       lastImportSummary = fetched.subscription.importSummary;
       _prepareProviderGeo(id);
     } else {
-      final parsed = parseSubscription(payload);
-      late final List<Profile> additions;
-      await _mutate(
-        () => profiles.addAll(additions),
-        validate: () {
-          final identities = profiles
-              .where((p) => p.subscriptionId == null)
-              .map(parsed.identity)
-              .toSet();
-          additions = parsed.profiles
-              .where((p) => identities.add(parsed.identity(p)))
-              .toList();
-          if (profiles.length + additions.length > maxProfiles) {
-            throw const FormatException('Лимит — 500 профилей.');
-          }
-        },
-      );
-      lastImportSummary = parsed.summary(imported: additions.length);
+      return _saveLocalServers(parseSubscription(payload));
     }
+    message = '';
+    notifyListeners();
+  }
+
+  Future<void> importXrayServers(XrayServerFile file) =>
+      _saveLocalServers(file);
+
+  Future<void> _saveLocalServers(SubscriptionImport parsed) async {
+    lastImportSummary = '';
+    late final List<Profile> additions;
+    await _mutate(
+      () => profiles.addAll(additions),
+      validate: () {
+        final identities = profiles
+            .where((p) => p.subscriptionId == null)
+            .map(parsed.identity)
+            .toSet();
+        additions = parsed.profiles
+            .where((p) => identities.add(parsed.identity(p)))
+            .toList();
+        if (profiles.length + additions.length > maxProfiles) {
+          throw const FormatException('Лимит — 500 профилей.');
+        }
+      },
+    );
+    lastImportSummary = parsed.summary(imported: additions.length);
     message = '';
     notifyListeners();
   }

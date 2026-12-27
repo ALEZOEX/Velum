@@ -48,10 +48,11 @@ class SignedExpandedTests(unittest.TestCase):
             lab.run(self.args)
         self.events.launch.assert_not_called()
 
-    def test_compact_file_preserves_every_transport_and_auto_boundary(self):
+    def test_large_file_preserves_every_transport_and_auto_boundary(self):
         data = lab.fixture()
-        self.assertLessEqual(len(data), 1024 * 1024)
-        self.assertEqual(json.loads(data), json.loads(lab.EXPANDED['responses']()[1][1]))
+        self.assertGreater(len(data), 1024 * 1024)
+        self.assertLessEqual(len(data), 8 * 1024 * 1024)
+        self.assertEqual(data, lab.EXPANDED['responses']()[1][1])
         auto, *rows = json.loads(data)
         self.assertEqual(len(rows), 193)
         members = auto['outbounds']
@@ -76,6 +77,7 @@ class SignedExpandedTests(unittest.TestCase):
             call.candidate(self.args), call.install(self.args.apk, 19007, replace=False),
             call.shell(f'cat >> {path}', data=lab.fixture()), call.pick(e.pick.call_args.args[0]),
             call.ui('JSON Xray · новых профилей — 193 из 193', timeout=60),
+            call.ui('Добавить только серверы', unique=True),
             call.ui('North001', 'Подключить VPN', unique=True, timeout=60),
             call.shell(f'rm -f {path} && test ! -e {path}'),
             call.ui('Профилей 1 из 193'),

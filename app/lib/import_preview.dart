@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'imports.dart';
 import 'models.dart';
+import 'profile_file.dart';
 
 /// Null means that only the HTTPS subscription source is known.
 SubscriptionImport? _parseDraft(String input) {
@@ -17,9 +18,28 @@ SubscriptionImport? _parseDraft(String input) {
 }
 
 // Hashing every profile in a long list can block typing and scrolling.
-Future<SubscriptionImport?> parseImportDraft(String input) async {
-  if (input.length > 16384) return compute(_parseDraft, input);
-  return _parseDraft(input);
+SubscriptionImport? _parseFileDraft(String input) {
+  if (!isLocalJson(input)) return _parseDraft(input);
+  // Keep the existing ordinary JSON and SIP008 path. A full Xray document
+  // needs a different, explicit confirmation before saving just its servers.
+  if (input.length <= maxImportBytes &&
+      utf8.encode(input).length <= maxImportBytes) {
+    try {
+      return parseSubscription(input);
+    } on FormatException {
+      // The full decoder still validates all rows, keys and transport options.
+    }
+  }
+  return XrayServerFile.parse(input);
+}
+
+Future<SubscriptionImport?> parseImportDraft(
+  String input, {
+  bool fromFile = false,
+}) async {
+  final parse = fromFile ? _parseFileDraft : _parseDraft;
+  if (input.length > 16384) return compute(parse, input);
+  return parse(input);
 }
 
 /// Never interpolate supplied names, endpoints, arbitrary query values or
@@ -68,6 +88,7 @@ class ImportPreview {
     String counts(Map<String, int> items) =>
         items.entries.map((e) => '${e.key} ${e.value}').join(' · ');
     final warnings = [
+      if (parsed is XrayServerFile) 'Будут добавлены только серверы. Правила, DNS и автоподбор из файла не применятся.',
       if (duplicates > 0) 'Пропустим дубликаты ($duplicates).',
       if (saved.length + added > maxProfiles)
         'Не хватает места. Лимит — $maxProfiles профилей.',

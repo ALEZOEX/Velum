@@ -64,7 +64,8 @@ def pick_file(name):
     tap(target)
 
 
-def import_file(*, data=None, first=FIRST, preview='JSON Xray · новых профилей — 188 из 188'):
+def import_file(*, data=None, first=FIRST, preview='JSON Xray · новых профилей — 188 из 188',
+                submit='Добавить сервер'):
     # Downloads is shared storage. Only publish generated, non-sensitive bytes
     # to the isolated, empty lab. Never overwrite an existing guest file.
     name = f'vl-{secrets.token_hex(6)}.txt'
@@ -80,7 +81,7 @@ def import_file(*, data=None, first=FIRST, preview='JSON Xray · новых пр
         # Reveal the submit button even on a 360 x 640 dp display.
         x, y = LAB['control_center'](ui('Файл', unique=True))
         shell(f'input swipe {x} {y} {x} {y // 2} 400')
-        tap(ui('Добавить сервер', unique=True))
+        tap(ui(submit, unique=True))
         ui(first, 'Подключить VPN', unique=True, timeout=60)
     finally:
         UPGRADE['guard'](installed=True)

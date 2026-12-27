@@ -225,6 +225,21 @@ class SubscriptionImport {
   }
 }
 
+/// An explicit, local extraction. Neither the provider's raw JSON nor its
+/// balancers, DNS, listeners or policy can be handed to the network engine.
+final class XrayServerFile extends SubscriptionImport {
+  XrayServerFile._(SubscriptionImport feed)
+    : super(
+        List.unmodifiable(feed.profiles),
+        feed.received,
+        true,
+        SubscriptionFormat.xray,
+      );
+
+  factory XrayServerFile.parse(String text) =>
+      XrayServerFile._(parseSubscription(text, fullXray: true));
+}
+
 List<Profile> parseSubscriptionBody(String input, {String? subscriptionId}) =>
     parseSubscription(input, subscriptionId: subscriptionId).profiles;
 
