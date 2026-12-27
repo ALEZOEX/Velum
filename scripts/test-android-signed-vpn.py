@@ -50,11 +50,11 @@ def configure_dns():
     tap(ui('VPN', unique=True))
 
 
-def exercise(snapshot, traffic):
+def exercise(snapshot, traffic, *, data=b'socks5://10.0.2.2:19080#VelumLab',
+             preview='Ссылки · новых профилей — 1 из 1'):
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
-    SUB['import_file'](data=b'socks5://10.0.2.2:19080#VelumLab', first=NAME,
-                       preview='Ссылки · новых профилей — 1 из 1')
+    SUB['import_file'](data=data, first=NAME, preview=preview)
     configure_dns()
     UPGRADE['guard'](installed=True)
     tap(ui('Подключить VPN', NAME, unique=True))

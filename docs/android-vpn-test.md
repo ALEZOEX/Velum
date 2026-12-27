@@ -606,22 +606,24 @@ python3 -IB scripts/test-android-signed-subscription.py --disposable \
 
 Для локальной сборки добавьте к подписанным сценариям флаг нужной версии.
 Код x86_64 для `--preview` равен 19000, для `--preview 2` — 19001,
-для `--preview 3` — 19002, для `--preview 4` — 19003. Без флага ожидается alpha.6 с кодом 24000.
+для `--preview 3` — 19002. Далее каждый номер увеличивает код на единицу,
+до `--preview 7` с кодом 19006. Без флага ожидается alpha.6 с кодом 24000.
 Для проверки обновления между двумя локальными версиями есть отдельный
 скрипт. Без флага он проверяет переход с первой на вторую версию.
-С `--preview 4` он требует переход с preview.3 на preview.4.
+С `--preview 7` он требует переход с preview.6 на preview.7.
 
 ```bash
 python3 -IB scripts/test-android-signed-refresh.py --disposable \
-  --previous "$preview2" --apk "$preview3" --preview 3
+  --previous "$preview6" --apk "$preview7" --preview 7
 python3 -IB scripts/test-android-signed-sections.py --disposable \
-  --previous "$alpha5" --apk "$preview3" --preview 3
+  --previous "$alpha5" --apk "$preview7" --preview 7
 ```
 
 Для каждой команды нужен свежий AVD. Вторая команда использует alpha.5
 для сверки сертификата. Она импортирует две отдельные секции Base64
 через DocumentsUI, выбирает последний XHTTP среди 188 профилей по группе
-и SNI и проверяет результат после перезапуска.
+и SNI и проверяет результат после перезапуска. Для проверки SNI в реальном
+рукопожатии нужен [отдельный стенд XHTTP](android-xhttp.md#проверка-подписанного-apk-с-импортом-json).
 
 Для следующих проверок интерфейса нужен обычный debug APK
 и тот же `aapt`, что и для [обновления](#обновление-с-сохранением-данных).
@@ -630,7 +632,7 @@ python3 -IB scripts/test-android-signed-sections.py --disposable \
 Сценарий копирует их в пустой кэш приложения на AVD. Он проверяет фильтры
 и доступность кнопки установки. Вариант `--corrupt` портит только гостевую
 копию GeoSite. Ожидается одна ошибка с активной кнопкой «Скачать заново»,
-один установленный набор GeoIP и 43 отсутствующих.
+один установленный набор GeoIP и 45 отсутствующих.
 
 ```bash
 python3 -IB scripts/test-android-catalog-ui.py --disposable --apk "$apk" --catalog "$cache"

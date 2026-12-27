@@ -79,6 +79,7 @@ jobs:
           python3 -IB scripts/tests/android_signed_groups_test.py
           python3 -IB scripts/tests/android_signed_sections_test.py
           python3 -IB scripts/tests/android_signed_vpn_test.py
+          python3 -IB scripts/tests/android_signed_xhttp_test.py
           python3 -IB scripts/tests/android_signed_active_ping_test.py
           python3 -IB scripts/tests/android_signed_app_update_test.py
           python3 -IB scripts/tests/android_signed_dns_overlap_test.py
