@@ -409,6 +409,74 @@ void main() {
     expect(unrelated.readAsStringSync(), 'unchanged');
   }, skip: Platform.isWindows);
 
+  testWidgets('download offer stays separate from VPN and install consent', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final client = VelumClient.android(
+      directory: dir,
+      request: (_, _) => fail('App updates must not control the VPN'),
+    )..state = 'running';
+    addTearDown(client.dispose);
+    os
+      ..preference = UpdateMode.unmetered
+      ..freeNetwork = true
+      ..allowed = true;
+    await tester.runAsync(() => updates.resume());
+    expect(offers, 1);
+    expect(http.downloads, 1);
+    expect(os.installations, 0);
+    // Keep the page in the background while mounting, then revalidate the
+    // real temporary cache outside the widget test's simulated clock.
+    updates.pause();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MobileUpdateEntry(client: client, updates: updates),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Скачана версия $_next'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => updates.resume());
+    await tester.pumpAndSettle();
+    expect(find.text('Готово к установке'), findsOneWidget);
+    expect(find.text('Перед установкой отключите VPN.'), findsOneWidget);
+    final install = find.widgetWithText(FilledButton, 'Установить');
+    expect(tester.widget<FilledButton>(install).enabled, isFalse);
+    expect(os.installations, 0);
+    expect(http.requests, 1);
+    expect(http.downloads, 1);
+    client.state = 'disconnected';
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(os.installations, 0);
+    expect(updates.ready, isTrue);
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    client.state = 'connecting';
+    client.notifyListeners();
+    await tester.tap(find.text('Продолжить'));
+    await tester.pumpAndSettle();
+    expect(os.installations, 0);
+    client.state = 'disconnected';
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Продолжить'));
+    await tester.pumpAndSettle();
+    expect(os.installations, 1);
+    expect(find.text('Подтвердите установку в Android'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('settings entry works with large text on a compact phone', (
     tester,
   ) async {
