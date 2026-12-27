@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'mobile_private_screen.dart';
 import 'subscription_review.dart';
 
 bool hasSubscriptionLink(Subscription sub) {
@@ -227,7 +228,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
 
   Widget _dialog(BuildContext context) {
     final visible = available && current;
-    return AlertDialog(
+    final dialog = AlertDialog(
       insetPadding: const EdgeInsets.all(16),
       scrollable: true,
       title: const Text('Ссылка подписки'),
@@ -338,5 +339,9 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
         ),
       ],
     );
+    if (visible && !saving && (editing || revealed)) {
+      return mobilePrivateScreen(dialog);
+    }
+    return dialog;
   }
 }
