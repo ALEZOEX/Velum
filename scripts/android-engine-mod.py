@@ -132,6 +132,40 @@ func (d *DefaultDialer) DialContext(ctx context.Context, network string, address
 func (d *DefaultDialer) dialContext(ctx context.Context, network string, address M.Socksaddr) (net.Conn, error) {''')
 
 
+def android_stream_setup(box):
+    # RoundTrip publishes the response concurrently with Read and Close.
+    # Let cancellation publish net.ErrClosed first when needed. Dispose of
+    # a late response without closing the pooled HTTP/2 socket. Server-side
+    # connections already have their reader and never use this path.
+    for module, name, setup, reader, digest in (
+        ('v2rayhttp', 'HTTP2Conn', 'Setup', 'reader',
+         '268c2859984d9826edf89eaa82950abfa9570d92eee642cfe0b478d6048c04c9'),
+        ('v2raygrpclite', 'GunConn', 'setup', 'rawReader',
+         'ed1e07be25106995544b6711a52e1b2a82b53b2e9dc93f69995513e405bb75db'),
+    ):
+        path = box / 'transport' / module / 'conn.go'
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise SystemExit(f'Review Android stream setup for {module}')
+        source = path.read_text()
+        if module == 'v2raygrpclite':
+            source = source.replace('\t"os"', '\t"os"\n\t"sync"')
+        start = f'func (c *{name}) {setup}(reader io.Reader, err error) {{\n'
+        end = f'\treturn common.Close(c.{reader}, c.writer)'
+        for old, new in (
+            (f'type {name} struct {{', f'type {name} struct {{\n\tpublish *sync.Once'),
+            ('create: make(chan struct{}),', 'create: make(chan struct{}),\n\t\tpublish: new(sync.Once),'),
+            (start, start + '\tc.publish.Do(func() {\n'),
+            ('\tclose(c.create)', '\tclose(c.create)\n\treader = nil\n\t})\n'
+             '\tif reader != nil { _ = common.Close(reader) }'),
+            ('if c.reader == nil {\n\t\t<-c.create', 'if c.create != nil {\n\t\t<-c.create'),
+            (end, f'\tif c.create != nil {{ c.{setup}(nil, net.ErrClosed) }}\n' + end),
+        ):
+            if source.count(old) != 1:
+                raise SystemExit(f'Unexpected Android stream setup for {module}')
+            source = source.replace(old, new)
+        path.write_text(source)
+
+
 def android_wireguard(source):
     # In v1.12.12 NewEndpoint allocates a gVisor stack, but the endpoint
     # manager skips Close before Start (CheckConfig and abandoned candidates).
@@ -212,6 +246,7 @@ if __name__ == '__main__':
     box = private_copy('github.com/sagernet/sing-box', 'v1.12.12',
                        'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
     DNS['patch_dns_transport'](box)
+    android_stream_setup(box)
     dialer = box / 'common/dialer/default.go'
     dialer.write_bytes(android_probe_deadline(dialer.read_bytes()))
     endpoint = box / 'transport/wireguard/endpoint.go'

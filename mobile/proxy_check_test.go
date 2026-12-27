@@ -143,7 +143,7 @@ func TestProxyCheckStalledHandshake(t *testing.T) {
 	if err := setupPlatform(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	for _, protocol := range []string{"socks", "http", "ws", "httpupgrade"} {
+	for _, protocol := range []string{"socks", "http", "ws", "httpupgrade", "grpc", "h2", "tls"} {
 		t.Run(protocol, func(t *testing.T) {
 			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
@@ -154,10 +154,17 @@ func TestProxyCheckStalledHandshake(t *testing.T) {
 			var calls atomic.Int32
 			p := proxyTestPlatform(func(int32) bool { calls.Add(1); return true })
 			outbound := map[string]any{"type": protocol, "tag": "proxy", "server": "127.0.0.1", "server_port": listener.Addr().(*net.TCPAddr).Port}
-			if protocol == "ws" || protocol == "httpupgrade" {
+			if protocol != "socks" && protocol != "http" {
 				outbound["type"] = "vless"
 				outbound["uuid"] = "00000000-0000-4000-8000-000000000001"
-				outbound["transport"] = map[string]string{"type": protocol}
+				if protocol == "tls" || protocol == "h2" {
+					outbound["tls"] = map[string]any{"enabled": true, "server_name": "test.invalid"}
+				}
+				if protocol == "h2" {
+					outbound["transport"] = map[string]string{"type": "http"}
+				} else if protocol != "tls" {
+					outbound["transport"] = map[string]string{"type": protocol}
+				}
 			}
 			cfg, _ := json.Marshal(outbound)
 			s := proxyTestSession(t, p, string(cfg))
@@ -176,7 +183,7 @@ func TestProxyCheckStalledHandshake(t *testing.T) {
 			if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
 				t.Fatal("no proxy handshake")
 			}
-			if protocol == "http" {
+			if protocol == "http" || protocol == "h2" || protocol == "tls" {
 				cancel()
 			} else {
 				closeSession(&s)
@@ -280,5 +287,37 @@ func TestProxyCheckVLESS(t *testing.T) {
 	}
 	if ms := <-result; ms <= 0 || !p.closed.Load() {
 		t.Fatal("VLESS probe failed or its service was not closed")
+	}
+}
+
+func TestProxyCheckHysteria2Cancel(t *testing.T) {
+	dir := t.TempDir()
+	if err := setupPlatform(dir); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	var calls atomic.Int32
+	p := proxyTestPlatform(func(int32) bool { calls.Add(1); return true })
+	body := proxyTestRequest(fmt.Sprintf("hy2://fixture@edge.invalid:%d", socket.LocalAddr().(*net.UDPAddr).Port))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan int, 1)
+	go func() { result <- checkCandidateProxy(ctx, body, "127.0.0.1", dir, p) }()
+	_ = socket.SetReadDeadline(time.Now().Add(4 * time.Second))
+	if _, _, err = socket.ReadFrom(make([]byte, 1500)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case ms := <-result:
+		if ms != 0 || !p.closed.Load() || calls.Load() != 1 {
+			t.Fatal("unexpected QUIC check")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled QUIC check still running")
 	}
 }
