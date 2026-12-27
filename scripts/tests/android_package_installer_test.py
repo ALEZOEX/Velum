@@ -34,6 +34,7 @@ class PackageInstallerTests(unittest.TestCase):
         e.ui.return_value = {'text': lab.PROMPT}
         e.ui.side_effect = self.window
         self.files_mode = b'deny'
+        self.packages = b'package:com.android.documentsui uid:10072\npackage:com.android.mtp uid:10065\n'
         e.shell.side_effect = self.shell
         e.confirm.side_effect = self.confirm
         self.set_pair(9)
@@ -69,6 +70,8 @@ class PackageInstallerTests(unittest.TestCase):
             data = self.download if '/Download/' in command else (
                 b'new' if self.version == self.target else b'old')
             return hashlib.sha256(data).hexdigest().encode() + b'  file\n'
+        if command == 'pm list packages -U --user 0':
+            return self.packages
         if command.startswith('cmd appops get com.android.documentsui '):
             result = self.files_mode
             self.files_mode = b'allow'
@@ -99,6 +102,18 @@ class PackageInstallerTests(unittest.TestCase):
             with (self.subTest(resource=resource), patch.object(lab, 'ui', return_value=tile),
                   self.assertRaisesRegex(Failure, 'file tile')):
                 lab.open_candidate('synthetic.apk')
+        self.e.tap.assert_not_called()
+
+    def test_ambiguous_or_missing_files_uid_does_not_change_permissions(self):
+        self.e.ui.return_value = {'text': 'SETTINGS'}
+        valid = self.packages
+        for rows in (b'', b'package:other.files uid:10072',
+                     valid + b'package:other.files uid:10072', valid + b'Error',
+                     valid + valid, valid.replace(b'10072', b'1000')):
+            self.packages = rows
+            with self.subTest(rows=rows), self.assertRaisesRegex(Failure, 'Files UID'):
+                lab.allow_files_if_needed()
+            self.assertEqual(self.files_mode, b'deny')
         self.e.tap.assert_not_called()
 
     def test_install_source_requires_denial_for_documentsui_before_toggle(self):

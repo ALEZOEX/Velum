@@ -83,6 +83,20 @@ def open_candidate(name):
     print('Selected APK in AOSP Files, waiting for system consent', flush=True)
 
 
+def verify_files_identity():
+    # A label alone cannot distinguish packages sharing the requester's UID.
+    # Reject incomplete PackageManager output instead of ignoring unknown rows.
+    rows = shell('pm list packages -U --user 0').splitlines()
+    packages = {}
+    for row in rows:
+        match = re.fullmatch(rb'package:([\w.]+) uid:([0-9]+)', row)
+        require(match and match[1] not in packages, 'Cannot verify Files UID. Permission unchanged.')
+        packages[match[1]] = int(match[2])
+    uid = packages.get(FILES.encode(), -1)
+    require(10000 <= uid <= 19999 and list(packages.values()).count(uid) == 1,
+            'Missing or shared Files UID. Permission unchanged.')
+
+
 def allow_files_if_needed():
     # AOSP can already trust Files. Otherwise use the installer's Settings
     # action and require the source name and the resulting app-op to agree.
@@ -95,6 +109,7 @@ def allow_files_if_needed():
         switch = PREP['system_ui']('com.android.settings', 'Allow from this source', 'Files')
     except PREP['LAB']['Failure']:
         raise LAB['Failure']('Could not confirm Files as the installation source. Permission unchanged.') from None
+    verify_files_identity()
     app_op = f'cmd appops get {FILES} REQUEST_INSTALL_PACKAGES'
     require(shell(app_op).startswith(b'REQUEST_INSTALL_PACKAGES: deny;'),
             'Files app-op does not confirm the blocked install. Permission unchanged.')
