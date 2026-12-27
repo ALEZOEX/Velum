@@ -19,6 +19,7 @@ type XHTTPProfile struct {
 	uuid       string
 	serverName string
 	query      url.Values
+	tuning     vlessTuning
 }
 
 // Network follows Xray splithttp.decideHTTPVersion. Only TLS with the
@@ -56,6 +57,10 @@ func ParseXHTTP(raw string) (*XHTTPProfile, error) {
 	// Reuse the VLESS credential, TLS and parameter checks. The temporary
 	// TCP link is never used for a connection or returned to the caller.
 	validation := u.Query()
+	tuning, err := takeVLESSTuning(validation)
+	if err != nil {
+		return nil, err
+	}
 	validation.Set("type", "tcp")
 	u.RawQuery = validation.Encode()
 	out, err := Outbound(u.String())
@@ -96,7 +101,7 @@ func ParseXHTTP(raw string) (*XHTTPProfile, error) {
 	}
 	return &XHTTPProfile{
 		Server: server, Port: out["server_port"].(int),
-		uuid: out["uuid"].(string), query: q, serverName: name,
+		uuid: out["uuid"].(string), query: q, serverName: name, tuning: tuning,
 	}, nil
 }
 
@@ -114,12 +119,39 @@ func (p *XHTTPProfile) streamSettings(interfaceName string) map[string]any {
 	if security == "" {
 		security = "none"
 	}
-	stream := map[string]any{
-		"network": "xhttp", "security": security,
-		"xhttpSettings": map[string]any{"path": path, "host": q.Get("host"), "mode": mode},
+	xhttp := map[string]any{"path": path, "host": q.Get("host"), "mode": mode}
+	opts := p.tuning
+	if opts.xPaddingBytes != "" {
+		xhttp["xPaddingBytes"] = opts.xPaddingBytes
 	}
+	xmux := map[string]any{}
+	if opts.xmuxHKeepAlivePeriod != 0 {
+		xmux["hKeepAlivePeriod"] = opts.xmuxHKeepAlivePeriod
+	}
+	if opts.xmuxHMaxReusableSecs != "" {
+		xmux["hMaxReusableSecs"] = opts.xmuxHMaxReusableSecs
+	}
+	if opts.xmuxMaxConnections != 0 {
+		xmux["maxConnections"] = opts.xmuxMaxConnections
+	}
+	if len(xmux) != 0 {
+		xhttp["xmux"] = xmux
+	}
+	stream := map[string]any{
+		"network": "xhttp", "security": security, "xhttpSettings": xhttp,
+	}
+	sockopt := map[string]any{}
 	if interfaceName != "" {
-		stream["sockopt"] = map[string]any{"interface": interfaceName}
+		sockopt["interface"] = interfaceName
+	}
+	if opts.tcpKeepAliveIdle != 0 {
+		sockopt["tcpKeepAliveIdle"] = opts.tcpKeepAliveIdle
+	}
+	if opts.tcpKeepAliveInterval != 0 {
+		sockopt["tcpKeepAliveInterval"] = opts.tcpKeepAliveInterval
+	}
+	if len(sockopt) != 0 {
+		stream["sockopt"] = sockopt
 	}
 	if security == "reality" {
 		fp := q.Get("fp")
@@ -173,6 +205,8 @@ func (p *XHTTPProfile) config(server string, port int, password, interfaceName, 
 			"accounts": []any{map[string]any{"user": bridgeUser, "pass": password}},
 		},
 	}
+	// Xray's VLESS outbound selects XUDP internally for eligible traffic.
+	// It has no packetEncoding setting to forward from the link.
 	peer := map[string]any{
 		"address": server, "port": p.Port,
 		"users": []any{map[string]any{"id": p.uuid, "encryption": "none"}},

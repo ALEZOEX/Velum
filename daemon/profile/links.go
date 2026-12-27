@@ -48,6 +48,93 @@ func vlessEndpoint(raw string) string {
 	return raw
 }
 
+type grpcTuning struct {
+	idleTimeout         int
+	healthCheckTimeout  int
+	permitWithoutStream *bool
+}
+
+type vlessTuning struct {
+	grpc                 grpcTuning
+	packetEncoding       string
+	tcpKeepAliveIdle     int
+	tcpKeepAliveInterval int
+	xPaddingBytes        string
+	xmuxHKeepAlivePeriod int
+	xmuxHMaxReusableSecs string
+	xmuxMaxConnections   int
+}
+
+func boundedDecimal(value string, max int) (int, bool) {
+	n, err := strconv.Atoi(value)
+	return n, err == nil && n > 0 && n <= max && strconv.Itoa(n) == value
+}
+
+func validDecimalRange(value string, max int) bool {
+	from, to, ok := strings.Cut(value, "-")
+	lo, validLo := boundedDecimal(from, max)
+	hi, validHi := boundedDecimal(to, max)
+	return ok && validLo && validHi && lo <= hi
+}
+
+// Take only the explicitly supported options, leaving everything else for
+// the normal URI allowlist. Check the original transport before ParseXHTTP
+// substitutes TCP for the shared credential and TLS checks.
+func takeVLESSTuning(q url.Values) (vlessTuning, error) {
+	var opts vlessTuning
+	kind := q.Get("type")
+	xhttp := xhttpTransport(kind)
+	allowKeepAlive := xhttp || kind == "grpc" || kind == "tcp" || kind == ""
+	for key, values := range q {
+		value := q.Get(key)
+		var valid bool
+		switch key {
+		case "packetEncoding":
+			valid = value == "xudp"
+			opts.packetEncoding = value
+		case "tcpKeepAliveIdle":
+			opts.tcpKeepAliveIdle, valid = boundedDecimal(value, 3600)
+			valid = valid && allowKeepAlive
+		case "tcpKeepAliveInterval":
+			opts.tcpKeepAliveInterval, valid = boundedDecimal(value, 3600)
+			valid = valid && allowKeepAlive
+		case "grpcIdleTimeout":
+			opts.grpc.idleTimeout, valid = boundedDecimal(value, 3600)
+			valid = valid && kind == "grpc"
+		case "grpcHealthCheckTimeout":
+			opts.grpc.healthCheckTimeout, valid = boundedDecimal(value, 3600)
+			valid = valid && kind == "grpc"
+		case "grpcPermitWithoutStream":
+			permit := value == "true"
+			valid = kind == "grpc" && (permit || value == "false")
+			opts.grpc.permitWithoutStream = &permit
+		case "grpcInitialWindowsSize":
+			// Preserved in the URI. sing-box 1.12.12 has no gRPC window option.
+			_, valid = boundedDecimal(value, 1<<24)
+			valid = valid && kind == "grpc"
+		case "xPaddingBytes":
+			valid = xhttp && validDecimalRange(value, 4096)
+			opts.xPaddingBytes = value
+		case "xmuxHKeepAlivePeriod":
+			opts.xmuxHKeepAlivePeriod, valid = boundedDecimal(value, 3600)
+			valid = valid && xhttp
+		case "xmuxHMaxReusableSecs":
+			valid = xhttp && validDecimalRange(value, 86400)
+			opts.xmuxHMaxReusableSecs = value
+		case "xmuxMaxConnections":
+			opts.xmuxMaxConnections, valid = boundedDecimal(value, 16)
+			valid = valid && xhttp
+		default:
+			continue
+		}
+		if len(values) != 1 || !valid {
+			return vlessTuning{}, errors.New("Некорректный или повторный параметр VLESS " + key)
+		}
+		q.Del(key)
+	}
+	return opts, nil
+}
+
 func Outbound(raw string) (map[string]any, error) {
 	raw = strings.TrimSpace(raw)
 	if len(raw) > maxLinkBytes {
@@ -89,7 +176,12 @@ func Outbound(raw string) (map[string]any, error) {
 		}
 	}
 	allowed := "|security|type|flow|sni|fp|pbk|sid|encryption|alpn|host|path|serviceName|mode|headerType|"
+	var tuning vlessTuning
 	switch u.Scheme {
+	case "vless":
+		if tuning, err = takeVLESSTuning(q); err != nil {
+			return nil, err
+		}
 	case "hysteria2", "hy2":
 		allowed = "|sni|alpn|obfs|obfs-password|"
 	case "ss":
@@ -113,6 +205,11 @@ func Outbound(raw string) (map[string]any, error) {
 		}
 		out["uuid"] = u.User.Username()
 		if u.Scheme == "vless" {
+			// sing-box 1.12.12 has fixed outbound TCP keepalive timers.
+			// Its tcp_keep_alive fields are inbound-only.
+			if tuning.packetEncoding != "" {
+				out["packet_encoding"] = tuning.packetEncoding
+			}
 			flow := q.Get("flow")
 			if flow != "" && flow != "xtls-rprx-vision" {
 				return nil, errors.New("Неподдерживаемый flow")
@@ -129,7 +226,7 @@ func Outbound(raw string) (map[string]any, error) {
 		if err = applyLinkTLS(out, q, false); err != nil {
 			return nil, err
 		}
-		if err = applyTransport(out, q); err != nil {
+		if err = applyTransport(out, q, tuning.grpc); err != nil {
 			return nil, err
 		}
 	case "trojan":
@@ -140,7 +237,7 @@ func Outbound(raw string) (map[string]any, error) {
 		if err = applyLinkTLS(out, q, true); err != nil {
 			return nil, err
 		}
-		if err = applyTransport(out, q); err != nil {
+		if err = applyTransport(out, q, grpcTuning{}); err != nil {
 			return nil, err
 		}
 	case "hysteria2", "hy2":
@@ -243,7 +340,7 @@ func applyLinkTLS(out map[string]any, q url.Values, defaultTLS bool) error {
 	out["tls"] = tls
 	return nil
 }
-func applyTransport(out map[string]any, q url.Values) error {
+func applyTransport(out map[string]any, q url.Values, grpc grpcTuning) error {
 	kind := q.Get("type")
 	if kind != "grpc" && q.Get("serviceName") != "" {
 		return errors.New("Параметр serviceName поддерживается только для gRPC")
@@ -263,6 +360,17 @@ func applyTransport(out map[string]any, q url.Values) error {
 		}
 	case "grpc":
 		t["service_name"] = q.Get("serviceName")
+		if grpc.idleTimeout != 0 {
+			t["idle_timeout"] = strconv.Itoa(grpc.idleTimeout) + "s"
+		}
+		if grpc.healthCheckTimeout != 0 {
+			t["ping_timeout"] = strconv.Itoa(grpc.healthCheckTimeout) + "s"
+		}
+		if grpc.permitWithoutStream != nil {
+			// The full sing-box gRPC client reads this flag. The lite
+			// client accepts it but only uses the two timeouts.
+			t["permit_without_stream"] = *grpc.permitWithoutStream
+		}
 	case "http", "h2":
 		t["type"] = "http"
 		t["path"] = q.Get("path")
@@ -373,7 +481,7 @@ func vmessOutbound(raw string) (map[string]any, error) {
 	if err = applyLinkTLS(out, q, false); err != nil {
 		return nil, err
 	}
-	if err = applyTransport(out, q); err != nil {
+	if err = applyTransport(out, q, grpcTuning{}); err != nil {
 		return nil, err
 	}
 	return out, nil
