@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/route_catalog_page.dart';
 import 'package:velum/route_dataset.dart';
+import 'package:velum/route_profiles.dart';
 
 const standard = GeoRevision.standard;
 const updated = GeoRevision.updated;
@@ -190,6 +191,142 @@ void main() {
       expect(client.geoRevision, standard);
     },
   );
+
+  const localProfile = Profile(
+    'vless://00000000-0000-4000-8000-000000000001@host.invalid:443',
+    'Local',
+    id: 'one',
+  );
+  const directSettings = {
+    'routeMode': 'rules',
+    'rules': [
+      {'type': 'geoip', 'value': 'ru', 'action': 'direct'},
+    ],
+  };
+
+  test('desktop rejects a replacement daemon installing a different default even for identical bytes', () async {
+    client = VelumClient(
+      directory: path,
+      daemonRequest: (method, body) async {
+        final reply = await api.call(method, body);
+        if (body != null) {
+          for (final row in reply['entries'] as List) {
+            row['version'] = 'b' * 40;
+            if (row['installed'] == true) {
+              row['installedVersion'] = row['version'];
+            }
+          }
+        }
+        return reply;
+      },
+    );
+    addTearDown(client.dispose);
+    await client.refreshRouteCatalog();
+    await expectLater(
+      client.refreshRouteCatalog(install: game),
+      throwsFormatException,
+    );
+    expect(client.datasets, isEmpty);
+  });
+
+  test(
+    'inconsistent installed revision cannot authorize a direct rule',
+    () async {
+      var patch = <String, dynamic>{};
+      client = VelumClient(
+        directory: path,
+        daemonRequest: (method, body) async {
+          final reply = await api.call(method, body);
+          if (method == 'geodata') {
+            reply['entries'].first.addAll(patch);
+          }
+          return reply;
+        },
+      )..state = 'disconnected';
+      addTearDown(client.dispose);
+      client.profiles.add(localProfile);
+      client.settings.addAll(directSettings);
+      for (patch in [
+        {'installedVersion': 'c' * 40},
+        {'installedSha256': '0' * 64},
+        {'installedVersion': updated.version, 'updateAvailable': true},
+      ]) {
+        await client.reconnect();
+        expect(api.requests.any((r) => r.containsKey('connect')), isFalse);
+        expect(client.datasets, isEmpty);
+      }
+    },
+  );
+
+  test('provider uses opted-in Geo only and stops if a service ignores the pin or loses the file', () async {
+    await client.refreshRouteCatalog();
+    await prepare();
+    await apply();
+    const policy = RouteProfile('Xray', 'rules', [
+      {'type': 'geoip', 'value': 'ru', 'action': 'direct'},
+      {'type': 'protocol', 'value': 'tcp', 'action': 'proxy'},
+      {'type': 'protocol', 'value': 'udp', 'action': 'proxy'},
+    ]);
+    client.subscriptions.add(
+      const Subscription(
+        id: 'provider',
+        url: 'https://provider.invalid',
+        title: 'Provider',
+        approvedRouting: policy,
+      ),
+    );
+    client.profiles.add(
+      const Profile(
+        'vless://00000000-0000-4000-8000-000000000001@host.invalid:443',
+        'Provider',
+        id: 'one',
+        subscriptionId: 'provider',
+      ),
+    );
+    client.exclusions = 'private.invalid';
+    await client.reconnect();
+    final body = api.requests.last['connect']!;
+    expect(body['settings']['geoRevision'], updated.version);
+    expect(body['settings']['rules'], policy.rules);
+    expect(body['exclusions'], isEmpty);
+    api.requests.clear();
+    api.wrongVersion = ru;
+    await client.reconnect();
+    expect(client.datasets, isEmpty);
+    api.wrongVersion = null;
+    api.installed[updated]!.remove(ru);
+    await client.reconnect();
+    expect(api.requests.any((r) => r.containsKey('connect')), isFalse);
+    expect(client.geoRevision, updated);
+  });
+
+  for (final change in ['global', 'theme']) {
+    test(
+      'rechecks Geo routing after a pending catalog read and a $change edit',
+      () async {
+        client.profiles.add(localProfile);
+        await client.saveSettings(directSettings);
+        await prepare();
+        await apply();
+        api.barrier = Completer<void>();
+        final connecting = client.reconnect();
+        await api.waiting.future;
+        await client.saveSettings(
+          change == 'global' ? {'routeMode': 'global'} : {'theme': 'dark'},
+        );
+        api.barrier!.complete();
+        await connecting;
+        final connects = api.requests.map((r) => r['connect']).nonNulls;
+        if (change == 'global') {
+          expect(client.settings['routeMode'], 'global');
+          expect(connects, isEmpty);
+          expect(client.message, isNotEmpty);
+        } else {
+          expect(connects.single['settings']['rules'], directSettings['rules']);
+        }
+      },
+    );
+  }
 
   test('partial install, mixed digest, lost files and changed source stay inactive', () async {
     await client.refreshRouteCatalog();
