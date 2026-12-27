@@ -1948,7 +1948,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     style: expired ? TextStyle(color: colors.error) : null,
                   ),
                 if (sub.fullXray)
-                  const Text('Полный список Xray'),
+                  const Text('Источник · полный список Xray'),
                 if (_importResult(sub) case final result?) ...[
                   const SizedBox(height: 8),
                   if (sub.error.isNotEmpty ||

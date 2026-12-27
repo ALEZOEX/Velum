@@ -121,25 +121,46 @@ def snapshot(selected, count):
     return rows, sub
 
 
+def reveal_details(nodes):
+    # On a compact phone the routing and management actions push the
+    # per-import summary below the fold. Swipe inside the same card.
+    def center(label):
+        found = [n for n in nodes if label in X['label_lines'](n)]
+        require(len(found) == 1, 'Expected one source card')
+        return LAB['control_center'](found[0])
+
+    x, start = center('Обновить')
+    _, end = center(HTTPS['TITLE'])
+    require(start > end, 'Unexpected source card layout')
+    shell(f'input swipe {x} {start} {x} {end} 600')
+
+
 def wait_refreshed(rows, before):
     # UIAutomator can omit a visible SnackBar. Its exact text and lifetime
     # are covered by mobile_subscription_feedback_test.dart. On Android,
     # require the whole card AND proof that the identical list was re-saved.
-    expected = {HTTPS['TITLE'], f'Серверы · {COUNT}', 'Обновить',
-                'Полный список Xray', 'Формат ответа · JSON Xray',
+    header = {HTTPS['TITLE'], f'Серверы · {COUNT}', 'Обновить'}
+    expected = {'Источник · полный список Xray', 'Формат ответа · JSON Xray',
                 f'Распознано записей в ответе провайдера · {COUNT}',
                 f'Импортировано {COUNT}. Пропущено дублей 0.'}
+    scrolled = False
     for nodes in X['app_screens'](timeout=60):
         labels = [line for node in nodes for line in X['label_lines'](node)]
-        if not expected.issubset(labels) or not any(s.startswith('Обновлено ') for s in labels):
+        if not scrolled and not header.issubset(labels):
             continue
-        require(labels.count(HTTPS['TITLE']) == 1
-                and sum(s.startswith('Серверы · ') for s in labels) == 1,
+        require(labels.count(HTTPS['TITLE']) <= 1
+                and [s for s in labels if s.startswith('Серверы · ')]
+                in ([], [f'Серверы · {COUNT}']),
                 'Ambiguous full subscription card')
         require('Последний успешный импорт' not in labels
                 and not any(s.startswith(('Обновление не', 'Подписка обновлена.')) and
                             s != 'Подписка обновлена. JSON Xray' for s in labels),
                 'Unexpected refresh status')
+        if not expected.issubset(labels) or not any(s.startswith('Обновлено ') for s in labels):
+            if not scrolled:
+                reveal_details(nodes)
+                scrolled = True
+            continue
         refreshed, updated = snapshot(185, COUNT)
         if updated['lastUpdated'] == before['lastUpdated']:
             continue

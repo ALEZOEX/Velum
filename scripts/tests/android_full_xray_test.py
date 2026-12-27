@@ -46,10 +46,11 @@ class FullTests(unittest.TestCase):
         self.states = [before, before, saved, saved, saved, updated, updated]
         self.enterContext(patch.dict(lab.HTTPS, snapshot=Mock(side_effect=self.states)))
         self.card = [lab.HTTPS['TITLE'], 'Серверы · 187', 'Обновить',
-                     'Полный список Xray · только серверы', 'Формат ответа · JSON Xray',
+                     'Источник · полный список Xray', 'Формат ответа · JSON Xray',
                      'Распознано записей в ответе провайдера · 187',
                      'Импортировано 187. Пропущено дублей 0.', 'Обновлено 27.12 12:00']
         self.screens = Mock(return_value=[self.card])
+        self.swipe = self.enterContext(patch.object(lab, 'reveal_details'))
         self.enterContext(patch.dict(lab.X, app_screens=self.screens, label_lines=lambda line: [line]))
 
     def request(self, path):
@@ -214,6 +215,17 @@ class FullTests(unittest.TestCase):
         lab.HTTPS['snapshot'].side_effect = [saved, updated]
         self.assertEqual(lab.wait_refreshed(*saved), updated)
         self.assertEqual(lab.HTTPS['snapshot'].call_count, 2)
+
+    def test_scrolled_card_needs_the_entire_summary_and_a_new_timestamp(self):
+        header, summary = self.card[:3], self.card[3:]
+        self.screens.return_value = [header, summary[:-1], summary]
+        saved, updated = self.states[2], self.states[-1]
+        lab.HTTPS['snapshot'].side_effect = [updated]
+        self.assertEqual(lab.wait_refreshed(*saved), updated)
+        self.swipe.assert_called_once_with(header)
+        self.screens.return_value = [header, ['Серверы · 4', *summary]]
+        with self.assertRaisesRegex(Failure, 'Ambiguous'):
+            lab.wait_refreshed(*saved)
 
     def test_preview_write_lost_flag_and_stale_refresh_fail(self):
         for index, key, value in ((1, 'fullXray', True), (4, 'fullXray', False),
