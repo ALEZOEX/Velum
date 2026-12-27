@@ -96,10 +96,11 @@ class MainActivity : FlutterActivity() {
                             result.error("camera_unavailable", null, null)
                         }
                     } else result.error("qr_busy", null, null)
-                    "pickQr", "pickWireGuard", "pickGeo" -> {
+                    "pickQr", "pickWireGuard", "pickGeo", "pickProfiles" -> {
                         val kind = when (call.method) {
                             "pickQr" -> LocalDocumentPicker.Kind.QR
                             "pickGeo" -> LocalDocumentPicker.Kind.GEO
+                            "pickProfiles" -> LocalDocumentPicker.Kind.PROFILES
                             else -> LocalDocumentPicker.Kind.WIREGUARD
                         }
                         if (call.arguments == null && scan == null) {
