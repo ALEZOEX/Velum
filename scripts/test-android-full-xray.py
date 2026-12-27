@@ -31,14 +31,15 @@ SUMMARY = (
 )
 
 
-def responses():
-    rows = json.loads(X['fixture']())[:COUNT]
+def responses(*, count=COUNT, auto_count=COUNT):
+    rows = json.loads(X['fixture'](count))
     initial = json.dumps(rows[:4]).encode()
     candidates = []
     for i, row in enumerate(rows, 1):
         proxy, = row['outbounds']
         tag = 'own' if i <= 4 else 'partner'
-        candidates.append(dict(proxy, tag=f'{tag}-{i:03}'))
+        if i <= auto_count:
+            candidates.append(dict(proxy, tag=f'{tag}-{i:03}'))
         row['outbounds'].extend([{'tag': 'direct', 'protocol': 'freedom'},
                                  {'tag': 'block', 'protocol': 'blackhole'}])
         row['dns'] = {'servers': ['192.0.2.53', '192.0.2.54']}

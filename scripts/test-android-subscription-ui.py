@@ -28,9 +28,9 @@ COUNT = 188
 FIRST, LAST, SNI = 'North001', 'South188', 'front188.invalid'
 
 
-def fixture():
+def fixture(count=COUNT):
     rows = []
-    for i in range(1, COUNT + 1):
+    for i in range(1, count + 1):
         north = i % 2 == 1
         settings = {'serverName': f'front{i}.invalid'}
         if north:
