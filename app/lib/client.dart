@@ -968,11 +968,47 @@ class VelumClient extends ChangeNotifier {
       }
     }
 
-    // A changed host needs a fresh identity. Providers can reuse labels
-    // across distinct TLS names. Require a unique pair in both snapshots
-    // and otherwise byte-identical Xray settings.
+    // A changed connection URI needs a fresh identity, even when the
+    // old preferences can safely follow the replacement.
     final moved = <String, Profile>{};
     if (xray && unmatched.isNotEmpty) {
+      // Link feeds and Xray can serialize the same VLESS fields in a
+      // different order. Compare raw fields so escaping stays significant.
+      // Count all aliases, even those already assigned by exact URI.
+      Map<String, Profile?> uniqueVless(Iterable<Profile> rows) {
+        final targets = <String, Profile?>{};
+        for (final p in rows) {
+          if (!p.uri.startsWith('vless://')) continue;
+          final endpoint = p.uri.split('#').first;
+          final start = endpoint.indexOf('?');
+          if (start < 0) continue;
+          final fields = endpoint.substring(start + 1).split('&')..sort();
+          final names = <String>{};
+          if (fields.any((field) => !names.add(field.split('=').first))) {
+            continue;
+          }
+          final key = '${endpoint.substring(0, start)}?${fields.join('&')}';
+          targets[key] = targets.containsKey(key) ? null : p;
+        }
+        return targets;
+      }
+
+      final existing = profiles.where((p) => p.subscriptionId == id);
+      final links = uniqueVless(existing);
+      for (final entry in uniqueVless(replacements).entries) {
+        final p = entry.value;
+        final old = links[entry.key];
+        if (p != null &&
+            old != null &&
+            !previous.containsKey(p.uri) &&
+            unmatched.remove(old.providerUri) != null) {
+          moved[p.uri] = old;
+        }
+      }
+
+      // Providers can reuse labels across distinct TLS names. A host
+      // change requires a unique label/SNI pair in both snapshots and
+      // otherwise byte-identical Xray settings.
       Map<(String, String), Profile?> uniqueTargets(Iterable<Profile> rows) {
         final targets = <(String, String), Profile?>{};
         for (final p in rows) {
@@ -985,15 +1021,14 @@ class VelumClient extends ChangeNotifier {
         return targets;
       }
 
-      final before = uniqueTargets(
-        profiles.where((p) => p.subscriptionId == id),
-      );
+      final before = uniqueTargets(existing);
       for (final entry in uniqueTargets(replacements).entries) {
         final p = entry.value;
         final old = before[entry.key];
         if (p == null ||
             old == null ||
             previous.containsKey(p.uri) ||
+            moved.containsKey(p.uri) ||
             !unmatched.containsKey(old.providerUri)) {
           continue;
         }
