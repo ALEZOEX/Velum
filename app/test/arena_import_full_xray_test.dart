@@ -1,0 +1,107 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_import.dart';
+import 'package:velum/client.dart';
+
+const _source = 'https://sub.invalid/first';
+const _other = 'https://sub.invalid/second';
+const _key = 'vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443';
+final _input = find.byKey(const ValueKey('arena-import-input'));
+const _label = 'Полный список Xray';
+
+class _Client extends Fake implements VelumClient {
+  @override
+  bool get androidVpn => true;
+  @override
+  final profiles = <Profile>[];
+  @override
+  String get lastImportSummary => '';
+  final imports = <(String, String?, bool?)>[];
+
+  @override
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+    bool? fullXray,
+  }) async {
+    imports.add((text, userAgent, fullXray));
+  }
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  final button = find.text(label);
+  await tester.ensureVisible(button);
+  await tester.tap(button);
+  await tester.pumpAndSettle();
+}
+
+Future<_Client> _preview(WidgetTester tester) async {
+  final client = _Client();
+  await tester.binding.setSurfaceSize(const Size(360, 640));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showArenaImport(context, client),
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    ),
+  );
+  await _tap(tester, 'Open');
+  await tester.enterText(_input, _source);
+  await tester.pumpAndSettle();
+  expect(
+    tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+    isFalse,
+  );
+  return client;
+}
+
+void main() {
+  testWidgets('full Xray is opt-in and works with a custom agent', (
+    tester,
+  ) async {
+    final client = await _preview(tester);
+    expect(
+      tester.getSize(find.byType(CheckboxListTile)).height,
+      greaterThanOrEqualTo(48),
+    );
+    await _tap(tester, _label);
+    await _tap(tester, 'Указать User-Agent');
+    await tester.enterText(
+      find.byKey(const ValueKey('arena-import-user-agent')),
+      'Test/1',
+    );
+    expect(client.imports, isEmpty);
+    await _tap(tester, 'Добавить провайдера');
+    expect(client.imports, [(_source, 'Test/1', true)]);
+  });
+
+  testWidgets('replacement preserves the existing subscription format', (
+    tester,
+  ) async {
+    final client = await _preview(tester);
+    await _tap(tester, _label);
+    await tester.enterText(_input, _other);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isFalse,
+    );
+    await _tap(tester, 'Добавить провайдера');
+    expect(client.imports, [(_other, null, null)]);
+  });
+
+  testWidgets('local keys have no Xray option', (tester) async {
+    await _preview(tester);
+    await _tap(tester, _label);
+    await tester.enterText(_input, _key);
+    await tester.pumpAndSettle();
+    expect(find.text(_label), findsNothing);
+  });
+}
