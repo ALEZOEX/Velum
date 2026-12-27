@@ -18,6 +18,15 @@ FIXTURE = (BOOT_ID, b'inert')
 UID_QUERY = 'pm list packages -U --uid 10123 --user 0'
 
 
+DIALOG = b"""<hierarchy><node package="android">
+<node package="android" resource-id="android:id/alertTitle" text="Velum keeps stopping"/>
+<node package="android" resource-id="android:id/aerr_close" text="Close app" clickable="true"
+ enabled="true" bounds="[10,20][30,60]"/>
+<node package="android" resource-id="android:id/aerr_app_info" text="private-value"/>
+</node></hierarchy>"""
+HOME = b'<hierarchy><node package="launcher"/></hierarchy>'
+
+
 class Recovery(unittest.TestCase):
     def setUp(self):
         for target in ('subprocess.Popen', 'socket.socket'):
@@ -26,6 +35,9 @@ class Recovery(unittest.TestCase):
         self.enterContext(patch.object(lab.time, 'sleep'))
         self.commands = []
         self.signals = []
+        self.wait_for_dialog = False
+        self.dialogs = iter(())
+        self.taps = []
         self.enterContext(patch.dict(lab.os.environ, TMPDIR='/fixture'))
         self.local_avd = Mock()
         self.enterContext(patch.dict(lab.PREP, local_avd=self.local_avd))
@@ -62,7 +74,19 @@ class Recovery(unittest.TestCase):
             self.pid += 1
             self.network += 1
             return result
+        if command.startswith('uiautomator dump '):
+            return next(self.dialogs, HOME)
+        if 'input tap' in command:
+            self.taps.append(command)
+            self.assertIn(BOOT_ID.decode(), command)
+            self.assertIn(f'[ "$(pidof app.velum)" = {self.pid} ]', command)
+            self.assertTrue(command.endswith('input tap 20 40\n'))
+            self.pid += 1
+            self.network += 1
+            return b''
         if command == CRASH:
+            if self.wait_for_dialog and self.commands.count(CRASH) == 2:
+                return b''
             self.pid += 1
             self.network += 1
             return b''
@@ -103,6 +127,113 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(len(set(nonce for _, nonce in self.probes)), 8)
         self.assertEqual(self.log.getvalue().count('UNVERIFIED direct TCP'), 2)
         self.assertNotIn('OBSERVED direct TCP denied', self.log.getvalue())
+
+    def test_timeout_distinguishes_waiting_absent_and_replacement_without_tapping(self):
+        for pid, xml, status in (
+                (123, DIALOG, 'original systemDialog=velum-close'),
+                ('', HOME, 'absent systemDialog=unmatched'),
+                (124, b'<private-value', 'replacement systemDialog=unavailable')):
+            self.pid = pid
+            self.dialogs = iter([xml])
+            with patch.object(lab.time, 'monotonic', side_effect=[0, 91]), \
+                    self.assertRaisesRegex(Failure, 'No automatic replacement.*' + status) as error:
+                lab.recover('normal', (b'123', ('101', 'tun0')))
+            self.assertNotIn('private-value', str(error.exception) + self.log.getvalue())
+        self.assertFalse(self.taps)
+
+    def test_default_second_crash_times_out_without_confirmation(self):
+        self.wait_for_dialog = True
+        self.dialogs = iter([DIALOG])
+        with patch.object(lab.time, 'monotonic', side_effect=[0, 1, 66, 156, 157]), \
+                self.assertRaisesRegex(Failure, 'No automatic replacement.*original systemDialog=velum-close'):
+            lab.exercise(self.server, self.kind, 19007, 65)
+        self.assertEqual(self.commands.count(CRASH), 2)
+        self.assertEqual(sum(c.startswith('uiautomator dump') for c in self.commands), 1)
+        self.assertFalse(self.taps)
+        self.assertNotIn('PASS normal crash 2', self.log.getvalue())
+
+    def test_confirmation_only_on_second_crash_once_with_fresh_probes(self):
+        self.wait_for_dialog = True
+        self.dialogs = iter([HOME, DIALOG, DIALOG])
+        lab.exercise(self.server, self.kind, 19007, 65, acknowledge=True)
+        self.assertEqual(self.commands.count(CRASH), 2)
+        self.assertEqual(len(self.taps), 1)
+        self.local_avd.assert_called_once_with(Path('/fixture'))
+        self.assertEqual((self.pid, self.network), (125, 103))
+        self.assertEqual([a for a, _ in self.probes], [lab.LAB['IPV4'], lab.LAB['IPV6']] * 4)
+        self.assertEqual(len(set(n for _, n in self.probes)), 8)
+        self.assertIn('PASS normal crash 2 (Close app confirmation required, not autonomous)', self.log.getvalue())
+        self.assertNotIn('private-value', self.log.getvalue())
+
+    def test_confirmation_requires_exact_system_controls_and_stable_target(self):
+        self.wait_for_dialog = True
+        for changed in (
+                HOME, DIALOG.replace(b'android"', b'app.velum"'),
+                DIALOG.replace(b'Velum keeps', b'Other keeps'),
+                DIALOG.replace(b'Close app', b'Close app now'),
+                DIALOG.replace(b'aerr_close', b'aerr_restart'),
+                DIALOG.replace(b'aerr_app_info', b'aerr_close'),
+                DIALOG.replace(b'alertTitle', b'title'),
+                DIALOG.replace(b'enabled="true"', b'enabled="false"'),
+                DIALOG.replace(b'clickable="true"', b'clickable="false"'),
+                DIALOG.replace(b'[10,20]', b'[12,20]')):
+            self.commands.clear()
+            self.dialogs = iter([HOME, DIALOG, changed])
+            with self.assertRaisesRegex(Failure, 'dialog changed'):
+                lab.exercise(self.server, self.kind, 19007, 65, acknowledge=True)
+            self.assertEqual(self.commands.count(CRASH), 2)
+            self.assertFalse(self.taps)
+        self.assertNotIn('PASS normal crash 2', self.log.getvalue())
+
+    def test_missing_dialog_or_sigkill_cannot_pass_as_confirmed(self):
+        with self.assertRaisesRegex(Failure, 'without required'):
+            lab.exercise(self.server, self.kind, 19007, 65, acknowledge=True)
+        with self.assertRaisesRegex(Failure, 'requires am crash'):
+            lab.run(Namespace(disposable=True, interval=65, sigkill=True, ndk=Path('ndk'),
+                              acknowledge_crash_dialog=True))
+        self.assertFalse(self.taps)
+
+    def test_no_confirmation_if_guest_changes_after_crash(self):
+        self.wait_for_dialog = True
+        self.dialogs = iter([HOME, DIALOG, DIALOG])
+        self.local_avd.side_effect = lambda _: setattr(self, 'uid', 10124)
+        with self.assertRaisesRegex(Failure, 'Guest or UID changed before Close app'):
+            lab.exercise(self.server, self.kind, 19007, 65, acknowledge=True)
+        self.assertFalse(self.taps)
+
+    def test_failed_ipv6_after_confirmation_fails_second_cycle(self):
+        def probe(address, nonce):
+            if self.taps and address == lab.LAB['IPV6']:
+                raise Failure('IPv6 missing')
+            self.http(address, nonce)
+
+        self.wait_for_dialog = True
+        self.dialogs = iter([HOME, DIALOG, DIALOG])
+        with patch.dict(lab.LAB, http=probe), self.assertRaisesRegex(Failure, 'IPv6 missing'):
+            lab.exercise(self.server, self.kind, 19007, 65, acknowledge=True)
+        self.assertEqual(len(self.taps), 1)
+        self.assertNotIn('PASS normal crash 2', self.log.getvalue())
+
+    def test_confirmation_does_not_reset_deadline(self):
+        self.dialogs = iter([DIALOG] * 3)
+        with patch.object(lab.time, 'monotonic', side_effect=[0, 88, 89, 91]), \
+                self.assertRaisesRegex(Failure, 'confirmation test deadline.*tapSent=True'):
+            lab.recover('normal', (b'123', ('101', 'tun0')), confirmation=(19007, (BOOT_ID, self.uid)))
+        self.assertEqual(len(self.taps), 1)
+
+    def test_no_retry_if_confirmed_dialog_does_not_close(self):
+        def stalled(command):
+            if 'input tap' in command:
+                self.taps.append(command)
+                return b''
+            return self.shell(command)
+
+        self.dialogs = iter([DIALOG] * 3)
+        with patch.object(lab, 'shell', side_effect=stalled), \
+                patch.object(lab.time, 'monotonic', side_effect=[0, 1, 2, 3, 91]), \
+                self.assertRaisesRegex(Failure, 'process=original systemDialog=velum-close'):
+            lab.recover('normal', (b'123', ('101', 'tun0')), confirmation=(19007, (BOOT_ID, self.uid)))
+        self.assertEqual(len(self.taps), 1)
 
     def test_sigkill_rechecks_local_avd_and_replacement_before_second_signal(self):
         for self.kind in lab.POLICIES:
@@ -172,7 +303,7 @@ class Recovery(unittest.TestCase):
         self.assertNotIn('PASS', self.log.getvalue())
 
     def test_fresh_guest_and_certificate_required_before_install(self):
-        args = Namespace(disposable=True, interval=0, sigkill=False, ndk=None)
+        args = Namespace(disposable=True, interval=0, sigkill=False, ndk=None, acknowledge_crash_dialog=False)
         with patch.dict(lab.PREP, guard=Mock(side_effect=Failure('guard'))) as prep, \
                 patch.dict(lab.SIGNED, candidate=Mock(side_effect=Failure('signer'))) as signed:
             with self.assertRaisesRegex(Failure, 'guard'):

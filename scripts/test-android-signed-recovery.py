@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
@@ -223,9 +224,57 @@ def traffic(server, uid, previous=None):
     return pid, identity
 
 
-def recover(policy, previous, seconds=90):
+def crash_dialog():
+    # Keep the hierarchy private. Only return fixed states and a verified target.
+    path = f'/data/local/tmp/velum-crash-{secrets.token_hex(16)}.xml'
+    try:
+        xml = shell(f'uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}')
+        root = ET.fromstring(xml)
+    except (ET.ParseError, ValueError, LookupError, LAB['Failure'], OSError, subprocess.SubprocessError):
+        return 'unavailable', None
+    if root.tag != 'hierarchy' or len(root) != 1 or root[0].tag != 'node':
+        return 'unavailable', None
+    nodes = list(root.iter('node'))
+    titles = [n for n in nodes if n.get('resource-id') == 'android:id/alertTitle']
+    buttons = [n for n in nodes if n.get('resource-id') == 'android:id/aerr_close']
+    if (any(n.get('package') != 'android' for n in nodes)
+            or len(titles) != 1 or titles[0].get('text') != 'Velum keeps stopping'
+            or len(buttons) != 1 or buttons[0].get('text') != 'Close app'):
+        return 'unmatched', None
+    button = buttons[0]
+    if button.get('clickable') != 'true':
+        return 'not-ready', None
+    try:
+        return 'velum-close', LAB['control_center'](button)
+    except (LAB['Failure'], ValueError):
+        return 'not-ready', None
+
+
+def acknowledge_dialog(policy, code, original, pid, target, deadline):
+    PREP['local_avd'](Path(os.environ['TMPDIR']))
+    require(guest(policy, code) == original, 'Guest or UID changed before Close app')
+    require(crash_dialog()[1] == target, 'Crash dialog changed before Close app')
+    require(time.monotonic() <= deadline, 'Deadline expired before Close app')
+    x, y = target
+    # Recheck the guest and pending process in the very session that taps.
+    shell(f"""
+set -e
+[ "$(id -u)" = 2000 ]
+[ "$(getprop ro.kernel.qemu)" = 1 ]
+[ "$(getprop ro.boot.qemu.avd_name)" = VelumLab ]
+[ "$(getprop ro.build.version.sdk)" = 34 ]
+[ "$(am get-current-user </dev/null)" = 0 ]
+[ "$({BOOT})" = {original[0].decode()} ]
+[ "$(pidof app.velum)" = {int(pid)} ]
+input tap {x} {y}
+""")
+    print('OBSERVED system Close app confirmation sent once, not autonomous', flush=True)
+
+
+def recover(policy, previous, seconds=90, *, confirmation=None):
     started = time.monotonic()
     last = None
+    tap_sent = False
     probed = False
     while True:
         pid = process()
@@ -237,7 +286,18 @@ def recover(policy, previous, seconds=90):
             last = pid, count, network
             print(f'OBSERVED +{elapsed:.1f}s pid={pid.decode() or "absent"} tunnels={count} vpn={network}',
                   flush=True)
-        require(elapsed <= seconds, 'No automatic replacement process and VPN within deadline')
+        if elapsed > seconds:
+            state, _ = crash_dialog()
+            status = 'original' if pid == previous[0] else ('replacement' if pid else 'absent')
+            reason = ('No automatic replacement process and VPN within deadline' if not confirmation
+                      else 'No replacement process and VPN within confirmation test deadline')
+            raise LAB['Failure'](f'{reason}. process={status} systemDialog={state} tapSent={tap_sent}')
+        if confirmation and not tap_sent and pid == previous[0]:
+            _, target = crash_dialog()
+            if target:
+                acknowledge_dialog(policy, *confirmation, pid, target, started + seconds)
+                tap_sent = True
+                continue
         if pid != previous[0] and count == 0 and not probed and policy == 'lockdown':
             require(LOCK['policy']() in POLICIES[policy], 'Policy changed before TCP probe')
             result = LOCK['direct_tcp']()
@@ -249,13 +309,14 @@ def recover(policy, previous, seconds=90):
             else:
                 print('UNVERIFIED direct TCP denial without TUN, interface returned', flush=True)
         if pid and pid != previous[0] and count and network and network != previous[1][0]:
+            require(not confirmation or tap_sent, 'Recovery without required Close app confirmation')
             if policy == 'lockdown' and not probed:
                 print('UNVERIFIED direct TCP denial, missed no-TUN window', flush=True)
             return
         time.sleep(1)
 
 
-def exercise(server, policy, code, interval, *, fixture=None):
+def exercise(server, policy, code, interval, *, fixture=None, acknowledge=False):
     mode = 'SIGKILL' if fixture else 'crash'
     original = guest(policy, code)
     uid = original[1]
@@ -264,22 +325,29 @@ def exercise(server, policy, code, interval, *, fixture=None):
         if cycle == 2:
             time.sleep(interval)
             require(traffic(server, uid) == previous, 'VPN changed between cycles')
+        confirmation = (code, original) if acknowledge and cycle == 2 else None
+        if confirmation:
+            require(crash_dialog()[0] == 'unmatched', 'Expected no crash dialog before second crash')
         require(guest(policy, code) == original, 'Guest or UID changed before crash')
         require(owner(uid) == previous[0], 'Process changed before crash')
         if fixture:
             sigkill(fixture, original, previous[0])
         else:
             shell('am crash --user 0 app.velum')
-        recover(policy, previous)
+        recover(policy, previous, confirmation=confirmation)
         require(guest(policy, code) == original, 'Guest or UID changed after crash')
         previous = traffic(server, uid, previous)
         require(guest(policy, code) == original, 'Guest or UID changed during probes')
-        print(f'PASS {policy} {mode} {cycle} new service PID and VPN, fresh IPv4+IPv6 HTTP', flush=True)
+        if confirmation:
+            require(crash_dialog()[0] == 'unmatched', 'Could not confirm crash dialog dismissal')
+        detail = ' (Close app confirmation required, not autonomous)' if confirmation else ''
+        print(f'PASS {policy} {mode} {cycle}{detail} new service PID and VPN, fresh IPv4+IPv6 HTTP', flush=True)
 
 
 def run(args):
     require(args.disposable and 0 <= args.interval <= 300, 'Requires --disposable and interval 0..300')
     require(args.sigkill == bool(args.ndk), 'Supply --sigkill and --ndk together')
+    require(not (args.sigkill and args.acknowledge_crash_dialog), 'Close app requires am crash')
     PREP['guard'](disposable_local=True)
     apk, code = SIGNED['candidate'](args)
     fixture = kill_fixture(args.ndk) if args.sigkill else None
@@ -293,7 +361,8 @@ def run(args):
             configure(args.policy)
             print(f'OBSERVED signed versionCode={code} policy={args.policy} interval={args.interval}s',
                   flush=True)
-            exercise(server, args.policy, code, args.interval, fixture=fixture)
+            exercise(server, args.policy, code, args.interval, fixture=fixture,
+                     acknowledge=args.acknowledge_crash_dialog)
         finally:
             server.shutdown()
             thread.join()
@@ -302,6 +371,8 @@ def run(args):
 if __name__ == '__main__':
     parser = SIGNED['SIGNED']['signed_parser'](__doc__)
     parser.add_argument('--sigkill', action='store_true', help='Use guest su and pidfd SIGKILL (requires --ndk)')
+    parser.add_argument('--acknowledge-crash-dialog', action='store_true',
+                        help='Require one system Close app confirmation on crash 2 (not autonomous)')
     parser.add_argument('--ndk', type=Path, help='Trusted local NDK root for --sigkill')
     parser.add_argument('--policy', choices=POLICIES, required=True)
     parser.add_argument('--interval', type=int, default=65, help='Seconds after first recovery (0..300)')
