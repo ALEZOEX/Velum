@@ -35,7 +35,7 @@ func validWireGuardRequest(body []byte) bool {
 	}
 	return valid && uniqueFields(settings, func(key string, value json.RawMessage) bool {
 		switch key {
-		case "mode", "mtu", "ipv6", "dns", "directDns", "routeMode", "fragment", "reconnect", "proxyPort", "interface":
+		case "mode", "mtu", "ipv6", "dns", "directDns", "geoRevision", "routeMode", "fragment", "reconnect", "proxyPort", "interface":
 			return true
 		case "rules":
 			var rules []json.RawMessage

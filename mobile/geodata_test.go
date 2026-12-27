@@ -90,3 +90,22 @@ func TestGeodataResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestManageGeodataRevision(t *testing.T) {
+	base := t.TempDir()
+	raw, err := manageGeodata(t.Context(), base, []byte(`{"revision":"`+geodata.ReviewedVersion+`"}`))
+	var result struct{ Entries []geodata.Entry }
+	if err != nil || json.Unmarshal(raw, &result) != nil || len(result.Entries) != len(geodata.Catalog()) {
+		t.Fatal("missing catalog", err)
+	}
+	for _, entry := range result.Entries {
+		if entry.Version != geodata.ReviewedVersion {
+			t.Fatalf("wrong revision %s", entry.ID)
+		}
+	}
+	for _, body := range []string{`{"revision":"bad"}`, `{"revision":null}`, `{"revision":"bad","revision":""}`, `{"id":"geoip:ru","revision":"latest"}`} {
+		if raw, err := manageGeodata(t.Context(), base, []byte(body)); err == nil || raw != nil {
+			t.Fatalf("accepted %s", body)
+		}
+	}
+}

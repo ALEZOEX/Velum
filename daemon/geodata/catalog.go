@@ -108,7 +108,11 @@ func Lookup(id string) (Entry, bool) {
 }
 
 func lookup(id string) (source, bool) {
-	for _, src := range catalog {
+	return findSource(catalog[:], id)
+}
+
+func findSource(targets []source, id string) (source, bool) {
+	for _, src := range targets {
 		if id == src.ID {
 			return src, true
 		}

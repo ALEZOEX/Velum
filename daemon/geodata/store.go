@@ -74,11 +74,18 @@ func (s *Store) Installed(ctx context.Context, id string) bool {
 // Load never downloads. If a target is missing, use the newest installed,
 // explicitly approved revision. Never skip a corrupt or unsafe file.
 func (s *Store) Load(ctx context.Context, id string) (Set, error) {
-	src, ok := lookup(id)
+	return s.LoadRevision(ctx, id, "")
+}
+
+// LoadRevision loads one dataset from the explicitly requested snapshot.
+// Missing or invalid data never causes a switch to another catalog.
+func (s *Store) LoadRevision(ctx context.Context, id, revision string) (Set, error) {
+	targets, previous := revisionCatalog(revision)
+	src, ok := findSource(targets, id)
 	if !ok {
 		return Set{}, ErrUnknown
 	}
-	set, _, err := s.active(ctx, src, previousCatalog[id]...)
+	set, _, err := s.active(ctx, src, previous[id]...)
 	return set, err
 }
 

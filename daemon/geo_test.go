@@ -57,3 +57,55 @@ func TestGeoAPIIsAuthenticatedAndPathFree(t *testing.T) {
 		}
 	}
 }
+
+func TestGeoAPIRevision(t *testing.T) {
+	s := service{geoDir: filepath.Join(t.TempDir(), "geo"), token: "fixture"}
+	const rev = geodata.ReviewedVersion
+	for _, tc := range []struct {
+		method, query, body string
+		status              int
+	}{
+		{"GET", "?revision=" + rev, "", 200},
+		{"GET", "?revision=latest", "", 400},
+		{"GET", "?revision=" + rev + "&revision=", "", 400},
+		{"GET", "?Revision=" + rev, "", 400},
+		{"GET", "?revision=%xx", "", 400},
+		{"POST", "", `{"id":"geoip:ru","revision":null}`, 400},
+		{"POST", "", `{"id":"geoip:ru","revision":"bad","revision":""}`, 400},
+		{"POST", "", `{"id":"geoip:ru","revision":"bad"}`, 400},
+		{"POST", "?revision=" + rev, `{"id":"geoip:ru"}`, 400},
+	} {
+		r := httptest.NewRequest(tc.method, "/v1/geodata"+tc.query, strings.NewReader(tc.body))
+		r.Header.Set("Authorization", "Bearer fixture")
+		w := httptest.NewRecorder()
+		s.handler(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%+v: %d", tc, w.Code)
+		}
+		if tc.status == 200 {
+			var result struct{ Entries []geodata.Entry }
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Entries) != len(geodata.Catalog()) {
+				t.Fatal("missing catalog", err)
+			}
+			for _, entry := range result.Entries {
+				if entry.Version != rev {
+					t.Fatalf("mixed version %s", entry.ID)
+				}
+			}
+		}
+	}
+}
+
+func TestConnectGeoRevision(t *testing.T) {
+	for _, rev := range []string{"", geodata.Version, geodata.ReviewedVersion, "latest"} {
+		var req ConnectRequest
+		body := `{"settings":{"routeMode":"rules","geoRevision":"` + rev + `"}}`
+		r := httptest.NewRequest("POST", "/v1/connect", strings.NewReader(body))
+		if err := decodeBody(httptest.NewRecorder(), r, &req); err != nil || req.Settings.GeoRevision != rev {
+			t.Fatal("settings lost", err)
+		}
+		if (req.Settings.Validate(true) == nil) != (rev != "latest") {
+			t.Fatal("bad validation", rev)
+		}
+	}
+}

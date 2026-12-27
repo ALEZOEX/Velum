@@ -10,7 +10,16 @@ import (
 // Fetch both revisions with the standard Store transport. The candidate is
 // fetched again during installation after a deliberately corrupted replay.
 func TestLiveGeoCandidateUpgrade(t *testing.T) {
-	checkGeoCandidateUpgrade(t, func(*testing.T, source) http.RoundTripper {
+	var pins []source
+	for _, pin := range reviewedCatalog {
+		if pin.ID == "geosite:epicgames" || pin.ID == "geosite:google-play" {
+			pins = append(pins, pin)
+		}
+	}
+	if len(pins) != 2 {
+		t.Fatal("missing live test pins")
+	}
+	checkGeoCandidateUpgrade(t, pins, func(*testing.T, source) http.RoundTripper {
 		return downloadClient().Transport
 	})
 }

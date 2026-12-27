@@ -27,19 +27,29 @@ type inventoryItem struct {
 // Manage lists local installations when id is empty. A caller that opted in
 // to upgrades can submit the same ID for each installed, updatable entry.
 func Manage(ctx context.Context, dir string, id string) ([]byte, error) {
-	return manage(ctx, dir, id, nil)
+	return ManageRevision(ctx, dir, id, "")
+}
+
+// ManageRevision lists or installs only the selected snapshot. No selection
+// is persisted in the cache. An empty id is strictly read-only.
+func ManageRevision(ctx context.Context, dir, id, revision string) ([]byte, error) {
+	return manage(ctx, dir, id, revision, nil)
 }
 
 // Import installs only the exact current catalog revision, without fetching.
 // Even an empty or malformed file must never select the online update path.
 func Import(ctx context.Context, dir, id string, raw []byte) ([]byte, error) {
+	return importRevision(ctx, dir, id, "", raw)
+}
+
+func importRevision(ctx context.Context, dir, id, revision string, raw []byte) ([]byte, error) {
 	if id == "" {
 		return nil, ErrUnknown
 	}
 	if len(raw) == 0 {
 		return nil, ErrIntegrity
 	}
-	return manage(ctx, dir, id, raw)
+	return manage(ctx, dir, id, revision, raw)
 }
 
 type verifiedFile struct {
@@ -58,10 +68,14 @@ func verifyFile(src source, raw []byte) (*verifiedFile, error) {
 	return &verifiedFile{target: src.Entry, raw: data}, nil
 }
 
-func manage(ctx context.Context, dir, id string, raw []byte) ([]byte, error) {
+func manage(ctx context.Context, dir, id, revision string, raw []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
-	target, ok := lookup(id)
+	targets, previous := revisionCatalog(revision)
+	if targets == nil {
+		return nil, ErrUnknown
+	}
+	target, ok := findSource(targets, id)
 	slot := inventorySlot
 	if id != "" {
 		slot = updateSlot
@@ -94,7 +108,7 @@ func manage(ctx context.Context, dir, id string, raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return store.manageFile(ctx, id, catalog[:], previousCatalog, file)
+	return store.manageFile(ctx, id, targets, previous, file)
 }
 
 func (s *Store) manage(ctx context.Context, id string, targets []source, previous history) ([]byte, error) {
