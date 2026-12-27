@@ -392,15 +392,11 @@ class _ArenaSettingsState extends State<ArenaSettings> {
         ),
         row(
           null,
-          'Настройки пинга',
-          'TCP рукопожатие до узла',
-          trailing: select('tcp', const {'tcp': 'TCP'}, null),
-        ),
-        row(
-          null,
-          'Пинг при обновлении',
-          'Автоматическая проверка пока не реализована',
-          trailing: toggle(false, null),
+          'Проверка TCP после обновления',
+          'Обновите одну подписку вручную и нажмите «Проверить TCP». '
+          'Проверяются только порты серверов при отключённом VPN.',
+          trailing: chevron(),
+          onTap: widget.onSubscriptions,
         ),
       ]),
       group('О приложении', [

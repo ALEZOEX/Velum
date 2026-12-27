@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'desktop_subscription_refresh.dart';
 import 'arena_icons.dart';
 import 'arena_orb.dart';
 import 'arena_traffic.dart';
@@ -222,6 +223,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: client,
     builder: (context, _) {
+      final owner = client;
+      final initialProvider = provider;
       final standalone = client.profiles
           .where((p) => p.subscriptionId == null)
           .toList();
@@ -384,8 +387,14 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                               client.updatingSubscriptions.contains(current.id)
                                   ? null
                                   : () => perform(
-                                      () =>
-                                          client.updateSubscription(current.id),
+                                      () => refreshDesktopSubscription(
+                                        context,
+                                        client,
+                                        current,
+                                        stillVisible: () =>
+                                            owner == client &&
+                                            provider == initialProvider,
+                                      ),
                                     ),
                               rotating: client.updatingSubscriptions.contains(
                                 current.id,

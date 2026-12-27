@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'desktop_subscription_refresh.dart';
 import 'arena_icons.dart';
 import 'rotating_refresh.dart';
 import 'server_transport.dart';
@@ -687,6 +688,8 @@ class _ArenaServersState extends State<ArenaServers> {
     Set<String> folded,
   ) {
     final colors = Theme.of(context).colorScheme;
+    final owner = client;
+    final initialFilter = subscriptionId;
     final matching = client.subscriptions.where((sub) => sub.id == group.$1);
     final sub = matching.isEmpty ? null : matching.first;
     final used = sub?.usedBytes;
@@ -773,7 +776,16 @@ class _ArenaServersState extends State<ArenaServers> {
                 'Обновить подписку',
                 client.updatingSubscriptions.contains(sub.id)
                     ? null
-                    : () => act(() => client.updateSubscription(sub.id)),
+                    : () => act(
+                        () => refreshDesktopSubscription(
+                          context,
+                          client,
+                          sub,
+                          stillVisible: () =>
+                              owner == client &&
+                              initialFilter == subscriptionId,
+                        ),
+                      ),
                 rotating: client.updatingSubscriptions.contains(sub.id),
               ),
               const SizedBox(width: 6),
