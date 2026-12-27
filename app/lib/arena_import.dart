@@ -9,7 +9,7 @@ import 'arena_icons.dart';
 import 'client.dart';
 import 'desktop_qr.dart';
 import 'import_preview.dart';
-import 'imports.dart' show maxImportBytes;
+import 'imports.dart' show maxImportBytes, unwrapImport;
 import 'mobile_qr_import.dart';
 import 'subscription_agent.dart';
 import 'wireguard.dart';
@@ -40,7 +40,7 @@ class _ArenaImportState extends State<ArenaImport> {
   String? wireGuard;
   String? userAgent;
   bool fromFile = false;
-  bool fullXray = false;
+  bool? fullXray;
 
   String draft = '';
   ImportPreview? preview;
@@ -77,7 +77,7 @@ class _ArenaImportState extends State<ArenaImport> {
       wireGuard = secret && !mobile ? value : null;
       userAgent = null;
       fromFile = file;
-      fullXray = false;
+      fullXray = null;
       draft = secret ? '' : value;
       preview = null;
     });
@@ -103,7 +103,15 @@ class _ArenaImportState extends State<ArenaImport> {
     } catch (_) {
       result = ImportPreview.invalid;
     }
-    if (mounted && draft == value) setState(() => preview = result);
+    if (!mounted || draft != value) return;
+    if (result.remote && !fromFile) {
+      final id = 'sub-${stableId(unwrapImport(value))}';
+      final saved = widget.client.subscriptions
+          .where((s) => s.id == id)
+          .firstOrNull;
+      fullXray ??= saved?.fullXray;
+    }
+    setState(() => preview = result);
   }
 
   bool busy = false;
@@ -277,7 +285,7 @@ class _ArenaImportState extends State<ArenaImport> {
           draft,
           title: title,
           userAgent: agent,
-          fullXray: fullXray ? true : null,
+          fullXray: fullXray,
         );
       }
       if (!mounted) return;
@@ -641,14 +649,14 @@ class _ArenaImportState extends State<ArenaImport> {
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                   title: const Text('Полный список Xray'),
-                  subtitle: fullXray
+                  subtitle: fullXray == true
                       ? const Text(
                           'Запрос с format=xray. Только серверы VLESS. '
                           'DNS и маршруты останутся вашими. '
                           'Автоподбор выполняет Velum.',
                         )
                       : null,
-                  value: fullXray,
+                  value: fullXray ?? false,
                   onChanged: busy
                       ? null
                       : (value) => setState(() => fullXray = value == true),

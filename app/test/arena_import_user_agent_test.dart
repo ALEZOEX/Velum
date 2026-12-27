@@ -11,6 +11,8 @@ final _field = find.byKey(const ValueKey('arena-import-user-agent'));
 
 class _Client extends Fake implements VelumClient {
   @override
+  final subscriptions = <Subscription>[];
+  @override
   bool get androidVpn => true;
   @override
   final profiles = <Profile>[];
