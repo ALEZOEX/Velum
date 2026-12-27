@@ -105,20 +105,20 @@ class HomeTests(unittest.TestCase):
                  [screen(lab.SECOND, 'Пинг') + [{'text': 'Автоподбор'}, {'text': 'Обновить'}]]]
         self.enterContext(patch.dict(lab.X, app_screens=Mock(side_effect=dumps)))
         empty, ready = ([], [], []), ([self.peer], [], [])
-        self.select.side_effect = [empty, ready, empty, ready, empty, empty]
+        self.select.side_effect = [empty, empty, ready, empty, ready, empty, empty]
 
         def tap(button):
             if button == 'Обновить':
                 server.steps.clear()
                 self.state = store()
-            elif button == 'Автоподбор':
+            elif button == 'Только TCP':
                 self.state['selected'] = 1
 
         with patch.object(lab, 'ui', side_effect=lambda first, *args, **kwargs: first), \
                 patch.object(lab, 'tap', side_effect=tap) as taps, patch('builtins.print') as output:
             lab.exercise(server, self.peer)
         self.assertEqual(taps.call_args_list,
-                         [call('Обновить'), call('Пинг'), call('Автоподбор'), call('Пинг')])
+                         [call('Обновить'), call('Пинг'), call('Автоподбор'), call('Только TCP'), call('Пинг')])
         self.assertEqual(self.peer.accept.call_count, 2)
         launch.assert_called_once_with(lab.SECOND)
         self.assertEqual(guard.call_args_list, [call(installed=True)] * 2)

@@ -67,11 +67,16 @@ Future<Map<String, dynamic>> _request(
   try {
     response = await _vpn.invokeMethod<String>(
       method,
-      method == 'endpointPing' ? null : jsonEncode(body ?? {}),
+      switch (method) {
+        'endpointPing' => null,
+        'proxyCheck' || 'cancelProxyCheck' => body,
+        _ => jsonEncode(body ?? {}),
+      },
     );
   } on PlatformException catch (error) {
-    if (method == 'endpointPing' && error.code == 'unsupported') {
-      throw UnsupportedError('endpointPing');
+    if ((method == 'endpointPing' || method == 'proxyCheck') &&
+        error.code == 'unsupported') {
+      throw UnsupportedError(method);
     }
     if (error.code == 'permission_denied') {
       throw const FormatException('Android не разрешил подключение VPN.');
@@ -95,8 +100,10 @@ Future<Map<String, dynamic>> _request(
   try {
     final data = jsonDecode(response ?? '');
     if (data is Map<String, dynamic>) {
-      if (method == 'endpointPing') {
+      if (method == 'endpointPing' || method == 'proxyCheck') {
         if (data.length == 1 && data['latencyMs'] is int) return data;
+      } else if (method == 'cancelProxyCheck') {
+        if (data.length == 1 && data['cancelled'] == true) return data;
       } else if (method == 'wireguard') {
         if (data.length == 1 && data['endpoint'] is String) return data;
       } else if (method == 'forgetWireGuard') {
@@ -110,6 +117,8 @@ Future<Map<String, dynamic>> _request(
           data['mode'] is String? &&
           data['error'] is String? &&
           data['activeProfile'] is String? &&
+          data['verified'] is bool? &&
+          data['latencyMs'] is int? &&
           (!data.containsKey('activeSource') ||
               (data['activeSource'] is String &&
                   _sourceMarker.hasMatch(data['activeSource'] as String))) &&

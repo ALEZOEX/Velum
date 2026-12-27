@@ -29,6 +29,8 @@ import 'xray_subscription.dart' show subscriptionTransportDigest;
 export 'models.dart';
 export 'system_proxy.dart';
 
+part 'android_proxy_check.dart';
+
 const defaultSettings = <String, dynamic>{
   'theme': 'system',
   'themeId': 'velum-acid-violet',
@@ -732,6 +734,7 @@ class VelumClient extends ChangeNotifier {
   int _proxyRevision = 0;
   int _daemonRevision = 0;
   int _connectionRevision = 0;
+  _AndroidCheck? _androidCheck;
   int _routeRevision = 0;
   int _preferenceRevision = 0;
   bool? _pendingProxyPreference;
@@ -3450,6 +3453,7 @@ class VelumClient extends ChangeNotifier {
     final snapshot = activeProfile;
     final originalExclusions = exclusions;
     if (androidVpn && busy) return _connectionWork;
+    _cancelCurrentCheck();
     final revision = ++_connectionRevision;
     _daemonRevision++;
     _vpnRequested = connect;
@@ -4037,6 +4041,7 @@ class VelumClient extends ChangeNotifier {
       _shutdownFuture ??= _shutdown(disconnectConsole);
 
   Future<void> _shutdown(bool disconnectConsole) async {
+    _cancelCurrentCheck();
     _closing = true;
     _forgetCatalog();
     final stopConsole =

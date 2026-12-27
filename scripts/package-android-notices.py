@@ -169,6 +169,7 @@ def collect(files, folder):
         'scripts/wireguard_compat.py',
         'scripts/dns_transport_compat.py',
         'modified/github.com/sagernet/sing-box@v1.12.12/dns/transport/udp.go',
+        'modified/github.com/sagernet/sing-box@v1.12.12/common/dialer/default.go',
         'modified/github.com/sagernet/sing-box@v1.12.12/transport/wireguard/endpoint.go',
         'daemon/wireguardprofile/profile.go',
         'daemon/wireguardprofile/desktop.go',
@@ -187,6 +188,8 @@ address before copying the new IP when switching address families.
 Velum modifies sing-box's dns/transport/udp.go so cancelling one DNS query
 keeps other queries on the shared UDP socket alive. Network reset and
 shutdown close the socket.
+Velum modifies sing-box's common/dialer/default.go so cancelling a proxy
+check interrupts a pending SOCKS, HTTP CONNECT or WebSocket upgrade handshake.
 Velum is independent of SagerNet and XTLS. See the sing-box LICENSE for
 the additional condition on names and association. Xray-core uses MPL 2.0.
 See docs/android-licenses.md for the pinned upstream links and local changes.

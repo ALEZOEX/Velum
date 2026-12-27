@@ -114,6 +114,29 @@ class MainActivity : FlutterActivity() {
                     "geodata/import" -> geoImport.request(call.arguments, result)
                     "status" -> result.success(VelumVpnService.status())
                     "logs" -> result.success(VelumVpnService.logs())
+                    "proxyCheck" -> {
+                        val source = this
+                        val request = ProxyCheckRequest.parse(call.arguments)
+                        if (request == null || pending != null || updates?.foreground != true ||
+                            UpdateInstaller.blocksConnect()) {
+                            result.error("unavailable", null, null)
+                        } else {
+                            VelumVpnService.proxyCheck(context, source, request) { ms, error ->
+                                if (channel === source) {
+                                    if (ms != null) result.success("{\"latencyMs\":$ms}")
+                                    else result.error(error, null, null)
+                                }
+                            }
+                        }
+                    }
+                    "cancelProxyCheck" -> {
+                        val id = ProxyCheckRequest.cancellation(call.arguments)
+                        if (id == null) result.error("unavailable", null, null)
+                        else {
+                            VelumVpnService.cancelCheck(this, id)
+                            result.success("{\"cancelled\":true}")
+                        }
+                    }
                     "endpointPing" -> if (call.arguments == null && pending == null) {
                         val source = this
                         VelumVpnService.endpointPing { latency, error ->
@@ -143,6 +166,7 @@ class MainActivity : FlutterActivity() {
                         VelumVpnService.disconnect(context, result)
                     }
                     "connect" -> {
+                        VelumVpnService.cancelCheck(this)
                         val body = call.arguments as? String
                         if (body.isNullOrBlank() || body.length > MAX_SESSION_CHARS || pending != null) {
                             result.error("vpn_error", "Проверьте профиль или дождитесь ответа Android.", null)
@@ -217,11 +241,13 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        channel?.let { VelumVpnService.cancelCheck(it) }
         updates?.foreground = false
         super.onPause()
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        channel?.let { VelumVpnService.cancelCheck(it) }
         updates?.close()
         updates = null
         cancelPermission()

@@ -6,10 +6,12 @@ import 'arena_icons.dart';
 import 'arena_orb.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
+import 'mobile_auto_check.dart';
 import 'mobile_probes.dart';
 import 'mobile_profile_qr.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_server_copy.dart';
+import 'mobile_source_labels.dart';
 import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
 import 'server_transport.dart';
@@ -22,6 +24,61 @@ typedef _Connection = ({String? protocol, String? transport});
 const _anyConnection = (protocol: null, transport: null);
 
 enum _Removal { once, hide }
+
+Map<String, int> _sourceCounts(VelumClient client) {
+  final counts = {for (final sub in client.subscriptions) sub.id: 0};
+  for (final profile in client.profiles) {
+    final id = profile.subscriptionId;
+    if (id != null && counts.containsKey(id)) counts[id] = counts[id]! + 1;
+  }
+  return counts;
+}
+
+enum _SourcePage { servers, subscription }
+
+// Both directions leave the caller mounted. Only an explicit selection or
+// import should unwind the stack and hand control back to the home screen.
+Future<bool?> _openSourcePage(
+  BuildContext context,
+  VelumClient client,
+  String id,
+  _SourcePage page,
+) {
+  FocusScope.of(context).unfocus();
+  return Navigator.of(context).push<bool>(
+    MaterialPageRoute(
+      builder: (context) {
+        void selected() => Navigator.pop(context, true);
+        void onImport() => Navigator.pop(context, false);
+
+        return Scaffold(
+          appBar: AppBar(
+            title: Text(page == _SourcePage.servers ? 'Серверы' : 'Подписка'),
+          ),
+          body: SafeArea(
+            child: ListenableBuilder(
+              listenable: client,
+              builder: (_, _) => switch (page) {
+                _SourcePage.servers => MobileServers(
+                  client: client,
+                  initialSubscriptionId: id,
+                  onSelected: selected,
+                  onImport: onImport,
+                ),
+                _SourcePage.subscription => MobileSubscriptions(
+                  client: client,
+                  sourceId: id,
+                  onSelected: selected,
+                  onImport: onImport,
+                ),
+              },
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
 
 class MobileServers extends StatefulWidget {
   const MobileServers({
@@ -57,7 +114,8 @@ class _MobileServersState extends State<MobileServers> {
   bool favorites = false;
   bool choosing = false;
   Subscription? autoSource;
-  Object? autoRequest;
+  MobileAutoCheck? autoRequest;
+  bool asking = false;
   String sort = 'name';
   String? subscriptionId;
 
@@ -132,6 +190,7 @@ class _MobileServersState extends State<MobileServers> {
   void didUpdateWidget(MobileServers oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (client != oldWidget.client) {
+      autoRequest?.cancel();
       autoSource = null;
       autoRequest = null;
       probes
@@ -284,12 +343,12 @@ class _MobileServersState extends State<MobileServers> {
 
   @override
   void dispose() {
+    probes.removeListener(update);
+    autoRequest?.cancel();
     search.dispose();
     scroll.dispose();
     lifecycle.dispose();
-    probes
-      ..removeListener(update)
-      ..dispose();
+    probes.dispose();
     super.dispose();
   }
 
@@ -493,7 +552,7 @@ class _MobileServersState extends State<MobileServers> {
 
   List<Profile> autoTargets(Subscription source) => client
       .providerAutoCandidates(source)
-      .where((p) => p.subscriptionId == source.id && p.tcpProbeSupported)
+      .where((p) => p.subscriptionId == source.id && !p.wireGuard)
       .toList();
 
   bool canMeasure(Subscription source) =>
@@ -503,19 +562,25 @@ class _MobileServersState extends State<MobileServers> {
 
   void cancelAuto() {
     if (autoRequest == null) return;
-    autoRequest = null;
-    autoSource = null;
-    probes.cancel();
+    final request = autoRequest;
+    setState(() {
+      autoRequest = null;
+      autoSource = null;
+    });
+    request?.cancel();
   }
 
   Future<void> chooseAuto(Subscription source, List<Profile> targets) async {
     final owner = client;
     final original = owner.profiles.elementAtOrNull(owner.selected);
-    if (original == null || choosing || autoRequest != null || probes.running) {
+    if (original == null ||
+        asking ||
+        choosing ||
+        autoRequest != null ||
+        probes.running) {
       return;
     }
     final session = owner.diagnosticSession;
-    final request = Object();
     bool valid() =>
         mounted &&
         client == owner &&
@@ -526,30 +591,48 @@ class _MobileServersState extends State<MobileServers> {
         listEquals(targets, autoTargets(source));
     if (!valid()) return;
 
+    asking = true;
+    final mode = await chooseMobileCheck(
+      context,
+      tcp: probes.count(targets) > 0,
+      https: true,
+    );
+    asking = false;
+    if (mode == null || !valid()) return;
+    final request = MobileAutoCheck(probes, targets, original, mode);
     // Invalidate queued writes as well as sockets. A cancelled worker can
     // finish after the next tap on this same subscription.
     void changed() {
       if (autoRequest == request && !valid()) cancelAuto();
     }
 
-    autoRequest = request;
-    autoSource = source;
+    setState(() {
+      autoRequest = request;
+      autoSource = source;
+    });
     owner.addListener(changed);
+    final ({Profile profile, String label})? choice;
     try {
-      await probes.start(targets);
+      choice = await request.measure(() => setState(() {}));
     } finally {
       owner.removeListener(changed);
     }
     if (!mounted || autoRequest != request) return;
     if (!valid()) return cancelAuto();
-    final best = probes.best(targets);
-    if (best == null) {
+    if (choice == null) {
       cancelAuto();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Ни один сервер не ответил по TCP')),
+        SnackBar(
+          content: Text(
+            mode == MobileCheckMode.https
+                ? request.failure
+                : 'Ни один сервер не ответил по TCP',
+          ),
+        ),
       );
       return;
     }
+    final best = choice.profile;
     var applied = best == original;
     if (!applied) {
       setState(() => choosing = true);
@@ -564,11 +647,17 @@ class _MobileServersState extends State<MobileServers> {
       setState(() => choosing = false);
     }
     if (autoRequest != request) return;
-    autoRequest = null;
-    autoSource = null;
+    setState(() {
+      autoRequest = null;
+      autoSource = null;
+    });
     if (applied &&
         owner.profiles.elementAtOrNull(owner.selected) == best &&
         probes.allowed) {
+      if (mode == MobileCheckMode.https) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(choice.label)));
+      }
       finishSelection(best);
     }
   }
@@ -581,7 +670,7 @@ class _MobileServersState extends State<MobileServers> {
               autoRequest == null &&
               !probes.running &&
               canMeasure(source);
-    final title = MobileSubscriptions._title(source);
+    final title = mobileSourceTitle(source);
     final name = client.subscriptions.length == 1
         ? title
         : '№${client.subscriptions.indexOf(source) + 1} $title';
@@ -605,20 +694,24 @@ class _MobileServersState extends State<MobileServers> {
               ),
               if (active && choosing)
                 const Text('Сохранение выбора…')
+              else if (active && autoRequest?.progress != null)
+                Text('Стоп · ${autoRequest!.progress}')
               else if (active) ...[
                 probeProgress(
                   () => Text('Стоп · ${probes.completed}/${probes.total}'),
                 ),
                 probeProgress(
                   () => LinearProgressIndicator(
-                    value: probes.completed / probes.total,
+                    value: probes.total == 0
+                        ? 0
+                        : probes.completed / probes.total,
                   ),
                 ),
               ] else
                 Text(
                   client.running
-                      ? 'Отключите VPN для замера TCP'
-                      : 'Выбрать по минимальной задержке TCP',
+                      ? 'Отключите VPN для автоподбора'
+                      : 'Выбрать по HTTPS или TCP',
                 ),
             ],
           ),
@@ -718,7 +811,27 @@ class _MobileServersState extends State<MobileServers> {
     );
   }
 
+  Future<void> openSource(String id) async {
+    final owner = client;
+    final selected = await _openSourcePage(
+      context,
+      owner,
+      id,
+      _SourcePage.subscription,
+    );
+    if (!mounted || owner != client || selected == null) return;
+    if (selected) {
+      widget.onSelected();
+    } else {
+      widget.onImport();
+    }
+  }
+
   Future<void> edit(Profile profile, String action) async {
+    if (action == 'source') {
+      await openSource(profile.subscriptionId!);
+      return;
+    }
     if (action == 'personalCopy') {
       FocusScope.of(context).unfocus();
       await showMobileServerCopy(context, client, profile);
@@ -774,6 +887,15 @@ class _MobileServersState extends State<MobileServers> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.initialSubscriptionId != null &&
+        subscriptionId == widget.initialSubscriptionId &&
+        !client.subscriptions.any((s) => s.id == subscriptionId)) {
+      return _EmptyList(
+        title: 'Подписка удалена',
+        action: 'Назад',
+        onImport: () => Navigator.pop(context),
+      );
+    }
     if (client.profiles.isEmpty) {
       return _EmptyList(
         title: 'Нет серверов',
@@ -795,17 +917,9 @@ class _MobileServersState extends State<MobileServers> {
         MediaQuery.viewInsetsOf(context).bottom > 0;
     final active = filter != _anyConnection;
     final filtered = needle.isNotEmpty || favorites || source != null || active;
-    // Keep duplicate labels distinguishable even when a search narrows
-    // them to one row. Number by import order, independent of sorting.
-    final namesSeen = <String>{};
-    final repeatedNames = <String>{};
-    for (final profile in client.profiles) {
-      if (!namesSeen.add(profile.name)) repeatedNames.add(profile.name);
-    }
-    final numbers = <Profile, int>{
-      for (final (index, profile) in client.profiles.indexed)
-        if (repeatedNames.contains(profile.name)) profile: index + 1,
-    };
+    final numbers = duplicateProfileNumbers(client.profiles);
+    final names = mobileSourceLabels(client.subscriptions);
+    final counts = _sourceCounts(client);
     final profiles = client.filteredProfiles(
       favoritesOnly: favorites,
       sort: sort == 'tcp' ? 'original' : sort,
@@ -815,7 +929,11 @@ class _MobileServersState extends State<MobileServers> {
       final terms = needle.split(RegExp(r'\s+'));
       profiles.removeWhere((profile) {
         final label = searchIndex[profile] ??= searchLabel(profile);
-        return !terms.every(label.contains);
+        return !terms.every(
+          (term) =>
+              label.contains(term) ||
+              numbers.containsKey(profile) && term == '№${numbers[profile]}',
+        );
       });
     }
     final candidates = active ? profiles.toList() : profiles;
@@ -827,10 +945,6 @@ class _MobileServersState extends State<MobileServers> {
       for (final profile in profiles) {
         (groups[profile.subscriptionId] ??= []).add(profile);
       }
-      final names = {
-        for (final sub in client.subscriptions)
-          sub.id: MobileSubscriptions._title(sub),
-      };
       profiles.clear();
       for (final group in groups.entries) {
         final title = group.key == null
@@ -841,6 +955,7 @@ class _MobileServersState extends State<MobileServers> {
       }
     }
     return CustomScrollView(
+      key: tabKey == null ? null : PageStorageKey((client, MobileServers)),
       controller: scroll,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
@@ -853,6 +968,7 @@ class _MobileServersState extends State<MobileServers> {
                 children: [
                   Expanded(
                     child: TextField(
+                      key: const PageStorageKey('server-search'),
                       controller: search,
                       autocorrect: false,
                       enableSuggestions: false,
@@ -950,10 +1066,27 @@ class _MobileServersState extends State<MobileServers> {
                     for (final sub in client.subscriptions)
                       DropdownMenuItem(
                         value: sub.id,
-                        child: Text(
-                          MobileSubscriptions._title(sub),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                names[sub.id]!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              child: Text(
+                                '${counts[sub.id]!}',
+                                semanticsLabel:
+                                    'Всего серверов ${counts[sub.id]!}',
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                   ],
@@ -1126,6 +1259,11 @@ class _MobileServersState extends State<MobileServers> {
                                   value: 'details',
                                   child: Text('Параметры сервера'),
                                 ),
+                                if (names.containsKey(profile.subscriptionId))
+                                  const PopupMenuItem(
+                                    value: 'source',
+                                    child: Text('Открыть подписку'),
+                                  ),
                                 if (VlessCopy.fromSubscription(profile) != null)
                                   const PopupMenuItem(
                                     value: 'personalCopy',
@@ -1133,7 +1271,10 @@ class _MobileServersState extends State<MobileServers> {
                                   ),
                                 if (profile.tcpProbeSupported)
                                   PopupMenuItem(
-                                    enabled: probes.allowed && !probes.running,
+                                    enabled:
+                                        autoRequest == null &&
+                                        probes.allowed &&
+                                        !probes.running,
                                     onTap: () {
                                       if (mounted) probes.start([profile]);
                                     },
@@ -1185,15 +1326,12 @@ class MobileSubscriptions extends StatefulWidget {
     required this.client,
     required this.onImport,
     this.onSelected,
+    this.sourceId,
   });
   final VelumClient client;
   final VoidCallback onImport;
   final VoidCallback? onSelected;
-
-  // Old installations may contain arbitrary text in error and title fields.
-  // Never echo a subscription URL, authorization header or raw exception.
-  static String _title(Subscription sub) =>
-      sensitiveSubscriptionText(sub.title) ? 'Подписка' : sub.title;
+  final String? sourceId;
 
   @override
   State<MobileSubscriptions> createState() => _MobileSubscriptionsState();
@@ -1204,6 +1342,16 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   final _search = TextEditingController();
   final _scroll = ScrollController();
   bool _retrying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.sourceId == null && client.subscriptions.isNotEmpty) {
+      final saved = PageStorage.maybeOf(context)
+          ?.readState(context, identifier: (client, MobileSubscriptions));
+      if (saved is String) _search.text = saved;
+    }
+  }
 
   @override
   void didUpdateWidget(MobileSubscriptions oldWidget) {
@@ -1225,6 +1373,11 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     setState(() {
       if (clear) _search.clear();
     });
+    PageStorage.maybeOf(context)?.writeState(
+      context,
+      _search.text,
+      identifier: (client, MobileSubscriptions),
+    );
     if (_scroll.hasClients && _scroll.offset != 0) _scroll.jumpTo(0);
   }
 
@@ -1405,7 +1558,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
 
   Future<void> _options(BuildContext context, Subscription sub) async {
     final form = GlobalKey<FormState>();
-    var name = MobileSubscriptions._title(sub);
+    var name = mobileSourceTitle(sub);
     var minutes = '${sub.intervalMinutes}';
     final initialAgent = sensitiveSubscriptionText(sub.userAgent)
         ? ''
@@ -1446,7 +1599,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
               return;
             }
             final interval = int.parse(minutes.trim());
-            if (name.trim() == MobileSubscriptions._title(sub) &&
+            if (name.trim() == mobileSourceTitle(sub) &&
                 interval == sub.intervalMinutes &&
                 agent == initialAgent) {
               Navigator.pop(context);
@@ -1459,7 +1612,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
             try {
               await client.configureSubscription(
                 sub.id,
-                title: name.trim() == MobileSubscriptions._title(sub)
+                title: name.trim() == mobileSourceTitle(sub)
                     ? null
                     : name.trim(),
                 intervalMinutes: interval == sub.intervalMinutes
@@ -1584,10 +1737,11 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   Future<void> remove(BuildContext context, Subscription sub) async {
     final confirmed = await confirmRemoval(
       context,
-      'Удалить подписку «${MobileSubscriptions._title(sub)}» и все её серверы?',
+      'Удалить подписку «${mobileSourceTitle(sub)}» и все её серверы?',
     );
     if (!context.mounted ||
         !confirmed ||
+        !client.subscriptions.contains(sub) ||
         client.profileSelectionLocked ||
         isActive(sub)) {
       return;
@@ -1597,6 +1751,14 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
 
   @override
   Widget build(BuildContext context) {
+    final id = widget.sourceId;
+    if (id != null && !client.subscriptions.any((s) => s.id == id)) {
+      return _EmptyList(
+        title: 'Подписка удалена',
+        action: 'Назад к серверам',
+        onImport: () => Navigator.pop(context),
+      );
+    }
     if (client.subscriptions.isEmpty) {
       return _EmptyList(
         title: 'Нет подписок',
@@ -1607,31 +1769,29 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     final colors = Theme.of(context).colorScheme;
     final all = client.subscriptions;
     final query = _search.text.trim().toLowerCase();
-    final rows = query.isEmpty
-        ? all.toList()
-        : all
-              .where(
-                (s) =>
-                    MobileSubscriptions._title(s).toLowerCase().contains(query),
-              )
-              .toList();
-    final counts = {for (final sub in all) sub.id: 0};
-    for (final profile in client.profiles) {
-      final id = profile.subscriptionId;
-      if (id != null && counts.containsKey(id)) counts[id] = counts[id]! + 1;
-    }
+    final names = mobileSourceLabels(all);
+    final rows = all
+        .where(
+          (s) => id != null
+              ? s.id == id
+              : names[s.id]!.toLowerCase().contains(query),
+        )
+        .toList();
+    final counts = _sourceCounts(client);
     final now = DateTime.now();
     return CustomScrollView(
+      key: id == null ? PageStorageKey((client, MobileSubscriptions)) : null,
       controller: _scroll,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
-        if (all.length > 1 || _search.text.isNotEmpty) ...[
+        if (id == null && (all.length > 1 || _search.text.isNotEmpty)) ...[
           PinnedHeaderSliver(
             child: ColoredBox(
               color: colors.surface,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
                 child: TextField(
+                  key: const PageStorageKey('subscription-search'),
                   controller: _search,
                   autocorrect: false,
                   enableSuggestions: false,
@@ -1665,7 +1825,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         ],
         SliverPadding(
           padding: const EdgeInsets.all(12),
-          sliver: _cards(context, rows, counts, now),
+          sliver: _cards(context, rows, counts, names, now),
         ),
       ],
     );
@@ -1748,25 +1908,12 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   }
 
   Future<void> _showServers(Subscription sub) async {
-    FocusScope.of(context).unfocus();
     final source = client;
-    final selected = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (context) => Scaffold(
-          appBar: AppBar(title: const Text('Серверы')),
-          body: SafeArea(
-            child: ListenableBuilder(
-              listenable: source,
-              builder: (_, _) => MobileServers(
-                client: source,
-                initialSubscriptionId: sub.id,
-                onSelected: () => Navigator.pop(context, true),
-                onImport: () => Navigator.pop(context, false),
-              ),
-            ),
-          ),
-        ),
-      ),
+    final selected = await _openSourcePage(
+      context,
+      source,
+      sub.id,
+      _SourcePage.servers,
     );
     if (!mounted || source != client || selected == null) return;
     if (selected) {
@@ -1780,6 +1927,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     BuildContext context,
     List<Subscription> rows,
     Map<String, int> counts,
+    Map<String, String> names,
     DateTime now,
   ) {
     final colors = Theme.of(context).colorScheme;
@@ -1811,7 +1959,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            MobileSubscriptions._title(sub),
+                            names[sub.id]!,
                             style: Theme.of(context).textTheme.titleMedium
                                 ?.copyWith(fontWeight: FontWeight.bold),
                           ),
@@ -1944,8 +2092,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                         : 'До ${arenaDate(expires)}',
                     style: expired ? TextStyle(color: colors.error) : null,
                   ),
-                if (sub.fullXray)
-                  const Text('Источник · полный список Xray'),
+                if (sub.fullXray) const Text('Источник · полный список Xray'),
                 if (_importResult(sub) case final result?) ...[
                   const SizedBox(height: 8),
                   if (sub.error.isNotEmpty ||
@@ -1975,6 +2122,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                         ),
                 ),
                 ExpansionTile(
+                  key: PageStorageKey(sub.id),
                   tilePadding: EdgeInsets.zero,
                   expandedCrossAxisAlignment: CrossAxisAlignment.start,
                   childrenPadding: const EdgeInsets.only(bottom: 12),

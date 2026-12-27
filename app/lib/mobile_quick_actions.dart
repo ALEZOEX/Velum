@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'arena_icons.dart';
 import 'client.dart';
+import 'mobile_auto_check.dart';
 import 'mobile_probes.dart';
 import 'subscription_agent.dart';
 import 'subscription_review_dialog.dart';
@@ -38,9 +39,28 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
   Iterable<Profile> group(Profile profile) =>
       client.profiles.where((p) => p.subscriptionId == profile.subscriptionId);
 
+  List<Profile> autoTargets(Profile profile) {
+    final sub = source;
+    if (sub != null) {
+      final members = client.providerAutoCandidates(sub);
+      if (members.isNotEmpty || sub.autoTransports.isNotEmpty) {
+        return members.where((p) => p.subscriptionId == sub.id).toList();
+      }
+    }
+    return group(profile).toList();
+  }
+
   late final MobileProbes probes;
   late final AppLifecycleListener lifecycle;
-  ({Profile profile, List<Profile> targets, bool auto})? run;
+  ({
+    Profile profile,
+    List<Profile> targets,
+    MobileAutoCheck? auto,
+    (int, int) session,
+  })?
+  run;
+  bool asking = false;
+  bool checkingHttps = false;
   Timer? doubleTap;
   bool saving = false;
   bool refreshing = false;
@@ -60,7 +80,8 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
   bool get updating =>
       refreshing ||
       client.updatingSubscriptions.contains(current?.subscriptionId);
-  bool get busy => updating || saving || run != null || activeRequest != null;
+  bool get busy =>
+      asking || updating || saving || run != null || activeRequest != null;
   bool get canRefresh =>
       !busy &&
       !client.profileSelectionLocked &&
@@ -88,11 +109,9 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
         (!probes.allowed ||
             updating ||
             current != pending.profile ||
-            pending.auto &&
-                !listEquals(
-                  pending.targets,
-                  group(pending.profile).toList(),
-                ))) {
+            pending.session != client.diagnosticSession ||
+            pending.auto != null &&
+                !listEquals(pending.targets, autoTargets(pending.profile)))) {
       cancel();
     }
     final session = resultSession;
@@ -103,17 +122,27 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       subject = null;
       result = null;
       resultSession = null;
-      activeRequest = null;
+      stopActive();
     }
+  }
+
+  void stopActive() {
+    final request = activeRequest;
+    activeRequest = null;
+    if (request != null && checkingHttps) {
+      client.cancelAndroidProxyCheck(request);
+    }
+    checkingHttps = false;
   }
 
   void cancel() {
     if (run == null && activeRequest == null) return;
     doubleTap?.cancel();
+    run?.auto?.cancel();
     probes.cancel();
     setState(() {
       run = null;
-      activeRequest = null;
+      stopActive();
     });
   }
 
@@ -122,21 +151,24 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     doubleTap?.cancel();
     lifecycle.dispose();
     client.removeListener(changed);
+    stopActive();
+    run?.auto?.cancel();
     probes.dispose();
     super.dispose();
   }
 
-  Future<void> pingActive() async {
+  Future<void> measureActive({bool https = false}) async {
     final profile = current;
     if (busy ||
         profile == null ||
         !activeEndpoint ||
-        !profile.tcpProbeSupported) {
+        (https ? profile.wireGuard : !profile.tcpProbeSupported)) {
       return;
     }
     final request = Object();
     setState(() {
       activeRequest = request;
+      checkingHttps = https;
       resultSession = client.diagnosticSession;
       subject = profile;
       updateResult = false;
@@ -144,16 +176,30 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     });
     String text;
     try {
-      final ms = await client.pingActiveAndroidEndpoint();
-      text = ms == null
-          ? 'Не удалось измерить TCP до сервера'
-          : 'Пинг TCP · $ms мс';
+      if (https) {
+        final ms = await client.checkAndroidProxy(owner: request);
+        text = ms == null
+            ? 'HTTPS не прошёл · проверьте сервер'
+            : 'HTTPS · $ms мс';
+      } else {
+        final ms = await client.pingActiveAndroidEndpoint();
+        text = ms == null
+            ? 'Не удалось измерить TCP до сервера'
+            : 'Пинг TCP · $ms мс';
+      }
     } on UnsupportedError {
-      text = 'Пинг TCP недоступен для этого подключения';
+      text = https
+          ? 'HTTPS недоступен для этого подключения'
+          : 'Пинг TCP недоступен для этого подключения';
+    } catch (_) {
+      text = https
+          ? 'HTTPS не прошёл · повторите проверку'
+          : 'Не удалось измерить TCP до сервера';
     }
     if (!mounted || activeRequest != request) return;
     setState(() {
       activeRequest = null;
+      checkingHttps = false;
       if (activeEndpoint &&
           current == profile &&
           resultSession == client.diagnosticSession) {
@@ -166,39 +212,62 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     final profile = current;
     if (busy || profile == null || !probes.allowed) return;
     if (auto && doubleTap?.isActive == true) return;
-    final targets = auto ? group(profile).toList() : [profile];
-    updateResult = false;
-    resultSession = null;
-    if (probes.count(targets) == 0) {
-      setState(() {
-        subject = profile;
-        result = 'Нет серверов для проверки TCP';
-      });
-      return;
+    final session = client.diagnosticSession;
+    final targets = auto ? autoTargets(profile) : [profile];
+    bool valid() =>
+        mounted &&
+        session == client.diagnosticSession &&
+        current == profile &&
+        probes.allowed &&
+        !updating &&
+        (!auto || listEquals(targets, autoTargets(profile)));
+    final MobileAutoCheck? batch;
+    if (auto) {
+      asking = true;
+      final mode = await chooseMobileCheck(
+        context,
+        tcp: probes.count(targets) > 0,
+        https: targets.any((p) => !p.wireGuard),
+      );
+      asking = false;
+      if (!mounted) return;
+      setState(() {});
+      if (mode == null || !valid()) return;
+      batch = MobileAutoCheck(probes, targets, profile, mode);
+      doubleTap = Timer(kDoubleTapTimeout, () => doubleTap = null);
+    } else {
+      batch = null;
     }
-    // A very fast local TCP success can finish between two taps.
-    if (auto) doubleTap = Timer(kDoubleTapTimeout, () => doubleTap = null);
     setState(() {
-      run = (profile: profile, targets: targets, auto: auto);
+      subject = profile;
+      updateResult = false;
+      resultSession = null;
+      run = (profile: profile, targets: targets, auto: batch, session: session);
       result = null;
     });
-    await probes.start(targets);
-    // Cancelled workers can finish after the next tap on the same profile.
-    if (!mounted || run?.targets != targets) return;
-    changed();
-    if (run == null) return;
-    final best = probes.best(targets);
-    run = null;
-    subject = profile;
-    if (!auto || best == null) {
+    if (batch == null) {
+      await probes.start(targets);
+      if (!mounted || run?.targets != targets) return;
       setState(() {
-        result = auto
-            ? 'Нет доступных серверов TCP'
-            : 'Пинг ${probes.label(profile)}';
+        run = null;
+        if (valid()) result = 'Пинг ${probes.label(profile)}';
       });
       return;
     }
-    final label = probes.label(best);
+    final choice = await batch.measure(() => setState(() {}));
+    if (!mounted || run?.targets != targets) return;
+    if (!valid()) return cancel();
+    if (choice == null) {
+      final failure = batch.mode == MobileCheckMode.https
+          ? batch.failure
+          : 'Нет доступных серверов TCP';
+      setState(() {
+        run = null;
+        result = failure;
+      });
+      return;
+    }
+    final best = choice.profile;
     if (best != profile) {
       setState(() => saving = true);
       try {
@@ -206,20 +275,26 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
         final applied = await client.selectAutomatic(
           profile,
           best,
-          allowed: () => mounted && probes.allowed && !updating,
+          allowed: () => run?.targets == targets && valid(),
         );
         if (!applied) return;
       } catch (_) {
         if (mounted) setState(() => result = 'Не удалось сохранить выбор');
         return;
       } finally {
-        if (mounted) setState(() => saving = false);
+        if (mounted) {
+          setState(() {
+            saving = false;
+            run = null;
+          });
+        }
       }
     }
     if (!mounted || current != best || !probes.allowed) return;
     setState(() {
       subject = best;
-      result = 'Выбран лучший · $label';
+      run = null;
+      result = choice.label;
     });
   }
 
@@ -291,6 +366,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     final message = switch (client.state) {
       _ when saving => 'Сохраняем выбор…',
       _ when updating => 'Обновляем подписку…',
+      _ when checkingHttps => null,
       _ when activeRequest != null => 'Измеряем TCP до сервера…',
       _ when run != null => null,
       'offline' => 'Дождитесь проверки статуса VPN',
@@ -307,8 +383,8 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     };
 
     final explanation = profile.subscriptionId == null
-        ? 'Автоподбор по задержке TCP среди добавленных вручную серверов'
-        : 'Автоподбор по задержке TCP в текущей подписке';
+        ? 'Автоподбор по HTTPS или TCP среди добавленных вручную серверов'
+        : 'Автоподбор по HTTPS или TCP в текущей подписке';
 
     Widget action(String label, String icon, VoidCallback? onTap) => TextButton(
       onPressed: onTap,
@@ -342,31 +418,46 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                 'Пинг',
                 'Activity',
                 !busy && activeEndpoint && profile.tcpProbeSupported
-                    ? pingActive
+                    ? measureActive
                     : canMeasure && profile.tcpProbeSupported
                     ? () => measure(auto: false)
                     : null,
               ),
-              Tooltip(
-                message: explanation,
-                child: action(
-                  'Автоподбор',
-                  'Sparkles',
-                  canMeasure ? () => measure(auto: true) : null,
+              if (activeEndpoint && !profile.wireGuard)
+                action(
+                  'Проверить HTTPS',
+                  'Shield',
+                  !busy ? () => measureActive(https: true) : null,
+                )
+              else
+                Tooltip(
+                  message: explanation,
+                  child: action(
+                    'Автоподбор',
+                    'Sparkles',
+                    canMeasure ? () => measure(auto: true) : null,
+                  ),
                 ),
-              ),
               if (source != null)
                 action('Обновить', 'RefreshCw', canRefresh ? refresh : null),
             ],
           ),
-          if (run != null)
+          if (checkingHttps)
+            TextButton.icon(
+              onPressed: cancel,
+              icon: const Icon(Icons.close, size: 18),
+              label: const Text('Отмена · Проверяем HTTPS…'),
+            )
+          else if (run != null && !saving)
             ListenableBuilder(
               listenable: probes,
               builder: (_, _) => TextButton.icon(
                 onPressed: cancel,
                 icon: const Icon(Icons.close, size: 18),
                 label: Text(
-                  'Отмена · TCP ${probes.completed} из ${probes.total}',
+                  run?.auto?.progress == null
+                      ? 'Отмена · TCP ${probes.completed} из ${probes.total}'
+                      : 'Отмена · ${run?.auto?.progress}',
                 ),
               ),
             )
@@ -381,6 +472,12 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
+            ),
+          if (activeEndpoint && !profile.wireGuard && !busy)
+            Text(
+              'Запрос к example.com расходует трафик',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           if (source case final sub?
               when updateResult && result != null && !busy)

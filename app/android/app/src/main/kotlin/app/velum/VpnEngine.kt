@@ -23,10 +23,30 @@ internal object VpnEngine {
     external fun wireGuardEndpoint(config: ByteArray): String
     external fun endpoint(request: ByteArray): String
     external fun prepare(request: ByteArray, ip: String, link: String, index: Int, mtu: Int): Boolean
+    external fun checkActive(id: Long): Int
+    external fun checkCandidate(id: Long, request: ByteArray, ip: String, link: String, index: Int, mtu: Int): Int
+    external fun stopCheck(id: Long)
     external fun closeActive()
     external fun start(fd: Int): Boolean
     external fun routes(): String?
     external fun close(all: Boolean)
+
+    // A disconnected probe must never borrow the live VPN socket protector.
+    // Only the serial service worker publishes or withdraws this binding.
+    class ProbeLink(val number: Long, val network: Network, val current: () -> Boolean)
+    @Volatile var probeLink: ProbeLink? = null
+
+    @JvmStatic
+    fun bindProbeSocket(number: Long, fd: Int): Boolean {
+        val link = probeLink ?: return false
+        return try {
+            if (link.number != number || !link.current()) return false
+            ParcelFileDescriptor.fromFd(fd).use { link.network.bindSocket(it.fileDescriptor) }
+            link === probeLink && link.current()
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     @JvmStatic
     fun protectSocket(fd: Int): Boolean = route.protect { target ->

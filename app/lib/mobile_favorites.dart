@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'client.dart';
 import 'mobile_probes.dart';
 import 'mobile_profile_info.dart';
+import 'mobile_source_labels.dart';
 
 Future<Profile?> showFavoriteServers(BuildContext context, VelumClient client) {
   var byLatency = false;
@@ -21,6 +22,8 @@ Future<Profile?> showFavoriteServers(BuildContext context, VelumClient client) {
         builder: (context, setState) => ListenableBuilder(
           listenable: client,
           builder: (context, _) {
+            final numbers = duplicateProfileNumbers(client.profiles);
+            final names = mobileSourceLabels(client.subscriptions);
             final current =
                 client.profiles.isEmpty || client.activeProfileMismatch
                 ? null
@@ -83,7 +86,22 @@ Future<Profile?> showFavoriteServers(BuildContext context, VelumClient client) {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  subtitle: QuickServerInfo(client: client, profile: profile),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (numbers[profile] case final number?)
+                        Text(
+                          [
+                            '№$number',
+                            ?names[profile.subscriptionId],
+                          ].join(' · '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium,
+                        ),
+                      QuickServerInfo(client: client, profile: profile),
+                    ],
+                  ),
                   trailing: IconButton(
                     tooltip: 'Параметры сервера',
                     style: IconButton.styleFrom(
