@@ -973,6 +973,7 @@ class _ArenaRoutingState extends State<ArenaRouting> {
 
   Widget sessionCard() {
     final mismatch = client.activeProfileMismatch;
+    final unconfirmed = client.subscriptionRoutingUnconfirmed;
     final id = client.profiles.elementAtOrNull(client.selected)?.subscriptionId;
     final source = client.subscriptions
         .where((s) => s.id == id && s.approvedRouting != null)
@@ -982,12 +983,16 @@ class _ArenaRoutingState extends State<ArenaRouting> {
       child: ListTile(
         leading: const Icon(Icons.alt_route_rounded),
         title: Text(
-          mismatch
+          unconfirmed
+              ? 'Служба не подтвердила правила подписки'
+              : mismatch
               ? 'Подключён другой сервер'
               : 'Действуют правила подписки',
         ),
         subtitle: Text(
-          mismatch
+          unconfirmed
+              ? 'Сервер совпадает, но правила могли измениться. Отключите VPN и проверьте настройки подписки.'
+              : mismatch
               ? 'Правила выбранного сервера могут отличаться от действующих. Для смены профиля отключитесь.'
               : 'Чтобы вернуть общий профиль, отключитесь и откройте правила в настройках подписки.',
         ),

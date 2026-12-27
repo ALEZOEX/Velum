@@ -6,6 +6,7 @@ import 'package:velum/arena_routing.dart';
 import 'package:velum/client.dart';
 import 'package:velum/main.dart';
 import 'package:velum/route_profiles.dart';
+import 'package:velum/subscription_routing.dart';
 
 const _policy = RouteProfile('Xray', 'rules', [
   {'type': 'domain', 'value': 'example.invalid', 'action': 'direct'},
@@ -30,11 +31,13 @@ class _Client extends VelumClient {
     profiles.add(_server);
     subscriptions.add(_source);
     state = 'disconnected';
+    status = {
+      'profileSourceSupported': true,
+      'activeRuleDigest': '',
+      'connectionPending': false,
+    };
   }
 
-  @override
-  bool get usingSubscriptionRouting => running && confirmed;
-  bool confirmed = false;
   final choices = <(String, bool)>[];
 
   @override
@@ -61,6 +64,29 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('a retry or legacy service cannot accept proposed rules', (
+    tester,
+  ) async {
+    final client = _Client()..status['connectionPending'] = true;
+    addTearDown(client.dispose);
+    await tester.pumpWidget(VelumApp(client: client, initialize: false));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.byTooltip('Настройки подписки'));
+    await _tap(tester, find.text('Управление подпиской'));
+    await _tap(tester, find.text('Правила подписки'));
+    final button = find.widgetWithText(FilledButton, 'Принять правила');
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    client.status = {};
+    client.update();
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('нужна обновлённая служба Velum'),
+      findsOneWidget,
+    );
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    expect(client.choices, isEmpty);
+  });
+
   testWidgets('desktop management keeps the source review available', (
     tester,
   ) async {
@@ -94,10 +120,6 @@ void main() {
       ..state = 'running'
       ..status = {'activeProfile': _server.fingerprint};
     addTearDown(client.dispose);
-    client.subscriptions[0] = _source.copyWith(
-      replaceApproval: true,
-      approvedRouting: _policy,
-    );
     client.settings['routeProfiles'] = [_policy.toJson()];
     await tester.pumpWidget(
       MaterialApp(
@@ -109,7 +131,22 @@ void main() {
     final active = find.text('Действуют правила подписки');
     expect(active, findsNothing);
     expect(find.text(defaultRouteProfile), findsOneWidget);
-    client.confirmed = true;
+    client.subscriptions[0] = _source.copyWith(
+      replaceApproval: true,
+      approvedRouting: _policy,
+    );
+    client.update();
+    await tester.pumpAndSettle();
+    expect(find.text('Служба не подтвердила правила подписки'), findsOneWidget);
+    expect(active, findsNothing);
+    expect(find.text(defaultRouteProfile), findsNothing);
+    client.status = {
+      'activeProfile': _server.fingerprint,
+      'connectionPending': false,
+      'profileSourceSupported': true,
+      'activeSource': 'ca978112ca1bbdca',
+      'activeRuleDigest': subscriptionRuleDigest(_policy, client.geoRevision),
+    };
     client.update();
     await tester.pumpAndSettle();
     expect(find.text(defaultRouteProfile), findsNothing);

@@ -82,45 +82,57 @@ void main() {
   Completer<void>? barrier;
   Completer<void>? reached;
 
-  VelumClient open() {
-    final c = VelumClient.android(
-      directory: path,
-      request: (method, body) async {
-        if (method == 'geodata') {
-          if (body != null) {
-            final id = body['id'] as String;
-            expect(body, {'id': id});
-            expect(_geo, contains(id));
-            attempts.add(id);
-            if (reached != null && !reached!.isCompleted) reached!.complete();
-            if (barrier != null) await barrier!.future;
-            if (id == failure) return {'error': 'integrity'};
-            previous.remove(id);
-            installed.add(id);
-          }
-          return {
-            'entries': [
-              for (final id in [..._geo, 'geoip:other'])
-                {
-                  'id': id,
-                  'count': 4,
-                  'size': 6,
-                  'version': 'd' * 40,
-                  'sha256': 'a' * 64,
-                  'installed': installed.contains(id),
-                  if (previous.contains(id)) ...{
-                    'updateAvailable': true,
-                    'installedVersion': 'c' * 40,
-                    'installedSha256': 'b' * 64,
-                  },
-                },
-            ],
-          };
+  VelumClient open({bool desktop = false}) {
+    Future<Map<String, dynamic>> request(
+      String method,
+      Map<String, dynamic>? body,
+    ) async {
+      if (method == 'geodata') {
+        if (body != null) {
+          final id = body['id'] as String;
+          expect(body, {'id': id});
+          expect(_geo, contains(id));
+          attempts.add(id);
+          if (reached != null && !reached!.isCompleted) reached!.complete();
+          if (barrier != null) await barrier!.future;
+          if (id == failure) return {'error': 'integrity'};
+          previous.remove(id);
+          installed.add(id);
         }
-        if (method == 'connect') connects.add(body!);
-        return {'state': 'disconnected'};
-      },
-    )..state = 'disconnected';
+        return {
+          'entries': [
+            for (final id in [..._geo, 'geoip:other'])
+              {
+                'id': id,
+                'count': 4,
+                'size': 6,
+                'version': 'd' * 40,
+                'sha256': 'a' * 64,
+                'installed': installed.contains(id),
+                if (previous.contains(id)) ...{
+                  'updateAvailable': true,
+                  'installedVersion': 'c' * 40,
+                  'installedSha256': 'b' * 64,
+                },
+              },
+          ],
+        };
+      }
+      if (method == 'connect') connects.add(body!);
+      return {
+        'state': 'disconnected',
+        if (desktop) ...{
+          'profileSourceSupported': true,
+          'activeRuleDigest': '',
+          'connectionPending': false,
+        },
+      };
+    }
+
+    final c = desktop
+        ? VelumClient(directory: path, daemonRequest: request)
+        : VelumClient.android(directory: path, request: request);
+    c.state = 'disconnected';
     addTearDown(c.dispose);
     return c;
   }
@@ -152,44 +164,79 @@ void main() {
     plain = base64.encode(utf8.encode(first.uri));
   });
 
-  test('desktop discovery imports servers without provider rules or DNS', () async {
-    client = VelumClient(
-      directory: path,
-      daemonRequest: (_, _) => fail('Unexpected desktop daemon request'),
-    );
-    addTearDown(client.dispose);
-    final settings = jsonEncode(client.settings);
-    await add();
-    expect(reads, ['compact', 'full']);
-    expect(client.profiles, hasLength(2));
-    expect(source().fullXray, isTrue);
-    expect(source().suggestedRouting, isNull);
-    expect(source().approvedRouting, isNull);
-    expect(jsonEncode(client.settings), settings);
-    expect(client.exportBackup(), isNot(contains('never-fetch.invalid')));
-  });
+  test(
+    'desktop discovery offers rules but does not apply or import DNS',
+    () async {
+      client = VelumClient(
+        directory: path,
+        daemonRequest: (_, _) => fail('Unexpected desktop daemon request'),
+      );
+      addTearDown(client.dispose);
+      final settings = jsonEncode(client.settings);
+      await add();
+      expect(reads, ['compact', 'full']);
+      expect(client.profiles, hasLength(2));
+      expect(source().fullXray, isTrue);
+      expect(source().suggestedRouting, isNotNull);
+      expect(source().approvedRouting, isNull);
+      expect(jsonEncode(client.settings), settings);
+      expect(client.exportBackup(), isNot(contains('never-fetch.invalid')));
+    },
+  );
 
-  test('automatic preparation and retry never update an installed revision', () async {
-    installed.add(_geo.first);
-    previous.add(_geo.first);
+  test('desktop import stages known Geo bases, waits for consent and isolates rules', () async {
+    client = open(desktop: true);
+    await client.refresh();
+    expect(client.supportsSubscriptionRouting, isTrue);
+    final before = jsonEncode(client.settings);
     reached = Completer<void>();
-    barrier = Completer<void>();
     await add();
     await reached!.future;
-    final joined = finish();
-    barrier!.complete();
-    await joined;
-    expect(attempts, _geo.skip(1));
-    expect(previous, {_geo.first});
-    expect(client.subscriptionGeoError(source().id), isEmpty);
-    expect(client.settings['geoAutoUpdate'], isFalse);
-    await accept();
-    expect(previous, {_geo.first});
-    installed.remove(_geo.last);
     await finish();
-    expect(attempts, [..._geo.skip(1), _geo.last]);
-    expect(previous, {_geo.first});
+    expect(attempts, _geo);
+    expect(installed, _geo.toSet());
+    expect(source().approvedRouting, isNull);
+    expect(connects, isEmpty);
+    await accept();
+    expect(source().approvedRouting?.rules, source().suggestedRouting!.rules);
+    expect(jsonEncode(client.settings), before);
+    await client.reconnect();
+    expect(
+      connects.single['settings']['rules'],
+      source().approvedRouting!.rules,
+    );
+    expect(connects.single['exclusions'], isEmpty);
+    expect(
+      connects.single['profileSource'],
+      matches(RegExp(r'^[0-9a-f]{16}$')),
+    );
+    expect(jsonEncode(connects), isNot(contains('never-fetch.invalid')));
   });
+
+  test(
+    'automatic preparation and retry never update an installed revision',
+    () async {
+      installed.add(_geo.first);
+      previous.add(_geo.first);
+      reached = Completer<void>();
+      barrier = Completer<void>();
+      await add();
+      await reached!.future;
+      final joined = finish();
+      barrier!.complete();
+      await joined;
+      expect(attempts, _geo.skip(1));
+      expect(previous, {_geo.first});
+      expect(client.subscriptionGeoError(source().id), isEmpty);
+      expect(client.settings['geoAutoUpdate'], isFalse);
+      await accept();
+      expect(previous, {_geo.first});
+      installed.remove(_geo.last);
+      await finish();
+      expect(attempts, [..._geo.skip(1), _geo.last]);
+      expect(previous, {_geo.first});
+    },
+  );
 
   test('a cancelled job cannot discard a new retry for the very same rules', () async {
     final sub = Subscription(

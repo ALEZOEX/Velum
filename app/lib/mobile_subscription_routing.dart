@@ -139,8 +139,7 @@ class _ReviewState extends State<_Review> {
   bool get editable =>
       !client.busy &&
       !client.updatingSubscriptions.contains(source.id) &&
-      (client.state == 'disconnected' ||
-          client.androidVpn && client.state == 'error');
+      client.canChangeSourcePolicy;
   bool saving = false;
   bool retrying = false;
   String? feedback;
@@ -152,7 +151,11 @@ class _ReviewState extends State<_Review> {
         ModalRoute.isCurrentOf(context) != true) {
       return;
     }
-    if (enabled && !_RoutingStatus(client, source).canAccept) return;
+    if (enabled &&
+        (!client.supportsSubscriptionRouting ||
+            !_RoutingStatus(client, source).canAccept)) {
+      return;
+    }
     setState(() {
       saving = true;
       feedback = null;
@@ -347,7 +350,11 @@ class _ReviewState extends State<_Review> {
                     proposal,
                   ),
                 const SizedBox(height: 12),
-                if (loading) ...[
+                if (!client.supportsSubscriptionRouting)
+                  const Text(
+                    'Для применения правил подписки нужна обновлённая служба Velum. Проверьте её версию и подключение.',
+                  )
+                else if (loading) ...[
                   const Text('Загрузка геобаз'),
                   const LinearProgressIndicator(),
                 ] else if (missing) ...[
@@ -377,7 +384,10 @@ class _ReviewState extends State<_Review> {
                   Semantics(liveRegion: true, child: Text(feedback!)),
                 if (proposal != null)
                   FilledButton(
-                    onPressed: editable && status.canAccept
+                    onPressed:
+                        editable &&
+                            client.supportsSubscriptionRouting &&
+                            status.canAccept
                         ? () => save(true)
                         : null,
                     child: Text(

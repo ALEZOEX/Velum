@@ -310,7 +310,8 @@ class _ArenaImportState extends State<ArenaImport> {
       final summary = widget.client.lastImportSummary;
       final client = widget.client;
       final nav = Navigator.of(context);
-      final subId = mobile && preview?.remote == true
+      final subId =
+          client.supportsSubscriptionRouting && preview?.remote == true
           ? 'sub-${stableId(unwrapImport(draft))}'
           : null;
       final sub = subId == null
@@ -682,20 +683,24 @@ class _ArenaImportState extends State<ArenaImport> {
                   controlAffinity: ListTileControlAffinity.leading,
                   title: const Text('Полный список Xray'),
                   subtitle: switch (fullXray) {
-                    true when mobile => const Text(
-                      'Запрос с format=xray для VLESS. Загрузим недостающие '
-                      'геобазы. Правила включаются с вашего согласия.',
-                    ),
+                    true when widget.client.supportsSubscriptionRouting =>
+                      const Text(
+                        'Запрос с format=xray для VLESS. Загрузим недостающие '
+                        'геобазы. Правила включаются с вашего согласия.',
+                      ),
                     true => const Text(
                       'Запрос с format=xray. Только серверы VLESS. '
                       'DNS и маршруты останутся вашими. '
                       'Автоподбор выполняет Velum.',
                     ),
-                    null when mobile && userAgent == null => const Text(
-                      'Для подходящих подписок проверим расширенный список '
-                      'и загрузим недостающие геобазы. Правила включаются '
-                      'с вашего согласия.',
-                    ),
+                    null
+                        when widget.client.supportsSubscriptionRouting &&
+                            userAgent == null =>
+                      const Text(
+                        'Для подходящих подписок проверим расширенный список '
+                        'и загрузим недостающие геобазы. Правила включаются '
+                        'с вашего согласия.',
+                      ),
                     null when userAgent == null => const Text(
                       'Для подходящих подписок VLESS проверим расширенный '
                       'список Xray. DNS и маршруты останутся вашими.',

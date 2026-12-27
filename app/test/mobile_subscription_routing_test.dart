@@ -36,6 +36,11 @@ class _Client extends VelumClient {
   _Client.desktop(Subscription source) : super(directory: Directory('unused')) {
     subscriptions.add(source);
     state = 'error';
+    status = {
+      'profileSourceSupported': true,
+      'activeRuleDigest': '',
+      'connectionPending': false,
+    };
   }
 
   @override

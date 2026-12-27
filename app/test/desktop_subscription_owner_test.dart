@@ -1,9 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/route_profiles.dart';
+import 'package:velum/route_dataset.dart';
+import 'package:velum/subscription_routing.dart';
+
+import 'fixtures/subscription_http.dart';
 
 const _uri = 'trojan://synthetic@shared.invalid:443#Node';
 // First eight SHA-256 bytes of the subscription IDs "A" and "B".
@@ -32,6 +37,7 @@ void main() {
   late String state;
   late String owner;
   late bool pending;
+  Future<Map<String, dynamic>> Function()? nextStatus;
   final connects = <Map<String, dynamic>>[];
 
   Future<void> start({
@@ -80,6 +86,10 @@ void main() {
             pending = false;
             state = 'disconnected';
           case 'status':
+            if (nextStatus case final read?) {
+              nextStatus = null;
+              return read();
+            }
             break;
           default:
             throw StateError(method);
@@ -114,6 +124,7 @@ void main() {
     state = 'running';
     owner = 'B';
     pending = false;
+    nextStatus = null;
   });
 
   Map<String, dynamic> saved() => jsonDecode(file.readAsStringSync());
@@ -154,6 +165,97 @@ void main() {
     await expectLater(client.removeSubscription('B'), throwsFormatException);
     expect(saved()['subscriptions'], hasLength(2));
   });
+
+  test(
+    'digest matches the daemon vector, including rule order and revision',
+    () {
+      final rules = _policy('A').rules;
+      final policy = RouteProfile('Xray', 'rules', [
+        {...rules.first, 'value': 'edge.invalid'},
+        ...rules.skip(1),
+      ]);
+      const expected =
+          '6f9437b46e9bd3c74f3385f78e77344aa265c3a765639194a2888f1854dd7c59';
+      expect(subscriptionRuleDigest(policy, GeoRevision.standard), expected);
+      expect(
+        subscriptionRuleDigest(policy, GeoRevision.updated),
+        isNot(expected),
+      );
+      expect(
+        subscriptionRuleDigest(
+          policy.copyWith(rules: policy.rules.reversed.toList()),
+          GeoRevision.standard,
+        ),
+        isNot(expected),
+      );
+    },
+  );
+
+  for (final operation in ['restore', 'replace']) {
+    test(
+      'pending retry after review blocks $operation without discarding policy',
+      () async {
+        state = 'disconnected';
+        await start();
+        final before = saved();
+        final backup = client.exportBackup();
+        final source = client.subscriptions.first;
+        final review = await HttpOverrides.runZoned(
+          () => client.previewSubscriptionReplacement(
+            source,
+            subscriptionTestUrl,
+          ),
+          createHttpClient: (_) => SubscriptionHttp(_uri),
+        );
+        pending = true;
+        await expectLater(
+          operation == 'restore'
+              ? client.restoreBackup(backup)
+              : review.apply(),
+          throwsFormatException,
+        );
+        expect(client.status['connectionPending'], isTrue);
+        expect(saved(), before);
+        expect(client.subscriptions.first, same(source));
+        expect(client.profiles, hasLength(2));
+        expect(connects, isEmpty);
+      },
+    );
+  }
+
+  test(
+    'stale idle response does not authorize deletion after a connect',
+    () async {
+      state = 'disconnected';
+      await start();
+      // Saving a selection normalizes the legacy fixture before the race.
+      await client.select(0);
+      final startCheck = Completer<void>();
+      final checked = Completer<Map<String, dynamic>>();
+      nextStatus = () {
+        startCheck.complete();
+        return checked.future;
+      };
+      final before = saved();
+      final denied = expectLater(
+        client.removeSubscription('A'),
+        throwsFormatException,
+      );
+      await startCheck.future;
+      owner = 'A';
+      final connecting = client.reconnect();
+      checked.complete({
+        'state': 'disconnected',
+        'profileSourceSupported': true,
+        'activeRuleDigest': '',
+        'connectionPending': false,
+      });
+      await Future.wait([connecting, denied]);
+      expectConnect('A');
+      expectOwner('A');
+      expect(saved(), before);
+    },
+  );
 
   test(
     'cold B with A rules cannot claim its approved policy is active',

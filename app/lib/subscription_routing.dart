@@ -1,8 +1,27 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart' as crypto;
 
 import 'models.dart';
 import 'route_dataset.dart';
 import 'route_profiles.dart';
+
+/// Compare the ordered effective rules reported by the desktop service.
+/// The application never sends a claimed digest. This is a consistency
+/// check, independent of the Bearer token and the URI's fingerprint.
+String subscriptionRuleDigest(RouteProfile policy, GeoRevision revision) {
+  final fields = <String>[
+    'velum-rules-v1',
+    revision.override ?? '',
+    for (final rule in policy.rules) ...[
+      rule['action']!,
+      rule['type']!,
+      rule['value']!,
+    ],
+  ];
+  return crypto.sha256.convert(utf8.encode(jsonEncode(fields))).toString();
+}
 
 /// Validate the same restricted vocabulary on disk as at extraction. A policy
 /// for one source must never inherit the global list of direct exclusions.
