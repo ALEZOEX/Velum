@@ -65,7 +65,10 @@ Future<void> reviewSubscription(
   );
 }
 
-typedef FetchSubscriptionReview = Future<SubscriptionReview> Function(String?, bool);
+typedef FetchSubscriptionReview = Future<SubscriptionReview> Function(
+  String?,
+  bool,
+);
 
 Future<bool> showSubscriptionReview(
   BuildContext context, {
@@ -186,6 +189,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
   String _counters(SubscriptionReview review) =>
       'Ранее — ${review.current} · Получено — ${review.received}\n'
       'К импорту — ${review.imported} · Дубликаты — ${review.duplicates}\n'
+      '${review.hidden == 0 ? '' : 'Скрыто — ${review.hidden}\n'}'
       'С SNI — ${review.withSni}\n'
       'TCP — ${review.tcp} · XHTTP — ${review.xhttp}\n'
       'Формат — ${review.format.label}';

@@ -19,6 +19,8 @@ typedef _Connection = ({String? protocol, String? transport});
 
 const _anyConnection = (protocol: null, transport: null);
 
+enum _Removal { once, hide }
+
 class MobileServers extends StatefulWidget {
   const MobileServers({
     super.key,
@@ -513,6 +515,49 @@ class _MobileServersState extends State<MobileServers> {
     showDialog<void>(context: context, builder: (_) => dialog);
   }
 
+  Future<_Removal?> _chooseRemoval(Profile profile) async {
+    final title = 'Удалить сервер «${profile.name}»?';
+    if (profile.subscriptionId == null || profile.wireGuard) {
+      return await confirmRemoval(context, title) ? _Removal.once : null;
+    }
+    return showDialog<_Removal>(
+      context: context,
+      builder: (context) {
+        final route = ModalRoute.of(context)!;
+        void close([_Removal? action]) {
+          if (route.isCurrent) Navigator.pop(context, action);
+        }
+
+        return AlertDialog(
+          insetPadding: const EdgeInsets.all(16),
+          scrollable: true,
+          title: Text(title),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: [
+              const Text(
+                'При следующем обновлении сервер вернётся, если он ещё есть у провайдера.',
+              ),
+              OutlinedButton(
+                onPressed: () => close(_Removal.once),
+                child: const Text('Удалить один раз'),
+              ),
+              const Text(
+                'Если скрыть сервер, обновления его не добавят. Вернуть его можно в разделе «Подписки».',
+              ),
+              FilledButton.tonal(
+                onPressed: () => close(_Removal.hide),
+                child: const Text('Скрыть при обновлениях'),
+              ),
+              TextButton(onPressed: close, child: const Text('Отмена')),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> edit(Profile profile, String action) async {
     if (action == 'personalCopy') {
       FocusScope.of(context).unfocus();
@@ -530,16 +575,22 @@ class _MobileServersState extends State<MobileServers> {
       return;
     }
     if (action == 'remove') {
-      final confirmed = await confirmRemoval(
-        context,
-        profile.subscriptionId == null
-            ? 'Удалить сервер «${profile.name}»?'
-            : 'Удалить сервер «${profile.name}»?\nПри следующем обновлении подписки сервер вернётся, если он ещё есть у провайдера.',
-      );
-      if (!mounted || !confirmed || client.profileSelectionLocked) return;
-      final index = client.indexOf(profile);
+      final source = client;
+      final choice = await _chooseRemoval(profile);
+      if (!mounted ||
+          client != source ||
+          choice == null ||
+          client.profileSelectionLocked) {
+        return;
+      }
+      final index = client.profiles.indexOf(profile);
       if (index < 0 || client.running && client.selected == index) return;
-      await runMobileAction(context, () => client.remove(index));
+      await runMobileAction(
+        context,
+        () => choice == _Removal.hide
+            ? client.hideSubscriptionProfile(profile)
+            : client.remove(index),
+      );
       return;
     }
     if (action == 'favorite') {
@@ -1013,19 +1064,22 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   }
 
   static final _summary = RegExp(
-    r'^Импортировано (\d{1,3}) из (\d{1,3})\. Пропущено дублей (\d{1,3})\.$',
+    r'^Импортировано (\d{1,3}) из (\d{1,3})\. Пропущено дублей (\d{1,3})\.(?: Скрыто (\d{1,3})\.)?$',
   );
   String? _importResult(Subscription sub) {
     final match = _summary.firstMatch(sub.importSummary);
     if (match == null) return null;
     if (sub.importFormat == null) return sub.importSummary;
     return 'Распознано записей в ответе провайдера · ${match[2]}\n'
-        'Импортировано ${match[1]}. Пропущено дублей ${match[3]}.';
+        'Импортировано ${match[1]}. Пропущено дублей ${match[3]}.'
+        '${match[4] == null ? '' : ' Скрыто ${match[4]}.'}';
   }
 
   bool _canReview(Subscription sub, int count) {
     // Older backups may contain profiles without a refresh timestamp.
-    if (count == 0 && sub.lastUpdated == null && sub.error.isEmpty) return false;
+    if (count == 0 && sub.lastUpdated == null && sub.error.isEmpty) {
+      return false;
+    }
     final uri = Uri.tryParse(sub.url);
     return uri != null &&
         uri.scheme == 'https' &&
@@ -1058,7 +1112,8 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         error == 'Подписка больше 1 МБ.' ||
         error == 'Подписка больше 8 МБ.' ||
         error == 'Слишком сложная структура JSON.' ||
-        error == 'Провайдер не вернул JSON Xray. Проверьте поддержку полного списка.' ||
+        error ==
+            'Провайдер не вернул JSON Xray. Проверьте поддержку полного списка.' ||
         error == 'Допустимо от 1 до 500 профилей.') {
       return error;
     }
@@ -1079,6 +1134,8 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     const defaults = Subscription(id: '', title: '', url: '');
     final summary = [
       'Velum · Профилей без фильтров · $count',
+      if (sub.hiddenServers.isNotEmpty)
+        'Скрыто сейчас · ${sub.hiddenServers.length}',
       if (sub.error.isNotEmpty)
         _failure(sub.error, count)
       else
@@ -1086,6 +1143,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
       if (sub.declinedReply case final reply?) reply.summary,
       if (match != null)
         'Последний успешный импорт · ${match[1]} из ${match[2]} распознанных записей. Дублей · ${match[3]}'
+            '${match[4] == null ? '' : ' · Скрыто ${match[4]}'}'
       else
         'Нет данных о количестве записей в ответе.',
       'Формат последнего импорта · ${sub.importFormat?.label ?? 'неизвестен'}',
@@ -1510,6 +1568,23 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     );
   }
 
+  Future<void> _restore(BuildContext context, Subscription sub) async {
+    final saved = await runMobileAction(
+      context,
+      () => client.resetHiddenServers(sub),
+    );
+    if (!saved || !context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(
+            'При следующем обновлении вернутся все серверы, которые ещё есть у провайдера.',
+          ),
+        ),
+      );
+  }
+
   Future<void> _showServers(Subscription sub) async {
     FocusScope.of(context).unfocus();
     final source = client;
@@ -1596,16 +1671,30 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                         ],
                       ),
                     ),
-                    IconButton(
-                      tooltip: 'Настройки подписки',
-                      style: IconButton.styleFrom(
-                        minimumSize: const Size.square(48),
-                      ),
-                      onPressed: updating ? null : () => _options(context, sub),
-                      icon: const Icon(Icons.tune),
-                    ),
                   ],
                 ),
+                Tooltip(
+                  message: 'Настройки подписки',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    enabled: !updating,
+                    leading: const Icon(Icons.edit_outlined),
+                    title: const Text('Изменить'),
+                    subtitle: const Text('Название и интервал обновления'),
+                    onTap: updating ? null : () => _options(context, sub),
+                  ),
+                ),
+                if (sub.hiddenServers.isNotEmpty) ...[
+                  Text('Скрыто серверов · ${sub.hiddenServers.length}'),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                    ),
+                    onPressed: updating ? null : () => _restore(context, sub),
+                    icon: const Icon(Icons.visibility_outlined),
+                    label: const Text('Вернуть все при следующем обновлении'),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 FilledButton.tonalIcon(
                   style: FilledButton.styleFrom(
@@ -1716,7 +1805,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   const Text('Полный список Xray · только серверы'),
                 if (_importResult(sub) case final result?) ...[
                   const SizedBox(height: 8),
-                  if (sub.error.isNotEmpty)
+                  if (sub.error.isNotEmpty ||
+                      sub.hiddenServers.isNotEmpty ||
+                      sub.importSummary.contains('Скрыто'))
                     const Text('Последний успешный импорт'),
                   if (sub.importFormat case final format?)
                     Text('Формат ответа · ${format.label}'),

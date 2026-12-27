@@ -126,6 +126,24 @@ void main() {
     expect(copies[1], contains('2 из 2 распознанных записей'));
     expect(copies[2], contains('Нет данных о количестве'));
 
+    client.subscriptions[0] = sub.copyWith(
+      hiddenServers: {'private-a', 'private-b'},
+      importSummary: 'Импортировано 2 из 4. Пропущено дублей 1. Скрыто 1.',
+    );
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Пропущено дублей 1. Скрыто 1.'),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(copies.last, contains('Скрыто сейчас · 2'));
+    expect(copies.last, contains('Дублей · 1 · Скрыто 1'));
+    expect(copies.last, isNot(contains('private')));
+
     final declined = sub.copyWith(
       error:
           'Обновление получило меньше серверов (2 вместо 188). '

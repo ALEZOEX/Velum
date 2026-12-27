@@ -13,6 +13,7 @@ Future<void> _open(
   WidgetTester tester, {
   required Future<void> Function(String) write,
   required Future<void> Function() save,
+  int hidden = 0,
 }) async {
   tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
     SystemChannels.platform,
@@ -32,6 +33,7 @@ Future<void> _open(
         current: 2,
         received: 188,
         imported: 185,
+        hidden: hidden,
         withSni: 180,
         tcp: 175,
         xhttp: 10,
@@ -57,6 +59,24 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('hidden rows are separate from duplicates in review and copy', (
+    tester,
+  ) async {
+    String? copy;
+    await _open(
+      tester,
+      hidden: 2,
+      write: (text) async {
+        copy = text;
+      },
+      save: () async => fail('Unexpected save'),
+    );
+    const counts = 'К импорту — 185 · Дубликаты — 1\nСкрыто — 2';
+    expect(find.textContaining(counts), findsOneWidget);
+    await _tap(tester, _copy);
+    expect(copy, contains(counts));
+  });
+
   testWidgets('large text: copy only unsaved counts once without applying', (
     tester,
   ) async {
