@@ -3,7 +3,9 @@
 
 Run python3 -IB scripts/test-android-provider-management.py --disposable --apk lab.apk
 with the isolated AOSP emulator and lab_subscription debug build described in
-test-android-subscription-https.py. Discard both afterwards. No VPN or clipboard.
+test-android-subscription-https.py. On hosts where the emulator GPU crashes on
+Back, add --software-rendering to exercise the same UI with the debug software
+renderer. Discard both afterwards. No VPN or clipboard.
 """
 import argparse
 import json
@@ -46,15 +48,27 @@ def server_menu(nodes, row):
     return menu[0]
 
 
-def screen(*labels, absent=(), menu=False):
+def screen(*labels, absent=(), menu=False, scroll=False):
     """Require one unambiguous target and its context in the same app window."""
+    swipes = 0
     for nodes in X['app_screens']():
         lines = [line for node in nodes for line in X['label_lines'](node)]
-        if not set(labels).issubset(lines) or any(label in lines for label in absent):
-            continue
         # A text or hint can leak a link even when content-desc says it is hidden.
         require(not any(URL in value for node in nodes for value in node.attrib.values()),
                 'Subscription URL exposed in accessibility tree')
+        if not set(labels).issubset(lines) or any(label in lines for label in absent):
+            if scroll and swipes < 4:
+                regions = [list(map(int, re.findall(r'\d+', node.get('bounds', ''))))
+                           for node in nodes if node.get('scrollable') == 'true']
+                for left, top, right, bottom in regions:
+                    if bottom - top < 300:
+                        continue
+                    x = (left + right) // 2
+                    pad = (bottom - top) // 5
+                    shell(f'input swipe {x} {bottom - pad} {x} {top + pad} 500')
+                    swipes += 1
+                    break
+            continue
         matches = [node for node in nodes if labels[0] in X['label_lines'](node)]
         require(len(matches) == 1, 'Ambiguous management control')
         return server_menu(nodes, matches[0]) if menu else matches[0]
@@ -158,8 +172,9 @@ def refresh(server, response, rows, before, *, hidden):
 
 def remove(server, rows, sub):
     question = f'Удалить подписку «{TITLE}» и все её серверы?'
+    screen(TITLE, 'Серверы · 4')
     for action in ('Отмена', 'Удалить'):
-        tap(screen('Удалить подписку', TITLE, 'Серверы · 4'))
+        tap(screen('Удалить подписку', 'Скопировать сводку без личных данных', scroll=True))
         button = screen(action, 'Подтвердите удаление', question)
         require(saved(4) == (rows, sub), 'Subscription changed before confirmation')
         tap(button)
@@ -176,18 +191,24 @@ def run(args):
     with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[HTTPS['responses']()[0]]) as server:
         server.expected_path = '/velum'
         server.RequestHandlerClass = FULL['Provider']
-        shell('am start -W -n app.velum/.MainActivity', timeout=45)
+        launch = 'am start -W -n app.velum/.MainActivity'
+        if args.software_rendering:
+            launch += ' --ez enable-software-rendering true --ez enable-impeller false'
+        shell(launch, timeout=45)
         HTTPS['import_url']()
         consumed(server)
         rows, sub = replace(server, response)
+        print('PASS masked source replaced after review', flush=True)
         hidden = hide(server, rows, sub)
         filtered = refresh(server, response, rows, hidden, hidden=True)
+        print('PASS single hidden server survived refresh', flush=True)
         tap(screen(RESTORE, HIDDEN, 'Серверы · 3'))
         screen('Обновить', TITLE, 'Серверы · 3', absent=(HIDDEN, RESTORE))
         remaining, reset = saved(3, summary=FILTERED)
         require(remaining == rows[:3] and dict(reset, hiddenServers=filtered['hiddenServers']) == filtered,
                 'Restore changed servers before refresh')
         restored = refresh(server, response, rows, reset, hidden=False)
+        print('PASS restored server after explicit reset and refresh', flush=True)
         remove(server, rows, restored)
         UPGRADE['guard'](installed=True)
     print('PASS masked link, approved replacement, hide, refresh, restore and confirmed removal',
@@ -198,6 +219,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--apk', type=Path, required=True)
+    parser.add_argument('--software-rendering', action='store_true',
+                        help='Use software rendering in the disposable Flutter debug lab only')
     try:
         run(parser.parse_args())
     except LAB['Failure'] as error:

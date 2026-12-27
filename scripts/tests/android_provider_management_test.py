@@ -59,6 +59,28 @@ class ManagementTests(unittest.TestCase):
         self.screens.return_value = [[menu, details]]
         self.assertIs(lab.screen('Действия с сервером', 'South004', 'SNI · front4.invalid'), menu)
 
+    def test_removal_scrolls_inside_the_card_without_skipping_mask_checks(self):
+        area = node('', scrollable='true', bounds='[10,100][710,1100]')
+        delete = node('Удалить подписку')
+        summary = node('Скопировать сводку без личных данных')
+        self.screens.return_value = [[area], [area, summary, delete]]
+        self.assertIs(lab.screen('Удалить подписку', 'Скопировать сводку без личных данных',
+                                 scroll=True), delete)
+        self.shell.assert_called_once_with('input swipe 360 900 360 300 500')
+        self.shell.reset_mock()
+        self.screens.return_value = [[area, node('', hint=lab.NEXT_URL)], [delete, summary]]
+        with self.assertRaisesRegex(Failure, 'exposed'):
+            lab.screen('Удалить подписку', 'Скопировать сводку без личных данных', scroll=True)
+        self.shell.assert_not_called()
+
+    def test_hidden_delete_stops_scrolling_without_tapping(self):
+        area = node('', scrollable='true', bounds='[0,100][720,1200]')
+        self.screens.return_value = [[area]] * 7
+        with self.assertRaisesRegex(Failure, 'Missing management control'):
+            lab.screen('Удалить подписку', scroll=True)
+        self.assertEqual(self.shell.call_count, 4)
+        self.tap.assert_not_called()
+
     def test_menu_without_tooltip_must_be_unique_and_aligned(self):
         row = node('South004', bounds='[10,100][300,200]')
         attrs = {'class': 'android.widget.Button', 'clickable': 'true', 'enabled': 'true'}
@@ -131,7 +153,10 @@ class ManagementTests(unittest.TestCase):
         self.store.side_effect = read
         self.tap.side_effect = lambda label: (
             self.fetch('/velum2', 4) if label in ('Проверить', 'Обновить') else None)
-        lab.run(Namespace(disposable=True))
+        lab.run(Namespace(disposable=True, software_rendering=True))
+        self.shell.assert_any_call(
+            'am start -W -n app.velum/.MainActivity --ez enable-software-rendering true '
+            '--ez enable-impeller false', timeout=45)
         self.assertIsNone(next(states, None))
         self.assertEqual([args[0][0] for args in self.tap.call_args_list], [
             'Подписки', 'Изменить', 'Ссылка подписки', 'Изменить ссылку', {'focused': 'true'},
