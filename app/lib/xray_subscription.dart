@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import 'package:characters/characters.dart' show StringCharacters;
+import 'package:crypto/crypto.dart' show sha256;
 
 import 'models.dart' show Profile, stableId;
 
@@ -47,23 +48,50 @@ List<String> xrayLinksFromJson(Object? decoded) =>
 
 /// This is a separate, opt-in import mode for providers which only include
 /// aggregated nodes in full configs. Only validated transports ever leave it.
-({List<String> links, int autoGroups}) xrayServersFromJson(Object? decoded) =>
+({List<String> links, int autoGroups}) xrayServersFromJson(Object? decoded) {
+  final details = xraySubscriptionDetails(decoded);
+  return (links: details.links, autoGroups: details.autoGroups);
+}
+
+/// Hash the exact generated URI bytes except the display fragment.
+String subscriptionTransportDigest(String uri) =>
+    sha256.convert(utf8.encode(_transport(uri))).toString();
+
+String _transport(String uri) {
+  final fragment = uri.indexOf('#');
+  return fragment < 0 ? uri : uri.substring(0, fragment);
+}
+
+typedef _Details = ({
+  List<String> links,
+  int autoGroups,
+  Set<String> autoTransports,
+});
+
+/// Only one supported leastPing group can supply automatic selection.
+/// autoGroups retains the legacy count of rows containing selected proxies.
+({List<String> links, int autoGroups, Set<String> autoTransports})
+xraySubscriptionDetails(Object? decoded) =>
     _xrayLinks(decoded, serversOnly: true);
 
-({List<String> links, int autoGroups}) _xrayLinks(
-  Object? decoded, {
-  required bool serversOnly,
-}) {
+_Details _xrayLinks(Object? decoded, {required bool serversOnly}) {
   final rows = decoded is List ? decoded : [decoded];
   if (rows.isEmpty || rows.length > _limit) throw _countError;
   final links = <_SourceLink>[];
   final candidates = <_SourceLink>[];
   var autoGroups = 0;
+  var balancer = _Balancer.none;
   for (final (index, row) in rows.indexed) {
     try {
       if (serversOnly) {
         final group = _serverRecord(row as _Object);
         if (group.candidates.isNotEmpty) autoGroups++;
+        // Even a second empty or unsupported group makes selection ambiguous.
+        if (group.balancer != _Balancer.none) {
+          balancer = balancer == _Balancer.none
+              ? group.balancer
+              : _Balancer.unsupported;
+        }
         links.addAll(group.links);
         candidates.addAll(group.candidates);
       } else {
@@ -90,14 +118,22 @@ List<String> xrayLinksFromJson(Object? decoded) =>
     // Auto groups commonly repeat the same credentials under generated tags.
     // Prefer named, standalone rows regardless of feed order. Only remove the
     // display label from a canonical URI, never its SNI, path or credentials.
-    String transport(_SourceLink source) => source.uri.split('#').first;
+    String transport(_SourceLink source) => _transport(source.uri);
     final seen = links.map(transport).toSet();
     for (final candidate in candidates) {
       if (seen.add(transport(candidate))) links.add(candidate);
     }
     if (links.length > _limit) throw _countError;
   }
-  return (links: _distinguishGroups(links), autoGroups: autoGroups);
+  return (
+    links: _distinguishGroups(links),
+    autoGroups: autoGroups,
+    autoTransports: {
+      if (balancer == _Balancer.leastPing)
+        for (final candidate in candidates)
+          subscriptionTransportDigest(candidate.uri),
+    },
+  );
 }
 
 typedef _SourceLink = ({
@@ -308,14 +344,68 @@ _Object _recordFields(_Object raw) {
   return record;
 }
 
+enum _Balancer { none, unsupported, leastPing }
+
+// Balancer metadata is optional. Ambiguous case variants cannot authorize
+// selection, but must not prevent validation of independent transports.
+Object? _field(_Object object, String name) {
+  Object? result;
+  var found = false;
+  for (final entry in object.entries) {
+    if (entry.key.toLowerCase() != name) continue;
+    if (found) return null;
+    result = entry.value;
+    found = true;
+  }
+  return result;
+}
+
+bool _validSelectorText(Object? value) =>
+    value is String &&
+    value.trim().isNotEmpty &&
+    !value.contains(RegExp(r'[\x00-\x1f\x7f]')) &&
+    !value.runes.any((r) => r >= 0xd800 && r <= 0xdfff);
+
+List<String>? _selectors(_Object group) {
+  final values = _field(group, 'selector');
+  if (values is! List || values.isEmpty) return null;
+  if (!values.every(_validSelectorText)) return null;
+  return values.cast<String>();
+}
+
+bool _leastPing(_Object routing, _Object group) {
+  final strategy = _field(group, 'strategy');
+  if (strategy is! _Object || _field(strategy, 'type') != 'leastPing') {
+    return false;
+  }
+  final tag = _field(group, 'tag');
+  if (!routing.keys.any((key) => key.toLowerCase() == 'rules')) {
+    return !group.keys.any((key) => key.toLowerCase() == 'tag') ||
+        _validSelectorText(tag);
+  }
+  final rules = _field(routing, 'rules');
+  if (!_validSelectorText(tag) || rules is! List || rules.isEmpty) return false;
+  final last = rules.last;
+  if (last is! _Object) return false;
+  // A domain, port or other restriction is not a general fallback rule.
+  try {
+    final rule = _fields(last, 'type network balancerTag');
+    return (!rule.containsKey('type') || rule['type'] == 'field') &&
+        rule['balancerTag'] == tag &&
+        const ['tcp,udp', 'udp,tcp'].contains(rule['network']);
+  } on FormatException {
+    return false;
+  }
+}
+
 /// Never merge remote routing, listeners, DNS or health check URLs into
 /// Velum. Only consider a balancer's nodes as copies of standalone servers.
-({List<_SourceLink> candidates, List<_SourceLink> links}) _serverRecord(
-  _Object raw,
-) {
+({List<_SourceLink> candidates, List<_SourceLink> links, _Balancer balancer})
+_serverRecord(_Object raw) {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
     return (
       candidates: [],
+      balancer: _Balancer.none,
       links: [_sourceLink(_fields(raw, _outboundKeys), fullXray: true)],
     );
   }
@@ -351,20 +441,19 @@ _Object _recordFields(_Object raw) {
   // Xray selectors match case-sensitive prefixes of the original tag.
   // Remove matches once so overlapping selectors cannot multiply work.
   final independent = SplayTreeMap<String, bool>();
+  var balancer = balanced ? _Balancer.unsupported : _Balancer.none;
   if (balanced) {
     for (final proxy in proxies) {
       independent[_text(proxy['tag'])] = true;
     }
     for (final group in groups) {
-      final selectors =
-          (group as _Object).entries
-                  .singleWhere((e) => e.key.toLowerCase() == 'selector')
-                  .value
-              as List;
-      _require(selectors.isNotEmpty);
-      for (final value in selectors) {
-        final prefix = _text(value);
-        _require(prefix.trim().isNotEmpty);
+      if (group is! _Object) continue;
+      final selectors = _selectors(group);
+      if (selectors == null) continue;
+      if (groups.length == 1 && _leastPing(routing!, group)) {
+        balancer = _Balancer.leastPing;
+      }
+      for (final prefix in selectors) {
         independent.remove(prefix);
         while (true) {
           final next = independent.firstKeyAfter(prefix);
@@ -392,7 +481,7 @@ _Object _recordFields(_Object raw) {
       ),
     );
   }
-  return (candidates: candidates, links: links);
+  return (candidates: candidates, links: links, balancer: balancer);
 }
 
 Iterable<_SourceLink> _recordLinks(_Object raw) sync* {
