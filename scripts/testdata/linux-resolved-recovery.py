@@ -612,6 +612,22 @@ def check_nm(vm, link, dns, old):
         assert route['dev'] == link, route
 
 
+def check_dhcp(vm, lab, link, gateway, dns):
+    device, = json.loads(vm.run('ip', '-j', 'address', 'show', 'dev', link))
+    address, = [entry for entry in device['addr_info'] if entry['family'] == 'inet']
+    cidr = f"{address['local']}/{address['prefixlen']}"
+    route, = json.loads(vm.run('ip', '-j', '-4', 'route', 'show', 'table', 'main', 'default'))
+    assert route['dev'] == link and route['gateway'] == gateway
+    options = vm.run('nmcli', '-t', '-f', 'DHCP4', 'device', 'show', link)
+    values = {key.strip(): value.strip() for key, sep, value in
+              (row.partition(':')[2].partition('=') for row in options.splitlines()) if sep}
+    assert values.get('dhcp_server_identifier') == gateway and values.get('domain_name_servers') == dns
+    assert link_values(vm, 'dns', link) == [dns]
+    ack = f"{device['address']} {cidr} {gateway} {dns}"
+    assert ack in lab.DHCP_RECEIPTS.read_text().splitlines(), ack
+    return {'address': cidr, 'gateway': gateway, 'dns': dns}
+
+
 def unplug_primary(vm, lab):
     vm.run('nmcli', '--wait', '20', 'connection', 'down', lab.UPLINK)
     # Deactivating a profile can leave carrier and the established WireGuard
@@ -643,11 +659,12 @@ def foreign_routes(vm, *, install=False):
 
 def network_manager(vm, lab, bundle):
     # test_resolved has checked the disposable image, read-only seed and loopback-only namespace.
+    dhcp = (ROOT / 'nm-dhcp').is_file()
     lab.setup(vm, managed=True)
     for deb in sorted((ROOT / 'nm-debs').glob('*.deb')):
         vm.run('dpkg-deb', '-x', deb, '/')
     Path('/etc/NetworkManager/NetworkManager.conf').write_text(
-        '[main]\nplugins=keyfile\nno-auto-default=*\ndns=systemd-resolved\nrc-manager=unmanaged\n'
+        '[main]\nplugins=keyfile\nno-auto-default=*\ndns=systemd-resolved\nrc-manager=unmanaged\ndhcp=internal\n'
         '[keyfile]\nunmanaged-devices=interface-name:velum0\n')
     configure(vm, None)
     vm.run('systemctl', 'start', 'NetworkManager.service')
@@ -656,23 +673,29 @@ def network_manager(vm, lab, bundle):
     primary, replacement = lab.UPLINK, lab.REPLACEMENT
     for link, net, dns in ((primary, '18', GLOBAL), (replacement, '19', lab.BACKUP_DNS)):
         vm.run('nmcli', 'device', 'set', link, 'managed', 'yes')
+        ipv4 = (['ipv4.method', 'auto', 'ipv4.may-fail', 'no'] if dhcp else
+                ['ipv4.method', 'manual', 'ipv4.addresses', f'198.{net}.0.1/24',
+                 'ipv4.gateway', dns, 'ipv4.dns', dns])
         vm.run('nmcli', 'connection', 'add', 'type', 'ethernet', 'ifname', link, 'con-name', link,
-               'autoconnect', 'no', 'ipv4.method', 'manual', 'ipv4.addresses', f'198.{net}.0.1/24',
-               'ipv4.gateway', dns, 'ipv4.dns', dns, 'ipv6.method', 'manual',
+               'autoconnect', 'no', *ipv4, 'ipv6.method', 'manual',
                'ipv6.addresses', f'fd00:{net}::1/64', 'ipv6.gateway', f'fd00:{net}::2',
                'ipv6.may-fail', 'no')
 
-    activate_nm(vm, primary, GLOBAL, lab.BACKUP_DNS)
-    monitors(vm, '{ ' + primary + ', ' + replacement + ' }')
     RECEIPTS.touch(mode=0o600, exist_ok=False)
-    foreign = foreign_routes(vm, install=True)
-    api, guard, ready = lab.install_service(vm, bundle)
     results = []
     evidence = {'directDNS': 0}
     renewed = lab.ENDPOINTS[1]
+    initial_dns = renewed if dhcp else GLOBAL
+    replacement_dns = lab.RENEWED_BACKUP_DNS if dhcp else lab.BACKUP_DNS
     with contextlib.ExitStack() as stack:
         profile = lab.wg_peer(bundle / 'bin/sing-box', stack, vm.wait)
-        lookup(vm, False, GLOBAL)
+        activate_nm(vm, primary, initial_dns, replacement_dns)
+        if dhcp:
+            evidence['dhcpLeases'] = [check_dhcp(vm, lab, primary, GLOBAL, initial_dns)]
+        monitors(vm, '{ ' + primary + ', ' + replacement + ' }')
+        foreign = foreign_routes(vm, install=True)
+        api, guard, ready = lab.install_service(vm, bundle)
+        lookup(vm, False, initial_dns)
         results.append('nm-primary-physical-a-aaaa')
         for switch in (False, True):
             assert guard('enable', '--confirm-network-lock', '--interface', primary, '--protocol',
@@ -689,7 +712,9 @@ def network_manager(vm, lab, bundle):
             if switch:
                 # The endpoint stays pinned to primary after carrier loss.
                 unplug_primary(vm, lab)
-                activate_nm(vm, replacement, lab.BACKUP_DNS, renewed)
+                activate_nm(vm, replacement, replacement_dns, renewed)
+                if dhcp:
+                    evidence['dhcpLeases'].append(check_dhcp(vm, lab, replacement, lab.BACKUP_DNS, replacement_dns))
                 check_split_guard(guard, primary, index)
                 check_tun(vm, True)
                 lookup(vm, False, None, blocked='tunnel')
@@ -699,19 +724,20 @@ def network_manager(vm, lab, bundle):
             else:
                 link, old, dns = primary, GLOBAL, renewed
 
-            renew_nm(vm, link, old, dns)
+            if not dhcp:
+                renew_nm(vm, link, old, dns)
             check_split_guard(guard, primary, index)
             check_tun(vm, True)
             assert api('status')['state'] == 'running'
             before = counts(vm)['tunnel']
             if switch:
                 lookup(vm, False, None, blocked='tunnel')
-                results.append('nm-renewed-replacement-no-direct-dns')
+                results.append('nm-dhcp-replacement-no-direct-dns' if dhcp else 'nm-renewed-replacement-no-direct-dns')
             else:
                 lookup(vm, False, WG)
-                results.append('nm-renewed-primary-wireguard-a-aaaa')
+                results.append('nm-dhcp-primary-wireguard-a-aaaa' if dhcp else 'nm-renewed-primary-wireguard-a-aaaa')
             evidence['replacementTunnelDNS' if switch else 'primaryTunnelDNS'] = counts(vm)['tunnel'] - before
-            no_physical_dns(vm, wire, 'active DNS replacement')
+            no_physical_dns(vm, wire, 'active NetworkManager DNS')
             assert foreign_routes(vm) == foreign
 
             assert api('disconnect', {})['state'] == 'disconnected'
@@ -722,17 +748,20 @@ def network_manager(vm, lab, bundle):
             before = counts(vm)['attempt']
             lookup(vm, False, None, blocked='attempt')
             evidence['blockedDNS' if switch else 'primaryBlockedDNS'] = counts(vm)['attempt'] - before
-            evidence['directDNS'] += no_physical_dns(vm, wire, 'disconnect with renewed DNS')
+            evidence['directDNS'] += no_physical_dns(vm, wire, 'disconnect with physical DNS')
             results.append('nm-disconnect-still-locked' if switch else 'nm-primary-disconnect-still-locked')
 
             assert guard('disable')['state'] == 'disabled'
             check_nm(vm, link, dns, old)
+            if dhcp:
+                assert check_dhcp(vm, lab, link, old, dns) == evidence['dhcpLeases'][-1]
             lookup(vm, False, dns)
             evidence['restoredDNS' if switch else 'primaryRestoredDNS'] = counts(vm)['wire'] - wire
             assert foreign_routes(vm) == foreign
             results.append('nm-unlock-restores-replacement-a-aaaa' if switch else 'nm-unlock-restores-primary-a-aaaa')
     results.append('nm-foreign-routes-and-rules-intact')
-    return {'mode': 'network-manager', 'passed': results, 'xray': True, 'networkManager': version, **evidence}
+    mode = 'network-manager-dhcp' if dhcp else 'network-manager'
+    return {'mode': mode, 'passed': results, 'xray': True, 'networkManager': version, **evidence}
 
 
 def test_resolved(vm, bundle):

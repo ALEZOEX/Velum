@@ -24,6 +24,59 @@ BACKUP_DNS = '198.19.0.2'
 RENEWED_BACKUP_DNS = '198.19.0.3'
 ENDPOINTS = ('198.18.0.2', '198.18.0.3')
 DNS_NAME = b'\x05velum\x07invalid\0'
+DHCP_COOKIE = b'\x63\x82\x53\x63'
+DHCP_RECEIPTS = Path('/run/velum-dhcp-receipts')
+
+
+def dhcp_reply(packet, gateway, dns, offers):
+    """One fresh DHCPv4 lease per veth. Only ACK a matching SELECTING request."""
+    if (packet[:3] != b'\x01\x01\x06' or packet[12:28] != bytes(16)
+            or packet[236:240] != DHCP_COOKIE):
+        return
+    fields = {}
+    offset = 240
+    while offset < len(packet):
+        code = packet[offset]
+        offset += 1
+        if code == 255:
+            break
+        if code == 0:
+            continue
+        if offset == len(packet) or code in fields:
+            return
+        size = packet[offset]
+        offset += 1
+        fields[code] = packet[offset:offset + size]
+        offset += size
+    else:
+        return
+
+    server = socket.inet_aton(gateway)
+    address = server[:3] + b'\x01'
+    xid, mac = packet[4:8], packet[28:34]
+    key = (gateway, mac, xid)
+    if fields.get(53) == b'\x01':
+        offers.add(key)
+        kind = 2
+    elif (fields.get(53) == b'\x03' and key in offers
+          and fields.get(54) == server and fields.get(50) == address):
+        kind = 5
+    else:
+        return
+    reply = bytearray(240)
+    reply[:3] = b'\x02\x01\x06'
+    reply[4:8] = xid
+    reply[10:12] = packet[10:12]
+    reply[16:20] = address
+    reply[28:34] = mac
+    reply[236:] = DHCP_COOKIE
+    for code, data in [(53, bytes([kind])), (54, server), (51, struct.pack('!I', 3600)),
+                       (1, b'\xff\xff\xff\x00'), (3, server), (6, socket.inet_aton(dns)),
+                       (61, fields.get(61))]:
+        if data:
+            reply.extend(bytes([code, len(data)]) + data)
+    reply.append(255)
+    return reply.ljust(300, b'\0'), kind, mac.hex(':'), socket.inet_ntoa(address)
 
 
 def exchange():
@@ -42,6 +95,15 @@ def exchange():
         hosts = ['127.0.0.1', '::1', *ENDPOINTS, 'fd00:18::2']
         if managed:
             hosts.extend((BACKUP_DNS, RENEWED_BACKUP_DNS))
+        if managed and (ROOT / 'nm-dhcp').is_file():
+            offers = set()
+            DHCP_RECEIPTS.touch(mode=0o600, exist_ok=False)
+            for link, pair in [('peer0', ENDPOINTS), ('peer1', (BACKUP_DNS, RENEWED_BACKUP_DNS))]:
+                sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, link.encode() + b'\0')
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                sock.bind(('', 67))
+                selector.register(sock, selectors.EVENT_READ, pair)
         for host in hosts:
             for kind, port in ((socket.SOCK_DGRAM, 53), (socket.SOCK_DGRAM, 8081), (socket.SOCK_STREAM, 8080)):
                 family = socket.AF_INET6 if ':' in host else socket.AF_INET
@@ -65,7 +127,20 @@ def exchange():
                         answer = sock.getsockname()[0].encode() + path
                         conn.sendall(b'HTTP/1.0 200 OK\r\n\r\n' + answer)
                     continue
-                request, source = sock.recvfrom(1024)
+                request, source = sock.recvfrom(2048)
+                if isinstance(port, tuple):
+                    if source[1] != 68:
+                        continue
+                    gateway, dns = port
+                    response = dhcp_reply(request, gateway, dns, offers)
+                    if response:
+                        reply, kind, mac, address = response
+                        sock.sendto(reply, ('255.255.255.255', 68))
+                        print('DHCP', 'OFFER' if kind == 2 else 'ACK', address, gateway, dns, flush=True)
+                        if kind == 5:
+                            with DHCP_RECEIPTS.open('a') as log:
+                                print(mac, address + '/24', gateway, dns, file=log)
+                    continue
                 if port == 53 and dns_reply:
                     reply = dns_reply(request, sock.getsockname()[0])
                     if reply is None:

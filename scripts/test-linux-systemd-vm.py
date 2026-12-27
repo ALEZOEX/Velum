@@ -47,6 +47,17 @@ NM_SCENARIOS = [
 ]
 NM_COUNTERS = ('primaryTunnelDNS', 'primaryBlockedDNS', 'primaryRestoredDNS',
                'replacementTunnelDNS', 'blockedDNS', 'restoredDNS')
+DHCP_SCENARIOS = [
+    *NM_SCENARIOS[:2],
+    'nm-dhcp-primary-wireguard-a-aaaa',
+    *NM_SCENARIOS[3:7],
+    'nm-dhcp-replacement-no-direct-dns',
+    *NM_SCENARIOS[8:],
+]
+DHCP_LEASES = [
+    {'address': f'198.{net}.0.1/24', 'gateway': f'198.{net}.0.2', 'dns': f'198.{net}.0.3'}
+    for net in (18, 19)
+]
 GUARD_SCENARIOS = [
     'wireguard-enable-http-udp-ipv4-ipv6-dns',
     'lock-survived-cgroup-sigkill-and-restart',
@@ -118,8 +129,9 @@ def read_result(log, mode, xray, isolate_time=False):
             or result.get('xray') is not xray
             or mode in ('resolved-package', 'unguarded-split', 'split-recovery')
             and result.get('isolatedGuestTime') is not isolate_time
-            or mode == 'network-manager' and (
-                result.get('passed') != NM_SCENARIOS
+            or mode in ('network-manager', 'network-manager-dhcp') and (
+                result.get('passed') != (DHCP_SCENARIOS if mode == 'network-manager-dhcp' else NM_SCENARIOS)
+                or mode == 'network-manager-dhcp' and result.get('dhcpLeases') != DHCP_LEASES
                 or type(result.get('directDNS')) is not int or result['directDNS'] != 0
                 or any(type(result.get(key)) is not int or result[key] < 2 for key in NM_COUNTERS))
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
@@ -141,6 +153,8 @@ def main():
     split = parser.add_mutually_exclusive_group()
     split.add_argument('--network-manager-debs', type=Path,
                        help='Switch two NetworkManager profiles under the guard, requires --resolved-debs')
+    parser.add_argument('--network-manager-dhcp', action='store_true',
+                        help='Obtain IPv4 leases from the isolated peer, requires --network-manager-debs')
     split.add_argument('--probe-unguarded-split', action='store_true',
                        help='Diagnose physical split DNS without the guard, requires --resolved-debs')
     split.add_argument('--split-recovery', action='store_true',
@@ -167,6 +181,8 @@ def main():
 
     if args.network_manager_debs and (not args.resolved_debs or args.isolate_guest_time):
         parser.error('--network-manager-debs requires --resolved-debs and excludes --isolate-guest-time')
+    if args.network_manager_dhcp and not args.network_manager_debs:
+        parser.error('--network-manager-dhcp requires --network-manager-debs')
 
     image = args.image.resolve(strict=True)
     probe = ROOT / 'scripts/testdata/linux_gui_vm.dart'
@@ -214,6 +230,8 @@ def main():
             shutil.copyfile(resolved_fixture, seed / 'resolved-qa.py')
             if args.network_manager_debs:
                 stage_debs(args.network_manager_debs, seed / 'nm-debs', NM_DEBS, max_size=2_500_000)
+                if args.network_manager_dhcp:
+                    (seed / 'nm-dhcp').touch()
             if args.probe_unguarded_split:
                 (seed / 'probe-unguarded-split').touch()
             if args.split_recovery:
@@ -257,7 +275,7 @@ runcmd:
         if args.split_recovery:
             expected = 'split-recovery'
         if args.network_manager_debs:
-            expected = 'network-manager'
+            expected = 'network-manager-dhcp' if args.network_manager_dhcp else 'network-manager'
     result = read_result(args.log, expected, bool(package or args.xray), args.isolate_guest_time)
     print(json.dumps(result, indent=2))
 
