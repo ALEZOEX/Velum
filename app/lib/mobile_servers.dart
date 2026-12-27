@@ -2045,6 +2045,16 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         final expired = expires?.isAfter(now) == false;
         final updating = client.updatingSubscriptions.contains(sub.id);
         final canReview = _canReview(sub, count);
+        // The import notice is transient. Only this exact source revision can
+        // explain why optional Xray discovery kept the compact response.
+        final compactNotice =
+            canReview &&
+                !updating &&
+                !sub.fullXray &&
+                !sub.originalOnly &&
+                sub.error.isEmpty
+            ? client.discoveryMessage(sub)
+            : null;
         final used = sub.usedBytes;
         final limit = sub.total;
         return MobileCard(
@@ -2131,15 +2141,26 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                 ),
                 if (canReview) ...[
                   const SizedBox(height: 8),
+                  if (compactNotice != null) ...[
+                    Text(compactNotice),
+                    const SizedBox(height: 8),
+                  ],
                   OutlinedButton(
                     style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.square(48),
+                      minimumSize: const Size(48, 48),
                     ),
                     onPressed: updating
                         ? null
-                        : () => reviewSubscription(context, client, sub),
-                    child: const Text(
-                      'Проверить ответ подписки',
+                        : () => reviewSubscription(
+                            context,
+                            client,
+                            sub,
+                            preferFullXray: compactNotice != null,
+                          ),
+                    child: Text(
+                      compactNotice == null
+                          ? 'Проверить ответ подписки'
+                          : 'Сравнить с полным списком Xray',
                       textAlign: TextAlign.center,
                     ),
                   ),

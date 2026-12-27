@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_import.dart';
 import 'package:velum/client.dart';
+import 'package:velum/mobile_servers.dart';
 import 'package:velum/subscription_review.dart';
 import 'package:velum/subscription_review_dialog.dart';
 
@@ -84,6 +85,61 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, 'Добавить провайдера');
   }
+
+  testWidgets('compact source keeps a manual comparison after the notice expires', (
+    tester,
+  ) async {
+    client = _Client()..state = 'disconnected';
+    addTearDown(client.dispose);
+    await client.importText(_url);
+    final sub = client.subscriptions.single.copyWith(
+      lastUpdated: DateTime.utc(2026, 12, 1),
+    );
+    client.subscriptions[0] = sub;
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: client,
+            builder: (_, _) => MobileSubscriptions(
+              client: client,
+              onImport: () => fail('Unexpected import'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 15));
+    const compare = 'Сравнить с полным списком Xray';
+    expect(find.text(_reason), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    await tap(tester, compare);
+    expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value, isTrue);
+    expect(client.checks, isEmpty);
+    expect(client.subscriptions.single.fullXray, isFalse);
+    await tap(tester, 'Проверить');
+    expect(client.checks, [true]);
+    expect(find.textContaining('HTTP 403'), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    await tap(tester, 'Отмена');
+    for (final next in [
+      sub.copyWith(fullXray: true),
+      sub.copyWith(originalOnly: true),
+      sub.copyWith(error: 'Подписка вернула HTTP 502.'),
+    ]) {
+      client.subscriptions[0] = next;
+      client.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(find.text(_reason), findsNothing);
+      expect(find.text(compare), findsNothing);
+      expect(find.text('Проверить ответ подписки'), findsOneWidget);
+    }
+    expect(client.checks, [true]);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('short paste offers an explicit full check without auto-retry', (
     tester,
