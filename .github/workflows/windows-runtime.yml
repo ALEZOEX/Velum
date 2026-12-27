@@ -201,3 +201,62 @@ jobs:
           name: windows-wfp-virtual
           path: ${{ runner.temp }}/wfp-virtual-stages.txt
           if-no-files-found: error
+
+  wireguard-tun:
+    name: Windows Server 2025 / on-link Wintun and WireGuard
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: '0'
+      GOMAXPROCS: '2'
+      VELUM_WG_VM: disposable-hosted
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Require an elevated disposable GitHub-hosted Windows VM
+        env:
+          HOSTING: ${{ runner.environment }}
+        run: |
+          $user = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+          $admin = [System.Security.Principal.WindowsPrincipal]::new($user)
+          $model = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).Model
+          if ($env:HOSTING -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or
+              !$admin.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator) -or
+              $model -notmatch 'Virtual Machine|VMware|VirtualBox|KVM|QEMU|Virtual Platform|HVM domU') {
+            throw 'WireGuard and Wintun require an elevated, disposable Windows VM.'
+          }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: daemon/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check host refusal, path and packet evidence offline
+        run: |
+          python -IB scripts/tests/windows_runtime_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Windows runtime offline tests failed' }
+          python -IB scripts/tests/windows_wireguard_tun_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'WireGuard Wintun offline tests failed' }
+      - name: Build the release core without the WFP lab patch
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'velum-wg-runtime'
+          New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+          $core = Join-Path $dir 'sing-box.exe'
+          python -IB scripts/build-desktop-core.py --target windows --output $core
+          if ($LASTEXITCODE -ne 0) { throw 'Windows core build failed' }
+          $hash = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant()
+          "VELUM_WG_SHA256=$hash" >> $env:GITHUB_ENV
+      - name: Require TCP and UDP over both on-link prefixes through a local WireGuard peer
+        run: python -IB scripts/tests/windows_wireguard_tun.py --disposable-ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-wireguard-tun
+          path: ${{ runner.temp }}/velum-wg-runtime.json
+          if-no-files-found: error

@@ -181,6 +181,7 @@ class Fixture:
         self.front, self.back, self.server, self.origins = front, back, server, origins
         self.server_port = back.getpeername()[1]
         self.authority = '%s:%d' % front.getsockname()
+        self.keys = keys
         self.config = client_config(self.authority, *keys)
         payload = base64.urlsafe_b64encode(self.config.encode('ascii')).rstrip(b'=')
         self.uri = f'wireguard://{self.authority}/' + payload.decode('ascii')
@@ -190,9 +191,11 @@ class Fixture:
         self.udp_recovery = []
         self.failed = False
         self.sent = self.received = 0
+        self.data_sent = self.data_received = 0
+        self.initiation = self.response = False
 
     def relay(self):
-        # The front port is bound to the VM's own private IP. Pin the first
+        # The front port is bound to the VM's own private IP or loopback. Pin the first
         # local source port. The other socket connects only to our peer on lo.
         client = None
         local_ip = self.front.getsockname()[0]
@@ -212,9 +215,13 @@ class Fixture:
                                 self.dropped.set()
                             continue
                         self.sent += 1
+                        self.initiation |= len(packet) == 148 and packet[:4] == struct.pack('<I', 1)
+                        self.data_sent += len(packet) > 32 and packet[:4] == struct.pack('<I', 4)
                         require(self.back.send(packet) == len(packet), 'Short peer send')
                     elif client is not None:
                         self.received += 1
+                        self.response |= len(packet) == 92 and packet[:4] == struct.pack('<I', 2)
+                        self.data_received += len(packet) > 32 and packet[:4] == struct.pack('<I', 4)
                         require(self.front.send(packet) == len(packet), 'Short peer reply')
         except (OSError, RuntimeError):
             self.failed = True
@@ -256,8 +263,8 @@ class Fixture:
 
 
 @contextmanager
-def fixture(core, directory, local_ip):
-    require(private_ipv4(local_ip), 'Expected a private IPv4 address on this VM')
+def fixture(core, directory, local_ip, *, loopback=False):
+    require(local_ip == LOCAL if loopback else private_ipv4(local_ip), 'Unexpected fixture IPv4 address')
     with ExitStack() as stack:
         def bind(host, kind):
             family = socket.AF_INET6 if ':' in host else socket.AF_INET

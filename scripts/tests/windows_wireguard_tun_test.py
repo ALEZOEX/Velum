@@ -1,0 +1,162 @@
+"""Offline negative checks for the hosted WireGuard/Wintun fixture."""
+import hashlib
+import os
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import windows_wireguard_tun as probe
+from windows_wireguard_tun import runtime, wg
+
+
+class WireGuardTunTest(unittest.TestCase):
+    def test_outer_transport_counts_exclude_keepalives_and_invalid_handshakes(self):
+        front = Mock(getsockname=lambda: (wg.LOCAL, 30100))
+        back = Mock(getpeername=lambda: (wg.LOCAL, 30101))
+        lab = wg.Fixture(front, back, Mock(), [], ('private', 'public'))
+
+        def frame(kind, size):
+            return struct.pack('<I', kind) + bytes(size - 4)
+
+        def relay(outgoing, incoming):
+            front.recvfrom.return_value = (outgoing, (wg.LOCAL, 30102))
+            back.recvfrom.return_value = (incoming, (wg.LOCAL, 30101))
+            front.send.return_value = len(incoming)
+            back.send.return_value = len(outgoing)
+            with patch.object(lab.stop, 'is_set', side_effect=[False, True]), \
+                    patch.object(wg.select, 'select', return_value=([front, back], [], [])):
+                lab.relay()
+            self.assertFalse(lab.failed)
+
+        relay(frame(1, 147), frame(2, 91))
+        self.assertFalse(lab.initiation or lab.response)
+        relay(frame(1, 148), frame(2, 92))
+        self.assertTrue(lab.initiation and lab.response)
+        relay(frame(4, 32), frame(4, 32))
+        self.assertEqual((lab.data_sent, lab.data_received), (0, 0))
+        relay(frame(4, 96), frame(4, 128))
+        self.assertEqual((lab.data_sent, lab.data_received), (1, 1))
+
+    def test_refuse_other_jobs_and_non_disposable_hosts_before_build_or_network(self):
+        for env in ({}, {'GITHUB_JOB': 'wireguard-tun'}, {'GITHUB_JOB': 'wfp', 'VELUM_WG_VM': 'disposable-hosted'}):
+            with patch.dict(os.environ, env, clear=True), patch.object(runtime, 'check_vm') as guard, \
+                    self.assertRaises(RuntimeError):
+                probe.run()
+            guard.assert_not_called()
+        with patch.dict(os.environ, GITHUB_JOB='wireguard-tun', VELUM_WG_VM='disposable-hosted'), \
+                patch.object(runtime, 'check_vm'), patch.object(runtime, 'powershell', return_value=False), \
+                self.assertRaisesRegex(RuntimeError, 'Server 2025'):
+            probe.check_host()
+
+    def test_only_on_link_sources_and_destinations_reach_userspace_peer(self):
+        ports = [(10001, 10002), (10003, 10004)]
+        settings = probe.config((wg.LOCAL, 18000), ('private', 'public'), ports)
+        self.assertNotIn('dns', settings)
+        self.assertNotIn('outbounds', settings)
+        inbound, = settings['inbounds']
+        self.assertEqual(inbound, dict(type='tun', tag='probe', interface_name='Velum-CI',
+                                       address=['192.0.2.1/30', '2001:db8:19::1/126'], stack='gvisor',
+                                       mtu=1500, auto_route=False, strict_route=False))
+        endpoint, = settings['endpoints']
+        self.assertFalse(endpoint['system'])
+        self.assertEqual(endpoint['peers'], [dict(address='127.0.0.1', port=18000, public_key='public',
+                                                  allowed_ips=['192.0.2.1/32', '2001:db8:18::1/128'])])
+        self.assertEqual(settings['route']['final'], 'wg')
+        rules = settings['route']['rules']
+        self.assertEqual(len(rules), 5)
+        self.assertEqual(rules[-1], {'action': 'reject'})
+        for i, rule in enumerate(rules[:-1]):
+            self.assertEqual(rule['network'], ('tcp', 'udp')[i % 2])
+            self.assertEqual(rule['ip_cidr'], [('192.0.2.2/32', '2001:db8:19::2/128')[i // 2]])
+            self.assertEqual(rule['source_ip_cidr'], [('192.0.2.1/32', '2001:db8:19::1/128')[i // 2]])
+            self.assertEqual((rule['inbound'], rule['port'], rule['outbound']), ('probe', 18080, 'wg'))
+            self.assertEqual(rule['override_address'], ('192.0.2.1', '2001:db8:18::1')[i // 2])
+            self.assertEqual(rule['override_port'], 10001 + i)
+        for relay in [('10.0.0.4', 18000), ('127.0.0.1', 53)]:
+            with self.assertRaises(RuntimeError):
+                probe.config(relay, ('a', 'b'), ports)
+
+    def test_require_exact_process_images_parents_and_socket_owners(self):
+        core = Path('runtime/sing-box.exe')
+        child = Mock(pid=1, poll=lambda: None)
+        lab = Mock(server=Mock(pid=2, poll=lambda: None), server_port=12345, failed=False)
+        lab.front.getpeername.return_value = (wg.LOCAL, 12346)
+        origin = Mock(getsockname=lambda: (wg.LOCAL, 12347))
+        processes = [dict(pid=i, parent=os.getpid(), path=str(core)) for i in (1, 2)]
+        state = dict(processes=processes, listeners=[], client=[1], server=[2], source=[2])
+        with patch.object(runtime, 'powershell', return_value=state) as ps:
+            args = (core, child, lab, 'tcp', (wg.LOCAL, 12348), origin)
+            probe.check_owners(*args)
+            for change in (dict(listeners=None), dict(listeners=[53]), dict(client=[1, 2]), dict(server=[]), dict(source=[1]),
+                           dict(processes=processes[:1]), dict(processes=[processes[0], dict(processes[1], parent=0)]),
+                           dict(processes=[dict(processes[0], path='other/sing-box.exe'), processes[1]])):
+                ps.return_value = dict(state, **change)
+                with self.subTest(change=change), self.assertRaises(RuntimeError):
+                    probe.check_owners(*args)
+
+    def test_udp_pinned_interface_and_fresh_bidirectional_data_required(self):
+        for i, link in enumerate(probe.LINKS):
+            for missing in (None, 'initiation', 'response', 'data_sent', 'data_received', 'nonce'):
+                lab = Mock(initiation=missing != 'initiation', response=missing != 'response',
+                           data_sent=5, data_received=4)
+                origin = Mock()
+                client = MagicMock()
+                origin.recvfrom.return_value = (b'request', (wg.LOCAL, 30300))
+                client.send.return_value = 7
+                client.recv.return_value = b'replay' if missing == 'nonce' else b'reply'
+
+                def sendto(reply, source):
+                    lab.data_sent += missing != 'data_sent'
+                    lab.data_received += missing != 'data_received'
+                    return len(reply)
+
+                origin.sendto.side_effect = sendto
+                with patch.object(probe, 'check_owners'), patch.object(probe.socket, 'socket') as create, \
+                        patch.object(probe.secrets, 'token_bytes', side_effect=[b'request', b'reply']):
+                    create.return_value.__enter__.return_value = client
+                    args = ('core', Mock(), lab, 17, link, 'udp', origin)
+                    if missing:
+                        with self.subTest(missing=missing), self.assertRaises(RuntimeError):
+                            probe.exchange(*args)
+                    else:
+                        receipt = probe.exchange(*args)
+                        self.assertEqual(receipt, dict(flow=('udp4', 'udp6')[i], sent=1, received=1))
+                        client.setsockopt.assert_called_once_with(
+                            (probe.socket.IPPROTO_IP, probe.socket.IPPROTO_IPV6)[i], 31,
+                            struct.pack(('!I', '=I')[i], 17))
+                        client.bind.assert_called_once_with((link[0], 0))
+                        client.connect.assert_called_once_with((link[1], runtime.TEST_PORT))
+
+    def test_preflight_hash_and_cleanup_on_failed_exchange(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp, VELUM_WG_SHA256='bad'), \
+                patch.object(probe, 'check_host') as host, patch.object(probe.subprocess, 'check_output') as version, \
+                patch.object(runtime, 'snapshot') as snapshot, patch.object(runtime, 'wait_for_baseline') as cleanup, \
+                patch.object(probe, 'exercise', side_effect=RuntimeError('test failure')) as exercise:
+            core = Path(temp) / 'velum-wg-runtime/sing-box.exe'
+            core.parent.mkdir()
+            core.write_bytes(b'fake')
+            with self.assertRaisesRegex(RuntimeError, 'changed after build'):
+                probe.run()
+            version.assert_not_called()
+            os.environ['VELUM_WG_SHA256'] = hashlib.sha256(b'fake').hexdigest()
+            version.return_value = '1.12.12'
+            state = dict(routes=['3|0.0.0.0/0|10.0.0.1|20|10'], dns=['3|2|'], source=[], source6=[], adapter=[])
+            snapshot.return_value = dict(state, routes=state['routes'] + ['3|2001:db8:19::/64|::|20|10'])
+            with self.assertRaisesRegex(RuntimeError, 'IPv6'):
+                probe.run()
+            exercise.assert_not_called()
+            snapshot.return_value = state
+            host.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, 'test failure'):
+                probe.run()
+            self.assertEqual(host.call_count, 2)
+            cleanup.assert_called_once_with(state)
+            self.assertFalse((Path(temp) / 'velum-wg-runtime.json').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
