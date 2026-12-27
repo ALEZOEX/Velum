@@ -6,6 +6,7 @@ fun main() {
     lostNetworkAndReturn()
     availableBeforeLinkReady()
     queuedLossDuringProfileChange()
+    failedSwitchKeepsReader()
     retryAfterSleep()
     publishAfterNativeStart()
     lostLinkDuringRecovery()
@@ -162,6 +163,37 @@ private fun rejectedStartKeepsRetry() {
     check(!retry.pending(queued) && !generation.canConnect(queued, false))
     check(retry.reserve(queued, 10_000, null, uptime = 300) == null)
     check(retry.reserve(accepted, 10_000, null, uptime = 300) == 0L)
+}
+
+private fun failedSwitchKeepsReader() {
+    val generation = SessionGeneration()
+    val observed = generation.advance()
+    val accepted = SessionRequest("old request", "vless://synthetic", "local")
+    val original = ActiveSession(observed, accepted.body, "wifi", "192.0.2.1", 1, accepted.identity)
+    var active = original
+    val retry = RetrySchedule()
+    repeat(2) {
+        val manual = generation.advance()
+        check(!generation.canConnect(active.generation, false))
+        check(Recovery.decide(false, true, true, true, false, false) == Recovery.KEEP_ACTIVE)
+        active = active.retainedBy(manual)
+        check(generation.canConnect(active.generation, false)) { "Retained tunnel cannot check its server" }
+        check(!generation.canConnect(original.generation, false))
+        check(active.snapshot === accepted.identity && active.body == accepted.body)
+        check(active.network == original.network && active.linkIndex == original.linkIndex && active.ip == original.ip)
+        check(retry.reserve(manual, 0, 60_000) == 60_000L)
+    }
+
+    // Loss queued before both manual switches still belongs to the same reader.
+    val lost = NetworkEvent.LOST.sessionId(observed, active.readerGeneration, generation)
+    check(generation.canConnect(lost, false) && retry.pending(lost))
+    check(retry.reserve(lost, 100, 0) == 0L)
+    repeat(2) {
+        generation.forget({ /* cleanup queued */ }, { error("unexpected cleanup") }) { _, _ -> }
+    }
+    generation.advance()
+    check(!generation.canConnect(active.generation, false))
+    check(!generation.canConnect(NetworkEvent.LOST.sessionId(observed, active.readerGeneration, generation), false))
 }
 
 private fun queuedLossDuringProfileChange() {
