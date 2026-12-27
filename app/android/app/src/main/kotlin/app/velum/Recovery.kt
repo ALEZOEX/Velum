@@ -306,6 +306,24 @@ internal interface SessionStorage {
     fun clear()
 }
 
+// A storage failure is not an empty profile picker. Do not expose exception
+// text (it may contain private data), modify storage, or retry on a read error.
+internal fun readRestoreRequest(
+    read: () -> String?, current: () -> Boolean, failure: (String) -> Unit
+): String? {
+    if (!current()) return null
+    val body = try {
+        read()
+    } catch (_: Exception) {
+        if (current()) failure("Не удалось прочитать параметры восстановления VPN.")
+        return null
+    }
+    // A disconnect or a binder revoke may have arrived during I/O.
+    if (!current()) return null
+    if (body == null) failure("Откройте Velum и выберите профиль.")
+    return body
+}
+
 // AtomicFile.delete() has no success result. A retained request can be
 // picked up by a future Always-on start even if the TUN was released.
 internal fun SessionStorage.clearVerified() {

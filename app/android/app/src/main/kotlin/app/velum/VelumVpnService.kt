@@ -567,7 +567,14 @@ class VelumVpnService : VpnService() {
         try {
             startForeground(ID, notification("Подготовка VPN"))
         } catch (_: Exception) {
-            command?.reply?.error("vpn_error", "Не удалось показать уведомление VPN.", null)
+            val message = "Не удалось запустить службу VPN с уведомлением."
+            record(message, true)
+            // A cold system start has no Activity waiting for a reply.
+            // Preserve any pending disconnect, revoke, or active session.
+            if (command == null && pending == null && visibleSession().state == "disconnected") {
+                snapshot = Snapshot("error", message)
+            }
+            command?.reply?.error("vpn_error", message, null)
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
@@ -592,15 +599,12 @@ class VelumVpnService : VpnService() {
                 main.post { command?.reply?.error("vpn_error", "Подключение отменено.", null) }
                 return@execute
             }
-            val body = command?.request ?: runCatching { saved.read() }.getOrNull()
-            if (body == null) {
-                if (canConnect(id)) {
-                    snapshot = Snapshot("error", "Откройте Velum и выберите профиль.")
-                    stopFailedRequest(id)
-                }
-            } else {
-                applyRequest(body, id, command?.reply)
-            }
+            val body = command?.request ?: readRestoreRequest({ saved.read() }, { canConnect(id) }) { message ->
+                record(message, true)
+                snapshot = Snapshot("error", message)
+                stopFailedRequest(id)
+            } ?: return@execute
+            applyRequest(body, id, command?.reply)
         }
         return START_STICKY
     }
