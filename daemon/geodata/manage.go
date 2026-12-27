@@ -39,13 +39,17 @@ func ManageRevision(ctx context.Context, dir, id, revision string) ([]byte, erro
 // Import installs only the exact current catalog revision, without fetching.
 // Even an empty or malformed file must never select the online update path.
 func Import(ctx context.Context, dir, id string, raw []byte) ([]byte, error) {
+	return importRevision(ctx, dir, id, "", raw)
+}
+
+func importRevision(ctx context.Context, dir, id, revision string, raw []byte) ([]byte, error) {
 	if id == "" {
 		return nil, ErrUnknown
 	}
 	if len(raw) == 0 {
 		return nil, ErrIntegrity
 	}
-	return manage(ctx, dir, id, "", raw)
+	return manage(ctx, dir, id, revision, raw)
 }
 
 type verifiedFile struct {

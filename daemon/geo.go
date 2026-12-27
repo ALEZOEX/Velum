@@ -64,6 +64,10 @@ func (s *service) handleGeoImport(w http.ResponseWriter, r *http.Request) {
 		geoError(w, http.StatusMethodNotAllowed, "Недопустимый метод")
 		return
 	}
+	if r.URL.RawQuery != "" {
+		geoError(w, 400, "Укажите версию геобаз в теле запроса")
+		return
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, geodata.MaxImportRequest))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
