@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,11 +15,14 @@ class _Socket extends Fake implements Socket {
 }
 
 class _Client extends VelumClient {
-  _Client()
-    : super.android(
-        directory: Directory('unused'),
-        request: (_, _) => fail('Unexpected Android command'),
-      ) {
+  factory _Client() {
+    late _Client client;
+    client = _Client._((method, body) => client.command(method, body));
+    return client;
+  }
+
+  _Client._(DaemonRequest request)
+    : super.android(directory: Directory('unused'), request: request) {
     state = 'disconnected';
     for (final id in ['a', 'b']) {
       subscriptions.add(
@@ -33,6 +37,18 @@ class _Client extends VelumClient {
       parseProfile('socks5://extra.invalid:1080#Extra', subscriptionId: 'a'),
       parseProfile('hy2://test@udp.invalid:443#UDP', subscriptionId: 'a'),
     ]);
+  }
+
+  final checks = <Profile?>[];
+  Future<Map<String, dynamic>> command(
+    String method,
+    Map<String, dynamic>? body,
+  ) async {
+    if (method != 'proxyCheck') fail('Unexpected Android command: $method');
+    final uri = jsonDecode(body!['request'])['uri'];
+    final candidate = profiles.singleWhere((p) => p.uri == uri);
+    checks.add(candidate);
+    return {if (candidate.protocol == 'HYSTERIA2') 'latencyMs': 45};
   }
 
   bool hasGroup = true;
@@ -112,16 +128,51 @@ void main() {
 
   Future<void> start(WidgetTester t) async {
     await t.tap(find.text('Авто').first);
-    await t.pump();
+    await t.pumpAndSettle();
+    expect(tasks, isEmpty);
+    await t.ensureVisible(find.text('Только TCP'));
+    await t.tap(find.text('Только TCP'));
+    await t.pumpAndSettle();
     expect(tasks.keys, unorderedEquals(['one.invalid', 'two.invalid']));
     expect(find.text('Стоп · 0/2'), findsOneWidget);
   }
+
+  testWidgets(
+    'provider HTTPS choice includes Hysteria2 without direct UDP dial',
+    (t) async {
+      await mount(t, picker: true);
+      await t.tap(find.text('Авто').first);
+      await t.pumpAndSettle();
+      expect(tasks, isEmpty);
+      expect(client.checks, isEmpty);
+      final action = find.text('Проверить через серверы');
+      await t.ensureVisible(action);
+      await t.tap(action);
+      await t.pumpAndSettle();
+      expect(tasks.keys, unorderedEquals(['one.invalid', 'two.invalid']));
+      for (final task in tasks.values) {
+        task.complete(_Socket());
+      }
+      await t.pumpAndSettle();
+      expect(
+        client.checks,
+        unorderedEquals([
+          client.profiles[2],
+          client.profiles[3],
+          client.profiles[5],
+        ]),
+      );
+      expect((client.selected, client.saves, selections), (5, 1, 1));
+      expect(find.text('Выбран по HTTPS · 45 мс'), findsOneWidget);
+      expect(client.running, isFalse);
+    },
+  );
 
   for (final picker in [true, false]) {
     testWidgets('only dials provider members, picker=$picker', (t) async {
       await mount(t, picker: picker);
       expect(find.text('Авто'), findsNWidgets(picker ? 1 : 2));
-      expect(find.text('Профилей 2 · №1 Source a'), findsOneWidget);
+      expect(find.text('Профилей 3 · №1 Source a'), findsOneWidget);
       expect(
         find.byType(ListTile).first.evaluate().single.widget,
         isA<ListTile>().having(

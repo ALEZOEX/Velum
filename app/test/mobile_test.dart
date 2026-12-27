@@ -868,11 +868,12 @@ void main() {
     tester.view.padding = const FakeViewPadding(top: 24, bottom: 48);
     addTearDown(tester.view.resetPadding);
     await mount(tester, const Size(360, 640));
-    for (final name in ['Пинг', 'Обновить']) {
+    for (final name in ['Пинг', 'Проверить HTTPS', 'Обновить']) {
       final button = find.widgetWithText(TextButton, name);
       expect(button.hitTestable(), findsOneWidget);
       expect(tester.widget<TextButton>(button).enabled, isTrue);
     }
+    expect(find.textContaining('example.com').hitTestable(), findsOneWidget);
     final hint = find.text('Автоподбор доступен при выключенном VPN');
     expect(
       tester.getBottomLeft(hint).dy,
