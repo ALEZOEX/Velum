@@ -1,0 +1,163 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
+import 'package:velum/imports.dart';
+
+import 'fixtures/expanded_subscription_http.dart';
+import 'fixtures/subscription_http.dart';
+
+const _uuid = '00000000-0000-4000-8000-000000000001';
+
+Map<String, dynamic> _server(int n) => {
+  'remarks': 'Server | $n',
+  'protocol': 'vless',
+  'settings': {'address': 'edge.invalid', 'port': 443, 'id': _uuid},
+  'streamSettings': {
+    'network': 'xhttp',
+    'security': 'tls',
+    'tlsSettings': {'serverName': 'name${n ~/ 2}.invalid'},
+    'xhttpSettings': {'path': '/edge?a=b'},
+  },
+};
+
+void main() {
+  final rows = List.generate(193, _server);
+  final expanded = jsonEncode(rows);
+  final initial = parseSubscription(
+    jsonEncode(rows.take(4).toList()),
+    fullXray: true,
+  );
+  final plain = initial.profiles
+      .map((p) {
+        final source = p.uri.split('?').first;
+        final params = Uri.parse(p.uri).query
+            .split('&')
+            .reversed
+            .join('&')
+            .replaceAll('%2F', '/');
+        return '$source?$params#${p.name.replaceAll(' ', '%20')}';
+      })
+      .join('\n');
+  final short = base64.encode(utf8.encode(plain));
+  late VelumClient client;
+  late String original, full, url;
+  final calls = <String>[];
+  late bool hasTitle;
+  Future<T> run<T>(Future<T> Function() task) => HttpOverrides.runZoned(
+    task,
+    createHttpClient: (_) => ExpandedSubscriptionHttp(
+      original,
+      full,
+      calls,
+      title: hasTitle,
+      url: url,
+    ),
+  );
+  Future<void> add({bool? xray, String? agent}) =>
+      run(() => client.importText(url, fullXray: xray, userAgent: agent));
+  Future<void> update() =>
+      run(() => client.updateSubscription(client.subscriptions.single.id));
+  setUp(() async {
+    final path = await Directory.systemTemp.createTemp('velum-discovery-');
+    addTearDown(() => path.delete(recursive: true));
+    hasTitle = true;
+    url = subscriptionTestUrl;
+    full = expanded;
+    original = short;
+    calls.clear();
+    client = VelumClient.android(
+      directory: path,
+      request: (_, _) => fail('Unexpected platform call'),
+    );
+    addTearDown(client.dispose);
+  });
+
+  test(
+    'ordinary Android paste expands four aliases to 193 and pins the format',
+    () async {
+      await add();
+      expect(calls, ['compact', 'full']);
+      expect(client.profiles, hasLength(193));
+      expect(client.profiles.every((p) => p.sni.isNotEmpty), isTrue);
+      expect(client.subscriptions.single.fullXray, isTrue);
+      expect(client.subscriptions.single.url, url);
+      full = 'not-json';
+      await expectLater(update(), throwsFormatException);
+      expect(calls, ['compact', 'full', 'full']);
+      expect(client.profiles, hasLength(193));
+    },
+  );
+
+  test(
+    'manual update of an existing short feed preserves aliases and selection',
+    () async {
+      hasTitle = false;
+      await add();
+      expect(calls, ['compact']);
+      expect(client.profiles, hasLength(4));
+      await client.select(2);
+      await client.toggleFavorite(2);
+      await client.rename(2, 'My favourite');
+      hasTitle = true;
+      full = jsonEncode(rows.reversed.toList());
+      await update();
+      expect(calls, ['compact', 'compact', 'full']);
+      final selected = client.profiles[client.selected];
+      expect(selected.name, 'My favourite');
+      expect(selected.favorite, isTrue);
+      expect(selected.sni, 'name1.invalid');
+      expect(client.profiles.where((p) => p.favorite), hasLength(1));
+      expect(client.profiles, hasLength(193));
+    },
+  );
+
+  test('an opt-out survives manual refresh', () async {
+    await add(xray: false);
+    await update();
+    expect(calls, ['compact', 'compact']);
+    expect(client.subscriptions.single.originalOnly, isTrue);
+    expect(client.profiles, hasLength(4));
+  });
+  test('query strings and custom identities are never rewritten', () async {
+    url = '$subscriptionTestUrl?token=redacted';
+    await add();
+    url = subscriptionTestUrl;
+    await add(agent: 'Custom/1');
+    expect(calls, ['compact', 'compact']);
+  });
+  test('automatic refresh does not probe a second endpoint', () async {
+    hasTitle = false;
+    await add();
+    await client.configureSubscription(
+      client.subscriptions.single.id,
+      autoUpdate: true,
+    );
+    hasTitle = true;
+    await run(
+      () => client.checkSubscriptionUpdates(
+        now: DateTime.now().add(const Duration(days: 2)),
+      ),
+    );
+    expect(calls, ['compact', 'compact']);
+    expect(client.profiles, hasLength(4));
+  });
+  test(
+    'a different SNI, lost alias or malformed proposal keeps compact rows',
+    () async {
+      for (final response in [
+        expanded.replaceFirst('name0.invalid', 'changed.invalid'),
+        jsonEncode(rows.skip(1).toList()),
+        'bad response',
+      ]) {
+        full = response;
+        await add();
+        expect(client.profiles, hasLength(4));
+        expect(client.subscriptions.single.fullXray, isFalse);
+        expect(client.profiles.first.sni, 'name0.invalid');
+      }
+      expect(calls, ['compact', 'full', 'compact', 'full', 'compact', 'full']);
+    },
+  );
+}

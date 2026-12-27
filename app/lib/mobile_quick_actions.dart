@@ -247,7 +247,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     if (latest == null ||
         latest.url != sub.url ||
         latest.userAgent != sub.userAgent ||
-        latest.fullXray != sub.fullXray) {
+        (sub.fullXray && !latest.fullXray)) {
       return;
     }
     final shrink = DeclinedReply.change(latest.error);
@@ -262,7 +262,9 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       message = 'Обновление не подтверждено';
     } else {
       final added = group(profile).where((p) => !before.contains(p.id)).length;
-      message = 'Подписка обновлена · новых серверов $added';
+      message = latest.fullXray && !sub.fullXray
+          ? 'Полный список · серверов ${group(profile).length}'
+          : 'Подписка обновлена · новых серверов $added';
     }
     // A provider can remove the selected row even if the total grew. The
     // service retains its session and the active card may disappear entirely.

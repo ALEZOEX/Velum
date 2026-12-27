@@ -281,6 +281,8 @@ class Subscription {
     required this.title,
     this.userAgent = 'Velum/0.2',
     this.fullXray = false,
+    this.originalOnly = false,
+    this.autoTransports = const {},
     this.hiddenServers = const {},
     this.autoUpdate = false,
     this.intervalMinutes = 360,
@@ -302,6 +304,8 @@ class Subscription {
   final String title;
   final String userAgent;
   final bool fullXray;
+  final bool originalOnly;
+  final Set<String> autoTransports;
   final Set<String> hiddenServers;
   final bool autoUpdate;
   final int intervalMinutes;
@@ -335,6 +339,8 @@ class Subscription {
     String? title,
     String? userAgent,
     bool? fullXray,
+    bool? originalOnly,
+    Set<String>? autoTransports,
     Set<String>? hiddenServers,
     bool? autoUpdate,
     int? intervalMinutes,
@@ -357,6 +363,10 @@ class Subscription {
     title: title ?? this.title,
     userAgent: userAgent ?? this.userAgent,
     fullXray: fullXray ?? this.fullXray,
+    originalOnly: originalOnly ?? this.originalOnly,
+    autoTransports: autoTransports == null
+        ? this.autoTransports
+        : Set.unmodifiable(autoTransports),
     hiddenServers: hiddenServers == null
         ? this.hiddenServers
         : Set.unmodifiable(hiddenServers),
@@ -396,6 +406,8 @@ class Subscription {
     'title': title,
     'userAgent': userAgent,
     if (fullXray) 'fullXray': true,
+    if (originalOnly) 'originalOnly': true,
+    if (autoTransports.isNotEmpty) 'autoTransports': autoTransports.toList(),
     if (hiddenServers.isNotEmpty) 'hiddenServers': hiddenServers.toList(),
     'autoUpdate': autoUpdate,
     'intervalMinutes': intervalMinutes,

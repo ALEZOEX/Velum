@@ -15,6 +15,7 @@ import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
 import 'subscription_agent.dart';
+import 'subscription_discovery.dart';
 import 'subscription_parse.dart';
 import 'subscription_response.dart';
 import 'subscription_source.dart';
@@ -22,6 +23,7 @@ import 'subscription_review.dart';
 import 'system_proxy.dart';
 import 'windows_service_install.dart';
 import 'wireguard.dart';
+import 'xray_subscription.dart' show subscriptionTransportDigest;
 export 'models.dart';
 export 'system_proxy.dart';
 
@@ -738,7 +740,12 @@ class VelumClient extends ChangeNotifier {
             title: _cleanTitle(title ?? source.host),
           );
       final fetched = await _fetchSubscription(
-        initial.copyWith(userAgent: userAgent, fullXray: fullXray),
+        initial.copyWith(
+          userAgent: userAgent,
+          fullXray: fullXray,
+          originalOnly: fullXray == null ? null : !fullXray,
+        ),
+        discover: fullXray == null,
       );
       if (_closing) return;
       late final int index;
@@ -802,6 +809,7 @@ class VelumClient extends ChangeNotifier {
       before?.url == current?.url &&
       before?.userAgent == current?.userAgent &&
       before?.fullXray == current?.fullXray &&
+      before?.originalOnly == current?.originalOnly &&
       before?.lastUpdated == current?.lastUpdated &&
       setEquals(before?.hiddenServers, current?.hiddenServers);
 
@@ -824,26 +832,63 @@ class VelumClient extends ChangeNotifier {
       int autoGroups,
     })
   >
-  _fetchSubscription(Subscription subscription, {bool preview = false}) async {
+  _fetchSubscription(
+    Subscription subscription, {
+    bool preview = false,
+    bool discover = false,
+    String? replacing,
+  }) async {
     final source = Uri.parse(subscription.url);
     if (_closing) throw StateError('Velum client is closing');
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     _httpClients.add(client);
     try {
-      final response = await fetchSubscriptionResponse(
+      var response = await fetchSubscriptionResponse(
         client,
         subscription.fullXray ? xraySubscriptionSource(source) : source,
         subscription.userAgent,
         fullXray: subscription.fullXray,
       );
-      final (:parsed, :counts, :hidden) = await parseFetchedSubscription(
+      var feed = await parseFetchedSubscription(
         response.body,
         subscription.id,
         hiddenServers: subscription.hiddenServers,
         preview: preview,
         fullXray: subscription.fullXray,
       );
+      if (androidVpn &&
+          discover &&
+          !_closing &&
+          canDiscoverXray(subscription, source, feed.parsed, response.headers)) {
+        try {
+          final expanded = await fetchSubscriptionResponse(
+            client,
+            xraySubscriptionSource(source),
+            subscription.userAgent,
+            fullXray: true,
+          );
+          final candidate = await parseFetchedSubscription(
+            expanded.body,
+            subscription.id,
+            fullXray: true,
+            preview: preview,
+          );
+          if (isExpandedFeed(feed.parsed, candidate.parsed)) {
+            _checkSubscriptionCapacity(
+              replacing ?? subscription.id,
+              candidate.parsed.profiles.length,
+            );
+            response = (body: expanded.body, headers: {...response.headers, ...expanded.headers});
+            feed = candidate;
+            subscription = subscription.copyWith(fullXray: true);
+          }
+        } on FormatException {
+          // Optional discovery must never discard a valid compact response.
+          // Once upgraded, a refresh goes straight to Xray and cannot fall back.
+        }
+      }
+      final (:parsed, :counts, :hidden) = feed;
       String? header(String name) => response.headers[name];
       final info = <String, int>{};
       for (final part in (header('subscription-userinfo') ?? '').split(';')) {
@@ -893,6 +938,7 @@ class VelumClient extends ChangeNotifier {
                   'Пропущено дублей ${parsed.received - parsed.profiles.length - hidden}. '
                   'Скрыто $hidden.',
           importFormat: parsed.format,
+          autoTransports: parsed.autoTransports,
           supportUrl: _safeWebUrl(header('support-url')),
           webpageUrl: _safeWebUrl(header('profile-web-page-url')),
           announceText: (header('announce') ?? '').substring(
@@ -964,9 +1010,22 @@ class VelumClient extends ChangeNotifier {
         if (old != null) previous[entry.value.single.uri] = old;
       }
     }
+    final moved = <String, Profile>{};
+    if (xray && unmatched.isNotEmpty) {
+      final matched = matchingVlessRows(
+        profiles.where((p) => p.subscriptionId == id),
+        replacements,
+      );
+      for (final entry in matched.entries) {
+        if (!previous.containsKey(entry.key) &&
+            unmatched.remove(entry.value.providerUri) != null) {
+          moved[entry.key] = entry.value;
+        }
+      }
+    }
     final missing = byEndpoint(unmatched.values);
     final added = byEndpoint(
-      replacements.where((p) => !previous.containsKey(p.uri)),
+      replacements.where((p) => !previous.containsKey(p.uri) && !moved.containsKey(p.uri)),
     );
     for (final entry in added.entries) {
       final old = missing[entry.key];
@@ -978,7 +1037,6 @@ class VelumClient extends ChangeNotifier {
 
     // A changed connection URI needs a fresh identity, even when the
     // old preferences can safely follow the replacement.
-    final moved = <String, Profile>{};
     if (xray && unmatched.isNotEmpty) {
       // Link feeds and Xray can serialize the same VLESS fields in a
       // different order. Compare raw fields so escaping stays significant.
@@ -1133,6 +1191,58 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
+  // The server screen repaints during every probe. Profile instances are
+  // immutable, and this weak cache cannot keep removed credentials alive.
+  static final _transportDigests = Expando<String>();
+
+  List<Profile> providerAutoCandidates(Subscription source) {
+    if (source.autoTransports.isEmpty || !subscriptions.contains(source)) {
+      return const [];
+    }
+    final unique = <String, Profile>{};
+    for (final p in profiles) {
+      if (p.subscriptionId != source.id) continue;
+      final digest = _transportDigests[p] ??=
+          subscriptionTransportDigest(p.providerUri);
+      if (source.autoTransports.contains(digest) &&
+          (!unique.containsKey(digest) || profiles.elementAtOrNull(selected) == p)) {
+        unique[digest] = p;
+      }
+    }
+    return unique.values.toList(growable: false);
+  }
+
+  /// Never forward a saved custom agent, credentials or provider settings to
+  /// a replacement URL. A single-use approval commits the response as seen.
+  Future<SubscriptionReview> previewSubscriptionReplacement(
+    Subscription source,
+    String newUrl,
+  ) async {
+    final link = newUrl.trim();
+    final uri = subscriptionSource(link);
+    if (link.length > 8192 ||
+        link.contains(RegExp(r'[\s\\\x00-\x1f\x7f]')) ||
+        uri == null ||
+        uri.host.isEmpty ||
+        uri.host.contains('%') ||
+        uri.authority.contains('@') ||
+        uri.port < 1 ||
+        uri.port > 65535) {
+      throw const FormatException('Введите HTTPS-ссылку на подписку.');
+    }
+    return _reviewSubscription(
+      source,
+      Subscription(
+        id: 'sub-${stableId(link)}',
+        url: link,
+        title: source.title,
+        autoUpdate: source.autoUpdate,
+        intervalMinutes: source.intervalMinutes,
+      ),
+      replacement: true,
+    );
+  }
+
   /// Compare a provider response with the saved list. No request or preview
   /// changes the feed, even when testing a different User-Agent. Approval
   /// commits the exact rows shown, without another network round trip.
@@ -1141,9 +1251,36 @@ class VelumClient extends ChangeNotifier {
     String? userAgent,
     bool? fullXray,
   }) async {
+    final invalid = validateSubscriptionAgent(userAgent);
+    if (invalid != null) throw FormatException(invalid);
+    return _reviewSubscription(
+      source,
+      source.copyWith(
+        userAgent: userAgent,
+        fullXray: fullXray,
+        originalOnly: fullXray == null ? null : !fullXray,
+      ),
+    );
+  }
+
+  Future<SubscriptionReview> _reviewSubscription(
+    Subscription source,
+    Subscription request, {
+    bool replacement = false,
+  }) async {
     final id = source.id;
     int currentIndex() {
       final index = subscriptions.indexWhere((s) => identical(s, source));
+      if (replacement) {
+        if (busy || (state != 'disconnected' && state != 'error')) {
+          throw const FormatException('Сначала отключите VPN.');
+        }
+        if (subscriptions.any(
+          (s) => s.id == request.id || Uri.parse(s.url) == Uri.parse(request.url),
+        )) {
+          throw const FormatException('Эта ссылка уже добавлена.');
+        }
+      }
       if (_closing ||
           _disposed ||
           index < 0 ||
@@ -1156,26 +1293,25 @@ class VelumClient extends ChangeNotifier {
     }
 
     currentIndex();
-    final invalid = validateSubscriptionAgent(userAgent);
-    if (invalid != null) throw FormatException(invalid);
     if (!_checkingSubscriptions.add(id)) {
       throw const FormatException('Проверка этой подписки уже идёт.');
     }
 
     try {
-      final agent = userAgent ?? source.userAgent;
-      final result = await _fetchSubscription(
-        source.copyWith(userAgent: agent, fullXray: fullXray),
-        preview: true,
-      );
-      currentIndex();
-      // Editing a server can preserve both its ID and the number of profiles.
-      // Favourites and local names are merged separately during replacement.
       List<(String, String)> contents() => [
         for (final p in profiles)
           if (p.subscriptionId == id) (p.id, p.uri),
       ];
       final before = contents();
+      final result = await _fetchSubscription(
+        request,
+        preview: true,
+        discover: replacement,
+        replacing: replacement ? source.id : null,
+      );
+      currentIndex();
+      // Editing a server can preserve both its ID and the number of profiles.
+      // Favourites and local names are merged separately during replacement.
       final counts = result.counts!;
       final age = Stopwatch()..start();
       return SubscriptionReview(
@@ -1187,14 +1323,24 @@ class VelumClient extends ChangeNotifier {
         tcp: counts.tcp,
         xhttp: counts.xhttp,
         format: result.subscription.importFormat!,
-        userAgentChanged: source.userAgent != agent,
+        userAgentChanged: source.userAgent != request.userAgent,
         autoGroups: result.autoGroups,
         onApply: () {
           late final int index;
           return _mutate(
             () {
               subscriptions[index] = result.subscription;
-              _replaceSubscriptionProfiles(id, result.profiles);
+              if (replacement) {
+                final chosen = profiles.isEmpty ? null : profiles[selected].id;
+                final offset = profiles.indexWhere((p) => p.subscriptionId == id);
+                profiles.removeWhere((p) => p.subscriptionId == id);
+                final start = offset < 0 ? profiles.length : offset;
+                profiles.insertAll(start, result.profiles);
+                final retained = profiles.indexWhere((p) => p.id == chosen);
+                selected = retained < 0 ? start : retained;
+              } else {
+                _replaceSubscriptionProfiles(id, result.profiles);
+              }
             },
             validate: () {
               index = currentIndex();
@@ -1203,6 +1349,12 @@ class VelumClient extends ChangeNotifier {
                 throw const FormatException('Проверьте ответ подписки ещё раз.');
               }
               _checkSubscriptionCapacity(id, result.profiles.length);
+              if (replacement) {
+                final ids = profiles.where((p) => p.subscriptionId != id).map((p) => p.id).toSet();
+                if (result.profiles.isEmpty || result.profiles.any((p) => !ids.add(p.id))) {
+                  throw const FormatException('Невозможно заменить серверы подписки.');
+                }
+              }
             },
           );
         },
@@ -1248,7 +1400,7 @@ class VelumClient extends ChangeNotifier {
     updatingSubscriptions.add(id);
     notifyListeners();
     try {
-      final fetched = await _fetchSubscription(initial);
+      final fetched = await _fetchSubscription(initial, discover: !automatic);
       if (_closing) return;
       late final int index;
       await _mutate(
@@ -1956,17 +2108,17 @@ class VelumClient extends ChangeNotifier {
 
   static final _serverDigest = RegExp(r'^[0-9a-f]{64}$');
 
-  Set<String> _readHiddenServers(Map<String, dynamic> row) {
-    if (!row.containsKey('hiddenServers')) return const {};
-    final keys = row['hiddenServers'];
+  Set<String> _readServerHashes(Map<String, dynamic> row, String field) {
+    if (!row.containsKey(field)) return const {};
+    final keys = row[field];
     if (keys is! List ||
         keys.length > maxProfiles ||
         keys.any((key) => key is! String || !_serverDigest.hasMatch(key))) {
-      throw const FormatException('Некорректный список скрытых серверов.');
+      throw const FormatException('Некорректный список идентификаторов серверов.');
     }
     final result = Set<String>.unmodifiable(keys.cast<String>());
     if (result.length != keys.length) {
-      throw const FormatException('Повторный ключ скрытого сервера.');
+      throw const FormatException('Повторный идентификатор сервера.');
     }
     return result;
   }
@@ -2051,6 +2203,8 @@ class VelumClient extends ChangeNotifier {
           ua.length > 256 ||
           ua.contains(RegExp(r'[\r\n]')) ||
           (row.containsKey('fullXray') && row['fullXray'] is! bool) ||
+          (row.containsKey('originalOnly') && row['originalOnly'] is! bool) ||
+          (row['fullXray'] == true && row['originalOnly'] == true) ||
           (row['autoUpdate'] != null && row['autoUpdate'] is! bool)) {
         throw const FormatException('Некорректные параметры подписки.');
       }
@@ -2080,7 +2234,9 @@ class VelumClient extends ChangeNotifier {
           title: _cleanTitle(row['title'] as String),
           userAgent: ua,
           fullXray: row['fullXray'] == true,
-          hiddenServers: _readHiddenServers(row),
+          originalOnly: row['originalOnly'] == true,
+          hiddenServers: _readServerHashes(row, 'hiddenServers'),
+          autoTransports: _readServerHashes(row, 'autoTransports'),
           autoUpdate: row['autoUpdate'] as bool? ?? false,
           intervalMinutes: minutes,
           lastUpdated: date('lastUpdated'),

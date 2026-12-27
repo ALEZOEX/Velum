@@ -1,0 +1,94 @@
+import 'dart:convert';
+
+import 'imports.dart';
+import 'models.dart';
+
+/// A second request is useful for providers that advertise a named Base64
+/// VLESS feed but also serve a richer JSON representation at the same path.
+/// Never rewrite a signed query or try a custom client identity by default.
+bool canDiscoverXray(
+  Subscription sub,
+  Uri source,
+  SubscriptionImport original,
+  Map<String, String> headers,
+) =>
+    !sub.fullXray &&
+    !sub.originalOnly &&
+    sub.userAgent == 'Velum/0.2' &&
+    sub.hiddenServers.isEmpty &&
+    source.scheme == 'https' &&
+    source.path.isNotEmpty &&
+    !source.hasQuery &&
+    !source.hasFragment &&
+    !source.authority.contains('@') &&
+    (headers['profile-title']?.trim().isNotEmpty ?? false) &&
+    original.format == SubscriptionFormat.encodedLinks &&
+    original.profiles.isNotEmpty &&
+    original.profiles.every((p) => p.uri.startsWith('vless://'));
+
+/// Alias groups are indivisible. A label that disappeared or became ambiguous
+/// cannot safely inherit a favourite, a local alias or the current selection.
+/// Canonical keys are transient and must never be logged or persisted.
+Map<String, Map<String, Profile>?> _aliases(Iterable<Profile> rows) {
+  final groups = <String, Map<String, Profile>?>{};
+  for (final p in rows) {
+    final raw = p.providerUri;
+    if (!raw.startsWith('vless://')) continue;
+    try {
+      final uri = Uri.parse(raw);
+      if (!uri.hasQuery || uri.query.contains(';')) continue;
+      final fields = uri.queryParametersAll;
+      if (fields.isEmpty ||
+          fields.length != uri.query.split('&').length ||
+          fields.entries.any((e) => e.key.isEmpty || e.value.length != 1)) {
+        continue;
+      }
+      final names = fields.keys.toList()..sort();
+      final key = jsonEncode([
+        raw.split('?').first,
+        for (final name in names) [name, fields[name]!.single],
+      ]);
+      final label = Uri.decodeComponent(uri.fragment);
+      final group = groups.putIfAbsent(key, () => {});
+      if (group == null || group.containsKey(label)) {
+        groups[key] = null;
+      } else {
+        group[label] = p;
+      }
+    } on FormatException {
+      continue;
+    } on ArgumentError {
+      continue;
+    }
+  }
+  return groups;
+}
+
+/// Returns new URI -> old row for each wholly preserved labelled endpoint.
+Map<String, Profile> matchingVlessRows(
+  Iterable<Profile> before,
+  Iterable<Profile> after,
+) {
+  final old = _aliases(before);
+  final matches = <String, Profile>{};
+  for (final entry in _aliases(after).entries) {
+    final next = entry.value;
+    final prior = old[entry.key];
+    if (prior == null ||
+        next == null ||
+        prior.length != next.length ||
+        !prior.keys.every(next.containsKey)) {
+      continue;
+    }
+    for (final row in next.entries) {
+      matches[row.value.providerUri] = prior[row.key]!;
+    }
+  }
+  return matches;
+}
+
+bool isExpandedFeed(SubscriptionImport compact, SubscriptionImport full) =>
+    full.format == SubscriptionFormat.xray &&
+    full.profiles.length > compact.profiles.length &&
+    matchingVlessRows(compact.profiles, full.profiles).length ==
+        compact.profiles.length;

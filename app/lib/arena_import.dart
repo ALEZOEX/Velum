@@ -109,7 +109,9 @@ class _ArenaImportState extends State<ArenaImport> {
       final saved = widget.client.subscriptions
           .where((s) => s.id == id)
           .firstOrNull;
-      fullXray ??= saved?.fullXray;
+      if (saved != null && (saved.fullXray || saved.originalOnly)) {
+        fullXray ??= saved.fullXray;
+      }
     }
     setState(() => preview = result);
   }
@@ -655,11 +657,25 @@ class _ArenaImportState extends State<ArenaImport> {
                           'DNS и маршруты останутся вашими. '
                           'Автоподбор выполняет Velum.',
                         )
+                      : mobile && fullXray == null && userAgent == null
+                      ? const Text(
+                          'Автоматически проверим, есть ли у провайдера '
+                          'расширенный список и правила.',
+                        )
                       : null,
                   value: fullXray ?? false,
                   onChanged: busy
                       ? null
                       : (value) => setState(() => fullXray = value == true),
+                ),
+              if (isSub && !fromFile && mobile && fullXray != true && userAgent == null)
+                TextButton(
+                  onPressed: busy
+                      ? null
+                      : () => setState(() => fullXray = fullXray == null ? false : null),
+                  child: Text(fullXray == null
+                      ? 'Запрашивать только исходную ссылку'
+                      : 'Включить поиск расширенного списка'),
                 ),
               if (isSub) ...[
                 const SizedBox(height: 8),

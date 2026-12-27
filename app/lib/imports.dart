@@ -201,8 +201,10 @@ class SubscriptionImport {
     this.keepLabels,
     this.format, {
     this.autoGroups = 0,
+    this.autoTransports = const {},
   });
   final int autoGroups;
+  final Set<String> autoTransports;
   final List<Profile> profiles;
   final int received;
   final bool keepLabels;
@@ -296,6 +298,7 @@ SubscriptionImport parseSubscription(
     );
   }
   var autoGroups = 0;
+  Set<String> autoTransports = const {};
   final encoded = !_isJson(payload) && !payload.contains('://');
   final sections = encoded
       ? decodeSubscriptionSections(payload, maxProfiles)
@@ -306,9 +309,10 @@ SubscriptionImport parseSubscription(
   if (json) {
     final decoded = _decodeJsonFeed(sections);
     if (fullXray) {
-      final result = xrayServersFromJson(decoded);
+      final result = xraySubscriptionDetails(decoded);
       lines = result.links;
       autoGroups = result.autoGroups;
+      autoTransports = result.autoTransports;
       format = SubscriptionFormat.xray;
     } else if (decoded is Map<String, dynamic> &&
         decoded.containsKey('servers')) {
@@ -351,6 +355,7 @@ SubscriptionImport parseSubscription(
     json || subscriptionId != null,
     format,
     autoGroups: autoGroups,
+    autoTransports: autoTransports,
   );
   final identities = <String>{};
   for (final (index, line) in lines.indexed) {
