@@ -71,10 +71,12 @@ def fixtures(directory, all_catalog=False):
     return files
 
 
-def open_catalog():
+def open_catalog(*, pending_subscription_home=None):
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
-    tap(ui('Настройки', 'Добавить сервер', unique=True, timeout=90))
-    tap(ui('Профили маршрутизации', 'Приложения VPN', unique=True))
+    tap(ui('Настройки', pending_subscription_home or 'Добавить сервер', unique=True, timeout=90))
+    # A pending subscription moves the app picker below the fold on a phone.
+    neighbor = 'Правила подписки' if pending_subscription_home else 'Приложения VPN'
+    tap(ui('Профили маршрутизации', neighbor, unique=True))
     # On a compact display the profile editor extends below the fold.
     x, y = LAB['control_center'](ui('Готовые режимы', unique=True))
     shell(f'input swipe {x} {y} {x} {y // 2} 400')

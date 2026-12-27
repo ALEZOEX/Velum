@@ -58,6 +58,7 @@ jobs:
           python3 -IB scripts/tests/android_subscription_review_test.py
           python3 -IB scripts/tests/android_full_xray_test.py
           python3 -IB scripts/tests/android_provider_routing_test.py
+          python3 -IB scripts/tests/android_geo_retry_test.py
           python3 -IB scripts/tests/android_provider_management_test.py
           python3 -IB scripts/tests/android_home_actions_test.py
           python3 -IB scripts/tests/android_xhttp_mobility_test.py

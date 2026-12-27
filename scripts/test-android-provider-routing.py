@@ -148,9 +148,9 @@ def exercise(server, site):
     UPGRADE['guard'](installed=True)
 
 
-def install_catalog(catalog):
+def install_catalog(catalog, *, pending_subscription_home=None):
     files = GEO['CATALOG']['fixtures'](catalog, all_catalog=True)
-    GEO['CATALOG']['open_catalog']()
+    GEO['CATALOG']['open_catalog'](pending_subscription_home=pending_subscription_home)
     GEO['check_store']({})
     GEO['import_bundle'](GEO['bundle'](files), cancel_first=False)
     GEO['check_store'](files)
