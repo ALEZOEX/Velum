@@ -390,6 +390,55 @@ class WindowsRuntimeTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, 'fixture response'):
                         runtime.request_probe(client, path, body)
 
+    def test_proxy_rules_require_both_peer_and_live_first_match(self):
+        uri = 'http://127.0.0.1:31002'
+        running = dict(state='running', mode='proxy', tunAllowed=False,
+                       activeProfile=hashlib.sha256(uri.encode()).hexdigest()[:16])
+        proxy = dict(kind='port', action='proxy', count=1)
+        direct = dict(kind='ip', action='direct', count=1)
+        for body, entries, error in (
+            (b'origin', [direct], None),
+            (b'peer', [direct], 'Wrong routing peer'),
+            (b'origin', [proxy], 'Unexpected live route'),
+            (b'origin', [dict(direct, kind='final')], 'Unexpected live route'),
+            (b'origin', [direct, proxy], 'Unexpected live route'),
+        ):
+            checks = []
+            fixtures = [nullcontext((31001, b'origin')), nullcontext((31002, b'peer'))]
+            stopped = dict(state='disconnected')
+            replies = [running, dict(entries=[proxy]), stopped, running, dict(entries=entries), stopped]
+            client = Mock()
+            response = client.getresponse.return_value
+            response.status = 200
+            response.read.side_effect = [b'peer', body]
+            with self.subTest(body=body, entries=entries), \
+                    patch.object(runtime, 'fixture', side_effect=fixtures) as fixture, \
+                    patch.object(runtime.socket, 'socket') as sock, \
+                    patch.object(runtime, 'api', side_effect=replies) as api, \
+                    patch.object(runtime, 'proxy_process', side_effect=lambda *args: nullcontext(Mock())), \
+                    patch.object(runtime, 'check_disconnected') as disconnected, \
+                    patch.object(runtime.http.client, 'HTTPConnection', return_value=client) as dial:
+                available = sock.return_value.__enter__.return_value
+                available.getsockname.return_value = ('127.0.0.1', 31003)
+                with self.assertRaisesRegex(RuntimeError, error) if error else nullcontext():
+                    runtime.test_proxy_rules('core', 'token', 'owner', checks)
+                self.assertEqual(len(checks), 1 if error else 2)
+                self.assertEqual(disconnected.call_count, len(checks))
+                self.assertEqual(client.close.call_count, 2)
+                self.assertEqual(fixture.call_args_list, [call(route_probe=True, tunnel_port=None),
+                                                          call(route_probe=True, tunnel_port=31001)])
+                self.assertEqual(dial.call_args_list, [call('127.0.0.1', 31003, timeout=8)] * 2)
+                self.assertEqual(client.set_tunnel.call_args_list, [call('127.0.0.1', 31001)] * 2)
+                self.assertEqual(client.request.call_args_list, [call('GET', '/route')] * 2)
+                rules = [dict(type='port', value='31001', action='proxy'),
+                         dict(type='ip', value='127.0.0.1', action='direct')]
+                for index, ordered in ((0, rules), (3, rules[::-1])):
+                    settings = dict(mode='proxy', proxyPort=31003, dns='https://127.0.0.1/dns-query',
+                                    routeMode='rules', rules=ordered)
+                    self.assertEqual(api.call_args_list[index], call('token', 'connect', dict(uri=uri, settings=settings)))
+                if not error:
+                    self.assertEqual([item.args[1] for item in api.call_args_list], ['connect', 'routes', 'disconnect'] * 2)
+
     def test_disconnect_requires_fresh_status_and_refused_listener(self):
         stopped = dict(state='disconnected', engineState='stopped', activeProfile='', tunAllowed=False)
         with patch.object(runtime, 'api') as api, patch.object(runtime.socket, 'create_connection') as dial:

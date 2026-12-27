@@ -218,7 +218,7 @@ def process(args, directory, *, quiet=False, config=None):
 
 
 @contextmanager
-def fixture(verify_peer=None, *, socks_nonce=None):
+def fixture(verify_peer=None, *, socks_nonce=None, tunnel_port=TEST_PORT, route_probe=False):
     # Respond locally to the test's HTTP CONNECT. Never dial the requested host.
     nonce = secrets.token_hex(16).encode('ascii')
 
@@ -230,7 +230,7 @@ def fixture(verify_peer=None, *, socks_nonce=None):
             pass
 
         def do_CONNECT(self):
-            if verify_peer or self.path != f'{LOOPBACK}:{TEST_PORT}':
+            if verify_peer or tunnel_port is None or self.path != f'{LOOPBACK}:{tunnel_port}':
                 self.send_error(403)
                 return
             self.tunnel = True
@@ -239,6 +239,11 @@ def fixture(verify_peer=None, *, socks_nonce=None):
 
         def do_GET(self):
             expected = '/xhttp' if verify_peer else ('/proxy' if self.tunnel else '/wintun')
+            if route_probe:
+                if self.tunnel != (tunnel_port is not None):
+                    self.send_error(403)
+                    return
+                expected = '/route'
             body = nonce
             if self.tunnel and socks_nonce and self.path == '/socks5':
                 body = socks_nonce
@@ -249,7 +254,7 @@ def fixture(verify_peer=None, *, socks_nonce=None):
                 verify_peer(self.client_address[1], self.server.server_port)
             self.send_response(200)
             self.send_header('Content-Length', str(len(body)))
-            self.send_header('Connection', 'close')
+            self.send_header('Connection', 'keep-alive' if route_probe else 'close')
             self.end_headers()
             self.wfile.write(body)
 
@@ -632,6 +637,47 @@ def test_proxy(core, daemon, directory, checks, xray=None):
                 checks.append('stopped engine, cleared profile and closed mixed listener after disconnect')
             children = 'sing-box + Xray' if xray else 'HTTP CONNECT and SOCKS5 nonces via mixed proxy'
             checks.append(children + ' and ' + ('job cleanup after daemon kill' if crash else 'normal disconnect'))
+            if not crash and not xray:
+                test_proxy_rules(core, token, owner, checks)
+
+
+def test_proxy_rules(core, token, owner, checks):
+    # Both rules match the same loopback destination. Only their order changes.
+    # The proxy answers CONNECT itself, so the two paths have independent nonces.
+    with fixture(route_probe=True, tunnel_port=None) as (origin, direct), \
+            fixture(route_probe=True, tunnel_port=origin) as (peer, proxied):
+        uri = f'http://{LOOPBACK}:{peer}'
+        by_port = dict(type='port', value=str(origin), action='proxy')
+        by_ip = dict(type='ip', value=LOOPBACK, action='direct')
+        for rules, nonce in (([by_port, by_ip], proxied), ([by_ip, by_port], direct)):
+            with socket.socket() as available:
+                available.bind((LOOPBACK, 0))
+                local_port = available.getsockname()[1]
+            status = api(token, 'connect', {
+                'uri': uri,
+                'settings': {'mode': 'proxy', 'proxyPort': local_port, 'dns': 'https://127.0.0.1/dns-query',
+                             'routeMode': 'rules', 'rules': rules},
+            })
+            require(status['state'] == 'running' and status['mode'] == 'proxy' and not status['tunAllowed']
+                    and status['activeProfile'] == hashlib.sha256(uri.encode()).hexdigest()[:16],
+                    'Unexpected routing profile or mode')
+            with proxy_process(owner, core, local_port) as check_alive:
+                first = rules[0]
+                client = http.client.HTTPConnection(LOOPBACK, local_port, timeout=8)
+                try:
+                    client.set_tunnel(LOOPBACK, origin)
+                    client.request('GET', '/route')
+                    response = client.getresponse()
+                    require(response.status == 200 and response.read(128) == nonce, 'Wrong routing peer')
+                    # Check the tracker while the HTTP/1.1 connection is still open.
+                    expected = dict(kind=first['type'], action=first['action'], count=1)
+                    require(api(token, 'routes') == {'entries': [expected]}, 'Unexpected live route')
+                finally:
+                    client.close()
+                check_alive()
+                require(api(token, 'disconnect', {})['state'] == 'disconnected', 'Disconnect failed')
+            check_disconnected(token, local_port)
+            checks.append(f"first matching {first['type']} rule: {first['action']} nonce and live route")
 
 
 def wireguard_address(wg, before):
