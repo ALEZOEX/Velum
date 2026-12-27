@@ -191,7 +191,7 @@ def wait_for_adapter(child, before, *, dual=False):
 
 
 @contextmanager
-def process(args, directory, *, quiet=False):
+def process(args, directory, *, quiet=False, config=None):
     # A private process group lets CTRL_BREAK reach exactly this console child.
     kernel = ctypes.windll.kernel32
     if not kernel.GetConsoleCP():
@@ -199,8 +199,12 @@ def process(args, directory, *, quiet=False):
     output = subprocess.DEVNULL if quiet else None
     child = subprocess.Popen(args, cwd=directory, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
                              stdout=output, stderr=output,
+                             stdin=subprocess.PIPE if config is not None else None,
                              env={**os.environ, 'TEMP': str(directory), 'TMP': str(directory)})
     try:
+        if config is not None:
+            with child.stdin:
+                child.stdin.write(json.dumps(config).encode('ascii'))
         yield child
     finally:
         if child.poll() is None:
