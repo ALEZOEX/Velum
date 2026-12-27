@@ -226,6 +226,9 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       asking = true;
       final mode = await chooseMobileCheck(
         context,
+        providerCount: source?.autoTransports.isNotEmpty == true
+            ? targets.length
+            : null,
         tcp: probes.count(targets) > 0,
         https: targets.any((p) => p.proxyCheckSupported),
       );

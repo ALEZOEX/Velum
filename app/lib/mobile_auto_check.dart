@@ -12,6 +12,7 @@ Future<MobileCheckMode?> chooseMobileCheck(
   BuildContext context, {
   required bool tcp,
   required bool https,
+  int? providerCount,
 }) => showModalBottomSheet<MobileCheckMode>(
   context: context,
   isScrollControlled: true,
@@ -31,6 +32,8 @@ Future<MobileCheckMode?> chooseMobileCheck(
             Text('Автоподбор', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 8),
             const Text('Выберем сервер без запуска VPN.'),
+            if (providerCount != null)
+              Text('Серверов в группе Auto провайдера · $providerCount'),
             const SizedBox(height: 12),
             Text(
               https
