@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'subscription_review.dart';
 
 bool hasSubscriptionLink(Subscription sub) {
   final uri = Uri.tryParse(sub.url);
@@ -33,6 +34,11 @@ class _SubscriptionLink extends StatefulWidget {
 
 class _SubscriptionLinkState extends State<_SubscriptionLink> {
   late final AppLifecycleListener lifecycle;
+  final input = TextEditingController();
+  SubscriptionReview? review;
+  Object? request;
+  bool editing = false;
+  bool saving = false;
   bool revealed = false;
   bool copying = false;
   String? feedback;
@@ -40,6 +46,31 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   bool get available => widget.client.subscriptions.any(
     (source) => source.id == widget.sub.id && source.url == widget.sub.url,
   );
+
+  bool get canEdit {
+    final client = widget.client;
+    return !client.busy &&
+        (client.state == 'disconnected' || client.state == 'error') &&
+        !client.updatingSubscriptions.contains(widget.sub.id) &&
+        client.subscriptions.contains(widget.sub);
+  }
+
+  String? get destination {
+    final value = input.text.trim();
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.authority.contains('@') ||
+        uri.host.contains('%') ||
+        value.contains(RegExp(r'[\s\\]')) ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        value == widget.sub.url) {
+      return null;
+    }
+    return uri.authority;
+  }
 
   @override
   void initState() {
@@ -53,19 +84,94 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   }
 
   void checkSource() {
-    if (!available) mask();
+    if (!available || (editing && !canEdit)) {
+      mask();
+    } else {
+      setState(() {});
+    }
+  }
+
+  void invalidate() {
+    request = null;
+    review?.discard();
+    review = null;
+    feedback = null;
   }
 
   void mask() => setState(() {
+    invalidate();
+    editing = false;
     revealed = false;
-    feedback = null;
+    input.clear();
   });
 
   @override
   void dispose() {
+    review?.discard();
+    input.dispose();
     lifecycle.dispose();
     widget.client.removeListener(checkSource);
     super.dispose();
+  }
+
+  bool get current => mounted && ModalRoute.isCurrentOf(context) == true;
+
+  Future<void> check() async {
+    if (!current ||
+        !editing ||
+        !canEdit ||
+        destination == null ||
+        saving ||
+        request != null ||
+        review != null) {
+      return;
+    }
+    final token = Object();
+    FocusScope.of(context).unfocus();
+    setState(() {
+      request = token;
+      revealed = false;
+      feedback = null;
+    });
+    SubscriptionReview? result;
+    try {
+      result = await widget.client.previewSubscriptionReplacement(
+        widget.sub,
+        input.text.trim(),
+      );
+    } catch (_) {
+      // Neither transport nor parser errors are safe to display.
+    }
+    if (!current || request != token || !canEdit) {
+      result?.discard();
+      return;
+    }
+    setState(() {
+      request = null;
+      review = result;
+      if (result == null) feedback = 'Не удалось проверить ссылку';
+    });
+  }
+
+  Future<void> replace() async {
+    final approved = review;
+    if (approved == null || !current || !canEdit || saving) return;
+    setState(() {
+      saving = true;
+      revealed = false;
+      review = null;
+    });
+    try {
+      await approved.apply();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        saving = false;
+        feedback = 'Не удалось заменить ссылку. Проверьте её ещё раз.';
+      });
+      return;
+    }
+    if (mounted && current) Navigator.pop(context);
   }
 
   Future<void> copy() async {
@@ -99,7 +205,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
 
   @override
   Widget build(BuildContext context) {
-    final current = available && ModalRoute.isCurrentOf(context) == true;
+    final visible = available && current;
     return AlertDialog(
       insetPadding: const EdgeInsets.all(16),
       scrollable: true,
@@ -107,9 +213,55 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!current)
+          if (saving)
+            const Text('Сохраняем подписку…')
+          else if (!visible)
             const Text('Ссылка недоступна')
-          else ...[
+          else if (editing) ...[
+            const Text('Проверьте адрес перед отправкой запроса.'),
+            TextField(
+              controller: input,
+              obscureText: !revealed,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              autofillHints: null,
+              keyboardType: TextInputType.visiblePassword,
+              textDirection: TextDirection.ltr,
+              onChanged: (_) => setState(invalidate),
+              decoration: InputDecoration(
+                labelText: 'Новая HTTPS-ссылка',
+                errorText: input.text.isNotEmpty && destination == null
+                    ? 'Введите другую HTTPS-ссылку без логина и пароля'
+                    : null,
+                errorMaxLines: 3,
+                suffixIcon: IconButton(
+                  tooltip: revealed ? 'Скрыть' : 'Показать',
+                  onPressed: () => setState(() => revealed = !revealed),
+                  icon: Icon(
+                    revealed ? Icons.visibility_off : Icons.visibility,
+                  ),
+                ),
+              ),
+            ),
+            if (destination case final host?)
+              Text('Новый адрес — $host', textDirection: TextDirection.ltr),
+            if (review case final result?) ...[
+              Text(
+                'Серверов сейчас — ${result.current}, после замены — ${result.imported}.',
+              ),
+              const Text(
+                'Новая подписка заменит ссылку, список серверов и данные провайдера, включая трафик и срок действия.',
+              ),
+              FilledButton(onPressed: replace, child: const Text('Заменить')),
+            ] else
+              FilledButton(
+                onPressed: destination != null && request == null
+                    ? check
+                    : null,
+                child: Text(request == null ? 'Проверить' : 'Проверяем…'),
+              ),
+          ] else ...[
             const Text(
               'Ссылка даёт доступ к подписке. Не передавайте её другим людям. '
               'После копирования другие приложения могут прочитать её из буфера обмена.',
@@ -138,15 +290,29 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
               onPressed: copying ? null : copy,
               child: const Text('Копировать ссылку'),
             ),
-            if (feedback case final message?)
-              Semantics(liveRegion: true, child: Text(message)),
+            TextButton(
+              onPressed: canEdit && !copying
+                  ? () => setState(() {
+                      revealed = false;
+                      feedback = null;
+                      editing = true;
+                    })
+                  : null,
+              child: const Text('Изменить ссылку'),
+            ),
+            if (!canEdit)
+              const Text(
+                'Для замены отключите VPN и дождитесь завершения обновления.',
+              ),
           ],
+          if (feedback case final message? when visible)
+            Semantics(liveRegion: true, child: Text(message)),
         ],
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Закрыть'),
+          onPressed: saving ? null : () => Navigator.pop(context),
+          child: Text(editing ? 'Отмена' : 'Закрыть'),
         ),
       ],
     );
