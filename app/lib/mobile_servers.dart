@@ -1384,11 +1384,18 @@ class MobileSubscriptions extends StatefulWidget {
   State<MobileSubscriptions> createState() => _MobileSubscriptionsState();
 }
 
+class _SubscriptionBatch {
+  _SubscriptionBatch(this.total);
+  final int total;
+  int current = 1;
+  bool stopping = false;
+}
+
 class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   VelumClient get client => widget.client;
   final _search = TextEditingController();
   final _scroll = ScrollController();
-  bool _retrying = false;
+  _SubscriptionBatch? _batch;
 
   @override
   void initState() {
@@ -1406,7 +1413,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     if (client != oldWidget.client || client.subscriptions.isEmpty) {
       _search.clear();
     }
-    if (client != oldWidget.client) _retrying = false;
+    if (client != oldWidget.client || widget.sourceId != oldWidget.sourceId) {
+      _batch = null;
+    }
   }
 
   @override
@@ -1419,6 +1428,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   void _filter({bool clear = false}) {
     setState(() {
       if (clear) _search.clear();
+      // Changing scope must not send requests to now-hidden subscriptions.
+      final batch = _batch;
+      if (batch != null && batch.current < batch.total) batch.stopping = true;
     });
     PageStorage.maybeOf(context)?.writeState(
       context,
@@ -1582,23 +1594,29 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     return confirmed;
   }
 
-  Future<void> _retry(List<Subscription> failed) async {
-    if (_retrying) return;
-    final source = client;
-    setState(() => _retrying = true);
+  Future<void> _refreshBatch(List<Subscription> targets) async {
+    if (_batch != null || targets.isEmpty) return;
+    final batch = _SubscriptionBatch(targets.length);
+    setState(() => _batch = batch);
     var updated = 0;
     // Keep the tap's scope. Skip rows edited or refreshed while waiting.
-    for (final sub in failed) {
-      if (!mounted || client != source) return;
+    for (final (index, sub) in targets.indexed) {
+      if (!mounted || _batch != batch) return;
+      if (batch.stopping) break;
+      if (index > 0) setState(() => batch.current = index + 1);
       if (await _refresh(context, sub, silent: true)) updated++;
     }
-    if (!mounted || client != source) return;
-    setState(() => _retrying = false);
+    if (!mounted || _batch != batch) return;
+    setState(() => _batch = null);
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text('Обновлено подписок · $updated из ${failed.length}'),
+          content: Text(
+            batch.stopping
+                ? 'Остановлено · обновлено $updated из ${batch.total}'
+                : 'Обновлено подписок · $updated из ${batch.total}',
+          ),
         ),
       );
   }
@@ -1832,7 +1850,8 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
       controller: _scroll,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
-        if (id == null && (all.length > 1 || _search.text.isNotEmpty)) ...[
+        if (id == null &&
+            (all.length > 1 || _search.text.isNotEmpty || _batch != null)) ...[
           PinnedHeaderSliver(
             child: ColoredBox(
               color: colors.surface,
@@ -1892,9 +1911,21 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     final hiddenErrors =
         client.subscriptions.where((s) => s.error.isNotEmpty).length -
         failed.length;
-    final pending = failed
-        .where((s) => !client.updatingSubscriptions.contains(s.id))
+    final available = rows
+        .where(
+          (s) =>
+              !client.updatingSubscriptions.contains(s.id) &&
+              hasSubscriptionLink(s),
+        )
         .toList();
+    final pending = available.where((s) => s.error.isNotEmpty).toList();
+    final filtered = _search.text.trim().isNotEmpty;
+    final refreshLabel = filtered
+        ? 'Обновить найденные'
+        : available.length == total
+        ? 'Обновить все'
+        : 'Обновить';
+    final buttonStyle = TextButton.styleFrom(minimumSize: const Size(48, 48));
     final warning = TextStyle(color: Theme.of(context).colorScheme.error);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1923,16 +1954,41 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
             style: Theme.of(context).textTheme.bodySmall
                 ?.copyWith(color: hiddenErrors > 0 ? warning.color : null),
           ),
-        if (_retrying || pending.isNotEmpty)
-          TextButton.icon(
-            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-            onPressed: _retrying ? null : () => _retry(pending),
-            icon: const Icon(Icons.refresh),
-            label: Text(
-              _retrying
-                  ? 'Обновление…'
-                  : 'Повторить обновление (${pending.length})',
+        if (_batch case final batch?) ...[
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              batch.stopping
+                  ? 'Завершаем текущую…'
+                  : 'Обновление · ${batch.current} из ${batch.total}',
             ),
+          ),
+          if (!batch.stopping && batch.current < batch.total)
+            TextButton.icon(
+              style: buttonStyle,
+              onPressed: () => setState(() => batch.stopping = true),
+              icon: const Icon(Icons.stop_circle_outlined),
+              label: const Text('Остановить после текущей'),
+            ),
+        ] else
+          Wrap(
+            spacing: 8,
+            children: [
+              if (pending.isNotEmpty)
+                TextButton.icon(
+                  style: buttonStyle,
+                  onPressed: () => _refreshBatch(pending),
+                  icon: const Icon(Icons.refresh),
+                  label: Text('Повторить обновление (${pending.length})'),
+                ),
+              if (available.length > 1 && available.length != pending.length)
+                TextButton.icon(
+                  style: buttonStyle,
+                  onPressed: () => _refreshBatch(available),
+                  icon: const Icon(Icons.sync),
+                  label: Text('$refreshLabel (${available.length})'),
+                ),
+            ],
           ),
       ],
     );
