@@ -17,6 +17,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -107,7 +108,7 @@ internal object UpdateInstaller {
                 check(current.compareAndSet(null, request))
                 val ready = FutureTask { request.ready(activity) }
                 activity.runOnUiThread(ready)
-                check(ready.get())
+                check(ready.get(15, TimeUnit.SECONDS))
                 session.commit(callback.intentSender)
                 committed = true
             }
