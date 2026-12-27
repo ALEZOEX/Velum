@@ -8,13 +8,6 @@ import 'subscription_agent.dart';
 
 typedef _Geo = (String, String);
 
-Set<_Geo> _bases(RouteProfile? profile) => {
-  if (profile != null)
-    for (final rule in profile.rules)
-      if (rule['type'] == 'geoip' || rule['type'] == 'geosite')
-        (rule['type']!, rule['value']!),
-};
-
 bool _newVersion(Subscription source) {
   final next = source.suggestedRouting?.rules;
   final saved = source.approvedRouting?.rules;
@@ -26,21 +19,49 @@ bool _newVersion(Subscription source) {
 }
 
 class _GeoStatus {
-  _GeoStatus(VelumClient client, Subscription source)
-    : catalog = client.routeCatalog,
-      loading = client.preparingSubscriptionGeo(source.id),
-      bases = {
-        ..._bases(source.approvedRouting),
-        ..._bases(source.suggestedRouting),
-      };
+  _GeoStatus(RouteCatalog catalog, List<dynamic> rules) {
+    final bases = <_Geo>{
+      for (final rule in rules)
+        if (rule case {'type': String type, 'value': String value})
+          if (type == 'geoip' || type == 'geosite') (type, value),
+    };
+    total = bases.length;
+    ready = bases
+        .where((item) => catalog[item.$1]?.contains(item.$2) ?? false)
+        .length;
+  }
 
-  final RouteCatalog catalog;
-  final Set<_Geo> bases;
-  final bool loading;
-  bool installed(_Geo item) => catalog[item.$1]?.contains(item.$2) ?? false;
-  late final int ready = bases.where(installed).length;
+  late final int total, ready;
+  int get missing => total - ready;
   String get label =>
-      '${loading ? 'Загрузка геобаз' : 'Геобаз готово'} · $ready из ${bases.length}';
+      total == 0 ? 'Геобазы не нужны' : 'Геобаз готово · $ready из $total';
+}
+
+class _RoutingStatus {
+  _RoutingStatus(VelumClient client, Subscription source) {
+    final catalog = client.routeCatalog;
+    final approved = source.approvedRouting;
+    final settings = client.settings;
+    selected = _GeoStatus(
+      catalog,
+      approved?.rules ??
+          (settings['routeMode'] == 'rules'
+              ? settings['rules'] as List
+              : const []),
+    );
+    proposal = _newVersion(source)
+        ? _GeoStatus(catalog, source.suggestedRouting!.rules)
+        : null;
+    selection = approved == null
+        ? 'Выбран общий профиль'
+        : 'Выбрана одобренная вами версия';
+  }
+
+  late final _GeoStatus selected;
+  late final _GeoStatus? proposal;
+  late final String selection;
+
+  bool get canAccept => proposal?.missing == 0;
 }
 
 class SubscriptionRoutingTile extends StatelessWidget {
@@ -64,14 +85,18 @@ class SubscriptionRoutingTile extends StatelessWidget {
     return ListenableBuilder(
       listenable: client,
       builder: (context, _) {
-        final geo = _GeoStatus(client, source);
-        final status = [
+        final status = _RoutingStatus(client, source);
+        final lines = [
+          status.selection,
+          if (saved) 'Сохранены правила подписки',
+          status.selected.label,
           if (source.unsupportedRouting)
             'Новые правила не поддерживаются'
-          else if (_newVersion(source))
+          else if (status.proposal case final proposal?) ...[
             saved ? 'Доступна новая версия' : 'Нужно ваше согласие',
-          if (saved) 'Сохранены правила подписки',
-          if (geo.bases.isNotEmpty) geo.label,
+            'Предложение провайдера',
+            proposal.label,
+          ],
         ];
         return ListTile(
           contentPadding: EdgeInsets.zero,
@@ -80,7 +105,7 @@ class SubscriptionRoutingTile extends StatelessWidget {
             color: Theme.of(context).colorScheme.primary,
           ),
           title: const Text('Правила подписки'),
-          subtitle: Text(status.join('\n')),
+          subtitle: Text(lines.join('\n')),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => showSubscriptionRouting(context, client, source),
         );
@@ -114,14 +139,11 @@ class _ReviewState extends State<_Review> {
   bool get editable =>
       !client.busy &&
       !client.updatingSubscriptions.contains(source.id) &&
-      (client.state == 'disconnected' || client.state == 'error');
+      (client.state == 'disconnected' ||
+          client.androidVpn && client.state == 'error');
   bool saving = false;
   bool retrying = false;
   String? feedback;
-
-  bool canAccept(_GeoStatus geo) =>
-      _newVersion(source) &&
-      _bases(source.suggestedRouting).every(geo.installed);
 
   Future<void> save(bool enabled) async {
     if (saving ||
@@ -130,7 +152,7 @@ class _ReviewState extends State<_Review> {
         ModalRoute.isCurrentOf(context) != true) {
       return;
     }
-    if (enabled && !canAccept(_GeoStatus(client, source))) return;
+    if (enabled && !_RoutingStatus(client, source).canAccept) return;
     setState(() {
       saving = true;
       feedback = null;
@@ -224,9 +246,6 @@ class _ReviewState extends State<_Review> {
     for (final row in profile.rules) {
       counts.update(row['action']!, (n) => n + 1, ifAbsent: () => 1);
     }
-    final missing = _bases(profile)
-        .where((item) => !geo.installed(item))
-        .length;
     return Container(
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.all(12),
@@ -244,7 +263,8 @@ class _ReviewState extends State<_Review> {
                 '${routeActions[entry.key]} · ${entry.value}',
             ].join('\n'),
           ),
-          if (missing > 0) Text('Не хватает геобаз · $missing'),
+          Text(geo.label),
+          if (geo.missing > 0) Text('Не хватает геобаз · ${geo.missing}'),
           if (counts.containsKey('direct'))
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -266,10 +286,14 @@ class _ReviewState extends State<_Review> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: client,
     builder: (context, _) {
-      final geo = _GeoStatus(client, source);
+      final status = _RoutingStatus(client, source);
       final saved = source.approvedRouting;
-      final proposal = _newVersion(source);
-      final loading = geo.loading || retrying;
+      final proposal = status.proposal;
+      final loading = client.preparingSubscriptionGeo(source.id) || retrying;
+      // The subscription queue does not install bases for the general profile.
+      final missing =
+          (saved != null && status.selected.missing > 0) ||
+          (proposal != null && proposal.missing > 0);
       final error = client.subscriptionGeoError(source.id);
       final confirmDownload =
           error == 'Для большого набора подтвердите загрузку.';
@@ -291,59 +315,69 @@ class _ReviewState extends State<_Review> {
                   source.title,
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
+              Text(
+                status.selection,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              if (saved == null) Text(status.selected.label),
               if (source.unsupportedRouting)
                 const Text(
                   'Velum не поддерживает часть новых правил. Применить их нельзя.',
                 )
               else if (source.suggestedRouting == null)
                 const Text('В последнем обновлении нет правил.'),
-              if (saved != null || proposal) ...[
+              if (saved != null || proposal != null) ...[
                 const Text(
-                  'Только для серверов этой подписки. Правила заменят общий профиль и его прямые исключения. Исключения приложений Android сохранятся. DNS провайдера не импортируется.',
+                  'Правила подписки заменят общий профиль и его прямые исключения только для её серверов. DNS провайдера не импортируется.',
                 ),
-                if (saved != null &&
-                    (proposal || source.suggestedRouting == null))
+                if (client.androidVpn)
+                  const Text('Исключения приложений Android сохранятся.')
+                else if (client.settings['mode'] == 'proxy')
                   const Text(
-                    'Новые правила вступят в силу только с вашего согласия. Пока действует принятая версия.',
+                    'Через локальный прокси идёт трафик только тех программ, которые настроены на этот прокси. Системные исключения сохранятся.',
                   ),
-                if (saved != null) summary(saved, 'Принятая версия', geo),
-                if (proposal)
+                if (saved != null && proposal != null)
+                  const Text('Новая версия требует вашего согласия.'),
+                if (saved != null)
+                  summary(saved, 'Принятая версия', status.selected),
+                if (proposal != null)
                   summary(
                     source.suggestedRouting!,
                     saved == null ? 'Предложение провайдера' : 'Новая версия',
-                    geo,
+                    proposal,
                   ),
                 const SizedBox(height: 12),
-                if (geo.bases.isNotEmpty) ...[
-                  Text(geo.label),
-                  if (loading)
-                    const LinearProgressIndicator()
-                  else if (geo.ready < geo.bases.length) ...[
-                    if (error.isNotEmpty)
-                      Text(
-                        sensitiveSubscriptionText(error)
-                            ? 'Не удалось подготовить геобазы.'
-                            : error,
-                      ),
-                    OutlinedButton(
-                      onPressed: retry,
-                      child: Text(
-                        confirmDownload
-                            ? 'Подтвердить загрузку'
-                            : 'Повторить загрузку',
-                      ),
+                if (loading) ...[
+                  const Text('Загрузка геобаз'),
+                  const LinearProgressIndicator(),
+                ] else if (missing) ...[
+                  if (error.isNotEmpty)
+                    Text(
+                      sensitiveSubscriptionText(error)
+                          ? 'Не удалось подготовить геобазы.'
+                          : error,
                     ),
-                  ],
+                  OutlinedButton(
+                    onPressed: retry,
+                    child: Text(
+                      confirmDownload
+                          ? 'Подтвердить загрузку'
+                          : 'Повторить загрузку',
+                    ),
+                  ),
                 ],
                 if (!editable)
-                  const Text(
-                    'Чтобы изменить правила, отключите VPN и дождитесь завершения обновления.',
+                  Text(
+                    client.androidVpn
+                        ? 'Чтобы изменить правила, отключите VPN и дождитесь завершения обновления.'
+                        : 'Чтобы изменить правила, отключитесь и дождитесь завершения обновления.',
                   ),
+
                 if (feedback != null)
                   Semantics(liveRegion: true, child: Text(feedback!)),
-                if (proposal)
+                if (proposal != null)
                   FilledButton(
-                    onPressed: editable && canAccept(geo)
+                    onPressed: editable && status.canAccept
                         ? () => save(true)
                         : null,
                     child: Text(
