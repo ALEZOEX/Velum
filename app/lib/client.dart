@@ -3269,7 +3269,12 @@ class VelumClient extends ChangeNotifier {
         _routeRevision++;
         _apply(
           data,
-          accepted: (data['error'] as String? ?? '').isEmpty ? target : null,
+          // A retry can still belong to the previous request. Its URI
+          // alone cannot resolve a shared endpoint to the new provider.
+          accepted: data['state'] != 'reconnecting' &&
+                  (data['error'] as String? ?? '').isEmpty
+              ? target
+              : null,
         );
         if (androidVpn &&
             target != null &&
@@ -3306,8 +3311,13 @@ class VelumClient extends ChangeNotifier {
             );
           }
         }
-        // Preserve the current selection until the daemon accepts the replacement.
-        if (candidate != null && running) {
+        // Android may lose its uplink after persisting the replacement.
+        // Save the confirmed choice before a disconnect can erase that proof.
+        if (candidate != null &&
+            (running ||
+                (_androidRouteRetry &&
+                    _matchesActive(candidate) &&
+                    (candidate.wireGuard || data['activeSource'] != null)))) {
           final index = indexOf(candidate);
           if (index < 0) {
             throw const FormatException(
