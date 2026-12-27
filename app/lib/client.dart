@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 
+import 'geo_file_match.dart';
 import 'imports.dart';
 import 'linux_service.dart';
 import 'models.dart';
@@ -389,16 +390,17 @@ class VelumClient extends ChangeNotifier {
   Future<List<RouteDataset>> _inspectGeo(
     GeoRevision revision, {
     String? install,
+    String? data,
   }) async {
     try {
-      final reply = await _geoRequest(revision, install: install);
+      final reply = await _geoRequest(revision, install: install, data: data);
       if (reply.containsKey('error')) throw const FormatException();
       return RouteDataset.parse(reply);
     } catch (_) {
       throw FormatException(
         install == null
             ? 'Не удалось проверить версию геобаз. Проверьте службу.'
-            : 'Не удалось скачать и проверить $install. Версия не изменена.',
+            : 'Не удалось установить и проверить $install. Версия не изменена.',
       );
     }
   }
@@ -411,9 +413,12 @@ class VelumClient extends ChangeNotifier {
     'Каталог или подключение изменились. Подготовьте версию ещё раз.',
   );
 
-  Future<void> prepareGeoRevision({
+  /// Returns the number of files still needed, or null on user cancellation.
+  /// A file request is strictly local, including when a pack is incomplete.
+  Future<int?> prepareGeoRevision({
     required bool Function() current,
     required void Function(String) progress,
+    ({Uint8List bytes, Future<bool> Function(List<String>) confirm})? offline,
   }) async {
     if (_catalogTask != null || _geoUpdate != null || busy || _closing) {
       throw const FormatException('Дождитесь завершения операции.');
@@ -442,13 +447,49 @@ class VelumClient extends ChangeNotifier {
     var rows = await _inspectGeo(target);
     validate();
     final plan = GeoRevisionPlan(source, target, snapshot, rows);
+    final files = <String, Uint8List>{};
+    if (offline != null) {
+      // Validate the entire pack before confirmation or the first cache write.
+      // Only titles are shared with the confirmation UI, never the byte copies.
+      const mismatch = FormatException(
+        'Файл не совпадает с выбранной версией геобаз. Проверьте версию и целостность файла.',
+      );
+      try {
+        for (final file in await matchGeoFiles(rows, offline.bytes)) {
+          if (!plan.requiredIds.contains(file.entry.id)) throw mismatch;
+          files[file.entry.id] = file.bytes;
+        }
+      } on FormatException {
+        throw mismatch;
+      }
+      validate();
+      final titles = [
+        for (final row in rows)
+          if (files.containsKey(row.id) && !row.installed) row.title,
+      ];
+      if (!await offline.confirm(titles)) return null;
+      validate();
+    }
     for (final id in plan.requiredIds) {
       final row = rows.firstWhere((e) => e.id == id);
-      if (row.installed) continue;
+      if (row.installed || offline != null && !files.containsKey(id)) continue;
       if (!row.canInstall) throw FormatException('Набор $id недоступен.');
       progress(id);
+      // matchGeoFiles returned private, digest-checked copies. Send these
+      // exact bytes for the service to verify again under the target pin.
+      String? data;
+      if (offline != null) {
+        final bytes = files[id]!;
+        try {
+          data = bytes.length > 32768
+              ? await compute(base64Encode, bytes)
+              : base64Encode(bytes);
+        } catch (_) {
+          throw const FormatException('Не удалось подготовить файл геобазы.');
+        }
+      }
       validate();
-      final next = await _inspectGeo(target, install: id);
+      final next = await _inspectGeo(target, install: id, data: data);
       validate();
       verifyGeoInventory(next, target, previous: rows);
       if (!next.any((e) => e.id == id && e.installed)) {
@@ -456,9 +497,14 @@ class VelumClient extends ChangeNotifier {
       }
       rows = next;
     }
+    final remaining = rows
+        .where((row) => plan.requiredIds.contains(row.id) && !row.installed)
+        .length;
+    if (remaining > 0) return remaining;
     plan.verifyReady(active, rows);
     _preparedGeo = plan;
     notifyListeners();
+    return 0;
   }
 
   Future<void> activateGeoRevision(

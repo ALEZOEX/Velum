@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/route_catalog_page.dart';
@@ -15,6 +15,20 @@ const updated = GeoRevision.updated;
 const ru = 'geoip:ru';
 const ads = 'geosite:category-ads';
 const game = 'geosite:steam';
+
+Uint8List _contents(GeoRevision revision, String id) => id == game
+    ? Uint8List.fromList([1, 2, 3])
+    : utf8.encode(
+        jsonEncode({
+          'id': id,
+          'version': revision.version,
+          if (id == ads) 'padding': 'x' * 32769,
+        }),
+      );
+
+Uint8List _pack(List<Uint8List> files) => utf8.encode(
+  jsonEncode(['velum-geo-v1', for (final bytes in files) utf8.decode(bytes)]),
+);
 
 class _Inventory {
   final installed = {
@@ -52,11 +66,12 @@ class _Inventory {
       final version = active == updated && id == wrongVersion
           ? standard.version
           : active.version;
-      final digest = sha256.convert([1, 2, 3]).toString();
+      final bytes = _contents(active, id);
+      final digest = sha256.convert(bytes).toString();
       return {
         'id': id,
         'count': 2,
-        'size': 3,
+        'size': bytes.length,
         'sha256': digest,
         'version': version,
         'installed': files.contains(id),
@@ -318,6 +333,123 @@ void main() {
       expect(client.datasets, same(before));
       expect(client.busy, isFalse);
       expect(path.listSync(), hasLength(1));
+    },
+  );
+
+  Future<int?> local(Uint8List bytes, {bool accept = true}) =>
+      client.prepareGeoRevision(
+        current: () => true,
+        progress: (_) {},
+        offline: (bytes: bytes, confirm: (_) async => accept),
+      );
+
+  test('offline preparation validates all bytes and supports separate packs in both directions', () async {
+    await client.refreshRouteCatalog();
+    final selected = client.datasets;
+    final ip = _contents(updated, ru);
+    final sites = _contents(updated, ads);
+    final original = _contents(standard, ru);
+    for (final bad in [
+      original,
+      _pack([ip, original]),
+      _pack([ip, ip]),
+      _contents(updated, game),
+    ]) {
+      await expectLater(local(bad), throwsFormatException);
+    }
+    expect(await local(_pack([ip, sites]), accept: false), isNull);
+    expect(api.installed[updated], isEmpty);
+    expect(await local(ip), 1);
+    expect(client.preparedGeo, isNull);
+    expect(await local(_pack([ip, sites])), 0);
+    expect(client.datasets, same(selected));
+    expect(client.geoRevision, standard);
+    await apply();
+    expect(client.geoRevision, updated);
+    api.installed[standard]!.remove(ru);
+    expect(await local(original), 0);
+    expect(client.geoRevision, updated);
+    await apply();
+    expect(client.geoRevision, standard);
+    expect(api.requests.where((r) => r['geodata']?['id'] != null), isEmpty);
+    expect(api.requests.map((r) => r['geodata/import']).nonNulls, [
+      {'id': ru, 'revision': updated.version, 'data': base64Encode(ip)},
+      {'id': ads, 'revision': updated.version, 'data': base64Encode(sites)},
+      {'id': ru, 'data': base64Encode(original)},
+    ]);
+  });
+
+  test('offline confirmation cannot switch revision or install after catalog refresh', () async {
+    await client.refreshRouteCatalog();
+    await expectLater(
+      client.prepareGeoRevision(
+        current: () => true,
+        progress: (_) {},
+        offline: (
+          bytes: _contents(updated, ru),
+          confirm: (_) async {
+            await client.refreshRouteCatalog();
+            return true;
+          },
+        ),
+      ),
+      throwsFormatException,
+    );
+    expect(api.installed[updated], isEmpty);
+    expect(client.preparedGeo, isNull);
+  });
+
+  testWidgets(
+    'Android picker can pause the app and stages only after consent',
+    (tester) async {
+      api.installed[standard]!.remove(ads);
+      const channel = MethodChannel('app.velum/vpn');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var picked = _contents(standard, ru);
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'pickGeo');
+        for (final state in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        return picked;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(home: RouteCatalogPage(client: client)),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byTooltip('Фильтр по состоянию').hitTestable(),
+        findsOneWidget,
+      );
+      final button = find.text('Подготовить из файла');
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Файл не совпадает с выбранной версией'),
+        findsOneWidget,
+      );
+      picked = _contents(updated, ru);
+      await tester.tap(button);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Подготовить из файла?'), findsOneWidget);
+      expect(api.installed[updated], isEmpty);
+      await tester.tap(find.text('Подготовить'));
+      await tester.pumpAndSettle();
+      expect(find.text('Выбрать «${updated.label}»'), findsOneWidget);
+      expect(client.geoRevision, standard);
+      expect(api.installed[updated], {ru});
     },
   );
 

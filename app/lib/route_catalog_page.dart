@@ -640,7 +640,10 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     );
   }
 
-  Future<void> changeVersion(GeoRevisionPlan? plan) async {
+  Future<void> changeVersion(
+    GeoRevisionPlan? plan, {
+    bool fromFile = false,
+  }) async {
     if (loading || batching) return;
     FocusScope.of(context).unfocus();
     final route = ModalRoute.of(context);
@@ -650,7 +653,56 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     final target = client.geoRevision.alternative;
     final count = entries.where((row) => row.installed).length;
     final applying = plan != null;
+    Future<bool> confirmVersion() => applying
+        ? confirmRouteAction(
+            context,
+            'Сменить версию геобаз?',
+            '${target.label}. Проверено наборов — $count.\n\n'
+                'Новые списки адресов и доменов будут действовать во всех профилях, включая одобренные правила подписок. '
+                'Например, при прямом маршруте geoip:ru дополнительные адреса могут пойти в обход VPN. '
+                'Изменится и список блокируемых рекламных доменов.\n\n'
+                'Сами правила и режим сохранятся. Выбор действует со следующего подключения.',
+            'Применить версию',
+          )
+        : confirmRouteAction(
+            context,
+            'Подготовить другую версию?',
+            '${target.label}. Установленных наборов — $count.\n\n'
+                'Velum скачает недостающие файлы для этих наборов с '
+                'raw.githubusercontent.com/MetaCubeX/meta-rules-dat и проверит SHA-256. '
+                'Текущая версия останется активной до отдельного подтверждения.',
+            'Подготовить',
+          );
+
     final operation = Object();
+    Uint8List? bytes;
+    if (fromFile) {
+      // The Android system picker pauses the app. Track the picker separately
+      // until it returns, then cancel on any further background transition.
+      setState(() {
+        _fileImport = operation;
+        loading = true;
+      });
+      try {
+        bytes = await pickGeoFile(android: client.androidVpn);
+        if (_fileImport != operation) return;
+      } on FormatException catch (e) {
+        if (mounted && _fileImport == operation) error = e.message;
+      } finally {
+        if (mounted && _fileImport == operation) {
+          _fileImport = null;
+          setState(() => loading = false);
+        }
+      }
+      if (bytes == null) return;
+    }
+    if (!mounted ||
+        widget.client != client ||
+        route?.isCurrent != true ||
+        client.diagnosticSession != session ||
+        !identical(entries, client.datasets)) {
+      return;
+    }
     _versionOperation = operation;
     bool current() =>
         mounted &&
@@ -662,26 +714,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
         !stop;
 
     stop = false;
-    final accepted = applying
-        ? await confirmRouteAction(
-            context,
-            'Сменить версию геобаз?',
-            '${target.label}. Проверено наборов — $count.\n\n'
-                'Новые списки адресов и доменов будут действовать во всех профилях, включая одобренные правила подписок. '
-                'Например, при прямом маршруте geoip:ru дополнительные адреса могут пойти в обход VPN. '
-                'Изменится и список блокируемых рекламных доменов.\n\n'
-                'Сами правила и режим сохранятся. Выбор действует со следующего подключения.',
-            'Применить версию',
-          )
-        : await confirmRouteAction(
-            context,
-            'Подготовить другую версию?',
-            '${target.label}. Установленных наборов — $count.\n\n'
-                'Velum скачает недостающие файлы для этих наборов с '
-                'raw.githubusercontent.com/MetaCubeX/meta-rules-dat и проверит SHA-256. '
-                'Текущая версия останется активной до отдельного подтверждения.',
-            'Подготовить',
-          );
+    final accepted = fromFile || await confirmVersion();
     if (!accepted || !current() || loading || batching) {
       if (_versionOperation == operation) _versionOperation = null;
       return;
@@ -689,6 +722,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     setState(() {
       loading = true;
       batching = !applying;
+      importing = fromFile;
       results.clear();
       error = null;
     });
@@ -696,14 +730,44 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
       if (applying) {
         await client.activateGeoRevision(plan, current: current);
       } else {
-        await client.prepareGeoRevision(
+        Future<bool> confirmFiles(List<String> titles) {
+          if (!mounted || !current()) return Future.value(false);
+          final summary = titles.isEmpty
+              ? 'Все выбранные файлы уже проверены.'
+              : 'Проверены размер и SHA-256. Установим из файла следующие наборы\n${titles.join('\n')}';
+          return confirmRouteAction(
+            context,
+            'Подготовить из файла?',
+            '${target.label}. $summary\n\n'
+                'Подготовка пройдёт без скачивания. Текущая версия останется активной до отдельного подтверждения.',
+            'Подготовить',
+          );
+        }
+
+        final remaining = await client.prepareGeoRevision(
           current: current,
+          offline: bytes == null ? null : (bytes: bytes, confirm: confirmFiles),
           progress: (id) => setState(() {
             results
               ..clear()
-              ..add('Загрузка и проверка · $id');
+              ..add(
+                fromFile
+                    ? 'Установка из файла · $id'
+                    : 'Загрузка и проверка · $id',
+              );
           }),
         );
+        if (!mounted || _versionOperation != operation || remaining == null) {
+          return;
+        }
+        if (remaining > 0) {
+          results
+            ..clear()
+            ..add(
+              'Осталось подготовить наборов — $remaining. Выберите следующий файл.',
+            );
+          return;
+        }
       }
       if (!mounted || _versionOperation != operation) return;
       results
@@ -721,7 +785,7 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
     } finally {
       if (mounted && _versionOperation == operation) {
         _versionOperation = null;
-        setState(() => loading = batching = false);
+        setState(() => loading = batching = importing = false);
       }
     }
   }
@@ -748,6 +812,13 @@ class _RouteCatalogPageState extends State<RouteCatalogPage>
             textAlign: TextAlign.center,
           ),
         ),
+        if (plan == null && client.datasets.any((row) => row.installed))
+          OutlinedButton(
+            onPressed: loading || client.busy
+                ? null
+                : () => changeVersion(null, fromFile: true),
+            child: const Text('Подготовить из файла'),
+          ),
         if (disconnect) const Text('Для смены версии отключите VPN.'),
       ],
     );
