@@ -889,7 +889,7 @@ class VelumClient extends ChangeNotifier {
       final existing = subscriptions.where((s) => s.id == id).firstOrNull;
       // Re-importing through a QR code or a file must preserve an existing
       // opt-out. Only the explicit "enable discovery" action clears it.
-      final reset = androidVpn && resetSourceFormat && fullXray == null;
+      final reset = resetSourceFormat && fullXray == null;
       final initial =
           existing ??
           Subscription(
@@ -1022,8 +1022,7 @@ class VelumClient extends ChangeNotifier {
         preview: preview,
         fullXray: subscription.fullXray,
       );
-      if (androidVpn &&
-          discover &&
+      if (discover &&
           !_closing &&
           check?.cancelled != true &&
           canDiscoverXray(subscription, source, feed.parsed, response.headers)) {
@@ -1185,6 +1184,10 @@ class VelumClient extends ChangeNotifier {
       }
     }
     final moved = <String, Profile>{};
+    // The desktop daemon identifies a live connection by the literal URI.
+    // Keep that URI only for an unambiguous equivalent VLESS row. Never
+    // extend this to host, SNI or other configuration changes below.
+    Profile? liveEquivalent;
     if (xray && unmatched.isNotEmpty) {
       final matched = matchingVlessRows(
         profiles.where((p) => p.subscriptionId == id),
@@ -1194,6 +1197,11 @@ class VelumClient extends ChangeNotifier {
         if (!previous.containsKey(entry.key) &&
             unmatched.remove(entry.value.providerUri) != null) {
           moved[entry.key] = entry.value;
+          if (!androidVpn &&
+              (running || connecting) &&
+              activeProfile == entry.value.fingerprint) {
+            liveEquivalent = entry.value;
+          }
         }
       }
     }
@@ -1305,12 +1313,13 @@ class VelumClient extends ChangeNotifier {
     final next = replacements.map((p) {
       final old = previous[p.uri];
       if (old == null) {
+        final source = moved[p.uri];
+        if (source != null && identical(source, liveEquivalent)) return source;
         // A renamed row can retain the ID of a label that later reappears.
         var id = p.id;
         for (var n = 2; !usedIds.add(id); n++) {
           id = '${p.id}-$n';
         }
-        final source = moved[p.uri];
         if (source == null) return p.copyWith(id: id);
         if (source.id == chosen) chosen = id;
         return p.copyWith(

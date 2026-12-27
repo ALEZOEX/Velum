@@ -23,6 +23,11 @@ Map<String, dynamic> _server(int n) => {
 };
 
 void main() {
+  group('Android', () => _discoveryTests(android: true));
+  group('Desktop', () => _discoveryTests(android: false));
+}
+
+void _discoveryTests({required bool android}) {
   final rows = List.generate(193, _server);
   final expanded = jsonEncode(rows);
   final initial = parseSubscription(
@@ -67,15 +72,20 @@ void main() {
     full = expanded;
     original = short;
     calls.clear();
-    client = VelumClient.android(
-      directory: path,
-      request: (_, _) => fail('Unexpected platform call'),
-    );
+    client = android
+        ? VelumClient.android(
+            directory: path,
+            request: (_, _) => fail('Unexpected platform call'),
+          )
+        : VelumClient(
+            directory: path,
+            daemonRequest: (_, _) => fail('Unexpected daemon call'),
+          );
     addTearDown(client.dispose);
   });
 
   test(
-    'ordinary Android paste expands four aliases to 193 and pins the format',
+    'ordinary paste expands four aliases to 193 and pins the format',
     () async {
       await add();
       expect(calls, ['compact', 'full']);
@@ -112,6 +122,47 @@ void main() {
       expect(client.profiles, hasLength(193));
     },
   );
+
+  if (!android) {
+    test('live discovery preserves the exact URI despite parameter order', () async {
+      hasTitle = false;
+      await add();
+      await client.select(2);
+      await client.toggleFavorite(2);
+      await client.rename(2, 'Personal');
+      final active = client.profiles[2];
+      client.state = 'running';
+      client.status['activeProfile'] = active.fingerprint;
+      hasTitle = true;
+      full = jsonEncode(rows.reversed.toList());
+      await update();
+      await update();
+      expect(calls, ['compact', 'compact', 'full', 'full']);
+      expect(client.profiles, hasLength(rows.length));
+      expect(client.profiles[client.selected].toJson(), active.toJson());
+      expect(client.activeProfileMismatch, isFalse);
+      expect(client.subscriptions.single.suggestedRouting, isNull);
+      expect(client.subscriptions.single.approvedRouting, isNull);
+    });
+
+    test('replacement discovers before approval and saves without refetch', () async {
+      client.state = 'disconnected';
+      await add(xray: false);
+      final source = client.subscriptions.single;
+      url = 'https://other.invalid/new';
+      final review = await run(
+        () => client.previewSubscriptionReplacement(source, url),
+      );
+      expect((review.current, review.imported), (4, rows.length));
+      expect(client.subscriptions.single, same(source));
+      expect(client.profiles, hasLength(4));
+      await run(review.apply);
+      expect(calls, ['compact', 'compact', 'full']);
+      expect(client.subscriptions.single.url, url);
+      expect(client.subscriptions.single.fullXray, isTrue);
+      expect(client.profiles, hasLength(rows.length));
+    });
+  }
 
   for (final paste in [false, true]) {
     test(

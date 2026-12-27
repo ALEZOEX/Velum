@@ -9,7 +9,10 @@ import 'arena_orb.dart';
 import 'arena_traffic.dart';
 import 'rotating_refresh.dart';
 import 'network_mode_control.dart';
+import 'mobile_subscription_link.dart';
 import 'subscription_review_dialog.dart';
+
+enum _ProviderAction { review, link }
 
 /// Connection screen translated from Arena's ConnectionView and PowerOrb.
 class ArenaConnection extends StatefulWidget {
@@ -608,12 +611,27 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                 _supportLink('Сайт', 'Globe', false, subscription.webpageUrl!),
               if (subscription.lastUpdated != null)
                 Text(
-                  '${arenaDate(subscription.lastUpdated!)} · ${client.profiles.where((p) => p.subscriptionId == subscription.id).length} ▤',
+                  'Серверы · ${client.profiles.where((p) => p.subscriptionId == subscription.id).length} · ${arenaDate(subscription.lastUpdated!)}',
                   style: TextStyle(
                     fontSize: 11,
                     fontFamily: 'ArenaMono',
                     color: muted.withValues(alpha: .65),
                   ),
+                ),
+              if (subscription.lastUpdated != null &&
+                  !subscription.fullXray &&
+                  hasSubscriptionLink(subscription))
+                TextButton(
+                  onPressed: client.busy ||
+                          client.updatingSubscriptions.contains(subscription.id)
+                      ? null
+                      : () => reviewSubscription(
+                          context,
+                          client,
+                          subscription,
+                          preferFullXray: true,
+                        ),
+                  child: const Text('Видны не все серверы?'),
                 ),
             ],
           ),
@@ -851,7 +869,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
   }
 
   Future<void> _providerSettings(Subscription subscription) async {
-    final review = await showModalBottomSheet<bool>(
+    final summary = desktopSubscriptionSummary(subscription);
+    final action = await showModalBottomSheet<_ProviderAction>(
       context: context,
       isScrollControlled: true,
       builder: (context) => SingleChildScrollView(
@@ -864,6 +883,10 @@ class _ArenaConnectionState extends State<ArenaConnection> {
               subscription.title,
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
             ),
+            if (summary.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(summary, style: Theme.of(context).textTheme.bodySmall),
+            ],
             const SizedBox(height: 16),
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -908,21 +931,16 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                       !client.busy &&
                       !client.updatingSubscriptions.contains(subscription.id) &&
                       client.subscriptions.contains(subscription),
-                  onTap: () => Navigator.pop(context, true),
+                  onTap: () => Navigator.pop(context, _ProviderAction.review),
                 ),
               ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.copy, size: 18),
-              title: const Text('Скопировать ссылку'),
-              onTap: () {
-                Navigator.pop(context);
-                perform(
-                  () =>
-                      Clipboard.setData(ClipboardData(text: subscription.url)),
-                );
-              },
-            ),
+            if (hasSubscriptionLink(subscription))
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.link, size: 18),
+                title: const Text('Ссылка подписки'),
+                onTap: () => Navigator.pop(context, _ProviderAction.link),
+              ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.settings_outlined, size: 18),
@@ -937,8 +955,11 @@ class _ArenaConnectionState extends State<ArenaConnection> {
         ),
       ),
     );
-    if (review == true && mounted) {
+    if (!mounted || action == null) return;
+    if (action == _ProviderAction.review) {
       await reviewSubscription(context, client, subscription);
+    } else {
+      await showSubscriptionLink(context, client, subscription);
     }
   }
 

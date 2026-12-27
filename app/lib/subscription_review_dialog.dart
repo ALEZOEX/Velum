@@ -6,6 +6,29 @@ import 'client.dart';
 import 'subscription_agent.dart';
 import 'subscription_review.dart';
 
+// Backups can contain arbitrary strings. Only show known aggregate counters,
+// never an unchecked saved message or an address from the provider.
+final _importCounts = RegExp(
+  r'^Импортировано (\d{1,3}) из (\d{1,3})\. Пропущено дублей (\d{1,3})\.(?: Скрыто (\d{1,3})\.)?$',
+);
+
+String desktopSubscriptionSummary(Subscription source) {
+  final counts = _importCounts.stringMatch(source.importSummary);
+  return [
+    if (source.fullXray)
+      'Источник · полный список Xray'
+    else if (source.originalOnly)
+      'Только исходная ссылка',
+    if (source.importFormat case final format?)
+      'Формат ответа · ${format.label}',
+    if (counts != null) ...[
+      if (source.error.isNotEmpty || source.hiddenServers.isNotEmpty)
+        'Последний успешный импорт',
+      counts,
+    ],
+  ].join('\n');
+}
+
 /// A fresh check can follow a background refresh of the same subscription.
 /// Each fetched comparison stays bound to its own revision until approval.
 Future<void> reviewSubscription(
@@ -30,7 +53,8 @@ Future<void> reviewSubscription(
               s.id == source.id &&
               s.url == source.url &&
               s.userAgent == source.userAgent &&
-              s.fullXray == source.fullXray,
+              s.fullXray == source.fullXray &&
+              s.originalOnly == source.originalOnly,
         )
         .firstOrNull;
   }

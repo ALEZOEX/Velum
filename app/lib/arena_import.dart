@@ -304,7 +304,7 @@ class _ArenaImportState extends State<ArenaImport> {
       final sub = subId == null
           ? null
           : client.subscriptions.where((s) => s.id == subId).firstOrNull;
-      if (mobile && summary.isNotEmpty) {
+      if ((mobile || preview?.remote == true) && summary.isNotEmpty) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(SnackBar(content: Text(summary)));
@@ -682,7 +682,11 @@ class _ArenaImportState extends State<ArenaImport> {
                       'и загрузим недостающие геобазы. Правила включаются '
                       'с вашего согласия.',
                     ),
-                    false when mobile => const Text('Только исходная ссылка'),
+                    null when userAgent == null => const Text(
+                      'Для подходящих подписок VLESS проверим расширенный '
+                      'список Xray. DNS и маршруты останутся вашими.',
+                    ),
+                    false => const Text('Только исходная ссылка'),
                     _ => null,
                   },
                   value: fullXray ?? false,
@@ -690,7 +694,10 @@ class _ArenaImportState extends State<ArenaImport> {
                       ? null
                       : (value) => setState(() => fullXray = value == true),
                 ),
-              if (isSub && !fromFile && mobile && fullXray != true && userAgent == null)
+              if (isSub &&
+                  !fromFile &&
+                  fullXray != true &&
+                  userAgent == null)
                 TextButton(
                   onPressed: busy
                       ? null

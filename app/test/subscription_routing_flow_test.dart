@@ -152,6 +152,23 @@ void main() {
     plain = base64.encode(utf8.encode(first.uri));
   });
 
+  test('desktop discovery imports servers without provider rules or DNS', () async {
+    client = VelumClient(
+      directory: path,
+      daemonRequest: (_, _) => fail('Unexpected desktop daemon request'),
+    );
+    addTearDown(client.dispose);
+    final settings = jsonEncode(client.settings);
+    await add();
+    expect(reads, ['compact', 'full']);
+    expect(client.profiles, hasLength(2));
+    expect(source().fullXray, isTrue);
+    expect(source().suggestedRouting, isNull);
+    expect(source().approvedRouting, isNull);
+    expect(jsonEncode(client.settings), settings);
+    expect(client.exportBackup(), isNot(contains('never-fetch.invalid')));
+  });
+
   test('automatic preparation and retry never update an installed revision', () async {
     installed.add(_geo.first);
     previous.add(_geo.first);
