@@ -45,6 +45,7 @@ class _MobileSession extends StatefulWidget {
 class _MobileSessionState extends State<_MobileSession> {
   late final AppLifecycleListener lifecycle;
   VelumClient? client;
+  late String themeId;
   bool failed = false;
   VelumClient? initializing;
 
@@ -67,9 +68,26 @@ class _MobileSessionState extends State<_MobileSession> {
   void initState() {
     super.initState();
     lifecycle = AppLifecycleListener(onStateChange: lifecycleChanged);
-    client = widget.client;
-    client?.pauseAndroidStatusPolling(hidden);
-    if (client == null) unawaited(start());
+    final supplied = widget.client;
+    if (supplied == null) {
+      unawaited(start());
+    } else {
+      supplied.pauseAndroidStatusPolling(hidden);
+      attach(supplied);
+    }
+  }
+
+  void attach(VelumClient current) {
+    client = current;
+    themeId = current.settings['themeId'] as String;
+    current.addListener(updateTheme);
+  }
+
+  // Status arrives every three seconds. Only the active page and backdrop
+  // need those updates, not MaterialApp or its generated color scheme.
+  void updateTheme() {
+    final next = client!.settings['themeId'] as String;
+    if (next != themeId) setState(() => themeId = next);
   }
 
   Future<void> start() async {
@@ -85,7 +103,7 @@ class _MobileSessionState extends State<_MobileSession> {
       await pending.initialize();
       if (!mounted) return;
       initializing = null;
-      setState(() => client = pending);
+      setState(() => attach(pending));
     } catch (_) {
       if (!mounted) return;
       initializing?.dispose();
@@ -97,6 +115,7 @@ class _MobileSessionState extends State<_MobileSession> {
   @override
   void dispose() {
     lifecycle.dispose();
+    client?.removeListener(updateTheme);
     initializing?.dispose();
     if (widget.client == null) {
       client?.dispose();
@@ -127,17 +146,11 @@ class _MobileSessionState extends State<_MobileSession> {
         ),
       );
     }
-    return ListenableBuilder(
-      listenable: current,
-      builder: (context, _) => MaterialApp(
-        title: 'Velum',
-        debugShowCheckedModeBanner: false,
-        theme: arenaTheme(
-          Brightness.dark,
-          themeId: current.settings['themeId'] as String,
-        ),
-        home: _Home(client: current),
-      ),
+    return MaterialApp(
+      title: 'Velum',
+      debugShowCheckedModeBanner: false,
+      theme: arenaTheme(Brightness.dark, themeId: themeId),
+      home: _Home(client: current),
     );
   }
 }
@@ -299,24 +312,27 @@ class _HomeState extends State<_Home> {
   Widget build(BuildContext context) {
     final palette = Theme.of(context).colorScheme;
     final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final body = switch (page) {
-      1 => MobileServers(
-        client: client,
-        onSelected: () => goTo(0),
-        onImport: openImport,
-      ),
-      2 => MobileSubscriptions(
-        client: client,
-        onImport: openImport,
-        onSelected: () => goTo(0),
-      ),
-      3 => MobileSettings(client: client, updates: updates),
-      _ => _Connection(
-        client: client,
-        onServers: () => goTo(1),
-        onImport: openImport,
-      ),
-    };
+    final body = ListenableBuilder(
+      listenable: client,
+      builder: (_, _) => switch (page) {
+        1 => MobileServers(
+          client: client,
+          onSelected: () => goTo(0),
+          onImport: openImport,
+        ),
+        2 => MobileSubscriptions(
+          client: client,
+          onImport: openImport,
+          onSelected: () => goTo(0),
+        ),
+        3 => MobileSettings(client: client, updates: updates),
+        _ => _Connection(
+          client: client,
+          onServers: () => goTo(1),
+          onImport: openImport,
+        ),
+      },
+    );
     return PopScope(
       canPop: page == 0,
       onPopInvokedWithResult: (popped, _) {
@@ -327,10 +343,13 @@ class _HomeState extends State<_Home> {
           children: [
             Positioned.fill(
               child: RepaintBoundary(
-                child: ArenaBackdrop(
-                  patternId: client.settings['patternId'] as String,
-                  intensity: client.settings['patternIntensity'] as int,
-                  connected: client.running,
+                child: ListenableBuilder(
+                  listenable: client,
+                  builder: (_, _) => ArenaBackdrop(
+                    patternId: client.settings['patternId'] as String,
+                    intensity: client.settings['patternIntensity'] as int,
+                    connected: client.running,
+                  ),
                 ),
               ),
             ),
