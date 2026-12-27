@@ -14,6 +14,7 @@ class _Client extends VelumClient {
       );
 
   String failure = '';
+  String nextSummary = 'Импортировано 2 из 3. Пропущено дублей 1.';
 
   @override
   Future<void> updateSubscription(String id) async {
@@ -25,7 +26,7 @@ class _Client extends VelumClient {
     subscriptions[0] = subscriptions.single.copyWith(
       lastUpdated: DateTime.utc(2026),
       importFormat: SubscriptionFormat.xray,
-      importSummary: 'Импортировано 2 из 3. Пропущено дублей 1.',
+      importSummary: nextSummary,
     );
     notifyListeners();
   }
@@ -274,5 +275,59 @@ void main() {
     expect(find.text(result), findsOneWidget);
     expect(find.text('Подписка обновлена. JSON Xray\n$result'), findsOneWidget);
     expect(find.textContaining('private-'), findsNothing);
+  });
+
+  testWidgets('identical full Xray refresh still confirms success on a phone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(720, 1280);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    final client = _Client()
+      ..nextSummary = 'Импортировано 187 из 187. Пропущено дублей 0.';
+    addTearDown(client.dispose);
+    client.subscriptions.add(
+      Subscription(
+        id: 'a',
+        title: 'VelumLab',
+        url: 'https://provider.invalid/private-token',
+        lastUpdated: DateTime.utc(2025),
+        fullXray: true,
+        importSummary: client.nextSummary,
+        importFormat: SubscriptionFormat.xray,
+      ),
+    );
+    client.profiles.addAll([
+      for (var i = 1; i <= 187; i++)
+        Profile('socks5://node$i.invalid:1080', 'Node $i', subscriptionId: 'a'),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: client,
+            builder: (_, _) => MobileSubscriptions(
+              client: client,
+              onImport: () => fail('Unexpected import'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    const notice =
+        'Подписка обновлена. JSON Xray\n'
+        'Распознано записей в ответе провайдера · 187\n'
+        'Импортировано 187. Пропущено дублей 0.';
+    expect(find.text(notice), findsNothing);
+    await tester.tap(find.text('Обновить'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text('VelumLab'), findsOneWidget);
+    expect(find.text('Серверы · 187'), findsOneWidget);
+    expect(find.text(notice), findsOneWidget);
+    expect(find.bySemanticsLabel(notice), findsOneWidget);
+    expect(find.textContaining('private-'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }
