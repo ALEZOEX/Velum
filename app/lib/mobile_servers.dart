@@ -229,6 +229,31 @@ class _MobileServersState extends State<MobileServers> {
     if (scroll.hasClients && scroll.offset != 0) scroll.jumpTo(0);
   }
 
+  // Keep the search and its scope intact even when they exclude the
+  // selected profile. Previewing it must never activate a server.
+  Widget listNavigation(Profile? current) => ListenableBuilder(
+    listenable: scroll,
+    builder: (context, _) {
+      final toTop = scroll.hasClients && scroll.offset > 0;
+      if (!toTop && current == null) return const SizedBox.shrink();
+      return SizedBox.square(
+        dimension: 48,
+        child: IconButton(
+          tooltip: toTop ? 'К началу списка' : 'Текущий сервер',
+          icon: Icon(toTop ? Icons.vertical_align_top : Icons.my_location),
+          onPressed: () {
+            FocusScope.of(context).unfocus();
+            if (toTop) {
+              scroll.jumpTo(0);
+            } else {
+              showProfileInfo(context, current!);
+            }
+          },
+        ),
+      );
+    },
+  );
+
   void clearFilters() {
     search.clear();
     query = '';
@@ -954,6 +979,15 @@ class _MobileServersState extends State<MobileServers> {
         profiles.addAll(group.value);
       }
     }
+    final current = client.activeProfileMismatch
+        ? null
+        : client.profiles.elementAtOrNull(client.selected);
+    // Reserve space in the pinned search bar only for long lists. Use
+    // the unfiltered count so typing never moves the other controls.
+    final navigation =
+        tabKey != null &&
+        client.profiles.length * kMinInteractiveDimension >
+            MediaQuery.sizeOf(context).height;
     return CustomScrollView(
       key: tabKey == null ? null : PageStorageKey((client, MobileServers)),
       controller: scroll,
@@ -975,6 +1009,13 @@ class _MobileServersState extends State<MobileServers> {
                       onChanged: (text) => changeView(() => query = text),
                       textInputAction: TextInputAction.search,
                       decoration: InputDecoration(
+                        contentPadding:
+                            navigation && MediaQuery.sizeOf(context).width < 360
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 16,
+                              )
+                            : null,
                         hintText:
                             MediaQuery.sizeOf(context).width <
                                 MediaQuery.textScalerOf(context).scale(16) * 21
@@ -1029,6 +1070,7 @@ class _MobileServersState extends State<MobileServers> {
                       color: colors.primary,
                     ),
                   ),
+                  if (navigation) listNavigation(current),
                 ],
               ),
             ),
@@ -1156,9 +1198,7 @@ class _MobileServersState extends State<MobileServers> {
           itemCount: profiles.length,
           itemBuilder: (context, index) {
             final profile = profiles[index];
-            final selected =
-                identical(client.profiles[client.selected], profile) &&
-                !client.activeProfileMismatch;
+            final selected = identical(current, profile);
             return Padding(
               key: ObjectKey(profile),
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
