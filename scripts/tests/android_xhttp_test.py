@@ -8,7 +8,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 import zipfile
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 
 script = Path(__file__).resolve().parents[1] / 'test-android-vpn.py'
@@ -106,7 +106,8 @@ class XHTTPRunnerTest(unittest.TestCase):
                     vpn.switch(name)
                 shell.assert_called_once_with('input swipe 360 896 360 448 400')
                 self.assertEqual(ui.call_args_list, [
-                    call('Серверы'), call('VelumBackup', 'Rejected', unique=True),
+                    call('Серверы', 'Отключить VPN', unique=True),
+                    call('VelumBackup', 'Rejected', unique=True, on_missing=ANY),
                     call(name, 'VelumLab', unique=True),
                 ])
                 tap.assert_called_once_with('tab')
