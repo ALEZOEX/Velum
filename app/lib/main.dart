@@ -11,6 +11,7 @@ import 'backup_file.dart';
 import 'client.dart';
 import 'mobile.dart';
 import 'mobile_subscription_link.dart';
+import 'mobile_subscription_routing.dart';
 import 'arena_style.dart';
 import 'arena_connection.dart';
 import 'arena_settings.dart';
@@ -1464,6 +1465,7 @@ class _HomeState extends State<Home> {
                   ),
                 ),
               ),
+            SubscriptionRoutingTile(client: client, source: s),
             if (s.declinedReply case final reply?)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
