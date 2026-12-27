@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      preview:
+        description: 'Build the registered unsigned preview on main for offline signing. Never publishes.'
+        type: boolean
+        default: false
       avd:
         description: 'Run the debug APK on a disposable Android 14 x86_64 emulator'
         type: boolean
@@ -72,6 +76,7 @@ jobs:
           python3 -IB scripts/tests/android_subscription_truncated_test.py
           python3 -IB scripts/tests/android_subscription_retry_test.py
           python3 -IB scripts/tests/android_signed_ci_test.py
+          python3 -IB scripts/tests/android_preview_version_test.py
           python3 -IB scripts/tests/android_device_test.py
           python3 -IB scripts/tests/android_package_installer_test.py
           python3 -IB scripts/tests/android_private_screen_test.py
@@ -193,13 +198,21 @@ jobs:
           python3 -IB scripts/tests/android_app_scope_test.py
           python3 -IB scripts/tests/android_scope_window_test.py
       - name: Verify release ABI splits and version offsets without publishing
+        env:
+          BUILD_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.preview }}
         run: |
+          set -euo pipefail
           version=$(awk '/^version: /{print $2}' app/pubspec.yaml)
-          (cd app && flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64,android-x64)
+          if [[ "$BUILD_PREVIEW" == true ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            version=$(python3 -IB scripts/android-preview-version.py "$version")
+          fi
+          (cd app && flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64,android-x64 \
+            --build-name="${version%+*}" --build-number="${version##*+}")
           out=app/build/app/outputs/flutter-apk
           bash scripts/check-android-splits.sh "${version##*+}" "${version%+*}" "$out/app-arm64-v8a-release.apk" "$out/app-x86_64-release.apk"
       - name: Stage verified unsigned ABI splits for offline signing
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.preview)
         run: |
           set -euo pipefail
           mkdir unsigned
@@ -217,9 +230,9 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
           sha256sum SOURCE_COMMIT app-*-release.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.preview)
         with:
-          name: velum-android-unsigned
+          name: ${{ inputs.preview && 'velum-android-preview-unsigned' || 'velum-android-unsigned' }}
           compression-level: 0
           retention-days: 3
           if-no-files-found: error

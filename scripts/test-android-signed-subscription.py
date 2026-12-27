@@ -23,17 +23,7 @@ require, shell = LAB['require'], LAB['shell']
 ui, tap, control = SUB['ui'], SUB['tap'], SUB['control']
 FIRST, LAST, SNI = SUB['FIRST'], SUB['LAST'], SUB['SNI']
 PREVIOUS_SELECTION = 'North187'
-CANDIDATES = {
-    0: ('0.1.0-alpha.6', 24000),
-    1: ('0.1.0-alpha.6-preview.1', 19000),
-    2: ('0.1.0-alpha.6-preview.2', 19001),
-    3: ('0.1.0-alpha.6-preview.3', 19002),
-    4: ('0.1.0-alpha.6-preview.4', 19003),
-    5: ('0.1.0-alpha.6-preview.5', 19004),
-    6: ('0.1.0-alpha.6-preview.6', 19005),
-    7: ('0.1.0-alpha.6-preview.7', 19006),
-    8: ('0.1.0-alpha.6-preview.8', 19007),
-}
+CANDIDATES = runpy.run_path(str(Path(__file__).with_name('android-preview-version.py')))['CANDIDATES']
 
 
 class PreviewAction(argparse.Action):
