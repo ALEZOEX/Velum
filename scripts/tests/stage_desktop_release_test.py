@@ -32,7 +32,7 @@ class ReleaseTest(unittest.TestCase):
         self.windows.parent.mkdir()
         self.reports = {}
         self.write_zip(BINARIES.items())
-        for probe in ('proxy', 'wintun', 'xhttp', 'wireguard'):
+        for probe in ('proxy', 'wintun', 'xhttp', 'wireguard', 'vision'):
             report = self.root / f'windows-zip-{probe}' / f'velum-runtime-{probe}.json'
             report.parent.mkdir()
             self.reports[probe] = report
@@ -42,6 +42,12 @@ class ReleaseTest(unittest.TestCase):
                         sha256=hashes, checks=['traffic'])
             if probe == 'xhttp':
                 self.report = report
+            if probe == 'vision':
+                data['checks'] = [
+                    f'{flow} via SOCKS5 and VLESS Vision/REALITY, child and peer socket owners checked'
+                    for flow in ('http', 'udp', 'dns')
+                ] + ['daemon child exited, profile cleared and mixed listener closed',
+                     'final routes, DNS and test adapter match baseline']
             if probe == 'wireguard':
                 self.wg_report = report
                 data['sessions'] = [
@@ -214,6 +220,14 @@ class ReleaseTest(unittest.TestCase):
         self.stage()
         self.report.write_text(' ' * 65536 + original)
         self.stage()
+
+    def test_vision_requires_all_transports_and_cleanup(self):
+        path = self.reports['vision']
+        data = json.loads(path.read_text())
+        for missing in data['checks']:
+            with self.subTest(missing=missing):
+                path.write_text(json.dumps({**data, 'checks': [s for s in data['checks'] if s != missing]}))
+                self.stage()
 
     def test_wireguard_requires_both_sessions(self):
         data = json.loads(self.wg_report.read_text())

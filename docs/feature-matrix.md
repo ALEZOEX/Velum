@@ -17,7 +17,7 @@
 | VMess, Trojan, Shadowsocks, проверка конфигурации | H,I | T | I | T |
 | Hysteria2, передача данных | I | T | I | T, [лабораторный APK](android-vpn-test.md) |
 | SOCKS5, HTTP(S) как upstream, проверка конфигурации | SOCKS H,I | T | I | T HTTP/SOCKS, I HTTPS |
-| [WireGuard, один пир из файла](wireguard.md) | I | T, TUN и локальный прокси | T, прокси из ZIP, без Wintun | T, импорт файла и VPN в AVD x86_64 |
+| [WireGuard, один пир из файла](wireguard.md) | I | T, TUN и локальный прокси | T, прокси из ZIP. Отдельно [ядро с Wintun на тестовых подсетях](https://github.com/ALEZOEX/Velum/actions/runs/52169030988/job/161319493508) | T, импорт файла и VPN в AVD x86_64 |
 | AmneziaWG, OpenConnect, SSTP | ? | N | N | N |
 | Системный TUN/VPN и отключение | ? | T | T, маршрут адаптера | T |
 | Wintun после перезапуска, UDP и перехват DNS по IPv4 и IPv6 | ? | — | T, [Windows runner](https://github.com/ALEZOEX/Velum/actions/runs/52159222587/job/161287955318), тестовые подсети | — |

@@ -123,6 +123,14 @@ jobs:
       - name: Build release GUI
         working-directory: app
         run: flutter build ${{ matrix.target }} --release
+      - name: Check Windows desktop selection and exit on the isolated runner
+        if: matrix.target == 'windows' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          python -IB scripts/tests/windows_desktop_ui_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Offline checks failed' }
+          .\scripts\test-windows-desktop-ui.ps1 -ConfirmDisposable
       - name: Require relocatable Linux plugin lookup
         if: runner.os == 'Linux'
         shell: bash
@@ -196,7 +204,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [proxy, wintun, xhttp, wireguard]
+        case: [proxy, wintun, xhttp, wireguard, vision]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -207,12 +215,19 @@ jobs:
       - name: Check the WireGuard fixture and host refusal offline
         if: matrix.case == 'wireguard'
         run: python -IB scripts/tests/windows_runtime_test.py
+      - name: Check the Vision peer and traffic assertions offline
+        if: matrix.case == 'vision'
+        run: python -IB scripts/tests/windows_vision_test.py
       - uses: actions/download-artifact@v4
         with:
           name: desktop-windows
           path: ${{ runner.temp }}/velum-package
       - name: Verify the ZIP and run the guarded Windows fixture
+        if: matrix.case != 'vision'
         run: python -I scripts/tests/windows_runtime.py --disposable-ci --from-package ${{ matrix.case }}
+      - name: Verify the ZIP with a local Vision peer, UDP and DNS
+        if: matrix.case == 'vision'
+        run: python -IB scripts/tests/windows_vision.py --disposable-ci --from-package
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -305,8 +320,8 @@ jobs:
           echo "Checking desktop artifacts from main run $run_id"
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --dir tested \
             -n desktop-linux -n desktop-windows \
-            -n windows-zip-proxy -n windows-zip-wintun -n windows-zip-xhttp -n windows-zip-wireguard
-      - name: Require matching desktop hashes and four passing ZIP probes
+            -n windows-zip-proxy -n windows-zip-wintun -n windows-zip-xhttp -n windows-zip-wireguard -n windows-zip-vision
+      - name: Require matching desktop hashes and five passing ZIP probes
         run: bash scripts/stage-desktop-release.sh tested dist "$GITHUB_SHA"
       - name: Verify the tested tag and publish only the two desktop packages
         env:

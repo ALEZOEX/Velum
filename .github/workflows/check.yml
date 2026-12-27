@@ -117,6 +117,7 @@ jobs:
           python3 -IB scripts/tests/linux_game_outage_test.py
           python3 -I scripts/tests/linux_systemd_vm_test.py
           python3 -IB scripts/tests/linux_polkit_vm_test.py
+          python3 -IB scripts/tests/linux_desktop_ui_test.py
           python3 -IB scripts/tests/linux_guard_boot_test.py
           python3 -IB scripts/tests/linux_profile_sources_test.py
           python3 -I scripts/tests/linux_service_boot_test.py

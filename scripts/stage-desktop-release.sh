@@ -135,7 +135,7 @@ def wireguard_session(data, shutdown):
 
 verify_linux()
 engines = engine_hashes()
-for probe in ('proxy', 'wintun', 'xhttp', 'wireguard'):
+for probe in ('proxy', 'wintun', 'xhttp', 'wireguard', 'vision'):
     report = root / f'windows-zip-{probe}' / f'velum-runtime-{probe}.json'
     error = f'Invalid Windows runtime report for {probe}'
     with report.open('rb') as stream:
@@ -147,6 +147,14 @@ for probe in ('proxy', 'wintun', 'xhttp', 'wireguard'):
             and data.get('commit') == commit and data.get('archive_sha256') == archive_hash
             and data.get('sha256') == expected and isinstance(data.get('checks'), list) and data['checks']
             and all(isinstance(item, str) and item.strip() for item in data['checks']), error)
+    if probe == 'vision':
+        expected_checks = {
+            f'{flow} via SOCKS5 and VLESS Vision/REALITY, child and peer socket owners checked'
+            for flow in ('http', 'udp', 'dns')
+        }
+        expected_checks.update({'daemon child exited, profile cleared and mixed listener closed',
+                                'final routes, DNS and test adapter match baseline'})
+        require(expected_checks.issubset(data['checks']), error)
     if probe == 'wireguard':
         sessions = data.get('sessions')
         require(isinstance(sessions, list) and len(sessions) == 2
