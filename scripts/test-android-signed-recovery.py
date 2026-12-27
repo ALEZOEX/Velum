@@ -5,14 +5,19 @@ Run python3 -uIB scripts/test-android-signed-recovery.py --disposable
 --previous alpha5.apk --apk candidate.apk --preview 8 --policy normal
 in a fresh private English AOSP 34 x86_64 VelumLab as for signed-vpn.
 Keep 19080 free. Use a separate fresh guest for always-on and lockdown.
-Discard the AVD on any exit. Does not verify continuous leak prevention,
-SIGKILL, low memory eviction, or the initiator of an automatic restart.
+Default is am crash. For SIGKILL add --sigkill --ndk "$NDK" with a trusted
+local NDK and a userdebug guest with su and pidfd support. Discard the AVD
+on any exit. Does not verify continuous leak prevention, low memory eviction,
+or the initiator of an automatic restart.
 """
+import hashlib
+import os
 from pathlib import Path
 import re
 import runpy
 import secrets
 import subprocess
+import tempfile
 import threading
 import time
 import zipfile
@@ -32,6 +37,115 @@ POLICIES = {
 BOOT = 'cat /proc/sys/kernel/random/boot_id'
 PID = 'pidof app.velum || [ "$?" = 1 ]'
 SERVICE = 'dumpsys activity services app.velum/.VelumVpnService'
+
+
+# Open the pidfd BEFORE reading procfs. If the task disappears during
+# validation, the descriptor cannot be redirected to a recycled PID.
+KILL_SOURCE = r"""
+#if !defined(__ANDROID__) || !defined(__x86_64__) || __ANDROID_API__ != 34
+#error Only for the API 34 x86_64 Android lab
+#endif
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static int velum(int pid, unsigned uid) {
+    char path[64], line[256], name[sizeof("app.velum")];
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    FILE *status = fopen(path, "r");
+    if (!status) return 0;
+    int match = 0;
+    while (fgets(line, sizeof(line), status)) {
+        unsigned r, e, s, fs;
+        if (sscanf(line, "Uid: %u %u %u %u", &r, &e, &s, &fs) == 4) {
+            match = r == uid && e == uid && s == uid && fs == uid;
+            break;
+        }
+    }
+    fclose(status);
+    if (!match) return 0;
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
+    FILE *cmd = fopen(path, "r");
+    if (!cmd) return 0;
+    match = fread(name, 1, sizeof(name), cmd) == sizeof(name)
+            && !memcmp(name, "app.velum", sizeof(name));
+    fclose(cmd);
+    return match;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3 || getuid() != 0 || geteuid() != 0) return 1;
+    char *end;
+    long pid = strtol(argv[1], &end, 10);
+    if (*end || pid <= 1 || pid > 4194304) return 2;
+    long uid = strtol(argv[2], &end, 10);
+    if (*end || uid < 10000 || uid > 19999) return 3;
+    int fd = syscall(SYS_pidfd_open, pid, 0);
+    if (fd < 0) return 4;
+    if (!velum(pid, uid)) return 5;
+    if (syscall(SYS_pidfd_send_signal, fd, SIGKILL, NULL, 0)) return 6;
+    struct pollfd task = {.fd = fd, .events = POLLIN};
+    if (poll(&task, 1, 5000) != 1 || !(task.revents & POLLIN)) return 7;
+    printf("SIGKILL %ld %ld exited\n", pid, uid);
+    return 0;
+}
+"""
+
+
+def kill_fixture(ndk):
+    require(shell('getprop ro.build.type').strip() == b'userdebug'
+            and shell('getprop ro.debuggable').strip() == b'1', 'Requires AOSP userdebug')
+    boot = shell(BOOT).strip()
+    require(re.fullmatch(rb'[0-9a-f-]{36}', boot), 'Unexpected boot ID')
+    clang = ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang'
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / 'probe'
+        subprocess.run([clang, '-std=c17', '-O2', '-Werror', '-Wall', '-Wextra',
+                        '-x', 'c', '-', '-o', probe], input=KILL_SOURCE.encode(),
+                       check=True, timeout=60)
+        return boot, probe.read_bytes()
+
+
+def sigkill(fixture, original, pid):
+    boot, data = fixture
+    uid = original[1]
+    require(boot == original[0] and 10000 <= uid <= 19999 and 1 < int(pid) <= 4194304,
+            'Guest changed or unexpected SIGKILL target')
+    PREP['local_avd'](Path(os.environ['TMPDIR']))
+    require(shell(f'pm list packages -U --uid {uid} --user 0').splitlines() ==
+            [f'package:app.velum uid:{uid}'.encode()], 'Unexpected package for UID')
+    # One ADB session, fixed command and private random file. Recheck the
+    # original guest before writing anything or invoking guest-only su.
+    path = '/data/local/tmp/velum-recovery-' + secrets.token_hex(16)
+    digest = hashlib.sha256(data).hexdigest()
+    command = f"""
+set -e
+[ "$(id -u)" = 2000 ]
+[ "$(getprop ro.kernel.qemu)" = 1 ]
+[ "$(getprop ro.boot.qemu.avd_name)" = VelumLab ]
+[ "$(getprop ro.build.version.sdk)" = 34 ]
+[ "$(getprop ro.product.cpu.abi)" = x86_64 ]
+[ "$(getprop ro.build.type)" = userdebug ]
+[ "$(getprop ro.debuggable)" = 1 ]
+[ "$(am get-current-user </dev/null)" = 0 ]
+[ "$({BOOT})" = {boot.decode()} ]
+umask 077
+set -C
+cat > {path}
+trap 'rm -f {path}' EXIT
+sum=$(sha256sum {path})
+[ "${{sum%% *}}" = {digest} ]
+chmod 700 {path}
+[ "$(pidof app.velum)" = {int(pid)} ]
+su 0 {path} {int(pid)} {uid}
+"""
+    result = shell(command, data=data)
+    require(result == f'SIGKILL {int(pid)} {uid} exited\n'.encode(),
+            'Unconfirmed SIGKILL or process exit')
 
 
 def configure(policy):
@@ -141,7 +255,8 @@ def recover(policy, previous, seconds=90):
         time.sleep(1)
 
 
-def exercise(server, policy, code, interval):
+def exercise(server, policy, code, interval, *, fixture=None):
+    mode = 'SIGKILL' if fixture else 'crash'
     original = guest(policy, code)
     uid = original[1]
     previous = traffic(server, uid)
@@ -151,19 +266,23 @@ def exercise(server, policy, code, interval):
             require(traffic(server, uid) == previous, 'VPN changed between cycles')
         require(guest(policy, code) == original, 'Guest or UID changed before crash')
         require(owner(uid) == previous[0], 'Process changed before crash')
-        # Never pass a sampled PID to am. It could have been reused.
-        shell('am crash --user 0 app.velum')
+        if fixture:
+            sigkill(fixture, original, previous[0])
+        else:
+            shell('am crash --user 0 app.velum')
         recover(policy, previous)
         require(guest(policy, code) == original, 'Guest or UID changed after crash')
         previous = traffic(server, uid, previous)
         require(guest(policy, code) == original, 'Guest or UID changed during probes')
-        print(f'PASS {policy} crash {cycle} new service PID and VPN, fresh IPv4+IPv6 HTTP', flush=True)
+        print(f'PASS {policy} {mode} {cycle} new service PID and VPN, fresh IPv4+IPv6 HTTP', flush=True)
 
 
 def run(args):
     require(args.disposable and 0 <= args.interval <= 300, 'Requires --disposable and interval 0..300')
+    require(args.sigkill == bool(args.ndk), 'Supply --sigkill and --ndk together')
     PREP['guard'](disposable_local=True)
     apk, code = SIGNED['candidate'](args)
+    fixture = kill_fixture(args.ndk) if args.sigkill else None
     require(peer.isolated(), 'Expected private loopback')
     with peer.Server(peer.SOCKS, peer.Peer) as server:
         server.nonce = secrets.token_hex(16).encode()
@@ -174,7 +293,7 @@ def run(args):
             configure(args.policy)
             print(f'OBSERVED signed versionCode={code} policy={args.policy} interval={args.interval}s',
                   flush=True)
-            exercise(server, args.policy, code, args.interval)
+            exercise(server, args.policy, code, args.interval, fixture=fixture)
         finally:
             server.shutdown()
             thread.join()
@@ -182,12 +301,14 @@ def run(args):
 
 if __name__ == '__main__':
     parser = SIGNED['SIGNED']['signed_parser'](__doc__)
+    parser.add_argument('--sigkill', action='store_true', help='Use guest su and pidfd SIGKILL (requires --ndk)')
+    parser.add_argument('--ndk', type=Path, help='Trusted local NDK root for --sigkill')
     parser.add_argument('--policy', choices=POLICIES, required=True)
     parser.add_argument('--interval', type=int, default=65, help='Seconds after first recovery (0..300)')
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], ROUTES['LAB']['Failure'],
-            PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure']) as error:
+            PREP['LAB']['Failure'], PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure']) as error:
         parser.exit(1, f'FAIL {error}\n')
     except (OSError, EOFError, ValueError, TypeError, KeyError, RuntimeError,
             subprocess.SubprocessError, zipfile.BadZipFile, zlib.error) as error:
