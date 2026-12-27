@@ -119,6 +119,23 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     ),
   );
   Subscription? _choosing;
+  bool _autoCancelled = false;
+
+  Subscription? _visibleProvider(bool hasStandalone) {
+    final explicit = client.subscriptions
+        .where((s) => s.id == provider)
+        .firstOrNull;
+    return explicit ??
+        (hasStandalone ? null : client.subscriptions.firstOrNull);
+  }
+
+  void _showProvider(String? id) {
+    setState(() {
+      // A round trip between two replies must not revive the old batch.
+      if (_choosing != null && id != _choosing!.id) _autoCancelled = true;
+      provider = id;
+    });
+  }
 
   bool _canChoose(Subscription source) =>
       client.state == 'disconnected' &&
@@ -131,20 +148,20 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     final original = owner.profiles.elementAtOrNull(owner.selected);
     if (original == null || owner.pinging || _choosing != null) return;
     final session = owner.diagnosticSession;
-    final initialProvider = provider;
-    var cancelled = false;
+    _autoCancelled = false;
     bool valid() =>
-        !cancelled &&
+        !_autoCancelled &&
         mounted &&
         client == owner &&
-        provider == initialProvider &&
+        _visibleProvider(owner.profiles.any((p) => p.subscriptionId == null)) ==
+            source &&
         session == owner.diagnosticSession &&
         original == owner.profiles.elementAtOrNull(owner.selected) &&
         _canChoose(source) &&
         listEquals(targets, owner.providerAutoCandidates(source));
     if (!valid()) return;
     void changed() {
-      if (!valid()) cancelled = true;
+      if (!valid()) _autoCancelled = true;
     }
 
     setState(() => _choosing = source);
@@ -152,11 +169,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     try {
       final replies = await owner.probeAutomatic(
         targets.where((p) => p.tcpProbeSupported).toList(),
-        allowed: () =>
-            !cancelled &&
-            mounted &&
-            client == owner &&
-            provider == initialProvider,
+        allowed: () => !_autoCancelled && mounted && client == owner,
       );
       if (!valid()) return;
       Profile? best;
@@ -204,9 +217,21 @@ class _ArenaConnectionState extends State<ArenaConnection> {
         ),
         if (count == 0)
           label('Проверка TCP недоступна', color: muted)
-        else if (_choosing == source)
-          label('Проверяем TCP…', color: muted)
-        else if (client.state == 'offline')
+        else if (_choosing == source) ...[
+          label(
+            !client.pinging
+                ? 'Завершаем проверку…'
+                : _autoCancelled
+                ? 'Отменяем проверку…'
+                : 'Проверяем TCP…',
+            color: muted,
+          ),
+          if (!_autoCancelled && client.pinging)
+            TextButton(
+              onPressed: () => setState(() => _autoCancelled = true),
+              child: const Text('Отменить проверку'),
+            ),
+        ] else if (client.state == 'offline')
           label('Служба недоступна', color: muted)
         else if (client.protectionMayBeActive || client.state != 'disconnected')
           label('Для выбора отключите VPN', color: muted)
@@ -227,15 +252,10 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     builder: (context, _) {
       final owner = client;
       final initialProvider = provider;
-      final standalone = client.profiles
-          .where((p) => p.subscriptionId == null)
-          .toList();
-      final providerExists = client.subscriptions.any((s) => s.id == provider);
-      final current = providerExists
-          ? client.subscriptions.firstWhere((s) => s.id == provider)
-          : standalone.isEmpty && client.subscriptions.isNotEmpty
-          ? client.subscriptions.first
-          : null;
+      final hasStandalone = client.profiles.any(
+        (p) => p.subscriptionId == null,
+      );
+      final current = _visibleProvider(hasStandalone);
       final visible = client.profiles
           .where((p) => p.subscriptionId == current?.id)
           .toList();
@@ -284,8 +304,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                       weight: FontWeight.w700,
                     ),
                     if (client.subscriptions.length > 1 ||
-                        (client.subscriptions.isNotEmpty &&
-                            standalone.isNotEmpty))
+                        (client.subscriptions.isNotEmpty && hasStandalone))
                       Wrap(
                         spacing: 6,
                         runSpacing: 6,
@@ -294,13 +313,13 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                             _providerPill(
                               sub.title,
                               current?.id == sub.id,
-                              () => setState(() => provider = sub.id),
+                              () => _showProvider(sub.id),
                             ),
-                          if (standalone.isNotEmpty)
+                          if (hasStandalone)
                             _providerPill(
                               'Мои серверы',
                               current == null,
-                              () => setState(() => provider = null),
+                              () => _showProvider(null),
                             ),
                         ],
                       ),
