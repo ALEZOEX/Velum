@@ -81,6 +81,99 @@ void main() {
     },
   );
 
+  for (final hide in [true, false]) {
+    testWidgets('one server removal, persistent = $hide', (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final directory = Directory.systemTemp.createTempSync(
+        'subscription-hidden-',
+      );
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final client = VelumClient.android(
+        directory: directory,
+        request: (_, _) => fail('Unexpected platform call'),
+      )..state = 'disconnected';
+      addTearDown(client.dispose);
+      client.subscriptions.add(
+        const Subscription(
+          id: 'a',
+          title: 'Источник',
+          url: 'https://example.invalid/a',
+        ),
+      );
+      const server = Profile(
+        'socks5://192.0.2.1:101',
+        'One',
+        id: '1',
+        subscriptionId: 'a',
+      );
+      client.profiles.add(server);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: client,
+              builder: (_, _) => MobileSubscriptions(
+                client: client,
+                onImport: () => fail('Unexpected import'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      Future<void> tap(Finder target) async {
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> save(Finder target) async {
+        var saved = false;
+        void onSave() => saved = true;
+        client.addListener(onSave);
+        await tap(target);
+        for (var i = 0; i < 100 && !saved; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        client.removeListener(onSave);
+        await tester.pumpAndSettle();
+        expect(saved, isTrue);
+      }
+
+      await tap(find.text('Серверы · 1'));
+      await tap(find.byTooltip('Действия с сервером'));
+      await tap(find.text('Удалить'));
+      await save(
+        find.text(hide ? 'Скрыть при обновлениях' : 'Удалить один раз'),
+      );
+      expect(client.profiles, isEmpty);
+      expect(client.subscriptions.single.hiddenServers, {
+        if (hide) server.providerDigest,
+      });
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Серверы · 0'), findsOneWidget);
+      final restore = find.text('Вернуть все при следующем обновлении');
+      if (hide) {
+        expect(find.text('Скрыто серверов · 1'), findsOneWidget);
+        await save(restore);
+        expect(client.subscriptions.single.hiddenServers, isEmpty);
+        expect(client.profiles, isEmpty);
+        expect(
+          find.textContaining('При следующем обновлении вернутся'),
+          findsOneWidget,
+        );
+      }
+      expect(restore, findsNothing);
+    });
+  }
+
   testWidgets('only subscription servers warn about reappearing', (
     tester,
   ) async {

@@ -136,8 +136,8 @@ void main() {
     expect(find.textContaining('private-token'), findsNothing);
     await tap(tester, refresh);
     expect(find.text('Обновление…'), findsOneWidget);
-    final settingsButton = find.widgetWithIcon(IconButton, Icons.tune);
-    expect(tester.widget<IconButton>(settingsButton).onPressed, isNull);
+    final settingsButton = find.widgetWithText(ListTile, 'Изменить');
+    expect(tester.widget<ListTile>(settingsButton).onTap, isNull);
     const result = 'Импортировано 3 из 4. Пропущено дублей 1.';
     client.updates.single.complete(
       source.copyWith(
@@ -193,12 +193,11 @@ void main() {
     (tester) async {
       await mount(tester, scale: 2);
       expect(
-        tester
-            .getSize(find.widgetWithIcon(IconButton, Icons.tune))
-            .shortestSide,
+        tester.getSize(find.widgetWithText(ListTile, 'Изменить')).shortestSide,
         greaterThanOrEqualTo(48),
       );
-      await tap(tester, settings);
+      expect(find.text('Название и интервал обновления'), findsOneWidget);
+      await tap(tester, find.text('Изменить'));
       expect(find.text('Velum/0.2'), findsOneWidget);
       await input(tester, 'Название', 'Дом');
       tester.view.viewInsets = const FakeViewPadding(bottom: 240);
