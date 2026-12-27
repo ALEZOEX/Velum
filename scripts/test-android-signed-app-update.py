@@ -150,8 +150,17 @@ def run(args):
     seed(apk, corrupt=True)
     open_update()
     ui('Файл обновления не прошёл проверку', timeout=60)
-    digest = seed(apk, corrupt=False)
+    require(installed(OLD), 'Corrupt cache changed the installed version')
+    # A checksum authenticates the bytes relative to the catalog, not the
+    # advertised version. Try our valid current APK under the newer version
+    # label with its own matching size, SHA-256 and release certificate.
+    seed(previous.read_bytes(), corrupt=False)
     print('PASS corrupt cache rejected and removed', flush=True)
+    open_update()
+    ui('Файл обновления не прошёл проверку', timeout=60)
+    require(installed(OLD), 'Relabelled APK changed the installed version')
+    digest = seed(apk, corrupt=False)
+    print('PASS relabelled current APK with matching digest rejected and removed', flush=True)
     open_update()
     permit_source()
     system_update(cancel=True)

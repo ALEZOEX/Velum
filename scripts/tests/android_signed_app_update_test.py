@@ -87,23 +87,26 @@ class AppUpdateTests(unittest.TestCase):
                  resource='com.android.packageinstaller:id/button1', timeout=60)])
         self.assertEqual(e.confirm.call_args_list, [
             call(e.system.return_value, 'Cancel'), call(e.system.return_value, 'Update')])
-        e.ui.assert_any_call('Файл обновления не прошёл проверку', timeout=60)
+        rejected = call('Файл обновления не прошёл проверку', timeout=60)
+        self.assertEqual(e.ui.call_args_list.count(rejected), 2)
         e.launch.assert_called_with(lab.LAST)
         e.choose.assert_called_once_with(lab.LAST, 'Group001%stcp.invalid', lab.FIRST,
                                          'tcp.invalid', 'VLESS · TCP · REALITY', check_count=True)
         writes = [c for c in e.shell.call_args_list if c.args[0].startswith('su ')]
-        self.assertEqual(len(writes), 2)
-        self.assertEqual(writes[1].kwargs['data'], APK)
+        self.assertEqual(len(writes), 3)
+        self.assertEqual(writes[1].kwargs['data'], b'old')
+        self.assertEqual(writes[2].kwargs['data'], APK)
         self.assertNotEqual(writes[0].kwargs['data'], APK)
         self.assertEqual(len(writes[0].kwargs['data']), len(APK))
-        for write in writes:
+        for write, expected in zip(writes, [APK, b'old', APK], strict=True):
             command = shlex.split(write.args[0])
             self.assertEqual(command[:4], ['su', '0', 'sh', '-c'])
             self.assertIn('cd /data/user/0/app.velum', command[4])
             self.assertIn('cd velum-updates', command[4])
             metadata = next(s for s in command[4].splitlines() if s.startswith('printf '))
             self.assertEqual(json.loads(shlex.split(metadata)[2]), {
-                'version': '0.1.0-alpha.6', 'size': len(APK), 'sha256': HASH, 'abi': 'x86_64'})
+                'version': '0.1.0-alpha.6', 'size': len(expected),
+                'sha256': hashlib.sha256(expected).hexdigest(), 'abi': 'x86_64'})
 
     def test_disposable_required(self):
         self.args.disposable = False
