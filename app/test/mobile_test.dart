@@ -808,6 +808,34 @@ void main() {
     expect(find.text('Параметры сервера'), findsNothing);
   });
 
+  testWidgets('Subscribed Android home keeps quick actions in reach', (
+    tester,
+  ) async {
+    prepare();
+    client.subscriptions.add(
+      const Subscription(
+        id: 'north',
+        title: 'Север',
+        url: 'https://example.invalid/north',
+      ),
+    );
+    client.profiles[0] = parseProfile(
+      'vless://11111111-1111-4111-8111-111111111111@192.0.2.1:443?security=tls&type=xhttp&sni=front.example.org#Хельсинки',
+      subscriptionId: 'north',
+    );
+    await mount(tester, const Size(390, 844));
+    for (final name in ['Пинг', 'Автоподбор', 'Обновить']) {
+      final button = find.widgetWithText(TextButton, name);
+      expect(button.hitTestable(), findsOneWidget);
+      expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
+      expect(tester.widget<TextButton>(button).enabled, isTrue);
+    }
+    await expectLater(
+      find.byKey(const ValueKey('mobile-view')),
+      matchesGoldenFile('goldens/mobile-subscription-home.png'),
+    );
+  }, skip: !Platform.isLinux);
+
   testWidgets('Velum Android active tunnel reference with bundled Noto fonts', (
     tester,
   ) async {

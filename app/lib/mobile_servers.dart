@@ -1145,7 +1145,14 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     }
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          // A full subscription summary wraps across several lines on phones.
+          duration: const Duration(seconds: 8),
+          showCloseIcon: true,
+        ),
+      );
     return confirmed;
   }
 
