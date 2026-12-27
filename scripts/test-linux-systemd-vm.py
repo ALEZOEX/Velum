@@ -35,10 +35,18 @@ NM_DEBS = {
 NM_SCENARIOS = [
     'nm-primary-physical-a-aaaa',
     'nm-locked-wireguard-a-aaaa',
+    'nm-renewed-primary-wireguard-a-aaaa',
+    'nm-primary-disconnect-still-locked',
+    'nm-unlock-restores-primary-a-aaaa',
+    'nm-reconnected-wireguard-a-aaaa',
     'nm-replacement-uplink-no-direct-dns',
+    'nm-renewed-replacement-no-direct-dns',
     'nm-disconnect-still-locked',
     'nm-unlock-restores-replacement-a-aaaa',
+    'nm-foreign-routes-and-rules-intact',
 ]
+NM_COUNTERS = ('primaryTunnelDNS', 'primaryBlockedDNS', 'primaryRestoredDNS',
+               'replacementTunnelDNS', 'blockedDNS', 'restoredDNS')
 GUARD_SCENARIOS = [
     'wireguard-enable-http-udp-ipv4-ipv6-dns',
     'lock-survived-cgroup-sigkill-and-restart',
@@ -112,8 +120,8 @@ def read_result(log, mode, xray, isolate_time=False):
             and result.get('isolatedGuestTime') is not isolate_time
             or mode == 'network-manager' and (
                 result.get('passed') != NM_SCENARIOS
-                or any(type(result.get(key)) is not int for key in ('directDNS', 'restoredDNS', 'blockedDNS'))
-                or result['directDNS'] != 0 or result['restoredDNS'] < 2 or result['blockedDNS'] < 2)
+                or type(result.get('directDNS')) is not int or result['directDNS'] != 0
+                or any(type(result.get(key)) is not int or result[key] < 2 for key in NM_COUNTERS))
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
             or mode == 'unguarded-split' and result.get('passed') != SPLIT_PROBE_SCENARIOS
             or mode in ('resolved-package', 'split-recovery') and not resolver_evidence(result)):

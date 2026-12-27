@@ -28,6 +28,8 @@ PORT_BASE = 30100
 PROBES = tuple((host, proto, port) for host in (GLOBAL, SPLIT)
                for proto in ('udp', 'tcp') for port in (53, 853))
 ANSWERS = {
+    '198.18.0.3': {1: '192.0.2.55', 28: '2001:db8::55'},
+    '198.19.0.3': {1: '192.0.2.66', 28: '2001:db8::66'},
     '198.19.0.2': {1: '192.0.2.44', 28: '2001:db8::44'},
     GLOBAL: {1: '192.0.2.11', 28: '2001:db8::11'},
     SPLIT: {1: '192.0.2.22', 28: '2001:db8::22'},
@@ -591,6 +593,17 @@ def guarded_split(vm, link, guard, index, *, publish):
 
 def activate_nm(vm, link, dns, old):
     vm.run('nmcli', '--wait', '20', 'connection', 'up', link)
+    check_nm(vm, link, dns, old)
+
+
+def renew_nm(vm, link, old, dns):
+    # Apply temporary DNS to the active device without bouncing the profile.
+    assert link_values(vm, 'dns', link) == [old] and old != dns
+    vm.run('nmcli', '--wait', '20', 'device', 'modify', link, 'ipv4.dns', dns)
+    check_nm(vm, link, dns, old)
+
+
+def check_nm(vm, link, dns, old):
     assert vm.run('nmcli', '-g', 'GENERAL.CONNECTION', 'device', 'show', link) == link
     vm.wait(lambda: link_values(vm, 'dns', link) == [dns]
             and old not in vm.run('resolvectl', 'dns').split())
@@ -610,6 +623,22 @@ def unplug_primary(vm, lab):
         return device['ifname'] == lab.UPLINK and 'LOWER_UP' not in device['flags']
 
     vm.wait(disconnected)
+
+
+def foreign_routes(vm, *, install=False):
+    # The lab already owns rules at priority 9000. Use routes independent of
+    # either veth so losing carrier cannot legitimately remove the sentinels.
+    rows = []
+    for family, prefix in (('-4', '198.51.100.0/24'), ('-6', 'fd00:51::/64')):
+        if install:
+            vm.run('ip', family, 'route', 'add', 'blackhole', prefix, 'table', '2022',
+                   'proto', '250', 'metric', '42')
+        rules = json.loads(vm.run('ip', '-j', '-N', family, 'rule', 'show'))
+        rule, = [r for r in rules if r.get('priority') == 9000 and str(r.get('table')) == '2022']
+        route, = json.loads(vm.run('ip', '-j', '-N', family, 'route', 'show', 'table', '2022'))
+        assert route['dst'] == prefix and route['metric'] == 42 and str(route['protocol']) == '250', route
+        rows.append((rule, route))
+    return rows
 
 
 def network_manager(vm, lab, bundle):
@@ -636,50 +665,74 @@ def network_manager(vm, lab, bundle):
     activate_nm(vm, primary, GLOBAL, lab.BACKUP_DNS)
     monitors(vm, '{ ' + primary + ', ' + replacement + ' }')
     RECEIPTS.touch(mode=0o600, exist_ok=False)
+    foreign = foreign_routes(vm, install=True)
     api, guard, ready = lab.install_service(vm, bundle)
     results = []
+    evidence = {'directDNS': 0}
+    renewed = lab.ENDPOINTS[1]
     with contextlib.ExitStack() as stack:
         profile = lab.wg_peer(bundle / 'bin/sing-box', stack, vm.wait)
         lookup(vm, False, GLOBAL)
         results.append('nm-primary-physical-a-aaaa')
-        assert guard('enable', '--confirm-network-lock', '--interface', primary, '--protocol',
-                     'udp', '--endpoint', GLOBAL, '--port', '51820')['state'] == 'locked'
-        wire = counts(vm)['wire']
-        lab.connect(api, profile, GLOBAL)
-        assert guard('allow-tun')['tunPresent']
-        index = socket.if_nametoindex('velum0')
-        check_split_guard(guard, primary, index)
-        check_tun(vm, True)
-        lookup(vm, False, WG)
-        results.append('nm-locked-wireguard-a-aaaa')
+        for switch in (False, True):
+            assert guard('enable', '--confirm-network-lock', '--interface', primary, '--protocol',
+                         'udp', '--endpoint', GLOBAL, '--port', '51820')['state'] == 'locked'
+            wire = counts(vm)['wire']
+            lab.connect(api, profile, GLOBAL)
+            assert guard('allow-tun')['tunPresent']
+            index = socket.if_nametoindex('velum0')
+            check_split_guard(guard, primary, index)
+            check_tun(vm, True)
+            lookup(vm, False, WG)
+            results.append('nm-reconnected-wireguard-a-aaaa' if switch else 'nm-locked-wireguard-a-aaaa')
 
-        # The installed service and guard are pinned to primary. Losing that
-        # path must not silently authorize the replacement's DNS or endpoint.
-        unplug_primary(vm, lab)
-        activate_nm(vm, replacement, lab.BACKUP_DNS, GLOBAL)
-        check_split_guard(guard, primary, index)
-        check_tun(vm, True)
-        lookup(vm, False, None, blocked='tunnel')
-        no_physical_dns(vm, wire, 'NetworkManager default route and DNS switch')
-        results.append('nm-replacement-uplink-no-direct-dns')
+            if switch:
+                # The endpoint stays pinned to primary after carrier loss.
+                unplug_primary(vm, lab)
+                activate_nm(vm, replacement, lab.BACKUP_DNS, renewed)
+                check_split_guard(guard, primary, index)
+                check_tun(vm, True)
+                lookup(vm, False, None, blocked='tunnel')
+                no_physical_dns(vm, wire, 'NetworkManager default route and DNS switch')
+                results.append('nm-replacement-uplink-no-direct-dns')
+                link, old, dns = replacement, lab.BACKUP_DNS, lab.RENEWED_BACKUP_DNS
+            else:
+                link, old, dns = primary, GLOBAL, renewed
 
-        assert api('disconnect', {})['state'] == 'disconnected'
-        vm.wait(lambda: not vm.TUN.exists() and ready())
-        check_tun(vm, False)
-        check_split_guard(guard, primary, None)
-        before = counts(vm)['attempt']
-        lookup(vm, False, None, blocked='attempt')
-        blocked = counts(vm)['attempt'] - before
-        leaked = no_physical_dns(vm, wire, 'disconnect with replacement DNS')
-        results.append('nm-disconnect-still-locked')
+            renew_nm(vm, link, old, dns)
+            check_split_guard(guard, primary, index)
+            check_tun(vm, True)
+            assert api('status')['state'] == 'running'
+            before = counts(vm)['tunnel']
+            if switch:
+                lookup(vm, False, None, blocked='tunnel')
+                results.append('nm-renewed-replacement-no-direct-dns')
+            else:
+                lookup(vm, False, WG)
+                results.append('nm-renewed-primary-wireguard-a-aaaa')
+            evidence['replacementTunnelDNS' if switch else 'primaryTunnelDNS'] = counts(vm)['tunnel'] - before
+            no_physical_dns(vm, wire, 'active DNS replacement')
+            assert foreign_routes(vm) == foreign
 
-        assert guard('disable')['state'] == 'disabled'
-        lookup(vm, False, lab.BACKUP_DNS)
-        restored = counts(vm)['wire'] - wire
-        assert restored >= 2
-        results.append('nm-unlock-restores-replacement-a-aaaa')
-    return {'mode': 'network-manager', 'passed': results, 'xray': True, 'networkManager': version,
-            'directDNS': leaked, 'blockedDNS': blocked, 'restoredDNS': restored}
+            assert api('disconnect', {})['state'] == 'disconnected'
+            vm.wait(lambda: not vm.TUN.exists() and ready())
+            check_tun(vm, False)
+            check_split_guard(guard, primary, None)
+            check_nm(vm, link, dns, old)
+            before = counts(vm)['attempt']
+            lookup(vm, False, None, blocked='attempt')
+            evidence['blockedDNS' if switch else 'primaryBlockedDNS'] = counts(vm)['attempt'] - before
+            evidence['directDNS'] += no_physical_dns(vm, wire, 'disconnect with renewed DNS')
+            results.append('nm-disconnect-still-locked' if switch else 'nm-primary-disconnect-still-locked')
+
+            assert guard('disable')['state'] == 'disabled'
+            check_nm(vm, link, dns, old)
+            lookup(vm, False, dns)
+            evidence['restoredDNS' if switch else 'primaryRestoredDNS'] = counts(vm)['wire'] - wire
+            assert foreign_routes(vm) == foreign
+            results.append('nm-unlock-restores-replacement-a-aaaa' if switch else 'nm-unlock-restores-primary-a-aaaa')
+    results.append('nm-foreign-routes-and-rules-intact')
+    return {'mode': 'network-manager', 'passed': results, 'xray': True, 'networkManager': version, **evidence}
 
 
 def test_resolved(vm, bundle):

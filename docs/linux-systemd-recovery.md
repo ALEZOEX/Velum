@@ -360,20 +360,27 @@ different IPv4 DNS server. Fresh A and AAAA queries to the resolved stub
 must first get the primary server's answers and then the WireGuard peer's
 answers with the guard enabled.
 
-With the TUN still selected, nmcli deactivates the primary profile. The
-fixture also takes down the peer end of the primary veth and checks that
-carrier is gone before nmcli activates the replacement. The test checks the new default routes and
-resolver address, removal of the old DNS address and preservation of the
-TUN index. The service stays pinned to its original interface. Lookups must
-reach the TUN and fail while that path is unavailable. After disconnect,
-the guard must still block physical DNS attempts. Only explicit unlock
-allows the replacement server to answer both queries.
+The first cycle changes the active primary device's IPv4 DNS server using
+`nmcli device modify`. This models the resolver update from a lease renewal
+without running DHCP. The fixture checks the new server in resolved, removal
+of the old address, both default routes and the original TUN index. Fresh
+A and AAAA questions must still receive the WireGuard peer's unique answers.
 
-The host requires all five stages, `directDNS=0`, `blockedDNS>=2` and
-`restoredDNS>=2`. The counters cover TCP and UDP ports 53 and 853 across
-both uplinks. This scenario checks a controlled profile switch. It leaves
-DHCP, Wi-Fi roaming, suspend, automatic VPN migration and application
-resolver selection untested.
+The second cycle reconnects WireGuard, deactivates the primary profile and
+takes down its peer veth. After verifying carrier loss, the fixture activates
+the backup profile and changes its DNS server in place. The service stays
+pinned to the primary interface. Lookups must reach the TUN and fail both
+before and after the backup DNS update.
+
+In each cycle the guard must block physical DNS attempts after disconnect.
+After explicit unlock, both answers and matching per-question receipts must
+come from the newly selected server. The host requires all stages, zero
+direct DNS packets while locked and at least two packets per cycle for each
+of the tunnel, blocked and restored controls. Counters cover TCP and UDP
+ports 53 and 853 across both uplinks. The guest also compares third-party
+IPv4 and IPv6 rules and blackhole routes in table 2022 during each renewal
+and after release. DHCP negotiation, Wi-Fi roaming, suspend, automatic VPN
+migration and application resolver selection remain untested.
 
 ## Verification record
 

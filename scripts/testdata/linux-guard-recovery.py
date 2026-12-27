@@ -21,6 +21,7 @@ PEER = 'velum-lab'
 UPLINK = 'f2uplink'
 REPLACEMENT = 'f2backup'
 BACKUP_DNS = '198.19.0.2'
+RENEWED_BACKUP_DNS = '198.19.0.3'
 ENDPOINTS = ('198.18.0.2', '198.18.0.3')
 DNS_NAME = b'\x05velum\x07invalid\0'
 
@@ -40,7 +41,7 @@ def exchange():
     with selectors.DefaultSelector() as selector, contextlib.ExitStack() as stack:
         hosts = ['127.0.0.1', '::1', *ENDPOINTS, 'fd00:18::2']
         if managed:
-            hosts.append(BACKUP_DNS)
+            hosts.extend((BACKUP_DNS, RENEWED_BACKUP_DNS))
         for host in hosts:
             for kind, port in ((socket.SOCK_DGRAM, 53), (socket.SOCK_DGRAM, 8081), (socket.SOCK_STREAM, 8080)):
                 family = socket.AF_INET6 if ':' in host else socket.AF_INET
@@ -148,7 +149,8 @@ def setup(vm, *, managed=False):
     if managed:
         vm.run('ip', 'link', 'add', REPLACEMENT, 'type', 'veth', 'peer', 'name', 'peer1', 'netns', PEER)
         vm.run('ip', '-n', PEER, 'link', 'set', 'peer1', 'up')
-        vm.run('ip', '-n', PEER, 'addr', 'add', BACKUP_DNS + '/24', 'dev', 'peer1')
+        for address in (BACKUP_DNS, RENEWED_BACKUP_DNS):
+            vm.run('ip', '-n', PEER, 'addr', 'add', address + '/24', 'dev', 'peer1')
         vm.run('ip', '-n', PEER, '-6', 'addr', 'add', 'fd00:19::2/64', 'dev', 'peer1', 'nodad')
     for family, gateway in [('-4', ENDPOINTS[0]), ('-6', 'fd00:18::2')]:
         if not managed:
