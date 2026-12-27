@@ -245,6 +245,15 @@ func number(value string) (uint16, bool) {
 var labelPattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 func endpoint(value string) (string, uint16, bool) {
+	// Allow horizontal padding around the port separator only. Keep the
+	// address, IPv6 brackets and port intact for strict validation below.
+	if i := strings.LastIndexByte(value, ':'); i >= 0 {
+		host := strings.TrimRight(value[:i], " \t")
+		port := strings.TrimLeft(value[i+1:], " \t")
+		if len(host)+1+len(port) != len(value) {
+			value = host + ":" + port
+		}
+	}
 	host, service, err := net.SplitHostPort(value)
 	port, ok := number(service)
 	if err != nil || !ok || port == 0 {
