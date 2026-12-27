@@ -5,7 +5,7 @@ Run python3 -IB scripts/test-android-signed-refresh.py --disposable --previous
 preview1.apk --apk preview2.apk with a trusted preview.1 x86_64 release in a
 fresh isolated English AOSP 34 VelumLab as in test-android-preserve.py.
 Only synthetic local JSON is imported. No VPN, network or private storage
-access. For preview.2 -> preview.3 use --preview 3 and for preview.3 -> preview.4 use --preview 4.
+access. For upgrades to previews 3 through 5 use --preview with the target number.
 Discard the AVD afterwards.
 """
 import argparse
@@ -27,6 +27,7 @@ PAIRS = {
     None: (SIGNED['CANDIDATES'][1], SIGNED['CANDIDATES'][2]),
     3: (SIGNED['CANDIDATES'][2], SIGNED['CANDIDATES'][3]),
     4: (SIGNED['CANDIDATES'][3], SIGNED['CANDIDATES'][4]),
+    5: (SIGNED['CANDIDATES'][4], SIGNED['CANDIDATES'][5]),
 }
 
 
@@ -68,8 +69,8 @@ def refresh_parser():
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--previous', type=Path, required=True)
     parser.add_argument('--apk', type=Path, required=True)
-    parser.add_argument('--preview', action=SIGNED['PreviewAction'], choices=['3', '4'],
-                        help='Upgrade to preview.3 or preview.4 from the preceding preview. Omit for preview.1 to preview.2.')
+    parser.add_argument('--preview', action=SIGNED['PreviewAction'], choices=['3', '4', '5'],
+                        help='Upgrade to preview.3, preview.4 or preview.5 from the preceding preview. Omit for preview.1 to preview.2.')
     return parser
 
 
