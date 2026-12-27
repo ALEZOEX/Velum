@@ -54,6 +54,9 @@ class AndroidNoticesTest(unittest.TestCase):
         self.dns = self.folder / 'sing-box/dns/transport/udp.go'
         self.dns.parent.mkdir(parents=True)
         self.dns.write_bytes(b'patched DNS')
+        self.dialer = self.folder / 'sing-box/common/dialer/default.go'
+        self.dialer.parent.mkdir(parents=True)
+        self.dialer.write_bytes(b'patched probe socket')
         self.add_module('velum/daemon', 'v0.0.0', {'Path': '../daemon'})
         self.files['mobile/xray.sum'] = ''.join(self.sums).encode()
         self.builds = {}
@@ -89,6 +92,7 @@ class AndroidNoticesTest(unittest.TestCase):
         members = {name: b'terms'}
         if path == BOX:
             members[f'{path}@{version}/dns/transport/udp.go'] = b'upstream DNS'
+            members[f'{path}@{version}/common/dialer/default.go'] = b'upstream dialer'
         if path == WG:
             members[f'{path}@{version}/{changed}'] = b'upstream Go'
         line = ''
@@ -130,6 +134,7 @@ class AndroidNoticesTest(unittest.TestCase):
         self.assertIn('scripts/wireguard_compat.py', notices.SOURCES)
         self.assertIn('scripts/dns_transport_compat.py', notices.SOURCES)
         self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/dns/transport/udp.go'], b'patched DNS')
+        self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/common/dialer/default.go'], b'patched probe socket')
         self.assertNotIn(b'velum/qpack051', self.files['NOTICE'])
         self.assertNotIn(b'/build/tmp', self.files['NOTICE'])
         self.assertIn(f'modified/{XRAY}@{XRAY_VERSION}/transport/internet/splithttp/velum_session.go',
@@ -138,6 +143,11 @@ class AndroidNoticesTest(unittest.TestCase):
     def test_reject_unchanged_dns_even_with_modified_wireguard_adapter(self):
         self.dns.write_bytes(b'upstream DNS')
         with self.assertRaisesRegex(ValueError, 'Missing Android engine.*dns/transport/udp.go'):
+            self.collect()
+
+    def test_reject_unchanged_probe_dialer(self):
+        self.dialer.write_bytes(b'upstream dialer')
+        with self.assertRaisesRegex(ValueError, 'Missing Android engine.*common/dialer/default.go'):
             self.collect()
 
     def test_reject_unchanged_wireguard_source(self):

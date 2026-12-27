@@ -3,15 +3,21 @@
 package main
 
 import (
+	"context"
+
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/experimental/clashapi/trafficontrol"
 	"github.com/sagernet/sing-box/experimental/libbox"
 )
 
 type session struct {
-	box      *libbox.BoxService
-	platform *androidPlatform
-	bridge   *xhttpBridge
-	routes   *trafficontrol.Manager
+	box         *libbox.BoxService
+	platform    *androidPlatform
+	bridge      *xhttpBridge
+	routes      *trafficontrol.Manager
+	lifetime    context.Context
+	proxy       adapter.Outbound
+	probeSocket bool
 }
 
 // Access is serialized by the VPN executor and engine.Lock.
