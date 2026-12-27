@@ -131,7 +131,7 @@ def agent_field():
     return fields[0]
 
 
-def import_url(custom_agent=False):
+def import_url(custom_agent=False, *, full_xray=False, first=FIRST):
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
     ui('Вставить', 'Файл')
     tap(X['control']())
@@ -143,6 +143,8 @@ def import_url(custom_agent=False):
     ui('HTTPS-подписка')
     x, y = LAB['control_center'](ui('Файл', unique=True))
     shell(f'input swipe {x} {y} {x} {y // 3} 400')
+    if full_xray:
+        tap(X['control']('Полный список Xray'))
     if custom_agent:
         tap(ui('Указать User-Agent', unique=True))
         x, y = LAB['control_center'](ui('Сбросить User-Agent', unique=True))
@@ -152,7 +154,7 @@ def import_url(custom_agent=False):
         shell(f'input text {CUSTOM_AGENT}')
         hide_keyboard()
     tap(ui('Добавить провайдера', unique=True))
-    ui(FIRST, 'Подключить VPN', unique=True, timeout=60)
+    ui(first, 'Подключить VPN', unique=True, timeout=60)
 
 
 def snapshot(selected, count, error='', *, agent=DEFAULT_AGENT, expected_format='xray'):

@@ -49,15 +49,29 @@ class SignedXhttpTest(unittest.TestCase):
         ])
         imported = json.loads(self.e.exercise.call_args.kwargs['data'])
         outbound, = imported[0]['outbounds']
-        self.assertEqual(outbound['settings']['packetEncoding'], 'xudp')
+        self.assertNotIn('packetEncoding', outbound['settings'])
         stream = outbound['streamSettings']
         self.assertEqual(stream['realitySettings']['serverName'], 'localhost')
         self.assertEqual(stream['xhttpSettings']['path'], '/xhttp-test')
-        self.assertIn('xmux', stream['xhttpSettings']['extra'])
+        self.assertNotIn('extra', stream['xhttpSettings'])
+        self.assertNotIn('sockopt', stream)
         self.assertEqual(self.e.http.call_args_list, [
             call(lab.LAB[family], b'synthetic-response', xhttp=True)
             for family in ('IPV4', 'IPV6')
         ])
+
+    def test_full_https_fixture_keeps_bounded_transport_extensions(self):
+        body, nonce = lab.fixture(self.peer, full_xray=True)
+        outbound, = json.loads(body)[0]['outbounds']
+        self.assertEqual(nonce, b'synthetic-response')
+        self.assertEqual(outbound['settings']['packetEncoding'], 'xudp')
+        stream = outbound['streamSettings']
+        self.assertEqual(stream['realitySettings']['serverName'], 'localhost')
+        self.assertEqual(stream['sockopt'], {'tcpKeepAliveIdle': 30, 'tcpKeepAliveInterval': 15})
+        self.assertEqual(stream['xhttpSettings']['extra'], {
+            'xPaddingBytes': '100-1000',
+            'xmux': {'hKeepAlivePeriod': 25, 'maxConnections': 4, 'hMaxReusableSecs': '3600-7200'},
+        })
 
     def test_old_or_unexpected_hello_cannot_prove_success(self):
         for result in (b'+', b'+-'):
