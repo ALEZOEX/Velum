@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Check opt-in full Xray preview and refresh in a disposable VelumLab.
+"""Check automatic full Xray import or opt-in preview and refresh in a disposable VelumLab.
 
 Run python3 -IB scripts/test-android-full-xray.py --disposable --apk lab.apk
 in the fresh isolated AOSP lab with the debug-only entry point described in
-test-android-subscription-https.py. Discard both the lab build and AVD afterwards.
+test-android-subscription-https.py. Add --automatic in a separate fresh lab
+to check discovery on ordinary HTTPS paste. Discard the lab and AVD afterwards.
 """
 import argparse
+import base64
 import json
 from pathlib import Path
 import runpy
 import subprocess
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 import zipfile
 
 
@@ -59,6 +62,35 @@ def responses():
     return (200, initial, None), (200, full, None)
 
 
+def initial_links(first):
+    # Mirror the four standalone transports, including Reality and XHTTP
+    # options. A different endpoint or label would test an unrelated feed.
+    links = []
+    for row in json.loads(first[1]):
+        proxy, = row['outbounds']
+        node, = proxy['settings']['vnext']
+        user, = node['users']
+        stream = proxy['streamSettings']
+        security = stream['security']
+        settings = stream[security + 'Settings']
+        query = {'type': stream['network'], 'security': security,
+                 'encryption': user['encryption'], 'sni': settings['serverName']}
+        if security == 'reality':
+            query.update(fp=settings['fingerprint'], pbk=settings['publicKey'], sid=settings['shortId'])
+        else:
+            query.update(stream['xhttpSettings'])
+        links.append(f"vless://{user['id']}@{node['address']}:{node['port']}?"
+                     f"{urlencode(query)}#{row['remarks']}")
+    require(len(links) == 4, 'Expected four initial VLESS links')
+    return links
+
+
+def link_fields(link):
+    uri = urlsplit(link)
+    return (uri.scheme, uri.netloc, uri.path, unquote(uri.fragment),
+            sorted(parse_qsl(uri.query, keep_blank_values=True, strict_parsing=True)))
+
+
 class Provider(HTTPS['Fixture']):
     def do_GET(self):
         # Check the raw request target before delegating Host, agent and body
@@ -69,6 +101,18 @@ class Provider(HTTPS['Fixture']):
             return
         self.path = '/velum'
         super().do_GET()
+
+
+class AutomaticProvider(Provider):
+    def do_GET(self):
+        # The app can start the second request before the UI changes.
+        self.server.expected_path = '/velum' if len(self.server.steps) == 2 else '/velum?format=xray'
+        super().do_GET()
+
+    def send_header(self, keyword, value):
+        if keyword == 'Content-Type' and self.server.expected_path == '/velum':
+            value = 'text/plain'
+        super().send_header(keyword, value)
 
 
 def snapshot(selected, count):
@@ -164,9 +208,28 @@ def exercise(server, full):
     UPGRADE['guard'](installed=True)
 
 
+def automatic(first, full):
+    links = initial_links(first)
+    short = (200, base64.b64encode('\n'.join(links).encode()), None)
+    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[short, full]) as server:
+        server.RequestHandlerClass = AutomaticProvider
+        shell('am start -W -n app.velum/.MainActivity', timeout=45)
+        HTTPS['import_url']()
+        consumed(server)
+        rows, _ = snapshot(0, COUNT)
+        require([link_fields(row['uri']) for row in rows[:4]] == list(map(link_fields, links)),
+                'Full response changed the original four VLESS profiles')
+        tap(ui('Подписки', HTTPS['FIRST'], 'Подключить VPN', unique=True))
+        HTTPS['wait_subscription'](COUNT)
+        UPGRADE['guard'](installed=True)
+    print(f'PASS ordinary HTTPS paste, 4 Base64 links to {COUNT} Xray servers, VPN off', flush=True)
+
+
 def run(args):
     HTTPS['install_lab'](args)
     first, full = responses()
+    if args.automatic:
+        return automatic(first, full)
     with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[first]) as server:
         exercise(server, full)
     print('PASS 4 to 187 profiles, SNI selection and format=xray refresh after restart', flush=True)
@@ -175,6 +238,8 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--automatic', action='store_true',
+                        help='Require automatic format=xray discovery on ordinary HTTPS import')
     parser.add_argument('--apk', type=Path, required=True)
     try:
         run(parser.parse_args())

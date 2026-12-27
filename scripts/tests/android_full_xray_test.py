@@ -1,12 +1,15 @@
 """Offline checks for the disposable full Xray HTTPS scenario."""
+import base64
+from contextlib import nullcontext
 from copy import deepcopy
 import importlib.util
+from io import BytesIO
 import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 spec = importlib.util.spec_from_file_location(
@@ -106,6 +109,76 @@ class FullTests(unittest.TestCase):
         self.assertEqual([name for name in actions if name in
                           ('Полный список Xray', 'Проверить', 'Сохранить')],
                          ['Полный список Xray', 'Проверить', 'Сохранить'])
+
+    def setup_automatic(self, paths=('/velum', '/velum?format=xray')):
+        def provider(agent, *, steps):
+            self.assertEqual(agent, lab.HTTPS['DEFAULT_AGENT'])
+            self.server.steps = steps
+            self.server.unexpected = False
+            return nullcontext(self.server)
+
+        def paste():
+            for path in paths:
+                handler = object.__new__(self.server.RequestHandlerClass)
+                handler.server = self.server
+                handler.headers = {'User-Agent': self.server.agent, 'Host': '10.0.2.2:19443'}
+                handler.path, handler.wfile = path, BytesIO()
+                handler.request_version = 'HTTP/1.1'
+                handler.requestline = f'GET {path} HTTP/1.1'
+                handler.command = 'GET'
+                handler.do_GET()
+                self.bodies.append(handler.wfile.getvalue().split(b'\r\n\r\n', 1))
+
+        self.enterContext(patch.dict(lab.HTTPS, local_provider=provider, import_url=paste))
+        rows = [{'uri': link} for link in lab.initial_links(self.first)]
+        lab.HTTPS['snapshot'].side_effect = None
+        lab.HTTPS['snapshot'].return_value = rows, {'fullXray': True}
+        return rows
+
+    def test_automatic_paste_uses_two_requests_and_shows_full_count(self):
+        self.setup_automatic()
+        lab.automatic(self.first, self.full)
+        (headers, body), (full_headers, full) = self.bodies
+        self.assertIn(b'profile-title: VelumLab\r\n', headers + b'\r\n')
+        self.assertIn(b'Content-Type: text/plain', headers)
+        self.assertIn(b'Content-Type: application/json', full_headers)
+        self.assertEqual(full, self.full[1])
+        links = base64.b64decode(body, validate=True).decode().splitlines()
+        self.assertEqual(len(links), 4)
+        for link, row in zip(links, json.loads(self.first[1]), strict=True):
+            uri = urlsplit(link)
+            self.assertEqual(uri.scheme, 'vless')
+            self.assertEqual(uri.fragment, row['remarks'])
+            self.assertEqual(uri.netloc, '00000000-0000-4000-8000-000000000001@192.0.2.1:443')
+            self.assertEqual(uri.path, '')
+            stream = row['outbounds'][0]['streamSettings']
+            security = stream['security']
+            config = stream[security + 'Settings']
+            expected = {'type': [stream['network']], 'security': [security],
+                        'encryption': ['none'], 'sni': [config['serverName']]}
+            if security == 'reality':
+                expected.update(fp=['chrome'], pbk=[config['publicKey']], sid=['abcd'])
+            else:
+                expected.update(path=['/stream'], host=['edge.invalid'], mode=['stream-up'])
+            self.assertEqual(parse_qs(uri.query), expected)
+        lab.HTTPS['snapshot'].assert_called_once_with(0, 187)
+        lab.HTTPS['wait_subscription'].assert_called_once_with(187)
+        lab.tap.assert_called_once_with('Подписки')
+        lab.UPGRADE['guard'].assert_called_once_with(installed=True)
+
+    def test_automatic_rejects_missing_reordered_repeated_or_extra_requests(self):
+        raw, full = '/velum', '/velum?format=xray'
+        for paths in [(raw,), (full, raw), (raw, raw), (raw, full, full), (raw, full + '&x=1')]:
+            self.setup_automatic(paths)
+            with self.subTest(paths=paths), self.assertRaisesRegex(Failure, 'request sequence'):
+                lab.automatic(self.first, self.full)
+        lab.HTTPS['snapshot'].assert_not_called()
+
+    def test_automatic_rejects_changed_original_server(self):
+        rows = self.setup_automatic()
+        rows[3]['uri'] = rows[3]['uri'].replace('stream-up', 'auto')
+        with self.assertRaisesRegex(Failure, 'original four'):
+            lab.automatic(self.first, self.full)
 
     def test_strict_request_target(self):
         for path in ('/velum', '/velum?format=json', '/velum?format=xray&',
