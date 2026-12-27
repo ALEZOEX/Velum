@@ -162,7 +162,7 @@ def files_for(target, bundle, binaries):
                  'docs/examples/routing/games-proxy-ru-direct.json',
                  'docs/examples/routing/five-games-proxy-ru-direct.json',
                  'docs/geodata.md', 'docs/routing-exchange.md', 'docs/epic-games-windows.md',
-                 'docs/geodata-review-2026-12-26.md',
+                 'docs/geodata-review-2026-12-26.md', 'docs/geodata-ads-review.md',
                  'docs/windows-guard.md', 'docs/android-protection.md', 'docs/sip008.md',
                  'docs/linux-guard.md', 'docs/android-qr.md', 'docs/routing.md', 'docs/wireguard.md',
                  'docs/android-transports.md', 'docs/android-vpn-test.md', 'docs/android-xhttp.md',
