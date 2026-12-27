@@ -36,6 +36,10 @@ HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 STATUS_INTERVAL_MS = 50
 API_TIMEOUT = 20
 SWITCH_HTTP_TIMEOUT = 12
+GEO_DEFAULT = '45a96d80ce08dff8da0a4b8e3832ca5c6ebf0088'
+GEO_REVIEWED = '3136ff1071dc3189e43f31912dce6e48b63610ad'
+# Added and removed RU prefixes. Both destinations live on the isolated peer's lo.
+GEO_ADDED, GEO_REMOVED = '2.27.74.17', '31.40.201.17'
 GAME_GEOSITES = {'riot': 'riotgames.com', 'xbox': 'xbox.com', 'playstation': 'playstation.com'}
 
 
@@ -492,6 +496,61 @@ def prepare_geo(api, folder, geo_dir, game_geosites, import_geo_api=False):
     return datasets
 
 
+def import_geo_snapshot(api, snapshots, version, name):
+    query = '' if version == GEO_DEFAULT else '?revision=' + version
+    entry, = (row for row in api('geodata' + query)['entries'] if row['id'] == name)
+    assert entry['version'] == version, entry
+    kind, key = name.split(':')
+    path = snapshots / version / 'geo' / kind / (key + '.json')
+    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(snapshots.resolve()):
+        raise ValueError(f'Expected a local Geo snapshot for {name}')
+    with path.open('rb') as source:
+        data = source.read(2**21 + 1)
+    digest = hashlib.sha256(data).hexdigest()
+    assert len(data) == entry['size'] <= 2**21 and digest == entry['sha256'], (name, version)
+    body = {'id': name, 'data': base64.b64encode(data).decode('ascii')}
+    if version != GEO_DEFAULT:
+        body['revision'] = version
+    report = api('geodata/import', body)
+    row, = (item for item in report['entries'] if item['id'] == name)
+    assert row['installed'] and row['installedVersion'] == row['version'] == version, row
+    assert row['installedSha256'] == row['sha256'] == digest, row
+
+
+def check_geo_revisions(api, snapshots, policy, tcp, udp, target, direct):
+    def traffic(label, reviewed=False):
+        for address, matches in ((GEO_ADDED, reviewed), (GEO_REMOVED, not reviewed)):
+            # Local proxy egress uses the destination's own loopback address.
+            expected = direct if matches else address
+            tcp(expected, address)
+            udp(expected, address=address)
+        # Host headers only. Always dial the lab's numeric HTTP origin.
+        tcp(direct if reviewed else target, host='probe.doubleclick.ne.jp')
+        tcp(target if reviewed else direct, host='probe.51.la')
+        tcp(direct, host='probe.doubleclick.net')
+        tcp(target, host='fixture.test')
+        print(f'PASS {label}: GeoIP RU TCP/UDP and GeoSite category-ads HTTP', flush=True)
+
+    settings = {'routeMode': 'rules', 'rules': [
+        {'type': 'geosite', 'value': 'category-ads', 'action': 'direct'},
+        {'type': 'geoip', 'value': 'ru', 'action': 'direct'}]}
+    for name in ('geoip:ru', 'geosite:category-ads'):
+        import_geo_snapshot(api, snapshots, GEO_DEFAULT, name)
+    with policy('Geo revision handover and rollback', settings=settings) as request:
+        traffic('default')
+        selected = {**request, 'settings': {**settings, 'geoRevision': GEO_REVIEWED}}
+        import_geo_snapshot(api, snapshots, GEO_REVIEWED, 'geoip:ru')
+        assert 'geosite:category-ads' in api('connect', selected, 400)['error']
+        assert api('status')['state'] == 'running'
+        traffic('incomplete revision rejected')
+        import_geo_snapshot(api, snapshots, GEO_REVIEWED, 'geosite:category-ads')
+        traffic('staged update kept default')
+        assert api('connect', selected)['state'] == 'running'
+        traffic('explicit opt-in', reviewed=True)
+        assert api('connect', request)['state'] == 'running'
+        traffic('rollback without reimport')
+
+
 def check_geo_recovery(api, file, tcp, target, direct, import_geo_api=False):
     name = 'geosite:epicgames'
     original = file.read_bytes()
@@ -626,7 +685,8 @@ def check_game_outage(policy, tcp, *, extended=False):
                 run('nft', 'delete', 'table', *table)
 
 
-def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *, example_profiles=False):
+def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *,
+                            example_profiles=False, geo_snapshots=None):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
     blocked = []
@@ -645,7 +705,7 @@ def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api
             for source in [[], ['from', direct, 'uid', '1000']]:
                 route = run('ip', '-4', 'route', 'get', target, *source, 'ipproto', proto, 'dport', '8080')
                 assert 'dev velum0' in route, route
-        yield
+        yield request
         assert api('disconnect', {})['state'] == 'disconnected'
         assert reverse_path_drops() == before, f'{label} lost a return packet'
         assert routing_snapshot() == baseline, f'{label} left stale routes or rules'
@@ -685,6 +745,9 @@ def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api
                 blocked.append(packet.hex())
             else:
                 assert expected and reply == packet + expected.encode('ascii'), reply
+
+    if geo_snapshots:
+        check_geo_revisions(api, geo_snapshots, policy, tcp, udp, target, direct)
 
     # Mirror RoutePreset.expand, switching on one live server. Verify source
     # addresses reported by both recipients instead of trusting 'running'.
@@ -848,9 +911,10 @@ def peer(folder):
         class IPv6Server(http.server.ThreadingHTTPServer):
             address_family = socket.AF_INET6
         observe_sni = (folder / 'sni-only').exists()
-        targets = ['198.19.0.2', '198.20.0.2']
-        if (folder / 'geo-peer').exists():
-            targets.append('2.16.20.1')
+        geo_targets = ['2.16.20.1'] if (folder / 'geo-peer').exists() else []
+        if (folder / 'geo-snapshots').exists():
+            geo_targets.extend((GEO_ADDED, GEO_REMOVED))
+        targets = ['198.19.0.2', '198.20.0.2', *geo_targets]
         for cls, address in [(http.server.ThreadingHTTPServer, (ip, 8080)) for ip in targets] + [(IPv6Server, (ip, 8080)) for ip in ['fd00:19::2', 'fd00:20::2']]:
             server = cls(address, Origin)
             if observe_sni:
@@ -860,8 +924,7 @@ def peer(folder):
         class IPv6Echo(socketserver.UDPServer):
             address_family = socket.AF_INET6
         echoes = [(socketserver.UDPServer, '198.19.0.2'), (IPv6Echo, 'fd00:19::2')]
-        if (folder / 'geo-peer').exists():
-            echoes.append((socketserver.UDPServer, '2.16.20.1'))
+        echoes.extend((socketserver.UDPServer, ip) for ip in geo_targets)
         for cls, address in echoes:
             echo = cls((address, 8080), RouteEcho)
             echo.receipts = folder / 'udp.log'
@@ -1154,7 +1217,7 @@ def check_reality_sni(folder, api, vision, xhttp, baseline):
 
 
 def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_geosites=(), *, import_geo_api=False,
-             example_profiles=False, dns_overlap=False):
+             example_profiles=False, dns_overlap=False, geo_snapshots=None):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -1186,6 +1249,10 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
             if geo_dir:
                 remote('ip', 'addr', 'add', '2.16.20.1/32', 'dev', 'lo')
                 (folder / 'geo-peer').touch()
+            if geo_snapshots:
+                for address in (GEO_ADDED, GEO_REMOVED):
+                    remote('ip', 'addr', 'add', address + '/32', 'dev', 'lo')
+                (folder / 'geo-snapshots').touch()
             remote('ip', 'addr', 'add', '198.20.0.2/32', 'dev', 'lo')
             remote('ip', '-6', 'addr', 'add', 'fd00:20::2/128', 'dev', 'lo', 'nodad')
             run('ip', 'link', 'set', 'lab0', 'up')
@@ -1261,7 +1328,8 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
                 (folder / 'geo-aaaa').write_text(geo_ipv6_probe(datasets['geoip:ru']))
                 check_domain_dns(api, folder, geo=True)
             check_mixed_destinations(api, folder, baseline, geo=bool(datasets), game_geosites=game_geosites)
-            check_destination_rules(api, folder, baseline, datasets, import_geo_api, example_profiles=example_profiles)
+            check_destination_rules(api, folder, baseline, datasets, import_geo_api,
+                                    example_profiles=example_profiles, geo_snapshots=geo_snapshots)
             before_dns_rpf = reverse_path_drops()
             try:
                 check_domain_dns(api, folder)
@@ -1388,7 +1456,9 @@ def main(argv):
     parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--dns-overlap', action='store_true', help='check concurrent UDP DNS over Hysteria2 across a query timeout')
     parser.add_argument('--sni-only', action='store_true', help='verify Reality ClientHello SNI and HTTP delivery for Vision and XHTTP')
-    parser.add_argument('--geo-dir', type=Path, help='verified offline catalog cache for real GeoIP/GeoSite packet tests')
+    geo = parser.add_mutually_exclusive_group()
+    geo.add_argument('--geo-snapshots', type=Path, help='test offline opt-in and rollback from DIR/<revision>/geo')
+    geo.add_argument('--geo-dir', type=Path, help='verified offline catalog cache for real GeoIP/GeoSite packet tests')
     parser.add_argument('--import-geo-api', action='store_true',
                         help='import verified --geo-dir files via the daemon API before the first tunnel')
     parser.add_argument('--example-profiles', action='store_true',
@@ -1400,6 +1470,8 @@ def main(argv):
     parser.add_argument('--soak-cycles', type=int, metavar='N',
                         help='measure N connect, Vision to XHTTP switch and disconnect cycles in the isolated lab')
     args = parser.parse_args(argv)
+    if args.sni_only and args.geo_snapshots:
+        parser.error('--geo-snapshots cannot be combined with --sni-only')
     if args.import_geo_api and not args.geo_dir:
         parser.error('--import-geo-api requires --geo-dir')
     if args.example_profiles and not args.import_geo_api:
@@ -1414,6 +1486,8 @@ def main(argv):
         parser.error('--sni-only cannot be combined with --dns-overlap, --geo-dir, --switch-cycles or --soak-cycles')
     if args.isolated:
         options = {'import_geo_api': True} if args.import_geo_api else {}
+        if args.geo_snapshots:
+            options['geo_snapshots'] = args.geo_snapshots
         if args.dns_overlap:
             options['dns_overlap'] = True
         if args.example_profiles:
@@ -1435,6 +1509,9 @@ def main(argv):
         timeout += 2 * API_TIMEOUT + 25  # Connect, overlapping DNS deadlines, disconnect and cleanup
     if args.sni_only:
         command.append('--sni-only')
+    if args.geo_snapshots:
+        command.extend(['--geo-snapshots', str(args.geo_snapshots.resolve())])
+        timeout += 14 * API_TIMEOUT + 5 * 8 * 4  # Inventory/import, connections, status and five packet matrices
     if args.geo_dir:
         command.extend(["--geo-dir", str(args.geo_dir.resolve())])
         timeout += 30 + 4 * API_TIMEOUT + 8  # GeoSite inventory, repair, retry and TCP proofs with diagnostics
