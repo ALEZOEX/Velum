@@ -159,8 +159,8 @@ function Assert-OutsideUnchanged {
     throw 'Foreign sentinel was modified.'
   }
 }
-function Get-TreeSnapshot {
-  $objects = @(foreach ($path in @($root, (Join-Path $root 'bin')) + $binaries + @($tokenPath)) {
+function Get-TreeSnapshot([string[]]$paths = (@($root, (Join-Path $root 'bin')) + $binaries + @($tokenPath))) {
+  $objects = @(foreach ($path in $paths) {
     if (!(Test-Path -LiteralPath $path)) { continue }
     $item = Get-Item -LiteralPath $path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point during comparison.' }
@@ -346,9 +346,9 @@ function Assert-RetainedToken([long]$lastWrite) {
 }
 
 function Assert-UpgradeTree([string]$daemonHash, [bool]$stopped, [hashtable]$engineHashes = $hashes,
-                            [bool]$withXray = $true) {
+                            [ValidateRange(1, 3)][int]$imageCount = 3) {
   $binDir = Join-Path $root 'bin'
-  $images = if ($withXray) { $binaries } else { $binaries[0..1] }
+  $images = @($binaries[0..($imageCount - 1)])
   foreach ($path in @($root, $binDir) + $images + @($tokenPath)) {
     $item = Get-Item -LiteralPath $path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected upgrade reparse point.' }
@@ -434,12 +434,44 @@ function Test-ConfiguredUpgrade {
     Pass 'packaged GUI arguments refused in place for different and matching SIDs, original settings and authenticated idle API preserved'
     Invoke-Installer 'uninstall' $true
     Assert-ServiceAbsent
-    if (Test-Path -LiteralPath $bin) { throw 'Previous package binaries survived removal.' }
+    if ((Test-Path -LiteralPath $bin) -or (Test-Path -LiteralPath $eventSource)) { throw 'Previous package or event source survived removal.' }
     Assert-RetainedToken $lastWrite
+
+    # Temporarily give each inert source a second NTFS name. The real copy
+    # step rejects it after publishing the preceding images. Never link an
+    # installed file or the original package into the staging directory.
+    $published = @()
+    $registration = Get-RegistrationSnapshot
+    foreach ($engine in @($updatedCore, $updatedXray)) {
+      $aliasPath = Join-Path $package 'engine-link.exe'
+      $engineId = [VelumF1Access]::FileId($engine)
+      New-Item -ItemType HardLink -Path $aliasPath -Target $engine | Out-Null
+      try {
+        if ([VelumF1Access]::FileId($aliasPath) -cne $engineId) { throw 'Source link fixture failed.' }
+        $failure = 'unsafe source executable ' + [regex]::Escape($engine) + ':'
+        Invoke-Installer 'install' $false $updatedDaemon $failure -corePath '' -xrayPath '' -interfaceName $interfaceName
+        if ([VelumF1Access]::FileId($aliasPath) -cne $engineId -or [VelumF1Access]::FileId($engine) -cne $engineId) {
+          throw 'Failed installation changed the linked source.'
+        }
+      } finally { Remove-Item -LiteralPath $aliasPath }
+      Assert-ServiceAbsent
+      Assert-RolledBack
+      if ((Get-RegistrationSnapshot) -cne $registration) { throw 'Partial update changed SCM or event source.' }
+      if ($published.Count -and (Get-TreeSnapshot $published) -cne $priorImages) {
+        throw 'Partial retry replaced or rewrote an already verified image.'
+      }
+      $published += $binaries[$published.Count]
+      Assert-UpgradeTree $nextHash $true $updatedHashes -imageCount $published.Count
+      Assert-RetainedToken $lastWrite
+      $priorImages = Get-TreeSnapshot $published
+      Assert-InstallRefused 'install' $daemon 'trusted existing velumd\.exe differs from source'
+      Pass "refused linked $(Split-Path $engine -Leaf) source, retained $($published.Count) protected images and token, no service or process left"
+    }
 
     # Exercise sibling discovery from a complete package, as in a ZIP update.
     # The operator must supply the intended interface again after uninstall.
     Invoke-Installer 'install' $true $updatedDaemon -corePath '' -xrayPath '' -interfaceName $interfaceName
+    if ((Get-TreeSnapshot $published) -cne $priorImages) { throw 'Matching retry rewrote partial installation files.' }
     if ((Get-ConfiguredService $interfaceName) -cne $previous) { throw 'Upgrade changed the service configuration.' }
     Assert-UpgradeTree $nextHash $false $updatedHashes
     Assert-RetainedToken $lastWrite
@@ -467,6 +499,21 @@ function Test-ConfiguredUpgrade {
     Assert-RetainedToken $lastWrite
     Expect-Denied $tokenPath 1
     Pass 'updated service restarted with original token, refused missing and wrong tokens, and uninstalled without granting access'
+
+    # Restore the complete previous build only after verified removal. Check
+    # its actual SCM configuration and authenticated endpoint before cleanup.
+    Invoke-Installer 'install' $true -interfaceName $interfaceName
+    if ((Get-ConfiguredService $interfaceName) -cne $previous) { throw 'Restored service configuration differs.' }
+    Assert-UpgradeTree ($hashes[$installed]) $false
+    Assert-RetainedToken $lastWrite
+    Stop-ObservedService 'package-restore'
+    Assert-UpgradeTree ($hashes[$installed]) $true
+    Invoke-Installer 'uninstall' $true
+    Assert-ServiceAbsent
+    if ((Test-Path -LiteralPath $bin) -or (Test-Path -LiteralPath $eventSource)) { throw 'Restored package or event source survived removal.' }
+    Assert-RetainedToken $lastWrite
+    Expect-Denied $tokenPath 1
+    Pass 'restored all three previous images with original SCM settings, protected token and authenticated idle API'
   } finally {
     foreach ($path in @($updatedDaemon, $updatedCore, $updatedXray, $packageBin, $package)) {
       if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
@@ -746,7 +793,7 @@ try {
   try {
     Invoke-Installer 'install' $true $nextDaemon -corePath $coreOnly -xrayPath ''
     Assert-IdleService -withXray $false
-    Assert-UpgradeTree $nextHash $false -withXray $false
+    Assert-UpgradeTree $nextHash $false -imageCount 2
     $coreService = Get-CimInstance Win32_Service -Filter "Name='Velum'"
     if ($coreService.PathName -match '(^|\s)--xray(\s|$)' -or (Test-Path -LiteralPath $binaries[2])) {
       throw 'Companion-free service kept an unexpected Xray argument or file.'
