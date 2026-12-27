@@ -196,7 +196,12 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       setState(() => saving = true);
       try {
         // Never start or switch a live tunnel from an automatic choice.
-        await client.select(client.profiles.indexOf(best));
+        final applied = await client.selectAutomatic(
+          profile,
+          best,
+          allowed: () => mounted && probes.allowed && !updating,
+        );
+        if (!applied) return;
       } catch (_) {
         if (mounted) setState(() => result = 'Не удалось сохранить выбор');
         return;

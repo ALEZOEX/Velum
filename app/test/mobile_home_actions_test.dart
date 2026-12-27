@@ -56,10 +56,17 @@ class _Client extends VelumClient {
   }
 
   @override
-  Future<void> select(int index) async {
+  Future<bool> selectAutomatic(
+    Profile source,
+    Profile target, {
+    required bool Function() allowed,
+  }) async {
+    expect(allowed(), isTrue);
+    final index = profiles.indexOf(target);
     choices.add(index);
     selected = index;
     notifyListeners();
+    return true;
   }
 
   @override

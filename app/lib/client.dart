@@ -1397,6 +1397,39 @@ class VelumClient extends ChangeNotifier {
     });
   }
 
+  Future<bool> selectAutomatic(
+    Profile source,
+    Profile target, {
+    required bool Function() allowed,
+  }) async {
+    final session = diagnosticSession;
+    final initialState = state;
+    var index = -1;
+    try {
+      await _mutate(
+        () => selected = index,
+        validate: () {
+          final current = profiles.elementAtOrNull(selected);
+          index = profiles.indexWhere((p) => p.id == target.id);
+          if (_closing ||
+              profileSelectionLocked ||
+              session != diagnosticSession ||
+              state != initialState ||
+              current?.id != source.id ||
+              current?.uri != source.uri ||
+              index < 0 ||
+              profiles[index].uri != target.uri ||
+              !allowed()) {
+            throw const _StaleAutomaticChoice();
+          }
+        },
+      );
+      return true;
+    } on _StaleAutomaticChoice {
+      return false;
+    }
+  }
+
   Future<void> activateProfile(int index) {
     if (_closing || profileSelectionLocked) return Future<void>.value();
     RangeError.checkValidIndex(index, profiles);
@@ -3267,4 +3300,8 @@ class VelumClient extends ChangeNotifier {
     unawaited(shutdown());
     super.dispose();
   }
+}
+
+class _StaleAutomaticChoice implements Exception {
+  const _StaleAutomaticChoice();
 }
