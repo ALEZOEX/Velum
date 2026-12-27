@@ -707,9 +707,14 @@ def check_profile_sources(api, baseline, tcp, udp):
     second = request('fedcba9876543210', ('proxy', 'direct', 'direct', 'block'), 'block', 'direct')
 
     def verify(reply, active):
+        order = ['velum-rules-v1', '']
+        for rule in active['settings']['rules']:
+            order.extend([rule['action'], rule['type'], rule['value']])
+        digest = hashlib.sha256(json.dumps(order, separators=(',', ':')).encode()).hexdigest()
         for status in (reply, api('status')):
             assert status['state'] == 'running' and status['mode'] == 'tun', status
             assert status['activeProfile'] == profile and status['activeSource'] == active['profileSource'], status
+            assert status['activeRuleDigest'] == digest and not status['connectionPending'], status
         for proxy, direct in [('198.19.0.2', '198.18.0.1'), ('fd00:19::2', 'fd00:18::1')]:
             peers = (direct, proxy, None, direct) if active is first else (proxy, direct, direct, None)
             for host, peer in zip(hosts, peers):
@@ -751,6 +756,7 @@ def check_profile_sources(api, baseline, tcp, udp):
 
     for status in (api('disconnect', {}), api('status')):
         assert status['state'] == 'disconnected' and status['activeSource'] == '', status
+        assert status['activeRuleDigest'] == '' and not status['connectionPending'], status
     wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
     assert routing_snapshot() == baseline, 'Source switch left stale routes or policy rules'
     assert reverse_path_drops() == drops, 'Source switch lost a return packet'

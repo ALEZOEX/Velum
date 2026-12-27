@@ -41,11 +41,14 @@ class ProfileSourcesTest(unittest.TestCase):
 
     def control(self, path, body=None, expected=200):
         if path == 'disconnect':
-            self.status = {'state': 'disconnected', 'activeSource': ''}
+            self.status = dict(state='disconnected', activeSource='', activeRuleDigest='', connectionPending=False)
         elif path == 'connect':
             if expected == 400:
                 return dict(self.status, error='invalid')
+            fields = [r[k] for r in body['settings']['rules'] for k in ('action', 'type', 'value')]
+            packed = json.dumps(['velum-rules-v1', '', *fields], separators=(',', ':'))
             self.status = dict(state='running', mode='tun', activeSource=body['profileSource'],
+                               activeRuleDigest=hashlib.sha256(packed.encode()).hexdigest(), connectionPending=False,
                                activeProfile=hashlib.sha256(body['uri'].encode()).hexdigest()[:16],
                                connectedAt='now')
         else:
