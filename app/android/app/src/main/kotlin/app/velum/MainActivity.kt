@@ -119,6 +119,8 @@ class MainActivity : FlutterActivity() {
                         val body = call.arguments as? String
                         if (body.isNullOrBlank() || body.length > MAX_SESSION_CHARS || pending != null) {
                             result.error("vpn_error", "Проверьте профиль или дождитесь ответа Android.", null)
+                        } else if (UpdateInstaller.blocksConnect()) {
+                            result.error("vpn_error", "Дождитесь завершения установки обновления.", null)
                         } else try {
                             val consent = VpnService.prepare(this@MainActivity)
                             if (consent == null) startVpn(body, result)
@@ -175,7 +177,9 @@ class MainActivity : FlutterActivity() {
         }
         val (body, reply) = pending ?: return
         pending = null
-        if (resultCode == Activity.RESULT_OK && runCatching { VpnService.prepare(this@MainActivity) == null }.getOrDefault(false)) {
+        if (UpdateInstaller.blocksConnect()) {
+            reply.error("vpn_error", "Дождитесь завершения установки обновления.", null)
+        } else if (resultCode == Activity.RESULT_OK && runCatching { VpnService.prepare(this@MainActivity) == null }.getOrDefault(false)) {
             startVpn(body, reply)
         } else reply.error("permission_denied", null, null)
     }
