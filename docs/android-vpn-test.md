@@ -753,7 +753,15 @@ python3 -IB scripts/test-android-subscription-https.py --disposable --apk "$lab"
 python3 -IB scripts/test-android-subscription-members.py --disposable --apk "$lab"
 python3 -IB scripts/test-android-subscription-members.py --disposable --apk "$lab" --base64-sections
 python3 -IB scripts/test-android-subscription-truncated.py --disposable --apk "$lab"
+python3 -IB scripts/test-android-subscription-batch.py --disposable --apk "$lab"
 ```
+
+Последний сценарий проверяет [обновление нескольких источников](help/subscription-count-ru.md#как-обновить-несколько-подписок-на-android).
+В нём две HTTPS-ссылки с одинаковым названием подписки. Первая временно
+возвращает 503, вторая расширяется с 2 до 186 серверов. Сценарий требует,
+чтобы в списке остались две прежние записи первой подписки, повтор отправлялся
+только к ней, а выбранный по SNI сервер второй сохранился после перезапуска.
+Это отдельный случай от объединения списков самим провайдером по одной ссылке.
 
 Сервер слушает только loopback стенда. Одноразовый сертификат записывается
 в приватный каталог тестового приложения. Доверие ОС остаётся прежним.

@@ -75,6 +75,7 @@ jobs:
           python3 -IB scripts/tests/android_subscription_members_test.py
           python3 -IB scripts/tests/android_subscription_truncated_test.py
           python3 -IB scripts/tests/android_subscription_retry_test.py
+          python3 -IB scripts/tests/android_subscription_batch_test.py
           python3 -IB scripts/tests/android_signed_ci_test.py
           python3 -IB scripts/tests/android_preview_version_test.py
           python3 -IB scripts/tests/android_device_test.py
