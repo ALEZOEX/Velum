@@ -75,12 +75,17 @@ jobs:
           python3 -IB scripts/tests/android_signed_geo_test.py
           python3 -IB scripts/tests/android_signed_geo_routing_test.py
           python3 -IB scripts/tests/android_signed_geo_preset_test.py
+          python3 -IB scripts/tests/android_expanded_xray_test.py
+          python3 -IB scripts/tests/android_https_probe_test.py
+          python3 -IB scripts/tests/android_signed_geo_revision_test.py
           python3 -IB scripts/tests/android_signed_geo_resume_test.py
           python3 -IB scripts/tests/android_signed_geo_traffic_test.py
           python3 -IB scripts/tests/android_signed_groups_test.py
+          python3 -IB scripts/tests/android_signed_recovery_test.py
           python3 -IB scripts/tests/android_signed_sections_test.py
           python3 -IB scripts/tests/android_signed_vpn_test.py
           python3 -IB scripts/tests/android_signed_xhttp_test.py
+          python3 -IB scripts/tests/android_xhttp_handoff_test.py
           python3 -IB scripts/tests/android_subscription_xhttp_test.py
           python3 -IB scripts/tests/android_signed_active_ping_test.py
           python3 -IB scripts/tests/android_signed_app_update_test.py
