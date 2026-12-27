@@ -1,0 +1,158 @@
+import 'dart:convert';
+
+class AndroidRelease {
+  const AndroidRelease({
+    required this.version,
+    required this.abi,
+    required this.size,
+    required this.sha256,
+    required this.url,
+  });
+
+  final String version;
+  final String abi;
+  final int size;
+  final String sha256;
+  final Uri url;
+}
+
+const _base = 'https://github.com/ALEZOEX/Velum/releases/download/';
+const _abis = {'arm64-v8a', 'x86_64'};
+const _number = r'(0|[1-9][0-9]{0,8})';
+final _pattern = RegExp(
+  '^$_number\\.$_number\\.$_number(?:(?:-(alpha|beta)\\.$_number))?'
+  '(?:-preview\\.$_number)?\$',
+);
+
+class _Version implements Comparable<_Version> {
+  const _Version(this.text, this.parts, this.preview);
+
+  final String text;
+  final List<int> parts;
+  final bool preview;
+
+  static _Version? parse(String text) {
+    final match = _pattern.firstMatch(text);
+    if (match == null) return null;
+    return _Version(text, [
+      for (var i = 1; i <= 3; i++) int.parse(match[i]!),
+      switch (match[4]) {
+        'alpha' => 0,
+        'beta' => 1,
+        _ => 2,
+      },
+      int.parse(match[5] ?? '0'),
+      match[6] == null ? 1 : 0,
+    ], match[6] != null);
+  }
+
+  bool get stable => parts[3] == 2;
+
+  @override
+  int compareTo(_Version other) {
+    for (var i = 0; i < parts.length; i++) {
+      final order = parts[i].compareTo(other.parts[i]);
+      if (order != 0) return order;
+    }
+    return 0;
+  }
+
+  // Split APKs use velum-android-<abi>-alpha.N.apk (likewise beta.N).
+  // For future stable tags require the full X.Y.Z suffix.
+  String filename(String abi) {
+    final suffix = stable ? text : text.split('-').last;
+    return 'velum-android-$abi-$suffix.apk';
+  }
+
+  String download(String abi) => '${_base}v$text/${filename(abi)}';
+}
+
+bool isValidAndroidUpdateUrl(Uri url) {
+  final segments = url.pathSegments;
+  if (segments.length != 6 || !segments[4].startsWith('v')) return false;
+  final version = _Version.parse(segments[4].substring(1));
+  if (version == null || version.preview) return false;
+  return _abis.any((abi) => url.toString() == version.download(abi));
+}
+
+/// Stable installations follow stable releases. Alpha and beta installations
+/// also accept later prereleases. Only installed builds may carry -preview.N.
+AndroidRelease? newestAndroidRelease(
+  String body, {
+  required String installedVersion,
+  required String abi,
+}) {
+  final installed = _Version.parse(installedVersion);
+  if (installed == null || !_abis.contains(abi)) return null;
+  final Object? releases;
+  try {
+    releases = jsonDecode(body);
+  } on FormatException {
+    return null;
+  }
+  if (releases is! List) return null;
+
+  final counts = <String, int>{};
+  for (final item in releases) {
+    if (item is Map && item['tag_name'] is String) {
+      counts.update(item['tag_name'], (n) => n + 1, ifAbsent: () => 1);
+    }
+  }
+  var best = installed;
+  AndroidRelease? result;
+  for (final item in releases) {
+    if (item is! Map || item['draft'] != false) continue;
+    final tag = item['tag_name'];
+    if (tag is! String || counts[tag] != 1 || !tag.startsWith('v')) continue;
+    final version = _Version.parse(tag.substring(1));
+    if (version == null ||
+        version.preview ||
+        item['prerelease'] != !version.stable ||
+        (installed.stable && !version.stable) ||
+        version.compareTo(installed) <= 0) {
+      continue;
+    }
+    if (version.compareTo(best) <= 0) continue;
+    final apk = _apk(item['assets'], version, abi);
+    if (apk != null) {
+      best = version;
+      result = apk;
+    }
+  }
+  return result;
+}
+
+AndroidRelease? _apk(Object? assets, _Version version, String abi) {
+  if (assets is! List) return null;
+  final name = version.filename(abi);
+  final url = version.download(abi);
+  Map? match;
+  for (final asset in assets) {
+    if (asset is! Map) continue;
+    if (asset['name'] != name && asset['browser_download_url'] != url) continue;
+    if (match != null) return null;
+    match = asset;
+  }
+  if (match == null ||
+      match['name'] != name ||
+      match['browser_download_url'] != url ||
+      match['state'] != 'uploaded') {
+    return null;
+  }
+  final size = match['size'];
+  final digest = match['digest'];
+  if (size is! int ||
+      size <= 0 ||
+      size > 160 * 1024 * 1024 ||
+      digest is! String ||
+      !RegExp(r'^sha256:[0-9a-fA-F]{64}$').hasMatch(digest)) {
+    return null;
+  }
+  return AndroidRelease(
+    version: version.text,
+    abi: abi,
+    size: size,
+    sha256: digest.substring(7).toLowerCase(),
+    url: Uri.parse(url),
+  );
+}
