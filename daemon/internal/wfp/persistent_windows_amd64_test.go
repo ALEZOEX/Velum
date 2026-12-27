@@ -286,6 +286,15 @@ func TestHostedOwnerRecovery(t *testing.T) {
 	}
 	killHostedOwner(t, path, nil)
 	fmt.Println("WFP_RECOVERY_OWNER_KILLED")
+	// The next process must still find the complete generation after an
+	// interrupted removal. Finish and close this session before launching it.
+	rollbackErr := errors.New("WFP removal rollback was skipped")
+	if err := policySession(t.Context(), verify, func(s *nativePolicy) {
+		rollbackErr = exerciseRemovalRollback(t.Context(), s)
+	}); err != nil || rollbackErr != nil {
+		t.Fatal(errors.Join(err, rollbackErr))
+	}
+	t.Log("aborted removal after staging the first WFP filter deletion")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "-test.run=^TestHostedRecoverPublished$", "-test.v")
