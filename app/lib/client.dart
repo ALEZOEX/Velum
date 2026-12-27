@@ -583,7 +583,11 @@ class VelumClient extends ChangeNotifier {
   }) async {
     final session = diagnosticSession;
     final active = geoRevision;
-    final expected = file?.$1;
+    // A daemon replacement can change the default pin between the user's
+    // confirmation and the POST, even for IDs sharing identical file bytes.
+    final expected = install == null
+        ? null
+        : _datasets.firstWhere((entry) => entry.id == install);
     String? data;
     // Local failures leave the active inventory intact. Hash and encode the
     // same bounded snapshot, without blocking the UI on multi-MiB inputs.
@@ -610,7 +614,7 @@ class VelumClient extends ChangeNotifier {
     String? failure;
     try {
       final response = await _geoRequest(active, install: install, data: data);
-      if ((androidVpn || expected != null) && response.containsKey('error')) {
+      if ((androidVpn || file != null) && response.containsKey('error')) {
         failure = switch (response['error']) {
           'cache' => DatasetIssue.cache.message,
           'integrity' => DatasetIssue.integrity.message,
@@ -625,20 +629,25 @@ class VelumClient extends ChangeNotifier {
       // Legacy daemons can advertise an earlier default catalog. They
       // cannot serve an opted-in snapshot, or make it the default.
       if (active != GeoRevision.standard ||
-          entries.any((row) => row.version == GeoRevision.updated.version)) {
+          entries.any(
+            (row) =>
+                row.version == GeoRevision.updated.version ||
+                row.installedVersion == GeoRevision.updated.version,
+          )) {
         verifyGeoInventory(entries, active);
       }
-      if (install != null &&
+      if (expected != null &&
           !entries.any(
             (e) =>
-                e.id == install &&
+                e.id == expected.id &&
                 e.installed &&
                 !e.updateAvailable &&
-                (expected == null ||
-                    (e.size == expected.size &&
-                        e.version == expected.version &&
-                        e.sha256 == expected.sha256 &&
-                        e.installedVersion == expected.version &&
+                e.size == expected.size &&
+                e.count == expected.count &&
+                e.version == expected.version &&
+                e.sha256 == expected.sha256 &&
+                (file == null ||
+                    (e.installedVersion == expected.version &&
                         e.installedSha256 == expected.sha256)),
           )) {
         throw const FormatException('Служба не подтвердила установку.');
@@ -646,7 +655,7 @@ class VelumClient extends ChangeNotifier {
       if (_closing ||
           revision != _catalogRevision ||
           active != geoRevision ||
-          (expected != null && session != diagnosticSession)) {
+          (file != null && session != diagnosticSession)) {
         throw StateError('Stale inventory');
       }
       _datasets = entries;
@@ -3478,6 +3487,15 @@ class VelumClient extends ChangeNotifier {
             usesDatasets(network['rules'])) {
           await refreshRouteCatalog();
           if (_closing || revision != _connectionRevision) return;
+          // A route edit may revoke a direct rule while the inventory is
+          // pending. Profile switches and provider overrides are checked below.
+          if (policy == null &&
+              provider == null &&
+              !_sameNetworkSettings(network, settings)) {
+            throw const FormatException(
+              'Настройки изменились. Повторите подключение.',
+            );
+          }
         }
         if (policy != null && !androidVpn) {
           // The desktop service can outlive the GUI. A matching server URI

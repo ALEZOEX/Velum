@@ -116,6 +116,13 @@ class RouteDataset {
                   previous == version)) {
         throw invalid;
       }
+      // Legacy inventories may omit both installed fields. When present
+      // they must agree with the pin unless reporting an explicit fallback.
+      if (!update &&
+          (previous != null || digest != null) &&
+          (!installed || previous != version || digest != sha)) {
+        throw invalid;
+      }
       result.add(
         RouteDataset._(
           id,
