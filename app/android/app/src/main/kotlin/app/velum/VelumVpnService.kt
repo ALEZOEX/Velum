@@ -48,7 +48,7 @@ class VelumVpnService : VpnService() {
     private data class Snapshot(
         val state: String = "disconnected",
         val error: String = "",
-        val fingerprint: String = "",
+        val identity: SessionIdentity? = null,
         val started: Long = 0,
         val traffic: SessionTraffic? = null,
         val scopeInvalid: Boolean = false
@@ -100,7 +100,8 @@ class VelumVpnService : VpnService() {
                 put("tunAllowed", true)
                 put("serviceMode", "android")
                 put("verified", false)
-                put("activeProfile", current.fingerprint)
+                put("activeProfile", current.identity?.fingerprint.orEmpty())
+                current.identity?.source?.let { put("activeSource", it) }
                 put("uptimeSeconds", if (current.started == 0L) 0 else (now - current.started) / 1000)
                 current.traffic?.let { meter ->
                     meter.reading(now)?.let { sample ->
@@ -254,7 +255,7 @@ class VelumVpnService : VpnService() {
                     LastSession(context).forgetWireGuard(targets, { JSONObject(it).get("uri") as String }) {
                         val session = snapshot
                         generation.current == id &&
-                            canForgetWireGuard(session.state, session.fingerprint, targets)
+                            canForgetWireGuard(session.state, session.identity?.fingerprint.orEmpty(), targets)
                     }
                     main.post { reply.success("{\"forgotten\":true}") }
                 } catch (_: Exception) {
@@ -408,7 +409,7 @@ class VelumVpnService : VpnService() {
                 // needs detaching. Only the new command may start its retry.
                 val canRetry = retry.pending(id)
                 val delay = event.retrySeconds(active?.network == network, snapshot.state == "reconnecting") {
-                    snapshot = Snapshot("reconnecting", fingerprint = accepted.fingerprint)
+                    snapshot = Snapshot("reconnecting", identity = accepted.identity)
                     notifyState("Повторное подключение")
                     stopEngine()
                 } ?: return@execute
@@ -593,7 +594,7 @@ class VelumVpnService : VpnService() {
             val request = JSONObject(body)
             val settings = request.getJSONObject("settings")
             val uri = request.getString("uri")
-            val candidate = SessionRequest(body, uri)
+            val candidate = SessionRequest(body, uri, request.opt("profileSource"))
             if (reply == null && desired == null) desired = candidate
             message = "Проверьте список приложений VPN. Пакет мог измениться или быть удалён."
             checkingApps = true
@@ -702,7 +703,7 @@ class VelumVpnService : VpnService() {
                 closeActive = {
                     replaced = true
                     if (existing != null) {
-                        snapshot = Snapshot("reconnecting", fingerprint = desired?.fingerprint.orEmpty())
+                        snapshot = Snapshot("reconnecting", identity = desired?.identity)
                     }
                     VpnEngine.closeActive()
                 },
@@ -713,7 +714,7 @@ class VelumVpnService : VpnService() {
                 }
             )
             if (!started) return
-            val state = Snapshot("running", "", candidate.fingerprint, SystemClock.elapsedRealtime(), startTraffic())
+            val state = Snapshot("running", "", candidate.identity, SystemClock.elapsedRealtime(), startTraffic())
             message = "Не удалось сохранить параметры восстановления."
             val forget = { revokePending || generation.forgotten(id) }
             if (!candidate.persist(saved, forget) { canConnect(id) }) return
@@ -745,8 +746,7 @@ class VelumVpnService : VpnService() {
                 Recovery.RETRY_ACCEPTED -> {
                     // Keep the original FD as a sink while the last accepted request
                     // is retried. Never let a failed candidate become the next retry.
-                    val fingerprint = desired?.fingerprint.orEmpty()
-                    snapshot = Snapshot("reconnecting", message, fingerprint)
+                    snapshot = Snapshot("reconnecting", message, desired?.identity)
                     notifyState("Повторное подключение")
                     schedule(id, retry.nextSeconds())
                 }

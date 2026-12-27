@@ -310,7 +310,7 @@ internal fun SessionStorage.forgetWireGuard(
     check(idle())
     val body = read() ?: return
     val uri = uriOf(body)
-    if (!uri.startsWith("wireguard://") || SessionRequest(body, uri).fingerprint !in fingerprints) return
+    if (!uri.startsWith("wireguard://") || SessionIdentity(uri).fingerprint !in fingerprints) return
     // A restore may have been requested while the read was in progress.
     check(idle())
     clearVerified()
@@ -320,12 +320,20 @@ internal fun canForgetWireGuard(state: String, active: String, fingerprints: Set
     state == "disconnected" || state == "error" ||
         (state == "running" && active.isNotEmpty() && active !in fingerprints)
 
-// The native engine can disappear while the accepted request is still owned
-// by this service. Keep the public fingerprint with that request, never with
-// a rejected candidate. Avoid a data class that would print the private body.
-internal class SessionRequest(val body: String, uri: String) {
+// Keep both public fields together across handoffs without retaining the
+// private request in status. Legacy requests have no proof of ownership.
+internal class SessionIdentity(uri: String, profileSource: Any? = null) {
+    val source: String? = profileSource?.let {
+        require(it is String && (it == "local" || it.matches(Regex("[0-9a-f]{16}"))))
+        it
+    }
     val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
         .digest(uri.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+}
+
+// Avoid a data class that would print the private body.
+internal class SessionRequest(val body: String, uri: String, profileSource: Any? = null) {
+    val identity = SessionIdentity(uri, profileSource)
 
     fun persist(
         disk: SessionStorage,

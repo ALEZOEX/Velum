@@ -22,6 +22,7 @@ private class MemorySession(var value: String?) : SessionStorage {
 fun main() {
     boundedRead()
     failedReplacement()
+    sameUriReplacement()
     transientRollbackReadFailure()
     retryAfterFailedRollback()
     interveningClear()
@@ -41,8 +42,8 @@ fun main() {
 private fun removeStoppedWireGuard() {
     val old = "wireguard://192.0.2.1:51820/old"
     val replacement = "wireguard://192.0.2.1:51820/new"
-    val targets = setOf(SessionRequest(old, old).fingerprint)
-    val other = SessionRequest(replacement, replacement).fingerprint
+    val targets = setOf(SessionIdentity(old).fingerprint)
+    val other = SessionIdentity(replacement).fingerprint
     val disk = MemorySession(old)
     val generation = SessionGeneration()
     val id = generation.advance()
@@ -89,6 +90,22 @@ private fun boundedRead() {
     check(readSessionBody(byteArrayOf(-1).inputStream(), 1) == null)
     val truncated = runCatching { readSessionBody(bytes.inputStream(), bytes.size + 1L) }
     check(truncated.exceptionOrNull() is EOFException)
+}
+
+// Only the source changes. A cancelled replacement must leave the previous
+// source on disk for an Always-on restart, even with identical fingerprints.
+private fun sameUriReplacement() {
+    val uri = "vless://synthetic"
+    fun request(source: String) = SessionRequest(
+        """{"uri":"$uri","profileSource":"$source"}""", uri, source
+    )
+    val previous = request("0123456789abcdef")
+    val replacement = request("local")
+    val disk = MemorySession(previous.body)
+    check(!replacement.persist(disk) { disk.value != replacement.body })
+    check(disk.read() == previous.body)
+    check(replacement.persist(disk) { true })
+    check(disk.read() == replacement.body)
 }
 
 private fun failedReplacement() {

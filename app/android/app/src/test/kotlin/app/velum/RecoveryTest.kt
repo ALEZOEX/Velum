@@ -2,6 +2,7 @@ package app.velum
 
 // No Android SDK stubs. Run with scripts/test-android-recovery.sh.
 fun main() {
+    profileSource()
     lostNetworkAndReturn()
     availableBeforeLinkReady()
     queuedLossDuringProfileChange()
@@ -16,8 +17,8 @@ fun main() {
 
     val accepted = SessionRequest("old request", "vless://synthetic")
     val candidate = SessionRequest("new request", "vless://candidate")
-    check(accepted.fingerprint == "293cdd63f6d4080f")
-    check(accepted.fingerprint != candidate.fingerprint)
+    check(accepted.identity.fingerprint == "293cdd63f6d4080f")
+    check(accepted.identity.fingerprint != candidate.identity.fingerprint)
     check(!accepted.toString().contains(accepted.body))
     val scope = mapOf("chosen" to "UID1:signer")
     requireSameScope(null, scope)
@@ -55,6 +56,21 @@ fun main() {
     repeat(10000) { check(retry.nextSeconds() == 300L) }
     retry.resetBackoff()
     check(retry.nextSeconds() == 5L)
+}
+
+private fun profileSource() {
+    val uri = "vless://synthetic"
+    val token = "0123456789abcdef"
+    val accepted = SessionRequest("old request", uri, token)
+    val candidate = SessionRequest("new request", uri, "local")
+    check(accepted.identity.fingerprint == candidate.identity.fingerprint)
+    check(candidate.identity.source == "local")
+    check(accepted.identity.source == token)
+    check(SessionRequest("legacy", uri).identity.source == null)
+    check(SessionRequest("legacy", "wireguard://synthetic").identity.source == null)
+    for (invalid in listOf("", "LOCAL", token.uppercase(), token.drop(1), token + "0", uri, 1234567890123456L)) {
+        check(runCatching { SessionRequest("invalid", uri, invalid) }.exceptionOrNull() is IllegalArgumentException)
+    }
 }
 
 private fun retryAfterSleep() {
