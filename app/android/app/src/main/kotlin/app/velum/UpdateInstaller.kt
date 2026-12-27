@@ -16,22 +16,41 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.FutureTask
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 internal object UpdateInstaller {
-    private class Request(val id: Int, activity: Activity) {
+    private class Request(val id: Int, activity: Activity, channel: UpdateChannel) {
         val owner = WeakReference(activity)
+        private val source = WeakReference(channel)
         val action = "app.velum.UPDATE_RESULT.${UUID.randomUUID()}"
         var prompted = false // Receiver thread only.
+
+        fun ready(activity: Activity): Boolean =
+            !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus() &&
+                source.get()?.readyForInstall() == true
     }
 
+    private val preparing = AtomicBoolean()
     private val current = AtomicReference<Request?>()
     private var lastReported: String? = null // Receiver thread only.
 
-    // Worker only. Serialize installs without making the receiver wait for APK I/O.
-    @Synchronized
-    fun install(context: Context, apk: File, size: Long, sha256: String) {
-        val activity = context as Activity
+    // Only manual VPN requests participate. Android may still restore Always-on.
+    fun blocksConnect(): Boolean = current.get() != null
+
+    fun install(activity: Activity, apk: File, size: Long, sha256: String, channel: UpdateChannel) {
+        check(preparing.compareAndSet(false, true))
+        try {
+            check(!blocksConnect())
+            prepare(activity, apk, size, sha256, channel)
+        } finally {
+            preparing.set(false)
+        }
+    }
+
+    private fun prepare(activity: Activity, apk: File, size: Long, sha256: String, channel: UpdateChannel) {
+        val context = activity
         val directory = File(context.cacheDir, "velum-updates")
         val expected = File(directory, "candidate.apk")
         require(apk == expected && Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS))
@@ -57,8 +76,8 @@ internal object UpdateInstaller {
         }
         val id = installer.createSession(params)
         var committed = false
+        val request = Request(id, activity, channel)
         try {
-            val request = Request(id, activity)
             check(state.edit().putInt("session", id).putString("action", request.action).commit())
             installer.openSession(id).use { session ->
                 session.openWrite("base.apk", 0L, size).use { output ->
@@ -79,18 +98,22 @@ internal object UpdateInstaller {
                     require(remaining == 0L && MessageDigest.isEqual(hash.digest(), digest))
                     session.fsync(output)
                 }
-                check(!activity.isFinishing && !activity.isDestroyed)
                 val result = Intent(context, UpdateInstallReceiver::class.java).setAction(request.action)
                 // PackageInstaller supplies status extras. Immutable callbacks fail on target 35+.
                 val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val callback = PendingIntent.getBroadcast(context, id, result, flags)
-                current.set(request)
+                // Reserve after copying. Let any manual connect already running on
+                // the main looper publish its VPN or permission state before commit.
+                check(current.compareAndSet(null, request))
+                val ready = FutureTask { request.ready(activity) }
+                activity.runOnUiThread(ready)
+                check(ready.get())
                 session.commit(callback.intentSender)
                 committed = true
             }
         } finally {
             if (!committed) {
-                current.set(null)
+                current.compareAndSet(request, null)
                 installer.abandonSession(id)
             }
         }
@@ -122,9 +145,10 @@ internal object UpdateInstaller {
             request.prompted = true
             try {
                 val activity = checkNotNull(request.owner.get())
-                check(!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus())
                 check(owns(context, request.id))
-                activity.startActivity(confirmation(activity, result, request.id))
+                val prompt = confirmation(activity, result, request.id)
+                check(request.ready(activity))
+                activity.startActivity(prompt)
                 return
             } catch (_: Exception) {
                 cancel(context, id)

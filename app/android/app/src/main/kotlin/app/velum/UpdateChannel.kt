@@ -62,6 +62,8 @@ internal class UpdateChannel(
         )
     }
 
+    fun readyForInstall(): Boolean = !closed && foreground && idle()
+
     private fun run(call: MethodCall): Any {
         check(!closed && (call.method == "info" || official))
         return when (call.method) {
@@ -87,8 +89,8 @@ internal class UpdateChannel(
                 val digest = data["sha256"] as String
                 val apk = UpdateArchive.verify(activity, version, abi, size, digest)
                 if (call.method == "install") {
-                    check(!closed && foreground && idle() && activity.packageManager.canRequestPackageInstalls())
-                    UpdateInstaller.install(activity, apk, size, digest)
+                    check(readyForInstall() && activity.packageManager.canRequestPackageInstalls())
+                    UpdateInstaller.install(activity, apk, size, digest, this)
                 }
                 true
             }
