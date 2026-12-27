@@ -5,21 +5,36 @@ import 'server_transport.dart';
 
 typedef SubscriptionCounts = ({int withSni, int tcp, int xhttp});
 
+typedef ParsedFeed = ({
+  SubscriptionImport parsed,
+  SubscriptionCounts? counts,
+  int hidden,
+});
+
 // Keep the worker's closure independent of the client, its sockets and headers.
-Future<({SubscriptionImport parsed, SubscriptionCounts? counts})>
-parseFetchedSubscription(
+Future<ParsedFeed> parseFetchedSubscription(
   String body,
   String id, {
+  Set<String> hiddenServers = const {},
   bool preview = false,
   bool fullXray = false,
 }) async {
-  ({SubscriptionImport parsed, SubscriptionCounts? counts}) parse() {
+  ParsedFeed parse() {
     final parsed = parseSubscription(
       body,
       subscriptionId: id,
       fullXray: fullXray,
     );
-    if (!preview) return (parsed: parsed, counts: null);
+    // Validate and deduplicate the entire response before applying local
+    // exclusions. Keep the provider's raw count for the review.
+    final unique = parsed.profiles.length;
+    if (hiddenServers.isNotEmpty) {
+      parsed.profiles.removeWhere(
+        (p) => hiddenServers.contains(p.providerDigest),
+      );
+    }
+    final hidden = unique - parsed.profiles.length;
+    if (!preview) return (parsed: parsed, counts: null, hidden: hidden);
     var tcp = 0;
     var xhttp = 0;
     var withSni = 0;
@@ -29,7 +44,11 @@ parseFetchedSubscription(
       if (transport == 'XHTTP') xhttp++;
       if (profile.sni.isNotEmpty) withSni++;
     }
-    return (parsed: parsed, counts: (withSni: withSni, tcp: tcp, xhttp: xhttp));
+    return (
+      parsed: parsed,
+      hidden: hidden,
+      counts: (withSni: withSni, tcp: tcp, xhttp: xhttp),
+    );
   }
 
   // This is a scheduling threshold in code units. The parser enforces bytes.

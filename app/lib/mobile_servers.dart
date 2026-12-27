@@ -9,6 +9,7 @@ import 'mobile_probes.dart';
 import 'mobile_profile_qr.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_server_copy.dart';
+import 'mobile_subscription_link.dart';
 import 'server_transport.dart';
 import 'subscription_agent.dart';
 import 'subscription_review_dialog.dart';
@@ -531,7 +532,9 @@ class _MobileServersState extends State<MobileServers> {
     if (action == 'remove') {
       final confirmed = await confirmRemoval(
         context,
-        'Удалить сервер «${profile.name}»?',
+        profile.subscriptionId == null
+            ? 'Удалить сервер «${profile.name}»?'
+            : 'Удалить сервер «${profile.name}»?\nПри следующем обновлении подписки сервер вернётся, если он ещё есть у провайдера.',
       );
       if (!mounted || !confirmed || client.profileSelectionLocked) return;
       final index = client.indexOf(profile);
@@ -1612,6 +1615,37 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   icon: const Icon(Icons.refresh),
                   label: Text(updating ? 'Обновление…' : 'Обновить'),
                 ),
+                if (hasSubscriptionLink(sub)) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                    ),
+                    onPressed: () => showSubscriptionLink(context, client, sub),
+                    icon: const Icon(Icons.link),
+                    label: const Text('Ссылка подписки'),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Tooltip(
+                  message: 'Удалить подписку',
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                      foregroundColor: colors.error,
+                    ),
+                    icon: const ArenaGlyph('Trash2', size: 20),
+                    label: const Text('Удалить подписку'),
+                    onPressed:
+                        updating ||
+                            client.profileSelectionLocked ||
+                            isActive(sub)
+                        ? null
+                        : () => remove(context, sub),
+                  ),
+                ),
+                if (isActive(sub))
+                  const Text('Чтобы удалить эту подписку, отключите VPN.'),
                 if (canReview) ...[
                   const SizedBox(height: 8),
                   OutlinedButton(
@@ -1731,22 +1765,6 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                             autoUpdate: value,
                           ),
                         ),
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: IconButton(
-                    tooltip: 'Удалить подписку',
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size.square(48),
-                    ),
-                    icon: const ArenaGlyph('Trash2', size: 20),
-                    onPressed:
-                        updating ||
-                            client.profileSelectionLocked ||
-                            isActive(sub)
-                        ? null
-                        : () => remove(context, sub),
-                  ),
                 ),
               ],
             ),

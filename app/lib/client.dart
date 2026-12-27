@@ -802,7 +802,8 @@ class VelumClient extends ChangeNotifier {
       before?.url == current?.url &&
       before?.userAgent == current?.userAgent &&
       before?.fullXray == current?.fullXray &&
-      before?.lastUpdated == current?.lastUpdated;
+      before?.lastUpdated == current?.lastUpdated &&
+      setEquals(before?.hiddenServers, current?.hiddenServers);
 
   // The user can edit settings while the HTTP request is in flight.
   Subscription _keepSettings(Subscription fetched, Subscription current) =>
@@ -818,6 +819,7 @@ class VelumClient extends ChangeNotifier {
       Subscription subscription,
       List<Profile> profiles,
       int received,
+      int hidden,
       SubscriptionCounts? counts,
       int autoGroups,
     })
@@ -835,9 +837,10 @@ class VelumClient extends ChangeNotifier {
         subscription.userAgent,
         fullXray: subscription.fullXray,
       );
-      final (:parsed, :counts) = await parseFetchedSubscription(
+      final (:parsed, :counts, :hidden) = await parseFetchedSubscription(
         response.body,
         subscription.id,
+        hiddenServers: subscription.hiddenServers,
         preview: preview,
         fullXray: subscription.fullXray,
       );
@@ -884,7 +887,11 @@ class VelumClient extends ChangeNotifier {
           total: info['total'],
           expires: expires,
           error: '',
-          importSummary: parsed.summary(),
+          importSummary: hidden == 0
+              ? parsed.summary()
+              : 'Импортировано ${parsed.profiles.length} из ${parsed.received}. '
+                  'Пропущено дублей ${parsed.received - parsed.profiles.length - hidden}. '
+                  'Скрыто $hidden.',
           importFormat: parsed.format,
           supportUrl: _safeWebUrl(header('support-url')),
           webpageUrl: _safeWebUrl(header('profile-web-page-url')),
@@ -895,6 +902,7 @@ class VelumClient extends ChangeNotifier {
         ),
         profiles: parsed.profiles,
         received: parsed.received,
+        hidden: hidden,
         counts: counts,
         autoGroups: parsed.autoGroups,
       );
@@ -1173,6 +1181,7 @@ class VelumClient extends ChangeNotifier {
       return SubscriptionReview(
         current: before.length,
         received: result.received,
+        hidden: result.hidden,
         imported: result.profiles.length,
         withSni: counts.withSni,
         tcp: counts.tcp,
@@ -1256,6 +1265,7 @@ class VelumClient extends ChangeNotifier {
               error: warning,
               declinedReply: DeclinedReply(
                 received: fetched.received,
+                hidden: fetched.hidden,
                 imported: fetched.profiles.length,
                 format: fetched.subscription.importFormat!,
               ),
@@ -1455,6 +1465,66 @@ class VelumClient extends ChangeNotifier {
           throw const FormatException('Профиль изменился. Выберите заново.');
         }
         return [target];
+      },
+    );
+  }
+
+  Future<void> hideSubscriptionProfile(Profile profile) {
+    final source = subscriptions
+        .where((s) => s.id == profile.subscriptionId)
+        .firstOrNull;
+    final session = diagnosticSession;
+    final initialState = state;
+    final chosen = profiles.elementAtOrNull(selected);
+    late final int index;
+    return _mutate(
+      () {
+        subscriptions[index] = source!.copyWith(
+          hiddenServers: {...source.hiddenServers, profile.providerDigest},
+        );
+        profiles.remove(profile);
+        selected = max(0, profiles.indexWhere((p) => p.id == chosen!.id));
+      },
+      validate: () {
+        index = subscriptions.indexWhere((s) => identical(s, source));
+        final current = profiles.elementAtOrNull(selected);
+        if (_closing ||
+            _disposed ||
+            source == null ||
+            index < 0 ||
+            profile.wireGuard ||
+            !profiles.contains(profile) ||
+            current == null ||
+            current.id != chosen?.id ||
+            current.uri != chosen?.uri ||
+            session != diagnosticSession ||
+            initialState != state) {
+          throw const FormatException('Профиль изменился. Выберите заново.');
+        }
+        if (profileSelectionLocked ||
+            connecting ||
+            disconnecting ||
+            profile.fingerprint == activeProfile ||
+            profile.fingerprint == _pendingAndroidProfile ||
+            (running && activeProfile.isEmpty)) {
+          throw const FormatException('Сначала отключите VPN.');
+        }
+        if (source.hiddenServers.length >= maxProfiles) {
+          throw const FormatException('Лимит — 500 скрытых серверов подписки.');
+        }
+      },
+    );
+  }
+
+  Future<void> resetHiddenServers(Subscription source) {
+    late final int index;
+    return _mutate(
+      () => subscriptions[index] = source.copyWith(hiddenServers: const {}),
+      validate: () {
+        index = subscriptions.indexWhere((s) => identical(s, source));
+        if (_closing || _disposed || index < 0) {
+          throw const FormatException('Подписка изменилась. Выберите заново.');
+        }
       },
     );
   }
@@ -1884,6 +1954,23 @@ class VelumClient extends ChangeNotifier {
     return clean;
   }
 
+  static final _serverDigest = RegExp(r'^[0-9a-f]{64}$');
+
+  Set<String> _readHiddenServers(Map<String, dynamic> row) {
+    if (!row.containsKey('hiddenServers')) return const {};
+    final keys = row['hiddenServers'];
+    if (keys is! List ||
+        keys.length > maxProfiles ||
+        keys.any((key) => key is! String || !_serverDigest.hasMatch(key))) {
+      throw const FormatException('Некорректный список скрытых серверов.');
+    }
+    final result = Set<String>.unmodifiable(keys.cast<String>());
+    if (result.length != keys.length) {
+      throw const FormatException('Повторный ключ скрытого сервера.');
+    }
+    return result;
+  }
+
   DeclinedReply? _readDeclinedReply(Object? raw, Object? error) {
     if (raw case {
       'received': final int received,
@@ -1891,6 +1978,7 @@ class VelumClient extends ChangeNotifier {
       'format': final String name,
     }) {
       final change = DeclinedReply.change(error);
+      final hidden = raw['hidden'] ?? 0;
       final format = SubscriptionFormat.values
           .where((f) => f.name == name)
           .firstOrNull;
@@ -1899,12 +1987,16 @@ class VelumClient extends ChangeNotifier {
           change.after == imported &&
           change.before > imported &&
           change.before <= maxProfiles &&
-          imported > 0 &&
-          imported <= received &&
+          hidden is int &&
+          hidden >= 0 &&
+          imported >= 0 &&
+          (imported > 0 || hidden > 0) &&
+          hidden <= received - imported &&
           received <= maxProfiles) {
         return DeclinedReply(
           received: received,
           imported: imported,
+          hidden: hidden,
           format: format,
         );
       }
@@ -1988,6 +2080,7 @@ class VelumClient extends ChangeNotifier {
           title: _cleanTitle(row['title'] as String),
           userAgent: ua,
           fullXray: row['fullXray'] == true,
+          hiddenServers: _readHiddenServers(row),
           autoUpdate: row['autoUpdate'] as bool? ?? false,
           intervalMinutes: minutes,
           lastUpdated: date('lastUpdated'),
@@ -2001,7 +2094,7 @@ class VelumClient extends ChangeNotifier {
           importSummary:
               row['importSummary'] is String &&
                   RegExp(
-                    r'^Импортировано \d{1,3} из \d{1,3}\. Пропущено дублей \d{1,3}\.$',
+                    r'^Импортировано \d{1,3} из \d{1,3}\. Пропущено дублей \d{1,3}\.(?: Скрыто \d{1,3}\.)?$',
                   ).hasMatch(row['importSummary'] as String)
               ? row['importSummary'] as String
               : '',
