@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'client.dart';
 import 'desktop_subscription_refresh.dart';
 import 'arena_icons.dart';
+import 'arena_style.dart';
 import 'arena_orb.dart';
 import 'arena_traffic.dart';
 import 'rotating_refresh.dart';
@@ -40,8 +41,9 @@ class _ArenaConnectionState extends State<ArenaConnection> {
   String? provider;
   bool collapsed = false;
   String sort = 'none';
-  Color get acid => Theme.of(context).colorScheme.primary;
-  Color get muted => Theme.of(context).colorScheme.onSurfaceVariant;
+  ColorScheme get colors => Theme.of(context).colorScheme;
+  Color get acid => colors.primary;
+  Color get muted => colors.onSurfaceVariant;
   bool get running => client.state == 'running';
   Profile? get selected => client.profiles.isEmpty
       ? null
@@ -103,8 +105,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       padding: EdgeInsets.zero,
       onPressed: callback,
       style: IconButton.styleFrom(
-        backgroundColor: Colors.white.withValues(alpha: .05),
-        side: BorderSide(color: Colors.white.withValues(alpha: .10)),
+        backgroundColor: colors.overlayInk.withValues(alpha: .05),
+        side: BorderSide(color: colors.overlayInk.withValues(alpha: .10)),
       ),
       icon: RotatingRefresh(
         active: rotating,
@@ -368,9 +370,11 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                                 vertical: 6,
                               ),
                               decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: .05),
+                                color: colors.overlayInk.withValues(alpha: .05),
                                 border: Border.all(
-                                  color: Colors.white.withValues(alpha: .10),
+                                  color: colors.overlayInk.withValues(
+                                    alpha: .10,
+                                  ),
                                 ),
                                 borderRadius: BorderRadius.circular(30),
                               ),
@@ -522,11 +526,11 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           decoration: BoxDecoration(
             color: active
                 ? acid.withValues(alpha: .14)
-                : Colors.white.withValues(alpha: .04),
+                : colors.overlayInk.withValues(alpha: .04),
             border: Border.all(
               color: active
                   ? acid.withValues(alpha: .35)
-                  : Colors.white.withValues(alpha: .10),
+                  : colors.overlayInk.withValues(alpha: .10),
             ),
             borderRadius: BorderRadius.circular(30),
           ),
@@ -582,7 +586,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                   ? 'Есть запрос подключения'
                   : 'Не подключено',
             ),
-            Divider(height: 1, color: Colors.white.withValues(alpha: .06)),
+            Divider(height: 1, color: colors.overlayInk.withValues(alpha: .06)),
             _summary(
               'Тип подключения:',
               client.settings['mode'] == 'tun'
@@ -668,7 +672,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           child: LinearProgressIndicator(
             minHeight: 6,
             value: (used / total).clamp(0, 1),
-            backgroundColor: Colors.white.withValues(alpha: .08),
+            backgroundColor: colors.overlayInk.withValues(alpha: .08),
             borderRadius: BorderRadius.circular(10),
           ),
         ),
@@ -736,7 +740,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                   style: TextStyle(
                     fontSize: 11,
                     fontFamily: 'ArenaMono',
-                    color: muted.withValues(alpha: .65),
+                    color: colors.isDark ? muted.withValues(alpha: .65) : muted,
                   ),
                 ),
               if (subscription.lastUpdated != null &&

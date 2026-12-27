@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'arena_icons.dart';
+import 'arena_style.dart';
 import 'client.dart';
 import 'desktop_qr.dart';
 import 'import_preview.dart';
@@ -345,7 +346,8 @@ class _ArenaImportState extends State<ArenaImport> {
 
   @override
   Widget build(BuildContext context) {
-    final acid = Theme.of(context).colorScheme.primary;
+    final colors = Theme.of(context).colorScheme;
+    final acid = colors.primary;
     final summary = preview;
     final isSub = summary?.remote == true;
     final detected =
@@ -353,7 +355,7 @@ class _ArenaImportState extends State<ArenaImport> {
         (summary != null && summary != ImportPreview.invalid);
     final pending = summary == null && draft.trim().isNotEmpty;
     return Dialog(
-      backgroundColor: const Color(0xff1a0e31),
+      backgroundColor: colors.dialogSurface,
       insetPadding: const EdgeInsets.all(16),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(24),
@@ -435,11 +437,13 @@ class _ArenaImportState extends State<ArenaImport> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'Добавить',
                           style: TextStyle(
                             fontSize: 12,
-                            color: Color(0xffb5a1cc),
+                            color: colors.isDark
+                                ? const Color(0xffb5a1cc)
+                                : colors.onSurfaceVariant,
                           ),
                         ),
                         Text(
@@ -468,7 +472,9 @@ class _ArenaImportState extends State<ArenaImport> {
                     vertical: 12,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xa00d061a),
+                    color: colors.isDark
+                        ? const Color(0xa00d061a)
+                        : colors.surfaceContainerLowest,
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
                       color: detected
@@ -480,7 +486,11 @@ class _ArenaImportState extends State<ArenaImport> {
                     children: [
                       ArenaGlyph(
                         detected ? 'Check' : 'Sparkles',
-                        color: detected ? acid : const Color(0xffc084fc),
+                        color: detected
+                            ? acid
+                            : colors.isDark
+                            ? const Color(0xffc084fc)
+                            : colors.secondary,
                         size: 20,
                       ),
                       const SizedBox(width: 12),
@@ -489,11 +499,13 @@ class _ArenaImportState extends State<ArenaImport> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             if (summary == null)
-                              const Text(
+                              Text(
                                 'Определение типа',
                                 style: TextStyle(
                                   fontSize: 11,
-                                  color: Color(0xffb5a1cc),
+                                  color: colors.isDark
+                                      ? const Color(0xffb5a1cc)
+                                      : colors.onSurfaceVariant,
                                 ),
                               ),
                             Text(
@@ -508,7 +520,9 @@ class _ArenaImportState extends State<ArenaImport> {
                                 fontWeight: FontWeight.bold,
                                 color: detected
                                     ? acid
-                                    : const Color(0xffe9d5ff),
+                                    : colors.isDark
+                                    ? const Color(0xffe9d5ff)
+                                    : colors.onSurface,
                               ),
                             ),
                             if (summary != null && summary.detail.isNotEmpty)
@@ -519,8 +533,10 @@ class _ArenaImportState extends State<ArenaImport> {
                             if (summary?.warning case final warning?)
                               Text(
                                 warning,
-                                style: const TextStyle(
-                                  color: Color(0xfffcd34d),
+                                style: TextStyle(
+                                  color: colors.isDark
+                                      ? const Color(0xfffcd34d)
+                                      : colors.warningInk,
                                   fontSize: 12,
                                 ),
                               ),
@@ -780,8 +796,10 @@ class _ArenaImportState extends State<ArenaImport> {
                   padding: const EdgeInsets.only(top: 12),
                   child: Text(
                     error!,
-                    style: const TextStyle(
-                      color: Color(0xfffda4af),
+                    style: TextStyle(
+                      color: colors.isDark
+                          ? const Color(0xfffda4af)
+                          : colors.error,
                       fontSize: 12,
                     ),
                   ),

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'arena_icons.dart';
+import 'arena_style.dart';
 import 'client.dart';
 
 Future<void> showArenaLogs(BuildContext context, VelumClient client) =>
@@ -21,6 +22,7 @@ class ArenaLogs extends StatefulWidget {
 }
 
 class _ArenaLogsState extends State<ArenaLogs> {
+  ColorScheme get colors => Theme.of(context).colorScheme;
   final search = TextEditingController();
   final searchFocus = FocusNode();
   final scroll = ScrollController();
@@ -147,7 +149,7 @@ class _ArenaLogsState extends State<ArenaLogs> {
                     onPressed: () => setState(() => config = false),
                     style: TextButton.styleFrom(
                       backgroundColor: !config
-                          ? const Color(0x8c9333ea)
+                          ? colors.selectedTab
                           : Colors.transparent,
                     ),
                     child: const Text(
@@ -162,7 +164,7 @@ class _ArenaLogsState extends State<ArenaLogs> {
                     onPressed: () => setState(() => config = true),
                     style: TextButton.styleFrom(
                       backgroundColor: config
-                          ? const Color(0x8c9333ea)
+                          ? colors.selectedTab
                           : Colors.transparent,
                     ),
                     child: const Text(
@@ -222,7 +224,7 @@ class _ArenaLogsState extends State<ArenaLogs> {
   Widget _dialog(BuildContext context, Widget? _) {
     final lines = config ? const <String>[] : _filteredLines();
     return Dialog(
-      backgroundColor: const Color(0xff1a0e31),
+      backgroundColor: colors.dialogSurface,
       insetPadding: const EdgeInsets.all(16),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(24),
@@ -246,7 +248,9 @@ class _ArenaLogsState extends State<ArenaLogs> {
                     width: double.infinity,
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: const Color(0x8c000000),
+                      color: colors.isDark
+                          ? const Color(0x8c000000)
+                          : colors.surfaceContainerLowest,
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: .1),
@@ -266,8 +270,12 @@ class _ArenaLogsState extends State<ArenaLogs> {
                           fontFamily: 'ArenaMono',
                           fontSize: 12,
                           color: config
-                              ? const Color(0xffd9f99d)
-                              : const Color(0xffe9d5ff),
+                              ? colors.isDark
+                                    ? const Color(0xffd9f99d)
+                                    : colors.primary
+                              : colors.isDark
+                              ? const Color(0xffe9d5ff)
+                              : colors.onSurface,
                         ),
                       ),
                     ),

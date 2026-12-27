@@ -32,7 +32,7 @@ export 'system_proxy.dart';
 part 'android_proxy_check.dart';
 
 const defaultSettings = <String, dynamic>{
-  'theme': 'system',
+  'theme': 'dark',
   'themeId': 'velum-acid-violet',
   'patternId': 'topography',
   'patternIntensity': 68,

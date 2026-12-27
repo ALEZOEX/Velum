@@ -46,6 +46,7 @@ class _MobileSessionState extends State<_MobileSession> {
   late final AppLifecycleListener lifecycle;
   VelumClient? client;
   late String themeId;
+  late ThemeMode themeMode;
   bool failed = false;
   VelumClient? initializing;
 
@@ -80,6 +81,7 @@ class _MobileSessionState extends State<_MobileSession> {
   void attach(VelumClient current) {
     client = current;
     themeId = current.settings['themeId'] as String;
+    themeMode = arenaThemeMode(current.settings['theme']);
     current.addListener(updateTheme);
   }
 
@@ -87,7 +89,12 @@ class _MobileSessionState extends State<_MobileSession> {
   // need those updates, not MaterialApp or its generated color scheme.
   void updateTheme() {
     final next = client!.settings['themeId'] as String;
-    if (next != themeId) setState(() => themeId = next);
+    final mode = arenaThemeMode(client!.settings['theme']);
+    if (next == themeId && mode == themeMode) return;
+    setState(() {
+      themeId = next;
+      themeMode = mode;
+    });
   }
 
   Future<void> start() async {
@@ -149,7 +156,9 @@ class _MobileSessionState extends State<_MobileSession> {
     return MaterialApp(
       title: 'Velum',
       debugShowCheckedModeBanner: false,
-      theme: arenaTheme(Brightness.dark, themeId: themeId),
+      theme: arenaTheme(Brightness.light, themeId: themeId),
+      darkTheme: arenaTheme(Brightness.dark, themeId: themeId),
+      themeMode: themeMode,
       home: _Home(client: current),
     );
   }

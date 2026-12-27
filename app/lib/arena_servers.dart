@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'client.dart';
 import 'desktop_subscription_refresh.dart';
 import 'arena_icons.dart';
+import 'arena_style.dart';
 import 'rotating_refresh.dart';
 import 'server_transport.dart';
 
@@ -756,9 +757,9 @@ class _ArenaServersState extends State<ArenaServers> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: .05),
+                  color: colors.overlayInk.withValues(alpha: .05),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: .10),
+                    color: colors.overlayInk.withValues(alpha: .10),
                   ),
                   borderRadius: BorderRadius.circular(20),
                 ),
@@ -834,7 +835,7 @@ class _ArenaServersState extends State<ArenaServers> {
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       sliver: DecoratedSliver(
         decoration: BoxDecoration(
-          color: const Color(0xc71a0e31),
+          color: colors.panel,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: const Color(0x38a855f7)),
         ),
@@ -877,8 +878,12 @@ class _ArenaServersState extends State<ArenaServers> {
       onPressed: callback,
       padding: EdgeInsets.zero,
       style: IconButton.styleFrom(
-        backgroundColor: Colors.white.withValues(alpha: .05),
-        side: BorderSide(color: Colors.white.withValues(alpha: .10)),
+        backgroundColor: Theme.of(context).colorScheme.overlayInk
+            .withValues(alpha: .05),
+        side: BorderSide(
+          color: Theme.of(context).colorScheme.overlayInk
+              .withValues(alpha: .10),
+        ),
       ),
       icon: RotatingRefresh(
         active: rotating,
@@ -898,9 +903,11 @@ class _ArenaServersState extends State<ArenaServers> {
     final chosen = entry.$1 == client.selected && !client.activeProfileMismatch;
     final protocol = profile.protocol;
     final badgeColor = switch (protocol) {
-      'HYSTERIA2' => const Color(0xffe9d5ff),
-      'TROJAN' => const Color(0xff7dd3fc),
-      'AMNEZIAWG' => const Color(0xff6ee7b7),
+      'HYSTERIA2' => colors.isDark ? const Color(0xffe9d5ff) : colors.secondary,
+      'TROJAN' =>
+        colors.isDark ? const Color(0xff7dd3fc) : const Color(0xff004269),
+      'AMNEZIAWG' =>
+        colors.isDark ? const Color(0xff6ee7b7) : const Color(0xff004b34),
       _ => colors.primary,
     };
     final info = _details(profile);
@@ -916,12 +923,18 @@ class _ArenaServersState extends State<ArenaServers> {
                 ],
               )
             : null,
-        color: chosen ? null : const Color(0xcc0d061a),
+        color: chosen
+            ? null
+            : colors.isDark
+            ? const Color(0xcc0d061a)
+            : colors.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: chosen
               ? colors.primary.withValues(alpha: .45)
-              : const Color(0x12ffffff),
+              : colors.isDark
+              ? const Color(0x12ffffff)
+              : colors.outlineVariant,
         ),
       ),
       child: Material(
@@ -938,7 +951,9 @@ class _ArenaServersState extends State<ArenaServers> {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: const Color(0xff180c30),
+                      color: colors.isDark
+                          ? const Color(0xff180c30)
+                          : colors.surfaceContainerLowest,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: chosen
@@ -974,7 +989,9 @@ class _ArenaServersState extends State<ArenaServers> {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: badgeColor.withValues(alpha: .18),
+                              color: badgeColor.withValues(
+                                alpha: colors.isDark ? .18 : .08,
+                              ),
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
@@ -1016,7 +1033,9 @@ class _ArenaServersState extends State<ArenaServers> {
                       fontWeight: FontWeight.w700,
                       color: client.state == 'running' && chosen
                           ? colors.primary
-                          : colors.onSurfaceVariant.withValues(alpha: .75),
+                          : colors.isDark
+                          ? colors.onSurfaceVariant.withValues(alpha: .75)
+                          : colors.onSurfaceVariant,
                     ),
                   ),
                 SizedBox(
@@ -1036,10 +1055,12 @@ class _ArenaServersState extends State<ArenaServers> {
                             }
                           },
                     icon: profile.favorite
-                        ? const Icon(
+                        ? Icon(
                             Icons.star,
                             size: 16,
-                            color: Color(0xfffacc15),
+                            color: colors.isDark
+                                ? const Color(0xfffacc15)
+                                : colors.warningInk,
                           )
                         : ArenaGlyph(
                             'Star',
@@ -1097,7 +1118,11 @@ class _ArenaServersState extends State<ArenaServers> {
                 ],
               )
             : null,
-        color: primary ? null : const Color(0xcc170c2e),
+        color: primary
+            ? null
+            : colors.isDark
+            ? const Color(0xcc170c2e)
+            : colors.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: primary

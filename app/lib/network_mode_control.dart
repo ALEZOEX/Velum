@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'arena_style.dart';
 import 'client.dart';
 
 /// Selects the configured network mode and explains its actual system effect.
@@ -73,6 +74,7 @@ class NetworkModeControl extends StatelessWidget {
           ? client.mode
           : configured;
       final colors = Theme.of(context).colorScheme;
+      final warning = colors.isDark ? Colors.amber : colors.warningInk;
       final proxy = client.status['proxy'] ??
           '127.0.0.1:${client.settings['proxyPort'] ?? 2080}';
       final picker = DropdownButtonHideUnderline(
@@ -181,9 +183,9 @@ class NetworkModeControl extends StatelessWidget {
                                   SystemProxyStatus.enabled
                               ? colors.primary
                               : (client.systemProxyStatus ==
-                                      SystemProxyStatus.conflict
-                                  ? Colors.amber
-                                  : colors.onSurfaceVariant),
+                                        SystemProxyStatus.conflict
+                                    ? warning
+                                    : colors.onSurfaceVariant),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
@@ -207,9 +209,9 @@ class NetworkModeControl extends StatelessWidget {
                                           SystemProxyStatus.enabled
                                       ? colors.primary
                                       : (client.systemProxyStatus ==
-                                              SystemProxyStatus.conflict
-                                          ? Colors.amber
-                                          : colors.onSurface),
+                                                SystemProxyStatus.conflict
+                                            ? warning
+                                            : colors.onSurface),
                                 ),
                               ),
                               if (client.systemProxyStatus ==
@@ -219,7 +221,9 @@ class NetworkModeControl extends StatelessWidget {
                                   'В ОС выбран прокси $proxy, но ядро не запущено.',
                                   style: TextStyle(
                                     fontSize: 10,
-                                    color: Colors.amber.shade700,
+                                    color: colors.isDark
+                                        ? Colors.amber.shade700
+                                        : colors.warningInk,
                                   ),
                                 ),
                             ],
@@ -557,27 +561,27 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     final (icon, color, text) = switch (_linuxState) {
       LinuxServiceState.running => (
         Icons.check_circle_outline,
-        const Color(0xff4ade80),
+        colors.isDark ? const Color(0xff4ade80) : colors.primary,
         'Служба активна: TUN готов',
       ),
       LinuxServiceState.installedStopped => (
         Icons.pause_circle_outline,
-        const Color(0xfffbbf24),
+        colors.isDark ? const Color(0xfffbbf24) : colors.warningInk,
         'Служба установлена, но остановлена',
       ),
       LinuxServiceState.unavailable => (
         Icons.error_outline,
-        const Color(0xfffb7185),
+        colors.isDark ? const Color(0xfffb7185) : colors.error,
         'Служба активна, но API недоступен',
       ),
       LinuxServiceState.notInstalled => (
         Icons.info_outline,
-        const Color(0xff94a3b8),
+        colors.isDark ? const Color(0xff94a3b8) : colors.onSurfaceVariant,
         'Служба не установлена',
       ),
       LinuxServiceState.checkError => (
         Icons.warning_amber_outlined,
-        const Color(0xfff87171),
+        colors.isDark ? const Color(0xfff87171) : colors.error,
         'Ошибка проверки systemd',
       ),
       null => (

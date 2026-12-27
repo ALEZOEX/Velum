@@ -4,6 +4,7 @@ import 'client.dart';
 import 'guard_dialog.dart';
 import 'network_mode_control.dart';
 import 'arena_icons.dart';
+import 'arena_style.dart';
 
 class ArenaSettings extends StatefulWidget {
   static const palettes = [
@@ -81,8 +82,9 @@ class _ArenaSettingsState extends State<ArenaSettings> {
   VelumClient get client => widget.client;
   bool get locked =>
       client.busy || client.running || client.connecting || client.disconnecting;
-  Color get acid => Theme.of(context).colorScheme.primary;
-  Color get secondary => Theme.of(context).colorScheme.onSurfaceVariant;
+  ColorScheme get colors => Theme.of(context).colorScheme;
+  Color get acid => colors.primary;
+  Color get secondary => colors.onSurfaceVariant;
   Future<void> save(Map<String, dynamic> patch) async {
     try {
       await client.saveSettings(patch);
@@ -270,7 +272,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
               iconColor: client.settings['systemProxy'] == true
                   ? acid
                   : (client.systemProxyStatus == SystemProxyStatus.conflict
-                      ? const Color(0xfff59e0b)
+                      ? colors.warningInk
                       : null),
             ),
             if (client.settings['systemProxy'] == true &&
@@ -281,7 +283,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                   'Внимание: системные настройки прокси были изменены сторонней программой.',
                   style: TextStyle(
                     fontSize: 11,
-                    color: const Color(0xfff59e0b).withValues(alpha: .9),
+                    color: colors.warningInk.withValues(alpha: .9),
                   ),
                 ),
               ),
@@ -293,7 +295,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                   'Внимание: системный прокси активен, но VPN не подключен. Сайты станут доступны после подключения к серверу.',
                   style: TextStyle(
                     fontSize: 11,
-                    color: const Color(0xfff59e0b).withValues(alpha: .9),
+                    color: colors.warningInk.withValues(alpha: .9),
                   ),
                 ),
               ),
@@ -305,7 +307,9 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                   client.systemProxyUnsupportedReason,
                   style: TextStyle(
                     fontSize: 11,
-                    color: Colors.white.withValues(alpha: .5),
+                    color: colors.isDark
+                        ? Colors.white.withValues(alpha: .5)
+                        : secondary,
                   ),
                 ),
               ),
@@ -419,7 +423,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           Icons.restart_alt,
           'Сбросить настройки по умолчанию',
           null,
-          iconColor: const Color(0xfffb7185),
+          iconColor: colors.isDark ? const Color(0xfffb7185) : colors.error,
           onTap: locked ? null : reset,
         ),
       ]),
@@ -498,7 +502,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
       Icons.brightness_6_outlined,
       'Режим темы',
       null,
-      trailing: select(client.settings['theme'] as String? ?? 'system', const {
+      trailing: select(client.settings['theme'] as String? ?? 'dark', const {
         'system': 'Системная',
         'dark': 'Тёмная',
         'light': 'Светлая',
@@ -531,7 +535,9 @@ class _ArenaSettingsState extends State<ArenaSettings> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: .3),
+                color: colors.isDark
+                    ? Colors.black.withValues(alpha: .3)
+                    : colors.surfaceContainerLow,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: Colors.white.withValues(alpha: .08)),
               ),
@@ -744,7 +750,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
                   if (i > 0)
                     Divider(
                       height: 1,
-                      color: Colors.white.withValues(alpha: .06),
+                      color: colors.overlayInk.withValues(alpha: .06),
                     ),
                   children[i],
                 ],
@@ -757,9 +763,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
   );
   Widget card(Widget child, {Color? borderColor}) => Container(
     decoration: BoxDecoration(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xc71a0e31)
-          : Theme.of(context).colorScheme.surfaceContainerLowest,
+      color: colors.panel,
       borderRadius: BorderRadius.circular(24),
       border: Border.all(color: borderColor ?? const Color(0x38a855f7)),
     ),
@@ -871,7 +875,11 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           height: 24,
           padding: const EdgeInsets.all(2),
           decoration: BoxDecoration(
-            color: value ? acid : Colors.white.withValues(alpha: .16),
+            color: value
+                ? acid
+                : colors.isDark
+                ? Colors.white.withValues(alpha: .16)
+                : colors.outline,
             borderRadius: BorderRadius.circular(12),
           ),
           child: AnimatedAlign(
@@ -881,10 +889,12 @@ class _ArenaSettingsState extends State<ArenaSettings> {
             child: Container(
               width: 20,
               height: 20,
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: Color(0xff0b0616),
-                boxShadow: [
+                color: colors.isDark
+                    ? const Color(0xff0b0616)
+                    : colors.onPrimary,
+                boxShadow: const [
                   BoxShadow(
                     color: Color(0x33000000),
                     blurRadius: 2,
@@ -906,7 +916,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
     height: 32,
     padding: const EdgeInsets.symmetric(horizontal: 10),
     decoration: BoxDecoration(
-      color: const Color(0x55140a26),
+      color: colors.isDark ? const Color(0x55140a26) : colors.surfaceContainerLow,
       borderRadius: BorderRadius.circular(12),
       border: Border.all(color: Colors.white.withValues(alpha: .1)),
     ),
