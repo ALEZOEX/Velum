@@ -77,8 +77,9 @@ List<String> xrayLinksFromJson(Object? decoded) =>
       );
     } catch (_) {
       // Type errors and URI parser messages can include passwords or keys.
+      final supported = serversOnly ? 'TCP, gRPC или XHTTP' : 'TCP или XHTTP';
       throw FormatException(
-        'Импорт отменён. JSON-профиль ${index + 1} из ${rows.length} содержит неизвестные или несовместимые настройки. Поддерживаются независимые VLESS TCP или XHTTP с TLS либо Reality.',
+        'Импорт отменён. JSON-профиль ${index + 1} из ${rows.length} содержит неизвестные или несовместимые настройки. Поддерживаются независимые VLESS $supported с TLS либо Reality.',
       );
     }
     if (links.length > _limit || candidates.length > _candidateLimit) {
@@ -313,7 +314,10 @@ _Object _recordFields(_Object raw) {
   _Object raw,
 ) {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
-    return (candidates: [], links: _recordLinks(raw).toList());
+    return (
+      candidates: [],
+      links: [_sourceLink(_fields(raw, _outboundKeys), fullXray: true)],
+    );
   }
   final record = _fields(
     raw,
@@ -380,7 +384,12 @@ _Object _recordFields(_Object raw) {
     _require(!grouped || tag.isNotEmpty);
     final member = balanced && !independent.containsKey(rawTag);
     (member ? candidates : links).add(
-      _sourceLink(proxy, record: record, tag: grouped ? tag : null),
+      _sourceLink(
+        proxy,
+        record: record,
+        tag: grouped ? tag : null,
+        fullXray: true,
+      ),
     );
   }
   return (candidates: candidates, links: links);
@@ -426,7 +435,12 @@ Iterable<_SourceLink> _recordLinks(_Object raw) sync* {
 // The same endpoint can appear as a bare outbound, a one-outbound record,
 // or part of a group. Keep the primary URI in all three shapes. Only use
 // alternate display fields to disambiguate otherwise identical rows.
-_SourceLink _sourceLink(_Object out, {_Object? record, String? tag}) {
+_SourceLink _sourceLink(
+  _Object out, {
+  _Object? record,
+  String? tag,
+  bool fullXray = false,
+}) {
   String title(_Object row) {
     final remarks = _text(row['remarks']).trim();
     return remarks.isEmpty ? _text(row['name']).trim() : remarks;
@@ -455,14 +469,51 @@ _SourceLink _sourceLink(_Object out, {_Object? record, String? tag}) {
     if (fallback.isNotEmpty) fallback,
   ];
   return (
-    uri: _link(out, record: record, label: tag),
+    uri: _link(out, record: record, label: tag, fullXray: fullXray),
     group: primary,
     tag: tag ?? '',
     names: names,
   );
 }
 
-String _link(_Object out, {_Object? record, String? label}) {
+// Match the native VLESS option bounds. Restrict integers to their JSON
+// type and ranges to canonical decimal endpoints before building a URI.
+String _positiveInt(Object? value, int max) {
+  _require(value is int && value > 0 && value <= max);
+  return value.toString();
+}
+
+String _range(Object? value, int max) {
+  final text = _text(value);
+  final match = RegExp(r'^([1-9][0-9]{0,4})-([1-9][0-9]{0,4})$')
+      .firstMatch(text);
+  _require(match != null);
+  final high = int.parse(match![2]!);
+  _require(high <= max && int.parse(match[1]!) <= high);
+  return text;
+}
+
+Map<String, String> _xhttpExtra(_Object raw) {
+  final extra = _fields(raw, 'xPaddingBytes xmux');
+  final mux = _fields(
+    extra['xmux'],
+    'hKeepAlivePeriod hMaxReusableSecs maxConnections',
+  );
+  return {
+    'xPaddingBytes': _range(extra['xPaddingBytes'], 4096),
+    'xmuxHKeepAlivePeriod': _positiveInt(mux['hKeepAlivePeriod'], 3600),
+    'xmuxHMaxReusableSecs': _range(mux['hMaxReusableSecs'], 86400),
+    if (mux.containsKey('maxConnections'))
+      'xmuxMaxConnections': _positiveInt(mux['maxConnections'], 16),
+  };
+}
+
+String _link(
+  _Object out, {
+  _Object? record,
+  String? label,
+  required bool fullXray,
+}) {
   _require(out['protocol'] == 'vless');
   _require(['', 'asis'].contains(_text(out['targetStrategy']).toLowerCase()));
   if (out['mux'] != null) {
@@ -476,7 +527,14 @@ String _link(_Object out, {_Object? record, String? label}) {
   // Xray also accepts one endpoint and user directly in settings. Keep the
   // two forms exclusive so an address or credential cannot shadow another.
   const userFields = 'id encryption flow email level';
-  final settings = _fields(out['settings'], 'vnext address port $userFields');
+  final settings = _fields(
+    out['settings'],
+    'vnext address port $userFields packetEncoding',
+  );
+  final packetEncoding = settings.containsKey('packetEncoding');
+  if (packetEncoding) {
+    _require(fullXray && settings.remove('packetEncoding') == 'xudp');
+  }
   final _Object peer;
   final _Object user;
   if (settings.containsKey('vnext')) {
@@ -504,19 +562,36 @@ String _link(_Object out, {_Object? record, String? label}) {
   );
   final stream = _fields(
     out['streamSettings'],
-    'network security tlsSettings realitySettings tcpSettings rawSettings xhttpSettings splithttpSettings',
+    'network security tlsSettings realitySettings tcpSettings rawSettings xhttpSettings splithttpSettings grpcSettings sockopt',
   );
-  final transport = _text(stream['network'] ?? 'tcp').toLowerCase();
-  final tcp = ['tcp', 'raw'].contains(transport);
-  _require(tcp || ['xhttp', 'splithttp'].contains(transport));
+  final transport = switch (_text(stream['network'] ?? 'tcp').toLowerCase()) {
+    'tcp' || 'raw' => 'tcp',
+    'xhttp' || 'splithttp' => 'xhttp',
+    'grpc' when fullXray => 'grpc',
+    _ => throw const FormatException(),
+  };
+  final tcp = transport == 'tcp';
+  final grpc = transport == 'grpc';
+  _require(grpc == stream.containsKey('grpcSettings'));
   final security = _text(stream['security']).toLowerCase();
   final reality = security == 'reality';
   _require(reality || security == 'tls');
   final query = <String, String>{
-    'type': tcp ? 'tcp' : 'xhttp',
+    'type': transport,
     'security': security,
     'encryption': 'none',
+    if (packetEncoding) 'packetEncoding': 'xudp',
   };
+  if (stream.containsKey('sockopt')) {
+    _require(fullXray);
+    final socket = _fields(
+      stream['sockopt'],
+      'tcpKeepAliveIdle tcpKeepAliveInterval',
+    );
+    for (final key in ['tcpKeepAliveIdle', 'tcpKeepAliveInterval']) {
+      query[key] = _positiveInt(socket[key], 3600);
+    }
+  }
   void add(String key, Object? value) {
     final text = _text(value);
     if (text.isNotEmpty) query[key] = text;
@@ -589,7 +664,7 @@ String _link(_Object out, {_Object? record, String? label}) {
             e.value != null,
       )
       .toList();
-  if (specific.isNotEmpty) {
+  if (grpc || specific.isNotEmpty) {
     final value = specific.single;
     if (tcp) {
       _require(['tcpSettings', 'rawSettings'].contains(value.key));
@@ -600,14 +675,32 @@ String _link(_Object out, {_Object? record, String? label}) {
         final header = tcpOptions['header'] as _Object;
         _require(header.length == 1 && header['type'] == 'none');
       }
+    } else if (grpc) {
+      _require(value.key == 'grpcSettings');
+      final options = _fields(value.value, 'authority multiMode serviceName');
+      _require(
+        sni != null &&
+            options['authority'] == sni &&
+            options['multiMode'] == false,
+      );
+      final service = _text(options['serviceName']);
+      _require(
+        service.trim().isNotEmpty &&
+            !service.runes.any((r) => r >= 0xd800 && r <= 0xdfff) &&
+            utf8.encode(service).length <= 255,
+      );
+      query['serviceName'] = service;
     } else {
       _require(['xhttpSettings', 'splithttpSettings'].contains(value.key));
       final options = _fields(value.value, 'mode path host headers extra');
       // SplitHTTPConfig.Build retains the outer host, path and mode when
       // extra is present. Never discard provider headers or advanced options.
-      for (final key in ['headers', 'extra']) {
-        final map = options[key];
-        _require(map == null || (map as _Object).isEmpty);
+      final headers = options['headers'] as _Object?;
+      _require(headers == null || headers.isEmpty);
+      final extra = options['extra'] as _Object?;
+      if (extra != null && extra.isNotEmpty) {
+        _require(fullXray);
+        query.addAll(_xhttpExtra(extra));
       }
       final mode = _text(options['mode']);
       _require(
