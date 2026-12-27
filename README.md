@@ -4,10 +4,12 @@
 
 Текущая разработка ведётся в `main`. Проект остаётся на стадии alpha. [Документация](docs/README.md) · [Что проверено по ОС](docs/feature-matrix.md) · [План](docs/roadmap.md) · [Установка desktop](docs/packaging.md) · [Android](docs/android.md).
 
+**[Скачать Android preview.8](https://github.com/ALEZOEX/Velum/releases/tag/android-v0.1.0-alpha.6-preview.8)** · [Как обновиться без удаления профилей](docs/help/android-field-ru.md) · [Что делать, если видны только четыре сервера](docs/help/subscription-count-ru.md).
+
 ## Возможности desktop
 
 - VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, SOCKS5 и HTTP/HTTPS; поддерживаемые параметры TLS, Reality и транспортов проверяются ядром.
-- Импорт одиночных ссылок, списков, [Shadowsocks SIP008](docs/sip008.md), Base64 и HTTPS-подписок (до 1 МБ / 500 профилей, без перенаправлений).
+- Импорт одиночных ссылок, списков, [Shadowsocks SIP008](docs/sip008.md), Base64 и [HTTPS-подписок](docs/subscription-import.md). До 500 профилей, без перенаправлений. Обычный ответ ограничен 1 МиБ, полный JSON Xray допускает до 8 МиБ.
 - Подписки и отдельные профили: обновление вручную или по расписанию при работающем приложении, поиск, сортировка, избранное, импорт и экспорт резервной копии.
 - Правила direct/proxy/block по доменам, CIDR и процессам в зависимости от ОС и режима. [Правила подписки](docs/adr/0009-subscription-policy.md) включаются отдельно для выбранного источника.
 - Запуск и остановка sing-box, проверка конфигурации, повторный запуск при аварии, TCP-пробы, журнал и статистика трафика. Результат ручной HTTPS-проверки актуален до 60 секунд и относится к конкретному сеансу.

@@ -39,7 +39,7 @@
 
 ## Кандидат alpha.6
 
-В кандидате Android preview.8 появился [выбор сервера по HTTPS](help/subscription-count-ru.md).
+В [Android preview.8](android.md#установка-preview8) появился [выбор сервера по HTTPS](help/subscription-count-ru.md).
 Отдельно проверяется активный прокси. На ПК добавлен выбор участника
 группы Auto по TCP. Для GeoIP и GeoSite можно [подготовить вторую версию
 и вернуться к стандартной](geodata.md). До беты нужны проверки на физическом

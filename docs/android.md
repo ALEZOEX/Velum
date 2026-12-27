@@ -1,13 +1,25 @@
 # Android
 
-Тестовые APK доступны в [релизах на GitHub](https://github.com/ALEZOEX/Velum/releases).
-Сборки с тегом `android-v…-preview.N` устанавливаются вручную. Для большинства телефонов
-подходит `arm64-v8a`. Вариант `x86_64` предназначен для устройств и
-эмуляторов этой архитектуры. Проверьте номер версии и SHA-256 по файлу
-`SHA256SUMS-android`. Подписанное обновление ставьте поверх приложения,
-не удаляя профили. Встроенное обновление пропускает preview.
+## Установка preview.8
 
-Экспериментальная сборка для Android 8.0+ (API 26), arm64-v8a и x86_64. Нужны Linux x86_64, Go 1.27, Flutter 3.47.9, Android SDK 36, Build Tools 36.0.0, NDK 28.2.13676358 и совместимый JDK. Настройте ANDROID_HOME и JAVA_HOME. Сборка из корня:
+Откройте [Android preview.8 на GitHub](https://github.com/ALEZOEX/Velum/releases/tag/android-v0.1.0-alpha.6-preview.8).
+Для большинства современных телефонов подходит APK `arm64-v8a`. Пакет
+`x86_64` предназначен для устройств с этой архитектурой и эмуляторов.
+Отключите VPN в Velum и установите APK поверх предыдущей версии.
+Если Android предлагает удалить приложение, отмените установку.
+Проверьте номер версии и SHA-256 по файлу `SHA256SUMS-android`.
+Встроенное обновление пропускает сборки с тегом `android-v…-preview.N`.
+
+[Проверка обновления на телефоне](help/android-field-ru.md) ·
+[Серверы и правила подписки](help/subscription-count-ru.md) ·
+[Результаты испытаний](verification.md#android-preview8).
+
+## Сборка для разработчиков
+
+Экспериментальная сборка для Android 8.0+ (API 26), arm64-v8a и x86_64.
+Нужны Linux x86_64, Go 1.27, Flutter 3.47.9, Android SDK 36, Build Tools 36.0.0,
+NDK 28.2.13676358 и совместимый JDK. Настройте `ANDROID_HOME` и `JAVA_HOME`.
+Выполните из корня проекта
 
 ```sh
 scripts/build-android-core.sh --test
