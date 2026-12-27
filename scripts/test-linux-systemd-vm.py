@@ -85,11 +85,19 @@ def failover_evidence(result):
                     for key in ('directDNS', 'directData', 'backupWG')))
 
 
+GUI_SCENARIOS = [
+    'refused-untrusted-install', 'bootstrap-install', 'installed-status', 'installed-stop',
+    'installed-start', 'installed-restart', 'installed-install', 'refused-untrusted-start',
+    'installed-uninstall',
+]
 POLKIT_SCENARIOS = [
     'bootstrap-pkexec',
     'installed-restart-denied-without-agent',
+    'installed-stop-authenticated',
+    'installed-start-authenticated',
     'installed-restart-authenticated',
     'installed-reinstall-authenticated',
+    'installed-stop-before-uninstall',
     'installed-uninstall-preserves-user-token',
 ]
 GUARD_SCENARIOS = [
@@ -204,8 +212,12 @@ def read_result(log, mode, xray, isolate_time=False):
                 or type(result.get('directDNS')) is not int or result['directDNS'] != 0
                 or any(type(result.get(key)) is not int or result[key] < 2 for key in NM_COUNTERS))
             or mode == 'network-manager-failover' and not failover_evidence(result)
+            or mode == 'gui-package' and (
+                result.get('passed') != GUI_SCENARIOS or result.get('pkexec') != 'mocked')
             or mode == 'polkit-package' and (
-                result.get('passed') != POLKIT_SCENARIOS or result.get('pkexec') != 'real'
+                result.get('controller') != 'LinuxServiceController'
+                or type(result.get('deniedExit')) is not int or type(result.get('invalidTokenStatus')) is not int
+                or result.get('passed') != POLKIT_SCENARIOS or result.get('pkexec') != 'real'
                 or result.get('agent') != 'text' or result.get('action') != 'app.velum.service.control'
                 or result.get('deniedExit') != 127 or result.get('invalidTokenStatus') != 401)
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
@@ -222,7 +234,7 @@ def main():
     mode.add_argument('--core', type=Path, help='Statically built pinned FD core for TUN recovery')
     mode.add_argument('--gui-package', type=Path, help='Test the GUI controller with a trusted Linux tar.gz and mocked pkexec')
     mode.add_argument('--polkit-package', type=Path,
-                      help='Exercise real text authentication with a trusted archive and --polkit-debs')
+                      help='Test the GUI controller with real text authentication, a trusted archive and --polkit-debs')
     parser.add_argument('--polkit-debs', type=Path, help='Directory with pinned Debian 13.8 pkexec.deb')
     mode.add_argument('--guard-package', type=Path, help='Exercise the packaged guard and WireGuard with real systemd')
     parser.add_argument('--guard-reboot', action='store_true',
@@ -289,7 +301,7 @@ def main():
         bundle['bin/xray'] = args.xray
     fixture = ROOT / 'scripts/testdata/linux-systemd-recovery.py'
     inputs = [image, fixture, *bundle.values()]
-    if args.gui_package:
+    if args.gui_package or args.polkit_package:
         inputs.append(probe)
     if args.polkit_package:
         polkit_fixture = ROOT / 'scripts/testdata/linux-polkit.py'
@@ -316,8 +328,6 @@ def main():
             dest = seed / 'bundle' / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(source.resolve(strict=True), dest)
-        if args.gui_package:
-            subprocess.run(['dart', 'compile', 'exe', str(probe), '-o', str(seed / 'bundle/gui-qa')], check=True)
         if args.guard_package:
             stage_debs(args.nft_debs, seed / 'nft-debs', NFT_DEBS)
             shutil.copyfile(guard_fixture, seed / 'guard-qa.py')
@@ -342,6 +352,8 @@ def main():
             stage_debs(args.polkit_debs, seed / 'polkit-debs', POLKIT_DEBS)
             entry = 'polkit-qa.py'
             shutil.copyfile(polkit_fixture, seed / entry)
+        if args.gui_package or args.polkit_package:
+            subprocess.run(['dart', 'compile', 'exe', str(probe), '-o', str(seed / 'bundle/gui-qa')], check=True)
         (seed / 'meta-data').write_text('instance-id: velum-f2-systemd\nlocal-hostname: velum-f2-disposable\n')
         (seed / 'network-config').write_text('version: 2\nethernets: {}\n')
         if args.guard_reboot:

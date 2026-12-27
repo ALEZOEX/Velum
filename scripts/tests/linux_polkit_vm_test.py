@@ -1,5 +1,6 @@
 """Offline checks. All VM launch, authentication and terminal I/O are mocked."""
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 import hashlib
 import io
 import json
@@ -13,8 +14,13 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 wrapper = runpy.run_path(str(SCRIPTS / 'test-linux-systemd-vm.py'))
 guest = runpy.run_path(str(SCRIPTS / 'testdata/linux-polkit.py'))
 PROOF = dict(success=True, mode='polkit-package', xray=True, pkexec='real', agent='text',
-             action='app.velum.service.control', passed=wrapper['POLKIT_SCENARIOS'],
-             deniedExit=127, invalidTokenStatus=401)
+             action='app.velum.service.control', controller='LinuxServiceController',
+             deniedExit=127, invalidTokenStatus=401, passed=[
+                 'bootstrap-pkexec', 'installed-restart-denied-without-agent',
+                 'installed-stop-authenticated', 'installed-start-authenticated',
+                 'installed-restart-authenticated', 'installed-reinstall-authenticated',
+                 'installed-stop-before-uninstall', 'installed-uninstall-preserves-user-token',
+             ])
 
 
 def marker(proof):
@@ -38,7 +44,10 @@ class PolkitVMTest(unittest.TestCase):
 
     def test_isolated_seed_and_no_host_pkexec(self):
         def fake_process(command, **options):
-            if command[0] == 'genisoimage':
+            if command[0] == 'dart':
+                self.assertEqual(command[1:5], ['compile', 'exe', str(SCRIPTS / 'testdata/linux_gui_vm.dart'), '-o'])
+                Path(command[5]).write_bytes(b'Dart controller')
+            elif command[0] == 'genisoimage':
                 seed = Path(command[-1])
                 self.assertIn('python3 -I /mnt/velum-f2/polkit-qa.py', (seed / 'user-data').read_text())
                 self.assertTrue((seed / 'recovery.py').is_file())
@@ -46,7 +55,8 @@ class PolkitVMTest(unittest.TestCase):
                 self.assertEqual((seed / 'polkit-debs/pkexec.deb').read_bytes(), self.deb.read_bytes())
                 self.assertEqual((seed / 'polkit-qa.py').read_bytes(),
                                  (SCRIPTS / 'testdata/linux-polkit.py').read_bytes())
-                self.assertEqual([p.name for p in (seed / 'bundle').iterdir()], ['velum-linux-x64.tar.gz'])
+                self.assertEqual({p.name for p in (seed / 'bundle').iterdir()}, {'velum-linux-x64.tar.gz', 'gui-qa'})
+                self.assertEqual((seed / 'bundle/gui-qa').read_bytes(), b'Dart controller')
             elif command[0] == 'qemu-system-x86_64':
                 self.assertEqual(command[command.index('-nic') + 1], 'none')
                 options['stdout'].write(marker(PROOF))
@@ -57,7 +67,7 @@ class PolkitVMTest(unittest.TestCase):
               patch.dict(wrapper['POLKIT_DEBS'], {'pkexec': hashlib.sha256(self.deb.read_bytes()).hexdigest()}),
               patch('subprocess.run', side_effect=fake_process) as run, redirect_stdout(io.StringIO())):
             wrapper['main']()
-        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_count, 4)
 
     def test_rejects_mixed_modes_and_root(self):
         for uid, extra in [(0, []), (1000, ['--gui-package', 'another']), (1000, ['--daemon', 'daemon']),
@@ -80,10 +90,61 @@ class PolkitVMTest(unittest.TestCase):
         for proof in [{k: v for k, v in PROOF.items() if k != key} for key in PROOF] + [
                 dict(PROOF, pkexec='mocked'), dict(PROOF, agent='graphical'), dict(PROOF, deniedExit=0),
                 dict(PROOF, action=guest['BOOTSTRAP']), dict(PROOF, invalidTokenStatus=200),
-                dict(PROOF, passed=PROOF['passed'][1:])]:
+                dict(PROOF, controller='python'), dict(PROOF, deniedExit=127.0), dict(PROOF, invalidTokenStatus=401.0),
+                dict(PROOF, passed=list(reversed(PROOF['passed']))),
+                *[dict(PROOF, passed=[p for p in PROOF['passed'] if p != skip]) for skip in PROOF['passed']]]:
             self.log.write_text(marker(proof))
             with self.subTest(proof=proof), self.assertRaises(SystemExit):
                 wrapper['read_result'](self.log, 'polkit-package', True)
+
+    def test_mocked_gui_evidence_required(self):
+        proof = dict(success=True, mode='gui-package', xray=True, pkexec='mocked', passed=[
+            'refused-untrusted-install', 'bootstrap-install', 'installed-status', 'installed-stop',
+            'installed-start', 'installed-restart', 'installed-install', 'refused-untrusted-start',
+            'installed-uninstall',
+        ])
+        self.log.write_text(marker(proof))
+        self.assertEqual(wrapper['read_result'](self.log, 'gui-package', True), proof)
+        for changes in [dict(pkexec='real'), dict(passed=[]), dict(passed=proof['passed'][:-1]),
+                        dict(passed=proof['passed'][::-1]), dict(passed=PROOF['passed'])]:
+            self.log.write_text(marker({**proof, **changes}))
+            with self.subTest(changes=changes), self.assertRaises(SystemExit):
+                wrapper['read_result'](self.log, 'gui-package', True)
+
+    def test_stopped_requires_inactive_no_pid_and_closed_api(self):
+        vm = Mock()
+        for state, pid, port, accepted in [('inactive', '0', errno.ECONNREFUSED, True),
+                                           ('failed', '0', errno.ECONNREFUSED, False),
+                                           ('inactive', '42', errno.ECONNREFUSED, False),
+                                           ('inactive', '0', 0, False), ('inactive', '0', errno.ETIMEDOUT, False)]:
+            vm.run.side_effect = [state, pid]
+            with self.subTest(state=state, pid=pid, port=port), patch('socket.socket') as sock:
+                connect = sock.return_value.__enter__.return_value.connect_ex
+                connect.return_value = port
+                if accepted:
+                    guest['check_stopped'](vm)
+                    connect.assert_called_once_with(('127.0.0.1', 27841))
+                else:
+                    with self.assertRaises(AssertionError):
+                        guest['check_stopped'](vm)
+
+    def test_interactive_child_drops_privileges_and_executes_controller(self):
+        invoke = guest['invoke']
+        user = Mock(pw_name='velumtest', pw_uid=1001, pw_gid=1002, pw_dir='/home/velumtest')
+        probe = Path('/opt/Velum QA/bundle/gui-qa')
+        token = Path(user.pw_dir) / 'new $HOME token'
+        for action, operation, command in [
+                (guest['BOOTSTRAP'], 'install', [probe.parent / 'scripts/install-linux-service.sh', '--token-file', token]),
+                (guest['ACTION'], 'install', [Path('/helper'), 'install', '--token-file', token]),
+                *[(guest['ACTION'], op, [Path('/helper'), op]) for op in ('stop', 'start', 'restart', 'uninstall')]]:
+            child = Mock()
+            child._exit.side_effect = SystemExit
+            with (self.subTest(command=command), patch.dict(invoke.__globals__, trusted=Mock(), os=child),
+                  patch('pty.fork', return_value=(0, 7)), redirect_stdout(io.StringIO()), self.assertRaises(SystemExit)):
+                invoke(user, command, action, b'fixture', probe=probe)
+            child.assert_has_calls([call.chdir('/'), call.initgroups('velumtest', 1002), call.setgid(1002),
+                                    call.setuid(1001), call.execve(probe, [probe, '--polkit', operation, *command],
+                                    {**guest['ENV'], 'HOME': user.pw_dir, 'USER': 'velumtest'})])
 
     def test_requires_disposable_guest_first(self):
         vm = Mock()
