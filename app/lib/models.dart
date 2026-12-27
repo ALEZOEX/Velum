@@ -4,6 +4,33 @@ import 'package:crypto/crypto.dart';
 
 import 'route_profiles.dart';
 
+/// URI escaping and field order may change between link and JSON feeds.
+/// Preserve every unique value and the provider label, and keep an exact
+/// byte identity instead if the query could have multiple interpretations.
+(String, String)? vlessSubscriptionIdentity(String raw) {
+  if (!raw.startsWith('vless://')) return null;
+  try {
+    final uri = Uri.parse(raw);
+    if (!uri.hasQuery || uri.query.contains(';')) return null;
+    final fields = uri.queryParametersAll;
+    if (fields.isEmpty ||
+        fields.length != uri.query.split('&').length ||
+        fields.entries.any((e) => e.key.isEmpty || e.value.length != 1)) {
+      return null;
+    }
+    final names = fields.keys.toList()..sort();
+    final key = jsonEncode([
+      raw.split('?').first,
+      for (final name in names) [name, fields[name]!.single],
+    ]);
+    return (key, Uri.decodeComponent(uri.fragment));
+  } on FormatException {
+    return null;
+  } on ArgumentError {
+    return null;
+  }
+}
+
 // Only legacy VMess links encode the entire configuration in the authority.
 // UUID@host links use regular URI fields, including bracketed IPv6 hosts.
 bool isVmessJson(Uri parsed) =>
@@ -92,8 +119,15 @@ class Profile {
   String get providerUri =>
       providerSuffix == null ? uri : '${uri.split('#').first}$providerSuffix';
 
-  String get providerDigest =>
+  String get rawProviderDigest =>
       sha256.convert(utf8.encode(providerUri)).toString();
+
+  String get providerDigest {
+    final identity = vlessSubscriptionIdentity(providerUri);
+    if (identity == null) return rawProviderDigest;
+    final (fields, name) = identity;
+    return sha256.convert(utf8.encode(jsonEncode([fields, name]))).toString();
+  }
 
   // Matches the first eight SHA-256 bytes returned by the VPN service.
   String get fingerprint =>

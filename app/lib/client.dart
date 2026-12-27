@@ -921,7 +921,7 @@ class VelumClient extends ChangeNotifier {
       ..connectionTimeout = const Duration(seconds: 10);
     _httpClients.add(client);
     try {
-      var response = await fetchSubscriptionResponse(
+      final response = await fetchSubscriptionResponse(
         client,
         subscription.fullXray ? xraySubscriptionSource(source) : source,
         subscription.userAgent,
@@ -956,7 +956,9 @@ class VelumClient extends ChangeNotifier {
               replacing ?? subscription.id,
               candidate.parsed.profiles.length,
             );
-            response = (body: expanded.body, headers: {...response.headers, ...expanded.headers});
+            // The compact response is authoritative for account metadata.
+            // Optional discovery must not replace the original title, usage
+            // or support links with malformed or contradictory values.
             feed = candidate;
             subscription = subscription.copyWith(fullXray: true);
           }
@@ -997,7 +999,7 @@ class VelumClient extends ChangeNotifier {
           title:
               subscription.lastUpdated != null || name == null || name.isEmpty
               ? subscription.title
-              : _cleanTitle(name),
+              : _cleanTitle(name, encodedHeader: true),
           lastUpdated: DateTime.now().toUtc(),
           // A parsed 200 replaces the whole usage snapshot. Missing or
           // invalid fields and nonpositive expiry mean unknown. Failed
@@ -1356,7 +1358,9 @@ class VelumClient extends ChangeNotifier {
           throw const FormatException('Сначала отключите VPN.');
         }
         if (subscriptions.any(
-          (s) => s.id == request.id || Uri.parse(s.url) == Uri.parse(request.url),
+          (s) => s.id == request.id ||
+              Uri.parse(s.url).removeFragment() ==
+                  Uri.parse(request.url).removeFragment(),
         )) {
           throw const FormatException('Эта ссылка уже добавлена.');
         }
@@ -2055,6 +2059,11 @@ class VelumClient extends ChangeNotifier {
     Map<String, dynamic>? document,
     bool Function()? current,
   }) async {
+    // Imported labels are decoded once by their parser. Check the same
+    // limits as on restart before replacing the sole working document.
+    for (final profile in profiles) {
+      _cleanTitle(profile.name);
+    }
     await _prepareDirectory();
     final tmp = File('${_file.path}.${Random.secure().nextInt(1 << 32)}.tmp');
     try {
@@ -2176,9 +2185,9 @@ class VelumClient extends ChangeNotifier {
     }, allowRecovery: allowRecovery);
   }
 
-  String _cleanTitle(String value) {
+  String _cleanTitle(String value, {bool encodedHeader = false}) {
     var clean = value.trim();
-    if (clean.contains('%')) {
+    if (encodedHeader && clean.contains('%')) {
       try {
         clean = Uri.decodeComponent(clean).trim();
       } catch (_) {}

@@ -66,7 +66,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
         value.contains(RegExp(r'[\s\\]')) ||
         uri.port < 1 ||
         uri.port > 65535 ||
-        value == widget.sub.url) {
+        uri.removeFragment() == Uri.parse(widget.sub.url).removeFragment()) {
       return null;
     }
     return uri.authority;

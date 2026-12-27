@@ -30,7 +30,8 @@ Future<ParsedFeed> parseFetchedSubscription(
     final unique = parsed.profiles.length;
     if (hiddenServers.isNotEmpty) {
       parsed.profiles.removeWhere(
-        (p) => hiddenServers.contains(p.providerDigest),
+        (p) => hiddenServers.contains(p.providerDigest) ||
+            hiddenServers.contains(p.rawProviderDigest),
       );
     }
     final hidden = unique - parsed.profiles.length;

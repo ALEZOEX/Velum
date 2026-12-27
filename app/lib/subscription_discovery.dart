@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'imports.dart';
 import 'models.dart';
 
@@ -32,33 +30,14 @@ bool canDiscoverXray(
 Map<String, Map<String, Profile>?> _aliases(Iterable<Profile> rows) {
   final groups = <String, Map<String, Profile>?>{};
   for (final p in rows) {
-    final raw = p.providerUri;
-    if (!raw.startsWith('vless://')) continue;
-    try {
-      final uri = Uri.parse(raw);
-      if (!uri.hasQuery || uri.query.contains(';')) continue;
-      final fields = uri.queryParametersAll;
-      if (fields.isEmpty ||
-          fields.length != uri.query.split('&').length ||
-          fields.entries.any((e) => e.key.isEmpty || e.value.length != 1)) {
-        continue;
-      }
-      final names = fields.keys.toList()..sort();
-      final key = jsonEncode([
-        raw.split('?').first,
-        for (final name in names) [name, fields[name]!.single],
-      ]);
-      final label = Uri.decodeComponent(uri.fragment);
-      final group = groups.putIfAbsent(key, () => {});
-      if (group == null || group.containsKey(label)) {
-        groups[key] = null;
-      } else {
-        group[label] = p;
-      }
-    } on FormatException {
-      continue;
-    } on ArgumentError {
-      continue;
+    final identity = vlessSubscriptionIdentity(p.providerUri);
+    if (identity == null) continue;
+    final (key, label) = identity;
+    final group = groups.putIfAbsent(key, () => {});
+    if (group == null || group.containsKey(label)) {
+      groups[key] = null;
+    } else {
+      group[label] = p;
     }
   }
   return groups;
