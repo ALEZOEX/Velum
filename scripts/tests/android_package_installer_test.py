@@ -1,11 +1,10 @@
 """Offline flow checks. No filesystem APKs, Android tools or guest required."""
-from argparse import Namespace
 import hashlib
 import importlib.util
-from pathlib import Path
 import unittest
+from argparse import Namespace
+from pathlib import Path
 from unittest.mock import Mock, call, patch
-
 
 spec = importlib.util.spec_from_file_location(
     'installer', Path(__file__).resolve().parents[1] / 'test-android-package-installer.py')
@@ -29,10 +28,12 @@ class PackageInstallerTests(unittest.TestCase):
         self.enterContext(patch.dict(lab.PREP, guard=e.guard, system_ui=e.system, confirm=e.confirm))
         self.enterContext(patch.dict(lab.PREP['LOCK'], wait_until=self.wait))
         self.enterContext(patch.dict(lab.UPGRADE, install=e.install, guard=e.guest, launch=e.launch))
-        self.enterContext(patch.dict(lab.REFRESH['SUB'], import_file=e.import_file, pick_file=e.pick))
+        self.enterContext(patch.dict(lab.REFRESH['SUB'], import_file=e.import_file))
         self.enterContext(patch.dict(lab.REFRESH, select_last=e.select_last))
         self.enterContext(patch.multiple(lab, ui=e.ui, tap=e.tap, shell=e.shell))
         e.ui.return_value = {'text': lab.PROMPT}
+        e.ui.side_effect = self.window
+        self.files_mode = b'deny'
         e.shell.side_effect = self.shell
         e.confirm.side_effect = self.confirm
         self.set_pair(9)
@@ -51,6 +52,14 @@ class PackageInstallerTests(unittest.TestCase):
         if action == 'Update':
             self.version = self.target
 
+    def window(self, name, *labels, **kwargs):
+        if kwargs.get('package') != lab.FILES:
+            return self.e.ui.return_value
+        self.assertEqual(labels, ('Download', 'Files in Download'))
+        self.assertEqual(kwargs, {'system': True, 'package': lab.FILES, 'unique': True, 'timeout': 45})
+        self.e.pick(name)
+        return {'text': name, 'resource-id': 'android:id/title'}
+
     def shell(self, command, **kwargs):
         if command.startswith('pm list packages --show-versioncode'):
             return f'package:app.velum versionCode:{self.version}\n'.encode()
@@ -61,9 +70,14 @@ class PackageInstallerTests(unittest.TestCase):
                 b'new' if self.version == self.target else b'old')
             return hashlib.sha256(data).hexdigest().encode() + b'  file\n'
         if command.startswith('cmd appops get com.android.documentsui '):
-            return b'REQUEST_INSTALL_PACKAGES: allow; time=1s'
-        if command.startswith('am start -W -a android.intent.action.MAIN'):
-            self.assertTrue(command.endswith('-n com.android.documentsui/.LauncherActivity'))
+            result = self.files_mode
+            self.files_mode = b'allow'
+            return b'REQUEST_INSTALL_PACKAGES: ' + result + b'; time=1s'
+        if command.startswith('am start -W -a android.intent.action.VIEW'):
+            self.assertEqual(command, 'am start -W -a android.intent.action.VIEW '
+                             '-n com.android.documentsui/.files.FilesActivity '
+                             '-t vnd.android.document/directory '
+                             '-d content://com.android.externalstorage.documents/document/primary%3ADownload')
             return b'Status: ok\n'
         if command.startswith(('am start ', 'am broadcast ', 'am force-stop ', 'input keyevent BACK',
                                'umask ', 'cat >> /sdcard/Download/', 'rm -f /sdcard/Download/')):
@@ -73,11 +87,27 @@ class PackageInstallerTests(unittest.TestCase):
     def test_unresolved_files_does_not_drive_an_unrelated_window(self):
         for result in (b'', b'Error: Activity not started', b'Status: timeout\n',
                        b'Error: component refused\nStatus: ok\n'):
-            with self.subTest(result=result), patch.object(lab, 'shell', return_value=result):
-                with self.assertRaisesRegex(Failure, 'Files launcher'):
-                    lab.open_candidate('synthetic.apk')
+            with (self.subTest(result=result), patch.object(lab, 'shell', return_value=result),
+                  self.assertRaisesRegex(Failure, 'Files launcher')):
+                lab.open_candidate('synthetic.apk')
         self.e.pick.assert_not_called()
         self.e.confirm.assert_not_called()
+
+    def test_virtual_downloads_and_unrelated_views_never_receive_taps(self):
+        for resource in ('com.android.documentsui:id/summary', 'other:id/title', ''):
+            tile = {'text': 'synthetic.apk', 'resource-id': resource}
+            with (self.subTest(resource=resource), patch.object(lab, 'ui', return_value=tile),
+                  self.assertRaisesRegex(Failure, 'file tile')):
+                lab.open_candidate('synthetic.apk')
+        self.e.tap.assert_not_called()
+
+    def test_install_source_requires_denial_for_documentsui_before_toggle(self):
+        self.e.ui.return_value = {'text': 'SETTINGS'}
+        for mode in (b'default', b'allow', b'ignore', b'deny-other'):
+            self.files_mode = mode
+            with self.subTest(mode=mode), self.assertRaisesRegex(Failure, 'Files app-op'):
+                lab.allow_files_if_needed()
+        self.e.tap.assert_not_called()
 
     def test_preview_8_to_9_cancel_restart_retry(self):
         lab.run(self.args)

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Cancel, then accept a signed preview upgrade through AOSP Files and PackageInstaller.
 
 python3 -IB scripts/test-android-package-installer.py --disposable --preview 9
@@ -11,14 +10,13 @@ the entire AVD on any exit. No network, VPN, private storage or updater cache.
 """
 import argparse
 import hashlib
-from pathlib import Path
 import re
 import runpy
 import secrets
 import subprocess
 import zipfile
 import zlib
-
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PREP = runpy.run_path(str(HERE / 'test-android-prepare-ci.py'))
@@ -70,15 +68,18 @@ def check_profiles(code, digest):
 
 
 def open_candidate(name):
-    # A package-only MAIN intent can be unresolved on the stock image even
-    # though am exits successfully. Use its exported launcher alias. Still
-    # require the actual Downloads list and file tile in DocumentsUI.
-    result = shell(f'am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER '
-                   f'-n {FILES}/.LauncherActivity', timeout=45)
+    # AOSP delegates APKs from its virtual Downloads root to DownloadManager.
+    # Its shared UID can map to Sounds or MTP Host. Browse the physical
+    # directory in Files so DocumentsUI itself requests the update.
+    result = shell(f'am start -W -a android.intent.action.VIEW -n {FILES}/.files.FilesActivity '
+                   '-t vnd.android.document/directory '
+                   '-d content://com.android.externalstorage.documents/document/primary%3ADownload',
+                   timeout=45)
     require(b'Status: ok' in result.splitlines() and b'Error:' not in result,
             'AOSP Files launcher did not start')
-    print('Opened AOSP Files, locating the staged APK in Downloads', flush=True)
-    REFRESH['SUB']['pick_file'](name)
+    tile = ui(name, 'Download', 'Files in Download', system=True, package=FILES, unique=True, timeout=45)
+    require(tile.get('resource-id') == 'android:id/title', 'Expected a Files file tile')
+    tap(tile)
     print('Selected APK in AOSP Files, waiting for system consent', flush=True)
 
 
@@ -94,10 +95,12 @@ def allow_files_if_needed():
         switch = PREP['system_ui']('com.android.settings', 'Allow from this source', 'Files')
     except PREP['LAB']['Failure']:
         raise LAB['Failure']('Could not confirm Files as the installation source. Permission unchanged.') from None
+    app_op = f'cmd appops get {FILES} REQUEST_INSTALL_PACKAGES'
+    require(shell(app_op).startswith(b'REQUEST_INSTALL_PACKAGES: deny;'),
+            'Files app-op does not confirm the blocked install. Permission unchanged.')
     tap(switch)
     PREP['LOCK']['wait_until'](
-        lambda: b'REQUEST_INSTALL_PACKAGES: allow' in shell(
-            f'cmd appops get {FILES} REQUEST_INSTALL_PACKAGES'),
+        lambda: shell(app_op).startswith(b'REQUEST_INSTALL_PACKAGES: allow;'),
         15, 'Files was not granted install permission')
     shell('input keyevent BACK')
 
