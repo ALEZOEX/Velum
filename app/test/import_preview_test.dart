@@ -14,6 +14,8 @@ const _trojan = 'trojan://synthetic-secret@192.0.2.2:443';
 const _subscription = 'https://sub.invalid/hidden-path?key=synthetic-secret';
 
 class _Client extends Fake implements VelumClient {
+  @override
+  final subscriptions = <Subscription>[];
   _Client({this.androidVpn = false});
   @override
   final bool androidVpn;

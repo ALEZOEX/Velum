@@ -9,6 +9,8 @@ import 'package:velum/mobile_qr_import.dart';
 
 class _Client extends Fake implements VelumClient {
   @override
+  final subscriptions = <Subscription>[];
+  @override
   bool get androidVpn => true;
   final imports = <String>[];
   bool fail = false;

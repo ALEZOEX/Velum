@@ -13,6 +13,8 @@ class _Client extends Fake implements VelumClient {
   @override
   bool get androidVpn => true;
   @override
+  final subscriptions = <Subscription>[];
+  @override
   final profiles = <Profile>[];
   @override
   String get lastImportSummary => '';
@@ -63,6 +65,30 @@ Future<_Client> _preview(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('reimport shows saved Xray and sends an explicit opt-out', (
+    tester,
+  ) async {
+    final client = await _preview(tester);
+    client.subscriptions.add(
+      Subscription(
+        id: 'sub-${stableId(_other)}',
+        url: _other,
+        title: 'Saved',
+        fullXray: true,
+      ),
+    );
+    await tester.enterText(_input, '  $_other  ');
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isTrue,
+    );
+    await _tap(tester, _label);
+    await _tap(tester, 'Добавить провайдера');
+    expect(client.imports.single.$3, isFalse);
+  });
+
+
   testWidgets(
     'primary action stays in view on a compact phone without scrolling',
     (tester) async {
