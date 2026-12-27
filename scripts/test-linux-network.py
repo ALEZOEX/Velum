@@ -139,8 +139,11 @@ class Origin(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
     def do_GET(self):
-        if getattr(self.server, 'receipts', None):
-            with self.server.receipts.open('a') as log:
+        receipts = getattr(self.server, 'receipts', None)
+        if self.path.startswith('/route/'):
+            receipts = getattr(self.server, 'route_receipts', receipts)
+        if receipts:
+            with receipts.open('a') as log:
                 print(self.path, file=log)
         data = json.dumps({'peer': self.client_address[0], 'path': self.path}).encode()
         self.send_response(200)
@@ -685,11 +688,81 @@ def check_game_outage(policy, tcp, *, extended=False):
                 run('nft', 'delete', 'table', *table)
 
 
+def check_profile_sources(api, baseline, tcp, udp):
+    require_isolation(is_peer=False)
+    # The daemon receives the source as metadata. The client supplies each
+    # provider's rules explicitly, even when both lists contain the same URI.
+    uri = 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost'
+    profile = hashlib.sha256(uri.encode()).hexdigest()[:16]
+    hosts = ('one.fixture.test', 'two.fixture.test', 'three.fixture.test', 'four.fixture.test')
+
+    def request(source, actions, stun, datagram):
+        rules = [{'type': 'domainExact', 'value': name, 'action': action}
+                 for name, action in zip(hosts, actions)]
+        rules.extend([{'type': 'protocol', 'value': 'stun', 'action': stun},
+                      {'type': 'protocol', 'value': 'udp', 'action': datagram}])
+        return {'uri': uri, 'profileSource': source, 'settings': {'routeMode': 'rules', 'rules': rules}}
+
+    first = request('0123456789abcdef', ('direct', 'proxy', 'block', 'direct'), 'direct', 'proxy')
+    second = request('fedcba9876543210', ('proxy', 'direct', 'direct', 'block'), 'block', 'direct')
+
+    def verify(reply, active):
+        for status in (reply, api('status')):
+            assert status['state'] == 'running' and status['mode'] == 'tun', status
+            assert status['activeProfile'] == profile and status['activeSource'] == active['profileSource'], status
+        for proxy, direct in [('198.19.0.2', '198.18.0.1'), ('fd00:19::2', 'fd00:18::1')]:
+            peers = (direct, proxy, None, direct) if active is first else (proxy, direct, direct, None)
+            for host, peer in zip(hosts, peers):
+                tcp(peer, proxy, host)
+            udp(proxy if active is first else direct, address=proxy)
+            udp(direct if active is first else None, stun=True, address=proxy)
+
+    drops = reverse_path_drops()
+    verify(api('connect', first), first)
+    current = api('connect', second)
+    verify(current, second)
+
+    # A rejected switch back must preserve an established proxied request
+    # stream as well as policy for new connections in both address families.
+    routes = routing_snapshot()
+    tun = socket.if_nametoindex('velum0')
+    with contextlib.closing(http.client.HTTPConnection('198.19.0.2', 8080, timeout=5)) as stream:
+        stream.connect()
+        original = stream.sock
+
+        def probe(path):
+            stream.request('GET', path, headers={'Host': hosts[0]})
+            with stream.getresponse() as response:
+                assert response.status == 200 and json.load(response) == {'peer': '198.19.0.2', 'path': path}
+            assert stream.sock is original, 'Rejected source switch replaced a live TCP stream'
+
+        probe('/before-rejection')
+        bad_rule = {'type': 'cidr', 'value': '198.19.0.2/99', 'action': 'direct'}
+        for label, candidate in [
+            ('settings', dict(first, settings={'routeMode': 'rules', 'rules': [bad_rule]})),
+            ('source', dict(first, profileSource=first['profileSource'].upper())),
+        ]:
+            reply = api('connect', candidate, 400)
+            assert reply['error'] and reply['connectedAt'] == current['connectedAt'], reply
+            probe('/after-invalid-' + label)
+            assert socket.if_nametoindex('velum0') == tun
+            assert routing_snapshot() == routes, 'Rejected source switch changed routes or policy rules'
+            verify(reply, second)
+
+    for status in (api('disconnect', {}), api('status')):
+        assert status['state'] == 'disconnected' and status['activeSource'] == '', status
+    wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
+    assert routing_snapshot() == baseline, 'Source switch left stale routes or policy rules'
+    assert reverse_path_drops() == drops, 'Source switch lost a return packet'
+    print('PASS same URI, different sources: TCP/UDP IPv4/IPv6 rules and rejected replacements', flush=True)
+
+
 def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *,
                             example_profiles=False, geo_snapshots=None):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
     blocked = []
+    blocked_http = []
 
     @contextlib.contextmanager
     def policy(label, *rules, settings=None):
@@ -714,7 +787,10 @@ def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api
     def tcp(expected, address=target, host='fixture.test'):
         conn = http.client.HTTPConnection(address, 8080, timeout=4)
         try:
-            conn.request('GET', '/route', headers={'Host': host})
+            path = '/route/' + secrets.token_hex(12)
+            if expected is None:
+                blocked_http.append(path)
+            conn.request('GET', path, headers={'Host': host})
             proof = json.load(conn.getresponse())
             if host in ('store.epicgames.com', 'epicgames-download1.akamaized.net'):
                 groups = api('routes')['entries']
@@ -748,6 +824,8 @@ def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api
 
     if geo_snapshots:
         check_geo_revisions(api, geo_snapshots, policy, tcp, udp, target, direct)
+
+    check_profile_sources(api, baseline, tcp, udp)
 
     # Mirror RoutePreset.expand, switching on one live server. Verify source
     # addresses reported by both recipients instead of trusting 'running'.
@@ -878,6 +956,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 
     received = (folder / 'udp.log').read_text().splitlines()
     assert not set(blocked).intersection(received), 'Rejected UDP reached the server'
+    received_http = (folder / 'route-http.log').read_text().splitlines()
+    assert not set(blocked_http).intersection(received_http), 'Rejected HTTP reached the server'
 
 
 def sni_handshake_server(folder):
@@ -917,6 +997,7 @@ def peer(folder):
         targets = ['198.19.0.2', '198.20.0.2', *geo_targets]
         for cls, address in [(http.server.ThreadingHTTPServer, (ip, 8080)) for ip in targets] + [(IPv6Server, (ip, 8080)) for ip in ['fd00:19::2', 'fd00:20::2']]:
             server = cls(address, Origin)
+            server.route_receipts = folder / 'route-http.log'
             if observe_sni:
                 server.receipts = folder / 'origin.log'
             servers.append(server)
