@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Exercise an unsigned candidate offline. Only these tests accept the two
+// Exercise an unsigned candidate offline. These tests cover the two
 // reviewed permutations. Neither the catalog nor its history is modified.
 func TestGeoCandidateUpgrade(t *testing.T) {
 	dir := os.Getenv("VELUM_GEO_SNAPSHOTS")
@@ -27,16 +27,7 @@ func TestGeoCandidateUpgrade(t *testing.T) {
 	}
 	defer root.Close()
 
-	if len(candidateCatalog) != len(catalog) {
-		t.Fatal("incomplete candidate catalog")
-	}
-	for i, next := range candidateCatalog {
-		if next.ID != catalog[i].ID {
-			t.Fatalf("expected %s, got %s", catalog[i].ID, next.ID)
-		}
-	}
-
-	checkGeoCandidateUpgrade(t, candidateCatalog[:], func(t *testing.T, pin source) http.RoundTripper {
+	checkGeoCandidateUpgrade(t, reviewedCatalog[:], func(t *testing.T, pin source) http.RoundTripper {
 		body, err := readSnapshot(root, pin)
 		if err != nil {
 			t.Fatal(err)
@@ -51,7 +42,7 @@ func checkGeoCandidateUpgrade(t *testing.T, targets []source, download func(*tes
 	for _, next := range targets {
 		t.Run(next.ID, func(t *testing.T) {
 			old, ok := lookup(next.ID)
-			if !ok || old.Version != base || next.Version != candidateVersion || !next.validPin() || next.probe != old.probe {
+			if !ok || old.Version != base || next.Version != ReviewedVersion || !next.validPin() || next.probe != old.probe {
 				t.Fatal("invalid snapshot pair")
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
@@ -76,6 +67,11 @@ func checkGeoCandidateUpgrade(t *testing.T, targets []source, download func(*tes
 			if _, err := next.parse(body); err != nil {
 				t.Fatal("parse candidate", err)
 			}
+			if next.SHA256 != old.SHA256 {
+				if _, err := s.LoadRevision(ctx, next.ID, ReviewedVersion); err != ErrNotInstalled {
+					t.Fatalf("unexpected fallback to original snapshot: %v", err)
+				}
+			}
 			if !slices.Equal(old.regex, next.regex) {
 				wrong := next
 				wrong.regex = old.regex
@@ -85,7 +81,12 @@ func checkGeoCandidateUpgrade(t *testing.T, targets []source, download func(*tes
 			}
 			targets, previous := []source{next}, history{next.ID: {old}}
 			corrupt := slices.Clone(body)
-			corrupt[1] ^= 1
+			// A parseable whitespace change must fail even at the right size.
+			i := slices.Index(corrupt, '\n')
+			if i < 0 {
+				t.Fatal("missing whitespace")
+			}
+			corrupt[i] = '\t'
 			if next.SHA256 == old.SHA256 {
 				// Reject corruption in an empty cache. A preinstalled identical
 				// file must instead be reused without network or duplicate history.
@@ -127,6 +128,10 @@ func checkGeoCandidateUpgrade(t *testing.T, targets []source, download func(*tes
 			after, entry, err := reopened.active(ctx, next, old)
 			if err != nil || entry != next.Entry {
 				t.Fatalf("restart: %+v, %v", entry, err)
+			}
+			selected, err := reopened.LoadRevision(ctx, next.ID, ReviewedVersion)
+			if err != nil || !reflect.DeepEqual(selected, after) {
+				t.Fatalf("explicit selection: %v", err)
 			}
 			data, err = reopened.manage(ctx, next.ID, targets, previous)
 			if err != nil || report(t, data) != want {

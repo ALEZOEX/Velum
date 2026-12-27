@@ -11,7 +11,7 @@ import (
 // fetched again during installation after a deliberately corrupted replay.
 func TestLiveGeoCandidateUpgrade(t *testing.T) {
 	var pins []source
-	for _, pin := range candidateCatalog {
+	for _, pin := range reviewedCatalog {
 		if pin.ID == "geosite:epicgames" || pin.ID == "geosite:google-play" {
 			pins = append(pins, pin)
 		}

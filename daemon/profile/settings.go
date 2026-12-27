@@ -26,18 +26,19 @@ type RouteRule struct {
 	Value  string `json:"value"`
 }
 type ConnectionSettings struct {
-	sets      map[string]geodata.Set
-	Mode      string      `json:"mode,omitempty"`
-	MTU       int         `json:"mtu,omitempty"`
-	IPv6      *bool       `json:"ipv6,omitempty"`
-	DNS       string      `json:"dns,omitempty"`
-	DirectDNS string      `json:"directDns,omitempty"`
-	RouteMode string      `json:"routeMode,omitempty"`
-	Rules     []RouteRule `json:"rules,omitempty"`
-	Fragment  bool        `json:"fragment,omitempty"`
-	Reconnect bool        `json:"reconnect,omitempty"`
-	ProxyPort int         `json:"proxyPort,omitempty"`
-	Interface string      `json:"interface,omitempty"`
+	sets        map[string]geodata.Set
+	Mode        string      `json:"mode,omitempty"`
+	MTU         int         `json:"mtu,omitempty"`
+	IPv6        *bool       `json:"ipv6,omitempty"`
+	DNS         string      `json:"dns,omitempty"`
+	DirectDNS   string      `json:"directDns,omitempty"`
+	GeoRevision string      `json:"geoRevision,omitempty"`
+	RouteMode   string      `json:"routeMode,omitempty"`
+	Rules       []RouteRule `json:"rules,omitempty"`
+	Fragment    bool        `json:"fragment,omitempty"`
+	Reconnect   bool        `json:"reconnect,omitempty"`
+	ProxyPort   int         `json:"proxyPort,omitempty"`
+	Interface   string      `json:"interface,omitempty"`
 }
 
 func (s ConnectionSettings) Validate(tunAllowed bool) error {
@@ -55,6 +56,9 @@ func (s ConnectionSettings) Validate(tunAllowed bool) error {
 	}
 	if s.RouteMode != "" && s.RouteMode != "global" && s.RouteMode != "rules" {
 		return errors.New("Неизвестный режим маршрутизации")
+	}
+	if !geodata.ValidRevision(s.GeoRevision) {
+		return errors.New("Неизвестная версия геобаз")
 	}
 	if len(s.Rules) > 500 {
 		return errors.New("Не более 500 правил")

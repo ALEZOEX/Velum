@@ -45,7 +45,7 @@ func (s *ConnectionSettings) LoadGeo(ctx context.Context, dir string) error {
 			}
 			sets = make(map[string]geodata.Set)
 		}
-		set, err := store.Load(ctx, id)
+		set, err := store.LoadRevision(ctx, id, s.GeoRevision)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()

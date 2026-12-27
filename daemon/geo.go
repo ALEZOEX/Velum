@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,13 +29,23 @@ func geoDirectory(mode, scratch string) string {
 
 // Called after the bearer check. A read may verify files, never fetch them.
 func (s *service) handleGeo(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ID string `json:"id"`
-	}
+	var id, revision string
 	switch r.Method {
 	case http.MethodGet:
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || (len(query) != 0 && (len(query) != 1 || len(query["revision"]) != 1)) {
+			geoError(w, 400, "Некорректная версия геобаз")
+			return
+		}
+		revision = query.Get("revision")
 	case http.MethodPost:
-		if decodeBody(w, r, &req) != nil || req.ID == "" {
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, geodata.MaxManageRequest))
+		if err != nil || r.URL.RawQuery != "" {
+			geoError(w, 400, "Некорректный запрос обновления базы")
+			return
+		}
+		id, revision, err = geodata.DecodeManageRequest(raw)
+		if err != nil || id == "" {
 			geoError(w, 400, "Укажите идентификатор базы")
 			return
 		}
@@ -43,7 +54,7 @@ func (s *service) handleGeo(w http.ResponseWriter, r *http.Request) {
 		geoError(w, 405, "Недопустимый метод")
 		return
 	}
-	body, err := geodata.Manage(r.Context(), s.geoDir, req.ID)
+	body, err := geodata.ManageRevision(r.Context(), s.geoDir, id, revision)
 	writeGeoResult(w, body, err, "Не удалось обновить базу. Проверьте подключение и повторите попытку")
 }
 
