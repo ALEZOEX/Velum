@@ -85,6 +85,12 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
     );
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!current) mask();
+  }
+
   void checkSource() {
     if (!available) expired = true;
     if (expired || (editing && !canEdit)) {
