@@ -498,6 +498,9 @@ class VelumClient extends ChangeNotifier {
   bool? _pendingProxyPreference;
   bool? _vpnRequested;
   String? _pendingAndroidProfile;
+  // Android hashes only the URI. Different feeds can share that URI while
+  // authorizing different routes. A null source denotes a personal profile.
+  ({String fingerprint, String? source, bool known})? _androidOwner;
   bool _recoveryPending = true;
   String? _lastProxyAttempt;
   String _proxyError = '';
@@ -558,7 +561,55 @@ class VelumClient extends ChangeNotifier {
   bool get activeProfileMismatch =>
       (running || connecting) &&
       activeProfile.isNotEmpty &&
-      (profiles.isEmpty || profiles[selected].fingerprint != activeProfile);
+      (profiles.isEmpty || !_matchesActive(profiles[selected]));
+
+  bool _matchesActive(Profile profile) {
+    final owner = _androidOwner;
+    return profile.fingerprint == activeProfile &&
+        (owner == null ||
+            owner.known && profile.subscriptionId == owner.source);
+  }
+
+  bool isActiveSubscription(String id) {
+    if (!running && !connecting) return false;
+    final owner = _androidOwner;
+    if (owner == null) {
+      return profiles.elementAtOrNull(selected)?.subscriptionId == id;
+    }
+    if (owner.known) return owner.source == id;
+    return profiles.any(
+      (p) => p.subscriptionId == id && p.fingerprint == owner.fingerprint,
+    );
+  }
+
+  void _trackAndroidOwner(Profile? accepted) {
+    if (!androidVpn) return;
+    if (state == 'disconnected' || state == 'error') {
+      _androidOwner = null;
+      return;
+    }
+    if ((!running && !connecting) || activeProfile.isEmpty) return;
+    if (accepted != null && accepted.fingerprint == activeProfile) {
+      _androidOwner = (
+        fingerprint: activeProfile,
+        source: accepted.subscriptionId,
+        known: true,
+      );
+      return;
+    }
+    if (_androidOwner?.fingerprint == activeProfile) return;
+    // On a cold start an ambiguous hash cannot prove which policy is live.
+    final sources = {
+      for (final p in profiles)
+        if (p.fingerprint == activeProfile) p.subscriptionId,
+    };
+    _androidOwner = (
+      fingerprint: activeProfile,
+      source: sources.length == 1 ? sources.single : null,
+      known: sources.length == 1,
+    );
+  }
+
   int indexOf(Profile profile) => profiles.indexWhere(
     (p) => p.id == profile.id && p.subscriptionId == profile.subscriptionId,
   );
@@ -582,7 +633,16 @@ class VelumClient extends ChangeNotifier {
         if (bytes.length > 4 * maxImportBytes) {
           throw const FormatException('Файл профилей слишком большой.');
         }
-        final document = _validatedDocument(jsonDecode(utf8.decode(bytes)));
+        final raw = jsonDecode(utf8.decode(bytes));
+        final document = _validatedDocument(raw);
+        final savedOwner = androidVpn ? raw['androidOwner'] : null;
+        if (savedOwner case {
+          'fingerprint': final String fingerprint,
+          'source': final String? source,
+          'known': final bool known,
+        }) {
+          _androidOwner = (fingerprint: fingerprint, source: source, known: known);
+        }
         _applyDocument(document);
         if (document['migrated'] == true) {
           final original = File('${directory.path}/profiles.v1.backup.json');
@@ -1624,6 +1684,9 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> removeSubscription(String id) async => _mutate(() {
+    if (androidVpn && isActiveSubscription(id)) {
+      throw const FormatException('Сначала отключите VPN.');
+    }
     subscriptions.removeWhere((s) => s.id == id);
     final chosen = profiles.isEmpty ? null : profiles[selected].id;
     profiles.removeWhere((p) => p.subscriptionId == id);
@@ -2067,7 +2130,16 @@ class VelumClient extends ChangeNotifier {
     await _prepareDirectory();
     final tmp = File('${_file.path}.${Random.secure().nextInt(1 << 32)}.tmp');
     try {
-      final bytes = utf8.encode(jsonEncode(document ?? _document()));
+      final local = document ?? _document();
+      // Attach only to an existing local write, never to a portable backup.
+      if (_androidOwner case final owner?) {
+        local['androidOwner'] = {
+          'fingerprint': owner.fingerprint,
+          'source': owner.source,
+          'known': owner.known,
+        };
+      }
+      final bytes = utf8.encode(jsonEncode(local));
       if (bytes.length > 4 * maxImportBytes) {
         throw const FormatException(
           'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.',
@@ -2698,14 +2770,14 @@ class VelumClient extends ChangeNotifier {
 
   // The service can outlive the UI or a subscription update.
   Future<void> _restoreActiveProfile() async {
-    final index = profiles.indexWhere((p) => p.fingerprint == activeProfile);
+    final index = profiles.indexWhere(_matchesActive);
     if (index < 0) return;
     try {
       await select(index);
     } catch (_) {
       if ((running || connecting) &&
           index < profiles.length &&
-          profiles[index].fingerprint == activeProfile) {
+          _matchesActive(profiles[index])) {
         selected = index;
         message = 'Не удалось сохранить выбор активного сервера.';
       }
@@ -2714,7 +2786,7 @@ class VelumClient extends ChangeNotifier {
 
   void _markOffline() => _apply({...status, 'state': 'offline'});
 
-  void _apply(Map<String, dynamic> data) {
+  void _apply(Map<String, dynamic> data, {Profile? accepted}) {
     if (_closing) return;
     _daemonRevision++;
     // Keep diagnostics across ordinary polls. Count every transition so a
@@ -2745,6 +2817,7 @@ class VelumClient extends ChangeNotifier {
     }
     status = data;
     state = data['state'] as String? ?? 'offline';
+    _trackAndroidOwner(accepted);
     mode = data['mode'] as String? ?? '';
     message = _storageError.isNotEmpty
         ? _storageError
@@ -3141,7 +3214,10 @@ class VelumClient extends ChangeNotifier {
         if (revision != _connectionRevision) return;
         // A request can start while the replacement command is in flight.
         _routeRevision++;
-        _apply(data);
+        _apply(
+          data,
+          accepted: (data['error'] as String? ?? '').isEmpty ? target : null,
+        );
         if (policy != null) {
           if (_closing ||
               (!running && !_androidRouteRetry) ||
@@ -3167,6 +3243,22 @@ class VelumClient extends ChangeNotifier {
           } catch (_) {
             throw const FormatException(
               'Правила применены, но не сохранены. Перед следующим подключением проверьте профиль.',
+            );
+          }
+        }
+        // An initial connect has no selection write. Persist its owner even
+        // when a previous session used this URI under a different source.
+        if (androidVpn &&
+            target != null &&
+            candidate == null &&
+            policy == null &&
+            (running || _androidRouteRetry) &&
+            _matchesActive(target)) {
+          try {
+            await _queueWrite(() => _save());
+          } catch (_) {
+            throw const FormatException(
+              'VPN подключён. Не удалось сохранить источник сервера.',
             );
           }
         }
