@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile.dart';
 
@@ -13,12 +14,12 @@ class _NoStorage extends Fake implements Directory {
 }
 
 class _Client extends VelumClient {
-  _Client(List<String> calls)
+  _Client(List<String> calls, {Map<String, dynamic> Function()? status})
     : super.android(
         directory: _NoStorage(),
         request: (method, body) async {
           calls.add(method);
-          return {'state': 'running'};
+          return status?.call() ?? {'state': 'running'};
         },
       );
 
@@ -31,6 +32,61 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  testWidgets(
+    'status ticks update the page without recreating the app or navigation',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final calls = <String>[];
+      var running = true;
+      final client = _Client(
+        calls,
+        status: () => {
+          'state': running ? 'running' : 'disconnected',
+          'uptimeSeconds': (calls.length - 1) * 3,
+        },
+      );
+      await client.initialize();
+      await tester.pumpWidget(MobileApp(client: client));
+      final app = find.byType(MaterialApp);
+      final navigation = find.byType(NavigationBar);
+      final backdrop = find.byType(ArenaBackdrop);
+      final original = tester.widget<MaterialApp>(app);
+      final apps = Set<Widget>.identity()..add(original);
+      final bars = Set<Widget>.identity()..add(tester.widget(navigation));
+      for (var tick = 1; tick <= 10; tick++) {
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pump();
+        expect(
+          find.text('00:00:${(tick * 3).toString().padLeft(2, '0')}'),
+          findsOneWidget,
+        );
+        apps.add(tester.widget(app));
+        bars.add(tester.widget(navigation));
+      }
+      expect(calls, List.filled(11, 'status'));
+      expect((apps.length, bars.length), (1, 1));
+      expect(tester.widget<ArenaBackdrop>(backdrop).connected, isTrue);
+
+      running = false;
+      client.settings['patternIntensity'] = 35;
+      await client.refresh();
+      await tester.pumpAndSettle();
+      expect(tester.widget<ArenaBackdrop>(backdrop).connected, isFalse);
+      expect(tester.widget<ArenaBackdrop>(backdrop).intensity, 35);
+      expect(tester.widget(app), same(original));
+
+      client.settings['themeId'] = 'cyber-orchid';
+      await client.refresh();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<MaterialApp>(app).theme!.colorScheme.primary,
+        const Color(0xff80ff72),
+      );
+      await tester.pumpWidget(const SizedBox());
+      client.dispose();
+    },
+  );
+
   testWidgets('only periodic Android status pauses while hidden', (
     tester,
   ) async {
