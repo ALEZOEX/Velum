@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'app_version.dart';
 import 'backup_file.dart';
 import 'client.dart';
+import 'desktop_subscription_refresh.dart';
 import 'mobile.dart';
 import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
@@ -1477,11 +1478,16 @@ class _HomeState extends State<Home> {
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: locked
+                  onPressed: locked ||
+                          client.updatingSubscriptions.contains(s.id)
                       ? null
                       : () => action(
-                          () => client.updateSubscription(s.id),
-                          success: 'Подписка обновлена',
+                          () => refreshDesktopSubscription(
+                            context,
+                            client,
+                            s,
+                            stillVisible: () => page == 2,
+                          ),
                         ),
                   icon: const Icon(Icons.sync, size: 18),
                   label: const Text('Обновить'),
