@@ -268,6 +268,65 @@ class Recovery(unittest.TestCase):
             lab.recover('normal', (b'123', ('101', 'tun0')), confirmation=(19007, (BOOT_ID, self.uid)))
         self.assertEqual(len(self.taps), 1)
 
+    def test_only_confirmed_timeout_with_no_session_is_eligible_for_reopen(self):
+        with self.assertRaisesRegex(Failure, 'Reopen requires Close app mode'):
+            lab.run(Namespace(disposable=True, interval=65, sigkill=False, ndk=None,
+                              acknowledge_crash_dialog=False, probe_reopen=True))
+        tunnels = Mock(side_effect=[[b'tun0'], []])
+        links = Mock(side_effect=[{'VPN': '101'}, {}])
+        with patch.object(lab, 'acknowledge_dialog') as confirm, \
+                patch.object(lab, 'process', side_effect=[b'123', b'']), \
+                patch.object(lab.time, 'monotonic', side_effect=[0, 1, 91]), \
+                patch.dict(lab.LAB, uplinks=links, tunnels=tunnels), \
+                patch.object(lab, 'crash_dialog', side_effect=[('velum-close', (20, 40)), ('unmatched', None)]), \
+                self.assertRaisesRegex(lab.ClosedVPN, 'process=absent.*tapSent=True'):
+            lab.recover('normal', (b'123', ('101', 'tun0')), confirmation=(19007, (BOOT_ID, self.uid)))
+        confirm.assert_called_once()
+
+    def test_reopening_after_close_never_makes_the_restart_pass(self):
+        self.wait_for_dialog = True
+        self.dialogs = iter([HOME])
+        previous = (b'124', ('102', 'tun0'))
+        with patch.object(lab, 'recover', side_effect=[None, lab.ClosedVPN('deadline')]), \
+                patch.object(lab, 'probe_reopen') as reopen, \
+                self.assertRaisesRegex(lab.ClosedVPN, 'deadline'):
+            lab.exercise(self.server, self.kind, 19007, 65, acknowledge=True, reopen=True)
+        reopen.assert_called_once_with(self.server, self.kind, 19007, (BOOT_ID, self.uid), previous)
+        self.assertNotIn('PASS normal crash 2', self.log.getvalue())
+
+    def test_reopen_only_taps_disconnected_saved_profile_and_checks_traffic(self):
+        self.pid = ''
+        self.network = 102
+        calls = []
+
+        def commands(command, **kwargs):
+            if command.startswith('am start '):
+                self.assertEqual(self.pid, '')
+                self.pid = 124
+                return b''
+            return self.shell(command, **kwargs)
+
+        prior = (b'123', ('101', 'tun0'))
+        with patch.object(lab, 'shell', side_effect=commands), \
+                patch.object(lab, 'ui', return_value='connect') as ui, \
+                patch.object(lab, 'tap', side_effect=calls.append), \
+                patch.dict(lab.LAB, tunnels=list, uplinks=lambda: {'WIFI': '100'}, active=Mock()):
+            lab.probe_reopen(self.server, self.kind, 19007, (BOOT_ID, self.uid), prior)
+        ui.assert_called_once_with('Подключить VPN', 'VPN выключен', 'VelumLab', unique=True, timeout=45)
+        self.assertEqual(calls, ['connect'])
+        self.assertEqual([x for x, _ in self.probes], [lab.LAB['IPV4'], lab.LAB['IPV6']])
+        self.assertIn('OBSERVED manual reconnect', self.log.getvalue())
+
+    def test_reopen_refuses_guest_or_session_change(self):
+        for pid, boot in [(123, BOOT_ID), ('', b'other')]:
+            self.pid = pid
+            with patch.dict(lab.LAB, tunnels=list, uplinks=lambda: {'WIFI': '100'}), \
+                    patch.object(lab, 'tap') as tap:
+                lab.probe_reopen(self.server, self.kind, 19007, (boot, self.uid), (b'123', ('101', 'tun0')))
+                tap.assert_not_called()
+        self.assertFalse(any(c.startswith('am start ') for c in self.commands))
+        self.assertIn('UNVERIFIED manual reconnect', self.log.getvalue())
+
     def test_sigkill_rechecks_local_avd_and_replacement_before_second_signal(self):
         for self.kind in lab.POLICIES:
             with self.subTest(self.kind):
@@ -336,7 +395,8 @@ class Recovery(unittest.TestCase):
         self.assertNotIn('PASS', self.log.getvalue())
 
     def test_fresh_guest_and_certificate_required_before_install(self):
-        args = Namespace(disposable=True, interval=0, sigkill=False, ndk=None, acknowledge_crash_dialog=False)
+        args = Namespace(disposable=True, interval=0, sigkill=False, ndk=None,
+                         acknowledge_crash_dialog=False, probe_reopen=False)
         with patch.dict(lab.PREP, guard=Mock(side_effect=Failure('guard'))) as prep, \
                 patch.dict(lab.SIGNED, candidate=Mock(side_effect=Failure('signer'))) as signed:
             with self.assertRaisesRegex(Failure, 'guard'):

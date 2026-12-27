@@ -45,6 +45,10 @@ class StalledVPN(LAB['Failure']):
     """The original process and VPN are still behind Android's crash dialog."""
 
 
+class ClosedVPN(LAB['Failure']):
+    """Close app was confirmed but the process and tunnel did not restart."""
+
+
 # Open the pidfd BEFORE reading procfs. If the task disappears during
 # validation, the descriptor cannot be redirected to a recycled PID.
 KILL_SOURCE = r"""
@@ -290,6 +294,29 @@ def probe_stalled(server, policy, code, original, previous):
     print('OBSERVED original VPN served fresh IPv4+IPv6 HTTP during crash dialog, no restart', flush=True)
 
 
+def probe_reopen(server, policy, code, original, previous):
+    """Check a user's next step separately, after the restart has already failed."""
+    def idle():
+        links = LAB['uplinks']()
+        return bool({'WIFI', 'MOBILE'} & links.keys()) and 'VPN' not in links and not LAB['tunnels']()
+
+    try:
+        require(guest(policy, code) == original and idle() and not process(), 'Unexpected session')
+        shell('am start -W -n app.velum/.MainActivity', timeout=45)
+        connect = ui('Подключить VPN', 'VPN выключен', 'VelumLab', unique=True, timeout=45)
+        pid = process()
+        require(pid and pid != previous[0] and guest(policy, code) == original and idle(),
+                'Unexpected state before manual reconnect')
+        tap(connect)
+        LAB['active']('VelumLab')
+        current = traffic(server, original[1], previous)
+        require(current[0] == pid and guest(policy, code) == original, 'Changed session after reconnect')
+    except LAB_ERRORS + (OSError, ValueError, subprocess.SubprocessError):
+        print('UNVERIFIED manual reconnect after Close app', flush=True)
+        return
+    print('OBSERVED manual reconnect using saved profile, new VPN and fresh IPv4+IPv6 HTTP', flush=True)
+
+
 def recover(policy, previous, seconds=90, *, confirmation=None):
     started = time.monotonic()
     last = None
@@ -313,6 +340,8 @@ def recover(policy, previous, seconds=90, *, confirmation=None):
             stalled = (not confirmation and pid == previous[0] and count == 1
                        and network == previous[1][0] and state == 'velum-close')
             failure = StalledVPN if stalled else LAB['Failure']
+            if tap_sent and not pid and count == 0 and not network and state == 'unmatched':
+                failure = ClosedVPN
             raise failure(f'{reason}. process={status} systemDialog={state} tapSent={tap_sent}')
         if confirmation and not tap_sent and pid == previous[0]:
             _, target = crash_dialog()
@@ -338,7 +367,7 @@ def recover(policy, previous, seconds=90, *, confirmation=None):
         time.sleep(1)
 
 
-def exercise(server, policy, code, interval, *, fixture=None, acknowledge=False):
+def exercise(server, policy, code, interval, *, fixture=None, acknowledge=False, reopen=False):
     mode = 'SIGKILL' if fixture else 'crash'
     original = guest(policy, code)
     uid = original[1]
@@ -362,6 +391,10 @@ def exercise(server, policy, code, interval, *, fixture=None, acknowledge=False)
             # Even a successful data sample cannot satisfy the restart check.
             probe_stalled(server, policy, code, original, previous)
             raise
+        except ClosedVPN:
+            if confirmation and reopen:
+                probe_reopen(server, policy, code, original, previous)
+            raise
         require(guest(policy, code) == original, 'Guest or UID changed after crash')
         previous = traffic(server, uid, previous)
         require(guest(policy, code) == original, 'Guest or UID changed during probes')
@@ -375,6 +408,7 @@ def run(args):
     require(args.disposable and 0 <= args.interval <= 300, 'Requires --disposable and interval 0..300')
     require(args.sigkill == bool(args.ndk), 'Supply --sigkill and --ndk together')
     require(not (args.sigkill and args.acknowledge_crash_dialog), 'Close app requires am crash')
+    require(not args.probe_reopen or args.acknowledge_crash_dialog, 'Reopen requires Close app mode')
     PREP['guard'](disposable_local=True)
     apk, code = SIGNED['candidate'](args)
     fixture = kill_fixture(args.ndk) if args.sigkill else None
@@ -389,7 +423,7 @@ def run(args):
             print(f'OBSERVED signed versionCode={code} policy={args.policy} interval={args.interval}s',
                   flush=True)
             exercise(server, args.policy, code, args.interval, fixture=fixture,
-                     acknowledge=args.acknowledge_crash_dialog)
+                     acknowledge=args.acknowledge_crash_dialog, reopen=args.probe_reopen)
         finally:
             server.shutdown()
             thread.join()
@@ -400,6 +434,8 @@ if __name__ == '__main__':
     parser.add_argument('--sigkill', action='store_true', help='Use guest su and pidfd SIGKILL (requires --ndk)')
     parser.add_argument('--acknowledge-crash-dialog', action='store_true',
                         help='Require one system Close app confirmation on crash 2 (not autonomous)')
+    parser.add_argument('--probe-reopen', action='store_true',
+                        help='Diagnose manual reconnect after a failed Close app restart, still exiting nonzero')
     parser.add_argument('--ndk', type=Path, help='Trusted local NDK root for --sigkill')
     parser.add_argument('--policy', choices=POLICIES, required=True)
     parser.add_argument('--interval', type=int, default=65, help='Seconds after first recovery (0..300)')
