@@ -20,6 +20,9 @@ NFT_DEBS = {
     'libnftables1': 'c7cbee3dce8452ae5c3c4269f6f52e96b896d36a46ea3c490e0e11e8ff359896',
     'nftables': '2ddfa61baaf3a76e2c499db9e521ba6affb226f85af0b6fef739f346ac5f0c39',
 }
+POLKIT_DEBS = {
+    'pkexec': '04e7b9595d8e96ac6bd64b3f92cce00fdd3ae5546b3adf86d30b1b3b1b801314',
+}
 RESOLVED_DEBS = {
     'systemd-resolved': 'cd8c1bf424def250b2c289859ee4513ddbe8b103b4fa0211dec21fe0d97e5f69',
 }
@@ -57,6 +60,13 @@ DHCP_SCENARIOS = [
 DHCP_LEASES = [
     {'address': f'198.{net}.0.1/24', 'gateway': f'198.{net}.0.2', 'dns': f'198.{net}.0.3'}
     for net in (18, 19)
+]
+POLKIT_SCENARIOS = [
+    'bootstrap-pkexec',
+    'installed-restart-denied-without-agent',
+    'installed-restart-authenticated',
+    'installed-reinstall-authenticated',
+    'installed-uninstall-preserves-user-token',
 ]
 GUARD_SCENARIOS = [
     'wireguard-enable-http-udp-ipv4-ipv6-dns',
@@ -134,6 +144,10 @@ def read_result(log, mode, xray, isolate_time=False):
                 or mode == 'network-manager-dhcp' and result.get('dhcpLeases') != DHCP_LEASES
                 or type(result.get('directDNS')) is not int or result['directDNS'] != 0
                 or any(type(result.get(key)) is not int or result[key] < 2 for key in NM_COUNTERS))
+            or mode == 'polkit-package' and (
+                result.get('passed') != POLKIT_SCENARIOS or result.get('pkexec') != 'real'
+                or result.get('agent') != 'text' or result.get('action') != 'app.velum.service.control'
+                or result.get('deniedExit') != 127 or result.get('invalidTokenStatus') != 401)
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
             or mode == 'unguarded-split' and result.get('passed') != SPLIT_PROBE_SCENARIOS
             or mode in ('resolved-package', 'split-recovery') and not resolver_evidence(result)):
@@ -147,6 +161,9 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--core', type=Path, help='Statically built pinned FD core for TUN recovery')
     mode.add_argument('--gui-package', type=Path, help='Test the GUI controller with a trusted Linux tar.gz and mocked pkexec')
+    mode.add_argument('--polkit-package', type=Path,
+                      help='Exercise real text authentication with a trusted archive and --polkit-debs')
+    parser.add_argument('--polkit-debs', type=Path, help='Directory with pinned Debian 13.8 pkexec.deb')
     mode.add_argument('--guard-package', type=Path, help='Exercise the packaged guard and WireGuard with real systemd')
     parser.add_argument('--nft-debs', type=Path, help='Directory with verified Debian nftables packages for --guard-package')
     parser.add_argument('--resolved-debs', type=Path, help='Run the separate systemd-resolved scenario with --guard-package')
@@ -172,6 +189,8 @@ def main():
         parser.error('--core requires --daemon')
     if not args.core and (args.daemon or args.xray):
         parser.error('Package checks use only binaries from the archive')
+    if bool(args.polkit_debs) != bool(args.polkit_package):
+        parser.error('Use --polkit-package and --polkit-debs together')
     if bool(args.nft_debs) != bool(args.guard_package):
         parser.error('Use --guard-package and --nft-debs together')
     if args.resolved_debs and not args.guard_package:
@@ -186,7 +205,7 @@ def main():
 
     image = args.image.resolve(strict=True)
     probe = ROOT / 'scripts/testdata/linux_gui_vm.dart'
-    package = args.gui_package or args.guard_package
+    package = args.gui_package or args.guard_package or args.polkit_package
     bundle = {'velum-linux-x64.tar.gz': package} if package else {
         'bin/sing-box': args.core,
         'bin/velumd': args.daemon,
@@ -202,6 +221,9 @@ def main():
     inputs = [image, fixture, *bundle.values()]
     if args.gui_package:
         inputs.append(probe)
+    if args.polkit_package:
+        polkit_fixture = ROOT / 'scripts/testdata/linux-polkit.py'
+        inputs.extend([polkit_fixture, args.polkit_debs / 'pkexec.deb'])
     if args.guard_package:
         guard_fixture = ROOT / 'scripts/testdata/linux-guard-recovery.py'
         inputs.extend([guard_fixture, *(args.nft_debs / (key + '.deb') for key in NFT_DEBS)])
@@ -239,15 +261,20 @@ def main():
             if args.isolate_guest_time:
                 (seed / 'isolate-guest-time').touch()
         shutil.copyfile(fixture, seed / 'recovery.py')
+        entry = 'recovery.py'
+        if args.polkit_package:
+            stage_debs(args.polkit_debs, seed / 'polkit-debs', POLKIT_DEBS)
+            entry = 'polkit-qa.py'
+            shutil.copyfile(polkit_fixture, seed / entry)
         (seed / 'meta-data').write_text('instance-id: velum-f2-systemd\nlocal-hostname: velum-f2-disposable\n')
         (seed / 'network-config').write_text('version: 2\nethernets: {}\n')
-        (seed / 'user-data').write_text('''#cloud-config
+        (seed / 'user-data').write_text(f'''#cloud-config
 runcmd:
   - mkdir -p /mnt/velum-f2
   - mount -o ro,nosuid,nodev /dev/sr0 /mnt/velum-f2
   - echo no-host-network > /run/velum-f2-disposable
   - systemctl mask --runtime --now serial-getty@ttyS0.service
-  - sh -c 'env VELUM_DISPOSABLE_VM=1 python3 -I /mnt/velum-f2/recovery.py > /dev/ttyS0 2>&1; echo GUEST_EXIT:$? > /dev/ttyS0'
+  - sh -c 'env VELUM_DISPOSABLE_VM=1 python3 -I /mnt/velum-f2/{entry} > /dev/ttyS0 2>&1; echo GUEST_EXIT:$? > /dev/ttyS0'
   - systemctl poweroff
 ''')
         # Rationalized Rock Ridge gives root-owned, read-only files while retaining execute bits.
@@ -270,6 +297,8 @@ runcmd:
             ], cwd=work, stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=True)
 
     expected = 'guard-package' if args.guard_package else 'gui-package' if args.gui_package else 'tun-recovery'
+    if args.polkit_package:
+        expected = 'polkit-package'
     if args.resolved_debs:
         expected = 'unguarded-split' if args.probe_unguarded_split else 'resolved-package'
         if args.split_recovery:
