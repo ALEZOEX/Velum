@@ -7,6 +7,7 @@ import 'arena_orb.dart';
 class MobileTraffic extends StatefulWidget {
   const MobileTraffic({
     super.key,
+    this.diagnostics = false,
     required this.appOnly,
     required this.bytes,
     required this.uptime,
@@ -14,6 +15,7 @@ class MobileTraffic extends StatefulWidget {
     required this.uploadRate,
   });
 
+  final bool diagnostics;
   final bool appOnly;
   final int bytes;
   final int? uptime;
@@ -29,6 +31,16 @@ typedef _Point = ({int time, int down, int up});
 class _MobileTrafficState extends State<MobileTraffic>
     with WidgetsBindingObserver {
   final history = <_Point>[];
+
+  int minutes = 1;
+  bool expanded = false;
+  Widget? trend;
+
+  void reset() {
+    history.clear();
+    minutes = 1;
+    trend = null;
+  }
 
   @override
   void initState() {
@@ -49,15 +61,17 @@ class _MobileTrafficState extends State<MobileTraffic>
     // before showing rates when Android brings the app back.
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
-      setState(history.clear);
+      setState(reset);
     }
   }
 
   @override
   void didUpdateWidget(MobileTraffic oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.bytes < oldWidget.bytes || widget.appOnly != oldWidget.appOnly) {
-      history.clear();
+    if (widget.bytes < oldWidget.bytes ||
+        widget.appOnly != oldWidget.appOnly ||
+        widget.diagnostics != oldWidget.diagnostics) {
+      reset();
     }
     record();
   }
@@ -68,23 +82,30 @@ class _MobileTrafficState extends State<MobileTraffic>
     final state = WidgetsBinding.instance.lifecycleState;
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
-      history.clear();
+      reset();
       return;
     }
     final now = widget.uptime;
     final rates = current;
     if (now == null || now < 0 || rates == null) {
-      history.clear();
+      reset();
       return;
     }
+    final point = (time: now, down: rates.$1, up: rates.$2);
     if (history.isNotEmpty) {
       final elapsed = now - history.last.time;
       // The client polls every three seconds, allowing one second of jitter.
-      if (elapsed < 0 || elapsed > 4) history.clear();
-      if (elapsed == 0) history.removeLast();
+      if (elapsed < 0 || elapsed > 4) reset();
+      if (elapsed == 0) {
+        if (history.last == point) return;
+        history.removeLast();
+      }
     }
-    history.removeWhere((point) => now - point.time > 60);
-    history.add((time: now, down: rates.$1, up: rates.$2));
+    trend = null;
+    // At most one observation per second, including both endpoints.
+    final limit = widget.diagnostics ? 900 : 60;
+    history.removeWhere((point) => now - point.time > limit);
+    history.add(point);
   }
 
   (int, int)? get current => switch ((widget.downloadRate, widget.uploadRate)) {
@@ -101,6 +122,7 @@ class _MobileTrafficState extends State<MobileTraffic>
     return Column(
       children: [
         ExpansionTile(
+          onExpansionChanged: (value) => setState(() => expanded = value),
           tilePadding: EdgeInsets.zero,
           minTileHeight: 48,
           title: Text(
@@ -135,10 +157,26 @@ class _MobileTrafficState extends State<MobileTraffic>
               'Принято и отправлено в сумме · $bytes Б',
               textAlign: TextAlign.center,
             ),
-            if (history.length >= 2) _Trend(points: history.toList()),
+            if (expanded && history.length >= 2)
+              trend ??= _Trend(
+                points: history
+                    .where((p) => history.last.time - p.time <= minutes * 60)
+                    .toList(),
+                minutes: minutes,
+                available: widget.diagnostics
+                    ? history.last.time - history.first.time
+                    : 0,
+                onSelected: (value) => setState(() {
+                  minutes = value;
+                  trend = null;
+                }),
+                diagnostics: widget.diagnostics,
+              ),
             if (rates != null)
               Text(
-                'Средняя скорость между двумя последними замерами.',
+                widget.diagnostics
+                    ? 'Вверху — скорость между двумя последними замерами Android.'
+                    : 'Средняя скорость между двумя последними замерами.',
                 style: theme.textTheme.bodySmall,
                 textAlign: TextAlign.center,
               ),
@@ -156,7 +194,31 @@ class _MobileTrafficState extends State<MobileTraffic>
 }
 
 class _Trend extends StatelessWidget {
-  const _Trend({required this.points});
+  const _Trend({
+    required this.points,
+    required this.minutes,
+    required this.available,
+    required this.onSelected,
+    required this.diagnostics,
+  });
+
+  final bool diagnostics;
+  final int minutes;
+  final int available;
+  final ValueChanged<int> onSelected;
+
+  // Android exposes cached rates, not directional byte deltas. Estimate
+  // each interval with its ending reading; the first has no known start.
+  int average(List<int> values, int peak) {
+    var total = 0.0;
+    for (var i = 1; i < points.length; i++) {
+      total += values[i].toDouble() * (points[i].time - points[i - 1].time);
+    }
+    return (total / (points.last.time - points.first.time)).round().clamp(
+      0,
+      peak,
+    );
+  }
 
   final List<_Point> points;
 
@@ -174,11 +236,14 @@ class _Trend extends StatelessWidget {
         _ => 'такой же',
       };
       final title = '$label · пик ${arenaBytes(peak)}/с';
+      final mean = diagnostics
+          ? 'Средняя ≈ ${arenaBytes(average(values, peak))}/с'
+          : '';
       return Semantics(
         container: true,
         excludeSemantics: true,
         label:
-            '$title. За $span с скорость стала $trend. '
+            '$title. ${diagnostics ? '$mean. ' : ''}За $span с скорость стала $trend. '
             'В начале ${arenaBytes(values.first)}/с, сейчас ${arenaBytes(values.last)}/с.',
         child: Column(
           children: [
@@ -187,6 +252,7 @@ class _Trend extends StatelessWidget {
               textAlign: TextAlign.center,
               style: theme.textTheme.labelLarge,
             ),
+            if (diagnostics) Text(mean, textAlign: TextAlign.center),
             SizedBox(
               width: double.infinity,
               height: 48,
@@ -209,11 +275,32 @@ class _Trend extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
         children: [
+          if (available > 60)
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              children: [
+                for (final value in [1, 5, 15])
+                  if (value != 15 || available > 300)
+                    ChoiceChip(
+                      label: Text('$value мин'),
+                      selected: value == minutes,
+                      onSelected: (_) => onSelected(value),
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
+                    ),
+              ],
+            ),
           Text(
             'Замеры за последние $span с',
             style: theme.textTheme.titleSmall,
             textAlign: TextAlign.center,
           ),
+          if (diagnostics)
+            Text(
+              'Средняя учитывает длительность интервалов между опросами по показанию в конце каждого интервала. Android может повторять показания.',
+              style: theme.textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
           series('Приём', [
             for (final p in points) p.down,
           ], theme.colorScheme.primary),
