@@ -42,6 +42,15 @@ class _Client extends VelumClient {
     selected = 1;
   }
 
+  final switches = <int>[];
+
+  @override
+  Future<void> activateProfile(int index) async {
+    switches.add(index);
+    selected = index;
+    notifyListeners();
+  }
+
   final choices = <int>[];
   final updates = <String>[];
   String failure = '';
@@ -176,6 +185,97 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('VPN shows the current source first and selects inline once', (
+    t,
+  ) async {
+    client.subscriptions[1] = client.subscriptions[1].copyWith(
+      title: 'https://feed.invalid/private-b',
+    );
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MobileApp(client: client));
+    await t.pumpAndSettle();
+    expect(
+      find.textContaining('по задержке TCP в текущей подписке'),
+      findsOneWidget,
+    );
+    final second = find.byKey(ObjectKey(client.profiles[2]));
+    final other = find.byKey(ObjectKey(client.profiles[0]));
+    expect(second.hitTestable(), findsOneWidget);
+    expect(t.getSize(second).height, greaterThanOrEqualTo(48));
+    expect(t.getTopLeft(second).dy, lessThan(t.getTopLeft(other).dy));
+    final point = t.getCenter(second);
+    await t.tapAt(point);
+    await t.pump(const Duration(milliseconds: 50));
+    await t.tapAt(point);
+    await t.pumpAndSettle();
+    expect(client.switches, [2]);
+    expect(client.running, isFalse);
+    expect(find.text('Second'), findsOneWidget);
+    expect(find.text('Выбор сервера'), findsNothing);
+    expect(find.textContaining('synthetic'), findsNothing);
+    expect(find.textContaining('private-'), findsNothing);
+    expect(find.text('Маршрутизация'), findsOneWidget);
+  });
+
+  testWidgets('Inline servers respect stale rows and connection locks', (
+    t,
+  ) async {
+    await t.pumpWidget(MobileApp(client: client));
+    await t.pumpAndSettle();
+    final old = client.profiles[2];
+    final tap = t.widget<ListTile>(find.byKey(ObjectKey(old))).onTap!;
+    client.profiles[2] = old.copyWith(uri: 'socks5://new.invalid:1080');
+    tap();
+    await t.pump(const Duration(milliseconds: 350));
+    expect(client.switches, isEmpty);
+    client.state = 'offline';
+    client.notifyListeners();
+    await t.pumpAndSettle();
+    final other = find.byKey(ObjectKey(client.profiles.first));
+    expect(t.widget<ListTile>(other).enabled, isFalse);
+    await t.ensureVisible(other);
+    await t.tap(other);
+    await t.pumpAndSettle();
+    expect(client.switches, isEmpty);
+  });
+
+  testWidgets(
+    'Large feed on a narrow phone stays bounded and opens the full tab',
+    (t) async {
+      t.view.physicalSize = const Size(320, 568);
+      t.view.devicePixelRatio = 1;
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.view.reset);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      client.profiles.addAll([
+        for (var i = 0; i < 184; i++)
+          Profile(
+            'socks5://server$i.invalid:1080',
+            'Очень длинное название ' * 10,
+            id: 'node-$i',
+            subscriptionId: 'a',
+          ),
+      ]);
+      await t.pumpWidget(MobileApp(client: client));
+      await t.pumpAndSettle();
+      expect(find.byType(SingleChildScrollView), findsOneWidget);
+      expect(find.textContaining('Очень длинное'), findsNWidgets(3));
+      final all = find.text('Все серверы · 188');
+      await t.ensureVisible(all);
+      await t.pumpAndSettle();
+      await t.tap(all);
+      await t.pumpAndSettle();
+      expect(
+        t.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        1,
+      );
+      expect(client.switches, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'ping measures one endpoint and automatic choice uses a fresh source batch',
