@@ -61,6 +61,43 @@ void main() {
     await t.pump();
   }
 
+  testWidgets('offline recovery help is local and follows the launch setting', (
+    t,
+  ) async {
+    client.state = 'disconnected';
+    await mount(t, scale: 1.8);
+    final title = find.text('Если VPN не восстановился');
+    await t.ensureVisible(title);
+    await t.pumpAndSettle();
+    expect(
+      t
+          .getSize(find.ancestor(of: title, matching: find.byType(ListTile)))
+          .height,
+      greaterThanOrEqualTo(48),
+    );
+    expect(find.textContaining('При повторном сбое'), findsNothing);
+    await t.tap(title);
+    await t.pumpAndSettle();
+    expect(find.textContaining('При повторном сбое'), findsOneWidget);
+    expect(find.textContaining('Автоподключение выключено'), findsOneWidget);
+    client.settings = {...client.settings, 'autoConnect': true};
+    client.notifyListeners();
+    await t.pumpAndSettle();
+    expect(find.textContaining('Автоподключение выключено'), findsNothing);
+    expect(find.textContaining('При открытии Velum'), findsOneWidget);
+    final warning = find.textContaining('Оставьте блокировку');
+    await t.ensureVisible(warning);
+    await t.pumpAndSettle();
+    expect(warning, findsOneWidget);
+    await t.ensureVisible(title);
+    await t.pumpAndSettle();
+    await t.tap(title);
+    await t.pumpAndSettle();
+    expect(warning, findsNothing);
+    expect(calls, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('No query or positive guarantee until a session is running', (
     t,
   ) async {

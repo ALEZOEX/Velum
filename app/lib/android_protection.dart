@@ -23,6 +23,7 @@ class AndroidProtection extends StatelessWidget {
         return _ProtectionCard(
           key: ValueKey((client, active, client.activeProfile)),
           active: active,
+          autoConnect: client.settings['autoConnect'] == true,
         );
       },
     );
@@ -30,8 +31,13 @@ class AndroidProtection extends StatelessWidget {
 }
 
 class _ProtectionCard extends StatefulWidget {
-  const _ProtectionCard({super.key, required this.active});
+  const _ProtectionCard({
+    super.key,
+    required this.active,
+    required this.autoConnect,
+  });
   final bool active;
+  final bool autoConnect;
 
   @override
   State<_ProtectionCard> createState() => _ProtectionCardState();
@@ -197,6 +203,33 @@ class _ProtectionCardState extends State<_ProtectionCard> {
                   title: const Text('Настройки VPN в Android'),
                   trailing: const ArenaGlyph('ExternalLink', size: 19),
                   onTap: opening ? null : openSettings,
+                ),
+                const Divider(indent: 16, endIndent: 16),
+                ExpansionTile(
+                  title: const Text('Если VPN не восстановился'),
+                  minTileHeight: 48,
+                  childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'При повторном сбое Android может остановить Velum '
+                      'даже с постоянным VPN.',
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      widget.autoConnect
+                          ? 'При открытии Velum попробует подключиться к выбранному '
+                                'серверу. Если VPN выключен, нажмите кнопку подключения.'
+                          : 'Автоподключение выключено. На вкладке VPN выберите '
+                                'сервер и нажмите кнопку подключения. Для автоматической '
+                                'попытки включите «Подключаться при запуске».',
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Оставьте блокировку без VPN включённой, если вы её настроили. '
+                      'После подключения проверьте доступ через туннель.',
+                    ),
+                  ],
                 ),
               ],
             ),
