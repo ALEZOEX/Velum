@@ -50,10 +50,17 @@ class _VelumAppState extends State<VelumApp> {
   late final VelumClient client = widget.client ?? VelumClient();
   late final VelumTrayService trayService =
       widget.trayService ?? VelumTrayService(client: client);
+  late (String, ThemeMode) _appearance;
+
+  (String, ThemeMode) get _currentAppearance => (
+    client.settings['themeId'] as String? ?? 'velum-acid-violet',
+    arenaThemeMode(client.settings['theme']),
+  );
 
   @override
   void initState() {
     super.initState();
+    _appearance = _currentAppearance;
     client.addListener(update);
     trayService.exitInteraction ??= ExitDialogs(navigatorKey, client);
     if (widget.initialize) {
@@ -63,7 +70,10 @@ class _VelumAppState extends State<VelumApp> {
   }
 
   void update() {
-    if (mounted) setState(() {});
+    // Home already listens for status and traffic. Rebuilding both themes
+    // on every poll also invalidates routes above Home.
+    final next = _currentAppearance;
+    if (mounted && next != _appearance) setState(() => _appearance = next);
   }
 
   @override
@@ -76,7 +86,7 @@ class _VelumAppState extends State<VelumApp> {
 
   ThemeData theme(Brightness brightness) => arenaTheme(
     brightness,
-    themeId: client.settings['themeId'] as String? ?? 'velum-acid-violet',
+    themeId: _appearance.$1,
   );
 
   @override
@@ -87,7 +97,7 @@ class _VelumAppState extends State<VelumApp> {
     debugShowCheckedModeBanner: false,
     theme: theme(Brightness.light),
     darkTheme: theme(Brightness.dark),
-    themeMode: arenaThemeMode(client.settings['theme']),
+    themeMode: _appearance.$2,
     home: Home(client: client, trayService: trayService),
   );
 }

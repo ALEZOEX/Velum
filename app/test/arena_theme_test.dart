@@ -7,6 +7,11 @@ import 'package:velum/main.dart';
 import 'package:velum/mobile.dart';
 
 class _Client extends VelumClient {
+  void updateState(String next) {
+    state = next;
+    notifyListeners();
+  }
+
   @override
   Future<void> saveSettings(Map<String, dynamic> value) async {
     settings = {...settings, ...value};
@@ -15,6 +20,32 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  testWidgets(
+    'traffic updates refresh the desktop without rebuilding MaterialApp',
+    (tester) async {
+      final client = _Client()..updateState('disconnected');
+      addTearDown(client.dispose);
+      await tester.pumpWidget(VelumApp(client: client, initialize: false));
+      MaterialApp app() => tester.widget<MaterialApp>(find.byType(MaterialApp));
+      final initial = app();
+      expect(find.text('Ядро запущено'), findsNothing);
+      final apps = <MaterialApp>{initial};
+      for (var i = 0; i < 10; i++) {
+        client.updateState('running');
+        await tester.pump();
+        apps.add(app());
+      }
+      expect(find.text('Ядро запущено'), findsWidgets);
+      expect(apps, hasLength(1));
+      final navigator = initial.navigatorKey;
+      await client.saveSettings({'theme': 'light'});
+      await tester.pumpAndSettle();
+      expect(app().themeMode, ThemeMode.light);
+      expect(app().navigatorKey, same(navigator));
+      expect(app(), isNot(same(initial)));
+    },
+  );
+
   test('light palettes keep readable accents and text', () {
     final accents = <Color>{};
     for (final (id, _, _, _) in ArenaSettings.palettes) {

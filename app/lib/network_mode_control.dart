@@ -75,6 +75,10 @@ class NetworkModeControl extends StatelessWidget {
           : configured;
       final colors = Theme.of(context).colorScheme;
       final warning = colors.isDark ? Colors.amber : colors.warningInk;
+      final desktop = client.systemProxyEnvironment.trim();
+      final unsupported = desktop.isEmpty
+          ? 'Системный прокси недоступен'
+          : 'Системный прокси: не поддерживается ($desktop)';
       final proxy = client.status['proxy'] ??
           '127.0.0.1:${client.settings['proxyPort'] ?? 2080}';
       final picker = DropdownButtonHideUnderline(
@@ -194,7 +198,7 @@ class NetworkModeControl extends StatelessWidget {
                             children: [
                               Text(
                                 !client.systemProxySupported
-                                    ? 'Системный прокси: не поддерживается (${client.systemProxyEnvironment})'
+                                    ? unsupported
                                     : client.systemProxyStatus ==
                                             SystemProxyStatus.enabled
                                         ? 'Системный прокси: применен в ОС'

@@ -1,9 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_servers.dart';
 import 'package:velum/client.dart';
 import 'package:velum/main.dart';
 
 void main() {
+  test('server and subscription counts use the correct Russian form', () {
+    expect(serverSummary(0, 0), '0 серверов · 0 подписок');
+    expect(serverSummary(1, 1), '1 сервер · 1 подписка');
+    expect(serverSummary(4, 2), '4 сервера · 2 подписки');
+    expect(serverSummary(111, 14), '111 серверов · 14 подписок');
+    expect(serverSummary(193, 21), '193 сервера · 21 подписка');
+  });
+
   testWidgets('Show servers scopes filters to the chosen subscription ID', (
     tester,
   ) async {
@@ -66,12 +75,12 @@ void main() {
     await tap(find.text('Избранное'));
     expect(find.text('Найдено 1 из 376'), findsOneWidget);
     await tap(find.text('Сбросить фильтры'));
-    expect(find.text('376 серверов · 2 подписок'), findsOneWidget);
+    expect(find.text('376 серверов · 2 подписки'), findsOneWidget);
 
     await tap(settings.first);
     await tap(show.last);
     await tap(find.byKey(const ValueKey('nav-0')));
     await tap(servers);
-    expect(find.text('376 серверов · 2 подписок'), findsOneWidget);
+    expect(find.text('376 серверов · 2 подписки'), findsOneWidget);
   });
 }

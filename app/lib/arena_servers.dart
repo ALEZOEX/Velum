@@ -8,6 +8,22 @@ import 'arena_style.dart';
 import 'rotating_refresh.dart';
 import 'server_transport.dart';
 
+String serverSummary(int profiles, int subscriptions) {
+  String count(int n, String one, String few, String many) {
+    final word = switch ((n % 100, n % 10)) {
+      (>= 11 && <= 14, _) => many,
+      (_, 1) => one,
+      (_, >= 2 && <= 4) => few,
+      _ => many,
+    };
+    return '$n $word';
+  }
+
+  final servers = count(profiles, 'сервер', 'сервера', 'серверов');
+  final sources = count(subscriptions, 'подписка', 'подписки', 'подписок');
+  return '$servers · $sources';
+}
+
 class ArenaServers extends StatefulWidget {
   const ArenaServers({
     super.key,
@@ -420,7 +436,10 @@ class _ArenaServersState extends State<ArenaServers> {
                     Text(
                       filtering
                           ? 'Найдено ${list.length} из ${client.profiles.length}'
-                          : '${client.profiles.length} серверов · ${client.subscriptions.length} подписок',
+                          : serverSummary(
+                              client.profiles.length,
+                              client.subscriptions.length,
+                            ),
                       style: TextStyle(
                         fontSize: 12,
                         color: colors.onSurfaceVariant,

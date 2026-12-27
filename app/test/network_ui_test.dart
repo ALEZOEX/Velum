@@ -36,6 +36,17 @@ void main() {
   }
 
   testWidgets(
+    'Unavailable proxy without a desktop environment has no empty placeholder',
+    (tester) async {
+      final client = ModeClient();
+      addTearDown(client.dispose);
+      await mount(tester, client);
+      expect(find.text('Системный прокси недоступен'), findsOneWidget);
+      expect(find.textContaining('()'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'Running proxy shows system traffic warning and actual endpoint',
     (tester) async {
       final client = ModeClient()
