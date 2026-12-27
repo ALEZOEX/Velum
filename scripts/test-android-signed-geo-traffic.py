@@ -9,7 +9,7 @@ and namespaces on exit. No forwarding or external name resolution.
 
 python3 -IB scripts/test-android-signed-geo-traffic.py --disposable
 --previous alpha5.apk --apk candidate.apk --ndk "$NDK" --catalog DIR
---bundle FILE [--preview [2]]. Supply trusted APKs, all 45 public catalog
+--bundle FILE [--preview [2]]. Supply trusted APKs, all public catalog
 files and the matching geoexport bundle as in test-android-signed-geo.py.
 """
 from contextlib import contextmanager
@@ -181,7 +181,8 @@ def run(args):
             LAB['isolation']()
             LAB['emulator']()
             shell(f'rm -f {path} && test ! -e {path}')
-    print(f'PASS signed versionCode={code} 45 Geo, five games, RU direct, proxy DNS, disconnected', flush=True)
+    print(f'PASS signed versionCode={code} {CATALOG["TOTAL"]} Geo, five games, '
+          'RU direct, proxy DNS, disconnected', flush=True)
 
 
 if __name__ == '__main__':

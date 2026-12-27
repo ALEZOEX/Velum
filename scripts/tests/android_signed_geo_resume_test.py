@@ -22,6 +22,7 @@ class SignedResumeTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.args = Namespace(disposable=True, catalog=root, bundle=root / 'bundle.json')
         files = {str(i): str(i).encode() for i in range(45)}
+        self.enterContext(patch.dict(lab.CATALOG, TOTAL=len(files)))
         self.bundle = lab.BUNDLE['bundle'](files)
         self.args.bundle.write_bytes(self.bundle)
         self.titles = ['GeoIP · ru', 'GeoSite · epicgames', 'GeoSite · playstation',

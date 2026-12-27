@@ -3,7 +3,7 @@
 
 Run python3 -IB scripts/test-android-geo-resume.py --disposable --apk debug.apk
 --catalog DIR on fresh English AOSP 34 VelumLab under test-android-preserve.py
-isolation. Supply 45 local files as in test-android-catalog-ui.py --all-catalog.
+isolation. Supply all local files as in test-android-catalog-ui.py --all-catalog.
 Use a trusted x86_64 debug build. No VPN, test CA, downloads or data reset.
 Discard the AVD afterwards with the imported profile selected.
 """
@@ -86,7 +86,7 @@ def run(args):
     GEO['check_store'](files)
     UPGRADE['guard'](installed=True)
     print('PASS five-game import resumed, saved inactive, then selected. '
-          'All six rules and 45 Geo files survived restart.', flush=True)
+          f'All six rules and {len(files)} Geo files survived restart.', flush=True)
 
 
 if __name__ == '__main__':

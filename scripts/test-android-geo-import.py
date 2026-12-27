@@ -17,11 +17,12 @@ import zipfile
 
 
 CATALOG = runpy.run_path(str(Path(__file__).with_name('test-android-catalog-ui.py')))
+TOTAL = CATALOG['TOTAL']
 LAB, UPGRADE = CATALOG['LAB'], CATALOG['UPGRADE']
 require, shell = LAB['require'], LAB['shell']
 ui, tap = LAB['wait_ui'], LAB['tap']
 PINS = CATALOG['PINS']
-SINGLE = 'Все наборы · найдено 1 из 45'
+SINGLE = f'Все наборы · найдено 1 из {TOTAL}'
 
 
 def check_store(expected):

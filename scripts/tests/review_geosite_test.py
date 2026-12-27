@@ -25,8 +25,9 @@ class GeoSiteReviewTest(unittest.TestCase):
 
     def test_review_expanded_catalog(self):
         names = module["catalog_names"]("geosite")
-        self.assertEqual(len(names), 33)
-        self.assertTrue({"playstation", "primevideo", "riot", "roblox", "slack", "viber", "xbox"} <= set(names))
+        self.assertEqual(len(names), 35)
+        self.assertTrue({"category-ads", "win-spy", "playstation", "primevideo", "riot",
+                         "roblox", "slack", "viber", "xbox"} <= set(names))
         for root in (self.base, self.next):
             for name in names:
                 self.write(root, name, domain=name + ".test")

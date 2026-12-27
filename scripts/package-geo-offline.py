@@ -11,6 +11,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CATALOG_SIZE = 47
 LICENSE_SHA = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
 PROFILES = {
     'docs/examples/routing/ru-direct.json': (),
@@ -42,8 +43,8 @@ def catalog():
         if name in pins or sha in pins.values():
             raise ValueError('Duplicate catalog ID or SHA-256')
         pins[name] = sha
-    if len(pins) != 45:
-        raise ValueError('Expected 45 active catalog entries')
+    if len(pins) != CATALOG_SIZE:
+        raise ValueError(f'Expected {CATALOG_SIZE} active catalog entries')
     return revision, pins
 
 
@@ -123,7 +124,7 @@ def package(bundle, upstream_license, output):
 [сравнение трёх профилей](docs/examples/routing/README.md).
 Все три профиля допускают прямые подключения с вашего IP к адресам GeoIP RU.
 
-[Источник 45 наборов](https://github.com/MetaCubeX/meta-rules-dat/tree/{revision}/geo)
+[Источник {len(pins)} наборов](https://github.com/MetaCubeX/meta-rules-dat/tree/{revision}/geo)
 и [лицензия MetaCubeX](https://github.com/MetaCubeX/meta-rules-dat/blob/master/LICENSE).
 LICENSE и NOTICE относятся к Velum. Перед распространением проверьте условия
 использования исходных данных.

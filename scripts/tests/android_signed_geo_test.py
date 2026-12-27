@@ -54,7 +54,7 @@ class SignedGeoTests(unittest.TestCase):
     def prepare_bundle(self):
         items = ['velum-geo-v1']
         pins = {}
-        for i in range(45):
+        for i in range(47):
             raw = f'["пример&{i}"]\r\n'
             digest = hashlib.sha256(raw.encode()).hexdigest()
             pins[f'geosite:test-{i}'] = digest
@@ -78,7 +78,7 @@ class SignedGeoTests(unittest.TestCase):
         self.args.bundle.write_bytes(data)
         digest = hashlib.sha256(json.loads(data)[-1].encode()).hexdigest()
         (self.args.catalog / (digest + '.json')).write_bytes(b'wrong')
-        with self.assertRaisesRegex(Failure, 'Wrong SHA-256 for geosite:test-44'):
+        with self.assertRaisesRegex(Failure, 'Wrong SHA-256 for geosite:test-46'):
             lab.run(self.args)
         self.tools.assert_not_called()
         self.assertFalse(self.events.mock_calls)
@@ -106,13 +106,13 @@ class SignedGeoTests(unittest.TestCase):
         for expected in [
             call.open(), call.shell(f'cat >> {path}', data=data),
             call.ui('Импорт геобаз из файла', unique=True), call.pick(name),
-            call.ui('Установить (45)', 'Установить наборы из файла?', 'Отмена', unique=True, timeout=60),
-            call.ui('Установлено из файла — 45 из 45.', timeout=180),
+            call.ui('Установить (47)', 'Установить наборы из файла?', 'Отмена', unique=True, timeout=60),
+            call.ui('Установлено из файла — 47 из 47.', timeout=180),
             call.guard(installed=True), call.shell(f'rm -f {path} && test ! -e {path}'),
             call.guard(installed=True), call.shell('am force-stop app.velum'), call.open(),
-            call.select('Установлены'), call.ui('Установлены · найдено 45 из 45'),
-            call.ui('Установлены · найдено 1 из 45', 'GeoSite · steam', 'Установлен и проверен'),
-            call.select('С ошибками'), call.ui('С ошибками · найдено 0 из 45'),
+            call.select('Установлены'), call.ui('Установлены · найдено 47 из 47'),
+            call.ui('Установлены · найдено 1 из 47', 'GeoSite · steam', 'Установлен и проверен'),
+            call.select('С ошибками'), call.ui('С ошибками · найдено 0 из 47'),
             call.guard(installed=True),
         ]:
             self.assertIn(expected, timeline)
@@ -178,7 +178,7 @@ class SignedGeoTests(unittest.TestCase):
 
     def test_restart_requires_verified_epic_even_when_count_matches(self):
         def observe(*labels, **kwargs):
-            if labels == ('Установлен и проверен', 'Установлены · найдено 1 из 45', 'GeoSite · epicgames'):
+            if labels == ('Установлен и проверен', 'Установлены · найдено 1 из 47', 'GeoSite · epicgames'):
                 raise Failure('missing verified Epic')
 
         self.events.ui.side_effect = observe
@@ -207,11 +207,11 @@ class SignedGeoTests(unittest.TestCase):
                 self.assertIn(expected, timeline)
         for expected in [
             call.guard(installed=True), call.shell('am force-stop app.velum'), call.open(),
-            call.select('Установлены'), call.ui('Установлены · найдено 2 из 45'),
+            call.select('Установлены'), call.ui('Установлены · найдено 2 из 47'),
             call.shell('input text geoip:ru && input keyevent ENTER'),
-            call.ui('Установлен и проверен', 'Установлены · найдено 1 из 45', 'GeoIP · ru', unique=True),
+            call.ui('Установлен и проверен', 'Установлены · найдено 1 из 47', 'GeoIP · ru', unique=True),
             call.shell('input text epicgames && input keyevent ENTER'),
-            call.ui('Установлен и проверен', 'Установлены · найдено 1 из 45', 'GeoSite · epicgames', unique=True),
+            call.ui('Установлен и проверен', 'Установлены · найдено 1 из 47', 'GeoSite · epicgames', unique=True),
             call.guard(installed=True),
         ]:
             self.assertIn(expected, timeline)

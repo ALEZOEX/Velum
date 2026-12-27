@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import all 45 Geo datasets from one JSON file on disposable VelumLab.
+"""Import all Geo datasets from one JSON file on disposable VelumLab.
 
 Run python3 -IB scripts/test-android-geo-bundle.py --disposable --apk debug.apk
 --catalog DIR on fresh English AOSP 34 under the isolation rules of
@@ -21,11 +21,11 @@ require, shell, check_store = GEO['require'], GEO['shell'], GEO['check_store']
 ui, tap = GEO['ui'], GEO['tap']
 IMPORT = 'Импорт геобаз из файла'
 PROMPT = 'Установить наборы из файла?'
-INSTALL = 'Установить (45)'
 
 
 def bundle(files):
-    require(len(files) == 45, 'Expected 45 Geo files')
+    total = CATALOG['TOTAL']
+    require(len(files) == total, f'Expected {total} Geo files')
     items = ['velum-geo-v1', *(raw.decode('utf-8') for raw in files.values())]
     data = json.dumps(items, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     require(len(data) <= 2**21, 'Geo bundle exceeds 2 MiB')
@@ -38,6 +38,8 @@ def select_bundle(name):
 
 
 def import_bundle(data, *, cancel_first=True):
+    total = CATALOG['TOTAL']
+    install = f'Установить ({total})'
     name = f'vl-{secrets.token_hex(6)}.json'
     path = '/sdcard/Download/' + name
     shell(f'umask 077; set -C; : > {path}')
@@ -47,14 +49,14 @@ def import_bundle(data, *, cancel_first=True):
               f'-d file://{path} >/dev/null')
         if cancel_first:
             select_bundle(name)
-            tap(ui('Отмена', PROMPT, INSTALL, unique=True, timeout=60))
+            tap(ui('Отмена', PROMPT, install, unique=True, timeout=60))
             ui(IMPORT, 'Фильтр по состоянию')
             check_store({})
             print('PASS cancelled Geo bundle left storage empty', flush=True)
 
         select_bundle(name)
-        tap(ui(INSTALL, PROMPT, 'Отмена', unique=True, timeout=60))
-        ui('Установлено из файла — 45 из 45.', timeout=180)
+        tap(ui(install, PROMPT, 'Отмена', unique=True, timeout=60))
+        ui(f'Установлено из файла — {total} из {total}.', timeout=180)
     finally:
         UPGRADE['guard'](installed=True)
         shell(f'rm -f {path} && test ! -e {path}')
@@ -77,7 +79,7 @@ def run(args):
     CATALOG['exercise_all']()
     check_store(files)
     UPGRADE['guard'](installed=True)
-    print('PASS all 45 Geo files survived restart byte for byte', flush=True)
+    print(f'PASS all {len(files)} Geo files survived restart byte for byte', flush=True)
 
 
 if __name__ == '__main__':

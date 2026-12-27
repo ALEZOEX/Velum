@@ -22,7 +22,7 @@ class OfflineGeoTest(unittest.TestCase):
         self.output = directory / 'archive.zip'
         self.license.write_bytes(b'fixture license')
         revision, pins = GEO['catalog']()
-        self.assertEqual(len(pins), 45)
+        self.assertEqual(len(pins), 47)
         self.items = ['velum-geo-v1', *(json.dumps([name]) + '\n' for name in pins)]
         for name, item in zip(pins, self.items[1:]):
             pins[name] = hashlib.sha256(item.encode()).hexdigest()

@@ -4,7 +4,7 @@
 Run python3 -IB scripts/test-android-signed-geo.py --disposable --previous
 alpha5.apk --apk candidate.apk --catalog DIR in a fresh isolated English AOSP
 34 VelumLab as in test-android-preserve.py. Supply the two public SHA256.json
-fixtures from test-android-geo-import.py. For --bundle FILE, supply all 45
+fixtures from test-android-geo-import.py. For --bundle FILE, supply all
 files in DIR and the JSON exported by geoexport --bundle in catalog.go order.
 With --bundle, add --routing-profile FILE to check the saved profile and
 active default after a further restart. Run separately for each example in
@@ -34,6 +34,7 @@ BUNDLE = ROUTING['GEO']
 GEO = BUNDLE['GEO']
 CHECK = runpy.run_path(str(Path(__file__).with_name('check-android-apk.py')))
 LAB, UPGRADE, CATALOG = GEO['LAB'], GEO['UPGRADE'], GEO['CATALOG']
+TOTAL = CATALOG['TOTAL']
 require, shell = LAB['require'], LAB['shell']
 ui, tap = LAB['wait_ui'], LAB['tap']
 DATASETS = (
@@ -57,12 +58,12 @@ def check_installed():
     # On a compact display the second card can be off-screen. Verify each
     # status together with its unique filtered title in one UI snapshot.
     CATALOG['select_status']('Установлены')
-    pair = 'Установлены · найдено 2 из 45'
+    pair = f'Установлены · найдено 2 из {TOTAL}'
     ui(pair)
     for _, query, title in DATASETS:
         tap(CATALOG['control']())
         shell(f'input text {query} && input keyevent ENTER')
-        ui('Установлен и проверен', 'Установлены · найдено 1 из 45', title, unique=True)
+        ui('Установлен и проверен', f'Установлены · найдено 1 из {TOTAL}', title, unique=True)
         tap(ui('Очистить поиск', unique=True))
         ui(pair)
 
@@ -142,7 +143,7 @@ def run(args):
     CATALOG['open_catalog']()
     if args.bundle is not None:
         CATALOG['exercise_all']()
-        result = '45 installed Geo datasets'
+        result = f'{TOTAL} installed Geo datasets'
         if profile is not None:
             # Release builds expose the active profile and saved names via UI only.
             ROUTING['restart_editor'](1)
