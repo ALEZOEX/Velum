@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"errors"
+	"reflect"
+	"testing"
+)
 
 func TestServiceGUIRetainedTokenReader(t *testing.T) {
 	const original = "S-1-5-21-100-200-300-1001"
@@ -34,6 +38,58 @@ func TestServiceGUIRetainedTokenReader(t *testing.T) {
 			})
 			if checked != tc.checkACL || (err == nil) != tc.allow {
 				t.Fatalf("checked ACL = %v, error = %v", checked, err)
+			}
+		})
+	}
+}
+
+// A refused identity must not enter the update plan. Once the service is
+// registered, a failed rollback must remain distinguishable from a clean one.
+func TestServiceGUIUpdateRollbackErrors(t *testing.T) {
+	const caller = "S-1-5-21-100-200-300-1001"
+	const other = "S-1-5-21-100-200-300-500"
+	const identityError = "GUI service installation requires elevation of the same Windows account"
+	startErr := errors.New("service failed to start")
+	rollbackErr := errors.New("service deletion failed")
+	for _, tc := range []struct {
+		name, actual          string
+		lookupErr, cleanupErr error
+	}{
+		{"alternate administrator", other, nil, nil},
+		{"failed identity lookup", caller, errors.New("token lookup failed for " + caller), nil},
+		{"successful rollback", caller, nil, nil},
+		{"failed rollback", caller, nil, rollbackErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			step := func(name string, failure error) func() error {
+				return func() error {
+					calls = append(calls, name)
+					return failure
+				}
+			}
+			err := installForGUI(guiInstallPrefix+caller, "", func() (string, error) {
+				return tc.actual, tc.lookupErr
+			}, func() error {
+				return runServiceInstall(serviceInstallPlan{
+					elevate: step("elevate", nil), prepare: step("prepare", nil),
+					files:  []func() error{step("token", nil), step("copy", nil)},
+					verify: step("verify", nil), register: step("register", nil),
+					start: step("start", startErr), rollback: step("rollback", tc.cleanupErr),
+				})
+			})
+			if tc.actual != caller || tc.lookupErr != nil {
+				if len(calls) != 0 || err == nil || err.Error() != identityError {
+					t.Fatalf("expected generic identity refusal before installation, steps = %v", calls)
+				}
+				return
+			}
+			want := []string{"elevate", "prepare", "token", "copy", "verify", "register", "start", "rollback"}
+			if !reflect.DeepEqual(calls, want) {
+				t.Fatalf("unexpected update steps = %v", calls)
+			}
+			if !errors.Is(err, startErr) || errors.Is(err, rollbackErr) != (tc.cleanupErr != nil) {
+				t.Fatalf("unexpected update error = %v", err)
 			}
 		})
 	}
