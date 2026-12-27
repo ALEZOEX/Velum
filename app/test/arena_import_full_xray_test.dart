@@ -10,8 +10,9 @@ final _input = find.byKey(const ValueKey('arena-import-input'));
 const _label = 'Полный список Xray';
 
 class _Client extends Fake implements VelumClient {
+  _Client(this.androidVpn);
   @override
-  bool get androidVpn => true;
+  final bool androidVpn;
   @override
   final subscriptions = <Subscription>[];
   @override
@@ -41,8 +42,8 @@ Future<void> _tap(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
-Future<_Client> _preview(WidgetTester tester) async {
-  final client = _Client();
+Future<_Client> _preview(WidgetTester tester, {bool android = true}) async {
+  final client = _Client(android);
   await tester.binding.setSurfaceSize(const Size(360, 640));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
@@ -68,6 +69,19 @@ Future<_Client> _preview(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('desktop exposes discovery and an explicit compact opt-out', (
+    tester,
+  ) async {
+    final client = await _preview(tester, android: false);
+    expect(find.textContaining('проверим расширенный'), findsOneWidget);
+    await _tap(tester, 'Запрашивать только исходную ссылку');
+    expect(find.text('Только исходная ссылка'), findsOneWidget);
+    expect(client.imports, isEmpty);
+    await _tap(tester, 'Добавить провайдера');
+    expect(client.imports, [(_source, null, false)]);
+  });
+
+
   testWidgets('reimport shows saved Xray and sends an explicit opt-out', (
     tester,
   ) async {

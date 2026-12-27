@@ -10,6 +10,7 @@ import 'app_version.dart';
 import 'backup_file.dart';
 import 'client.dart';
 import 'mobile.dart';
+import 'mobile_subscription_link.dart';
 import 'arena_style.dart';
 import 'arena_connection.dart';
 import 'arena_settings.dart';
@@ -1377,11 +1378,6 @@ class _HomeState extends State<Home> {
                     switch (value) {
                       case 'settings':
                         await subscriptionSettings(s.id);
-                      case 'copy':
-                        await action(
-                          () => Clipboard.setData(ClipboardData(text: s.url)),
-                          success: 'Ссылка подписки скопирована. Она содержит данные доступа.',
-                        );
                       case 'delete':
                         if (await confirm(
                           'Удалить подписку?',
@@ -1395,10 +1391,6 @@ class _HomeState extends State<Home> {
                     const PopupMenuItem(
                       value: 'settings',
                       child: Text('Настройки подписки'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'copy',
-                      child: Text('Скопировать ссылку'),
                     ),
                     const PopupMenuDivider(),
                     PopupMenuItem(
@@ -1414,7 +1406,7 @@ class _HomeState extends State<Home> {
             ),
             const SizedBox(height: 7),
             Text(
-              '${client.profiles.where((p) => p.subscriptionId == s.id).length} серверов · ${date(s.lastUpdated)}',
+              'Серверы · ${client.profiles.where((p) => p.subscriptionId == s.id).length} · ${date(s.lastUpdated)}',
               style: TextStyle(
                 fontSize: 12,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1430,6 +1422,12 @@ class _HomeState extends State<Home> {
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
+            if (desktopSubscriptionSummary(s) case final summary
+                when summary.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 7),
+                child: Text(summary, style: Theme.of(context).textTheme.bodySmall),
+              ),
             if (s.total != null && s.total! > 0) ...[
               const SizedBox(height: 12),
               Text(
@@ -1464,6 +1462,11 @@ class _HomeState extends State<Home> {
                   ),
                 ),
               ),
+            if (s.declinedReply case final reply?)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(reply.summary, style: Theme.of(context).textTheme.bodySmall),
+              ),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -1487,6 +1490,12 @@ class _HomeState extends State<Home> {
                         ? null
                         : () => reviewSubscription(context, client, s),
                     icon: const Icon(Icons.fact_check_outlined),
+                  ),
+                if (hasSubscriptionLink(s))
+                  TextButton.icon(
+                    onPressed: () => showSubscriptionLink(context, client, s),
+                    icon: const Icon(Icons.link, size: 18),
+                    label: const Text('Ссылка подписки'),
                   ),
                 TextButton(
                   onPressed: () => setState(() {
