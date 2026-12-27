@@ -79,14 +79,22 @@ func compareSnapshot(root *os.Root, pin source, revision string) (string, error)
 		return "", fmt.Errorf("base: %w", err)
 	}
 
-	// Copy only the trusted constraints. Candidate metadata is local to this review.
+	// Unknown revisions must preserve the baseline order. A reviewed snapshot
+	// uses its own exact pins. Never infer or approve metadata from those bytes.
 	next := source{Entry: Entry{ID: pin.ID, Version: revision}, probe: pin.probe, regex: pin.regex}
+	if revision == candidateVersion {
+		i := slices.IndexFunc(candidateCatalog[:], func(s source) bool { return s.ID == pin.ID })
+		if i < 0 || candidateCatalog[i].Version != revision || !candidateCatalog[i].validPin() {
+			return "", ErrUnknown
+		}
+		next = candidateCatalog[i]
+	}
 	data, err := readSnapshot(root, next)
 	if err != nil {
 		return "", fmt.Errorf("candidate: %w", err)
 	}
 	report, err := candidateReport(pin, next, base, data, before)
-	if !errors.Is(err, ErrInvalid) || !strings.HasPrefix(pin.ID, "geosite:") {
+	if revision == candidateVersion || !errors.Is(err, ErrInvalid) || !strings.HasPrefix(pin.ID, "geosite:") {
 		return report, err
 	}
 
@@ -163,7 +171,9 @@ func candidateReport(pin, next source, base, data []byte, before Set) (string, e
 	if !p.object(p.field) {
 		return "", fmt.Errorf("candidate: %w", ErrInvalid)
 	}
-	next.Count, next.Size, next.SHA256 = p.count, len(data), fmt.Sprintf("%x", sha256.Sum256(data))
+	if next.Version != candidateVersion {
+		next.Count, next.Size, next.SHA256 = p.count, len(data), fmt.Sprintf("%x", sha256.Sum256(data))
+	}
 	after, err := next.parse(data)
 	if err != nil {
 		return "", fmt.Errorf("candidate: %w", err)
@@ -269,6 +279,9 @@ func checkSnapshotDiff(t *testing.T) {
 		t.Fatal("accepted absent candidate")
 	}
 	write(next, valid)
+	if _, err := compareSnapshot(root, pin, candidateVersion); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("unknown dataset in reviewed snapshot: %v", err)
+	}
 	report, err := compareSnapshot(root, pin, next.Version)
 	if err != nil {
 		t.Fatal(err)
