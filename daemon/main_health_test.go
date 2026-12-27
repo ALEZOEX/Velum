@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,7 @@ func TestProxyHealthOnlyPublishesMeasuredDelay(t *testing.T) {
 		wantDelay  any
 	}{
 		{"missing", `{}`, 200, nil},
+		{"trailing data", `{"delay":74}{"error":"failed"}`, 200, nil},
 		{"null", `{"delay":null}`, 200, nil},
 		{"negative", `{"delay":-5}`, 200, nil},
 		{"failure", `{"delay":74}`, 503, nil},
@@ -130,5 +132,23 @@ func TestProxyHealthUnverifiedStatusHidesPreviousDelay(t *testing.T) {
 	}
 	if w.Code != http.StatusOK || got["verified"] != false || got["latencyMs"] != nil {
 		t.Fatalf("unverified status still has a delay: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestProbeXHTTPTransport(t *testing.T) {
+	// An unrelated TCP listener on the HTTP/3 port must not count as a ping.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	base := "vless://00000000-0000-4000-8000-000000000001@" + listener.Addr().String() + "?type=xhttp&security=tls&sni=front.example&alpn="
+	udp := probeContext(t.Context(), base+"h3")
+	if udp["ok"] != false || udp["latencyMs"] != nil || !strings.Contains(fmt.Sprint(udp["error"]), "UDP") {
+		t.Errorf("unexpected HTTP/3 measurement: %+v", udp)
+	}
+	tcp := probeContext(t.Context(), base+"h2")
+	if tcp["ok"] != true || tcp["kind"] != "tcp" || tcp["latencyMs"] == nil {
+		t.Errorf("missing HTTP/2 measurement: %+v", tcp)
 	}
 }
