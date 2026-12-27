@@ -90,3 +90,48 @@ func TestProfileSourceSession(t *testing.T) {
 	assertSessionBody(t, stop.Body.Bytes(), "disconnected", "", "", false)
 	assertSessionSnapshot(t, s, "disconnected", "", "", false)
 }
+
+func TestActiveRuleDigest(t *testing.T) {
+	s := startupFixture(t)
+	t.Cleanup(func() {
+		if err := s.shutdown(); err != nil {
+			t.Error(err)
+		}
+	})
+	s.waitForStartup = func(context.Context, <-chan struct{}, <-chan struct{}) error { return nil }
+	check := func(path string, body any, code int, want string) {
+		t.Helper()
+		reply := endpointRequest(s, path, body)
+		var view map[string]any
+		if reply.Code != code || json.Unmarshal(reply.Body.Bytes(), &view) != nil || view["activeRuleDigest"] != want {
+			t.Fatalf("%s want %d digest %q, got %d %s", path, code, want, reply.Code, reply.Body)
+		}
+	}
+	const original = "6f9437b46e9bd3c74f3385f78e77344aa265c3a765639194a2888f1854dd7c59"
+	const reordered = "3f168189a5da24a07aa7f9a34bdedeec4ef79efef5ef50efbbb9346eae5a8ad7"
+	rules := []RouteRule{
+		{Action: "direct", Type: "domain", Value: "edge.invalid"},
+		{Action: "proxy", Type: "protocol", Value: "tcp"},
+		{Action: "proxy", Type: "protocol", Value: "udp"},
+	}
+	req := ConnectRequest{URI: validVLESS, ProfileSource: "0123456789abcdef", Settings: ConnectionSettings{RouteMode: "rules", Rules: rules}}
+	check("/v1/status", nil, http.StatusOK, "")
+	check("/v1/connect", req, http.StatusOK, original)
+	check("/v1/status", nil, http.StatusOK, original)
+	rules[1], rules[2] = rules[2], rules[1]
+	rules[0].Action = "invalid"
+	check("/v1/connect", req, http.StatusBadRequest, original)
+	check("/v1/status", nil, http.StatusOK, original)
+	rules[0].Action = "direct"
+	check("/v1/connect", req, http.StatusOK, reordered)
+	check("/v1/reconnect", map[string]any{}, http.StatusOK, reordered)
+
+	// A dead core must stop reporting rules before the monitor clears its identity.
+	s.xrayCmd, s.xrayDone = &exec.Cmd{}, make(chan struct{})
+	close(s.xrayDone)
+	check("/v1/status", nil, http.StatusOK, "")
+	s.inspectProcess()
+	check("/v1/reconnect", map[string]any{}, http.StatusOK, reordered)
+	check("/v1/disconnect", map[string]any{}, http.StatusOK, "")
+	check("/v1/status", nil, http.StatusOK, "")
+}
