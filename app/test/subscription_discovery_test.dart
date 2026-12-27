@@ -113,6 +113,58 @@ void main() {
     },
   );
 
+  for (final paste in [false, true]) {
+    test(
+      'discovery cannot hide a removed favourite on ${paste ? 'paste' : 'refresh'}',
+      () async {
+        // The second response grows relative to the first, but loses the
+        // two old aliases on name1. The count alone would permit the swap.
+        hasTitle = false;
+        await add();
+        await client.select(2);
+        await client.toggleFavorite(2);
+        final chosen = client.profiles[2].id;
+        final saved = client.profiles.map((p) => p.id).toList();
+        final updated = client.subscriptions.single.lastUpdated;
+        original = base64.encode(
+          utf8.encode(plain.split('\n').take(2).join('\n')),
+        );
+        hasTitle = true;
+        full = jsonEncode([
+          rows[0],
+          rows[1],
+          rows[4],
+          rows[5],
+          if (paste) ...rows.skip(6),
+        ]);
+
+        await expectLater(
+          paste ? add() : update(),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'warning',
+              contains('Проверьте ответ подписки'),
+            ),
+          ),
+        );
+        expect(calls, ['compact', 'compact', 'full']);
+        expect(client.subscriptions.single.lastUpdated, updated);
+        expect(client.subscriptions.single.fullXray, isFalse);
+        expect(client.profiles.map((p) => p.id), saved);
+        expect(client.profiles[client.selected].id, chosen);
+        expect(client.profiles[client.selected].favorite, isTrue);
+
+        full = expanded;
+        await update();
+        expect(client.subscriptions.single.fullXray, isTrue);
+        expect(client.profiles, hasLength(rows.length));
+        expect(client.profiles[client.selected].favorite, isTrue);
+        expect(client.profiles[client.selected].sni, 'name1.invalid');
+      },
+    );
+  }
+
   test('an opt-out survives manual refresh', () async {
     await add(xray: false);
     await update();

@@ -930,6 +930,7 @@ class VelumClient extends ChangeNotifier {
           if (current != null) {
             final warning = _subscriptionShrinkWarning(id, fetched.profiles.length);
             if (warning != null) throw FormatException(warning);
+            if (fetched.discovered) _checkDiscoveredRows(id, fetched.profiles);
           } else if (subscriptions.length >= 100) {
             throw const FormatException('Лимит — 100 подписок.');
           }
@@ -990,6 +991,7 @@ class VelumClient extends ChangeNotifier {
       int hidden,
       SubscriptionCounts? counts,
       int autoGroups,
+      bool discovered,
     })
   >
   _fetchSubscription(
@@ -1012,6 +1014,7 @@ class VelumClient extends ChangeNotifier {
         subscription.userAgent,
         fullXray: subscription.fullXray,
       );
+      var discovered = false;
       var feed = await parseFetchedSubscription(
         response.body,
         subscription.id,
@@ -1046,6 +1049,7 @@ class VelumClient extends ChangeNotifier {
             // Optional discovery must not replace the original title, usage
             // or support links with malformed or contradictory values.
             feed = candidate;
+            discovered = true;
             subscription = subscription.copyWith(fullXray: true);
           }
         } on FormatException {
@@ -1119,6 +1123,7 @@ class VelumClient extends ChangeNotifier {
         hidden: hidden,
         counts: counts,
         autoGroups: parsed.autoGroups,
+        discovered: discovered,
       );
     } finally {
       check?._http = null;
@@ -1357,6 +1362,23 @@ class VelumClient extends ChangeNotifier {
     final retained = profiles.where((p) => p.subscriptionId != id).length;
     if (retained + incoming > maxProfiles) {
       throw const FormatException('Лимит — 500 профилей.');
+    }
+  }
+
+  // Both replies may omit a saved server, even if the expanded one is
+  // larger. Recheck against the current rows inside the write queue.
+  void _checkDiscoveredRows(String id, List<Profile> incoming) {
+    final saved = profiles.where((p) => p.subscriptionId == id).toList();
+    if (saved.isEmpty || incoming.length < saved.length) return;
+    final retained = {
+      for (final p in incoming) p.providerUri,
+      for (final p in matchingVlessRows(saved, incoming).values) p.providerUri,
+    };
+    if (!saved.every((p) => retained.contains(p.providerUri))) {
+      throw const FormatException(
+        'В полном списке Xray изменились или пропали сохранённые серверы. '
+        'Прежний список оставлен. Проверьте ответ подписки перед заменой.',
+      );
     }
   }
 
@@ -1613,6 +1635,7 @@ class VelumClient extends ChangeNotifier {
           index = currentIndex();
           if (index >= 0) {
             _checkSubscriptionCapacity(id, fetched.profiles.length);
+            if (fetched.discovered) _checkDiscoveredRows(id, fetched.profiles);
           }
         },
       );
