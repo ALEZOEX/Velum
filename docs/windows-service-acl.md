@@ -200,11 +200,16 @@ unsafe uninstall and a bin junction to an outside sentinel. Another case removes
 the installer's read entry from the retained token in the disposable fixture.
 Both GUI and CLI requests must fail before recreating `bin`. Refusal must
 preserve the fixture and leave SCM absent (or unchanged for unsafe uninstall).
-A corrected fixture must allow a safe retry. Production uninstall keeps the
-protected token and root. The harness then removes only its own known test
-resources without recursive traversal. The job uploads a JSON list of completed checks. This is an automated
-subset of the full matrix below, not a claim that every negative case or Windows
-11 desktop behavior has been exercised.
+The [package update test](windows.md#updating-an-installed-service) also
+forces source validation failures after publishing one and two verified
+images. The additional hard links exist only in the staged source package.
+The test requires a safe retry once both sources have a single link.
+Failures during destination writes and renames remain outside this scenario.
+
+Production uninstall keeps the protected token and root. The harness then
+removes only its own known test resources without recursive traversal. The job
+uploads a JSON list of completed checks. These cover a subset of the matrix
+below. Other negative cases and Windows 11 desktop behavior need separate tests.
 
 ## Disposable Windows 11 VM procedure
 

@@ -172,13 +172,21 @@ or event source. The test requires the following results.
 - The original service can be restored after explicit removal. Both builds
   must authenticate with the original token and reject missing and incorrect
   tokens.
-- A separate update replaces all three binaries together. The installer
-  discovers both engines beside `velumd.exe` in a staged package. The test
-  explicitly supplies the same loopback interface to both installations.
-  It compares the full command line, service account, delayed automatic
-  startup and SCM recovery settings before and after the update and after
-  a normal restart. It also checks the token file's identity, modification
-  time, contents and security descriptor through final removal.
+- A separate update discovers both engines beside `velumd.exe` in a staged
+  package. The test adds a temporary hard link first to the sing-box source
+  and then to the Xray source. Each attempt must fail at the linked file,
+  leaving only the earlier verified images and the protected token. No
+  service registration, daemon process or event source may remain. The
+  previous package must refuse to overwrite either partial installation.
+  After the links are removed, the matching package must reuse the published
+  files and complete the update.
+- After restarting and uninstalling the complete update, the test reinstalls
+  all three original images and checks their hashes and permissions. It supplies
+  the same loopback interface to each installation and compares the full command
+  line, service account, delayed automatic startup and SCM recovery settings
+  across the update, restart and return to the original build. It checks API
+  authentication and the token file's identity, modification time, contents
+  and security descriptor through final removal.
 - Normal removal must delete the fresh event source. In GitHub Actions the
   script also supplies an unmarked source with identical EventCreate values
   and separately edits a marked source after installation. Both must survive
