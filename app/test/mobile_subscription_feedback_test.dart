@@ -80,14 +80,15 @@ void main() {
     );
     final copy = find.text('Скопировать сводку без личных данных');
     final details = find.text('Как считается число серверов');
-    await tester.ensureVisible(details);
+    await Scrollable.ensureVisible(tester.element(details), alignment: 0.5);
+    await tester.pumpAndSettle();
     await tester.tap(details);
     await tester.pumpAndSettle();
     expect(find.textContaining('сбросьте поиск и фильтры'), findsOneWidget);
     expect(find.textContaining('уникальные пары'), findsOneWidget);
     await tester.tap(details);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(copy);
+    await Scrollable.ensureVisible(tester.element(copy), alignment: 0.5);
     await tester.pumpAndSettle();
     expect(copies, isEmpty);
     await tester.tap(copy);
@@ -114,7 +115,7 @@ void main() {
       );
       client.notifyListeners();
       await tester.pumpAndSettle();
-      await tester.ensureVisible(copy);
+      await Scrollable.ensureVisible(tester.element(copy), alignment: 0.5);
       await tester.pumpAndSettle();
       await tester.tap(copy);
       await tester.pumpAndSettle();
@@ -136,7 +137,7 @@ void main() {
       find.textContaining('Пропущено дублей 1. Скрыто 1.'),
       findsOneWidget,
     );
-    await tester.ensureVisible(copy);
+    await Scrollable.ensureVisible(tester.element(copy), alignment: 0.5);
     await tester.pumpAndSettle();
     await tester.tap(copy);
     await tester.pumpAndSettle();
@@ -162,7 +163,7 @@ void main() {
         'Отклонённый ответ · JSON Xray\n'
         'Распознано 188 · Дубликаты 186 · К импорту 2';
     expect(find.text(rejected), findsOneWidget);
-    await tester.ensureVisible(copy);
+    await Scrollable.ensureVisible(tester.element(copy), alignment: 0.5);
     await tester.pumpAndSettle();
     await tester.tap(copy);
     await tester.pumpAndSettle();
@@ -276,7 +277,8 @@ void main() {
     expect(find.text('Формат ответа · Ссылки'), findsOneWidget);
     expect(find.textContaining('в ответе провайдера · 2'), findsOneWidget);
     final details = find.text('Как считается число серверов');
-    await tester.ensureVisible(details);
+    await Scrollable.ensureVisible(tester.element(details), alignment: 0.5);
+    await tester.pumpAndSettle();
     await tester.tap(details);
     await tester.pumpAndSettle();
     expect(find.textContaining('на этом устройстве'), findsOneWidget);
