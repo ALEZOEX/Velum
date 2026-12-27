@@ -19,6 +19,7 @@ import zlib
 SIGNED = runpy.run_path(str(Path(__file__).with_name('test-android-signed-geo.py')))
 LAB, UPGRADE, CATALOG = SIGNED['LAB'], SIGNED['UPGRADE'], SIGNED['CATALOG']
 ROUTING = SIGNED['ROUTING']
+TOTAL = CATALOG['TOTAL']
 require, shell = LAB['require'], LAB['shell']
 ui, tap = LAB['wait_ui'], LAB['tap']
 PROFILE = ROUTING['EXAMPLE'].with_name('five-games-proxy-ru-direct.json')
@@ -31,7 +32,7 @@ NOTICE = 'Профиль не импортирован. Активный про�
 HEADER = 'Наборы GeoIP и GeoSite'
 SELECT = 'Выбрать для импорта (6)'
 COUNT = 'Скачать выбранные (6)'
-ALL = 'Все наборы · найдено 45 из 45'
+ALL = f'Все наборы · найдено {TOTAL} из {TOTAL}'
 CANCEL = 'Отменить выбор'
 
 
@@ -67,7 +68,7 @@ def check_selection():
         LAB['isolation']()
         tap(CATALOG['control']())
         shell(f'input text {query} && input keyevent ENTER')
-        row = ui(title, 'Все наборы · найдено 1 из 45', COUNT, CANCEL, unique=True)
+        row = ui(title, f'Все наборы · найдено 1 из {TOTAL}', COUNT, CANCEL, unique=True)
         require(row.get('checkable') == 'true' and row.get('checked') == 'true',
                 'Missing checked dataset ' + query)
         tap(ui('Очистить поиск', COUNT, CANCEL, unique=True))
@@ -75,7 +76,7 @@ def check_selection():
     tap(ui(CANCEL, ALL, COUNT, unique=True))
     ui(HEADER, SELECT)
     CATALOG['select_status']('Не скачаны')
-    ui('Не скачаны · найдено 45 из 45', SELECT)
+    ui(f'Не скачаны · найдено {TOTAL} из {TOTAL}', SELECT)
 
 
 def run(args):
@@ -93,7 +94,7 @@ def run(args):
     ROUTING['restart_editor'](1)
     UPGRADE['guard'](installed=True)
     print(f'PASS signed versionCode={code} exactly six missing Geo datasets selected, '
-          '45 still missing, default profile unchanged after restart', flush=True)
+          f'{TOTAL} still missing, default profile unchanged after restart', flush=True)
 
 
 if __name__ == '__main__':

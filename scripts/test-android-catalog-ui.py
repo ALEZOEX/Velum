@@ -4,7 +4,7 @@
 Run python3 -IB scripts/test-android-catalog-ui.py --disposable --apk debug.apk
 --catalog DIR in the isolated API 34 lab described in test-android-preserve.py.
 DIR contains SHA256.json files for the two default fixtures. With --all-catalog,
-supply all 45 files as SHA256.json or a snapshot's geo/{geoip,geosite}/NAME.json
+supply all files as SHA256.json or a snapshot's geo/{geoip,geosite}/NAME.json
 tree (DIR points to geo). Discard the AVD afterwards.
 Use --corrupt on a separate fresh AVD to check integrity errors.
 Use --select with the two default fixtures to cancel a manual batch.
@@ -26,10 +26,12 @@ require, shell = LAB['require'], LAB['shell']
 ui, tap = LAB['wait_ui'], LAB['tap']
 # Reuse the unique EditText selector. Android may omit the field's hint.
 control = SUBSCRIPTION['control']
+TOTAL = 47
 PINS = {
     'geoip:ru': '96acc395e0631067ffc3e4a98b64698f3fc32388afb18066bcbb21eec51f1536',
     'geosite:epicgames': 'ad5cd738e35870e0badd74c19d663c8038bf5fe8e5d9bef0cc93558c273fb5e6',
 }
+MISSING = TOTAL - len(PINS)
 
 
 def catalog_pins():
@@ -46,7 +48,7 @@ def catalog_pins():
         name, digest = row.groups()
         require(name not in pins and digest not in pins.values(), 'Duplicate geo catalog ID or SHA-256')
         pins[name] = digest
-    require(len(pins) == 45, 'Expected 45 active geo catalog entries')
+    require(len(pins) == TOTAL, f'Expected {TOTAL} active geo catalog entries')
     return pins
 
 
@@ -88,46 +90,47 @@ def select_status(status):
 def exercise():
     tap(control())
     shell('input text epicgames && input keyevent ENTER')
-    ui('Все наборы · найдено 1 из 45', 'GeoSite · epicgames', 'Установлен и проверен')
+    ui(f'Все наборы · найдено 1 из {TOTAL}', 'GeoSite · epicgames', 'Установлен и проверен')
     select_status('Установлены')
-    ui('Установлены · найдено 1 из 45', 'GeoSite · epicgames')
+    ui(f'Установлены · найдено 1 из {TOTAL}', 'GeoSite · epicgames')
     tap(ui('Очистить поиск', unique=True))
-    ui('Установлены · найдено 2 из 45', 'GeoIP · ru', 'Установлен и проверен')
+    ui(f'Установлены · найдено 2 из {TOTAL}', 'GeoIP · ru', 'Установлен и проверен')
     print('PASS 2 installed datasets: GeoIP ru and GeoSite epicgames', flush=True)
 
     select_status('Не скачаны')
-    ui('Не скачаны · найдено 43 из 45')
+    ui(f'Не скачаны · найдено {MISSING} из {TOTAL}')
     tap(control())
     shell('input text steam && input keyevent ENTER')
-    download = ui('Скачать', 'Не скачаны · найдено 1 из 45', 'GeoSite · steam', unique=True)
+    download = ui('Скачать', f'Не скачаны · найдено 1 из {TOTAL}', 'GeoSite · steam', unique=True)
     require(download.get('enabled') == 'true', 'Expected an enabled download action')
     select_status('Установлены')
-    ui('Установлены · найдено 0 из 45')
-    print('PASS 43 missing datasets: Steam available to download and excluded by installed filter', flush=True)
+    ui(f'Установлены · найдено 0 из {TOTAL}')
+    print(f'PASS {MISSING} missing datasets: Steam available to download and excluded by installed filter', flush=True)
 
 
 def exercise_all():
     select_status('Установлены')
-    ui('Установлены · найдено 45 из 45')
+    ui(f'Установлены · найдено {TOTAL} из {TOTAL}')
     # A bare "ru" also matches geosite:category-ru.
     for query, title in [('geoip:ru', 'GeoIP · ru'), ('epicgames', 'GeoSite · epicgames'),
-                         ('steam', 'GeoSite · steam')]:
+                         ('steam', 'GeoSite · steam'), ('category-ads', 'GeoSite · category-ads'),
+                         ('win-spy', 'GeoSite · win-spy')]:
         tap(control())
         shell(f'input text {query} && input keyevent ENTER')
-        ui('Установлены · найдено 1 из 45', title, 'Установлен и проверен')
+        ui(f'Установлены · найдено 1 из {TOTAL}', title, 'Установлен и проверен')
         tap(ui('Очистить поиск', unique=True))
-        ui('Установлены · найдено 45 из 45')
+        ui(f'Установлены · найдено {TOTAL} из {TOTAL}')
     select_status('С ошибками')
-    ui('С ошибками · найдено 0 из 45')
-    print('PASS 45 installed, no errors: verified GeoIP ru, GeoSite epicgames and steam', flush=True)
+    ui(f'С ошибками · найдено 0 из {TOTAL}')
+    print(f'PASS {TOTAL} installed, no errors: including category-ads and win-spy', flush=True)
 
 
 def exercise_select():
     start = 'Выбрать наборы'
     exit_selection = 'Отменить выбор'
     header = 'Наборы GeoIP и GeoSite'
-    all_entries = 'Все наборы · найдено 43 из 43'
-    single = 'Все наборы · найдено 1 из 43'
+    all_entries = f'Все наборы · найдено {MISSING} из {MISSING}'
+    single = f'Все наборы · найдено 1 из {MISSING}'
     empty = 'Скачать выбранные (0)'
     pair = 'Скачать выбранные (2)'
 
@@ -164,15 +167,15 @@ def exercise_select():
 
 def exercise_corrupt():
     select_status('Установлены')
-    ui('Установлены · найдено 1 из 45', 'GeoIP · ru', 'Установлен и проверен')
+    ui(f'Установлены · найдено 1 из {TOTAL}', 'GeoIP · ru', 'Установлен и проверен')
     select_status('Не скачаны')
-    ui('Не скачаны · найдено 43 из 45')
+    ui(f'Не скачаны · найдено {MISSING} из {TOTAL}')
     select_status('С ошибками')
     # Wait for the count, identity, reason and action in the same UI snapshot.
-    retry = ui('Скачать заново', 'С ошибками · найдено 1 из 45', 'GeoSite · epicgames',
+    retry = ui('Скачать заново', f'С ошибками · найдено 1 из {TOTAL}', 'GeoSite · epicgames',
                'Набор не прошёл проверку контрольной суммы или размера.', unique=True)
     require(retry.get('enabled') == 'true', 'Expected an enabled retry action')
-    print('PASS corrupt GeoSite epicgames: retry available, GeoIP ru verified, 43 missing', flush=True)
+    print(f'PASS corrupt GeoSite epicgames: retry available, GeoIP ru verified, {MISSING} missing', flush=True)
 
 
 def run(args):

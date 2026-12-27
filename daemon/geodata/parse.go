@@ -110,6 +110,7 @@ var epicRegex = [...]string{
 
 // Exact, ordered per-dataset allowlist. Reject new expressions, missing
 // expressions and expressions transplanted from another dataset.
+var categoryAdsRegex = []string{`^speed\.(coe|open)\.ad\.[a-z]{2,6}\.prod\.hosts\.ooklaserver\.net$`}
 var googleRegex = []string{
 	`^r+[0-9]+(---|\.)sn-(2x3|ni5|j5o)\w{5}\.xn--ngstr-lra8j\.com$`,
 	`^r+[0-9]+(---|\.)sn-(2x3|ni5|j5o)\w{5}\.googlevideo\.com$`,

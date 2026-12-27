@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -170,5 +171,37 @@ func TestApprovedExpressionsStayBoundToDataset(t *testing.T) {
 			changed[0] = ".*"
 			check(id, changed, ErrInvalid)
 		})
+	}
+}
+
+func TestCategoryAdsScalarRegex(t *testing.T) {
+	ads, ok := lookup("geosite:category-ads")
+	if !ok || len(ads.regex) != 1 {
+		t.Fatal("missing category-ads expression")
+	}
+	win, ok := lookup("geosite:win-spy")
+	if !ok || len(win.regex) != 0 {
+		t.Fatal("missing win-spy or unexpected regex allowlist")
+	}
+	// The source encodes its single expression as a JSON string.
+	body := []byte(fmt.Sprintf(`{"version":2,"rules":[{"domain_suffix":"doubleclick.net","domain_regex":%q}]}`, ads.regex[0]))
+	got, err := fixture(ads.ID, body, 2, "doubleclick.net").parse(body)
+	if err != nil || len(got.DomainRegex) != 1 {
+		t.Fatal("category-ads scalar expression", err)
+	}
+	if _, err := fixture(win.ID, body, 2, "doubleclick.net").parse(body); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("win-spy accepted a foreign expression: %v", err)
+	}
+	re := regexp.MustCompile(got.DomainRegex[0])
+	for name, want := range map[string]bool{
+		"speed.coe.ad.us.prod.hosts.ooklaserver.net":          true,
+		"speed.open.ad.europe.prod.hosts.ooklaserver.net":     true,
+		"speed.open.ad.a.prod.hosts.ooklaserver.net":          false,
+		"speed.open.ad.us.prod.hosts.ooklaserver.net.example": false,
+		"x.speed.coe.ad.us.prod.hosts.ooklaserver.net":        false,
+	} {
+		if re.MatchString(name) != want {
+			t.Errorf("unexpected category-ads match result for %q", name)
+		}
 	}
 }

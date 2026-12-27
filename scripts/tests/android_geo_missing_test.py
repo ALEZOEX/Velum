@@ -55,7 +55,7 @@ class MissingGeoTests(unittest.TestCase):
             call.guard(installed=True), call.shell(f'rm -f {path} && test ! -e {path}'),
             call.tap('Открыть геобазы'), call.tap('Выбрать для импорта (6)'),
             call.tap('Отменить выбор'), call.status('Не скачаны'),
-            call.ui('Не скачаны · найдено 45 из 45', lab.SELECT),
+            call.ui('Не скачаны · найдено 47 из 47', lab.SELECT),
             call.editor(1), call.guard(installed=True),
         ]:
             self.assertIn(expected, timeline)
@@ -63,7 +63,7 @@ class MissingGeoTests(unittest.TestCase):
             call('Действия с профилем'), call('Импорт из файла'), call('Открыть геобазы'),
             call(lab.SELECT), *([call('search'), call('Очистить поиск')] * 6), call(lab.CANCEL)])
         for title in self.titles:
-            e.ui.assert_any_call(title, 'Все наборы · найдено 1 из 45',
+            e.ui.assert_any_call(title, 'Все наборы · найдено 1 из 47',
                                  'Скачать выбранные (6)', 'Отменить выбор', unique=True)
         self.assertFalse(any('run-as' in c.args[0] for c in e.shell.call_args_list))
 

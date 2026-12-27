@@ -55,11 +55,13 @@ class CatalogUITests(unittest.TestCase):
 
     def test_active_catalog_has_expected_pins(self):
         pins = lab.catalog_pins()
-        self.assertEqual(len(set(pins.values())), 45)
+        self.assertEqual(len(set(pins.values())), 47)
         self.assertEqual(pins['geosite:steam'],
                          '2bd04a45e29aa2ce25f568083c6ed85272b354dba0c1a1281a8a5cfa83632d5f')
         self.assertIn('geoip:ru', pins)
         self.assertIn('geosite:epicgames', pins)
+        self.assertIn('geosite:category-ads', pins)
+        self.assertIn('geosite:win-spy', pins)
 
     def test_all_catalog_validates_last_file_before_seeding_private_cache(self):
         self.args.all_catalog, self.args.corrupt = True, False
@@ -80,7 +82,7 @@ class CatalogUITests(unittest.TestCase):
             path.write_bytes(name.encode())
             lab.run(self.args)
         writes = self.shell.call_args_list[1:]
-        self.assertEqual(len(writes), 45)
+        self.assertEqual(len(writes), len(pins))
         for command, (name, digest) in zip(writes, pins.items()):
             self.assertIn('run-as app.velum', command.args[0])
             self.assertIn('set -C; cat >no_backup/geo/' + digest + '.json', command.args[0])
@@ -95,19 +97,20 @@ class CatalogUITests(unittest.TestCase):
         self.assertEqual(status.call_args_list, [call('Установлены'), call('С ошибками')])
         self.assertEqual(self.shell.call_args_list, [
             call(f'input text {query} && input keyevent ENTER')
-            for query in ('geoip:ru', 'epicgames', 'steam')])
-        total = call('Установлены · найдено 45 из 45')
+            for query in ('geoip:ru', 'epicgames', 'steam', 'category-ads', 'win-spy')])
+        total = call('Установлены · найдено 47 из 47')
         expected = [total]
-        for title in ('GeoIP · ru', 'GeoSite · epicgames', 'GeoSite · steam'):
-            expected.extend([call('Установлены · найдено 1 из 45', title, 'Установлен и проверен'),
+        for title in ('GeoIP · ru', 'GeoSite · epicgames', 'GeoSite · steam',
+                      'GeoSite · category-ads', 'GeoSite · win-spy'):
+            expected.extend([call('Установлены · найдено 1 из 47', title, 'Установлен и проверен'),
                              call('Очистить поиск', unique=True), total])
-        self.assertEqual(ui.call_args_list, [*expected, call('С ошибками · найдено 0 из 45')])
+        self.assertEqual(ui.call_args_list, [*expected, call('С ошибками · найдено 0 из 47')])
 
     def select_batch(self, total=23723, extra=b''):
         self.args.select, self.args.corrupt = True, False
         start, leave = 'Выбрать наборы', 'Отменить выбор'
         header = 'Наборы GeoIP и GeoSite'
-        all_rows, one = ('Все наборы · найдено ' + n + ' из 43' for n in ('43', '1'))
+        all_rows, one = ('Все наборы · найдено ' + n + ' из 45' for n in ('45', '1'))
         empty, single, pair = (f'Скачать выбранные ({n})' for n in range(3))
         clear = 'Очистить поиск'
         dialog = ('Скачать выбранные наборы?', 'Отмена', 'Скачать наборы',
@@ -190,13 +193,13 @@ class CatalogUITests(unittest.TestCase):
         menu = ('Все наборы', 'Установлены', 'Не скачаны', 'С ошибками')
         button = ('Фильтр по состоянию',)
         snapshots = iter([
-            button, menu, ('Установлены · найдено 1 из 45', 'GeoIP · ru', 'Установлен и проверен'),
-            button, menu, ('Не скачаны · найдено 43 из 45',),
+            button, menu, ('Установлены · найдено 1 из 47', 'GeoIP · ru', 'Установлен и проверен'),
+            button, menu, ('Не скачаны · найдено 45 из 47',),
             button, menu,
-            ('С ошибками · найдено 1 из 45', 'GeoSite · steam', 'Скачать заново',
+            ('С ошибками · найдено 1 из 47', 'GeoSite · steam', 'Скачать заново',
              'Набор не прошёл проверку контрольной суммы или размера.'),
-            ('С ошибками · найдено 1 из 45', 'GeoSite · epicgames', 'Скачать заново'),
-            ('С ошибками · найдено 1 из 45', 'GeoSite · epicgames', 'Скачать заново',
+            ('С ошибками · найдено 1 из 47', 'GeoSite · epicgames', 'Скачать заново'),
+            ('С ошибками · найдено 1 из 47', 'GeoSite · epicgames', 'Скачать заново',
              'Набор не прошёл проверку контрольной суммы или размера.'),
         ])
 

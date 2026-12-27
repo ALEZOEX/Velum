@@ -28,6 +28,7 @@ class RoutingFileTests(unittest.TestCase):
                              routeProfiles=[self.profile], routeFeeds={})
         self.install, self.guard, self.pick = Mock(), Mock(), Mock()
         self.files = {str(n): str(n).encode() for n in range(45)}
+        self.enterContext(patch.dict(lab.CATALOG, TOTAL=len(self.files)))
         self.fixtures = Mock(return_value=self.files)
         self.control = Mock(return_value='profile card')
         self.geo_import, self.check_geo = Mock(), Mock()

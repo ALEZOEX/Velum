@@ -21,6 +21,7 @@ class GeoResumeTests(unittest.TestCase):
         self.enterContext(patch('builtins.print'))
         self.args = Namespace(disposable=True, apk=Path(__file__), catalog=Path(__file__).parent)
         self.files = {str(n): str(n).encode() for n in range(45)}
+        self.enterContext(patch.dict(lab.CATALOG, TOTAL=len(self.files)))
         self.data = lab.MISSING['PROFILE'].read_bytes()
         self.profile = json.loads(self.data)
         self.profile.pop('format')

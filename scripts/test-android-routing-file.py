@@ -3,7 +3,7 @@
 
 Run python3 -IB scripts/test-android-routing-file.py --disposable --apk debug.apk
 --catalog DIR on fresh English AOSP 34 under test-android-preserve.py isolation.
-Supply the 45 local fixtures accepted by test-android-geo-bundle.py. Discard
+Supply the local fixtures accepted by test-android-geo-bundle.py. Discard
 the AVD afterwards. No VPN, network fetch, private store writes or data reset.
 """
 import argparse

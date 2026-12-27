@@ -17,7 +17,7 @@ void main() {
   final files = [
     for (var i = 0; i < 12; i++)
       '{"version":2,"rules":[{"ip_cidr":["192.0.2.$i/32"]}]}\n',
-    for (var i = 0; i < 33; i++)
+    for (var i = 0; i < 35; i++)
       '{"version":2,"rules":[{"domain_suffix":["host$i.test"]}]}\n',
   ];
   const duplicate = '"version":1,';
@@ -37,7 +37,7 @@ void main() {
   });
 
   test(
-    'accepts 45 exact files at the bundle limit, rejects one more byte',
+    'accepts 47 exact files at the bundle limit, rejects one more byte',
     () async {
       final encoded = _pack(files);
       final input = Uint8List(_limit + 1)
@@ -47,7 +47,7 @@ void main() {
         catalog,
         Uint8List.sublistView(input, 0, _limit),
       );
-      expect(result, hasLength(45));
+      expect(result, hasLength(47));
       for (final (i, match) in result.indexed) {
         expect(match.entry, same(catalog[i]));
         expect(match.bytes, utf8.encode(files[i]));
@@ -55,6 +55,16 @@ void main() {
       await expectLater(matchGeoFiles(catalog, input), throwsFormatException);
     },
   );
+
+  test('accepts the previous 45 files as a subset of 47', () async {
+    final previous = files.take(45).toList();
+    final result = await matchGeoFiles(catalog, _pack(previous));
+    expect(result, hasLength(45));
+    for (final (i, match) in result.indexed) {
+      expect(match.entry, same(catalog[i]));
+      expect(match.bytes, utf8.encode(previous[i]));
+    }
+  });
 
   test(
     'rejects same-size damage in the final installed file as a unit',
@@ -66,10 +76,10 @@ void main() {
       expect(jsonDecode(shadowed), jsonDecode(files.last));
       for (final changed in [
         shadowed,
-        files.last.replaceFirst('host32', 'host99'),
+        files.last.replaceFirst('host34', 'host99'),
       ]) {
         expect(utf8.encode(changed).length, catalog.last.size);
-        final data = _pack([...files.take(44), changed]);
+        final data = _pack([...files.take(files.length - 1), changed]);
         await expectLater(matchGeoFiles(catalog, data), throwsFormatException);
       }
     },

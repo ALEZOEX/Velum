@@ -24,7 +24,7 @@ class GeoBundleTests(unittest.TestCase):
         self.args = Namespace(disposable=True, apk=Path(__file__), catalog=root)
         self.files = {}
         pins = {}
-        for i in range(45):
+        for i in range(47):
             raw = f'["пример", "{i}"]\r\n'.encode()
             digest = hashlib.sha256(raw).hexdigest()
             pins[f'geosite:test-{i}'] = digest
@@ -47,7 +47,7 @@ class GeoBundleTests(unittest.TestCase):
             lab.run(self.args)
         self.args.disposable = True
         (self.args.catalog / (next(reversed(self.files)) + '.json')).write_bytes(b'wrong')
-        with self.assertRaisesRegex(Failure, 'Wrong SHA-256 for geosite:test-44'):
+        with self.assertRaisesRegex(Failure, 'Wrong SHA-256 for geosite:test-46'):
             lab.run(self.args)
         self.install.assert_not_called()
         self.shell.assert_not_called()
@@ -58,7 +58,7 @@ class GeoBundleTests(unittest.TestCase):
         self.assertTrue(data.startswith(b'["velum-geo-v1","'))
         self.assertEqual([item.encode() for item in json.loads(data)[1:]], list(self.files.values()))
         key, raw = self.files.popitem()
-        with self.assertRaisesRegex(Failure, '45 Geo files'):
+        with self.assertRaisesRegex(Failure, '47 Geo files'):
             lab.bundle(self.files)
         self.files[key] = raw + b' ' * (2**21 - len(data))
         self.assertEqual(len(lab.bundle(self.files)), 2**21)
@@ -89,7 +89,7 @@ class GeoBundleTests(unittest.TestCase):
             return b''
 
         def tap(target):
-            if target == 'Установить (45)':
+            if target == 'Установить (47)':
                 name = self.pick.call_args.args[0]
                 header, *items = json.loads(staged[name])
                 self.assertEqual(header, 'velum-geo-v1')
@@ -104,9 +104,9 @@ class GeoBundleTests(unittest.TestCase):
         self.assertEqual(self.open.call_count, 2)
         self.assertEqual(self.pick.call_args_list, [self.pick.call_args] * 2)
         icon = call('Импорт геобаз из файла')
-        self.assertEqual(self.tap.call_args_list, [icon, call('Отмена'), icon, call('Установить (45)')])
-        self.ui.assert_any_call('Установлено из файла — 45 из 45.', timeout=180)
-        self.assertEqual(snapshots, [0, 0, 45, 45])
+        self.assertEqual(self.tap.call_args_list, [icon, call('Отмена'), icon, call('Установить (47)')])
+        self.ui.assert_any_call('Установлено из файла — 47 из 47.', timeout=180)
+        self.assertEqual(snapshots, [0, 0, 47, 47])
         self.assertEqual(reads, list(self.files) * 2)
         self.shell.assert_any_call('am force-stop app.velum')
         self.exercise.assert_called_once_with()

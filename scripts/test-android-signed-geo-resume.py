@@ -4,7 +4,7 @@
 Run python3 -IB scripts/test-android-signed-geo-resume.py --disposable
 --previous alpha5.apk --apk candidate.apk --catalog DIR --bundle FILE on a
 fresh isolated English AOSP 34 VelumLab as in test-android-preserve.py.
-Use trusted x86_64 releases and the 45 public files and geoexport JSON from
+Use trusted x86_64 releases and the public files and geoexport JSON from
 test-android-signed-geo.py. Only the candidate is installed. This checks UI
 state without VPN traffic or downloads. Discard the AVD afterwards.
 """
@@ -56,7 +56,7 @@ def run(args):
     CATALOG['exercise_all']()
     UPGRADE['guard'](installed=True)
     print(f'PASS signed versionCode={code} five-game import resumed and saved inactive, '
-          'selection persisted, default restored and 45 Geo datasets installed', flush=True)
+          f'selection persisted, default restored and {CATALOG["TOTAL"]} Geo datasets installed', flush=True)
 
 
 if __name__ == '__main__':

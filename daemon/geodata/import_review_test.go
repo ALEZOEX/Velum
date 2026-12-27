@@ -16,7 +16,7 @@ func TestImportReviewedFiles(t *testing.T) {
 	}
 	defer root.Close()
 	dir := filepath.Join(t.TempDir(), "cache")
-	for _, id := range []string{"geoip:ru", "geosite:epicgames"} {
+	for _, id := range []string{"geoip:ru", "geosite:epicgames", "geosite:category-ads", "geosite:win-spy"} {
 		src, ok := lookup(id)
 		if !ok {
 			t.Fatal(id)

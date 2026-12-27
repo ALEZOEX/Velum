@@ -112,7 +112,7 @@ class SignedGeoRoutingTests(unittest.TestCase):
         path = '/sdcard/Download/' + profile
         timeline = iter(e.mock_calls)
         for expected in [
-            call.pick(geo), call.ui('Установлено из файла — 45 из 45.', timeout=180),
+            call.pick(geo), call.ui('Установлено из файла — 47 из 47.', timeout=180),
             call.shell('am force-stop app.velum'), call.open(), call.exercise(),
             call.shell('am force-stop app.velum'), call.control('Основной', 'Выбор профиля · 1'),
             call.shell(f'cat >> {path}', data=self.example),

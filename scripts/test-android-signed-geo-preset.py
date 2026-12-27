@@ -4,7 +4,7 @@
 Run python3 -IB scripts/test-android-signed-geo-preset.py --disposable
 --previous alpha5.apk --apk candidate.apk --preview 4 --catalog DIR --bundle FILE
 on a fresh isolated English AOSP 34 VelumLab as in test-android-preserve.py.
-Use trusted x86_64 releases and the 45 public files and geoexport JSON from
+Use trusted x86_64 releases and the public files and geoexport JSON from
 test-android-signed-geo.py. Only the candidate is installed. No routing file,
 VPN traffic or downloads. Add --selected-import on preview.4 to open the
 file picker with all six missing datasets selected. Discard the AVD afterwards.
@@ -91,7 +91,7 @@ def run(args):
     UPGRADE['guard'](installed=True)
     mode = ' (file import with six selected)' if args.selected_import else ''
     print(f'PASS signed versionCode={code}{mode} built-in five-game preset saved inactive, '
-          'selection persisted, default restored and 45 Geo datasets installed', flush=True)
+          f'selection persisted, default restored and {CATALOG["TOTAL"]} Geo datasets installed', flush=True)
 
 
 if __name__ == '__main__':
