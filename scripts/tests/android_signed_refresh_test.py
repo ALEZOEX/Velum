@@ -1,6 +1,7 @@
 """Offline checks for the in-place signed Android preview upgrade."""
 from argparse import Namespace
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,6 +23,7 @@ FOURTH = NEXT.replace(b'19002', b'19003').replace(b'preview.3', b'preview.4')
 FIFTH = FOURTH.replace(b'19003', b'19004').replace(b'preview.4', b'preview.5')
 SIXTH = FIFTH.replace(b'19004', b'19005').replace(b'preview.5', b'preview.6')
 SEVENTH = SIXTH.replace(b'19005', b'19006').replace(b'preview.6', b'preview.7')
+EIGHTH = SEVENTH.replace(b'19006', b'19007').replace(b'preview.7', b'preview.8')
 
 
 class SignedRefreshTests(unittest.TestCase):
@@ -30,7 +32,7 @@ class SignedRefreshTests(unittest.TestCase):
         self.enterContext(patch.dict('os.environ', ANDROID_HOME='/sdk'))
         self.enterContext(patch('builtins.print'))
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.args = Namespace(disposable=True, preview=None, previous=root / 'old.apk', apk=root / 'new.apk')
+        self.args = Namespace(disposable=True, preview=None, migration=False, previous=root / 'old.apk', apk=root / 'new.apk')
         for path in (self.args.previous, self.args.apk):
             with zipfile.ZipFile(path, 'w') as archive:
                 archive.writestr('AndroidManifest.xml', b'manifest')
@@ -55,12 +57,13 @@ class SignedRefreshTests(unittest.TestCase):
             (['--preview', '5'], FOURTH, FIFTH, 19003),
             (['--preview', '6'], FIFTH, SIXTH, 19004),
             (['--preview', '7'], SIXTH, SEVENTH, 19005),
+            (['--preview', '8'], SEVENTH, EIGHTH, 19006),
         ]
         for flags, previous, current, code in pairs:
             args = parser.parse_args(base + flags)
             for before, after in [(OLD, NEXT), (OLD, NEW), (NEW, NEXT), (NEW, FOURTH), (NEXT, FOURTH),
                                   (NEXT, FIFTH), (FOURTH, FIFTH), (FOURTH, SIXTH), (FIFTH, SIXTH),
-                                  (FIFTH, SEVENTH), (SIXTH, SEVENTH),
+                                  (FIFTH, SEVENTH), (SIXTH, SEVENTH), (SEVENTH, EIGHTH),
                                   (previous.replace(str(code).encode(), b'24000'), current),
                                   (previous, current.replace(str(code + 1).encode(), b'24000'))]:
                 self.tools.side_effect = [before, CERT, after, CERT]
@@ -75,6 +78,59 @@ class SignedRefreshTests(unittest.TestCase):
                             lab.run(args)
                         self.events.install.assert_not_called()
 
+    def test_migration_requires_eight_before_commands(self):
+        self.args.migration = True
+        self.args.preview = 7
+        with self.assertRaisesRegex(Failure, 'preview 8'):
+            lab.run(self.args)
+        self.tools.assert_not_called()
+        self.events.install.assert_not_called()
+
+    def test_preview_eight_rejects_other_split_or_signer_before_install(self):
+        self.args.preview = 8
+        for reports in (
+            [SEVENTH.replace(b'19006', b'17006'), CERT, EIGHTH, CERT],
+            [SEVENTH, CERT, EIGHTH.replace(b'19007', b'17007'), CERT],
+            [SEVENTH, CERT, EIGHTH, CERT.replace(b'ab', b'cd')],
+            [SEVENTH, CERT, EIGHTH, CERT + CERT.replace(b'#1', b'#2')],
+        ):
+            self.tools.side_effect = reports
+            with self.subTest(reports=reports), self.assertRaises(Failure):
+                lab.run(self.args)
+            self.events.install.assert_not_called()
+
+    def test_migration_only_seeds_the_old_release(self):
+        args = lab.refresh_parser().parse_args([
+            '--disposable', '--previous', str(self.args.previous), '--apk', str(self.args.apk),
+            '--preview', '8', '--migration'])
+        self.tools.side_effect = [SEVENTH, CERT, EIGHTH, CERT]
+        e = self.events
+        self.enterContext(patch.dict(lab.SIGNED, control=e.control))
+        self.enterContext(patch.dict(lab.MANAGEMENT, screen=e.screen))
+        self.enterContext(patch.dict(lab.ROUTING, restart_editor=e.editor, import_profile=e.profile))
+        self.enterContext(patch.dict(lab.PROBE['GEO'], exercise_selection=e.exercise))
+        lab.run(args)
+        self.assertEqual(e.install.call_args_list, [
+            call.install(args.previous, 19006, replace=False), call.install(args.apk, 19007, replace=True)])
+        self.assertEqual(e.import_file.call_count, 2)
+        groups, extra = [json.loads(c.kwargs['data']) for c in e.import_file.call_args_list]
+        self.assertEqual(sum(len(row['outbounds']) for row in groups), 188)
+        self.assertEqual(len(extra), 5)
+        self.assertEqual({row['outbounds'][0]['settings']['vnext'][0]['address'] for row in groups + extra},
+                         {'192.0.2.1'})
+        self.assertEqual(extra[-1]['outbounds'][0]['streamSettings']['realitySettings']['serverName'],
+                         'extra5.invalid')
+        self.assertEqual([rule['action'] for rule in json.loads(e.profile.call_args.args[0])['rules']],
+                         ['block', 'direct'])
+        timeline = iter(e.mock_calls)
+        for expected in [call.ui('Профилей 1 из 188'), call.import_file(**e.import_file.call_args.kwargs),
+                         call.ui('В избранное', 'Параметры сервера', unique=True),
+                         call.editor(1), call.profile(e.profile.call_args.args[0]), call.editor(2),
+                         call.install(args.apk, 19007, replace=True), call.launch(lab.LAST),
+                         call.ui('Избранное', lab.LAST, unique=True), call.control('Extra5'),
+                         call.ui('Профилей 1 из 193'), call.editor(2), call.exercise('MigrationLab', 2)]:
+            self.assertIn(expected, timeline)
+
     def test_preview_four_rejects_changed_signer_before_install(self):
         self.args.preview = 4
         self.tools.side_effect = [NEXT, CERT, FOURTH, CERT.replace(b'ab', b'cd')]
@@ -85,7 +141,7 @@ class SignedRefreshTests(unittest.TestCase):
     def test_rejects_invalid_preview_options(self):
         parser = lab.refresh_parser()
         base = ['--disposable', '--previous', 'old.apk', '--apk', 'new.apk']
-        for flags in (['--prev', '3'], ['--preview'], ['--preview', '2'], ['--preview', '8'],
+        for flags in (['--prev', '3'], ['--preview'], ['--preview', '2'], ['--preview', '9'],
                       ['--preview', '04'],
                       ['--preview', '4', '--preview', '3'], ['--preview', '03'], ['--preview', '3', '--preview', '3']):
             with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit) as error:

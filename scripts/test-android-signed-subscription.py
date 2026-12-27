@@ -32,6 +32,7 @@ CANDIDATES = {
     5: ('0.1.0-alpha.6-preview.5', 19004),
     6: ('0.1.0-alpha.6-preview.6', 19005),
     7: ('0.1.0-alpha.6-preview.7', 19006),
+    8: ('0.1.0-alpha.6-preview.8', 19007),
 }
 
 
@@ -105,13 +106,13 @@ def import_previous():
         shell(f'rm -f {path} && test ! -e {path}')
 
 
-def choose(current, query, target, sni, transport, *, check_count):
+def choose(current, query, target, sni, transport, *, check_count, total=188):
     tap(ui(current, 'Подключить VPN', unique=True))
     ui('Выбор сервера')
     tap(control())
     shell(f'input text {query} && input keyevent ENTER')
     if check_count:
-        ui('Профилей 1 из 188')
+        ui(f'Профилей 1 из {total}')
     tap(control(target, 'SNI · ' + sni, transport))
     ui(target, 'Подключить VPN', unique=True)
 
