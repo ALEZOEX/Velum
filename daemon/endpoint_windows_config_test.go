@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"net/netip"
 	"slices"
 	"testing"
@@ -72,4 +73,42 @@ func checkWindowsEndpointExclusion(t *testing.T, cfg map[string]any, remote, wan
 		}
 	}
 	t.Fatal("missing TUN inbound")
+}
+
+func TestWindowsTUNEndpointValidation(t *testing.T) {
+	for _, remote := range []string{"", "peer.invalid", "0.0.0.0", "::", "ff02::1", "fe80::1%12",
+		"172.28.0.1", "::ffff:172.28.0.2", "fdfe:7665:6c75::3"} {
+		if err := validateWindowsTUNEndpoint(remote, "", nil); err == nil {
+			t.Errorf("accepted unsafe or unresolved endpoint %q", remote)
+		}
+	}
+	for _, remote := range []string{"172.28.0.4", "fdfe:7665:6c75::4", "192.0.2.17", "2001:db8::17"} {
+		if err := validateWindowsTUNEndpoint(remote, "", nil); err != nil {
+			t.Errorf("automatic adapter with %s: %v", remote, err)
+		}
+	}
+}
+
+func TestWindowsTUNBoundAdapter(t *testing.T) {
+	adapter := &net.Interface{Name: "Wi-Fi", Flags: net.FlagUp}
+	lookup := func(name string) (*net.Interface, error) {
+		if name != adapter.Name {
+			return nil, net.ErrClosed
+		}
+		return adapter, nil
+	}
+	check := func(name string, want bool) {
+		t.Helper()
+		err := validateWindowsTUNEndpoint("192.0.2.17", name, lookup)
+		if (err == nil) != want {
+			t.Fatalf("adapter %s flags %v: want ready %t, got %v", name, adapter.Flags, want, err)
+		}
+	}
+	check("missing", false)
+	check("Wi-Fi", true)
+	adapter.Flags = 0
+	check("Wi-Fi", false)
+	adapter.Flags = net.FlagUp
+	adapter.Name = "vELUm"
+	check(adapter.Name, false)
 }
