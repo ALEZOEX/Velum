@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Check ordinary HTTPS discovery, Auto membership and source navigation.
+
+Run python3 -IB scripts/test-android-expanded-xray.py --disposable --apk lab.apk
+in the fresh isolated AOSP subscription lab from test-android-subscription-https.py.
+Only the local HTTPS fixture is contacted. Do not start Auto or the VPN.
+Discard the AVD and debug build afterwards.
+"""
+import argparse
+import base64
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+from urllib.parse import urlsplit
+import zipfile
+
+
+MANAGEMENT = runpy.run_path(str(Path(__file__).with_name('test-android-provider-management.py')))
+FULL, screen = MANAGEMENT['FULL'], MANAGEMENT['screen']
+HTTPS, X, LAB, UPGRADE = (FULL[key] for key in ('HTTPS', 'X', 'LAB', 'UPGRADE'))
+require, shell, tap, ui = (FULL[key] for key in ('require', 'shell', 'tap', 'ui'))
+control, consumed = FULL['control'], FULL['consumed']
+COUNT, AUTO = 193, 191
+SUMMARY = (
+    'Ранее — 193 · Получено — 193',
+    'К импорту — 193 · Дубликаты — 0',
+    'С SNI — 193',
+    'TCP — 97 · XHTTP — 96',
+    'Формат — JSON Xray',
+)
+
+
+def responses():
+    first, full = FULL['responses'](count=COUNT, auto_count=AUTO)
+    links = FULL['initial_links'](first)
+    short = (200, base64.b64encode('\n'.join(links).encode()), None)
+    # Reverse standalone rows only. Auto still selects the same transports
+    # in the same order, including both own- and partner- tags.
+    auto, *rows = json.loads(full[1])
+    reordered = (200, json.dumps([auto, *reversed(rows)], ensure_ascii=False, indent=2).encode(), None)
+    return short, full, reordered
+
+
+def discovered(short):
+    rows, sub = HTTPS['snapshot'](0, COUNT)
+    links = base64.b64decode(short[1], validate=True).decode().splitlines()
+    fields = FULL['link_fields']
+    require(sub.get('fullXray') is True and
+            [fields(row['uri']) for row in rows[:4]] == list(map(fields, links)),
+            'Discovery changed the four original servers or lost full Xray')
+    require(all(urlsplit(row['uri']).netloc == urlsplit(links[0]).netloc for row in rows),
+            'Expanded profiles changed the shared credentials or endpoint')
+    members = {hashlib.sha256(row['uri'].split('#', 1)[0].encode()).hexdigest()
+               for row in rows[:AUTO]}
+    saved = sub.get('autoTransports', [])
+    require(len(saved) == len(members) == AUTO and set(saved) == members,
+            'Wrong provider-defined Auto group')
+    return rows, sub
+
+
+def search(number):
+    tap(control())
+    require(control().get('focused') == 'true', 'Server search has no focus')
+    shell(f'input text front{number}.invalid && input keyevent ENTER')
+
+
+def linked_source(server, full, saved):
+    tap(ui('Серверы', 'South190', 'Подключить VPN', unique=True))
+    screen('Авто', 'Профилей 191 · VelumLab', 'Профилей 193  ·  TCP-адресов 1')
+    search(192)
+    labels = ('South192', 'SNI · front192.invalid', 'VLESS · XHTTP · TLS',
+              'Профилей 1 из 193  ·  TCP-адресов 1')
+    tap(screen(*labels, menu=True))
+    tap(screen('Открыть подписку', 'Параметры сервера'))
+    screen('Подписка', HTTPS['TITLE'], 'Серверы · 193')
+    tap(screen('Проверить ответ подписки', scroll=True))
+    check = screen('Проверить', scroll=True)
+    consumed(server)
+    server.steps.append(full)
+    tap(check)
+    control(*SUMMARY)
+    consumed(server)
+    require(HTTPS['snapshot'](189, COUNT) == saved, 'Review changed the selected server')
+    shell('input keyevent BACK')
+    screen('Подписка')
+    shell('input keyevent BACK')
+    # The caller should still show the exact filtered result, outside Auto.
+    screen(*labels)
+    tap(control(*labels[:3]))
+    ui('South192', 'Подключить VPN', unique=True)
+    require(HTTPS['snapshot'](191, COUNT) == saved, 'Selection changed subscription')
+
+
+def refresh(server, reordered, saved):
+    rows, before = saved
+    consumed(server)
+    server.steps.append(reordered)
+    HTTPS['refresh']('South192', COUNT)
+    for nodes in X['app_screens'](timeout=60):
+        labels = {line for node in nodes for line in X['label_lines'](node)}
+        if server.steps or not {HTTPS['TITLE'], 'Серверы · 193', 'Обновить'} <= labels:
+            continue
+        state = json.loads(shell('run-as app.velum cat no_backup/profiles.json'))
+        sub, = state['subscriptions']
+        if sub['lastUpdated'] == before['lastUpdated']:
+            continue
+        require(state['version'] == 2 and type(state['selected']) is int
+                and state['selected'] == 1 and state['profiles'] == rows[::-1]
+                and sub == dict(before, lastUpdated=sub['lastUpdated']),
+                'Reordering lost the selected SNI, identities or Auto membership')
+        consumed(server)
+        HTTPS['home']('South192')
+        return state
+    raise LAB['Failure']('No committed full Xray refresh')
+
+
+def exercise(server, short, full, reordered):
+    server.RequestHandlerClass = FULL['AutomaticProvider']
+    shell('am start -W -n app.velum/.MainActivity', timeout=45)
+    HTTPS['import_url']()
+    consumed(server)
+    saved = discovered(short)
+    print('PASS ordinary HTTPS discovery, 4 to 193 profiles, 191 provider Auto members', flush=True)
+    tap(ui(HTTPS['FIRST'], 'Подключить VPN', unique=True))
+    ui('Выбор сервера')
+    search(190)
+    ui('Профилей 1 из 193')
+    tap(control('South190', 'SNI · front190.invalid', 'VLESS · XHTTP · TLS'))
+    ui('South190', 'Подключить VPN', unique=True)
+    require(HTTPS['snapshot'](189, COUNT) == saved, 'Selection changed discovered servers')
+    linked_source(server, full, saved)
+    print('PASS 193 explicit SNI, linked subscription and back, selection inside and outside Auto',
+          flush=True)
+    updated = refresh(server, reordered, saved)
+    UPGRADE['guard'](installed=True)
+    shell('am force-stop app.velum')
+    require(not shell('pidof app.velum || true').strip(), 'App still running')
+    UPGRADE['launch']('South192')
+    require(json.loads(shell('run-as app.velum cat no_backup/profiles.json')) == updated,
+            'Restart changed refreshed state')
+    tap(ui('Серверы', 'South192', 'Подключить VPN', unique=True))
+    screen('Авто', 'Профилей 191 · VelumLab', 'Профилей 193  ·  TCP-адресов 1')
+    consumed(server)
+    UPGRADE['guard'](installed=True)
+
+
+def run(args):
+    HTTPS['install_lab'](args)
+    short, full, reordered = responses()
+    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[short, full]) as server:
+        exercise(server, short, full, reordered)
+    print('PASS reversed Xray refresh and restart retained South192 and Auto, VPN off', flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--apk', type=Path, required=True)
+    try:
+        run(parser.parse_args())
+    except LAB['Failure'] as error:
+        parser.exit(1, f'FAIL {error}\n')
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError,
+            zipfile.BadZipFile) as error:
+        parser.exit(1, f'FAIL {type(error).__name__}. Check lab and APK inputs.\n')
