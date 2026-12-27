@@ -105,6 +105,33 @@ def scope_xhttp(metadata):
                       '\n\tdefer context.AfterFunc(w.ctx, func() { _ = original.Close() })()'))
 
 
+def android_probe_deadline(source):
+    # SOCKS, CONNECT and Upgrade clients can block on replies after
+    # TCP connect. Interrupt only marked, single-use diagnostic sockets.
+    # A transport may reset deadlines during its handshake, so always
+    # close the underlying TCP socket at cancellation.
+    if hashlib.sha256(source).hexdigest() != 'f4b5c6e915edf3b8ec3946a604ae051889cd6cce9e1df85fa3f9d3d787f96f13':
+        raise SystemExit('Review probe deadlines against the pinned dialer')
+    target = b'func (d *DefaultDialer) DialContext(ctx context.Context, network string, address M.Socksaddr) (net.Conn, error) {'
+    if source.count(target) != 1:
+        raise SystemExit('Unexpected Android dialer source')
+    return source.replace(target, b'''type probeDeadlineKey struct{}
+
+func WithProbeDeadline(ctx context.Context) context.Context {
+\treturn context.WithValue(ctx, probeDeadlineKey{}, ctx)
+}
+
+func (d *DefaultDialer) DialContext(ctx context.Context, network string, address M.Socksaddr) (net.Conn, error) {
+\tconn, err := d.dialContext(ctx, network, address)
+\tif probe, ok := ctx.Value(probeDeadlineKey{}).(context.Context); ok && err == nil && N.NetworkName(network) == N.NetworkTCP {
+\t\tcontext.AfterFunc(probe, func() { _ = conn.Close() })
+\t}
+\treturn conn, err
+}
+
+func (d *DefaultDialer) dialContext(ctx context.Context, network string, address M.Socksaddr) (net.Conn, error) {''')
+
+
 def android_wireguard(source):
     # In v1.12.12 NewEndpoint allocates a gVisor stack, but the endpoint
     # manager skips Close before Start (CheckConfig and abandoned candidates).
@@ -185,6 +212,8 @@ if __name__ == '__main__':
     box = private_copy('github.com/sagernet/sing-box', 'v1.12.12',
                        'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
     DNS['patch_dns_transport'](box)
+    dialer = box / 'common/dialer/default.go'
+    dialer.write_bytes(android_probe_deadline(dialer.read_bytes()))
     endpoint = box / 'transport/wireguard/endpoint.go'
     endpoint.write_bytes(android_wireguard(endpoint.read_bytes()))
     patch('sing-tun', 'v0.7.3', 'h1:MFnAir+l24ElEyxdfwtY8mqvUUL9nPnL9TDYLkOmVes=',
