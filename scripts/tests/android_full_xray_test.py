@@ -1,0 +1,134 @@
+"""Offline checks for the disposable full Xray HTTPS scenario."""
+from copy import deepcopy
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, call, patch
+from urllib.parse import urlsplit
+
+
+spec = importlib.util.spec_from_file_location(
+    'full_lab', Path(__file__).resolve().parents[1] / 'test-android-full-xray.py')
+lab = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab)
+Failure = lab.LAB['Failure']
+
+
+class FullTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.first, cls.full = lab.responses()
+
+    def setUp(self):
+        self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Offline only')))
+        self.enterContext(patch('socket.socket', side_effect=AssertionError('No real sockets')))
+        self.enterContext(patch('builtins.print'))
+        self.server = SimpleNamespace(steps=[self.first], unexpected=False,
+                                      agent=lab.HTTPS['DEFAULT_AGENT'])
+        self.paths = []
+        self.bodies = []
+        self.shell = self.enterContext(patch.object(lab, 'shell', return_value=b''))
+        self.enterContext(patch.object(lab, 'control', side_effect=self.control))
+        self.enterContext(patch.object(lab, 'ui', side_effect=lambda name, *a, **k: name))
+        self.enterContext(patch.object(lab, 'tap', side_effect=self.tap))
+        self.enterContext(patch.dict(lab.HTTPS, import_url=lambda: self.request('/velum'),
+                                     wait_subscription=Mock(), home=Mock(),
+                                     refresh=lambda *_: self.request('/velum?format=xray')))
+        self.enterContext(patch.dict(lab.UPGRADE, guard=Mock(), launch=Mock()))
+        before = ([1, 2, 3, 4], dict(id='fixture', lastUpdated=1))
+        saved = (list(range(1, 188)), dict(id='fixture', lastUpdated=2, fullXray=True))
+        updated = (saved[0], dict(saved[1], lastUpdated=3))
+        self.states = [before, before, saved, saved, saved, updated]
+        self.enterContext(patch.dict(lab.HTTPS, snapshot=Mock(side_effect=self.states)))
+
+    def request(self, path):
+        self.paths.append(path)
+        request = Mock(spec=lab.Provider, wfile=Mock(), server=self.server, path=path, headers={
+            'Host': urlsplit(lab.HTTPS['URL']).netloc, 'User-Agent': self.server.agent})
+        lab.Provider.do_GET(request)
+        if not request.send_error.called:
+            self.bodies.append(request.wfile.write.call_args.args[0])
+        return request
+
+    def control(self, *lines):
+        if not lines:
+            return {'focused': 'true'}
+        if lines == ('Полный список Xray',):
+            return {'enabled': 'true', 'bounds': '[0,200][200,400]', 'label': lines[0]}
+        if lines == lab.SUMMARY:
+            return {'enabled': 'true', 'bounds': '[0,300][200,500]'}
+        return lines[0]
+
+    def tap(self, target):
+        if target == 'Проверить':
+            self.request('/velum?format=xray')
+
+    def test_requires_disposable(self):
+        with self.assertRaisesRegex(Failure, 'disposable'):
+            lab.run(SimpleNamespace(disposable=False))
+
+    def test_full_response_includes_separate_auto_and_two_sources(self):
+        self.assertGreater(len(self.full[1]), 1024 * 1024)
+        own = json.loads(self.first[1])
+        auto, *rows = json.loads(self.full[1])
+        self.assertEqual(len(own), 4)
+        self.assertEqual(len(rows), 187)
+        self.assertEqual(auto['remarks'], 'Авто')
+        self.assertEqual(auto['routing']['balancers'][0]['selector'], ['own-', 'partner-'])
+        self.assertTrue(auto['observatory'])
+        self.assertEqual(len(auto['outbounds']), 187)
+        for i, row in enumerate(rows):
+            self.assertTrue(row['routing']['rules'] and row['dns']['servers'])
+            proxy = row['outbounds'][0]
+            if i < 4:
+                self.assertEqual(own[i], dict(remarks=row['remarks'], outbounds=[proxy]))
+            tag = 'own' if i < 4 else 'partner'
+            self.assertEqual(auto['outbounds'][i], dict(proxy, tag=f'{tag}-{i+1:03}'))
+
+    def test_approval_sni_restart_refresh(self):
+        lab.exercise(self.server, self.full)
+        self.assertEqual(self.paths, ['/velum', '/velum?format=xray', '/velum?format=xray'])
+        self.assertEqual(self.bodies, [self.first[1], self.full[1], self.full[1]])
+        self.assertEqual(lab.HTTPS['snapshot'].call_args_list,
+                         [call(0, 4)] * 2 + [call(0, 187)] + [call(185, 187)] * 3)
+        lab.UPGRADE['launch'].assert_called_once_with('South186')
+        self.shell.assert_any_call('input text front186.invalid && input keyevent ENTER')
+        actions = [c.args[0] if isinstance(c.args[0], str) else c.args[0].get('label')
+                   for c in lab.tap.call_args_list]
+        self.assertEqual([name for name in actions if name in
+                          ('Полный список Xray', 'Проверить', 'Сохранить')],
+                         ['Полный список Xray', 'Проверить', 'Сохранить'])
+
+    def test_strict_request_target(self):
+        for path in ('/velum', '/velum?format=json', '/velum?format=xray&',
+                     '/velum?format=xray&format=xray', '/velum?format=xray&extra=1'):
+            with self.subTest(path=path):
+                self.server.expected_path = '/velum?format=xray'
+                self.server.unexpected = False
+                request = self.request(path)
+                request.send_error.assert_called_once_with(400)
+                self.assertTrue(self.server.unexpected)
+                self.assertEqual(self.server.steps, [self.first])
+
+    def test_refresh_without_persisted_query_fails(self):
+        lab.HTTPS['refresh'] = lambda *_: self.request('/velum')
+        with self.assertRaisesRegex(Failure, 'request sequence'):
+            lab.exercise(self.server, self.full)
+
+    def test_preview_write_lost_flag_and_stale_refresh_fail(self):
+        for index, key, value in ((1, 'fullXray', True), (4, 'fullXray', False),
+                                  (5, 'lastUpdated', 2)):
+            with self.subTest(index=index):
+                states = deepcopy(self.states)
+                rows, sub = states[index]
+                states[index] = rows, dict(sub, **{key: value})
+                lab.HTTPS['snapshot'].side_effect = states
+                self.server.steps = [self.first]
+                with self.assertRaises(Failure):
+                    lab.exercise(self.server, self.full)
+
+
+if __name__ == '__main__':
+    unittest.main()
