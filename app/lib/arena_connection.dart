@@ -1103,7 +1103,12 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                   ? null
                   : () => perform(client.checkConnection),
               icon: const Icon(Icons.monitor_heart_outlined, size: 16),
-              label: const Text('Проверить'),
+              label: const Tooltip(
+                message:
+                    'Проверить HTTPS через активный сервер. '
+                    'Результат виден одну минуту.',
+                child: Text('Проверить'),
+              ),
               style: OutlinedButton.styleFrom(
                 foregroundColor: acid,
                 padding: const EdgeInsets.symmetric(

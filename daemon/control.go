@@ -44,19 +44,47 @@ func (s *service) leaveLifecycle() { <-s.lifecycle }
 func (s *service) ensureStatusCache() {
 	s.statusOnce.Do(func() { s.mu.Lock(); defer s.mu.Unlock(); s.publishStatusLocked() })
 }
-func (s *service) publishStatusLocked() {
-	data, e := json.Marshal(s.statusView())
-	if e == nil {
-		s.statusCache.Store(data)
-	}
+
+// GET can serve a snapshot while the lifecycle owner holds the mutex.
+// Keep the original measurement time even when stats republish the view.
+type statusSnapshot struct {
+	data, expired []byte
+	verifiedAt    time.Time
 }
+
+func (s *service) publishStatusLocked() {
+	view := s.statusView()
+	data, err := json.Marshal(view)
+	if err != nil {
+		return
+	}
+	snapshot := statusSnapshot{data: data}
+	if view["verified"] == true {
+		view["verified"], view["latencyMs"] = false, nil
+		snapshot.expired, err = json.Marshal(view)
+		if err != nil {
+			return
+		}
+		snapshot.verifiedAt = s.verifiedAt
+	}
+	s.statusCache.Store(&snapshot)
+}
+
+func (s *service) cachedStatus() []byte {
+	snapshot := s.statusCache.Load()
+	if snapshot.expired != nil && !verificationFresh(snapshot.verifiedAt) {
+		return snapshot.expired
+	}
+	return snapshot.data
+}
+
 func (s *service) writeStatus(w http.ResponseWriter) {
 	s.ensureStatusCache()
 	if s.mu.TryLock() {
 		s.publishStatusLocked()
 		s.mu.Unlock()
 	}
-	_, _ = w.Write(s.statusCache.Load().([]byte))
+	_, _ = w.Write(s.cachedStatus())
 }
 func (s *service) controlCurrentLocked(epoch uint64) bool {
 	return !s.closing && s.controlGeneration == epoch
@@ -284,7 +312,7 @@ func (s *service) handleControl(w http.ResponseWriter, r *http.Request) bool {
 			s.mu.Unlock()
 			if current {
 				e = s.stop()
-				stopped = s.statusCache.Load().([]byte)
+				stopped = s.cachedStatus()
 			} else {
 				e = context.Canceled
 			}
@@ -306,7 +334,7 @@ func (s *service) handleControl(w http.ResponseWriter, r *http.Request) bool {
 	s.mu.Lock()
 	current := s.controlCurrentLocked(epoch) && ctx.Err() == nil
 	s.publishStatusLocked()
-	snapshot := s.statusCache.Load().([]byte)
+	snapshot := s.cachedStatus()
 	s.mu.Unlock()
 	if current {
 		_, _ = w.Write(snapshot)
