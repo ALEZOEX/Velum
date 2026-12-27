@@ -168,3 +168,48 @@ func TestImportWireGuardLineEndings(t *testing.T) {
 		})
 	}
 }
+
+func TestWireGuardPreservesIndependentPresharedKey(t *testing.T) {
+	text := strings.Replace(config(), "10.77.0.1, fd20::1", "10.77.0.1", 1)
+	p, err := Import(text)
+	if err != nil {
+		t.Fatal("rejected an independent shared secret")
+	}
+	raw := Scheme + p.Authority() + "/" + base64.RawURLEncoding.EncodeToString([]byte(text))
+	restored, err := Decode(raw)
+	if err != nil {
+		t.Fatal("could not restore profile with independent shared secret")
+	}
+	endpoint, err := restored.EndpointJSON("proxy")
+	defer clear(endpoint)
+	if err != nil || !strings.Contains(string(endpoint), `"pre_shared_key":"`+keyText(11)+`"`) {
+		t.Fatal("shared secret changed on restore")
+	}
+}
+
+func TestWireGuardRejectsPublicKeyAsPresharedKey(t *testing.T) {
+	for name, psk := range map[string]string{
+		"client public key":  publicText(7),
+		"peer public key":    publicText(9),
+		"client private key": keyText(7),
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := strings.NewReplacer(
+				"10.77.0.1, fd20::1", "10.77.0.1",
+				keyText(11), psk,
+			).Replace(config())
+			payload := base64.RawURLEncoding.EncodeToString([]byte(text))
+			raw := Scheme + "192.0.2.1:51820/" + payload
+			imported, importErr := Import(text)
+			restored, restoreErr := Decode(raw)
+			if imported != nil || importErr == nil || restored != nil || restoreErr == nil {
+				t.Fatal("accepted a reused key as the shared secret")
+			}
+			for _, secret := range []string{psk, keyText(7), payload} {
+				if strings.Contains(importErr.Error(), secret) || strings.Contains(restoreErr.Error(), secret) {
+					t.Fatal("credential exposed in rejection")
+				}
+			}
+		})
+	}
+}
