@@ -63,6 +63,18 @@ Future<_Client> _preview(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'primary action stays in view on a compact phone without scrolling',
+    (tester) async {
+      final client = await _preview(tester);
+      final target = find.text('Добавить провайдера');
+      expect(target.hitTestable(), findsOneWidget);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(client.imports, [(_source, null, null)]);
+    },
+  );
+
   testWidgets('full Xray is opt-in and works with a custom agent', (
     tester,
   ) async {

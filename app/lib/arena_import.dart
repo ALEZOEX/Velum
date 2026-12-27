@@ -35,6 +35,7 @@ class ArenaImport extends StatefulWidget {
 class _ArenaImportState extends State<ArenaImport> {
   final input = TextEditingController();
   final name = TextEditingController();
+  final _failureKey = GlobalKey();
   String? error;
   String? wireGuard;
   String? userAgent;
@@ -295,6 +296,10 @@ class _ArenaImportState extends State<ArenaImport> {
               : 'Не удалось импортировать данные.';
           busy = false;
         });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final feedback = _failureKey.currentContext;
+          if (feedback != null) Scrollable.ensureVisible(feedback);
+        });
       }
     }
   }
@@ -317,8 +322,41 @@ class _ArenaImportState extends State<ArenaImport> {
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 448),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
+        child: _ImportContents(
+          pinActions: mobile && isSub,
+          actions: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              FilledButton(
+                onPressed: busy || (summary == null && wireGuard == null)
+                    ? null
+                    : submit,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  shape: const StadiumBorder(),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                child: Text(
+                  busy
+                      ? 'Добавление...'
+                      : wireGuard != null
+                      ? 'Добавить WireGuard'
+                      : isSub
+                      ? 'Добавить провайдера'
+                      : 'Добавить сервер',
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: busy ? null : () => Navigator.pop(context),
+                child: const Text('Отмена', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -561,7 +599,7 @@ class _ArenaImportState extends State<ArenaImport> {
                     ),
                 ],
               ),
-              if (mobile) ...[
+              if (mobile && !isSub) ...[
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: OutlinedButton.icon(
@@ -603,11 +641,13 @@ class _ArenaImportState extends State<ArenaImport> {
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                   title: const Text('Полный список Xray'),
-                  subtitle: const Text(
-                    'Запросить format=xray и взять только серверы VLESS. '
-                    'Правила и DNS провайдера не применяются. '
-                    'Вместо его балансировщика Velum подбирает сервер локально.',
-                  ),
+                  subtitle: fullXray
+                      ? const Text(
+                          'Запрос с format=xray. Только серверы VLESS. '
+                          'DNS и маршруты останутся вашими. '
+                          'Автоподбор выполняет Velum.',
+                        )
+                      : null,
                   value: fullXray,
                   onChanged: busy
                       ? null
@@ -661,6 +701,7 @@ class _ArenaImportState extends State<ArenaImport> {
               ],
               if (error != null)
                 Padding(
+                  key: _failureKey,
                   padding: const EdgeInsets.only(top: 12),
                   child: Text(
                     error!,
@@ -670,37 +711,58 @@ class _ArenaImportState extends State<ArenaImport> {
                     ),
                   ),
                 ),
-              const SizedBox(height: 18),
-              FilledButton(
-                onPressed: busy || (summary == null && wireGuard == null)
-                    ? null
-                    : submit,
-                style: FilledButton.styleFrom(
-                  shape: const StadiumBorder(),
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                ),
-                child: Text(
-                  busy
-                      ? 'Добавление...'
-                      : wireGuard != null
-                      ? 'Добавить WireGuard'
-                      : isSub
-                      ? 'Добавить провайдера'
-                      : 'Добавить сервер',
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: busy ? null : () => Navigator.pop(context),
-                child: const Text('Отмена', style: TextStyle(fontSize: 12)),
-              ),
             ],
           ),
         ),
       ),
     );
   }
+}
+
+/// Keep the same scrollable and text field when a draft becomes a URL.
+/// With a keyboard or large text the footer can scroll with the form.
+class _ImportContents extends StatelessWidget {
+  const _ImportContents({
+    required this.child,
+    required this.actions,
+    required this.pinActions,
+  });
+  final Widget child;
+  final Widget actions;
+  final bool pinActions;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final pin =
+          pinActions &&
+          box.maxHeight >= 340 &&
+          box.maxWidth >= 280 &&
+          MediaQuery.textScalerOf(context).scale(14) <= 21;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  child,
+                  if (!pin) ...[const SizedBox(height: 18), actions],
+                ],
+              ),
+            ),
+          ),
+          if (pin)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
+              child: actions,
+            ),
+        ],
+      );
+    },
+  );
 }
