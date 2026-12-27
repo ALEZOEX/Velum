@@ -390,12 +390,17 @@ class _ConnectionState extends State<_Connection> {
     if (client.profileSelectionLocked || _doubleTap != null) return;
     final profile = await showFavoriteServers(context, client);
     if (!mounted || profile == null || client.profileSelectionLocked) return;
+    await choose(profile, favoriteOnly: true);
+  }
+
+  Future<void> choose(Profile profile, {bool favoriteOnly = false}) async {
+    if (client.profileSelectionLocked || _doubleTap != null) return;
     guardDoubleTap();
     // A subscription update can replace a profile while its details are open.
     final index = client.indexOf(profile);
     if (index < 0 ||
         client.profiles[index].uri != profile.uri ||
-        !client.profiles[index].favorite ||
+        favoriteOnly && !client.profiles[index].favorite ||
         index == client.selected && !client.activeProfileMismatch) {
       return;
     }
@@ -613,6 +618,7 @@ class _ConnectionState extends State<_Connection> {
         ],
       ],
     );
+    final alternatives = client.profiles.length > 1;
     final details = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -662,7 +668,11 @@ class _ConnectionState extends State<_Connection> {
                   trailing: const ArenaGlyph('ChevronDown', size: 20),
                   onTap: pickServer,
                 ),
-                MobileQuickActions(client: client),
+                MobileQuickActions(
+                  client: client,
+                  onChoose: choose,
+                  onServers: widget.onServers,
+                ),
                 const Divider(indent: 16, endIndent: 16),
                 MobileRouting(client: client, compact: true),
               ],
@@ -697,7 +707,10 @@ class _ConnectionState extends State<_Connection> {
       builder: (context, box) {
         final split =
             box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
-        final compact = !split && box.maxHeight < 500 && box.maxWidth >= 300;
+        final compact =
+            !split &&
+            (alternatives || box.maxHeight < 500) &&
+            box.maxWidth >= 300;
         final orb = SizedBox.square(
           dimension: compact
               ? 96.0
@@ -727,6 +740,9 @@ class _ConnectionState extends State<_Connection> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: split
                   ? Row(
+                      crossAxisAlignment: alternatives
+                          ? CrossAxisAlignment.start
+                          : CrossAxisAlignment.center,
                       children: [
                         Expanded(flex: 4, child: control),
                         const SizedBox(width: 24),

@@ -122,9 +122,17 @@ void main() {
     client.notifyListeners();
     await t.pumpAndSettle();
     final history = find.textContaining(
-      RegExp(r'Последний замер TCP · <?[0-9]+ мс'),
+      RegExp(r'^Последний замер TCP · <?[0-9]+ мс'),
     );
     expect(history, findsOneWidget);
+    // The alternate profile shares the measured endpoint with the selection.
+    expect(
+      find.descendant(
+        of: find.byKey(ObjectKey(client.profiles.last)),
+        matching: find.textContaining('Последний замер TCP'),
+      ),
+      findsOneWidget,
+    );
     await t.tap(favorites);
     await t.pumpAndSettle();
     final sort = find.text('По задержке TCP');
@@ -197,6 +205,29 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets('Direct home selection waits for the running tunnel to switch', (
+    t,
+  ) async {
+    await open(t, running: true);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    final inline = find.byKey(ObjectKey(client.profiles.last));
+    await t.ensureVisible(inline);
+    await t.pumpAndSettle();
+    await t.tap(inline);
+    await t.pump();
+    expect(calls, ['connect']);
+    expect(client.selected, 0);
+    response.complete({
+      'state': 'running',
+      'activeProfile': client.profiles.last.fingerprint,
+    });
+    await t.pumpAndSettle();
+    expect(client.selections, [2]);
+    expect(client.running, isTrue);
+    expect(calls, ['connect']);
+  });
 
   testWidgets(
     'Double tap switches the live tunnel once, only after confirmation',

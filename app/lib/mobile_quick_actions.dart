@@ -7,16 +7,23 @@ import 'package:flutter/material.dart';
 import 'arena_icons.dart';
 import 'client.dart';
 import 'mobile_probes.dart';
+import 'subscription_agent.dart';
 import 'subscription_review_dialog.dart';
 
 /// The home card only measures on demand. A run belongs to one selection,
 /// one immutable set of candidates and one visible route.
 class MobileQuickActions extends StatefulWidget {
-  MobileQuickActions({required this.client, this.connect})
-    : super(key: ObjectKey(client));
+  MobileQuickActions({
+    required this.client,
+    this.connect,
+    this.onChoose,
+    this.onServers,
+  }) : super(key: ObjectKey(client));
 
   final VelumClient client;
   final MobileTcpConnect? connect;
+  final ValueChanged<Profile>? onChoose;
+  final VoidCallback? onServers;
 
   @override
   State<MobileQuickActions> createState() => _MobileQuickActionsState();
@@ -297,6 +304,10 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       _ => MobileProbes.lastLabel(client, profile),
     };
 
+    final explanation = profile.subscriptionId == null
+        ? 'Автоподбор по задержке TCP среди добавленных вручную серверов'
+        : 'Автоподбор по задержке TCP в текущей подписке';
+
     Widget action(String label, String icon, VoidCallback? onTap) => TextButton(
       onPressed: onTap,
       style: TextButton.styleFrom(
@@ -334,10 +345,13 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                     ? () => measure(auto: false)
                     : null,
               ),
-              action(
-                'Автоподбор',
-                'Sparkles',
-                canMeasure ? () => measure(auto: true) : null,
+              Tooltip(
+                message: explanation,
+                child: action(
+                  'Автоподбор',
+                  'Sparkles',
+                  canMeasure ? () => measure(auto: true) : null,
+                ),
               ),
               if (source != null)
                 action('Обновить', 'RefreshCw', canRefresh ? refresh : null),
@@ -381,8 +395,115 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                     : 'Видны не все серверы?',
               ),
             ),
+          if (client.profiles.length > 1 && widget.onServers != null) ...[
+            if (canMeasure && message == null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  explanation,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            const Divider(),
+            _HomeServers(
+              client: client,
+              onChoose: busy || client.profileSelectionLocked
+                  ? null
+                  : widget.onChoose,
+              onServers: widget.onServers!,
+            ),
+          ],
         ],
       ),
+    );
+  }
+}
+
+class _HomeServers extends StatelessWidget {
+  const _HomeServers({
+    required this.client,
+    required this.onChoose,
+    required this.onServers,
+  });
+
+  final VelumClient client;
+  final ValueChanged<Profile>? onChoose;
+  final VoidCallback onServers;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final rows = client.profiles;
+    final source = rows[client.selected].subscriptionId;
+    // Keep the current group first without sorting or copying the whole feed.
+    Iterable<(int, Profile)> alternatives() sync* {
+      for (final sameSource in [true, false]) {
+        for (final (index, row) in rows.indexed) {
+          if (index != client.selected &&
+              (row.subscriptionId == source) == sameSource) {
+            yield (index, row);
+          }
+        }
+      }
+    }
+
+    String subtitle(Profile row) {
+      final id = row.subscriptionId;
+      final title = id == null
+          ? 'Вручную'
+          : client.subscriptions.where((s) => s.id == id).firstOrNull?.title;
+      return [
+        row.protocol,
+        if (title != null &&
+            title.isNotEmpty &&
+            !sensitiveSubscriptionText(title))
+          title,
+        ?MobileProbes.lastLabel(client, row),
+      ].join(' · ');
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextButton(
+          onPressed: onServers,
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          child: Row(
+            children: [
+              Expanded(child: Text('Все серверы · ${rows.length}')),
+              const ArenaGlyph('ChevronRight', size: 18),
+            ],
+          ),
+        ),
+        for (final (index, row) in alternatives().take(4))
+          ListTile(
+            key: ObjectKey(row),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+            horizontalTitleGap: 10,
+            minLeadingWidth: 20,
+            minTileHeight: 52,
+            dense: true,
+            enabled: onChoose != null,
+            onTap: () => onChoose?.call(row),
+            leading: Icon(
+              row.favorite ? Icons.star : Icons.radio_button_unchecked,
+              size: 20,
+              semanticLabel: row.favorite ? 'В избранном' : null,
+            ),
+            title: Text(
+              '№${index + 1} · ${sensitiveSubscriptionText(row.name) ? row.protocol : row.name}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleSmall,
+            ),
+            subtitle: Text(
+              subtitle(row),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
     );
   }
 }
