@@ -210,6 +210,10 @@ def setup(vm, *, managed=False):
     for path in sorted((ROOT / 'nft-debs').glob('*.deb')):
         vm.run('dpkg-deb', '-x', path, '/')
     vm.run('nft', '--version')
+    setup_network(vm, managed=managed)
+
+
+def setup_network(vm, *, managed=False):
     vm.run('ip', 'netns', 'add', PEER)
     vm.run('ip', 'link', 'add', UPLINK, 'type', 'veth', 'peer', 'name', 'peer0', 'netns', PEER)
     for peer, device, suffix in [(False, UPLINK, '1'), (True, 'peer0', '2')]:
@@ -278,6 +282,10 @@ def install_service(vm, bundle):
     vm.run(bundle / 'scripts/install-linux-service.sh', '--interface', UPLINK,
            '--user', user.pw_name, '--token-file', original)
     assert (vm.CONFIG / 'token').read_bytes() == original.read_bytes()
+    return service_clients(vm, bundle, original)
+
+
+def service_clients(vm, bundle, original):
     auth = {'Authorization': 'Bearer ' + original.read_text().strip(), 'Content-Type': 'application/json'}
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -298,14 +306,17 @@ def install_service(vm, bundle):
     return api, guard, ready
 
 
-def connect(api, profile, ip):
+def connect(api, profile, ip, *, interface=None):
     authority = ip + ':51820'
     conf = profile(ip)
     assert api('wireguard', {'config': conf}) == {'endpoint': authority}
     encoded = base64.urlsafe_b64encode(conf.encode()).decode().rstrip('=')
     uri = 'wireguard://' + authority + '/' + encoded
     active = hashlib.sha256(uri.encode()).hexdigest()[:16]
-    status = api('connect', {'uri': uri, 'settings': {'mode': 'tun', 'ipv6': True}})
+    settings = {'mode': 'tun', 'ipv6': True}
+    if interface:
+        settings['interface'] = interface
+    status = api('connect', {'uri': uri, 'settings': settings})
     assert status['activeProfile'] == active and status['state'] == 'running'
 
 
