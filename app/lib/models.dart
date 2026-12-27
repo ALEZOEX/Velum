@@ -90,6 +90,9 @@ class Profile {
   String get providerUri =>
       providerSuffix == null ? uri : '${uri.split('#').first}$providerSuffix';
 
+  String get providerDigest =>
+      sha256.convert(utf8.encode(providerUri)).toString();
+
   // Matches the first eight SHA-256 bytes returned by the VPN service.
   String get fingerprint =>
       sha256.convert(utf8.encode(uri)).toString().substring(0, 16);
@@ -238,11 +241,13 @@ class DeclinedReply {
   const DeclinedReply({
     required this.received,
     required this.imported,
+    this.hidden = 0,
     required this.format,
   });
 
   final int received;
   final int imported;
+  final int hidden;
   final SubscriptionFormat format;
 
   // Keep old, text-only warnings readable after upgrade. Reject unrelated
@@ -258,11 +263,13 @@ class DeclinedReply {
 
   String get summary =>
       'Отклонённый ответ · ${format.label}\n'
-      'Распознано $received · Дубликаты ${received - imported} · К импорту $imported';
+      'Распознано $received · Дубликаты ${received - imported - hidden}'
+      '${hidden > 0 ? ' · Скрыто $hidden' : ''} · К импорту $imported';
 
   Map<String, Object> toJson() => {
     'received': received,
     'imported': imported,
+    if (hidden > 0) 'hidden': hidden,
     'format': format.name,
   };
 }
@@ -274,6 +281,7 @@ class Subscription {
     required this.title,
     this.userAgent = 'Velum/0.2',
     this.fullXray = false,
+    this.hiddenServers = const {},
     this.autoUpdate = false,
     this.intervalMinutes = 360,
     this.lastUpdated,
@@ -294,6 +302,7 @@ class Subscription {
   final String title;
   final String userAgent;
   final bool fullXray;
+  final Set<String> hiddenServers;
   final bool autoUpdate;
   final int intervalMinutes;
   final DateTime? lastUpdated;
@@ -326,6 +335,7 @@ class Subscription {
     String? title,
     String? userAgent,
     bool? fullXray,
+    Set<String>? hiddenServers,
     bool? autoUpdate,
     int? intervalMinutes,
     DateTime? lastUpdated,
@@ -347,6 +357,9 @@ class Subscription {
     title: title ?? this.title,
     userAgent: userAgent ?? this.userAgent,
     fullXray: fullXray ?? this.fullXray,
+    hiddenServers: hiddenServers == null
+        ? this.hiddenServers
+        : Set.unmodifiable(hiddenServers),
     autoUpdate: autoUpdate ?? this.autoUpdate,
     intervalMinutes: intervalMinutes ?? this.intervalMinutes,
     lastUpdated: lastUpdated ?? this.lastUpdated,
@@ -356,7 +369,8 @@ class Subscription {
     expires: replaceUserInfo ? expires : expires ?? this.expires,
     error:
         error ??
-        ((userAgent != null && userAgent != this.userAgent ||
+        ((hiddenServers != null ||
+                    userAgent != null && userAgent != this.userAgent ||
                     fullXray != null && fullXray != this.fullXray) &&
                 DeclinedReply.change(this.error) != null
             ? ''
@@ -365,6 +379,7 @@ class Subscription {
     // attempt. Changing the request identity also invalidates its diagnostics.
     declinedReply:
         error == null &&
+            hiddenServers == null &&
             (userAgent == null || userAgent == this.userAgent) &&
             (fullXray == null || fullXray == this.fullXray)
         ? this.declinedReply
@@ -381,6 +396,7 @@ class Subscription {
     'title': title,
     'userAgent': userAgent,
     if (fullXray) 'fullXray': true,
+    if (hiddenServers.isNotEmpty) 'hiddenServers': hiddenServers.toList(),
     'autoUpdate': autoUpdate,
     'intervalMinutes': intervalMinutes,
     'lastUpdated': lastUpdated?.toIso8601String(),
