@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:characters/characters.dart' show StringCharacters;
@@ -62,8 +63,9 @@ List<String> xrayLinksFromJson(Object? decoded) =>
     try {
       if (serversOnly) {
         final group = _serverRecord(row as _Object);
-        if (group.balanced) autoGroups++;
-        (group.balanced ? candidates : links).addAll(group.links);
+        if (group.candidates.isNotEmpty) autoGroups++;
+        links.addAll(group.links);
+        candidates.addAll(group.candidates);
       } else {
         links.addAll(
           _recordLinks(row as _Object).take(_limit + 1 - links.length),
@@ -307,9 +309,11 @@ _Object _recordFields(_Object raw) {
 
 /// Never merge remote routing, listeners, DNS or health check URLs into
 /// Velum. Only consider a balancer's nodes as copies of standalone servers.
-({bool balanced, List<_SourceLink> links}) _serverRecord(_Object raw) {
+({List<_SourceLink> candidates, List<_SourceLink> links}) _serverRecord(
+  _Object raw,
+) {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
-    return (balanced: false, links: _recordLinks(raw).toList());
+    return (candidates: [], links: _recordLinks(raw).toList());
   }
   final record = _fields(
     raw,
@@ -325,20 +329,6 @@ _Object _recordFields(_Object raw) {
   _require(balancers == null || balancers.length <= 1);
   final groups = balancers?.firstOrNull as List?;
   final balanced = groups != null && groups.isNotEmpty;
-  if (balanced) {
-    for (final group in groups) {
-      final selectors =
-          (group as _Object).entries
-                  .singleWhere((e) => e.key.toLowerCase() == 'selector')
-                  .value
-              as List;
-      _require(
-        selectors.isNotEmpty &&
-            selectors.every((s) => _text(s).trim().isNotEmpty),
-      );
-    }
-  }
-
   final proxies = <_Object>[];
   final tags = <String>{};
   for (final entry in outbounds) {
@@ -354,14 +344,46 @@ _Object _recordFields(_Object raw) {
     proxies.add(item);
   }
   _require(proxies.isNotEmpty);
+  // Xray selectors match case-sensitive prefixes of the original tag.
+  // Remove matches once so overlapping selectors cannot multiply work.
+  final independent = SplayTreeMap<String, bool>();
+  if (balanced) {
+    for (final proxy in proxies) {
+      independent[_text(proxy['tag'])] = true;
+    }
+    for (final group in groups) {
+      final selectors =
+          (group as _Object).entries
+                  .singleWhere((e) => e.key.toLowerCase() == 'selector')
+                  .value
+              as List;
+      _require(selectors.isNotEmpty);
+      for (final value in selectors) {
+        final prefix = _text(value);
+        _require(prefix.trim().isNotEmpty);
+        independent.remove(prefix);
+        while (true) {
+          final next = independent.firstKeyAfter(prefix);
+          if (next == null || !next.startsWith(prefix)) break;
+          independent.remove(next);
+        }
+      }
+    }
+  }
+
   final links = <_SourceLink>[];
+  final candidates = <_SourceLink>[];
   for (final proxy in proxies) {
-    final tag = _text(proxy['tag']).trim();
+    final rawTag = _text(proxy['tag']);
+    final tag = rawTag.trim();
     final grouped = proxies.length > 1 || balanced;
     _require(!grouped || tag.isNotEmpty);
-    links.add(_sourceLink(proxy, record: record, tag: grouped ? tag : null));
+    final member = balanced && !independent.containsKey(rawTag);
+    (member ? candidates : links).add(
+      _sourceLink(proxy, record: record, tag: grouped ? tag : null),
+    );
   }
-  return (balanced: balanced, links: links);
+  return (candidates: candidates, links: links);
 }
 
 Iterable<_SourceLink> _recordLinks(_Object raw) sync* {
