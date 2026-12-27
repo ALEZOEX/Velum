@@ -157,8 +157,9 @@ void main() {
     }
     expect(client.closed, isTrue);
     expect(progress.last, 3);
-    expect(dir.listSync().single.path, '${dir.path}/candidate.apk');
-    expect(File('${dir.path}/candidate.apk').readAsStringSync(), 'abc');
+    final apk = File.fromUri(dir.uri.resolve('candidate.apk'));
+    expect(dir.listSync().single.path, apk.path);
+    expect(apk.readAsStringSync(), 'abc');
   });
 
   test('rejects invalid metadata before sending any request', () async {
@@ -280,9 +281,10 @@ void main() {
   );
 
   test('leaves existing files and symlinks untouched', () async {
-    final sentinel = File('${dir.path}/original')..writeAsStringSync('keep');
+    final sentinel = File.fromUri(dir.uri.resolve('original'))
+      ..writeAsStringSync('keep');
     for (final name in ['candidate.part', 'candidate.apk']) {
-      final path = '${dir.path}/$name';
+      final path = dir.uri.resolve(name).toFilePath();
       final link = Link(path)..createSync(sentinel.path);
       await expectLater(download(_Client([_Reply()])), fails);
       expect(link.targetSync(), sentinel.path);
@@ -292,7 +294,7 @@ void main() {
       expect(file.readAsStringSync(), 'old');
       file.deleteSync();
     }
-    final alias = Link('${dir.path}/alias')..createSync(dir.path);
+    final alias = Link.fromUri(dir.uri.resolve('alias'))..createSync(dir.path);
     await expectLater(
       download(_Client([_Reply()]), destination: Directory(alias.path)),
       fails,
