@@ -501,10 +501,18 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
     def test_non_root_invocation_changes_nothing(self):
+        # A private checkout can legitimately be 0700. Give the fixture UID
+        # access to the *copies* in the private tmpfs so Python, not the shell
+        # or a parent directory, is responsible for rejecting this request.
+        for path in (self.repo, self.script.parent, self.script,
+                     self.script.with_name('linux_service_installer.py')):
+            self.assertEqual(path.lstat().st_dev, Path('/').stat().st_dev)
+            self.assertFalse(path.is_symlink())
+            path.chmod(0o755)
         result = subprocess.run(['/bin/bash', str(self.script)], user=1000, group=1000,
                                 env=self.environment, cwd='/', capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('root', result.stderr)
+        self.assertIn('Run as root through the reviewed installer / Polkit', result.stderr)
         self.assertEqual(self.snapshot(), {})
         self.assertEqual(self.calls(), [])
 
