@@ -70,7 +70,9 @@ jobs:
           python3 -IB scripts/tests/android_subscription_two_lists_test.py
           python3 -IB scripts/tests/android_subscription_members_test.py
           python3 -IB scripts/tests/android_subscription_truncated_test.py
+          python3 -IB scripts/tests/android_subscription_retry_test.py
           python3 -IB scripts/tests/android_signed_ci_test.py
+          python3 -IB scripts/tests/android_device_test.py
           python3 -IB scripts/tests/android_package_installer_test.py
           python3 -IB scripts/tests/android_private_screen_test.py
           python3 -IB scripts/tests/android_signed_refresh_test.py
@@ -85,6 +87,7 @@ jobs:
           python3 -IB scripts/tests/android_expanded_live_test.py
           python3 -IB scripts/tests/android_https_probe_test.py
           python3 -IB scripts/tests/android_signed_geo_revision_test.py
+          python3 -IB scripts/tests/android_signed_geo_switch_test.py
           python3 -IB scripts/tests/android_signed_geo_resume_test.py
           python3 -IB scripts/tests/android_signed_geo_traffic_test.py
           python3 -IB scripts/tests/android_signed_groups_test.py
@@ -92,6 +95,7 @@ jobs:
           python3 -IB scripts/tests/android_signed_revoke_test.py
           python3 -IB scripts/tests/android_signed_sections_test.py
           python3 -IB scripts/tests/android_signed_vpn_test.py
+          python3 -IB scripts/tests/android_signed_wireguard_test.py
           python3 -IB scripts/tests/android_signed_xhttp_test.py
           python3 -IB scripts/tests/android_xhttp_handoff_test.py
           python3 -IB scripts/tests/android_subscription_xhttp_test.py
