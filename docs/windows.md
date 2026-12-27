@@ -401,3 +401,50 @@ unchanged. Then consent as the original installer and verify authenticated
 GUI status without elevation. Revert the VM between independent cases.
 The native `TestServiceGUIProcessIdentity` unit test compares a real process
 SID with a synthetic mismatch and never invokes the installer.
+
+### Read-only package and service checkpoints
+
+Use a disposable, offline Windows 11 x64 VM with a clean GUI profile and
+the complete release ZIP. Keep the ZIP outside the empty directory used
+for extraction. Obtain its SHA-256 from independently trusted build evidence.
+Use the verifier from a trusted source checkout on the same revision as the
+package. It is not part of the ZIP. Use a normal PowerShell window under
+the account being tested, with Python 3.11 or later already installed.
+Keep the checkout, ZIP and unpacked directory on local fixed drives without
+links or concurrent writers. Do not set a token override or import profiles.
+
+From the checkout, set the three values once per shell. Use absolute paths.
+
+```powershell
+$zip = 'C:\Lab\velum-windows-x64.zip'
+$folder = 'C:\Lab\Velum'
+$sha = '<trusted 64-digit SHA-256 of the ZIP>'
+python -IB scripts/verify-windows-f12.py clean $zip $folder $sha
+```
+
+Continue only on exit code zero. Repeat the command with the stage in the
+table, keeping all other arguments fixed. Launch the verified GUI normally
+from that shell for the manual steps. Never elevate the verifier.
+
+| Stage | When to run | Required observation |
+| --- | --- | --- |
+| `clean` | Before launch and after each cancelled or alternate-account attempt on a clean snapshot | No Velum service or service directory |
+| `installed` | After same-account consent and again after the GUI status retry | Running own-process service, default LocalSystem registration with delayed automatic startup and the GUI command, matching daemon and engines, token can be opened for reading |
+| `denied` | Between two successful `installed` checks, from a second ordinary account with access to the test package | Service still running with the same expected configuration, token open returns Windows access denied |
+| `retained` | From the original installer account on the post-uninstall snapshot, before and after each refused update | Service absent, only the readable token remains in the service directory |
+
+Every stage hashes the ZIP before parsing it and compares the full unpacked
+file list and file contents to that ZIP. The script queries local SCM status
+and reads registration values when running. The access probe opens and closes
+a handle without reading token bytes. It tests the shell account. It cannot
+establish which account launched the GUI, prove GUI authentication or confirm
+that retained token metadata stayed unchanged. Compare that metadata locally
+as described above. A missing file, sharing error or inconclusive check does
+not count as access denial.
+
+Keep the successful JSON lines with the build revision, case, prompt count,
+GUI result and status-retry outcome. Record only whether retained metadata
+matched. Omit paths, identifiers, credentials, screenshots and raw logs.
+An error result blocks that checkpoint. The verifier never starts the GUI,
+requests elevation, changes service state or contacts the API. These checks
+alone do not close F12.
