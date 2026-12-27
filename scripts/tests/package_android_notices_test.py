@@ -57,6 +57,12 @@ class AndroidNoticesTest(unittest.TestCase):
         self.dialer = self.folder / 'sing-box/common/dialer/default.go'
         self.dialer.parent.mkdir(parents=True)
         self.dialer.write_bytes(b'patched probe socket')
+        self.streams = {}
+        for module in ('v2rayhttp', 'v2raygrpclite'):
+            path = self.folder / 'sing-box/transport' / module / 'conn.go'
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'patched stream')
+            self.streams[module] = path
         self.add_module('velum/daemon', 'v0.0.0', {'Path': '../daemon'})
         self.files['mobile/xray.sum'] = ''.join(self.sums).encode()
         self.builds = {}
@@ -93,6 +99,8 @@ class AndroidNoticesTest(unittest.TestCase):
         if path == BOX:
             members[f'{path}@{version}/dns/transport/udp.go'] = b'upstream DNS'
             members[f'{path}@{version}/common/dialer/default.go'] = b'upstream dialer'
+            for module in ('v2rayhttp', 'v2raygrpclite'):
+                members[f'{path}@{version}/transport/{module}/conn.go'] = b'upstream stream'
         if path == WG:
             members[f'{path}@{version}/{changed}'] = b'upstream Go'
         line = ''
@@ -135,6 +143,8 @@ class AndroidNoticesTest(unittest.TestCase):
         self.assertIn('scripts/dns_transport_compat.py', notices.SOURCES)
         self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/dns/transport/udp.go'], b'patched DNS')
         self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/common/dialer/default.go'], b'patched probe socket')
+        for module in self.streams:
+            self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/transport/{module}/conn.go'], b'patched stream')
         self.assertNotIn(b'velum/qpack051', self.files['NOTICE'])
         self.assertNotIn(b'/build/tmp', self.files['NOTICE'])
         self.assertIn(f'modified/{XRAY}@{XRAY_VERSION}/transport/internet/splithttp/velum_session.go',
@@ -149,6 +159,15 @@ class AndroidNoticesTest(unittest.TestCase):
         self.dialer.write_bytes(b'upstream dialer')
         with self.assertRaisesRegex(ValueError, 'Missing Android engine.*common/dialer/default.go'):
             self.collect()
+
+    def test_require_both_stream_setup_changes(self):
+        project = self.files.copy()
+        for module, path in self.streams.items():
+            self.files = project.copy()
+            path.write_bytes(b'upstream stream')
+            with self.subTest(module=module), self.assertRaisesRegex(ValueError, f'transport/{module}/conn.go'):
+                self.collect()
+            path.write_bytes(b'patched stream')
 
     def test_reject_unchanged_wireguard_source(self):
         (self.folder / 'wireguard-go/conn/bind_std.go').write_bytes(b'upstream Go')

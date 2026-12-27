@@ -170,6 +170,8 @@ def collect(files, folder):
         'scripts/dns_transport_compat.py',
         'modified/github.com/sagernet/sing-box@v1.12.12/dns/transport/udp.go',
         'modified/github.com/sagernet/sing-box@v1.12.12/common/dialer/default.go',
+        'modified/github.com/sagernet/sing-box@v1.12.12/transport/v2rayhttp/conn.go',
+        'modified/github.com/sagernet/sing-box@v1.12.12/transport/v2raygrpclite/conn.go',
         'modified/github.com/sagernet/sing-box@v1.12.12/transport/wireguard/endpoint.go',
         'daemon/wireguardprofile/profile.go',
         'daemon/wireguardprofile/desktop.go',
@@ -190,6 +192,8 @@ keeps other queries on the shared UDP socket alive. Network reset and
 shutdown close the socket.
 Velum modifies sing-box's common/dialer/default.go so cancelling a proxy
 check interrupts a pending SOCKS, HTTP CONNECT or WebSocket upgrade handshake.
+Velum synchronizes stream setup and cancellation in transport/v2rayhttp/conn.go
+and transport/v2raygrpclite/conn.go without closing the pooled HTTP/2 socket.
 Velum is independent of SagerNet and XTLS. See the sing-box LICENSE for
 the additional condition on names and association. Xray-core uses MPL 2.0.
 See docs/android-licenses.md for the pinned upstream links and local changes.
