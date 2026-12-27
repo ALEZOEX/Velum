@@ -45,6 +45,15 @@ class _Client extends VelumClient {
   final choices = <int>[];
   final updates = <String>[];
   String failure = '';
+  int activePings = 0;
+  Completer<int?>? result;
+
+  @override
+  Future<int?> pingActiveAndroidEndpoint() async {
+    activePings++;
+    if (failure == 'unsupported') throw UnsupportedError('test');
+    return result?.future ?? Future.value(18);
+  }
 
   @override
   Future<void> select(int index) async {
@@ -265,6 +274,61 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets(
+    'active ping only uses native endpoint, respects changes and double tap',
+    (t) async {
+      client.state = 'running';
+      client.status = {'activeProfile': client.profiles[1].fingerprint};
+      await mount(t);
+      final response = client.result = Completer<int?>();
+      await t.tap(find.text('Пинг'));
+      await t.tap(find.text('Пинг'));
+      await t.pump();
+      expect(find.text('Измеряем TCP до сервера…'), findsOneWidget);
+      expect(client.activePings, 1);
+      expect(dials, isEmpty);
+      client.state = 'reconnecting';
+      client.notifyListeners();
+      await t.pump();
+      response.complete(111);
+      await t.pumpAndSettle();
+      expect(find.textContaining('111 мс'), findsNothing);
+      client.result = null;
+      client.state = 'running';
+      client.notifyListeners();
+      await t.pump();
+      await t.tap(find.text('Пинг'));
+      await t.pumpAndSettle();
+      expect(find.text('Пинг TCP · 18 мс'), findsOneWidget);
+      client.notifyListeners();
+      await t.pump();
+      expect(find.text('Пинг TCP · 18 мс'), findsOneWidget);
+      client.failure = 'unsupported';
+      await t.tap(find.text('Пинг'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Пинг TCP недоступен'), findsOneWidget);
+      expect(dials, isEmpty);
+      expect(client.choices, isEmpty);
+      expect(client.running, isTrue);
+    },
+  );
+
+  testWidgets(
+    'home refresh offers a preview for an incomplete feed, without another download',
+    (t) async {
+      await mount(t);
+      await t.tap(find.text('Обновить'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Видны не все серверы?'));
+      await t.pumpAndSettle();
+      expect(find.text('Полный список Xray'), findsOneWidget);
+      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(client.subscriptions.first.fullXray, isFalse);
+      expect(client.updates, ['a']);
+      expect(dials, isEmpty);
+    },
+  );
 
   testWidgets('refresh remains available on a stable tunnel only', (t) async {
     client.state = 'running';

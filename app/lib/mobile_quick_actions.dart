@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'arena_icons.dart';
 import 'client.dart';
 import 'mobile_probes.dart';
+import 'subscription_review_dialog.dart';
 
 /// The home card only measures on demand. A run belongs to one selection,
 /// one immutable set of candidates and one visible route.
@@ -39,11 +40,20 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
   Profile? subject;
   String? result;
   bool updateResult = false;
+  (int, int)? resultSession;
+  Object? activeRequest;
+
+  bool get activeEndpoint =>
+      client.androidVpn &&
+      client.running &&
+      !client.busy &&
+      client.activeProfile.isNotEmpty &&
+      !client.activeProfileMismatch;
 
   bool get updating =>
       refreshing ||
       client.updatingSubscriptions.contains(current?.subscriptionId);
-  bool get busy => updating || saving || run != null;
+  bool get busy => updating || saving || run != null || activeRequest != null;
   bool get canRefresh =>
       !busy &&
       !client.profileSelectionLocked &&
@@ -78,17 +88,26 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                 ))) {
       cancel();
     }
-    if (subject != current || !probes.allowed && !updateResult) {
+    final session = resultSession;
+    if (subject != current ||
+        (session != null &&
+            (!activeEndpoint || session != client.diagnosticSession)) ||
+        (session == null && !probes.allowed && !updateResult)) {
       subject = null;
       result = null;
+      resultSession = null;
+      activeRequest = null;
     }
   }
 
   void cancel() {
-    if (run == null) return;
+    if (run == null && activeRequest == null) return;
     doubleTap?.cancel();
     probes.cancel();
-    setState(() => run = null);
+    setState(() {
+      run = null;
+      activeRequest = null;
+    });
   }
 
   @override
@@ -100,12 +119,49 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     super.dispose();
   }
 
+  Future<void> pingActive() async {
+    final profile = current;
+    if (busy ||
+        profile == null ||
+        !activeEndpoint ||
+        !profile.tcpProbeSupported) {
+      return;
+    }
+    final request = Object();
+    setState(() {
+      activeRequest = request;
+      resultSession = client.diagnosticSession;
+      subject = profile;
+      updateResult = false;
+      result = null;
+    });
+    String text;
+    try {
+      final ms = await client.pingActiveAndroidEndpoint();
+      text = ms == null
+          ? 'Не удалось измерить TCP до сервера'
+          : 'Пинг TCP · $ms мс';
+    } on UnsupportedError {
+      text = 'Пинг TCP недоступен для этого подключения';
+    }
+    if (!mounted || activeRequest != request) return;
+    setState(() {
+      activeRequest = null;
+      if (activeEndpoint &&
+          current == profile &&
+          resultSession == client.diagnosticSession) {
+        result = text;
+      }
+    });
+  }
+
   Future<void> measure({required bool auto}) async {
     final profile = current;
     if (busy || profile == null || !probes.allowed) return;
     if (auto && doubleTap?.isActive == true) return;
     final targets = auto ? group(profile).toList() : [profile];
     updateResult = false;
+    resultSession = null;
     if (probes.count(targets) == 0) {
       setState(() {
         subject = profile;
@@ -162,6 +218,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     final before = group(profile).map((p) => p.id).toSet();
     setState(() {
       refreshing = true;
+      resultSession = null;
       result = null;
     });
     var failed = false;
@@ -177,7 +234,8 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
         .firstOrNull;
     if (latest == null ||
         latest.url != sub.url ||
-        latest.userAgent != sub.userAgent) {
+        latest.userAgent != sub.userAgent ||
+        latest.fullXray != sub.fullXray) {
       return;
     }
     final shrink = DeclinedReply.change(latest.error);
@@ -219,9 +277,16 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     final message = switch (client.state) {
       _ when saving => 'Сохраняем выбор…',
       _ when updating => 'Обновляем подписку…',
+      _ when activeRequest != null => 'Измеряем TCP до сервера…',
       _ when run != null => null,
       'offline' => 'Дождитесь проверки статуса VPN',
       _ when result != null => result,
+      _ when activeEndpoint && profile.tcpProbeSupported =>
+        'Автоподбор доступен при выключенном VPN',
+      _ when !profile.tcpProbeSupported => MobileProbes.lastLabel(
+        client,
+        profile,
+      ),
       _ when !probes.allowed =>
         'Пинг и автоподбор доступны при выключенном VPN',
       _ => MobileProbes.lastLabel(client, profile),
@@ -258,7 +323,9 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               action(
                 'Пинг',
                 'Activity',
-                canMeasure && profile.tcpProbeSupported
+                !busy && activeEndpoint && profile.tcpProbeSupported
+                    ? pingActive
+                    : canMeasure && profile.tcpProbeSupported
                     ? () => measure(auto: false)
                     : null,
               ),
@@ -292,6 +359,21 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
+              ),
+            ),
+          if (source case final sub?
+              when updateResult && result != null && !busy)
+            TextButton(
+              onPressed: () => reviewSubscription(
+                context,
+                client,
+                sub,
+                preferFullXray: true,
+              ),
+              child: Text(
+                sub.fullXray
+                    ? 'Проверить ответ подписки'
+                    : 'Видны не все серверы?',
               ),
             ),
         ],

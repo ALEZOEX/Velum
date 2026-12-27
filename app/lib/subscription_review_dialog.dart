@@ -65,11 +65,11 @@ Future<void> reviewSubscription(
   );
 }
 
-typedef _FetchReview = Future<SubscriptionReview> Function(String?, bool);
+typedef FetchSubscriptionReview = Future<SubscriptionReview> Function(String?, bool);
 
 Future<bool> showSubscriptionReview(
   BuildContext context, {
-  required _FetchReview fetch,
+  required FetchSubscriptionReview fetch,
   bool fullXray = false,
   required bool customAgent,
 }) async =>
@@ -90,7 +90,7 @@ class _ReviewDialog extends StatefulWidget {
     required this.fullXray,
   });
 
-  final _FetchReview fetch;
+  final FetchSubscriptionReview fetch;
   final bool fullXray;
   final bool customAgent;
 

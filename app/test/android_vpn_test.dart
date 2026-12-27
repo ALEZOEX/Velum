@@ -28,6 +28,7 @@ void main() {
   late FutureOr<String> Function(Map<String, dynamic>) connect;
   late FutureOr<String> Function() disconnect;
   late FutureOr<String> Function() readStatus;
+  late FutureOr<String> Function() ping;
   final calls = <String>[];
 
   setUp(() async {
@@ -35,6 +36,7 @@ void main() {
     calls.clear();
     status = stopped;
     readStatus = () => jsonEncode(status);
+    ping = () => fail('Unexpected endpoint probe');
     connect = (_) => jsonEncode(running);
     disconnect = () => jsonEncode(stopped);
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -42,6 +44,10 @@ void main() {
       if (call.method == 'directory') {
         expect(call.arguments, isNull);
         return directory.path;
+      }
+      if (call.method == 'endpointPing') {
+        expect(call.arguments, isNull);
+        return ping();
       }
       final body = jsonDecode(call.arguments as String) as Map<String, dynamic>;
       if (call.method != 'connect') expect(body, isEmpty);
@@ -62,6 +68,70 @@ void main() {
     messenger.setMockMethodCallHandler(channel, null);
     await directory.delete(recursive: true);
   });
+
+  test(
+    'manual endpoint ping carries no URI and never reports internet health',
+    () async {
+      await client.initialize();
+      await client.importText(profiles);
+      expect(await client.pingActiveAndroidEndpoint(), isNull);
+      expect(calls, isNot(contains('endpointPing')));
+      status = {...running, 'activeProfile': client.profiles.first.fingerprint};
+      await client.refresh();
+      ping = () => '{"latencyMs":31}';
+      expect(await client.pingActiveAndroidEndpoint(), 31);
+      expect(calls.last, 'endpointPing');
+      expect(client.running, isTrue);
+      expect(client.verified, isFalse);
+      for (final body in [
+        '{"latencyMs":0}',
+        '{"latencyMs":2501}',
+        '{"latencyMs":"28"}',
+        '{"latencyMs":5,"state":"disconnected"}',
+        'malformed',
+      ]) {
+        ping = () => body;
+        expect(await client.pingActiveAndroidEndpoint(), isNull);
+        expect(client.running, isTrue);
+      }
+      ping = () => throw PlatformException(code: 'unsupported');
+      await expectLater(
+        client.pingActiveAndroidEndpoint(),
+        throwsUnsupportedError,
+      );
+      expect(client.message, isEmpty);
+    },
+  );
+
+  test(
+    'a late native ping after reconnect is discarded even for the same URI',
+    () async {
+      await client.initialize();
+      await client.importText(profiles);
+      final active = {
+        ...running,
+        'activeProfile': client.profiles.first.fingerprint,
+      };
+      status = active;
+      await client.refresh();
+      final pending = Completer<String>();
+      final sent = Completer<void>();
+      ping = () {
+        sent.complete();
+        return pending.future;
+      };
+      final old = client.pingActiveAndroidEndpoint();
+      await sent.future;
+      status = stopped;
+      await client.refresh();
+      status = active;
+      await client.refresh();
+      pending.complete('{"latencyMs":7}');
+      expect(await old, isNull);
+      expect(client.running, isTrue);
+      expect(client.verified, isFalse);
+    },
+  );
 
   test('private storage, TUN-only settings and JSON commands', () async {
     await client.initialize();

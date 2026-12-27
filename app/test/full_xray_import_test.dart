@@ -122,8 +122,9 @@ void main() {
         expect(p.uri, isNot(contains('provider-dns')));
         expect(p.uri, isNot(contains('do-not-contact')));
         expect(p.uri, isNot(contains('direct')));
-        if (i.isOdd)
+        if (i.isOdd) {
           expect(Uri.parse(p.uri).queryParameters['path'], '/edge/$i');
+        }
       }
     },
   );

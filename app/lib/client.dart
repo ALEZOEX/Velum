@@ -2472,6 +2472,31 @@ class VelumClient extends ChangeNotifier {
   // The separate filter can outlive a VPN connection.
   (int, int) get diagnosticSession => (_connectionRevision, _routeRevision);
 
+  // A probe never updates connection status or grants an internet check.
+  // Native code chooses the active endpoint. No URI crosses this channel.
+  Future<int?> pingActiveAndroidEndpoint() async {
+    if (!androidVpn || !running || busy || activeProfile.isEmpty ||
+        activeProfileMismatch || _closing || _disposed) {
+      return null;
+    }
+    final session = diagnosticSession;
+    final fingerprint = activeProfile;
+    try {
+      final reply = await _request('endpointPing').timeout(const Duration(seconds: 4));
+      final ms = reply['latencyMs'];
+      if (session == diagnosticSession && fingerprint == activeProfile &&
+          running && !busy && !activeProfileMismatch && !_closing && !_disposed &&
+          reply.length == 1 && ms is int && ms >= 1 && ms <= 2500) {
+        return ms;
+      }
+    } on UnsupportedError {
+      rethrow;
+    } catch (_) {
+      // A missed probe or stale session does not imply a failed VPN.
+    }
+    return null;
+  }
+
   Future<GuardJournal> guardJournal() async {
     if (!supportsGuardJournal) return GuardJournal.unconfirmed;
     final session = diagnosticSession;

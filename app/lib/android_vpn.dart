@@ -64,8 +64,14 @@ Future<Map<String, dynamic>> _request(
   }
   final String? response;
   try {
-    response = await _vpn.invokeMethod<String>(method, jsonEncode(body ?? {}));
+    response = await _vpn.invokeMethod<String>(
+      method,
+      method == 'endpointPing' ? null : jsonEncode(body ?? {}),
+    );
   } on PlatformException catch (error) {
+    if (method == 'endpointPing' && error.code == 'unsupported') {
+      throw UnsupportedError('endpointPing');
+    }
     if (error.code == 'permission_denied') {
       throw const FormatException('Android не разрешил подключение VPN.');
     }
@@ -88,7 +94,9 @@ Future<Map<String, dynamic>> _request(
   try {
     final data = jsonDecode(response ?? '');
     if (data is Map<String, dynamic>) {
-      if (method == 'wireguard') {
+      if (method == 'endpointPing') {
+        if (data.length == 1 && data['latencyMs'] is int) return data;
+      } else if (method == 'wireguard') {
         if (data.length == 1 && data['endpoint'] is String) return data;
       } else if (method == 'forgetWireGuard') {
         if (data.length == 1 && data['forgotten'] == true) return data;
