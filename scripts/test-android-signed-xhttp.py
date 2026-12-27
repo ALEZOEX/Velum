@@ -9,14 +9,17 @@ Only the candidate APK is installed. Discard the lab on every exit.
 """
 import json
 from pathlib import Path
+import re
 import runpy
 import subprocess
+import time
 from urllib.parse import parse_qs, urlsplit
 import zipfile
 import zlib
 
 
-VPN = runpy.run_path(str(Path(__file__).with_name('test-android-signed-vpn.py')))
+PROBE = runpy.run_path(str(Path(__file__).with_name('test-android-signed-geo-traffic.py')))
+VPN = PROBE['VPN']
 LAB, SIGNED, PREP = VPN['LAB'], VPN['SIGNED'], VPN['PREP']
 require = LAB['require']
 
@@ -72,14 +75,166 @@ def check_traffic(witness, nonce, *, routes=None, **import_options):
     exercise(LAB['sni_count'](witness), traffic, **import_options)
 
 
+class Handoff:
+    def __init__(self, path, nonce):
+        self.trace = path.with_name(path.name + '.routes')
+        self.sni = path.with_name(path.name + '.sni')
+        self.expected = b''
+        self.nonce = nonce
+        self.check_trace()
+
+    def check_trace(self):
+        require(self.trace.is_file() and not self.trace.is_symlink(),
+                'Start a fresh isolated XHTTP fixture with --observe-routes')
+        with self.trace.open('rb') as stream:
+            require(stream.read(len(self.expected) + 1) == self.expected,
+                    f'Missing, stale or unexpected XHTTP HTTP/DNS request at offset {len(self.expected)}')
+
+    def check_session(self):
+        links = LAB['uplinks']()
+        require(links.get('VPN') == self.network and LAB['tunnels']() == [self.tun]
+                and LAB['shell']('pidof app.velum').strip() == self.pid,
+                'VPN, TUN or Velum process changed during handoff')
+        return links
+
+    def wait_link(self, transport):
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            links = self.check_session()
+            if transport is None:
+                if not {'WIFI', 'MOBILE'}.intersection(links) and links.get('under') == '[]':
+                    return links
+            elif (transport in links and links.get('under') == '[' + links[transport] + ']'
+                  and (transport != 'MOBILE' or 'WIFI' not in links)):
+                return links
+            time.sleep(.5)
+        raise LAB['Failure']('No VPN transition to ' + (transport or 'offline'))
+
+    def request(self, interface, marker, operation):
+        self.check_trace()
+        before = LAB['counters']()
+        operation()
+        self.expected += marker
+        self.check_trace()
+        after = LAB['counters']()
+        for name in (self.tun.decode('ascii'), interface):
+            require(all(a > b for a, b in zip(after[name], before[name], strict=True)),
+                    'No bidirectional traffic for individual XHTTP request on ' + name)
+
+    def probe(self, transport, previous):
+        interface = {'WIFI': 'wlan0', 'MOBILE': 'eth0'}[transport]
+        links = self.wait_link(transport)
+        LAB['active'](VPN['NAME'])
+        if transport == 'MOBILE':
+            LAB['require_hspa']()
+        for address in (LAB['IPV4'], LAB['IPV6']):
+            self.request(interface, b'H', lambda: LAB['http'](address, self.nonce, xhttp=True))
+        routes = VPN['ROUTES']
+        for kind, marker, address in zip((1, 28), (b'4', b'6'), VPN['PEER']['DOMAINS']['other.test'],
+                                         strict=True):
+            query = routes['dns_query']('other.test', kind)
+            self.request(interface, marker, lambda: routes['check_dns'](
+                query, routes['exchange']('UDP', '172.28.0.2', 53, query), address))
+        LAB['expect_xhttp_active'](self.uid, self.baseline, interface=interface)
+        current = self.check_session()
+        require(current.get('under') == links['under'] and current.get(transport) == links[transport]
+                and (transport != 'MOBILE' or 'WIFI' not in current),
+                'Android uplink changed during XHTTP traffic')
+        require(LAB['sni_count'](self.sni) > previous, 'No fresh XHTTP ClientHello on ' + transport)
+        print('PASS signed XHTTP Reality SNI, TCP IPv4/IPv6 and DNS A/AAAA on', transport, flush=True)
+
+    def outage(self):
+        LAB['emulator']()
+        try:
+            LAB['shell']('svc data disable')
+            try:
+                LAB['shell']('svc wifi disable')
+                self.wait_link(None)
+                LAB['wait_ui']('Повторное подключение…', 'Отключить VPN')
+                LAB['expect_xhttp_idle'](self.uid, self.baseline)
+                previous = LAB['sni_count'](self.sni)
+                for address in (LAB['IPV4'], LAB['IPV6']):
+                    LAB['http'](address, offline_tun=True, xhttp=True)
+                    require(self.check_session().get('under') == '[]', 'Unexpected underlying network')
+                    self.check_trace()
+                require(LAB['sni_count'](self.sni) == previous, 'XHTTP handshake while offline')
+            finally:
+                LAB['emulator']()
+                LAB['shell']('svc wifi enable')
+            self.probe('WIFI', previous)
+        finally:
+            LAB['emulator']()
+            LAB['shell']('svc data enable')
+
+    def session(self):
+        self.pid = LAB['shell']('pidof app.velum').strip()
+        require(self.pid.isdigit(), 'Expected one running Velum process')
+        self.network = LAB['uplinks']()['VPN']
+        self.tun, = LAB['tunnels']()
+
+    def cycle(self, previous):
+        self.session()
+        self.probe('WIFI', previous)
+        require('MOBILE' in self.check_session(), 'Expected active cellular data before handoff')
+        LAB['require_hspa']()
+        previous = LAB['sni_count'](self.sni)
+        LAB['emulator']()
+        try:
+            LAB['shell']('svc wifi disable')
+            self.probe('MOBILE', previous)
+            previous = LAB['sni_count'](self.sni)
+        finally:
+            LAB['emulator']()
+            LAB['shell']('svc wifi enable')
+        self.probe('WIFI', previous)
+        self.outage()
+
+    def exercise(self, data):
+        package = LAB['shell']('pm list packages -U app.velum').strip()
+        match = re.fullmatch(rb'package:app\.velum uid:(1[0-9]{4})', package)
+        require(match, 'Expected one installed Velum UID')
+        self.uid = match[1]
+        self.baseline = LAB['expect_xhttp_idle'](self.uid, required=True)
+        VPN['exercise'](LAB['sni_count'](self.sni), self.cycle, data=data,
+                        preview='JSON Xray · новых профилей — 1 из 1')
+        LAB['expect_xhttp_idle'](self.uid, self.baseline)
+        old = self.network
+        previous = LAB['sni_count'](self.sni)
+        LAB['tap'](LAB['wait_ui']('Подключить VPN', VPN['NAME'], unique=True))
+        LAB['active'](VPN['NAME'])
+        try:
+            self.session()
+            require(self.network != old, 'Expected a new VPN network after explicit reconnect')
+            self.probe('WIFI', previous)
+        finally:
+            LAB['tap'](LAB['wait_ui']('Отключить VPN', VPN['NAME'], unique=True))
+            LAB['wait_ui']('VPN выключен', 'Подключить VPN')
+            LAB['expect_tunnels'](0)
+            VPN['UPGRADE']['guard'](installed=True)
+        LAB['expect_xhttp_idle'](self.uid, self.baseline)
+        self.check_trace()
+        LAB['sni_count'](self.sni)
+
+
 def run(args):
     require(args.disposable, 'Requires --disposable')
-    PREP['guard'](disposable_local=True)
+    handoff = getattr(args, 'handoff', False)
+    require(handoff == bool(getattr(args, 'ndk', None)), 'Supply --handoff and --ndk together')
+    links = PREP['guard'](disposable_local=True)
+    if handoff:
+        require({'MOBILE', 'WIFI'} <= links.keys(), 'Prepare both uplinks before the signed handoff')
+        LAB['require_hspa']()
     apk, code = SIGNED['candidate'](args)
     data, nonce = fixture(args.xhttp)
     witness = args.xhttp.with_name(args.xhttp.name + '.sni')
     LAB['sni_count'](witness)
+    scenario = Handoff(args.xhttp, nonce) if handoff else None
     VPN['UPGRADE']['install'](apk, code, replace=False)
+    if scenario:
+        with PROBE['guest_probe'](args.ndk):
+            scenario.exercise(data)
+        print(f'PASS signed versionCode={code} XHTTP handoff, offline, recovery and reconnect', flush=True)
+        return
     check_traffic(witness, nonce, data=data, preview='JSON Xray · новых профилей — 1 из 1')
     print(f'PASS signed versionCode={code} Xray JSON, XHTTP Reality, SNI, '
           'dual-stack HTTP and disconnect', flush=True)
@@ -88,10 +243,13 @@ def run(args):
 if __name__ == '__main__':
     parser = SIGNED['SIGNED']['signed_parser'](__doc__)
     parser.add_argument('--xhttp', required=True, type=Path)
+    parser.add_argument('--handoff', action='store_true',
+                        help='Require prepared HSPA, Wi-Fi, --observe-routes and --ndk')
+    parser.add_argument('--ndk', type=Path)
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], VPN['ROUTES']['LAB']['Failure'],
-            PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure']) as error:
+            PREP['LAB']['Failure'], PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure']) as error:
         parser.exit(1, f'FAIL {error}\n')
     except (OSError, EOFError, ValueError, TypeError, KeyError, RuntimeError,
             subprocess.SubprocessError, zipfile.BadZipFile, zlib.error) as error:
