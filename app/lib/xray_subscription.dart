@@ -508,6 +508,41 @@ Map<String, String> _xhttpExtra(_Object raw) {
   };
 }
 
+Map<String, String> _grpcOptions(Object? raw, String? sni) {
+  final options = _fields(
+    raw,
+    'authority multiMode serviceName idle_timeout health_check_timeout '
+    'permit_without_stream initial_windows_size',
+  );
+  _require(
+    sni != null && options['authority'] == sni && options['multiMode'] == false,
+  );
+  final service = _text(options['serviceName']);
+  _require(
+    service.trim().isNotEmpty &&
+        !service.runes.any((r) => r >= 0xd800 && r <= 0xdfff) &&
+        utf8.encode(service).length <= 255,
+  );
+  return {
+    'serviceName': service,
+    if (options.containsKey('idle_timeout'))
+      'grpcIdleTimeout': _positiveInt(options['idle_timeout'], 3600),
+    if (options.containsKey('health_check_timeout'))
+      'grpcHealthCheckTimeout': _positiveInt(
+        options['health_check_timeout'],
+        3600,
+      ),
+    if (options.containsKey('permit_without_stream'))
+      'grpcPermitWithoutStream': (options['permit_without_stream'] as bool)
+          .toString(),
+    if (options.containsKey('initial_windows_size'))
+      'grpcInitialWindowsSize': _positiveInt(
+        options['initial_windows_size'],
+        16777216,
+      ),
+  };
+}
+
 String _link(
   _Object out, {
   _Object? record,
@@ -677,19 +712,7 @@ String _link(
       }
     } else if (grpc) {
       _require(value.key == 'grpcSettings');
-      final options = _fields(value.value, 'authority multiMode serviceName');
-      _require(
-        sni != null &&
-            options['authority'] == sni &&
-            options['multiMode'] == false,
-      );
-      final service = _text(options['serviceName']);
-      _require(
-        service.trim().isNotEmpty &&
-            !service.runes.any((r) => r >= 0xd800 && r <= 0xdfff) &&
-            utf8.encode(service).length <= 255,
-      );
-      query['serviceName'] = service;
+      query.addAll(_grpcOptions(value.value, sni));
     } else {
       _require(['xhttpSettings', 'splithttpSettings'].contains(value.key));
       final options = _fields(value.value, 'mode path host headers extra');

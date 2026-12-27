@@ -31,7 +31,7 @@ Map<String, dynamic> _node(String type) => {
       'tcpKeepAliveInterval': 15,
     },
     if (type == 'grpc')
-      'grpcSettings': {
+      'grpcSettings': <String, dynamic>{
         'authority': _sni,
         'multiMode': false,
         'serviceName': _service,
@@ -135,6 +135,58 @@ void main() {
     expect(query['serviceName'], _service);
     expect(query['sni'], _sni);
     expect(query['packetEncoding'], 'xudp');
+  });
+
+  test('gRPC options retain exact values and never override authority', () {
+    final node = _node('grpc');
+    final options = node['streamSettings']['grpcSettings'];
+    options.addAll(<String, dynamic>{
+      'idle_timeout': 300,
+      'health_check_timeout': 20,
+      'permit_without_stream': true,
+      'initial_windows_size': 35538,
+    });
+    expect(() => parseSubscription(jsonEncode(node)), throwsFormatException);
+    final query = _query(node);
+    expect(query['grpcIdleTimeout'], '300');
+    expect(query['grpcHealthCheckTimeout'], '20');
+    expect(query['grpcPermitWithoutStream'], 'true');
+    expect(query['grpcInitialWindowsSize'], '35538');
+    expect(query['sni'], _sni);
+    expect(query['serviceName'], _service);
+    options['permit_without_stream'] = false;
+    expect(_query(node)['grpcPermitWithoutStream'], 'false');
+    options['authority'] = 'another.invalid';
+    _reject(node);
+  });
+
+  test('gRPC rejects wrong types, out-of-range numbers and aliases', () {
+    final node = _node('grpc');
+    final options = node['streamSettings']['grpcSettings'];
+    for (final (name, limit) in [
+      ('idle_timeout', 3600),
+      ('health_check_timeout', 3600),
+      ('initial_windows_size', 16777216),
+    ]) {
+      for (final value in [null, '1', 1.0, false, 0, -1, limit + 1]) {
+        options[name] = value;
+        _reject(node);
+      }
+      for (final value in [1, limit]) {
+        options[name] = value;
+        _query(node);
+      }
+    }
+    for (final value in [null, 'true', 1, 0]) {
+      options['permit_without_stream'] = value;
+      _reject(node);
+    }
+    options.remove('permit_without_stream');
+    options['IDLE_TIMEOUT'] = 1;
+    _reject(node);
+    options.remove('IDLE_TIMEOUT');
+    options['initial_window_size'] = 1;
+    _reject(node);
   });
 
   test('ordinary import rejects each extension independently', () {
