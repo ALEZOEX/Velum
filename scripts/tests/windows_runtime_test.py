@@ -580,6 +580,29 @@ class WindowsRuntimeTest(unittest.TestCase):
                 self.assertEqual(runtime.wait_for_adapter(Mock(poll=lambda: None), self.before, dual=True), 17)
                 delay.assert_called_once_with(0.5)
 
+    def test_windows_ipv6_default_dns_uses_address_identity_and_consistent_scope(self):
+        state = self.dual_state()
+        for suffix in ('', '%1', '%17'):
+            servers = ','.join(f'FEC0:0000:0:FFFF::{n}{suffix}' for n in (1, 2, 3))
+            state['dns'][-1] = '17|23|' + servers
+            with self.subTest(suffix=suffix):
+                self.assertEqual(runtime.check_active(self.before, state, dual=True), 17)
+
+    def test_dual_stack_rejects_mixed_scopes_partial_duplicate_or_custom_defaults(self):
+        first, second, third = (f'fec0:0:0:ffff::{n}%1' for n in (1, 2, 3))
+        for value in (first, f'{first},{third},{second}', f'{first},{second},{second}',
+                      f'{first},{second},fec0:0:0:ffff::3%2', f'{first},{second},{third},::1',
+                      f'{first},{second},not-an-address', f'{first},{second},2001:db8::3%1',
+                      'fec0:0:0:ffff::1%X,fec0:0:0:ffff::2%X,fec0:0:0:ffff::3%X'):
+            state = self.dual_state()
+            state['dns'][-1] = '17|23|' + value
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'Wintun DNS'):
+                runtime.check_active(self.before, state, dual=True)
+        state = self.dual_state()
+        state['dns'].append('17|23|')
+        with self.assertRaisesRegex(RuntimeError, 'Wintun DNS'):
+            runtime.check_active(self.before, state, dual=True)
+
     def test_dual_stack_rejects_peer_overrides_foreign_addresses_and_dns(self):
         for field, row in [('routes', '17|192.0.2.2/32|0.0.0.0|256|15'),
                            ('routes', '17|2001:db8:19::2/128|::|256|15'),

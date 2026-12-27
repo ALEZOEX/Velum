@@ -102,6 +102,24 @@ class RoutePending(RuntimeError):
     """The new adapter is still acquiring its local network settings."""
 
 
+def is_builtin_dns6(value):
+    """Accept the Windows site-local defaults only, in their original order."""
+    if not value:
+        return True
+    try:
+        addresses = [ipaddress.IPv6Address(s) for s in value.split(',')]
+    except ValueError:
+        return False
+    if len(addresses) != 3:
+        return False
+    scope = addresses[0].scope_id
+    if scope is not None and not (scope.isascii() and scope.isdigit() and
+                                  len(scope) <= 10 and int(scope) <= 0xffffffff):
+        return False
+    return all(a.scope_id == scope and a.packed == ipaddress.IPv6Address(f'fec0:0:0:ffff::{n}').packed
+               for n, a in enumerate(addresses, 1))
+
+
 def check_active(before, active, *, dual=False):
     require(len(active['adapter']) == 1 and active['source'] == active['adapter'],
             'Missing or ambiguous Wintun address')
@@ -116,9 +134,15 @@ def check_active(before, active, *, dual=False):
     require(all(row == ipv4 for row in active['dns'] if row.startswith(ipv4)),
             'Unexpected Wintun IPv4 DNS servers')
     if dual:
-        defaults = ','.join(f'fec0:0:0:ffff::{n}%1' for n in (1, 2, 3))
-        require(all(row in (ipv4, f'{index}|23|', f'{index}|23|{defaults}') for row in active['dns']
-                    if row.startswith(prefix)), 'Unexpected Wintun DNS servers')
+        # Get-DnsClientServerAddress can render site-local IPv6 addresses
+        # with or without a numeric zone. A real resolver is never allowed.
+        ipv6 = f'{index}|23|'
+        own = [r for r in active['dns'] if r.startswith(prefix)]
+        rows6 = [r[len(ipv6):] for r in own if r.startswith(ipv6)]
+        require(len(rows6) <= 1 and own.count(ipv4) <= 1 and len(own) == own.count(ipv4) + len(rows6)
+                and all(is_builtin_dns6(value) for value in rows6),
+                f'Unexpected Wintun DNS servers (test adapter only, {len(own)} rows, '
+                f'IPv6 server counts: {[len(v.split(",")) if v else 0 for v in rows6]})')
         require(not active['source6'] or active['source6'] == [index], 'Ambiguous Wintun IPv6 address')
     routes = [r.split('|') for r in active['routes'] if r.startswith(prefix)]
     for row in routes:
