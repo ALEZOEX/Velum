@@ -96,14 +96,29 @@ def local_peer():
 
 
 def ping_result():
+    # Only report recognized UI states, never arbitrary profile text.
+    states = {
+        'Измеряем TCP до сервера…': 'pending',
+        'Не удалось измерить TCP до сервера': 'failed',
+        'Пинг TCP недоступен для этого подключения': 'unsupported',
+        'Автоподбор доступен при выключенном VPN': 'idle',
+    }
+    observed = set()
     for nodes in SUB['app_screens']():
         lines = [line for node in nodes for line in SUB['label_lines'](node)]
-        if {NAME, STOP, ACTIVE} <= set(lines):
-            for line in lines:
-                match = re.fullmatch(r'Пинг TCP · ([1-9][0-9]{0,3}) мс', line)
-                if match and int(match[1]) <= 2500:
+        active = {NAME, STOP, ACTIVE} <= set(lines)
+        if active:
+            observed.add('active-card')
+        for line in lines:
+            if line in states:
+                observed.add(states[line])
+            match = re.fullmatch(r'Пинг TCP · ([1-9][0-9]{0,3}) мс', line)
+            if match and int(match[1]) <= 2500:
+                if active:
                     return int(match[1])
-    raise LAB['Failure']('Missing valid manual TCP latency on the active home card')
+                observed.add('latency-without-card')
+    raise LAB['Failure']('Missing valid manual TCP latency on the active home card. '
+                         f'Observed {sorted(observed)}')
 
 
 def measure(server):
@@ -112,7 +127,12 @@ def measure(server):
     button = ui('Пинг', NAME, STOP, ACTIVE, 'Автоподбор доступен при выключенном VPN', unique=True)
     server.expect([])
     tap(button)
-    elapsed = ping_result()
+    try:
+        elapsed = ping_result()
+    except LAB['Failure'] as error:
+        with server.lock:
+            counts = {event: server.events.count(event) for event in ('empty', 'recursive')}
+        raise LAB['Failure'](f'{error}. Peer events {counts}') from error
     require(server.arrived.wait(4), 'No direct connection to TCP peer')
     server.expect(['empty'])
     LAB['active'](NAME)

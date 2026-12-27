@@ -137,6 +137,19 @@ class ActivePingTest(unittest.TestCase):
             with self.assertRaisesRegex(Failure, 'latency'):
                 lab.ping_result()
 
+    def test_failure_reports_probe_state_and_peer_counts_without_profile_data(self):
+        self.e.screens.return_value = [[
+            {'text': 'private.invalid'},
+            {'text': 'Не удалось измерить TCP до сервера'},
+        ]]
+        with self.assertRaises(Failure) as raised:
+            lab.run(self.args)
+        detail = str(raised.exception)
+        self.assertIn('failed', detail)
+        self.assertIn("'empty': 1", detail)
+        self.assertNotIn('private.invalid', detail)
+        self.e.tunnels.assert_called_once_with(0)
+
     def test_only_empty_eof_is_direct_and_socks_cannot_forward_to_self(self):
         handler = lab.PingPeer.__new__(lab.PingPeer)
         handler.server = self.server
