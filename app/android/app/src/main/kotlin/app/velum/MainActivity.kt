@@ -83,6 +83,15 @@ class MainActivity : FlutterActivity() {
                     "geodata/import" -> geoImport.request(call.arguments, result)
                     "status" -> result.success(VelumVpnService.status())
                     "logs" -> result.success(VelumVpnService.logs())
+                    "endpointPing" -> if (call.arguments == null && pending == null) {
+                        val source = this
+                        VelumVpnService.endpointPing { latency, error ->
+                            if (channel === source) {
+                                if (latency != null) result.success("{\"latencyMs\":$latency}")
+                                else result.error(error, null, null)
+                            }
+                        }
+                    } else result.error("unavailable", null, null)
                     "routes", "protection" -> {
                         val source = this
                         VelumVpnService.diagnostics(call.method) { value ->

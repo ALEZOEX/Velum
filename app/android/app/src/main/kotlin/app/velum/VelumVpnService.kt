@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.net.ConnectivityManager
+import android.net.InetAddresses
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -25,9 +26,11 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.util.JsonReader
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.StringReader
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.concurrent.SynchronousQueue
@@ -115,6 +118,70 @@ class VelumVpnService : VpnService() {
 
         fun logs(): String = synchronized(events) {
             JSONObject().put("entries", JSONArray(events.toList())).toString()
+        }
+
+        private val probes = ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS, SynchronousQueue())
+
+        // Go matches JSON field names case-insensitively. Refuse ambiguous bodies
+        // instead of measuring a different port from the one selected by Go.
+        private fun sessionPort(body: String): Int? = JsonReader(StringReader(body)).use { reader ->
+            reader.beginObject()
+            var uri: String? = null
+            while (reader.hasNext()) {
+                val key = reader.nextName()
+                if (key.equals("uri", ignoreCase = true)) {
+                    if (uri != null || key != "uri") return null
+                    uri = reader.nextString()
+                } else reader.skipValue()
+            }
+            reader.endObject()
+            uri?.let(::tcpPort)
+        }
+
+        fun endpointPing(reply: (Int?, String) -> Unit) {
+            val service = owner
+            val session = service?.active
+            if (service == null || session == null || pending != null) return reply(null, "unavailable")
+            if (Build.VERSION.SDK_INT < 29) return reply(null, "unsupported")
+            fun current() = service.canConnect(session.generation) && session === service.active &&
+                session.snapshot === visibleSession() && VpnEngine.route.protect {
+                    it.service === service && it.network == session.network
+                }
+            if (!current()) return reply(null, "unavailable")
+            try {
+                probes.execute {
+                    var error = "unavailable"
+                    val ms = runCatching {
+                        val port = runCatching { sessionPort(session.body) }.getOrNull()
+                        val ip = InetAddresses.parseNumericAddress(session.ip)
+                        if (port == null || !remoteAddress(ip) || service.isLockdownEnabled) {
+                            error = "unsupported"
+                            return@runCatching null
+                        }
+                        fun sameLink(): Boolean {
+                            val name = service.connectivity.getLinkProperties(session.network)?.interfaceName
+                            return name != null && NetworkInterface.getByName(name)?.index == session.linkIndex &&
+                                service.physicalNetwork() == session.network
+                        }
+                        if (!sameLink()) return@runCatching null
+                        measureTcp(ip, port, ::current, bind = { socket ->
+                            VpnEngine.route.protect { target ->
+                                if (target.service !== service || target.network != session.network ||
+                                    !service.protect(socket)) return@protect false
+                                target.network.bindSocket(socket)
+                                !service.isLockdownEnabled
+                            }
+                        }, clock = SystemClock::elapsedRealtime)?.takeIf {
+                            !service.isLockdownEnabled && sameLink()
+                        }
+                    }.getOrNull()
+                    main.post {
+                        if (current()) reply(ms, error) else reply(null, "unavailable")
+                    }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                reply(null, "unavailable")
+            }
         }
 
         /** Read only on request, off the UI thread, and never across a profile switch. */
@@ -301,7 +368,7 @@ class VelumVpnService : VpnService() {
         val intent = Intent(VpnService.SERVICE_INTERFACE).setClass(this, VelumVpnService::class.java)
         applicationContext.bindService(intent, localConnection, flags)
     }, unbind = { applicationContext.unbindService(localConnection) })
-    private var active: Active? = null // worker only
+    @Volatile private var active: Active? = null // worker writes, manual probe reads
     private var observed: ScheduledFuture<*>? = null
     private var desired: SessionRequest? = null
     private val retry = RetrySchedule()
