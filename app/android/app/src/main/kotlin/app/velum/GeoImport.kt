@@ -1,6 +1,5 @@
 package app.velum
 
-import java.io.DataInputStream
 import java.io.InputStream
 
 internal object GeoImport {
@@ -8,13 +7,7 @@ internal object GeoImport {
     // Standard padded base64 plus the JSON envelope, as in geodata.MaxImportRequest.
     const val MAX_ENVELOPE = ((LIMIT + 2) / 3) * 4 + 128
 
-    fun read(input: InputStream, size: Long): ByteArray {
-        require(size in 1L..LIMIT.toLong())
-        val data = ByteArray(size.toInt())
-        DataInputStream(input).readFully(data)
-        require(input.read() == -1)
-        return data
-    }
+    fun read(input: InputStream, size: Long): ByteArray = readDocumentBytes(input, size, LIMIT)
 
     fun request(body: String): ByteArray {
         // IDs and base64 are ASCII. Bound the encoded length before allocating.

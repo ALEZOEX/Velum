@@ -19,7 +19,8 @@ internal class LocalDocumentPicker(private val resolver: ContentResolver) {
     enum class Kind(val request: Int, val busy: String, val code: String) {
         QR(103, "qr_busy", "qr_invalid"),
         WIREGUARD(105, "wireguard_busy", "wireguard_invalid"),
-        GEO(106, "geo_busy", "geo_invalid")
+        GEO(106, "geo_busy", "geo_invalid"),
+        PROFILES(107, "profiles_busy", "profiles_invalid")
     }
 
     companion object {
@@ -80,6 +81,7 @@ internal class LocalDocumentPicker(private val resolver: ContentResolver) {
                     Kind.QR -> decode(uri, signal)
                     Kind.WIREGUARD -> readFile(uri, signal, WireGuardImport::read)
                     Kind.GEO -> readFile(uri, signal, GeoImport::read)
+                    Kind.PROFILES -> readFile(uri, signal, ProfileImport::read)
                 }
             }.getOrNull()
             main.post {
@@ -102,8 +104,12 @@ internal class LocalDocumentPicker(private val resolver: ContentResolver) {
             // A pipe can keep a worker blocked indefinitely. Reject streams
             // and slices, and verify the actual size before any allocation.
             require(OsConstants.S_ISREG(info.st_mode) && file.startOffset == 0L && file.length == info.st_size)
-            file.createInputStream().use { read(it, info.st_size) }
-                .also { signal.throwIfCanceled() }
+            file.createInputStream().use { input ->
+                val value = read(input, info.st_size)
+                // A provider with a declared length can hide growth at EOF.
+                require(Os.fstat(file.fileDescriptor).st_size == info.st_size)
+                value
+            }.also { signal.throwIfCanceled() }
         }
 
     private fun decode(uri: Uri, signal: CancellationSignal): String {
