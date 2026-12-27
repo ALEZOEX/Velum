@@ -139,9 +139,11 @@ class PolkitVMTest(unittest.TestCase):
                 *[(guest['ACTION'], op, [Path('/helper'), op]) for op in ('stop', 'start', 'restart', 'uninstall')]]:
             child = Mock()
             child._exit.side_effect = SystemExit
-            with (self.subTest(command=command), patch.dict(invoke.__globals__, trusted=Mock(), os=child),
+            tty = Mock()
+            with (self.subTest(command=command), patch.dict(invoke.__globals__, trusted=Mock(), os=child, termios=tty),
                   patch('pty.fork', return_value=(0, 7)), redirect_stdout(io.StringIO()), self.assertRaises(SystemExit)):
                 invoke(user, command, action, b'fixture', probe=probe)
+            tty.tcsetwinsize.assert_called_once_with(0, (24, 80))
             child.assert_has_calls([call.chdir('/'), call.initgroups('velumtest', 1002), call.setgid(1002),
                                     call.setuid(1001), call.execve(probe, [probe, '--polkit', operation, *command],
                                     {**guest['ENV'], 'HOME': user.pw_dir, 'USER': 'velumtest'})])

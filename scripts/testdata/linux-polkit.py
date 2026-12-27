@@ -87,6 +87,25 @@ def dialogue(fd, action, password):
             return 'no-agent'
         return 'unexpected-output' if output else 'empty-output'
     if not sent or b'AUTHENTICATION COMPLETE' not in output:
+        # A failed controller can exit before pkexec, and a failed agent can
+        # exit before the password prompt. Do not copy PTY data into CI logs.
+        markers = (
+            (b'Unexpected interactive arguments', 'controller-arguments'),
+            (b'Unexpected interactive executable', 'controller-executable'),
+            (b'Missing interactive terminal', 'controller-terminal'),
+            (b'Missing interactive request', 'controller-not-invoked'),
+            (b'trusted-installer-required', 'installer-lookup'),
+            ('Небезопасный путь'.encode(), 'path-rejected'),
+            ('Ошибка запуска Polkit'.encode(), 'process-launch'),
+            (b'Unhandled exception', 'dart-exception'),
+            (b'No authentication agent found', 'agent-missing'),
+            (b'Not authorized', 'access-denied'),
+            (b'Authentication failed', 'authentication-failed'),
+            (b'pkexec', 'pkexec'),
+        )
+        category = next((name for value, name in markers if value in output),
+                        'other' if output else 'empty')
+        print('VM authentication failure:', category, 'prompt answered:', sent, flush=True)
         raise RuntimeError('No successful interactive authentication')
 
 
@@ -109,6 +128,9 @@ def invoke(user, command, action, password=None, *, probe=None):
     pid, fd = pty.fork()
     if pid == 0:
         try:
+            # A new PTY in a headless guest reports zero rows/columns.
+            # Dart's stdout.hasTerminal requires a usable terminal size.
+            termios.tcsetwinsize(0, (24, 80))
             os.chdir('/')
             os.initgroups(USER, user.pw_gid)
             os.setgid(user.pw_gid)
@@ -123,6 +145,7 @@ def invoke(user, command, action, password=None, *, probe=None):
     finally:
         os.close(fd)
         _, status = os.waitpid(pid, 0)
+        print('VM controller child exit:', os.waitstatus_to_exitcode(status), flush=True)
     code = os.waitstatus_to_exitcode(status)
     if password is None:
         print('VM pkexec without agent:', diagnostic, 'exit', code, flush=True)

@@ -74,9 +74,13 @@ python3 -IB scripts/test-linux-systemd-vm.py --image "$IMAGE" \
   --guard-package "$PACKAGE" --nft-debs "$NFT" --guard-reboot --log "$WORK/reboot.serial"
 ```
 
-The text agent exercises the packaged installer and helper, including
-refusal when no agent can authenticate. A desktop prompt still needs a
-graphical session. The reboot test requires two distinct guest boot IDs.
+The text agent runs the Dart LinuxServiceController from the checkout
+beside the unpacked GUI. Its test runner checks the actual command line
+and lets pkexec inherit a guest PTY for authentication. It covers install,
+stop, start, restart, reinstall and uninstall. A separate direct request
+without an agent must be denied without changing the running service.
+This does not exercise a graphical prompt or click Flutter buttons.
+The reboot test requires two distinct guest boot IDs.
 It distinguishes persistence after a killed daemon from loss of the filter
 on a new boot. A foreign table must survive the reactivation attempt.
 

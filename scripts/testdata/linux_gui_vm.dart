@@ -39,12 +39,14 @@ Future<void> main(List<String> args) async {
     if (executable == '/usr/bin/stat') return run(executable, arguments);
     // Compare every argument with the guest harness's independent expectation.
     // Inherit the guest PTY so the internal text agent can authenticate.
-    if (invoked ||
-        executable != '/usr/bin/pkexec' ||
-        jsonEncode(arguments) != jsonEncode(args.sublist(2)) ||
-        !stdin.hasTerminal ||
-        !stdout.hasTerminal) {
-      throw StateError('Unexpected interactive request');
+    if (invoked || executable != '/usr/bin/pkexec') {
+      throw StateError('Unexpected interactive executable');
+    }
+    if (jsonEncode(arguments) != jsonEncode(args.sublist(2))) {
+      throw StateError('Unexpected interactive arguments');
+    }
+    if (!stdin.hasTerminal || !stdout.hasTerminal) {
+      throw StateError('Missing interactive terminal');
     }
     invoked = true;
     final child = await Process.start(
