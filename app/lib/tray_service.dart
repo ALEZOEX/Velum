@@ -188,6 +188,7 @@ typedef _TrayState = ({
   String active,
   int count,
   _TrayProfile? selected,
+  bool selectionLocked,
   bool busy,
 });
 
@@ -232,6 +233,7 @@ class VelumTrayService with tm.TrayListener {
 
   static const _favoriteLimit = 5;
   final _favoriteActions = <tm.MenuItem, int>{};
+  tm.MenuItem? _toggleAction;
   bool _choosing = false;
   _TrayState? _cachedState;
   List<_TrayProfile> _cachedFavorites = const [];
@@ -259,12 +261,13 @@ class VelumTrayService with tm.TrayListener {
       .toList();
 
   _TrayState get _state => (
-    state: client.state,
+    state: client.pendingDesktopConnection ? 'pending' : client.state,
     verified: client.verified,
     active: client.activeProfile,
     count: client.profiles.length,
     selected: _selected,
-    busy: client.profileSelectionLocked,
+    selectionLocked: client.profileSelectionLocked,
+    busy: client.busy,
   );
 
   bool get _menuCurrent =>
@@ -310,6 +313,7 @@ class VelumTrayService with tm.TrayListener {
     _cachedFavorites = _favorites;
     // Invalidate clicks from a previous native menu before any async work.
     _favoriteActions.clear();
+    _toggleAction = null;
     final menu = _buildMenu(_cachedFavorites);
 
     // 1. Set Status Icon
@@ -327,6 +331,7 @@ class VelumTrayService with tm.TrayListener {
     // 2. Bind only the exact menu items passed to the native adapter.
     try {
       await trayAdapter.setContextMenu(menu);
+      _toggleAction = menu.getMenuItem('toggle');
       for (final (slot, profile) in _cachedFavorites.indexed) {
         final item = menu.getMenuItem('favorite-$slot');
         if (item != null && !item.disabled) {
@@ -354,6 +359,7 @@ class VelumTrayService with tm.TrayListener {
   }
 
   String _statusLabel(String state) {
+    if (client.pendingDesktopConnection) return 'Есть запрос подключения';
     switch (state) {
       case 'running':
         return client.verified ? 'Соединение проверено' : 'Ядро запущено';
@@ -428,7 +434,11 @@ class VelumTrayService with tm.TrayListener {
       return '$verb $name$suffix';
     }
 
-    final toggleLabel = running ? 'Отключиться' : 'Подключиться';
+    final toggleLabel = running
+        ? 'Отключиться'
+        : client.pendingDesktopConnection
+        ? 'Отменить подключение'
+        : 'Подключиться';
 
     return tm.Menu(
       items: [
@@ -436,7 +446,9 @@ class VelumTrayService with tm.TrayListener {
         tm.MenuItem(
           key: 'toggle',
           label: toggleLabel,
-          disabled: (!running && !hasProfiles) || client.busy,
+          disabled:
+              (!running && !hasProfiles && !client.pendingDesktopConnection) ||
+              client.busy,
         ),
         tm.MenuItem.separator(),
         tm.MenuItem(
@@ -483,7 +495,7 @@ class VelumTrayService with tm.TrayListener {
     final index = _favoriteActions[menuItem];
     if (index != null) {
       if (_closeRequest == null && !_choosing && _canChoose && _menuCurrent) {
-        unawaited(_choose(index));
+        unawaited(_runAction(() => client.activateProfile(index)));
       }
       return;
     }
@@ -492,7 +504,15 @@ class VelumTrayService with tm.TrayListener {
         unawaited(showWindow());
         break;
       case 'toggle':
-        if (!client.busy && !_choosing) unawaited(client.toggle());
+        // A delayed press on “Cancel” must never start a connection after
+        // the daemon finished cancelling it or a new menu replaced it.
+        if (identical(menuItem, _toggleAction) &&
+            _menuCurrent &&
+            _closeRequest == null &&
+            !client.busy &&
+            !_choosing) {
+          unawaited(_runAction(client.toggle));
+        }
         break;
       case 'exit':
         unawaited(exitApplication());
@@ -500,11 +520,11 @@ class VelumTrayService with tm.TrayListener {
     }
   }
 
-  Future<void> _choose(int index) async {
+  Future<void> _runAction(Future<void> Function() action) async {
     // The client queues its work before busy becomes visible to the UI.
     _choosing = true;
     try {
-      await client.activateProfile(index);
+      await action();
     } catch (_) {
       // A concurrent removal or failed save must not escape the tray callback.
       if (!_disposed && !_exiting && !_closed) await _showBestEffort();

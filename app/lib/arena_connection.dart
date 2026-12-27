@@ -567,7 +567,11 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           children: [
             _summary(
               'Статус:',
-              client.state == 'offline' ? 'Служба недоступна' : 'Не подключено',
+              client.state == 'offline'
+                  ? 'Служба недоступна'
+                  : client.pendingDesktopConnection
+                  ? 'Есть запрос подключения'
+                  : 'Не подключено',
             ),
             Divider(height: 1, color: Colors.white.withValues(alpha: .06)),
             _summary(
@@ -802,7 +806,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: client.busy || isSelected
+          onTap: client.profileSelectionLocked || isSelected
               ? null
               : () => perform(
                   () => client.activateProfile(client.indexOf(profile)),
@@ -1063,6 +1067,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
         enabled: !client.busy,
         label: running
             ? 'Отключить'
+            : client.pendingDesktopConnection
+            ? 'Отменить подключение'
             : selected == null
             ? 'Добавить сервер'
             : 'Подключить',
@@ -1070,7 +1076,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           running: running,
           verified: client.mode == 'tun' && client.verified,
           busy: client.busy,
-          onPressed: selected == null && !running
+          onPressed:
+              selected == null && !running && !client.pendingDesktopConnection
               ? widget.onImport
               : () => perform(client.toggle),
         ),
@@ -1079,6 +1086,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       Text(
         client.busy
             ? 'Выполняется запрос…'
+            : client.pendingDesktopConnection
+            ? 'Отменить подключение'
             : running && client.activeProfileMismatch
             ? 'Активен другой профиль'
             : running

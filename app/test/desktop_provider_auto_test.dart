@@ -173,6 +173,20 @@ void main() {
     expect(find.text('TCP 2 мс'), findsNothing);
   });
 
+  testWidgets('a pending desktop request can only be cancelled from home', (
+    tester,
+  ) async {
+    await mount(tester);
+    client.status = {'state': 'disconnected', 'connectionPending': true};
+    client.publish();
+    await tester.pump();
+    expect(choose, findsNothing);
+    expect(find.text('Отменить подключение'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('arena-power')));
+    await tester.pumpAndSettle();
+    expect(requests, ['disconnect']);
+  });
+
   for (final state in ['offline', 'running', 'connecting']) {
     testWidgets('Auto unavailable while $state', (tester) async {
       await mount(tester, state: state);

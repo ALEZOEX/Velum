@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/route_dataset.dart';
 import 'package:velum/route_profiles.dart';
+import 'package:velum/tray_service.dart';
 
 const _policy = RouteProfile('Xray', 'rules', [
   {'type': 'geoip', 'value': 'ru', 'action': 'direct'},
@@ -16,6 +17,8 @@ void main() {
   late VelumClient client;
   late File store;
   late bool pending;
+  late bool reportPending;
+  late int stops;
   late List<Map<String, dynamic>> connects;
 
   setUp(() async {
@@ -23,6 +26,8 @@ void main() {
     addTearDown(() => directory.delete(recursive: true));
     store = File('${directory.path}/profiles.json');
     pending = false;
+    reportPending = true;
+    stops = 0;
     connects = [];
     client = VelumClient(
       directory: directory,
@@ -32,13 +37,19 @@ void main() {
       ),
       daemonRequest: (method, body) async {
         if (method == 'connect') connects.add(body!);
-        if (method == 'status' || method == 'connect') {
+        if (method == 'disconnect') {
+          stops++;
+          pending = false;
+        }
+        if (method == 'status' ||
+            method == 'connect' ||
+            method == 'disconnect') {
           return {
             'state': 'disconnected',
             'profileSourceSupported': true,
             'activeSource': '',
             'activeRuleDigest': '',
-            'connectionPending': pending,
+            if (reportPending) 'connectionPending': pending,
           };
         }
         if (!method.startsWith('geodata')) throw StateError(method);
@@ -103,7 +114,36 @@ void main() {
     await start(autoConnect: true);
     expect(client.status['connectionPending'], isTrue);
     expect(connects, isEmpty);
+    expect(client.profileSelectionLocked, isTrue);
+    expect(client.protectionMayBeActive, isTrue);
+    final tray = VelumTrayService(client: client);
+    final button = tray.buildMenu().items!.firstWhere((i) => i.key == 'toggle');
+    expect(button.label, 'Отменить подключение');
+    expect(button.disabled, isFalse);
+    await client.toggle();
+    expect(stops, 1);
+    expect(client.profileSelectionLocked, isFalse);
+    expect(connects, isEmpty);
   });
+
+  test('idle service still accepts auto-connect on startup', () async {
+    await start(autoConnect: true);
+    expect(connects, hasLength(1));
+    expect(stops, 0);
+  });
+
+  test(
+    'pending request invalidates an older diagnostic even after cancellation',
+    () async {
+      await start();
+      final session = client.diagnosticSession;
+      pending = true;
+      await client.refresh();
+      pending = false;
+      await client.refresh();
+      expect(client.diagnosticSession, isNot(session));
+    },
+  );
 
   test('a fresh pending status blocks a new Geo revision', () async {
     await start();
@@ -117,6 +157,19 @@ void main() {
       throwsFormatException,
     );
     expect(client.geoRevision, GeoRevision.standard);
+    expect(await store.readAsString(), before);
+  });
+
+  test('losing pending capability cannot authorize Geo activation', () async {
+    await start();
+    await client.refreshRouteCatalog();
+    await client.prepareGeoRevision(current: () => true, progress: (_) {});
+    final before = await store.readAsString();
+    reportPending = false;
+    await expectLater(
+      client.activateGeoRevision(client.preparedGeo!, current: () => true),
+      throwsFormatException,
+    );
     expect(await store.readAsString(), before);
   });
 }
