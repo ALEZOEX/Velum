@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,54 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/vless_copy.dart';
 
-const _url = 'https://feed.invalid/list';
-
-class _Headers extends Fake implements HttpHeaders {
-  @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
-
-  @override
-  String? value(String name) => null;
-}
-
-class _Response extends StreamView<List<int>>
-    with Fake
-    implements HttpClientResponse {
-  _Response(String body) : super(Stream.value(utf8.encode(body)));
-  @override
-  int get statusCode => 200;
-  @override
-  final headers = _Headers();
-}
-
-class _Request extends Fake implements HttpClientRequest {
-  _Request(this.body);
-  final String body;
-  @override
-  bool followRedirects = true;
-  @override
-  final headers = _Headers();
-  @override
-  Future<HttpClientResponse> close() async => _Response(body);
-}
-
-class _Http extends Fake implements HttpClient {
-  @override
-  bool autoUncompress = true;
-
-  _Http(this.body);
-  final String body;
-  @override
-  Duration? connectionTimeout;
-  @override
-  Future<HttpClientRequest> getUrl(Uri url) async {
-    expect(url.toString(), _url);
-    return _Request(body);
-  }
-
-  @override
-  void close({bool force = false}) {}
-}
+import 'fixtures/subscription_http.dart';
 
 Map<String, Object> _group(int i) => {
   'remarks': 'Group-$i',
@@ -91,7 +43,7 @@ void main() {
       final groups = List.generate(94, _group);
       var body = jsonEncode(groups.last);
       await HttpOverrides.runZoned(() async {
-        await client.importText(_url);
+        await client.importText(subscriptionTestUrl);
         expect(client.profiles, hasLength(2));
         await client.select(1);
         final active = client.profiles[1];
@@ -152,7 +104,7 @@ void main() {
         expect(client.running, isTrue);
         expect(client.activeProfile, active.fingerprint);
         expect(client.activeProfileMismatch, isTrue);
-      }, createHttpClient: (_) => _Http(body));
+      }, createHttpClient: (_) => SubscriptionHttp(body));
     },
   );
 }

@@ -1,66 +1,10 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 
-const _url = 'https://feed.invalid/list';
-
-class _Headers extends Fake implements HttpHeaders {
-  String? agent;
-  @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {
-    if (name == HttpHeaders.userAgentHeader) agent = value.toString();
-  }
-
-  @override
-  String? value(String name) => null;
-}
-
-class _Response extends StreamView<List<int>>
-    with Fake
-    implements HttpClientResponse {
-  _Response(String body) : super(Stream.value(utf8.encode(body)));
-  @override
-  int get statusCode => 200;
-  @override
-  final headers = _Headers();
-}
-
-class _Request extends Fake implements HttpClientRequest {
-  _Request(this.body, this.requests);
-  final String body;
-  final List<String> requests;
-  @override
-  bool followRedirects = true;
-  @override
-  final _Headers headers = _Headers();
-  @override
-  Future<HttpClientResponse> close() async {
-    requests.add(headers.agent!);
-    return _Response(body);
-  }
-}
-
-class _Http extends Fake implements HttpClient {
-  @override
-  bool autoUncompress = true;
-
-  _Http(this.body, this.requests);
-  final String body;
-  final List<String> requests;
-  @override
-  Duration? connectionTimeout;
-  @override
-  Future<HttpClientRequest> getUrl(Uri url) async {
-    expect(url.toString(), _url);
-    return _Request(body, requests);
-  }
-
-  @override
-  void close({bool force = false}) {}
-}
+import 'fixtures/subscription_http.dart';
 
 String _link(int i) =>
     'vless://00000000-0000-4000-8000-000000000001@edge.invalid:443'
@@ -83,7 +27,7 @@ void main() {
         'subscriptions': [
           {
             'id': 'old',
-            'url': _url,
+            'url': subscriptionTestUrl,
             'title': 'Home',
             'userAgent': 'Fixture/5',
             'autoUpdate': false,
@@ -153,7 +97,7 @@ void main() {
             client.dispose();
           }
         }
-      }, createHttpClient: (_) => _Http(rows.join('\n'), requests));
+      }, createHttpClient: (_) => SubscriptionHttp(rows.join('\n'), requests));
       expect(requests, ['Fixture/5']);
     },
   );

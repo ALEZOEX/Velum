@@ -1,60 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 
-const _url = 'https://feed.invalid/list';
-
-class _Headers extends Fake implements HttpHeaders {
-  @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
-
-  @override
-  String? value(String name) => null;
-}
-
-class _Response extends StreamView<List<int>>
-    with Fake
-    implements HttpClientResponse {
-  _Response(String body) : super(Stream.value(utf8.encode(body)));
-  @override
-  int get statusCode => 200;
-  @override
-  final headers = _Headers();
-}
-
-class _Request extends Fake implements HttpClientRequest {
-  _Request(this.body);
-  final String body;
-  @override
-  bool followRedirects = true;
-  @override
-  final _Headers headers = _Headers();
-  @override
-  Future<HttpClientResponse> close() async {
-    return _Response(body);
-  }
-}
-
-class _Http extends Fake implements HttpClient {
-  @override
-  bool autoUncompress = true;
-
-  _Http(this.body);
-  final String body;
-  @override
-  Duration? connectionTimeout;
-  @override
-  Future<HttpClientRequest> getUrl(Uri url) async {
-    expect(url.toString(), _url);
-    return _Request(body);
-  }
-
-  @override
-  void close({bool force = false}) {}
-}
+import 'fixtures/subscription_http.dart';
 
 String _row(int i, String label) =>
     'vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?'
@@ -86,7 +36,7 @@ void main() {
       addTearDown(client.dispose);
       var body = [_row(0, 'First'), _row(1, 'Second')].join('\n');
       await HttpOverrides.runZoned(() async {
-        await client.importText(_url);
+        await client.importText(subscriptionTestUrl);
         final id = client.subscriptions.single.id;
         await client.toggleFavorite(1);
         final first = client.profiles.first;
@@ -128,7 +78,7 @@ void main() {
           _row(accepted ? 1 : 0, accepted ? 'Updated-1' : 'Updated-0'),
         );
         expect(client.profiles[accepted ? 187 : 186].providerSuffix, isNull);
-      }, createHttpClient: (_) => _Http(body));
+      }, createHttpClient: (_) => SubscriptionHttp(body));
     });
   }
 }

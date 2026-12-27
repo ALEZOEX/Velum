@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,54 +8,7 @@ import 'package:velum/client.dart';
 import 'package:velum/mobile_servers.dart';
 import 'package:velum/subscription_review_dialog.dart';
 
-const _url = 'https://feed.invalid/list';
-
-class _Headers extends Fake implements HttpHeaders {
-  @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
-
-  @override
-  String? value(String name) => null;
-}
-
-class _Response extends StreamView<List<int>>
-    with Fake
-    implements HttpClientResponse {
-  _Response(String body) : super(Stream.value(utf8.encode(body)));
-  @override
-  int get statusCode => 200;
-  @override
-  final headers = _Headers();
-}
-
-class _Request extends Fake implements HttpClientRequest {
-  _Request(this.body);
-  final String body;
-  @override
-  bool followRedirects = true;
-  @override
-  final headers = _Headers();
-  @override
-  Future<HttpClientResponse> close() async => _Response(body);
-}
-
-class _Http extends Fake implements HttpClient {
-  @override
-  bool autoUncompress = true;
-
-  _Http(this.body);
-  final String body;
-  @override
-  Duration? connectionTimeout;
-  @override
-  Future<HttpClientRequest> getUrl(Uri url) async {
-    expect(url.toString(), _url);
-    return _Request(body);
-  }
-
-  @override
-  void close({bool force = false}) {}
-}
+import 'fixtures/subscription_http.dart';
 
 // Adjacent labels share the entire connection. Other pairs differ only in
 // one field, so neither the name nor any single transport option is unique.
@@ -77,7 +29,11 @@ void main() {
   ) async {
     final directory = Directory.systemTemp.createTempSync('velum-review-');
     addTearDown(() => directory.deleteSync(recursive: true));
-    const source = Subscription(id: 'feed', title: 'PrivateFeed', url: _url);
+    const source = Subscription(
+      id: 'feed',
+      title: 'PrivateFeed',
+      url: subscriptionTestUrl,
+    );
     final client = VelumClient.android(
       directory: directory,
       request: (_, _) => fail('Unexpected platform call'),
@@ -95,7 +51,7 @@ void main() {
     final review = (await tester.runAsync(() async {
       preview(List<String> reply) => HttpOverrides.runZoned(
         () => client.previewSubscription(source),
-        createHttpClient: (_) => _Http(reply.join('\n')),
+        createHttpClient: (_) => SubscriptionHttp(reply.join('\n')),
       );
       await expectLater(
         preview(invalid),
@@ -155,7 +111,11 @@ void main() {
   ) async {
     final directory = Directory.systemTemp.createTempSync('velum-counts-');
     addTearDown(() => directory.deleteSync(recursive: true));
-    const source = Subscription(id: 'mixed', title: 'Mixed', url: _url);
+    const source = Subscription(
+      id: 'mixed',
+      title: 'Mixed',
+      url: subscriptionTestUrl,
+    );
     final client = VelumClient.android(
       directory: directory,
       request: (_, _) => fail('Unexpected platform call'),
@@ -179,7 +139,7 @@ void main() {
     final review = (await tester.runAsync(
       () => HttpOverrides.runZoned(
         () => client.previewSubscription(source),
-        createHttpClient: (_) => _Http(body),
+        createHttpClient: (_) => SubscriptionHttp(body),
       ),
     ))!;
     await tester.pumpWidget(const MaterialApp(home: Scaffold()));
@@ -252,7 +212,7 @@ void main() {
           try {
             await client.initialize();
             if (!restart) {
-              await client.importText(_url);
+              await client.importText(subscriptionTestUrl);
               expect(client.profiles.map((p) => p.uri), rows);
               ids = client.profiles.map((p) => p.id).toList();
               expect(ids.toSet(), hasLength(188));
@@ -279,7 +239,7 @@ void main() {
             client.dispose();
           }
         }
-      }, createHttpClient: (_) => _Http(body));
+      }, createHttpClient: (_) => SubscriptionHttp(body));
     },
   );
 }

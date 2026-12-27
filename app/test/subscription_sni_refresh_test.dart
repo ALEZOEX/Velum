@@ -1,60 +1,10 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 
-const _url = 'https://feed.invalid/list';
-
-class _Headers extends Fake implements HttpHeaders {
-  @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
-
-  @override
-  String? value(String name) => null;
-}
-
-class _Response extends StreamView<List<int>>
-    with Fake
-    implements HttpClientResponse {
-  _Response(String body) : super(Stream.value(utf8.encode(body)));
-  @override
-  int get statusCode => 200;
-  @override
-  final headers = _Headers();
-}
-
-class _Request extends Fake implements HttpClientRequest {
-  _Request(this.body);
-  final String body;
-  @override
-  bool followRedirects = true;
-  @override
-  final _Headers headers = _Headers();
-  @override
-  Future<HttpClientResponse> close() async {
-    return _Response(body);
-  }
-}
-
-class _Http extends Fake implements HttpClient {
-  @override
-  bool autoUncompress = true;
-
-  _Http(this.body);
-  final String body;
-  @override
-  Duration? connectionTimeout;
-  @override
-  Future<HttpClientRequest> getUrl(Uri url) async {
-    expect(url.toString(), _url);
-    return _Request(body);
-  }
-
-  @override
-  void close({bool force = false}) {}
-}
+import 'fixtures/subscription_http.dart';
 
 String _rows(Iterable<int> indices, String address) => jsonEncode([
   for (final i in indices)
@@ -93,7 +43,7 @@ void main() {
         final next = rotate ? '192.0.2.2' : first;
         var body = _rows([0, 1], first);
         await HttpOverrides.runZoned(() async {
-          await client.importText(_url);
+          await client.importText(subscriptionTestUrl);
           final id = client.subscriptions.single.id;
           await client.select(1);
           await client.rename(1, 'Personal');
@@ -143,7 +93,7 @@ void main() {
           expect(client.running, isTrue);
           expect(client.activeProfile, original.fingerprint);
           expect(client.activeProfileMismatch, isTrue);
-        }, createHttpClient: (_) => _Http(body));
+        }, createHttpClient: (_) => SubscriptionHttp(body));
       },
     );
   }

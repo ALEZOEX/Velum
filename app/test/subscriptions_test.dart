@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 
+import 'fixtures/subscription_tls.dart';
+
 class _TrustedTestClient extends HttpOverrides {
   _TrustedTestClient(this.context);
   final SecurityContext context;
@@ -25,38 +27,9 @@ void main() {
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('velum-subscription-');
-    final cert = '${directory.path}/cert.pem';
-    final key = '${directory.path}/key.pem';
-    final generated = await Process.run('openssl', [
-      'req',
-      '-x509',
-      '-newkey',
-      'ec',
-      '-pkeyopt',
-      'ec_paramgen_curve:P-256',
-      '-nodes',
-      '-keyout',
-      key,
-      '-out',
-      cert,
-      '-days',
-      '1',
-      '-subj',
-      '/CN=localhost',
-      '-addext',
-      'subjectAltName=IP:127.0.0.1',
-    ]);
-    expect(generated.exitCode, 0);
-    final serverContext = SecurityContext()
-      ..useCertificateChain(cert)
-      ..usePrivateKey(key);
-    trustedContext = SecurityContext(withTrustedRoots: true)
-      ..setTrustedCertificates(cert);
-    server = await HttpServer.bindSecure(
-      InternetAddress.loopbackIPv4,
-      0,
-      serverContext,
-    );
+    final endpoint = await SubscriptionTls.bind();
+    server = endpoint.server;
+    trustedContext = endpoint.trustedContext;
     body =
         'trojan://pass@192.0.2.1:443#First\ntrojan://pass@192.0.2.2:443#Second';
     status = 200;

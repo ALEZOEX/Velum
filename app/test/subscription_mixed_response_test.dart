@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,54 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 
-const _url = 'https://feed.invalid/list';
-
-class _Headers extends Fake implements HttpHeaders {
-  @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
-
-  @override
-  String? value(String name) => null;
-}
-
-class _Response extends StreamView<List<int>>
-    with Fake
-    implements HttpClientResponse {
-  _Response(String body) : super(Stream.value(utf8.encode(body)));
-  @override
-  int get statusCode => 200;
-  @override
-  final headers = _Headers();
-}
-
-class _Request extends Fake implements HttpClientRequest {
-  _Request(this.body);
-  final String body;
-  @override
-  bool followRedirects = true;
-  @override
-  final headers = _Headers();
-  @override
-  Future<HttpClientResponse> close() async => _Response(body);
-}
-
-class _Http extends Fake implements HttpClient {
-  @override
-  bool autoUncompress = true;
-
-  _Http(this.body);
-  final String body;
-  @override
-  Duration? connectionTimeout;
-  @override
-  Future<HttpClientRequest> getUrl(Uri url) async {
-    expect(url.toString(), _url);
-    return _Request(body);
-  }
-
-  @override
-  void close({bool force = false}) {}
-}
+import 'fixtures/subscription_http.dart';
 
 Map<String, Object> _group(
   int i, {
@@ -145,7 +97,7 @@ void main() {
           );
           try {
             await client.initialize();
-            await client.importText(_url);
+            await client.importText(subscriptionTestUrl);
             expect(client.profiles.map((p) => p.name), ['TCP', 'XHTTP']);
             await client.select(1);
             await client.toggleFavorite(1);
@@ -186,7 +138,7 @@ void main() {
             await client.shutdown();
             client.dispose();
           }
-        }, createHttpClient: (_) => _Http(body));
+        }, createHttpClient: (_) => SubscriptionHttp(body));
       },
     );
   }

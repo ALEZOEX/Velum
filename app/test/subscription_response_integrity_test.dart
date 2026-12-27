@@ -2,48 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:velum/subscription_response.dart';
+
+import 'fixtures/subscription_tls.dart';
 
 void main() {
-  late HttpServer server;
-  late SecurityContext trustedContext;
+  late SubscriptionTls endpoint;
   setUpAll(() async {
-    final directory = await Directory.systemTemp.createTemp('velum-integrity-');
-    addTearDown(() => directory.delete(recursive: true));
-    final cert = '${directory.path}/cert.pem';
-    final key = '${directory.path}/key.pem';
-    final generated = await Process.run('openssl', [
-      'req',
-      '-x509',
-      '-newkey',
-      'ec',
-      '-pkeyopt',
-      'ec_paramgen_curve:P-256',
-      '-nodes',
-      '-keyout',
-      key,
-      '-out',
-      cert,
-      '-days',
-      '1',
-      '-subj',
-      '/CN=localhost',
-      '-addext',
-      'subjectAltName=IP:127.0.0.1',
-    ]);
-    expect(generated.exitCode, 0);
-    final serverContext = SecurityContext()
-      ..useCertificateChain(cert)
-      ..usePrivateKey(key);
-    trustedContext = SecurityContext(withTrustedRoots: true)
-      ..setTrustedCertificates(cert);
-    server = await HttpServer.bindSecure(
-      InternetAddress.loopbackIPv4,
-      0,
-      serverContext,
-    );
-    addTearDown(() => server.close(force: true));
-    server.listen((request) async {
+    endpoint = await SubscriptionTls.bind();
+    addTearDown(() => endpoint.server.close(force: true));
+    endpoint.server.listen((request) async {
       final socket = await request.response.detachSocket(writeHeaders: false);
       final lines = List.generate(
         188,
@@ -89,20 +56,6 @@ void main() {
       await socket.close();
     });
   });
-  Future<String> fetch(String path) async {
-    final client = HttpClient(context: trustedContext)
-      ..findProxy = (_) => 'DIRECT';
-    try {
-      final result = await fetchSubscriptionResponse(
-        client,
-        Uri.parse('https://127.0.0.1:${server.port}/$path'),
-        'test',
-      );
-      return result.body;
-    } finally {
-      client.close(force: true);
-    }
-  }
 
   for (final path in [
     'gzip',
@@ -111,7 +64,7 @@ void main() {
     'gzip-trailing-empty',
   ]) {
     test('complete HTTPS $path returns all servers', () async {
-      final rows = const LineSplitter().convert(await fetch(path));
+      final rows = const LineSplitter().convert(await endpoint.fetch(path));
       expect(rows, hasLength(188));
       expect(rows.first, endsWith('#Server-0'));
       expect(rows.last, endsWith('#Server-187'));
@@ -130,7 +83,7 @@ void main() {
     'unknown',
   ]) {
     test('reject incomplete HTTPS subscription ($path)', () async {
-      await expectLater(fetch(path), throwsFormatException);
+      await expectLater(endpoint.fetch(path), throwsFormatException);
     });
   }
 }
