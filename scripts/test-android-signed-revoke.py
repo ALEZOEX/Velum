@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Forget the signed preview.8 VPN in Settings and reauthorize it after a cold start.
+
+Run python3 -uIB scripts/test-android-signed-revoke.py --disposable
+--previous alpha5.apk --apk preview8.apk --preview 8 with trusted x86_64 splits
+in a fresh private English AOSP 34 VelumLab as for signed-recovery. Leave
+port 19080 free. Use default autoConnect off, no Always-on or Lockdown.
+Discard the AVD on any exit. No claim about continuous traffic isolation.
+"""
+from pathlib import Path
+import runpy
+import secrets
+import subprocess
+import threading
+import zipfile
+import zlib
+
+REC = runpy.run_path(str(Path(__file__).with_name('test-android-signed-recovery.py')))
+LAB, PREP, LOCK, SIGNED = REC['LAB'], REC['PREP'], REC['LOCK'], REC['SIGNED']
+require, shell, ui, tap = REC['require'], REC['shell'], REC['ui'], REC['tap']
+peer = REC['peer']
+APP_OP = 'cmd appops get app.velum ACTIVATE_VPN'
+
+
+def same_guest(original):
+    require(REC['guest']('normal', 19007) == original, 'Guest or package UID changed')
+
+
+def grant(mode):
+    return shell(APP_OP).startswith(b'ACTIVATE_VPN: ' + mode + b';')
+
+
+def idle():
+    links = LAB['uplinks']()
+    return (bool({'WIFI', 'MOBILE'} & links.keys()) and 'VPN' not in links
+            and not LAB['tunnels']())
+
+
+def revoked(original):
+    same_guest(original)
+    require(grant(b'ignore') and idle(), 'Expected revoked VPN and no tunnel')
+
+
+def forget(original, previous):
+    system = PREP['system_ui']
+    settings = PREP['SETTINGS']
+    shell('am start -W -a android.settings.VPN_SETTINGS', timeout=30)
+    tap(system(settings, 'Velum', 'Connected', resource=':id/settings_button'))
+    tap(system(settings, 'Forget VPN', 'Velum', 'Always-on VPN'))
+    button = system(settings, 'FORGET', 'Velum', 'DISMISS', resource='android:id/button2')
+    same_guest(original)
+    require(grant(b'allow') and REC['owner'](original[1]) == previous[0]
+            and REC['ROUTES']['connection']()[0] == previous[1], 'VPN changed before Forget')
+    PREP['confirm'](button, 'FORGET')
+    LOCK['wait_until'](lambda: grant(b'ignore') and idle(), 20, 'VPN not revoked by Settings')
+    revoked(original)
+    print('PASS Settings revoked ACTIVATE_VPN and released VPN network and TUN', flush=True)
+
+
+def consent(original, action, resource):
+    button = PREP['system_ui']('com.android.vpndialogs', 'Connection request', 'CANCEL', 'OK',
+                               resource=resource)
+    revoked(original)
+    PREP['confirm'](button, action)
+
+
+def exercise(server, original):
+    same_guest(original)
+    require(grant(b'allow'), 'Missing initial grant')
+    previous = REC['traffic'](server, original[1])
+    forget(original, previous)
+
+    # Prove Android released the tunnel before stopping the app. A force-stop
+    # alone would also remove a working tunnel but leave permission intact.
+    shell(LOCK['STOP_COMMANDS']['force-stop'])
+    LOCK['wait_until'](lambda: not REC['process'](), 15, 'Velum did not stop')
+    revoked(original)
+    shell('am start -W -n app.velum/.MainActivity', timeout=45)
+    connect = ui('Подключить VPN', 'VPN выключен', 'VelumLab', unique=True, timeout=90)
+    pid = REC['process']()
+    require(pid and pid != previous[0], 'Expected a new GUI process')
+    revoked(original)
+    tap(connect)
+    consent(original, 'CANCEL', 'android:id/button2')
+    connect = ui('Подключить VPN', 'VPN выключен', 'VelumLab',
+                 'Android не разрешил подключение VPN.', unique=True)
+    revoked(original)
+    print('PASS cold start and CANCEL kept the saved profile disconnected', flush=True)
+
+    tap(connect)
+    consent(original, 'OK', 'android:id/button1')
+    LAB['active']('VelumLab')
+    same_guest(original)
+    require(grant(b'allow'), 'No explicit VPN re-grant')
+    current = REC['traffic'](server, original[1], previous)
+    same_guest(original)
+    require(current[0] == pid and grant(b'allow'), 'Process or permission changed during traffic')
+    print('PASS signed preview.8 re-granted, new VPN with fresh IPv4+IPv6 HTTP', flush=True)
+    tap(ui('Отключить VPN', 'VelumLab', unique=True))
+    ui('VPN выключен', 'Подключить VPN')
+    LOCK['wait_until'](idle, 20, 'VPN remained connected')
+    same_guest(original)
+    require(grant(b'allow'), 'Ordinary disconnect lost VPN permission')
+    print('PASS ordinary disconnect retained permission', flush=True)
+
+
+def run(args):
+    require(args.disposable and args.preview == 8, 'Requires --disposable --preview 8')
+    PREP['guard'](disposable_local=True)
+    apk, code = SIGNED['candidate'](args)
+    require(code == 19007 and peer.isolated(), 'Expected preview.8 and private loopback')
+    with peer.Server(peer.SOCKS, peer.Peer) as server:
+        server.nonce = secrets.token_hex(16).encode()
+        thread = threading.Thread(target=server.serve_forever, args=(.1,))
+        thread.start()
+        try:
+            REC['UPGRADE']['install'](apk, code, replace=False)
+            original = REC['guest']('normal', code)
+            REC['configure']('normal')
+            exercise(server, original)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+if __name__ == '__main__':
+    parser = SIGNED['SIGNED']['signed_parser'](__doc__)
+    try:
+        run(parser.parse_args())
+    except (LAB['Failure'], SIGNED['LAB']['Failure'], REC['ROUTES']['LAB']['Failure'],
+            PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure'], LOCK['lab']['Failure']) as error:
+        parser.exit(1, f'FAIL {error}\n')
+    except (OSError, EOFError, ValueError, TypeError, KeyError, RuntimeError,
+            subprocess.SubprocessError, zipfile.BadZipFile, zlib.error) as error:
+        parser.exit(1, f'FAIL {type(error).__name__}. Check lab and APK inputs.\n')
