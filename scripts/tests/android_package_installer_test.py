@@ -1,0 +1,156 @@
+"""Offline flow checks. No filesystem APKs, Android tools or guest required."""
+from argparse import Namespace
+import hashlib
+import importlib.util
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, call, patch
+
+
+spec = importlib.util.spec_from_file_location(
+    'installer', Path(__file__).resolve().parents[1] / 'test-android-package-installer.py')
+lab = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab)
+Failure = lab.LAB['Failure']
+
+
+class PackageInstallerTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Offline only')))
+        self.enterContext(patch('builtins.print'))
+        self.args = Namespace(disposable=True, previous=Mock(), apk=Mock(), preview=9)
+        self.old = self.args.previous.resolve.return_value
+        self.new = self.args.apk.resolve.return_value
+        self.old.read_bytes.return_value = b'old'
+        self.new.read_bytes.return_value = b'new'
+        e = self.e = Mock()
+        self.enterContext(patch.dict(lab.REFRESH['CHECK'], check_apk=e.check))
+        self.enterContext(patch.dict(lab.SIGNED, release=e.release, choose=e.choose))
+        self.enterContext(patch.dict(lab.PREP, guard=e.guard, system_ui=e.system, confirm=e.confirm))
+        self.enterContext(patch.dict(lab.PREP['LOCK'], wait_until=self.wait))
+        self.enterContext(patch.dict(lab.UPGRADE, install=e.install, guard=e.guest, launch=e.launch))
+        self.enterContext(patch.dict(lab.REFRESH['SUB'], import_file=e.import_file, pick_file=e.pick))
+        self.enterContext(patch.dict(lab.REFRESH, select_last=e.select_last))
+        self.enterContext(patch.multiple(lab, ui=e.ui, tap=e.tap, shell=e.shell))
+        e.ui.return_value = {'text': lab.PROMPT}
+        e.shell.side_effect = self.shell
+        e.confirm.side_effect = self.confirm
+        self.set_pair(9)
+        self.download = b'new'
+
+    def set_pair(self, preview):
+        self.args.preview = preview
+        self.version = 18998 + preview
+        self.target = self.version + 1
+        self.e.release.side_effect = [(self.version, b'a'), (self.target, b'a')]
+
+    def wait(self, predicate, seconds, message):
+        lab.require(predicate(), message)
+
+    def confirm(self, button, action):
+        if action == 'Update':
+            self.version = self.target
+
+    def shell(self, command, **kwargs):
+        if command.startswith('pm list packages --show-versioncode'):
+            return f'package:app.velum versionCode:{self.version}\n'.encode()
+        if command == 'pm path app.velum':
+            return b'package:/data/app/~~abc==/app.velum-xyz==/base.apk\n'
+        if command.startswith('sha256sum '):
+            data = self.download if '/Download/' in command else (
+                b'new' if self.version == self.target else b'old')
+            return hashlib.sha256(data).hexdigest().encode() + b'  file\n'
+        if command.startswith('cmd appops get com.android.documentsui '):
+            return b'REQUEST_INSTALL_PACKAGES: allow; time=1s'
+        if command.startswith(('am start ', 'am broadcast ', 'am force-stop ', 'input keyevent BACK',
+                               'umask ', 'cat >> /sdcard/Download/', 'rm -f /sdcard/Download/')):
+            return b''
+        self.fail('Unexpected shell operation')
+
+    def test_preview_8_to_9_cancel_restart_retry(self):
+        lab.run(self.args)
+        e = self.e
+        e.guard.assert_called_once_with(disposable_local=True)
+        e.install.assert_called_once_with(self.old, 19007, replace=False)
+        self.assertLess(e.mock_calls.index(call.guard(disposable_local=True)),
+                        e.mock_calls.index(call.install(self.old, 19007, replace=False)))
+        self.assertEqual(e.check.call_args_list, [
+            call(path, release=True, abi='x86_64') for path in (self.old, self.new)])
+        self.assertEqual(e.release.call_args_list, [
+            call(self.old, '0.1.0-alpha.6-preview.8'), call(self.new, '0.1.0-alpha.6-preview.9')])
+        name = e.pick.call_args.args[0]
+        self.assertEqual(e.pick.call_args_list, [call(name), call(name)])
+        self.assertEqual(e.system.call_args_list, [
+            call(lab.INSTALLER, 'Velum', lab.PROMPT, resource=lab.INSTALLER + ':id/button2', timeout=60),
+            call(lab.FILES, name, timeout=60),
+            call(lab.INSTALLER, 'Velum', lab.PROMPT, resource=lab.INSTALLER + ':id/button1', timeout=60)])
+        self.assertEqual([c.args[1] for c in e.confirm.call_args_list], ['Cancel', 'Update'])
+        self.assertEqual([c[0] for c in e.mock_calls if c[0] in ('confirm', 'launch', 'choose', 'pick')],
+                         ['pick', 'confirm', 'launch', 'choose'] * 2)
+        self.assertEqual(e.launch.call_args_list, [call(lab.LAST)] * 2)
+        self.assertEqual(e.select_last.call_count, 3)
+        self.assertTrue(all(c.kwargs['check_count'] for c in e.choose.call_args_list))
+        self.assertIn(f'rm -f /sdcard/Download/{name}', e.shell.call_args.args[0])
+
+    def test_preview_7_to_8_settings_for_files(self):
+        self.set_pair(8)
+        self.e.ui.return_value = {'text': 'Settings'}
+        lab.run(self.args)
+        self.assertEqual(self.version, 19007)
+        self.e.system.assert_any_call('com.android.settings', 'Allow from this source', 'Files')
+        self.assertEqual([c.args[1] for c in self.e.confirm.call_args_list],
+                         ['Settings', 'Cancel', 'Update'])
+
+    def test_require_disposable_and_guard(self):
+        self.args.disposable = False
+        with self.assertRaises(Failure):
+            lab.run(self.args)
+        self.assertFalse(self.e.mock_calls)
+        self.args.disposable = True
+        self.e.guard.side_effect = Failure('guard')
+        with self.assertRaisesRegex(Failure, 'guard'):
+            lab.run(self.args)
+        self.e.install.assert_not_called()
+        self.e.shell.assert_not_called()
+
+    def test_bad_pair_before_guest_access(self):
+        for old, new, signer in [(19007, 19008, b'b'), (19007, 19007, b'a'), (19006, 19008, b'a')]:
+            self.e.release.side_effect = [(old, b'a'), (new, signer)]
+            with self.subTest(old=old, new=new, signer=signer), self.assertRaises(Failure):
+                lab.run(self.args)
+        self.e.guard.assert_not_called()
+
+    def test_corrupt_copy_never_opened(self):
+        self.download = b'corrupt'
+        with self.assertRaisesRegex(Failure, 'digest'):
+            lab.run(self.args)
+        self.e.pick.assert_not_called()
+        self.assertTrue(self.e.shell.call_args.args[0].startswith('rm -f /sdcard/Download/'))
+
+    def test_early_upgrade_blocks_confirmation(self):
+        self.version = self.target
+        with self.assertRaisesRegex(Failure, 'before system confirmation'):
+            lab.run(self.args)
+        self.e.confirm.assert_not_called()
+
+    def test_cancel_must_keep_version(self):
+        self.e.confirm.side_effect = lambda *_: setattr(self, 'version', self.target)
+        with self.assertRaisesRegex(Failure, 'Unexpected installed version'):
+            lab.run(self.args)
+        self.e.confirm.assert_called_once()
+
+    def test_no_retry_after_profile_loss(self):
+        self.e.launch.side_effect = Failure('selection missing')
+        with self.assertRaisesRegex(Failure, 'selection missing'):
+            lab.run(self.args)
+        self.e.confirm.assert_called_once()
+
+    def test_consent_alone_does_not_pass(self):
+        self.e.confirm.side_effect = None
+        with self.assertRaisesRegex(Failure, 'System update not installed'):
+            lab.run(self.args)
+        self.e.launch.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()
