@@ -39,6 +39,24 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
   Iterable<Profile> group(Profile profile) =>
       client.profiles.where((p) => p.subscriptionId == profile.subscriptionId);
 
+  // Refreshes and hidden rows replace the subscription. Traffic samples
+  // keep it intact, so they need neither a profile scan nor an Auto probe.
+  Subscription? _countedSource;
+  int _profileCount = 0;
+  int _sourceCount = 0;
+
+  int sourceCount(Subscription sub) {
+    if (!identical(sub, _countedSource) ||
+        _profileCount != client.profiles.length) {
+      _countedSource = sub;
+      _profileCount = client.profiles.length;
+      _sourceCount = client.profiles
+          .where((p) => p.subscriptionId == sub.id)
+          .length;
+    }
+    return _sourceCount;
+  }
+
   List<Profile> autoTargets(Profile profile) {
     final sub = source;
     if (sub != null) {
@@ -385,7 +403,18 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       _ => MobileProbes.lastLabel(client, profile),
     };
 
-    final explanation = profile.subscriptionId == null
+    final subscription = source;
+    final providerAuto = subscription?.autoTransports.isNotEmpty == true;
+    final showServers = client.profiles.length > 1 && widget.onServers != null;
+    final offerXray =
+        subscription != null &&
+        !subscription.fullXray &&
+        profile.uri.startsWith('vless://') &&
+        (subscription.importFormat == SubscriptionFormat.links ||
+            subscription.importFormat == SubscriptionFormat.encodedLinks);
+    final explanation = providerAuto
+        ? 'Автоподбор по HTTPS или TCP в группе Auto провайдера'
+        : profile.subscriptionId == null
         ? 'Автоподбор по HTTPS или TCP среди добавленных вручную серверов'
         : 'Автоподбор по HTTPS или TCP в текущей подписке';
 
@@ -441,7 +470,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                     canMeasure ? () => measure(auto: true) : null,
                   ),
                 ),
-              if (source != null)
+              if (subscription != null)
                 action('Обновить', 'RefreshCw', canRefresh ? refresh : null),
             ],
           ),
@@ -482,8 +511,24 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          if (source case final sub?
-              when updateResult && result != null && !busy)
+          if (canMeasure && (providerAuto || message == null && showServers))
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                explanation,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          if (subscription != null &&
+              (client.profiles.length > 1 || subscription.importFormat != null))
+            Text(
+              'Серверов в подписке · ${sourceCount(subscription)}',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          if (subscription case final sub?
+              when !busy && (offerXray || updateResult && result != null))
             TextButton(
               onPressed: () => reviewSubscription(
                 context,
@@ -497,16 +542,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                     : 'Видны не все серверы?',
               ),
             ),
-          if (client.profiles.length > 1 && widget.onServers != null) ...[
-            if (canMeasure && message == null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  explanation,
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
+          if (showServers) ...[
             const Divider(),
             _HomeServers(
               client: client,
@@ -536,6 +572,7 @@ class _HomeServers extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    const previewLimit = 4;
     final rows = client.profiles;
     final source = rows[client.selected].subscriptionId;
     // Keep the current group first without sorting or copying the whole feed.
@@ -578,7 +615,13 @@ class _HomeServers extends StatelessWidget {
             ],
           ),
         ),
-        for (final (index, row) in alternatives().take(4))
+        if (rows.length - 1 > previewLimit)
+          Text(
+            'Ниже только часть списка',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall,
+          ),
+        for (final (index, row) in alternatives().take(previewLimit))
           ListTile(
             key: ObjectKey(row),
             contentPadding: const EdgeInsets.symmetric(horizontal: 10),
