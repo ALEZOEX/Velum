@@ -5,7 +5,7 @@ Run python3 -IB scripts/test-android-signed-refresh.py --disposable --previous
 preview1.apk --apk preview2.apk with a trusted preview.1 x86_64 release in a
 fresh isolated English AOSP 34 VelumLab as in test-android-preserve.py.
 Only synthetic local JSON is imported. No VPN, network or private storage
-access. For upgrades to previews 3 through 6 use --preview with the target number.
+access. For upgrades to previews 3 through 7 use --preview with the target number.
 Discard the AVD afterwards.
 """
 import argparse

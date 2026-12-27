@@ -31,6 +31,7 @@ CANDIDATES = {
     4: ('0.1.0-alpha.6-preview.4', 19003),
     5: ('0.1.0-alpha.6-preview.5', 19004),
     6: ('0.1.0-alpha.6-preview.6', 19005),
+    7: ('0.1.0-alpha.6-preview.7', 19006),
 }
 
 
