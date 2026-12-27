@@ -22,6 +22,60 @@ server = load('transports')
 QNAME = b'\x100123456789abCDEF\x06Vision\x04test\x00'
 
 
+def screen(*rows):
+    nodes = ''.join(f'<node package="app.velum" enabled="true" bounds="[40,{y}][680,{y + 120}]" '
+                    f'content-desc="{name}"/>' for name, y in rows)
+    return f'<hierarchy>{nodes}</hierarchy>'
+
+
+class ServerListTest(unittest.TestCase):
+    home = screen(('Отключить VPN', 320), ('Vision', 720), ('Серверы', 1100))
+    lower = screen(('Сортировка', 200), ('VelumHY2', 400), ('VelumLab', 600), ('Vision', 800))
+    top = screen(('Rejected', 500), ('VelumBackup', 700))
+
+    def test_restored_list_returns_to_top_before_selecting_a_named_row(self):
+        for name, target in [('Rejected', 560), ('VelumBackup', 760), ('VelumHY2', 460), ('Vision', 860)]:
+            # Include a stale home frame while the Servers tab is opening.
+            frames = iter([self.home, self.home, self.lower, self.top, self.lower])
+            actions = []
+
+            def shell(command):
+                if command.startswith('uiautomator dump'):
+                    return next(frames)
+                actions.append(command)
+
+            with self.subTest(name=name), patch.object(vpn, 'shell', shell), patch('time.sleep'):
+                vpn.switch(name)
+            expected = ['input tap 360 1160', 'input swipe 360 464 360 1160 400']
+            if name in ('VelumHY2', 'Vision'):
+                expected.append('input swipe 360 760 360 380 400')
+            self.assertEqual(actions, [*expected, f'input tap 360 {target}'])
+
+    def test_visible_rejected_row_needs_no_swipe(self):
+        with patch.object(vpn, 'shell', side_effect=[self.home, b'', self.top, b'']) as shell:
+            vpn.switch('Rejected')
+        self.assertEqual(shell.call_args.args, ('input tap 360 560',))
+
+    def test_missing_row_retries_once_and_reports_only_known_markers(self):
+        lower = screen(('VelumLab&#10;private-secret', 600), ('Vision', 800),
+                       ('https://private.invalid/', 940))
+        with patch.object(vpn, 'shell', side_effect=[self.home, b'', lower, b'', lower]) as shell, \
+                patch('time.monotonic', side_effect=[0, 1, 2, 3, 4, 33]), patch('time.sleep'), \
+                self.assertRaises(vpn.Failure) as failure:
+            vpn.switch('Rejected')
+        actions = [call.args[0] for call in shell.call_args_list if call.args[0].startswith('input')]
+        self.assertEqual(actions, ['input tap 360 1160', 'input swipe 360 464 360 1160 400'])
+        self.assertIn("known=['VelumLab', 'Vision']", str(failure.exception))
+        self.assertNotIn('private', str(failure.exception))
+
+    def test_ambiguous_rejected_row_is_never_tapped(self):
+        duplicate = screen(('Rejected', 300), ('Rejected', 500), ('VelumBackup', 700))
+        with patch.object(vpn, 'shell', side_effect=[self.home, b'', duplicate]) as shell, \
+                self.assertRaisesRegex(vpn.Failure, 'Ambiguous UI target'):
+            vpn.switch('Rejected')
+        self.assertEqual(shell.call_count, 3)
+
+
 class VisionTest(unittest.TestCase):
     def test_only_vision_routes_udp_to_lab_dns(self):
         rules = server.server_config([], 30100, 30101, 30102)['route']['rules']

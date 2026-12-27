@@ -21,6 +21,9 @@ SERIAL = 'emulator-5560'
 NONCE = b'velum-android-test'
 IPV4, IPV6 = '198.51.100.10', '2001:db8::10'
 UI_FILE = f'/data/local/tmp/vl-{secrets.token_hex(8)}.xml'
+TRANSPORT_ROWS = ('Vision', 'VelumXHTTP', 'VelumHY2')
+UI_MARKERS = ('Серверы', 'Отключить VPN', 'Сортировка', 'Пинг TCP',
+              'Rejected', 'VelumBackup', 'VelumLab', *TRANSPORT_ROWS)
 
 
 class Failure(Exception):
@@ -218,7 +221,7 @@ def label(node):
 
 
 def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, unique=False,
-            alternative_targets=()):
+            alternative_targets=(), on_missing=None):
     require(not alternative_targets or (len(labels) == 1 and resource is None),
             'Alternative UI targets require a single primary label')
     deadline = time.monotonic() + timeout
@@ -234,10 +237,11 @@ def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, uniq
         nodes = [node for node in root.iter('node')
                  if (node.get('package') != PACKAGE) == system
                  and (package is None or node.get('package') == package)]
-        # Report only the presence of the requested fixture labels. An
-        # arbitrary visible value may be a profile or credential.
-        found = [any(label(node) == name for node in nodes) for name in labels]
-        observation = f'inScope={bool(nodes)} expected={found}'
+        # Never include arbitrary labels, descriptions or profile data in logs.
+        visible = {label(node) for node in nodes}
+        found = [name in visible for name in labels]
+        known = [name for name in UI_MARKERS if name in visible]
+        observation = f'inScope={bool(nodes)} expected={found} known={known}'
         if alternative_targets or all(found):
             matches = [node for node in nodes if (
                 node.get('resource-id', '').endswith(resource) if resource
@@ -245,8 +249,12 @@ def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, uniq
             if matches:
                 require(not unique or len(matches) == 1, 'Ambiguous UI target')
                 return matches[0]
+        if on_missing and on_missing(nodes):
+            on_missing = None  # At most one gesture, then require a fresh match.
         time.sleep(.3)
-    raise Failure('Timed out waiting for ' + (resource or ', '.join(labels)) + ' ' + observation)
+    targets = [name if name in UI_MARKERS else '<label>' for name in labels]
+    raise Failure('Timed out waiting for ' + ('<resource>' if resource else ', '.join(targets))
+                  + ' ' + observation)
 
 
 def control_center(node):
@@ -269,16 +277,35 @@ def active(name, *extra):
 
 
 def switch(name):
-    tap(wait_ui('Серверы'))
-    if name in ('Vision', 'VelumXHTTP', 'VelumHY2'):
+    tab = wait_ui('Серверы', 'Отключить VPN', unique=True)
+    tap(tab)
+
+    def back_to_top(nodes):
+        # MobileServers restores its scroll offset across tab changes. The
+        # name-sorted list starts with Rejected. Only drag a confirmed lower
+        # viewport, never the active profile on the home screen.
+        if any(label(node) == 'Отключить VPN' for node in nodes):
+            return False
+        rows = [node for node in nodes if label(node) == 'VelumLab']
+        if not rows or not any(label(node) in TRANSPORT_ROWS for node in nodes):
+            return False
+        require(len(rows) == 1, 'Ambiguous server list anchor')
+        x, _ = control_center(rows[0])
+        _, bottom = control_center(tab)
+        shell(f'input swipe {x} {bottom * 2 // 5} {x} {bottom} 400')
+        return True
+
+    if name in TRANSPORT_ROWS:
         # Flutter lists expose only visible rows to uiautomator. Anchor
         # on the second fixture and require its neighbour so we cannot
         # swipe the similarly named current profile on the home screen.
-        x, y = control_center(wait_ui('VelumBackup', 'Rejected', unique=True))
+        anchor = wait_ui('VelumBackup', 'Rejected', unique=True, on_missing=back_to_top)
+        x, y = control_center(anchor)
         shell(f'input swipe {x} {y} {x} {y // 2} 400')
         tap(wait_ui(name, 'VelumLab', unique=True))
         return
-    tap(wait_ui(name))
+    other = 'VelumBackup' if name == 'Rejected' else 'Rejected'
+    tap(wait_ui(name, other, unique=True, on_missing=back_to_top))
 
 
 def restore_wifi():
