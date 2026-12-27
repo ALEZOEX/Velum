@@ -19,22 +19,29 @@ ROOT = Path('/mnt/velum-f2')
 GUARD_RUNTIME = Path('/run/velum-guard')
 PEER = 'velum-lab'
 UPLINK = 'f2uplink'
+REPLACEMENT = 'f2backup'
+BACKUP_DNS = '198.19.0.2'
 ENDPOINTS = ('198.18.0.2', '198.18.0.3')
 DNS_NAME = b'\x05velum\x07invalid\0'
 
 
 def exchange():
     # Only the second network namespace of this disposable, NIC-less guest.
+    managed = (ROOT / 'nm-debs').is_dir()
+    interfaces = {'lo', 'peer0', 'peer1'} if managed else {'lo', 'peer0'}
     if (not __debug__ or os.geteuid() != 0 or Path(__file__).parent != ROOT
             or not os.statvfs(ROOT).f_flag & os.ST_RDONLY
             or Path('/run/velum-f2-disposable').read_text().strip() != 'no-host-network'
             or os.path.samefile('/proc/self/ns/net', '/proc/1/ns/net')
-            or {n for _, n in socket.if_nameindex()} != {'lo', 'peer0'}):
+            or {n for _, n in socket.if_nameindex()} != interfaces):
         raise SystemExit('Expected the disposable peer')
     resolved = ROOT / 'resolved-qa.py'
     dns_reply = runpy.run_path(str(resolved))['dns_reply'] if resolved.is_file() else None
     with selectors.DefaultSelector() as selector, contextlib.ExitStack() as stack:
-        for host in ('127.0.0.1', '::1', *ENDPOINTS, 'fd00:18::2'):
+        hosts = ['127.0.0.1', '::1', *ENDPOINTS, 'fd00:18::2']
+        if managed:
+            hosts.append(BACKUP_DNS)
+        for host in hosts:
             for kind, port in ((socket.SOCK_DGRAM, 53), (socket.SOCK_DGRAM, 8081), (socket.SOCK_STREAM, 8080)):
                 family = socket.AF_INET6 if ':' in host else socket.AF_INET
                 sock = stack.enter_context(socket.socket(family, kind))
@@ -121,7 +128,7 @@ def blocked(retired=None):
                 raise AssertionError('Physical datagram escaped guard')
 
 
-def setup(vm):
+def setup(vm, *, managed=False):
     # Extract the pinned binaries only. Do not start nftables.service or
     # run package maintainer scripts. The entire disk overlay is disposable.
     for path in sorted((ROOT / 'nft-debs').glob('*.deb')):
@@ -130,14 +137,22 @@ def setup(vm):
     vm.run('ip', 'netns', 'add', PEER)
     vm.run('ip', 'link', 'add', UPLINK, 'type', 'veth', 'peer', 'name', 'peer0', 'netns', PEER)
     for peer, device, suffix in [(False, UPLINK, '1'), (True, 'peer0', '2')]:
+        if managed and not peer:
+            continue  # Both guest interfaces are configured exclusively by NetworkManager.
         cmd = ['ip', '-n', PEER] if peer else ['ip']
         vm.run(*cmd, 'link', 'set', device, 'up')
         vm.run(*cmd, 'addr', 'add', '198.18.0.' + suffix + '/24', 'dev', device)
         vm.run(*cmd, '-6', 'addr', 'add', 'fd00:18::' + suffix + '/64', 'dev', device, 'nodad')
     vm.run('ip', '-n', PEER, 'addr', 'add', ENDPOINTS[1] + '/24', 'dev', 'peer0')
     vm.run('ip', '-n', PEER, 'link', 'set', 'lo', 'up')
+    if managed:
+        vm.run('ip', 'link', 'add', REPLACEMENT, 'type', 'veth', 'peer', 'name', 'peer1', 'netns', PEER)
+        vm.run('ip', '-n', PEER, 'link', 'set', 'peer1', 'up')
+        vm.run('ip', '-n', PEER, 'addr', 'add', BACKUP_DNS + '/24', 'dev', 'peer1')
+        vm.run('ip', '-n', PEER, '-6', 'addr', 'add', 'fd00:19::2/64', 'dev', 'peer1', 'nodad')
     for family, gateway in [('-4', ENDPOINTS[0]), ('-6', 'fd00:18::2')]:
-        vm.run('ip', family, 'route', 'add', 'default', 'via', gateway)
+        if not managed:
+            vm.run('ip', family, 'route', 'add', 'default', 'via', gateway)
         vm.run('ip', family, 'rule', 'add', 'pref', '9000', 'table', '2022')
     vm.wait(lambda: 'tentative' not in vm.run('ip', '-6', 'addr', 'show', 'dev', UPLINK))
     vm.run('nft', 'add', 'table', 'inet', 'other_vpn')
