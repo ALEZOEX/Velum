@@ -213,3 +213,18 @@ func TestSetupCancelledBeforeTransaction(t *testing.T) {
 		t.Fatalf("unexpected setup on cancelled request: %v", e.events)
 	}
 }
+
+func TestCancelDuringDynamicBegin(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e := &fakeEngine{after: func(stage string) {
+		if stage == "begin" {
+			cancel()
+		}
+	}}
+	g, err := install(ctx, e, &fixture, testLUID, testKey, &label)
+	if g != nil || !errors.Is(err, context.Canceled) ||
+		!reflect.DeepEqual(e.events, []string{"begin", "abort", "close"}) {
+		t.Fatalf("canceled acquisition: events=%v err=%v", e.events, err)
+	}
+}

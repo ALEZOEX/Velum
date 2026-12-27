@@ -67,6 +67,9 @@ func configure(ctx context.Context, e engine, app *byteBlob, luid uint64, key gu
 			err = errors.Join(err, e.abort())
 		}
 	}()
+	if err = ctx.Err(); err != nil {
+		return err
+	}
 	label := displayData{name: name}
 	if err = e.addSubLayer(&subLayer0{key: key, display: label, weight: 1}); err != nil {
 		return err

@@ -208,6 +208,9 @@ func transact(ctx context.Context, s policyStore, op operation) (err error) {
 	}()
 	found := 0
 	for i := range objectCount {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
 		exists, e := s.lookup(i)
 		if e != nil {
 			return fmt.Errorf("verify WFP object %d: %w", i, e)

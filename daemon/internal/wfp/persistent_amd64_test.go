@@ -483,3 +483,23 @@ func TestHostedFallbackEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveryStopsOnCancellationDuringInspection(t *testing.T) {
+	stages := []string{"begin", "read0", "read1", "read2"}
+	for i, stage := range stages {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := &simulatedStore{mask: 7, after: func(op string) {
+				if op == stage {
+					cancel()
+				}
+			}}
+			err := transact(ctx, s, recoverPolicy)
+			want := append(stages[:i+1:i+1], "abort")
+			if !errors.Is(err, context.Canceled) || s.mask != 7 || !reflect.DeepEqual(s.calls, want) {
+				t.Fatalf("remaining=%d calls=%v err=%v", s.mask, s.calls, err)
+			}
+		})
+	}
+}
