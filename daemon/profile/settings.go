@@ -426,8 +426,15 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 				// A path sent as process_name can never match filepath.Base.
 				// Do not silently let an invalid proxy/block rule fall through.
 				value := strings.TrimSpace(rule.Value)
-				if goos == "windows" && strings.ContainsAny(value, `/\:`) {
-					return nil, errors.New("В Windows укажите имя процесса без пути, например Game.exe")
+				if goos == "windows" {
+					if strings.ContainsAny(value, `/\:*?"<>|`) || strings.HasSuffix(value, ".") {
+						return nil, errors.New("В Windows укажите имя процесса без пути, например Game.exe")
+					}
+					for _, c := range rule.Value {
+						if c < ' ' || c == 0x7f {
+							return nil, errors.New("Некорректное имя процесса Windows")
+						}
+					}
 				}
 				if goos == "linux" && (strings.Contains(value, `\`) || value == "/" || value == "." || value == ".." ||
 					path.Clean(value) != value || !path.IsAbs(value) && strings.Contains(value, "/")) {
