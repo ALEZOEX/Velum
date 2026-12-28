@@ -11,6 +11,10 @@ on:
         type: choice
         options: ['off', guarded, split-diagnostic, split-recovery, boot, desktop-ui, recovery-suite]
         default: 'off'
+      linux_preview:
+        description: 'Build the numbered Linux preview with recovery-suite. Never publish.'
+        type: boolean
+        default: false
       publish:
         description: 'Publish an existing vX.Y.Z-alpha or vX.Y.Z-alpha.N tag as a prerelease'
         type: boolean
@@ -38,6 +42,16 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@v4
+      - name: Require Linux preview runtime tests and forbid automatic publication
+        if: inputs.linux_preview
+        env:
+          LAB: ${{ inputs.linux_vm }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF_TYPE" = branch
+          test "$LAB" = recovery-suite
+          test "$PUBLISH" = false
       - name: Require tag to match the application version
         if: github.ref_type == 'tag'
         run: |
@@ -121,8 +135,12 @@ jobs:
         working-directory: app
         run: flutter pub get && flutter analyze && flutter test
       - name: Build release GUI
+        if: runner.os != 'Linux' || !inputs.linux_preview
         working-directory: app
         run: flutter build ${{ matrix.target }} --release
+      - name: Build numbered Linux preview
+        if: runner.os == 'Linux' && inputs.linux_preview
+        run: bash scripts/build-linux-preview.sh
       - name: Require relocatable Linux plugin lookup
         if: runner.os == 'Linux'
         shell: bash
@@ -340,8 +358,12 @@ jobs:
       - name: Trust the downloaded Flutter SDK in the build container
         run: git config --global --add safe.directory "$FLUTTER_ROOT"
       - name: Build release GUI
+        if: "!inputs.linux_preview"
         working-directory: app
         run: flutter pub get && flutter build linux --release
+      - name: Build numbered Linux preview
+        if: inputs.linux_preview
+        run: bash scripts/build-linux-preview.sh
       - uses: actions/download-artifact@v4
         with:
           name: backend-linux
@@ -363,7 +385,7 @@ jobs:
   release:
     name: Publish desktop alpha
     needs: [desktop, linux-compatibility]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'tag'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.linux_preview && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
