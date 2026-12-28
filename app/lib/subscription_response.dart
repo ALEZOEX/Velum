@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart' show GZipDecoderWeb, InputMemoryStream;
 
 import 'imports.dart';
+import 'subscription_header_routing.dart';
 
 const _idleTimeout = Duration(seconds: 10);
 _InvalidResponse _tooLarge(int limit) =>
@@ -130,6 +131,19 @@ Uint8List _verifyGzip(Uint8List data, int limit) {
   }
 }
 
+// Keep absent (null) distinct from present but unusable (''). The allowed
+// alphabet covers Base64 and routing links, excluding comma-joined fields.
+String? _routingHeader(HttpHeaders headers) {
+  try {
+    final value = headers.value('routing');
+    if (value == null) return null;
+    return boundedRoutingHeader(value);
+  } on HttpException {
+    // Even identical repeats are ambiguous for a routing instruction.
+    return '';
+  }
+}
+
 /// The caller owns [client] and closes it on completion or shutdown.
 Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
   HttpClient client,
@@ -225,6 +239,8 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
         }
       }
     }
+    final routing = _routingHeader(response.headers);
+    if (routing != null) headers['routing'] = routing;
     return (body: body, headers: headers);
   } on _InvalidResponse {
     rethrow;
