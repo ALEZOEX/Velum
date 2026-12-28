@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'mobile_private_screen.dart';
+import 'source_app_policy.dart';
 import 'subscription_review.dart';
 
 bool hasSubscriptionLink(Subscription sub) {
@@ -300,8 +301,14 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
               const Text(
                 'Новая подписка заменит ссылку, список серверов и данные провайдера, включая трафик и срок действия.',
               ),
-              if (widget.sub.approvedRouting != null)
-                const Text('Правила прежней подписки не перенесутся.'),
+              if (widget.sub.approvedRouting != null) ...[
+                const Text(
+                  'Правила прежней подписки не перенесутся. Для новых серверов будет действовать общий профиль.',
+                ),
+                if (!widget.client.androidVpn &&
+                    widget.sub.sourceApps.mode != SourceAppMode.provider)
+                  const Text('Локальный выбор приложений сбросится.'),
+              ],
               if (result.removalNotice.isNotEmpty)
                 Text(result.removalNotice.trim()),
               FilledButton(onPressed: replace, child: const Text('Заменить')),

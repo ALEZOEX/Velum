@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_subscription_link.dart';
+import 'package:velum/route_profiles.dart';
+import 'package:velum/source_app_policy.dart';
 import 'package:velum/subscription_review.dart';
 
 const original = Subscription(
@@ -24,6 +26,12 @@ class _Client extends VelumClient {
     subscriptions.add(original);
   }
 
+  _Client.desktop(Subscription source) : super(directory: Directory('unused')) {
+    state = 'disconnected';
+    settings['mode'] = 'tun';
+    subscriptions.add(source);
+  }
+
   final requests = <String>[];
   int saves = 0;
   bool failCheck = false;
@@ -38,7 +46,7 @@ class _Client extends VelumClient {
     String newUrl, {
     SubscriptionCheck? check,
   }) async {
-    expect(source, same(original));
+    expect(source, same(subscriptions.single));
     pending = check;
     requests.add(newUrl);
     await gate?.future;
@@ -70,15 +78,15 @@ Future<void> tap(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
-Future<_Client> _open(WidgetTester tester) async {
-  final client = _Client();
+Future<_Client> _open(WidgetTester tester, {Subscription? desktop}) async {
+  final client = desktop == null ? _Client() : _Client.desktop(desktop);
   addTearDown(client.dispose);
   await tester.pumpWidget(const MaterialApp(home: Scaffold()));
   unawaited(
     showSubscriptionLink(
       tester.element(find.byType(Scaffold)),
       client,
-      original,
+      desktop ?? original,
     ),
   );
   await tester.pumpAndSettle();
@@ -128,12 +136,49 @@ void main() {
       expect(find.text('Новый адрес — new.invalid:8080'), findsOneWidget);
       expect(find.textContaining('13, после замены — 4'), findsOneWidget);
       expect(find.textContaining('данные провайдера'), findsOneWidget);
+      expect(find.textContaining('общий профиль'), findsNothing);
+      expect(find.textContaining('выбор приложений'), findsNothing);
       await tap(tester, 'Заменить');
       expect(client.saves, 1);
       expect(client.requests, [replacement]);
       expect(find.byType(AlertDialog), findsNothing);
     },
   );
+
+  for (final mode in SourceAppMode.values) {
+    testWidgets(
+      'desktop link replacement warns before reset and cancel keeps ${mode.name}',
+      (tester) async {
+        const rules = RouteProfile('Xray', 'rules', [
+          {'type': 'protocol', 'value': 'tcp', 'action': 'proxy'},
+          {'type': 'protocol', 'value': 'udp', 'action': 'proxy'},
+        ]);
+        final source = Subscription(
+          id: original.id,
+          title: original.title,
+          url: original.url,
+          approvedRouting: rules,
+          sourceApps: mode == SourceAppMode.provider
+              ? const SourceAppPolicy.provider()
+              : SourceAppPolicy(mode, ['browser.exe'], windows: true),
+        );
+        final client = await _open(tester, desktop: source);
+        await enter(tester, replacement);
+        expect(find.textContaining('общий профиль'), findsNothing);
+        await tap(tester, 'Проверить');
+        expect(find.textContaining('общий профиль'), findsOneWidget);
+        expect(
+          find.text('Локальный выбор приложений сбросится.'),
+          mode == SourceAppMode.provider ? findsNothing : findsOneWidget,
+        );
+        expect(find.text('Заменить'), findsOneWidget);
+        await tap(tester, 'Отмена');
+        expect(client.subscriptions.single, same(source));
+        expect(client.saves, 0);
+        await expectLater(client.result.apply(), throwsFormatException);
+      },
+    );
+  }
 
   testWidgets('a changed source clears even a revealed replacement draft', (
     tester,
