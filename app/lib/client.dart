@@ -1679,7 +1679,11 @@ class VelumClient extends ChangeNotifier {
     Map<String, List<Profile>> byEndpoint(Iterable<Profile> entries) {
       final groups = <String, List<Profile>>{};
       for (final p in entries) {
-        (groups[p.uri.split('#').first] ??= []).add(p);
+        // Equivalent spellings count as aliases, but a label-only rename
+        // below must still preserve the literal connection URI.
+        final key = vlessSubscriptionIdentity(p.providerUri)?.$1 ??
+            p.uri.split('#').first;
+        (groups[key] ??= []).add(p);
       }
       return groups;
     }
@@ -1731,40 +1735,46 @@ class VelumClient extends ChangeNotifier {
         }
       }
     }
-    final missing = byEndpoint(unmatched.values);
-    final added = byEndpoint(
-      replacements.where((p) => !previous.containsKey(p.uri) && !moved.containsKey(p.uri)),
-    );
-    for (final entry in added.entries) {
-      final old = missing[entry.key];
-      if (old != null && old.length == 1 && entry.value.length == 1) {
-        previous[entry.value.single.uri] = old.single;
-        unmatched.remove(old.single.providerUri);
+    if (unmatched.isNotEmpty) {
+      final missing = byEndpoint(unmatched.values);
+      final added = byEndpoint(
+        replacements.where(
+          (p) => !previous.containsKey(p.uri) && !moved.containsKey(p.uri),
+        ),
+      );
+      for (final entry in added.entries) {
+        final old = missing[entry.key];
+        if (old != null &&
+            old.length == 1 &&
+            entry.value.length == 1 &&
+            old.single.uri.split('#').first ==
+                entry.value.single.uri.split('#').first) {
+          previous[entry.value.single.uri] = old.single;
+          unmatched.remove(old.single.providerUri);
+        }
       }
     }
 
     // A changed connection URI needs a fresh identity, even when the
     // old preferences can safely follow the replacement.
     if (xray && unmatched.isNotEmpty) {
-      // Link feeds and Xray can serialize the same VLESS fields in a
-      // different order. Compare raw fields so escaping stays significant.
-      // Count all aliases, even those already assigned by exact URI.
+      // Count all aliases by decoded endpoint, even those already assigned
+      // by exact URI. A rename may reorder fields but not change their bytes.
       Map<String, Profile?> uniqueVless(Iterable<Profile> rows) {
         final targets = <String, Profile?>{};
         for (final p in rows) {
-          if (!p.uri.startsWith('vless://')) continue;
-          final endpoint = p.uri.split('#').first;
-          final start = endpoint.indexOf('?');
-          if (start < 0) continue;
-          final fields = endpoint.substring(start + 1).split('&')..sort();
-          final names = <String>{};
-          if (fields.any((field) => !names.add(field.split('=').first))) {
-            continue;
-          }
-          final key = '${endpoint.substring(0, start)}?${fields.join('&')}';
+          final key = vlessSubscriptionIdentity(p.providerUri)?.$1;
+          if (key == null) continue;
           targets[key] = targets.containsKey(key) ? null : p;
         }
         return targets;
+      }
+
+      String rawFields(Profile p) {
+        final endpoint = p.providerUri.split('#').first;
+        final fields = endpoint.substring(endpoint.indexOf('?') + 1).split('&')
+          ..sort();
+        return fields.join('&');
       }
 
       final existing = profiles.where((p) => p.subscriptionId == id);
@@ -1775,6 +1785,7 @@ class VelumClient extends ChangeNotifier {
         if (p != null &&
             old != null &&
             !previous.containsKey(p.uri) &&
+            rawFields(p) == rawFields(old) &&
             unmatched.remove(old.providerUri) != null) {
           moved[p.uri] = old;
         }
@@ -2076,6 +2087,7 @@ class VelumClient extends ChangeNotifier {
             () {
               subscriptions[index] = result.subscription;
               if (replacement) {
+                _discovery[result.subscription] = result.discoveryMessage;
                 final chosen = profiles.elementAtOrNull(selected);
                 final offset = profiles.indexWhere((p) => p.subscriptionId == id);
                 profiles.removeWhere((p) => p.subscriptionId == id);
@@ -2406,8 +2418,20 @@ class VelumClient extends ChangeNotifier {
     late final int index;
     return _mutate(
       () {
+        // Follow equivalent spellings only when this provider has one
+        // matching row. Otherwise hide just the literal row the user chose.
+        final digest = profile.providerDigest;
+        final ambiguous = profiles.any(
+          (p) =>
+              !identical(p, profile) &&
+              p.subscriptionId == profile.subscriptionId &&
+              p.providerDigest == digest,
+        );
         subscriptions[index] = source!.copyWith(
-          hiddenServers: {...source.hiddenServers, profile.providerDigest},
+          hiddenServers: {
+            ...source.hiddenServers,
+            if (ambiguous) profile.rawProviderDigest else digest,
+          },
         );
         profiles.remove(profile);
         _keepSelection(chosen);

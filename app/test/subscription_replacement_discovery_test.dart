@@ -28,10 +28,21 @@ void main() {
         url = next;
         final review = await client.previewSubscriptionReplacement(before, next);
         expect(client.subscriptions.single, same(before));
+        expect(client.discoveryMessage(before), isNull);
         await review.apply();
         expect(calls, ['compact', 'compact']);
         final saved = client.subscriptions.single;
         expect(saved.url, next);
+        expect(
+          client.discoveryMessage(saved),
+          contains('не меняет такую ссылку автоматически'),
+        );
+        expect(client.discoveryMessage(saved), isNot(contains('synthetic')));
+        expect(client.discoveryMessage(before), isNull);
+        url = 'https://other.invalid/different';
+        await client.previewSubscriptionReplacement(saved, url);
+        expect(calls, ['compact', 'compact', 'compact', 'full']);
+        expect(client.subscriptions.single, same(saved));
         expect(
           client.discoveryMessage(saved),
           contains('не меняет такую ссылку автоматически'),
