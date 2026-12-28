@@ -27,8 +27,17 @@ class MobileTcpMeasurement {
     final ms => '$ms мс',
   };
 
-  String get label => milliseconds == null ? 'TCP · нет соединения' : 'TCP · $compact';
+  String get label =>
+      milliseconds == null ? 'TCP · нет соединения' : 'TCP · $compact';
   String get lastLabel => 'Последний замер $label';
+}
+
+// Order by dial completion, even if a different page finishes its batch first.
+class _Sample extends MobileTcpMeasurement {
+  _Sample(super.milliseconds);
+
+  static int _next = 0;
+  final int order = _next++;
 }
 
 /// Android has no daemon probe endpoint. Only the server address and port
@@ -43,13 +52,14 @@ class MobileProbes extends ChangeNotifier {
   final VelumClient client;
   final MobileTcpConnect _connect;
   // Keep the last measurement across tab switches, only in this app session.
-  static final _history = Expando<Map<_Address, int?>>();
-  late final _results = _history[client] ??= <_Address, int?>{};
+  static final _history = Expando<Map<_Address, _Sample>>();
+  late final _results = _history[client] ??= <_Address, _Sample>{};
+  final _batch = <_Address, _Sample>{};
   // Only successful profiles from the last completed batch on this page
   // can be suggested. Session history is for sorting and labels only.
   final _latest = <_ProfileKey, int>{};
   static final _addresses = Expando<_Address>();
-  Map<_Address, int?>? _previous;
+  Map<_Address, _Sample>? _previous;
   final _pending = <_Address>{};
   final _active = <_Dial, _Address>{};
   Map<_ProfileKey, _Address>? _run;
@@ -103,16 +113,22 @@ class MobileProbes extends ChangeNotifier {
     return best;
   }
 
+  // Keep the displayed status and the retry filter consistent with this
+  // page's batch, falling back to history for untouched addresses.
+  _Sample? _display(_Address? address) => _batch[address] ?? _results[address];
+
   ({int total, int answered, int failed}) summary(Iterable<Profile> profiles) {
     final targets = _targets(profiles);
     var answered = 0;
     var failed = 0;
     for (final address in targets) {
       if (_pending.contains(address)) continue;
-      if (_results[address] != null) {
-        answered++;
-      } else if (_results.containsKey(address)) {
+      final sample = _display(address);
+      if (sample == null) continue;
+      if (sample.milliseconds == null) {
         failed++;
+      } else {
+        answered++;
       }
     }
     return (total: targets.length, answered: answered, failed: failed);
@@ -120,10 +136,9 @@ class MobileProbes extends ChangeNotifier {
 
   bool failed(Profile profile) {
     final address = _address(profile);
-    return address != null &&
-        !_pending.contains(address) &&
-        _results.containsKey(address) &&
-        _results[address] == null;
+    if (address == null || _pending.contains(address)) return false;
+    final sample = _display(address);
+    return sample != null && sample.milliseconds == null;
   }
 
   String? label(Profile profile) {
@@ -132,7 +147,7 @@ class MobileProbes extends ChangeNotifier {
     if (_pending.contains(address)) {
       return _active.containsValue(address) ? 'Проверка TCP…' : 'В очереди TCP';
     }
-    return lastMeasurement(client, profile)?.label;
+    return _display(address)?.label;
   }
 
   // Read only the session history. Opening the picker must never dial a server.
@@ -142,36 +157,42 @@ class MobileProbes extends ChangeNotifier {
     return lastMeasurement(client, profile)?.lastLabel;
   }
 
-  static MobileTcpMeasurement? lastMeasurement(VelumClient client, Profile profile) {
+  static MobileTcpMeasurement? lastMeasurement(
+    VelumClient client,
+    Profile profile,
+  ) {
     final results = _history[client];
     if (results == null || results.isEmpty) return null;
-    final address = _address(profile);
-    if (address == null || !results.containsKey(address)) return null;
-    return MobileTcpMeasurement(results[address]);
+    return results[_address(profile)];
   }
 
   void sort(List<Profile> profiles) {
     // Keep the list still under the user's finger until the batch finishes.
-    _sort(profiles, _previous ?? _results);
+    final previous = _previous;
+    _sort(
+      profiles,
+      previous == null ? _display : (address) => previous[address],
+    );
   }
 
   static bool hasMeasurement(VelumClient client, Iterable<Profile> profiles) {
     final results = _history[client];
-    return results != null && profiles.any((p) => results[_address(p)] != null);
+    return results != null &&
+        profiles.any((p) => results[_address(p)]?.milliseconds != null);
   }
 
   static void sortByHistory(VelumClient client, List<Profile> profiles) {
     final results = _history[client];
-    if (results != null) _sort(profiles, results);
+    if (results != null) _sort(profiles, (address) => results[address]);
   }
 
-  static void _sort(List<Profile> profiles, Map<_Address, int?> values) {
+  static void _sort(List<Profile> profiles, _Sample? Function(_Address?) read) {
     // Keep aliases with identical names in subscription order. Dart's
     // List.sort need not preserve equal elements in a long list.
     final keys = {
       for (final (index, p) in profiles.indexed)
         p: (
-          time: values[_address(p)] ?? 1 << 30,
+          time: read(_address(p))?.milliseconds ?? 1 << 30,
           name: p.name.toLowerCase(),
           index: index,
         ),
@@ -200,7 +221,7 @@ class MobileProbes extends ChangeNotifier {
   void _clientChanged() {
     // Another listener may already have pruned the shared history.
     // Recommendations belong to this page and still need validation.
-    if (!running && _results.isEmpty && _latest.isEmpty) return;
+    if (!running && _results.isEmpty && _batch.isEmpty) return;
     final rows = client.profiles;
     if (_unchanged(rows)) {
       if (!allowed) cancel();
@@ -209,6 +230,7 @@ class MobileProbes extends ChangeNotifier {
     _validated = rows.map(WeakReference<Profile>.new).toList(growable: false);
     final current = _targets(rows);
     _results.removeWhere((address, _) => !current.contains(address));
+    _batch.removeWhere((address, _) => !current.contains(address));
     _previous?.removeWhere((address, _) => !current.contains(address));
     if (!running && _latest.isEmpty) return;
     // A replacement may leave the old endpoint reachable through a different
@@ -216,17 +238,10 @@ class MobileProbes extends ChangeNotifier {
     final present = rows.map(_key).toSet();
     final run = _run;
     if (run != null && !present.containsAll(run.keys)) {
-      // A replacement may reuse an endpoint measured earlier in this batch.
-      // Restore its pre-run history only if the endpoint is still present.
-      final previous = _previous!;
+      // Never publish a removed row's attempt under a surviving alias.
+      // Other pages may already have fresh history for that same address.
       for (final entry in run.entries) {
-        if (present.contains(entry.key)) continue;
-        final address = entry.value;
-        if (current.contains(address) && previous.containsKey(address)) {
-          _results[address] = previous[address];
-        } else {
-          _results.remove(address);
-        }
+        if (!present.contains(entry.key)) _batch.remove(entry.value);
       }
       return cancel();
     }
@@ -249,8 +264,9 @@ class MobileProbes extends ChangeNotifier {
     if (jobs.isEmpty) return;
     _validated = null;
     _run = run;
+    _previous = {..._results, ..._batch};
+    _batch.clear();
     _latest.clear();
-    _previous = Map.of(_results);
     total = jobs.length;
     _pending.addAll(jobs);
     notifyListeners();
@@ -264,7 +280,7 @@ class MobileProbes extends ChangeNotifier {
         _active.remove(dial);
         if (_run != run) return;
         _pending.remove(address);
-        _results[address] = ms;
+        _batch[address] = _Sample(ms);
         notifyListeners();
       }
     }
@@ -272,16 +288,31 @@ class MobileProbes extends ChangeNotifier {
     await Future.wait(List.generate(min(4, total), (_) => worker()));
     if (_run == run) {
       for (final entry in run.entries) {
-        if (_results[entry.value] case final ms?) _latest[entry.key] = ms;
+        if (_batch[entry.value]?.milliseconds case final ms?) {
+          _latest[entry.key] = ms;
+        }
       }
+      _publish();
       _run = null;
       _previous = null;
       notifyListeners();
     }
   }
 
+  // Commit only validated measurements. A stopped batch keeps its finished
+  // attempts in session history, but can never suggest a profile.
+  void _publish() {
+    _batch.forEach((address, sample) {
+      if ((_results[address]?.order ?? -1) < sample.order) {
+        _results[address] = sample;
+      }
+    });
+  }
+
   void cancel() {
-    if (!running && _latest.isEmpty) return;
+    if (!running && _latest.isEmpty && _batch.isEmpty) return;
+    if (running) _publish();
+    _batch.clear();
     _latest.clear();
     _run = null;
     _previous = null;
