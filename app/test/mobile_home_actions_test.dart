@@ -347,6 +347,12 @@ void main() {
     client.check = (_) async => 57;
     await mount(t);
     expect(find.textContaining('example.com').hitTestable(), findsOneWidget);
+    final count = find.text('Серверов в подписке · 2');
+    expect(count.hitTestable(), findsOneWidget);
+    expect(
+      find.ancestor(of: count, matching: find.bySubtype<TextButton>()),
+      findsNothing,
+    );
     await t.tap(find.text('Проверить HTTPS'));
     await t.pumpAndSettle();
     expect(find.text('HTTPS · 57 мс'), findsOneWidget);
@@ -493,6 +499,20 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byType(SingleChildScrollView), findsOneWidget);
       expect(find.textContaining('Очень длинное'), findsNWidgets(3));
+      final source = find.ancestor(
+        of: find.text('Серверов в подписке · 186'),
+        matching: find.bySubtype<TextButton>(),
+      );
+      await t.ensureVisible(source);
+      await t.pumpAndSettle();
+      expect(source.hitTestable(), findsOneWidget);
+      expect(t.getSize(source).shortestSide, greaterThanOrEqualTo(48));
+      await t.tap(source);
+      await t.pumpAndSettle();
+      final filter = find.byType(DropdownButton<String>);
+      expect(t.widget<DropdownButton<String>>(filter).value, 'a');
+      await t.tap(find.byType(NavigationDestination).first);
+      await t.pumpAndSettle();
       final all = find.text('Все серверы · 188');
       await t.ensureVisible(all);
       await t.pumpAndSettle();
@@ -502,6 +522,7 @@ void main() {
         t.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
         1,
       );
+      expect(t.widget<DropdownButton<String>>(filter).value, isNull);
       expect(client.switches, isEmpty);
       expect(t.takeException(), isNull);
     },
