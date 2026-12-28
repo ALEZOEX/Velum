@@ -1,5 +1,33 @@
+import 'dart:convert';
+
 import 'imports.dart';
 import 'models.dart';
+
+// Apply the same header decoding and name limits as the client before
+// allowing an optional second request, including on manual refresh.
+bool _hasProfileTitle(Map<String, String> headers) {
+  var title = headers['profile-title'] ?? '';
+  if (title.startsWith('base64:')) {
+    try {
+      title = utf8.decode(base64.decode(base64.normalize(title.substring(7))));
+    } on FormatException {
+      return false;
+    }
+  }
+  title = title.trim();
+  if (title.contains('%')) {
+    try {
+      title = Uri.decodeComponent(title).trim();
+    } on FormatException {
+      // A literal percent sign is valid in a name.
+    } on ArgumentError {
+      // Keep the literal title, as for malformed percent escapes.
+    }
+  }
+  return title.isNotEmpty &&
+      title.length <= 200 &&
+      !title.contains(RegExp(r'[\r\n\x00]'));
+}
 
 /// A second request is useful for providers that advertise a named Base64
 /// VLESS feed but also serve a richer JSON representation at the same path.
@@ -19,7 +47,7 @@ bool canDiscoverXray(
     !source.hasQuery &&
     !source.hasFragment &&
     !source.authority.contains('@') &&
-    (headers['profile-title']?.trim().isNotEmpty ?? false) &&
+    _hasProfileTitle(headers) &&
     original.format == SubscriptionFormat.encodedLinks &&
     original.profiles.isNotEmpty &&
     original.profiles.every((p) => p.uri.startsWith('vless://'));
@@ -45,8 +73,8 @@ String? skippedXrayMessage(
   if (source.path.isEmpty || source.hasQuery || source.hasFragment) {
     return '$skipped Velum не меняет такую ссылку автоматически.';
   }
-  if (headers['profile-title']?.trim().isEmpty ?? true) {
-    return '$skipped Провайдер не указал название подписки.';
+  if (!_hasProfileTitle(headers)) {
+    return '$skipped Нет корректного названия подписки.';
   }
   return '$skipped Автопоиск доступен для списков VLESS в Base64.';
 }
