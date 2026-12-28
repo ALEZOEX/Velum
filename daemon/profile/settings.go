@@ -47,35 +47,84 @@ type ConnectionSettings struct {
 
 // ValidGeoSelection checks a syntactically valid connection request after
 // typed decoding. encoding/json merges repeated objects, folds field names
-// and silently ignores null for strings. None may change the selected catalog.
-// Omission retains the legacy default. Validate checks the revision itself.
+// and silently ignores null for strings. None may change the selected catalog
+// or the ordered rules that use it. Omission retains legacy defaults.
 func ValidGeoSelection(body []byte) bool {
-	for _, name := range []string{"settings", "geoRevision"} {
-		d := json.NewDecoder(bytes.NewReader(body))
-		if start, err := d.Token(); err != nil || start != json.Delim('{') {
+	request := selectionFields(body, "settings")
+	if request == nil {
+		return false
+	}
+	if request["settings"] == nil {
+		return true
+	}
+	settings := selectionFields(request["settings"], "geoRevision", "routeMode", "rules")
+	if settings == nil {
+		return false
+	}
+	for _, name := range []string{"geoRevision", "routeMode"} {
+		if value := settings[name]; value != nil && value[0] != '"' {
 			return false
 		}
-		var selected json.RawMessage
-		for d.More() {
-			token, err := d.Token()
-			key, ok := token.(string)
-			var value json.RawMessage
-			if err != nil || !ok || d.Decode(&value) != nil {
+	}
+	rules := settings["rules"]
+	if rules == nil {
+		return true
+	}
+	d := json.NewDecoder(bytes.NewReader(rules))
+	if start, err := d.Token(); err != nil || start != json.Delim('[') {
+		return false
+	}
+	for d.More() {
+		var rule json.RawMessage
+		if d.Decode(&rule) != nil {
+			return false
+		}
+		fields := selectionFields(rule)
+		if len(fields) != 3 {
+			return false
+		}
+		for _, name := range []string{"type", "value", "action"} {
+			if value := fields[name]; value == nil || value[0] != '"' {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+// Read each selected field exactly as spelled, at most once. With no names,
+// collect all fields so the caller can check the complete rule schema.
+func selectionFields(body []byte, names ...string) map[string]json.RawMessage {
+	d := json.NewDecoder(bytes.NewReader(body))
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
+		return nil
+	}
+	fields := make(map[string]json.RawMessage)
+	for d.More() {
+		token, err := d.Token()
+		key, ok := token.(string)
+		var value json.RawMessage
+		if err != nil || !ok || d.Decode(&value) != nil {
+			return nil
+		}
+		selected := len(names) == 0
+		for _, name := range names {
 			if strings.EqualFold(key, name) {
-				if key != name || selected != nil {
-					return false
+				if key != name {
+					return nil
 				}
-				selected = value
+				selected = true
+				break
 			}
 		}
-		if selected == nil {
-			return true
+		if selected {
+			if fields[key] != nil {
+				return nil
+			}
+			fields[key] = value
 		}
-		body = selected
 	}
-	return len(body) > 0 && body[0] == '"'
+	return fields
 }
 
 func (s ConnectionSettings) Validate(tunAllowed bool) error {
