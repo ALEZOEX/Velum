@@ -84,7 +84,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
   bool refreshing = false;
   Profile? subject;
   String? result;
-  bool updateResult = false;
+  Subscription? refreshedSource;
   (int, int)? resultSession;
   Object? activeRequest;
 
@@ -134,9 +134,11 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     }
     final session = resultSession;
     if (subject != current ||
+        (refreshedSource != null && !identical(source, refreshedSource)) ||
         (session != null &&
             (!activeEndpoint || session != client.diagnosticSession)) ||
-        (session == null && !probes.allowed && !updateResult)) {
+        (session == null && !probes.allowed && refreshedSource == null)) {
+      refreshedSource = null;
       subject = null;
       result = null;
       resultSession = null;
@@ -189,7 +191,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       checkingHttps = https;
       resultSession = client.diagnosticSession;
       subject = profile;
-      updateResult = false;
+      refreshedSource = null;
       result = null;
     });
     String text;
@@ -261,7 +263,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     }
     setState(() {
       subject = profile;
-      updateResult = false;
+      refreshedSource = null;
       resultSession = null;
       run = (profile: profile, targets: targets, auto: batch, session: session);
       result = null;
@@ -325,6 +327,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     if (!canRefresh || sub == null || profile == null) return;
     final before = group(profile).map((p) => p.id).toSet();
     setState(() {
+      refreshedSource = null;
       refreshing = true;
       resultSession = null;
       result = null;
@@ -343,6 +346,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     if (latest == null ||
         latest.url != sub.url ||
         latest.userAgent != sub.userAgent ||
+        latest.originalOnly != sub.originalOnly ||
         (sub.fullXray && !latest.fullXray)) {
       return;
     }
@@ -360,7 +364,11 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       final added = group(profile).where((p) => !before.contains(p.id)).length;
       message = latest.fullXray && !sub.fullXray
           ? 'Полный список · серверов ${group(profile).length}'
-          : 'Подписка обновлена · новых серверов $added';
+          : [
+              'Подписка обновлена · новых серверов $added',
+              if (!latest.fullXray && !latest.originalOnly)
+                ?client.discoveryMessage(latest),
+            ].join('\n');
     }
     // A provider can remove the selected row even if the total grew. The
     // service retains its session and the active card may disappear entirely.
@@ -373,7 +381,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     }
     setState(() {
       subject = current;
-      updateResult = true;
+      refreshedSource = latest;
       result = message;
     });
   }
@@ -409,9 +417,12 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     final offerXray =
         subscription != null &&
         !subscription.fullXray &&
-        profile.uri.startsWith('vless://') &&
-        (subscription.importFormat == SubscriptionFormat.links ||
-            subscription.importFormat == SubscriptionFormat.encodedLinks);
+        !subscription.originalOnly &&
+        (client.discoveryMessage(subscription) != null ||
+            profile.uri.startsWith('vless://') &&
+                (subscription.importFormat == SubscriptionFormat.links ||
+                    subscription.importFormat ==
+                        SubscriptionFormat.encodedLinks));
     final explanation = providerAuto
         ? 'Автоподбор по HTTPS или TCP в группе Auto провайдера'
         : profile.subscriptionId == null
@@ -542,16 +553,19 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           if (subscription case final sub?
-              when !busy && (offerXray || updateResult && result != null))
+              when !busy &&
+                  (offerXray ||
+                      identical(subscription, refreshedSource) &&
+                          result != null))
             TextButton(
               onPressed: () => reviewSubscription(
                 context,
                 client,
                 sub,
-                preferFullXray: true,
+                preferFullXray: !sub.fullXray && !sub.originalOnly,
               ),
               child: Text(
-                sub.fullXray
+                sub.fullXray || sub.originalOnly
                     ? 'Проверить ответ подписки'
                     : 'Видны не все серверы?',
               ),

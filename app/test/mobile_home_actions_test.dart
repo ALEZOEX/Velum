@@ -9,6 +9,7 @@ import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
 import 'package:velum/mobile_quick_actions.dart';
+import 'package:velum/subscription_review.dart';
 
 class _Socket extends Fake implements Socket {
   @override
@@ -44,6 +45,23 @@ class _Client extends VelumClient {
       parseProfile('socks5://manual.invalid:1080#Manual'),
     ]);
     selected = 1;
+  }
+
+  int previews = 0;
+  Subscription? compact;
+
+  @override
+  String? discoveryMessage(Subscription source) =>
+      identical(source, compact) ? 'Полный список Xray не запрашивали.' : null;
+
+  @override
+  Future<SubscriptionReview> previewSubscription(
+    Subscription source, {
+    String? userAgent,
+    bool? fullXray,
+  }) async {
+    previews++;
+    throw const FormatException('Unexpected preview');
   }
 
   final switches = <int>[];
@@ -131,6 +149,7 @@ class _Client extends VelumClient {
     subscriptions[0] = subscriptions[0].copyWith(
       lastUpdated: DateTime.utc(2026),
     );
+    if (compact != null) compact = subscriptions.first;
     notifyListeners();
   }
 }
@@ -646,6 +665,38 @@ void main() {
       expect(dials, isEmpty);
     },
   );
+
+  testWidgets('VPN explains a skipped check and expires the offer on edit', (
+    t,
+  ) async {
+    client.compact = client.subscriptions.first;
+    await mount(t);
+    await t.tap(find.text('Обновить'));
+    await t.pumpAndSettle();
+    expect(
+      find.textContaining('Полный список Xray не запрашивали.'),
+      findsOneWidget,
+    );
+    await t.tap(find.text('Видны не все серверы?'));
+    await t.pumpAndSettle();
+    expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+    expect(find.textContaining('private-a'), findsNothing);
+    client.subscriptions[0] = client.subscriptions.first.copyWith(
+      originalOnly: true,
+    );
+    client.notifyListeners();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Проверить'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Откройте проверку заново'), findsOneWidget);
+    await t.tap(find.text('Отмена'));
+    await t.pumpAndSettle();
+    expect(client.previews, 0);
+    expect(client.updates, ['a']);
+    expect(client.subscriptions.first.originalOnly, isTrue);
+    expect(find.text('Видны не все серверы?'), findsNothing);
+    expect(find.textContaining('не запрашивали'), findsNothing);
+  });
 
   testWidgets('refresh remains available on a stable tunnel only', (t) async {
     client.state = 'running';

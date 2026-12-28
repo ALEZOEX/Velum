@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
+import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
 
 // Keep initialization in the widget test's fake clock and off the filesystem.
@@ -120,6 +121,40 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     client.dispose();
   });
+
+  for (final initialState in ['disconnected', 'running']) {
+    testWidgets(
+      'resume from $initialState does not repeat startup auto-connect',
+      (tester) async {
+        final change = tester.binding.handleAppLifecycleStateChanged;
+        change(AppLifecycleState.resumed);
+        final calls = <String>[];
+        var state = initialState;
+        final client = _Client(calls, status: () => {'state': state});
+        await client.initialize();
+        client.profiles.add(parseProfile('socks5://node.invalid:1080#Node'));
+        client.settings['autoConnect'] = true;
+        await tester.pumpWidget(MobileApp(client: client));
+        calls.clear();
+
+        change(AppLifecycleState.inactive);
+        change(AppLifecycleState.hidden);
+        change(AppLifecycleState.paused);
+        state = 'disconnected';
+        change(AppLifecycleState.hidden);
+        change(AppLifecycleState.inactive);
+        change(AppLifecycleState.resumed);
+        await tester.pump();
+        await tester.pump();
+
+        expect(calls, ['status']);
+        expect(find.text('VPN выключен'), findsOneWidget);
+        expect(client.settings['autoConnect'], isTrue);
+        await tester.pumpWidget(const SizedBox());
+        client.dispose();
+      },
+    );
+  }
 
   testWidgets('replacement client alone receives lifecycle changes', (
     tester,
