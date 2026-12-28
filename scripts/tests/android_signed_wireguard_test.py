@@ -12,6 +12,7 @@ lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
 Failure = lab.LAB['Failure']
 OPTIONS = ['--previous', 'old.apk', '--apk', 'new.apk', '--ndk', 'ndk', '--core', '.']
+HOSTED = ['--disposable', '--official', '--hosted', '--preview', '9', '--outage', '--require-first-http4']
 
 
 class SignedWireGuardTest(unittest.TestCase):
@@ -37,16 +38,19 @@ class SignedWireGuardTest(unittest.TestCase):
         e.direct.return_value = b'nc: connect: Permission denied\n\nNC=1'
         e.stopped.return_value = True
         self.enterContext(patch.dict(vars(lab), shell=e.shell, socks=lambda: nullcontext(e.server)))
+        self.guard = lab.PREP['guard']
         self.enterContext(patch.dict(lab.PREP, guard=e.guard))
+        self.candidate = lab.SIGNED['candidate']
         self.enterContext(patch.dict(lab.SIGNED, candidate=e.candidate))
         self.enterContext(patch.dict(lab.REC['UPGRADE'], install=e.install))
         self.enterContext(patch.dict(lab.REC, guest=e.guest, configure=e.configure, traffic=e.traffic,
                                      owner=e.owner, process=e.process))
         self.enterContext(patch.dict(lab.REC['ROUTES'], connection=e.connection))
         self.enterContext(patch.dict(lab.LOCK, stopped=e.stopped, direct_tcp=e.direct))
-        self.enterContext(patch.dict(lab.LAB, active=e.active))
+        self.enterContext(patch.dict(lab.LAB, active=e.active, emulator=e.emulator))
         self.stage = lab.WG['stage']
-        self.enterContext(patch.dict(lab.WG, build_probe=e.build, local_guard=e.local, stage=e.stage,
+        self.enterContext(patch.dict(lab.WG, build_probe=e.build, local_guard=e.local,
+                                     guard=e.wg_guard, stage=e.stage,
                                      import_from_downloads=e.saf, transmit=e.transmit, outage=e.outage,
                                      select_profile=e.select, witness=e.witness, counters=e.counters))
 
@@ -75,6 +79,58 @@ class SignedWireGuardTest(unittest.TestCase):
         e.build.assert_not_called()
         e.install.assert_not_called()
         e.stage.assert_not_called()
+
+    def test_incomplete_or_mixed_hosted_flags_fail_before_guest_access(self):
+        for options in (['--hosted'], ['--hosted', '--disposable'], ['--hosted', '--official'],
+                        ['--disposable', '--official'], ['--disposable-local', '--official'],
+                        ['--disposable-local', '--disposable'], HOSTED[:3], HOSTED[:4],
+                        [*HOSTED, '--disposable-local']):
+            with self.subTest(options=options), redirect_stderr(StringIO()), self.assertRaises((SystemExit, Failure)):
+                lab.run(lab.parser().parse_args(OPTIONS + options))
+        self.e.guard.assert_not_called()
+        self.e.install.assert_not_called()
+
+    def test_hosted_verifies_adjacent_official_apks_and_strict_outage(self):
+        args = lab.parser().parse_args(OPTIONS + HOSTED)
+        e = self.e
+        e.candidate.side_effect = self.candidate
+        e.adjacent.return_value = (19007, 19008)
+        with (patch.dict('os.environ', lab.PREP['HOSTED']),
+              patch.object(Path, 'resolve', autospec=True, side_effect=lambda path, **kw: path),
+              patch.dict(self.candidate.__globals__['CHECK'], check_apk=e.check_apk),
+              patch.dict(lab.SIGNED['SIGNED'], verify_adjacent=e.adjacent, verify_pair=e.pair)):
+            lab.run(args)
+        e.guard.assert_called_once_with(disposable_local=False)
+        e.adjacent.assert_called_once_with(args.previous, args.apk, 9, official=True)
+        e.pair.assert_not_called()
+        e.install.assert_called_once_with(args.apk, 19008, replace=False)
+        e.local.assert_not_called()
+        self.assertGreater(e.wg_guard.call_count, 1)
+        self.assertEqual(e.emulator.call_count, e.wg_guard.call_count)
+        e.guest.assert_any_call('lockdown', 19008)
+        e.outage.assert_called_once_with('peer', require_first_http4=True)
+        e.direct.assert_called_once()
+
+    def test_hosted_dispatch_rechecked_before_import(self):
+        args = lab.parser().parse_args(OPTIONS + HOSTED)
+        with patch.dict('os.environ', {'RUNNER_ENVIRONMENT': 'self-hosted'}):
+            with patch.dict(lab.PREP, guard=self.guard), self.assertRaisesRegex(lab.PREP['LAB']['Failure'], 'hosted'):
+                lab.run(args)
+            self.e.candidate.assert_not_called()
+            # Simulate the dispatch changing after the initial guard.
+            with self.assertRaisesRegex(Failure, 'dispatch'):
+                lab.run(args)
+        self.e.local.assert_not_called()
+        self.e.wg_guard.assert_not_called()
+        self.e.saf.assert_not_called()
+
+    def test_hosted_lost_isolation_aborts_before_import(self):
+        args = lab.parser().parse_args(OPTIONS + HOSTED)
+        self.e.wg_guard.side_effect = Failure('isolation')
+        with patch.dict('os.environ', lab.PREP['HOSTED']), self.assertRaisesRegex(Failure, 'isolation'):
+            lab.run(args)
+        self.e.emulator.assert_not_called()
+        self.e.saf.assert_not_called()
 
     def test_import_switch_negative_controls_and_stop(self):
         lab.run(self.args)

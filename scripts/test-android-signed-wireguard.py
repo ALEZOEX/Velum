@@ -8,6 +8,10 @@ and mobile data beforehand. Add --require-first-http4 to reject a lost
 first request even during a change of uplink. Discard the AVD on every exit. The test enables
 Always-on and Lockdown and force-stops Velum after switching back to SOCKS.
 Checks apply to the observed probes, not continuous leak prevention.
+
+On the hosted dispatch AVD after prepare_hosted_handoff(), replace
+--disposable-local with --disposable --official --hosted and supply adjacent
+published previews (--previous N-1, --apk N, --preview N).
 """
 import argparse
 import os
@@ -96,9 +100,15 @@ def exercise(server, folder, uid, check, *, outage, require_first_http4):
 
 
 def run(args):
-    require(args.disposable_local, 'Requires --disposable-local')
+    if args.hosted:
+        require(args.disposable and args.official and not args.disposable_local,
+                '--hosted requires --disposable and --official')
+        require(args.preview >= 2, 'Hosted WireGuard requires adjacent previews')
+    else:
+        require(args.disposable_local and not args.disposable and not args.official,
+                'Requires --disposable-local or --disposable --official --hosted')
     require(not args.require_first_http4 or args.outage, '--require-first-http4 requires --outage')
-    links = PREP['guard'](disposable_local=True)
+    links = PREP['guard'](disposable_local=not args.hosted)
     require(not args.outage or {'WIFI', 'MOBILE'} <= links.keys(),
             'Prepare both emulated uplinks for --outage')
     apk, code = SIGNED['candidate'](args)
@@ -112,7 +122,14 @@ def run(args):
         REC['configure']('lockdown')
 
         def check():
-            WG['local_guard']()
+            if args.hosted:
+                # The installed guest no longer satisfies the empty-image guard.
+                require(all(os.environ.get(key) == value for key, value in PREP['HOSTED'].items()),
+                        'Requires the hosted Velum Android dispatch job')
+                WG['guard']()
+                LAB['emulator']()
+            else:
+                WG['local_guard']()
             require(REC['guest']('lockdown', code) == original, 'Guest boot ID or Velum UID changed')
 
         with WG['stage'](root, core, guest, check) as folder:
@@ -124,7 +141,11 @@ def run(args):
 
 def parser():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    cli.add_argument('--disposable-local', required=True, action='store_true')
+    mode = cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--disposable-local', action='store_true')
+    mode.add_argument('--hosted', action='store_true', help='Require the hosted dispatch guard')
+    cli.add_argument('--disposable', action='store_true', help='Require --hosted and --official')
+    cli.add_argument('--official', action='store_true', help='Require adjacent published previews in hosted mode')
     for option in ('--previous', '--apk', '--ndk', '--core'):
         cli.add_argument(option, type=Path, required=True)
     release = SIGNED['SIGNED']
