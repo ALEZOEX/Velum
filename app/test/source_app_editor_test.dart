@@ -89,8 +89,6 @@ void main() {
   testWidgets('UDP reuse warning is accessible in both local modes', (
     tester,
   ) async {
-    final semantics = tester.ensureSemantics();
-    addTearDown(semantics.dispose);
     final client = await _open(tester);
     client.guard = true;
     client.update();
