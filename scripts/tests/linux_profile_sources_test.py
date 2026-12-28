@@ -18,7 +18,7 @@ class ProfileSourcesTest(unittest.TestCase):
     def setUp(self):
         self.api = Mock(side_effect=self.control)
         self.tcp, self.udp = Mock(), Mock()
-        self.status = {}
+        self.status = dict(linuxTunUdpLease=True)
         self.stream = Mock()
         self.stream.getresponse.side_effect = self.response
         self.isolation = Mock()
@@ -51,7 +51,8 @@ class ProfileSourcesTest(unittest.TestCase):
                                activeRuleDigest=hashlib.sha256(packed.encode()).hexdigest(), connectionPending=False,
                                activeProfile=hashlib.sha256(body['uri'].encode()).hexdigest()[:16],
                                engine='sing-box+xray' if 'type=xhttp' in body['uri'] else 'sing-box',
-                               connectedAt='now', processRouteGuard=True, profileSourceSupported=True)
+                               connectedAt='now', processRouteGuard=True, profileSourceSupported=True,
+                               linuxTunUdpLease=True)
         else:
             self.assertEqual(path, 'status')
         return self.status.copy()
@@ -102,6 +103,9 @@ class ProfileSourcesTest(unittest.TestCase):
         self.assertEqual(blocked, [paths[2], paths[7], paths[8]])
         requests = [c.args[1] for c in self.api.call_args_list if c.args[0] == 'connect']
         self.assertEqual(len({(r['uri'], r['profileSource']) for r in requests}), 1)
+        for request in requests[:-1]:
+            self.assertIs(request['requireLinuxTunUdpLease'], True)
+        self.assertNotIn('requireLinuxTunUdpLease', requests[-1])
         selected, rejected = requests[2:4]
         self.assertIs(selected['requireProcessRouteGuard'], True)
         self.assertEqual(selected['exclusions'], [])
@@ -125,6 +129,12 @@ class ProfileSourcesTest(unittest.TestCase):
 
     def test_xhttp_process_switches(self):
         self.process_switches()
+
+    def test_xhttp_refuses_service_without_udp_lease_before_connect(self):
+        self.status = {}
+        with self.assertRaisesRegex(AssertionError, 'Missing Linux UDP owner checks'):
+            self.process_switches()
+        self.api.assert_called_once_with('status')
 
     def test_xhttp_must_detect_http_leak(self):
         with self.assertRaisesRegex(AssertionError, 'blocked.fixture.test'):

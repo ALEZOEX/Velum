@@ -927,12 +927,17 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         rules = [{'type': t, 'value': v, 'action': a} for t, v, a in rows]
         request = {'uri': xhttp, 'profileSource': '0123456789abcdef',
                    'settings': {'routeMode': 'rules', 'rules': rules}}
-        if selected:
+        if any(rule['type'] == 'process' for rule in rules):
             capabilities = api('status')
+            assert capabilities.get('linuxTunUdpLease') is True, 'Missing Linux UDP owner checks'
+            request['requireLinuxTunUdpLease'] = True
+        if selected:
             assert capabilities['processRouteGuard'] is True and capabilities['profileSourceSupported'] is True
             request.update(requireProcessRouteGuard=True, exclusions=[])
             request['settings']['mode'] = 'tun'
         reply = api('connect', request)
+        if request.get('requireLinuxTunUdpLease'):
+            assert reply.get('linuxTunUdpLease') is True, 'Lost Linux UDP owner checks'
         verify_active_rules(api, reply, request, engine='sing-box+xray')
         check_tun_routes(target, direct)
         return request, reply

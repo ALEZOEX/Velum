@@ -41,7 +41,7 @@ void main() {
           'state': 'running',
           'mode': 'tun',
           'activeProfile': _current.fingerprint,
-          if (lease != null) 'linuxTunUdpLease': lease,
+          'linuxTunUdpLease': ?lease,
           if (downgrade && method == 'connect')
             'error': 'Некорректное тело запроса',
         };

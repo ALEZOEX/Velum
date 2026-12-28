@@ -88,7 +88,7 @@ void main() {
                 'profileSourceSupported': true,
                 'connectionPending': pending,
                 'processRouteGuard': guard,
-                if (lease != null) 'linuxTunUdpLease': lease,
+                'linuxTunUdpLease': ?lease,
                 'activeRuleDigest': running ? digest : '',
                 if (running) ...{
                   'activeProfile': _server.fingerprint,
