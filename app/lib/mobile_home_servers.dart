@@ -2,7 +2,10 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'mobile_home_source_header.dart';
+import 'mobile_latency.dart';
 import 'mobile_probes.dart';
+import 'mobile_source_commands.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_source_labels.dart';
 
@@ -12,12 +15,20 @@ class MobileHomeServers extends StatefulWidget {
   const MobileHomeServers({
     super.key,
     required this.client,
+    required this.selectedTile,
+    required this.toolbar,
+    required this.commands,
+    required this.footer,
     required this.onChoose,
     required this.onSource,
     required this.onManage,
   });
 
   final VelumClient client;
+  final Widget selectedTile;
+  final Widget toolbar;
+  final Widget footer;
+  final MobileSourceCommands commands;
   final ValueChanged<Profile>? onChoose;
   final ValueChanged<String> onSource;
   final ValueChanged<String> onManage;
@@ -30,6 +41,7 @@ class _Group {
   _Group(this.id);
 
   final String? id;
+  bool hasTcp = false;
   final favorites = <int>[];
   final others = <int>[];
   int get size => favorites.length + others.length;
@@ -60,9 +72,10 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
     final current = profiles[selected].subscriptionId;
     final bySource = {current: _Group(current)};
     for (final (index, row) in profiles.indexed) {
-      if (index == selected) continue;
       final id = row.subscriptionId;
       final group = bySource.putIfAbsent(id, () => _Group(id));
+      group.hasTcp |= row.tcpProbeSupported;
+      if (index == selected) continue;
       (row.favorite ? group.favorites : group.others).add(index);
     }
     collapsed.removeWhere((id) => !bySource.containsKey(id));
@@ -94,100 +107,72 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
     final surface = colors.surfaceContainerLow.withValues(alpha: .96);
     final current = profiles[selected].subscriptionId;
 
+    final sources = {for (final s in widget.client.subscriptions) s.id: s};
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
+    final sideLatency = !largeText && MediaQuery.sizeOf(context).width >= 360;
+    final allClosed = rows.length == groups.length - 1;
     Widget header(_Group group) {
       final id = group.id;
-      final count = group.size + (id == current ? 1 : 0);
-      final source = names[id];
-      final title = source ?? (id == null ? 'Вручную' : 'Другие серверы');
-      final closed = collapsed.contains(id);
-      final label = id == current && source != null
-          ? 'Серверов в подписке · $count'
-          : 'Серверов · $count';
-      final caption = Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          Text(
-            label,
-            style: theme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
-          ),
-        ],
+      return MobileHomeSourceHeader(
+        source: sources[id],
+        title: names[id] ?? (id == null ? 'Вручную' : 'Другие серверы'),
+        count: group.size + (id == current ? 1 : 0),
+        current: id == current,
+        closed: collapsed.contains(id),
+        hasTcp: group.hasTcp,
+        commands: widget.commands,
+        toggle: group.size == 0
+            ? null
+            : () => setState(() {
+                if (!collapsed.remove(id)) collapsed.add(id);
+                _indexRows();
+              }),
+        open: widget.onSource,
+        manage: widget.onManage,
       );
-      return Padding(
-        padding: const EdgeInsets.only(top: 10),
-        child: Material(
-          color: Color.alphaBlend(
-            colors.primary.withValues(alpha: .07),
-            surface,
-          ),
-          borderRadius: BorderRadius.vertical(
-            top: const Radius.circular(16),
-            bottom: Radius.circular(closed || group.size == 0 ? 16 : 0),
-          ),
-          child: Row(
-            children: [
-              if (group.size > 0)
-                IconButton(
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size.square(48),
-                  ),
-                  tooltip: '${closed ? 'Развернуть' : 'Свернуть'} · $title',
-                  onPressed: () => setState(() {
-                    if (!collapsed.remove(id)) collapsed.add(id);
-                    _indexRows();
-                  }),
-                  icon: Icon(closed ? Icons.expand_more : Icons.expand_less),
-                )
-              else
-                const SizedBox(width: 16),
-              Expanded(
-                child: id != null && source != null
-                    ? TextButton(
-                        style: TextButton.styleFrom(
-                          alignment: Alignment.centerLeft,
-                          minimumSize: const Size(48, 52),
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          shape: const RoundedRectangleBorder(),
-                        ),
-                        onPressed: () => widget.onSource(id),
-                        child: caption,
-                      )
-                    : Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: caption,
-                      ),
-              ),
-              if (id != null && source != null)
-                Tooltip(
-                  message: 'Управление подпиской · $title',
-                  child:
-                      MediaQuery.textScalerOf(context).scale(14) > 19 ||
-                          MediaQuery.sizeOf(context).width < 314
-                      ? IconButton(
-                          style: IconButton.styleFrom(
-                            minimumSize: const Size.square(48),
-                          ),
-                          onPressed: () => widget.onManage(id),
-                          icon: const Icon(Icons.tune_rounded),
-                        )
-                      : TextButton(
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size.square(48),
-                            textStyle: theme.labelMedium,
-                          ),
-                          onPressed: () => widget.onManage(id),
-                          child: const Text('Управлять'),
-                        ),
-                ),
-            ],
-          ),
+    }
+
+    Widget toolbar() {
+      if (profiles.length == 1) return widget.toolbar;
+      final toggle = TextButton(
+        key: const ValueKey('home-toggle-all'),
+        style: TextButton.styleFrom(
+          minimumSize: const Size.square(48),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          textStyle: theme.labelMedium,
         ),
+        onPressed: () => setState(() {
+          collapsed.clear();
+          if (!allClosed) {
+            for (final group in groups) {
+              if (group.size > 0) collapsed.add(group.id);
+            }
+          }
+          _indexRows();
+        }),
+        child: Text(allClosed ? 'Развернуть все' : 'Свернуть все'),
+      );
+      return LayoutBuilder(
+        builder: (_, constraints) {
+          if (largeText || constraints.maxWidth < 310) {
+            return Column(
+              children: [
+                widget.toolbar,
+                Align(alignment: Alignment.centerRight, child: toggle),
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: widget.toolbar),
+              Padding(
+                padding: const EdgeInsets.only(top: 4, left: 4),
+                child: toggle,
+              ),
+            ],
+          );
+        },
       );
     }
 
@@ -198,7 +183,9 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
       final ambiguous = duplicates.containsKey(row) || title != row.name;
       final ordinal = '№${index + 1} · $title';
       final last = offset == group.size - 1;
-      final latency = MobileProbes.lastLabel(widget.client, row);
+      final latency = sideLatency && row.tcpProbeSupported
+          ? null
+          : MobileProbes.lastLabel(widget.client, row);
       return Material(
         color: surface,
         borderRadius: last
@@ -213,7 +200,14 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
           dense: true,
           enabled: widget.onChoose != null,
           onTap: () => widget.onChoose?.call(row),
-          trailing: HomeProfileInfoButton(profile: row, number: index + 1),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (sideLatency && row.tcpProbeSupported)
+                MobileLatency(client: widget.client, profile: row),
+              HomeProfileInfoButton(profile: row, number: index + 1),
+            ],
+          ),
           leading: Icon(
             row.favorite ? Icons.star_rounded : Icons.dns_outlined,
             size: 20,
@@ -252,7 +246,40 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
 
     return SliverMainAxisGroup(
       slivers: [
-        SliverToBoxAdapter(child: header(groups.first)),
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              toolbar(),
+              header(groups.first),
+              Material(
+                clipBehavior: Clip.antiAlias,
+                color: surface,
+                borderRadius:
+                    collapsed.contains(current) || groups.first.size == 0
+                    ? const BorderRadius.vertical(bottom: Radius.circular(16))
+                    : null,
+                child: Column(
+                  children: [
+                    Ink(
+                      decoration: BoxDecoration(
+                        border: Border(
+                          left: BorderSide(color: colors.primary, width: 4),
+                        ),
+                        color: colors.primary.withValues(alpha: .115),
+                      ),
+                      child: Semantics(
+                        selected: true,
+                        child: widget.selectedTile,
+                      ),
+                    ),
+                    widget.footer,
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
         SliverList.builder(
           itemCount: rows.length,
           itemBuilder: (_, index) {

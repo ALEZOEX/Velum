@@ -838,7 +838,11 @@ void main() {
       subscriptionId: 'north',
     );
     await mount(tester, const Size(390, 844));
-    for (final name in ['Пинг', 'Автоподбор', 'Обновить']) {
+    final refresh = find.byKey(const ValueKey('home-refresh-north'));
+    expect(refresh.hitTestable(), findsOneWidget);
+    expect(tester.getSize(refresh).shortestSide, greaterThanOrEqualTo(48));
+    expect(tester.widget<IconButton>(refresh).onPressed, isNotNull);
+    for (final name in ['Пинг', 'Автоподбор']) {
       final button = find.widgetWithText(TextButton, name);
       expect(button.hitTestable(), findsOneWidget);
       expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
@@ -890,7 +894,11 @@ void main() {
     tester.view.padding = const FakeViewPadding(top: 24, bottom: 48);
     addTearDown(tester.view.resetPadding);
     await mount(tester, const Size(360, 640));
-    for (final name in ['Пинг', 'Проверить HTTPS', 'Обновить']) {
+    final refresh = find.byKey(const ValueKey('home-refresh-north'));
+    expect(refresh.hitTestable(), findsOneWidget);
+    expect(tester.getSize(refresh).shortestSide, greaterThanOrEqualTo(48));
+    expect(tester.widget<IconButton>(refresh).onPressed, isNotNull);
+    for (final name in ['Пинг', 'Проверить HTTPS']) {
       final button = find.widgetWithText(TextButton, name);
       expect(button.hitTestable(), findsOneWidget);
       expect(tester.widget<TextButton>(button).enabled, isTrue);

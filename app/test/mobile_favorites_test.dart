@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
-import 'package:velum/mobile_actions.dart';
 import 'package:velum/mobile_probes.dart';
 
 class _Socket extends Fake implements Socket {
@@ -125,14 +124,11 @@ void main() {
     probes.dispose();
     client.notifyListeners();
     await t.pumpAndSettle();
-    final history = find.textContaining(
+    final history = find.byTooltip(
       RegExp(r'^Последний замер TCP · <?[0-9]+ мс'),
     );
     final selectedHistory = find.descendant(
-      of: find.ancestor(
-        of: find.byKey(const ValueKey('quick-server')),
-        matching: find.byType(MobileCard),
-      ),
+      of: find.byKey(const ValueKey('quick-server')),
       matching: history,
     );
     expect(selectedHistory, findsOneWidget);
@@ -140,7 +136,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(ObjectKey(client.profiles.last)),
-        matching: find.textContaining('Последний замер TCP'),
+        matching: history,
       ),
       findsOneWidget,
     );

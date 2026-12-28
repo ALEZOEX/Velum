@@ -532,7 +532,6 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       _ when run != null => null,
       'offline' => 'Дождитесь проверки статуса VPN',
       _ when result != null => result,
-      _ when compact && !probes.allowed && profile.tcpProbeSupported => null,
       _ when activeEndpoint && profile.tcpProbeSupported =>
         'Автоподбор доступен при выключенном VPN',
       _ when !profile.tcpProbeSupported => MobileProbes.lastLabel(

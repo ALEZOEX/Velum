@@ -125,7 +125,10 @@ void main() {
       find.text('Серверов в подписке · 193').hitTestable(),
       findsOneWidget,
     );
-    expect(find.text('Управлять').hitTestable(), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('home-manage-one')).hitTestable(),
+      findsOneWidget,
+    );
     expect(
       find.byKey(ObjectKey(client.profiles[2])).hitTestable(),
       findsOneWidget,
@@ -254,7 +257,10 @@ void main() {
       );
       expect(find.text('Правила подписки').hitTestable(), findsOneWidget);
       expect(find.textContaining('2 из 2'), findsOneWidget);
-      expect(find.text('Управлять').hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('home-manage-one')).hitTestable(),
+        findsOneWidget,
+      );
       expect(
         find.byKey(ObjectKey(client.profiles[3])).hitTestable(),
         findsOneWidget,

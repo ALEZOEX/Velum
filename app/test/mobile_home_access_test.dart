@@ -70,7 +70,9 @@ void main() {
         if (updating) client.updatingSubscriptions.add('a');
         client.notifyListeners();
         await t.pump();
-        for (final label in ['Автоподбор', 'Обновить', 'Пинг']) {
+        final refresh = find.byKey(const ValueKey('home-refresh-a'));
+        expect(t.widget<IconButton>(refresh).onPressed, isNull);
+        for (final label in ['Автоподбор', 'Пинг']) {
           final button = find.widgetWithText(TextButton, label);
           expect(t.widget<TextButton>(button).onPressed, isNull);
         }
