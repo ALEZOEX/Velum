@@ -62,6 +62,16 @@ class DesktopUITest(unittest.TestCase):
             with self.subTest(unsafe=unsafe), self.assertRaises(ui.Failure):
                 ui.check_mounts(unsafe, VISIBLE)
 
+    def test_child_diagnostics_do_not_repeat_paths_or_tokens(self):
+        private = b' /not/a/real/path?secret=synthetic'
+        for error, kind in (
+                (b'could not load libGLESv2.so.2', 'GLESv2 library'),
+                (b'GLIBCXX_3.4.32 not found', 'C++ runtime version'),
+                (b'cannot open shared object file', 'missing shared library'),
+                (b'cannot open display', 'display unavailable'),
+                (b'unknown crash', 'unclassified')):
+            self.assertEqual(ui.startup_diagnostic(private + error + private), kind)
+
     @patch.object(Path, 'exists', return_value=False)
     def test_discard_inherited_bus_display_and_loader(self, exists):
         env = ui.private_env(dict(self.env, WAYLAND_DISPLAY='host', DISPLAY='host',

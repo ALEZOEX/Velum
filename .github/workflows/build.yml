@@ -186,9 +186,13 @@ jobs:
       - name: Prepare Xvfb and unprivileged user namespaces on this hosted runner
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          # libepoxy loads GLES at first frame. It is not a DT_NEEDED entry
+          # of the Flutter executable and may be absent on a headless image.
+          /usr/bin/python3 -IB -c 'from ctypes.util import find_library; print("Image GLESv2:", find_library("GLESv2"))'
           sudo apt-get -qy update
           sudo apt-get -qy --no-install-recommends install xvfb dbus-daemon at-spi2-core python3-gi \
-            gir1.2-atspi-2.0 gir1.2-gtk-3.0 libglib2.0-bin libgl1-mesa-dri libegl1 libgl1
+            gir1.2-atspi-2.0 gir1.2-gtk-3.0 libglib2.0-bin libgl1-mesa-dri libegl1 libgl1 libgles2
+          /usr/bin/python3 -IB -c 'from ctypes import CDLL; CDLL("libGLESv2.so.2")'
           if test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi

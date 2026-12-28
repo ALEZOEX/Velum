@@ -18,6 +18,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 NAME = 'VelumOfflineUI'
@@ -127,12 +128,40 @@ def private_env(source):
                 DBUS_SYSTEM_BUS_ADDRESS='unix:path=/run/no-system-bus')
 
 
+def startup_diagnostic(data):
+    # Never print a crash dump, command line, log line, or arbitrary filename.
+    for token, description in (
+        (b'libGLESv2.so', 'GLESv2 library'),
+        (b'libEGL.so', 'EGL library'),
+        (b'libGLX.so', 'GLX library'),
+        (b'GLIBCXX_', 'C++ runtime version'),
+        (b'GLIBC_', 'C runtime version'),
+        (b'undefined symbol', 'unresolved symbol'),
+        (b'cannot open shared object file', 'missing shared library'),
+        (b'cannot open display', 'display unavailable'),
+        (b'Failed to create EGL', 'EGL initialization'),
+        (b'Failed to initialize EGL', 'EGL initialization'),
+        (b'OpenGL', 'OpenGL initialization'),
+    ):
+        if token in data:
+            return description
+    return 'unclassified'
+
+
 @contextmanager
 def process(*argv):
-    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL) as child:
+    with tempfile.TemporaryFile(dir='/tmp') as errors, \
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=errors) as child:
         try:
             yield child
+        except Failure:
+            code = child.poll()
+            if code is not None:
+                # Only this lab's private tmpfs holds the unfiltered output.
+                data = os.pread(errors.fileno(), 16384, 0)
+                print(f'Child status {code}, {startup_diagnostic(data)}', file=sys.stderr)
+            raise
         finally:
             child.terminate()
             try:

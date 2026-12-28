@@ -25,6 +25,9 @@ class DesktopArchiveTest(unittest.TestCase):
         self.assertIn('name: desktop-linux', job)
         self.assertIn('path: dist', job)
         self.assertIn('persist-credentials: false', job)
+        self.assertIn(' libgles2', job)
+        self.assertLess(job.index('CDLL("libGLESv2.so.2")'),
+                        job.index('bash scripts/test-linux-archive-ci.sh desktop-ui'))
         self.assertIn('bash scripts/test-linux-archive-ci.sh desktop-ui', job)
         for unexpected in ('run-id:', 'upload-artifact', 'secrets.', 'continue-on-error'):
             self.assertNotIn(unexpected, job)
