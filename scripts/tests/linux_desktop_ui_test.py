@@ -21,6 +21,28 @@ MOUNTS = """1 0 0:1 / / rw - ext4 root rw
 
 
 class DesktopUITest(unittest.TestCase):
+    @patch.object(ui.os, 'readlink')
+    @patch.object(Path, 'iterdir', autospec=True)
+    @patch.object(Path, 'read_text')
+    def test_proxy_proof_requires_connected_socket_owned_by_server(self, read, dirs, link):
+        source, destination = 54321, 17983
+        server = Path('/proc/7654/fd/8')
+        row = '0: 0100007F:D431 0100007F:463F 01 0:0 00:0 0 0 0 381'
+        dirs.return_value = [server]
+        read.return_value = f'header\n{row}\n'
+        link.return_value = 'socket:[381]'
+        self.assertTrue(ui.owns_tcp(7654, source, destination))
+        dirs.assert_called_once_with(server.parent)
+        link.assert_called_once_with(server)
+        self.assertFalse(ui.owns_tcp(7654, destination, source))
+        link.return_value = 'socket:[382]'
+        self.assertFalse(ui.owns_tcp(7654, source, destination))
+        link.return_value = 'socket:[381]'
+        for bad in (row.replace(' 01 ', ' 06 '), row.replace('0100007F', '0200007F'),
+                    row + '\n' + row.replace('381', '382')):
+            read.return_value = f'header\n{bad}\n'
+            self.assertFalse(ui.owns_tcp(7654, source, destination))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir='/tmp')
         self.addCleanup(tmp.cleanup)

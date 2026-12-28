@@ -487,6 +487,90 @@ def console_status(status):
                 'unexpected local daemon ' + key)
 
 
+def owns_tcp(pid, source, destination):
+    """Prove that the origin was reached by this test's server, not directly."""
+    local, remote = (f'0100007F:{port:04X}' for port in (source, destination))
+    sockets = set()
+    for row in Path('/proc/net/tcp').read_text().splitlines()[1:]:
+        fields = row.split()
+        if fields[1:4] == [local, remote, '01']:
+            sockets.add('socket:[' + fields[9] + ']')
+    if len(sockets) != 1:
+        return False
+    for fd in Path('/proc', str(pid), 'fd').iterdir():
+        try:
+            if os.readlink(fd) in sockets:
+                return True
+        except FileNotFoundError:
+            pass
+    return False
+
+
+def exercise_local_proxy(app, binary, root, see, press, status_read, owner):
+    """Drive the bundled XHTTP bridge and verify the actual last hop."""
+    import http.client
+    import uuid
+    # Share only the portable XHTTP fixture and HTTP nonce, never invoke
+    # the platform-specific runtime runner.
+    peers = runpy.run_path(str(LIBRARY.parent.parent / 'tests' / 'windows_runtime.py'))
+
+    def check_peer(source, destination):
+        require(server.poll() is None and owns_tcp(server.pid, source, destination),
+                'HTTP origin did not receive data from the XHTTP server')
+
+    with peers['fixture'](check_peer) as (origin, nonce):
+        with socket.socket() as reserve:
+            reserve.bind(('127.0.0.1', 0))
+            port = reserve.getsockname()[1]
+        identity = str(uuid.uuid4())
+        config = root / 'server.json'
+        config.write_text(json.dumps(peers['xhttp_config'](port, origin, identity)))
+        with process(binary.parent / 'bin/xray', 'run', '-config', config) as server:
+            wait(server, 'isolated XHTTP server',
+                 lambda: any(row[:2] == ('tcp', f'0100007F:{port:04X}') for row in listeners()))
+            press(ADD)
+            see(FIELD)
+            clipboard = isolated_clipboard()
+            clipboard.set_text(f'vless://{identity}@127.0.0.1:{port}?type=xhttp'
+                               '&security=none&path=%2Ftest-xhttp&mode=auto#VelumLocalTrial', -1)
+            try:
+                press(PASTE)
+                see(PREVIEW)
+            finally:
+                clipboard.clear()
+            press(SAVE)
+            see('VelumLocalTrial')
+            for attempt in range(3):
+                press('Подключить')
+                see('Отключить', timeout=35)
+                status = status_read()
+                require(status['state'] == 'running' and status['mode'] == 'proxy'
+                        and status['engine'] == 'sing-box+xray'
+                        and status['proxy'] == '127.0.0.1:2080' and status['tunAllowed'] is False,
+                        'unexpected XHTTP state')
+                client = http.client.HTTPConnection('127.0.0.1', 2080, timeout=16)
+                client.set_tunnel('127.0.0.1', origin)
+                peers['request_probe'](client, '/xhttp', nonce)
+                if attempt == 2:
+                    # The verified GUI started both cores through its child.
+                    # Leave the transport up, then lose the GUI without Dart
+                    # cleanup. The private pipe must release the whole tree.
+                    for executable in ('sing-box', 'xray'):
+                        children = [p for p in bundled_daemons(binary.parent / 'bin' / executable)
+                                    if f'PPid:\t{owner}' in (p / 'status').read_text().splitlines()]
+                        require(len(children) == 1, 'unexpected local proxy child')
+                    require(app.poll() is None, 'GUI exited before crash exercise')
+                    app.kill()
+                    print('Verified live XHTTP before GUI SIGKILL', flush=True)
+                    return
+                press('Отключить')
+                wait(app, 'XHTTP disconnect', lambda: status_read().get('state') == 'disconnected')
+                console_status(status_read())
+                require(all(s[:2] != ('tcp', f'0100007F:{2080:04X}') for s in listeners()),
+                        'local proxy still listening')
+                print('Verified GUI XHTTP proxy and disconnect', attempt + 1, flush=True)
+
+
 def bundled_daemons(daemon):
     for proc in Path('/proc').glob('[0-9]*'):
         try:
@@ -524,6 +608,12 @@ def first_launch(desktop, GLib, binary, diagnostic, get):
         config = Path(home) / 'config'
         config.mkdir()
         env = dict(os.environ, HOME=home, VELUM_CONFIG_DIR=str(config), TMPDIR=home)
+        env.pop('VELUM_TOKEN_FILE', None)
+        token = config / 'token'
+
+        def status_read():
+            return get('status', token_path=token)
+
         require(not listeners() and not any(bundled_daemons(daemon)), 'expected no initial daemon')
         with window(desktop, GLib, binary, diagnostic, env=env) as (app, refresh, see, press):
             wait(app, LOCAL_START, lambda: find(refresh(), LOCAL_START, True))
@@ -533,19 +623,33 @@ def first_launch(desktop, GLib, binary, diagnostic, get):
             press(LOCAL_START)
             pid = wait(app, 'GUI daemon listener', lambda: local_child(app, daemon))
             see(LOCAL_READY)
-            console_status(get('status'))
+            require(not token.is_symlink() and token.is_file() and token.stat().st_mode & 0o777 == 0o600,
+                    'expected fresh private token')
+            console_status(status_read())
+            press('Остановить локальный режим')
+            see(LOCAL_START)
+            require(not listeners() and not Path(f'/proc/{pid}').exists()
+                    and not list(Path(home).glob('velum-core-*')), 'explicit stop incomplete')
+            press(LOCAL_START)
+            pid = wait(app, 'restart local process', lambda: local_child(app, daemon))
+            see(LOCAL_READY)
+            console_status(status_read())
+            print('Verified fresh private token, explicit local stop and restart', flush=True)
             dirs = list(Path(home).glob('velum-core-*'))
             require(len(dirs) == 1 and dirs[0].is_dir() and dirs[0].stat().st_mode & 0o077 == 0,
                     'expected private daemon runtime')
-        # The namespace init adopts the daemon when window() terminates the GUI.
+            exercise_local_proxy(app, binary, Path(home), see, press, status_read, pid)
+        # The namespace init adopts the daemon when the GUI is killed.
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             try:
                 os.waitpid(pid, os.WNOHANG)
             except ChildProcessError:
                 pass
-            if not Path(f'/proc/{pid}').exists() and not listeners() and not dirs[0].exists():
-                print('Verified offline local startup and cleanup, VPN off', flush=True)
+            if (not Path(f'/proc/{pid}').exists() and not listeners() and not dirs[0].exists()
+                    and not any(bundled_daemons(daemon.parent / 'sing-box'))
+                    and not any(bundled_daemons(daemon.parent / 'xray'))):
+                print('Verified local proxy tree, runtime and listeners gone after GUI SIGKILL', flush=True)
                 return
             time.sleep(.15)
         raise Failure('GUI daemon did not release process, API and runtime')
