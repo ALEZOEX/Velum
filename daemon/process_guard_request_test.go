@@ -88,13 +88,17 @@ func TestSelectedRequestJSON(t *testing.T) {
 
 func TestSelectedRequestRejectedBeforeControl(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		tun, owner  bool
-		udp, legacy bool
+		name          string
+		tun, owner    bool
+		udp, legacy   bool
+		windowsAction string
 	}{
 		{name: "no TUN", owner: true},
 		{name: "invalid fallback", tun: true, owner: true},
 		{name: "no Windows owner", tun: true},
+		{name: "Windows manual old client", tun: true, windowsAction: "block", legacy: true},
+		{name: "Windows subscription old client", tun: true, windowsAction: "direct", legacy: true},
+		{name: "Windows explicit owner", tun: true, windowsAction: "proxy"},
 		{name: "old Linux core", tun: true, owner: true, udp: true},
 		{name: "old Linux core and client", tun: true, owner: true, udp: true, legacy: true},
 	} {
@@ -104,7 +108,19 @@ func TestSelectedRequestRejectedBeforeControl(t *testing.T) {
 			}
 			req := selectedRequest()
 			want := "Выбранные"
-			if tc.udp {
+			if tc.windowsAction != "" {
+				want = "Windows TUN"
+				req.RequireProcessRouteGuard = false
+				req.Settings.Rules = req.Settings.Rules[1:2]
+				req.Settings.Rules[0].Action = tc.windowsAction
+				if tc.windowsAction == "block" {
+					req.ProfileSource = "local"
+					req.Settings.Mode = ""
+				}
+				if !tc.legacy {
+					req.RequireWindowsTunOwnerVersion = 2
+				}
+			} else if tc.udp {
 				if runtime.GOOS != "linux" {
 					t.Skip("Linux TUN only")
 				}
@@ -172,5 +188,26 @@ func TestSelectedRequestWindowsOwner(t *testing.T) {
 	}
 	if !selectedProcess("My Game.ExE", "windows") || selectedProcess(`C:\Games\game.exe`, "windows") || selectedProcess(":System", "windows") {
 		t.Fatal("expected a Windows executable name")
+	}
+}
+
+func TestWindowsTunOwnerRequirementJSON(t *testing.T) {
+	for _, raw := range []string{"null", "false", "true", "0", "1", "3", "2.0", "2e0", `"2"`, `2,"requireWindowsTunOwnerVersion":2`} {
+		var req ConnectRequest
+		if json.Unmarshal([]byte(`{"requireWindowsTunOwnerVersion":`+raw+"}"), &req) == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	var req ConnectRequest
+	if err := json.Unmarshal([]byte(`{"requireWindowsTunOwnerVersion":2}`), &req); err != nil || req.RequireWindowsTunOwnerVersion != 2 {
+		t.Fatal("missing requirement", err)
+	}
+	s := &service{tun: true, windowsProcessOwner: true, linuxTunUDPLease: true}
+	if err := s.validateProcessRouteGuard(req); (err == nil) != (runtime.GOOS == "windows") {
+		t.Fatalf("unexpected admission on %s: %v", runtime.GOOS, err)
+	}
+	req.Settings.Mode = "proxy"
+	if s.validateProcessRouteGuard(req) == nil {
+		t.Fatal("proxy accepted TUN requirement")
 	}
 }
