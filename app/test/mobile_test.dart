@@ -624,8 +624,22 @@ void main() {
     expect(client.selected, 0);
     expect(find.text('Туннель запущен'), findsOneWidget);
     expect(find.text('Соединение проверено'), findsNothing);
-    expect(find.text('Хельсинки'), findsOneWidget);
-    expect(find.text('Берлин'), findsNothing);
+    final current = find.byKey(const ValueKey('quick-server'));
+    expect(
+      find.descendant(of: current, matching: find.text('Хельсинки')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: current, matching: find.text('Берлин')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(ObjectKey(client.profiles[1])),
+        matching: find.text('Берлин'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('Не удалось сменить сервер.'), findsWidgets);
   });
 

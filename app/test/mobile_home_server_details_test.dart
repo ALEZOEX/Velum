@@ -65,7 +65,10 @@ void main() {
       await t.tap(sni);
       await t.pumpAndSettle();
       expect(find.text('Выбор сервера'), findsOneWidget);
-      final south = find.widgetWithText(ListTile, 'South');
+      final south = find.descendant(
+        of: find.byKey(const ValueKey('quick-picker-content')),
+        matching: find.widgetWithText(ListTile, 'South'),
+      );
       await t.ensureVisible(south);
       await t.pumpAndSettle();
       await t.tap(south);

@@ -69,10 +69,12 @@ class SubscriptionRoutingTile extends StatelessWidget {
     super.key,
     required this.client,
     required this.source,
+    this.compact = false,
   });
 
   final VelumClient client;
   final Subscription source;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -98,14 +100,28 @@ class SubscriptionRoutingTile extends StatelessWidget {
             proposal.label,
           ],
         ];
+        // The confirmation and the saved status refer to the same decision.
+        // Leave proposals, failures and missing sets fully visible.
+        final approved =
+            compact &&
+            saved &&
+            !source.unsupportedRouting &&
+            status.selected.missing == 0 &&
+            status.proposal == null;
+        final description = lines.join('\n');
         return ListTile(
+          dense: approved,
+          minTileHeight: approved ? 54 : null,
           contentPadding: EdgeInsets.zero,
           leading: Icon(
             Icons.alt_route_rounded,
             color: Theme.of(context).colorScheme.primary,
           ),
           title: const Text('Правила подписки'),
-          subtitle: Text(lines.join('\n')),
+          subtitle: Text(
+            approved ? 'Одобрены · ${status.selected.label}' : description,
+            semanticsLabel: description,
+          ),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => showSubscriptionRouting(context, client, source),
         );

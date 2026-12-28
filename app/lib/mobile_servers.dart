@@ -909,16 +909,18 @@ class _MobileServersState extends State<MobileServers> {
       );
       return;
     }
+    final title = mobileProfileTitle(profile);
     final name = await editMobileText(
       context,
       title: 'Имя сервера',
-      value: profile.name,
+      // Do not hand a masked credential to the keyboard as editable text.
+      value: title == profile.name ? title : '',
+      hint: title == profile.name ? null : 'Введите новое название',
     );
     if (!mounted || name == null) return;
-    await runMobileAction(
-      context,
-      () => client.rename(client.indexOf(profile), name),
-    );
+    final index = client.indexOf(profile);
+    if (index < 0 || client.profiles[index].uri != profile.uri) return;
+    await runMobileAction(context, () => client.rename(index, name));
   }
 
   // The client mutates its list in place. Keep only the current order,

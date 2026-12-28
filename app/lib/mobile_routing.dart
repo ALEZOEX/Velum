@@ -44,7 +44,11 @@ class MobileRouting extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: SubscriptionRoutingTile(client: client, source: source),
+            child: SubscriptionRoutingTile(
+              client: client,
+              source: source,
+              compact: compact && inline,
+            ),
           ),
           if (source.approvedRouting == null)
             _tile(context)

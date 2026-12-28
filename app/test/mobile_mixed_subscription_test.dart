@@ -154,8 +154,7 @@ class _Client extends VelumClient {
     String? userAgent,
     bool? fullXray,
     bool resetSourceFormat = false,
-  }) =>
-      perform(() => super.importText(text, title: title));
+  }) => perform(() => super.importText(text, title: title));
 
   @override
   Future<void> updateSubscription(String id) =>
@@ -197,7 +196,13 @@ void main() {
         }
 
         Future<void> commit(Finder target) async {
-          await tap(target);
+          await t.ensureVisible(target);
+          await t.pumpAndSettle();
+          expect(target.hitTestable(), findsOneWidget);
+          await t.tap(target);
+          // A pending profile write keeps the progress indicator animated.
+          // Allow real IO to finish before advancing the simulated clock.
+          await t.pump();
           await t.runAsync(() => client.pending);
           await t.pumpAndSettle();
           await t.pump(const Duration(seconds: 5));
