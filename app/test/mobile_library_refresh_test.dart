@@ -56,10 +56,13 @@ void main() {
       await t.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: MobileServers(
-              client: client,
-              onSelected: () => fail('Unexpected selection'),
-              onImport: () => fail('Unexpected import'),
+            body: ListenableBuilder(
+              listenable: client,
+              builder: (_, _) => MobileServers(
+                client: client,
+                onSelected: () => fail('Unexpected selection'),
+                onImport: () => fail('Unexpected import'),
+              ),
             ),
           ),
         ),
@@ -76,6 +79,7 @@ void main() {
       await t.tap(refresh);
       await t.pump();
       expect(client.calls, ['Beta']);
+      expect(find.byTooltip('Обновление…'), findsOneWidget);
       await t.tapAt(position);
       await t.pump();
       expect(client.calls, ['Beta']);
