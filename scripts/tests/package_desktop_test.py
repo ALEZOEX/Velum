@@ -37,6 +37,15 @@ LINUX_CORE_SUPPORT = ('scripts/build-linux-core.py', 'patches/sing-box-1.12.12-t
                       'patches/udp_cache_linux_test.go',
                       'scripts/testdata/socket_owner_linux_test.go')
 TAGS = b'build\t-tags=with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
+WINDOWS_V2 = UDP_LEASE.replace(b'velum-sing-udp2', b'velum-win-owner2')
+V2_TAGS = TAGS + b',velum_process_owner_v2'
+WINDOWS_V2_SUPPORT = (
+    'patches/sing-0.7.13-udp-lease.patch', 'patches/sing-box-1.12.12-udp-lease.patch',
+    'patches/socket_owner_windows.go', 'patches/socket_match_windows.go',
+    'patches/socket_table_windows.go', 'patches/udp_lease_windows.go',
+    'patches/socket_tcp_windows_test.go', 'patches/socket_udp_windows_test.go',
+    'patches/socket_table_windows_test.go', 'patches/udp_lease_windows_test.go',
+)
 FD = b'json:"file_descriptor,omitempty"'
 
 
@@ -180,10 +189,44 @@ class PackageTest(unittest.TestCase):
                          'README-WINDOWS.txt', 'scripts/install-windows-service.ps1',
                          'data/app.so', 'cnativeapi.dll', 'flutter_windows.dll'):
                 self.assertIn(name, package.namelist())
-            for name in (*LINUX_CORE_SUPPORT, 'bin/xray', 'bin/velumd', 'bin/daemon.log', 'bin/token', 'lib/libapp.so',
+            for name in (*LINUX_CORE_SUPPORT, *WINDOWS_V2_SUPPORT, 'bin/xray', 'bin/velumd', 'bin/daemon.log', 'bin/token', 'lib/libapp.so',
                          'native_assets.json', 'scripts/install-linux-service.sh',
                          'scripts/linux-guard/velum_guard.py'):
                 self.assertNotIn(name, package.namelist())
+
+    def test_windows_v2_includes_rebuild_sources(self):
+        core = PE + CORE + WINDOWS_V2 + V2_TAGS + b'\n'
+        (self.bin / 'sing-box.exe').write_bytes(core)
+        with zipfile.ZipFile(self.build('windows')) as package:
+            self.assertEqual(package.read('bin/sing-box.exe'), core)
+            for name in WINDOWS_V2_SUPPORT:
+                self.assertEqual(package.read(name), (ROOT / name).read_bytes())
+            for name in (set(LINUX_CORE_SUPPORT) - set(WINDOWS_V2_SUPPORT)) | {'scripts/windows_tun_compat.py'}:
+                self.assertNotIn(name, package.namelist())
+
+    def test_windows_v2_rejects_mixed_and_partial_markers(self):
+        for deps, tags, error in (
+            (WINDOWS_V2, TAGS, 'Windows process owner'),
+            (b'', V2_TAGS, 'Windows process owner'),
+            (WINDOWS_V2.replace(b'owner2', b'owner20'), V2_TAGS, 'Windows process owner'),
+            (WINDOWS_V2.replace(b'v0.7.13', b'v0.7.12'), V2_TAGS, 'Windows process owner'),
+            (WINDOWS_V2.replace(b'(devel)', b'v2'), V2_TAGS, 'Windows process owner'),
+            (WINDOWS_V2 * 2, V2_TAGS, 'Windows process owner'),
+            (WINDOWS_V2 + UDP_LEASE, V2_TAGS, 'UDP session ownership'),
+            (WINDOWS_V2 + b'=>\t./velum-wfp-lab-tun\t(devel)\t\n', V2_TAGS, 'WFP lab'),
+            (WINDOWS_V2 + b'=>\t./velum-win-udp2\t(devel)\t\n', V2_TAGS, 'Windows UDP lab'),
+            (WINDOWS_V2, V2_TAGS + b',velum_owner_lab', 'tags'),
+            (WINDOWS_V2, V2_TAGS + b'\n' + TAGS + b',velum_udp_lab', 'tags'),
+            (WINDOWS_V2, V2_TAGS + b'0', 'tags'),
+            (WINDOWS_V2 + FD, V2_TAGS, 'FD adapter'),
+        ):
+            with self.subTest(deps=deps, tags=tags):
+                (self.bin / 'sing-box.exe').write_bytes(PE + CORE + deps + tags + b'\n')
+                self.build('windows', error)
+        linux = self.bin / 'sing-box'
+        linux.write_bytes(linux.read_bytes() + b'\n' + WINDOWS_V2)
+        self.build('linux', 'Windows process owner')
+        self.assertEqual(list(self.output.iterdir()), [])
 
     def test_missing_input_preserves_previous_archive(self):
         output = self.build('linux')
