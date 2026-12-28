@@ -1482,6 +1482,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   }
 
   String _failureReason(String error) {
+    if (error == VelumClient.profileFileTooLargeMessage) {
+      return VelumClient.profileFileTooLargeMessage;
+    }
     final shorter = DeclinedReply.change(error);
     if (shorter != null) {
       return 'Серверов в новом ответе меньше (${shorter.after} вместо ${shorter.before}). Проверьте ответ подписки.';

@@ -131,6 +131,9 @@ class SubscriptionCheck {
 }
 
 class VelumClient extends ChangeNotifier {
+  static const profileFileTooLargeMessage =
+      'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.';
+
   VelumClient({
     Directory? directory,
     Uri? apiBase,
@@ -2697,9 +2700,7 @@ class VelumClient extends ChangeNotifier {
     try {
       final bytes = utf8.encode(jsonEncode(document ?? _document()));
       if (bytes.length > 4 * maxImportBytes) {
-        throw const FormatException(
-          'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.',
-        );
+        throw const FormatException(profileFileTooLargeMessage);
       }
       await _privateWrite(tmp, bytes);
       if (current != null && (_closing || !current())) return false;

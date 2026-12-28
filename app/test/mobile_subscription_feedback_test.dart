@@ -219,6 +219,14 @@ void main() {
       ),
     );
     for (final (error, reason) in [
+      (
+        VelumClient.profileFileTooLargeMessage,
+        VelumClient.profileFileTooLargeMessage,
+      ),
+      (
+        '${VelumClient.profileFileTooLargeMessage} https://private-host.invalid/private-key',
+        'Проверьте подключение и формат ответа.',
+      ),
       ('Сервер вернул пустой ответ подписки.', 'пустой ответ'),
       ('Сервер вернул неполный ответ подписки.', 'неполный ответ'),
       ('Подписка вернула HTTP 204.', 'HTTP 204'),
