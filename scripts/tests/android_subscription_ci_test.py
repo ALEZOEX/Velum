@@ -43,9 +43,25 @@ class SubscriptionDispatchTests(unittest.TestCase):
         script = ARCHIVE.read_text(encoding='utf-8')
         self.assertIn('avd-$scenario', guest)
         self.assertIn('avd-$scenario', script)
-        for scenario in ('retry', 'card', 'batch', 'live', 'geo'):
+        for scenario in ('retry', 'card', 'batch', 'live', 'geo', 'geo-auto'):
             self.assertIn('subscription-' + scenario, guest)
             self.assertIn('subscription-' + scenario, script)
+
+    def test_native_lab_trust_is_only_built_and_used_by_the_private_geo_guest(self):
+        workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
+        build, guest = workflow.split('\n  guest:\n')
+        for lab in ('build-android-geo-lab.py', '-overlay=', 'velum-geo-lab.pem'):
+            self.assertNotIn(lab, build)
+            self.assertEqual(guest.count(lab), 1)
+        stage = guest.split('python3 -IB scripts/build-android-geo-lab.py', 1)[0].rsplit('- name:', 1)[1]
+        self.assertIn("if: matrix.scenario == 'subscription-geo-auto'", stage)
+        self.assertIn('if [[ "$SCENARIO" == subscription-geo-auto ]]; then', guest)
+        self.assertIn('cp "$RUNNER_TEMP/geo-lab/$dir/libvelum.so"', guest)
+        self.assertIn('unzip -p dist/velum-android-debug.apk', guest)
+        script = ARCHIVE.read_text(encoding='utf-8')
+        self.assertIn('subscription-geo-auto)\n            python3 -uIB scripts/test-android-geo-auto.py', script)
+        self.assertIn('subscription-geo)\n            python3 -uIB scripts/test-android-geo-retry.py', script)
+        self.assertIn('ip -4 route add local 198.51.100.27/32 dev lo', script.split('mount --make-rprivate /')[1])
 
     def test_guest_display_is_software_only_and_created_after_isolation(self):
         body = ARCHIVE.read_text(encoding='utf-8')
@@ -62,7 +78,7 @@ class SubscriptionDispatchTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
         guest = workflow.split('\n  guest:\n')[1]
         selection = guest.split("inputs.scenario == 'subscriptions' && '", 1)[1].split("'", 1)[0]
-        scenarios = ['subscription-' + s for s in ('retry', 'card', 'batch', 'live', 'geo')]
+        scenarios = ['subscription-' + s for s in ('retry', 'card', 'batch', 'live', 'geo', 'geo-auto')]
         self.assertCountEqual(json.loads(selection), scenarios)
         self.assertIn('fail-fast: false', guest)
         self.assertIn('VELUM_AVD_SCENARIO: ${{ matrix.scenario }}', guest)

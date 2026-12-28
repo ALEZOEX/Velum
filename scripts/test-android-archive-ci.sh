@@ -38,7 +38,7 @@ case "$scenario" in
     signed-upgrade|signed-expanded|signed-lockdown) ;;
     signed-geo) test -s "$RUNNER_TEMP/geo-export/velum-geo-bundle.json" ;;
     signed-xhttp) test -x bin/sing-box; test -x bin/xray ;;
-    subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo)
+    subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo|subscription-geo-auto)
         test -f "$RUNNER_TEMP/subscription-lab.apk"
         if [[ "$scenario" == subscription-live ]]; then
             test -x bin/sing-box; test -x bin/xray
@@ -96,7 +96,7 @@ if [[ "$SCENARIO" == subscription-* || "$SCENARIO" == signed-* ]]; then
     glxinfo -B >"$LAB/glx.log" 2>&1
     grep 'OpenGL renderer string: llvmpipe' "$LAB/glx.log"
     graphics=(-gpu host)
-    if [[ "$SCENARIO" == subscription-geo ]]; then
+    if [[ "$SCENARIO" == subscription-geo || "$SCENARIO" == subscription-geo-auto ]]; then
         # A local route, never an additional interface address. The isolation
         # check still requires the original, exact set of loopback addresses.
         ip -4 route add local 198.51.100.27/32 dev lo
@@ -228,6 +228,10 @@ while "WIFI" not in prep["guard"]():
             ;;
         subscription-geo)
             python3 -uIB scripts/test-android-geo-retry.py "${args[@]}" --hosted \
+                --catalog .velum-geo-source/geo
+            ;;
+        subscription-geo-auto)
+            python3 -uIB scripts/test-android-geo-auto.py "${args[@]}" --hosted \
                 --catalog .velum-geo-source/geo
             ;;
         subscription-live)
