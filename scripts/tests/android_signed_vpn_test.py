@@ -104,8 +104,9 @@ class SignedVpnTest(unittest.TestCase):
         # frame where the subscription tile and VPN tab are also visible.
         home = screen('Настройки', 'VelumLab', 'Правила подписки', 'VPN', 'Серверы')
         top = screen('Настройки', 'Подключение', 'Правила подписки', 'VPN', 'Серверы')
+        blocked = screen('Настройки', 'VelumLab', 'Импортировано 1 из 1. Пропущено дублей 0.')
         dumps = Mock(side_effect=[
-            home, home, top, top, screen('VPN', 'Приложения VPN'),
+            blocked, screen('VelumLab'), home, home, top, top, screen('VPN', 'Приложения VPN'),
             screen('Сервер DNS', 'VPN'), screen('Сервер DNS'),
             screen('Сохранить', 'Отмена'), screen('Сохранить'), screen('VPN'),
         ])
@@ -118,10 +119,13 @@ class SignedVpnTest(unittest.TestCase):
             if command.startswith('input swipe'):
                 swipe_frames.append(dumps.call_count)
 
+        tap_frames = []
+        self.e.tap.side_effect = lambda node: tap_frames.append(dumps.call_count)
         self.e.shell.side_effect = capture
         with patch.object(lab, 'ui', wait), patch.dict(wait.__globals__, shell=dumps, time=clock):
             lab.configure_dns()
-        self.assertEqual(swipe_frames, [3])
+        self.assertEqual(tap_frames[0], 3)
+        self.assertEqual(swipe_frames, [5])
         self.e.shell.assert_any_call('input swipe 90 450 90 200 500')
         self.e.control.assert_called_with('Сервер DNS', '192.0.2.53')
 

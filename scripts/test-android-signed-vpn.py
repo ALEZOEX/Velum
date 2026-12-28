@@ -32,7 +32,10 @@ DNS = '192.0.2.53'
 def configure_dns():
     # The release defaults to DoH. A numeric DNS setting selects UDP on
     # port 53, which the local SOCKS fixture answers for test names only.
-    tap(ui('Настройки', NAME, unique=True))
+    # The import SnackBar can intercept taps on an already visible tab.
+    print('STEP open Settings for VPN DNS', flush=True)
+    tap(ui('Настройки', NAME, unique=True,
+           absent=('Импортировано 1 из 1. Пропущено дублей 0.',)))
 
     def scroll(x, y):
         shell(f'input swipe {x} {3*y//4} {x} {y//3} 500')
@@ -48,7 +51,9 @@ def configure_dns():
         scroll(*LAB['control_center'](nodes[labels.index('VPN')]))
         return True
 
+    print('STEP verify VPN app picker in Settings', flush=True)
     tab = ui('VPN', 'Приложения VPN', unique=True, on_missing=reveal_apps)
+    print('STEP find DNS editor', flush=True)
     x, y = LAB['control_center'](tab)
     for _ in range(6):
         # The scrollable body precedes the fixed navigation bar.
@@ -61,6 +66,7 @@ def configure_dns():
     require(SUB['control']().get('focused') == 'true', 'DNS editor has no focus')
     shell('input keyevent MOVE_END' + ' DEL' * 32 + f' && input text {DNS}')
     require(SUB['control']().get('text') == DNS, 'Unexpected DNS input')
+    print('STEP save and verify DNS', flush=True)
     tap(ui('Сохранить', unique=True))
     SUB['control']('Сервер DNS', DNS)
     tap(ui('VPN', unique=True))
@@ -68,8 +74,10 @@ def configure_dns():
 
 def exercise(snapshot, traffic, *, data=b'socks5://10.0.2.2:19080#VelumLab',
              preview='Ссылки · новых профилей — 1 из 1'):
+    print('STEP launch signed VPN app', flush=True)
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
+    print('STEP import VPN fixture', flush=True)
     SUB['import_file'](data=data, first=NAME, preview=preview)
     exercise_imported(snapshot, traffic)
 
@@ -77,20 +85,26 @@ def exercise(snapshot, traffic, *, data=b'socks5://10.0.2.2:19080#VelumLab',
 def exercise_imported(snapshot, traffic):
     configure_dns()
     UPGRADE['guard'](installed=True)
+    print('STEP connect VPN', flush=True)
     tap(ui('Подключить VPN', NAME, unique=True))
     system, confirm = PREP['system_ui'], PREP['confirm']
+    print('STEP confirm VPN consent', flush=True)
     confirm(system('com.android.vpndialogs', 'Connection request', 'CANCEL',
                    resource='android:id/button1'), 'OK')
+    print('STEP confirm notifications', flush=True)
     confirm(system('com.android.permissioncontroller', 'Allow Velum to send you notifications?',
                    resource=':id/permission_allow_button'), 'Allow')
+    print('STEP verify active VPN', flush=True)
     LAB['active'](NAME)
     try:
         identity, before = ROUTES['connection']()
+        print('STEP verify VPN traffic', flush=True)
         traffic(snapshot)
         current, after = ROUTES['connection']()
         require(current == identity and all(a > b for a, b in zip(after, before, strict=True)),
                 'VPN changed or TUN counters did not advance in both directions')
     finally:
+        print('STEP disconnect VPN', flush=True)
         tap(ui('Отключить VPN', NAME, unique=True))
         ui('VPN выключен', 'Подключить VPN')
         LAB['expect_tunnels'](0)

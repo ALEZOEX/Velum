@@ -221,7 +221,7 @@ def label(node):
 
 
 def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, unique=False,
-            alternative_targets=(), on_missing=None):
+            alternative_targets=(), on_missing=None, absent=()):
     require(not alternative_targets or (len(labels) == 1 and resource is None),
             'Alternative UI targets require a single primary label')
     deadline = time.monotonic() + timeout
@@ -242,7 +242,7 @@ def wait_ui(*labels, resource=None, system=False, timeout=30, package=None, uniq
         found = [name in visible for name in labels]
         known = [name for name in UI_MARKERS if name in visible]
         observation = f'inScope={bool(nodes)} expected={found} known={known}'
-        if alternative_targets or all(found):
+        if (alternative_targets or all(found)) and visible.isdisjoint(absent):
             matches = [node for node in nodes if (
                 node.get('resource-id', '').endswith(resource) if resource
                 else label(node) in (labels[0], *alternative_targets))]
