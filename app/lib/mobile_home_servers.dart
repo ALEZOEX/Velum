@@ -78,7 +78,9 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
       if (index == selected) continue;
       (row.favorite ? group.favorites : group.others).add(index);
     }
-    collapsed.removeWhere((id) => !bySource.containsKey(id));
+    // A group reduced to just the selected tile loses its toggle. Show
+    // newly added servers when the next refresh repopulates it.
+    collapsed.removeWhere((id) => (bySource[id]?.size ?? 0) == 0);
     if (groups.isEmpty || groups.first.id != current) collapsed.remove(current);
     groups = bySource.values.toList(growable: false);
     _indexRows();
