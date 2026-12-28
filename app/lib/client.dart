@@ -954,6 +954,7 @@ class VelumClient extends ChangeNotifier {
   Future<void>? _shutdownFuture;
   _ExitSnapshot? _exitSnapshot;
   bool _exitDaemonFinished = false;
+  LinuxConsole? _exitConsole;
   Future<void> _proxyWork = Future<void>.value();
   Future<void> _connectionWork = Future<void>.value();
   final Set<HttpClient> _httpClients = {};
@@ -4536,15 +4537,17 @@ class VelumClient extends ChangeNotifier {
       !_disposed &&
       !_consoleChanging &&
       !_selecting &&
-      !protectionMayBeActive &&
-      serviceMode == 'console' &&
-      (state == 'disconnected' || state == 'error');
+      ((_linuxConsole!.stopping && !busy) ||
+          (!protectionMayBeActive &&
+              serviceMode == 'console' &&
+              (state == 'disconnected' || state == 'error')));
 
   Future<void> changeLinuxConsole({required bool start}) {
     if (_consoleChanging) return _connectionWork;
     if (!(start ? canStartLinuxConsole : canStopLinuxConsole)) {
       return Future<void>.value();
     }
+    final retryStop = !start && _linuxConsole!.stopping;
     _consoleChanging = true;
     final revision = ++_connectionRevision;
     _daemonRevision++;
@@ -4559,6 +4562,9 @@ class VelumClient extends ChangeNotifier {
               return;
             }
             await _startBundledConsole();
+          } else if (retryStop) {
+            // The listener may be gone or already belong to another daemon.
+            await _linuxConsole!.stop();
           } else {
             final current = await _request('status');
             if (_closing) return;
@@ -4864,6 +4870,7 @@ class VelumClient extends ChangeNotifier {
     _shutdownFuture = null;
     _vpnRequested = snapshot.vpnRequested;
     _exitSnapshot = null;
+    _exitConsole = null;
     _exitDaemonFinished = false;
     _lastProxyAttempt = null;
     if (_initialization != null) _startTimers();
@@ -4889,17 +4896,8 @@ class VelumClient extends ChangeNotifier {
     // Keep an idle owned process alive through a cancelled exit as well.
     // Closing its private input ends only this process, even if a service
     // has since replaced it on the public loopback port.
-    if (ownsLinuxConsole) {
-      try {
-        await _linuxConsole!.stop();
-      } catch (_) {
-        if (!force) {
-          throw const FormatException(
-            'Локальный процесс Velum не подтвердил завершение.',
-          );
-        }
-      }
-      _exitDaemonFinished = true;
+    if (_rememberExitConsole() != null) {
+      await _stopExitConsole(force: force);
       return;
     }
     if (!(_exitSnapshot?.protectionExpected ?? false) || managedByService) {
@@ -4937,9 +4935,40 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
+  // Pin the owner before draining work. An exit notification can arrive
+  // during cleanup or between a stop timeout and the user's retry.
+  LinuxConsole? _rememberExitConsole() {
+    final console = _linuxConsole;
+    if (console != null && (console.active || console.exitFailed)) {
+      _exitConsole ??= console;
+    }
+    return _exitConsole;
+  }
+
+  Future<void> _stopExitConsole({required bool force}) async {
+    if (_exitDaemonFinished) return;
+    final console = _exitConsole!;
+    try {
+      if (console.active || console.exitFailed) await console.stop();
+    } on FormatException {
+      if (!force) rethrow;
+    } catch (_) {
+      if (!force) {
+        throw const FormatException(
+          'Локальный процесс Velum не подтвердил завершение.',
+        );
+      }
+    }
+    _exitDaemonFinished = true;
+  }
+
   /// Orderly GUI exit awaits pending writes and restores only owned settings.
-  Future<void> shutdown({bool disconnectConsole = false}) =>
-      _shutdownFuture ??= _shutdown(disconnectConsole);
+  Future<void> shutdown({bool disconnectConsole = false}) {
+    final local = _rememberExitConsole() != null;
+    final work = _shutdownFuture ??= _shutdown(disconnectConsole && !local);
+    if (!disconnectConsole || !local) return work;
+    return work.then((_) => _stopExitConsole(force: false));
+  }
 
   Future<void> _shutdown(bool disconnectConsole) async {
     _cancelCurrentCheck();

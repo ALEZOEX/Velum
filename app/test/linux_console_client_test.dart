@@ -17,6 +17,10 @@ const _idle = <String, dynamic>{
 class _Console implements LinuxConsole {
   @override
   bool active = false;
+  @override
+  bool stopping = false;
+  @override
+  bool exitFailed = false;
   final starting = Completer<void>();
   Completer<void>? release;
   int starts = 0;
@@ -26,16 +30,21 @@ class _Console implements LinuxConsole {
   Future<void> start({required String tokenFile}) async {
     starts++;
     active = true;
+    stopping = false;
+    exitFailed = false;
     if (!starting.isCompleted) starting.complete();
     await release?.future;
   }
 
   @override
   Future<void> stop() async {
+    if (exitFailed) throw const FormatException('nonzero exit');
     if (!active) fail('duplicate stop');
+    stopping = true;
     stops++;
     if (stopFails) throw const FormatException('stop failed');
     active = false;
+    stopping = false;
   }
 }
 
@@ -245,6 +254,69 @@ void main() {
       await client.finishExit();
       expect(console.active, isFalse);
       expect(requests, ['status', 'status']);
+    });
+
+    test('offline stop retry waits only for the owned child', () async {
+      prepare();
+      await client.changeLinuxConsole(start: true);
+      console.stopFails = true;
+      await client.changeLinuxConsole(start: false);
+      response = {..._idle, 'state': 'offline'};
+      await client.refresh();
+      expect(client.canStopLinuxConsole, isTrue);
+      console.stopFails = false;
+      requests.clear();
+      await client.changeLinuxConsole(start: false);
+      expect(requests, isEmpty);
+      expect(console.stops, 2);
+      expect(console.active, isFalse);
+    });
+
+    test('retry after late exit leaves the new port owner alone', () async {
+      prepare();
+      await client.changeLinuxConsole(start: true);
+      response = {..._idle, 'state': 'running', 'mode': 'proxy'};
+      await client.refresh();
+      await client.prepareForExit();
+      console.stopFails = true;
+      await expectLater(client.finishExit(), throwsFormatException);
+      console.active = false;
+      requests.clear();
+      await client.prepareForExit(retry: true);
+      await client.finishExit();
+      expect(requests, isEmpty);
+      expect(console.stops, 1);
+    });
+
+    test('late nonzero exit requires an explicit forced exit', () async {
+      prepare();
+      await client.changeLinuxConsole(start: true);
+      await client.prepareForExit();
+      console.active = false;
+      console.exitFailed = true;
+      await expectLater(client.finishExit(), throwsFormatException);
+      await client.prepareForExit(retry: true);
+      await expectLater(client.finishExit(), throwsFormatException);
+      await client.finishExit(force: true);
+      await client.finishExit();
+      expect(requests, ['status']);
+    });
+
+    test('direct shutdown stops only the owned child on retry', () async {
+      prepare();
+      await client.changeLinuxConsole(start: true);
+      response = {..._idle, 'state': 'running', 'mode': 'proxy'};
+      await client.refresh();
+      requests.clear();
+      console.stopFails = true;
+      await expectLater(
+        client.shutdown(disconnectConsole: true),
+        throwsFormatException,
+      );
+      console.stopFails = false;
+      await client.shutdown(disconnectConsole: true);
+      expect(console.stops, 2);
+      expect(requests, isEmpty);
     });
 
     test('shutdown during spawn joins the child before exit', () async {
