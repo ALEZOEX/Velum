@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the release core on a disposable hosted VM, without Velum's full routes."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import ipaddress
 import json
@@ -33,14 +34,20 @@ def config(relay, keys, ports):
     for (source, target), (peer, _, _, bits), pair in zip(LINKS, wg.HOSTS, ports, strict=True):
         for proto, origin in zip(('tcp', 'udp'), pair, strict=True):
             require(1024 <= origin <= 65535, 'Unexpected origin port')
-            # Only the userspace WireGuard stack sees the translated peer.
-            rules.append({'inbound': 'probe', 'network': proto, 'source_ip_cidr': [f'{source}/{bits}'],
-                          'ip_cidr': [f'{target}/{bits}'], 'port': runtime.TEST_PORT,
-                          'action': 'route', 'outbound': 'wg', 'override_address': peer,
-                          'override_port': origin, 'udp_connect': proto == 'udp'})
+            rule = {'inbound': 'probe', 'network': proto, 'source_ip_cidr': [f'{source}/{bits}'],
+                    'ip_cidr': [f'{target}/{bits}'], 'port': runtime.TEST_PORT,
+                    'action': 'route', 'outbound': 'wg', 'override_address': peer,
+                    'override_port': origin, 'udp_connect': proto == 'udp'}
+            # Same on-link destination and loopback witness for both images.
+            # Missing process attribution must hit reject, never a fallback.
+            if source == runtime.LOCAL:
+                rules.append(dict(rule, process_name=['pythonw.exe'], outbound='direct', override_address=wg.LOCAL))
+                rule['process_name'] = ['python.exe']
+            rules.append(rule)
     return {
         'log': {'disabled': True},
         'inbounds': [inbound],
+        'outbounds': [{'type': 'direct', 'tag': 'direct'}],
         'endpoints': [{
             'type': 'wireguard', 'tag': 'wg', 'system': False, 'private_key': private,
             'address': [f'{client}/{bits}' for _, client, _, bits in wg.HOSTS],
@@ -51,9 +58,10 @@ def config(relay, keys, ports):
     }
 
 
-def check_owners(core, child, lab, proto, source, origin):
+def check_owners(core, child, lab, proto, source, origin, *, direct=False):
     # Check live Popen handles on both sides of the OS query. Require both
-    # endpoints of the outer path and the peer's socket at the nonce witness.
+    # endpoints of the outer path. At the same loopback witness, only the
+    # local core may deliver direct traffic and only the peer may deliver WG.
     require(child.poll() is None and lab.server.poll() is None, 'Engine exited before inspection')
     host, client_port = lab.front.getpeername()
     require(host == wg.LOCAL and source[0] == origin.getsockname()[0], 'Nonlocal WireGuard flow')
@@ -79,9 +87,85 @@ def check_owners(core, child, lab, proto, source, origin):
     require(len(processes) == 2 and {p['pid'] for p in processes} == {child.pid, lab.server.pid}
             and all(p['parent'] == os.getpid() and Path(p['path']) == core for p in processes),
             'Unexpected core image or parent process')
+    expected = child.pid if direct else lab.server.pid
     require(state['listeners'] == [] and set(state['client']) == {child.pid}
-            and set(state['server']) == set(state['source']) == {lab.server.pid},
-            'Unexpected TCP listener or WireGuard socket owner')
+            and set(state['server']) == {lab.server.pid} and set(state['source']) == {expected},
+            f'Unexpected listener or socket owner on {"direct" if direct else "WireGuard"} {proto} path')
+
+
+def check_sender(proto, port, image, sender=None):
+    pid = sender.pid if sender else os.getpid()
+    require(1024 <= port <= 65535 and (not sender or sender.poll() is None), 'Invalid application socket')
+    query = ('Get-NetUDPEndpoint' if proto == 'udp' else
+             f'Get-NetTCPConnection -State Established -RemoteAddress {runtime.PEER} -RemotePort {runtime.TEST_PORT}')
+    state = runtime.powershell(f"""
+        $app = Get-CimInstance Win32_Process -Filter "ProcessId={pid}"
+        @{{
+          path = $app.ExecutablePath
+          parent = [int]$app.ParentProcessId
+          owners = @({query} -LocalAddress {runtime.LOCAL} -LocalPort {port} |
+            ForEach-Object {{ [int]$_.OwningProcess }})
+        }} | ConvertTo-Json -Compress
+    """)
+    require(state['owners'] == [pid] and Path(state['path']) == image and
+            (not sender or (state['parent'] == os.getpid() and sender.poll() is None)),
+            f'Unexpected {proto} application socket or image for {image.name}')
+
+
+# pythonw has no console. Prefix the nonce with the actual bound port and
+# signal successful receipt of the independent reply via the exit status.
+DIRECT_CLIENT = f"""
+import socket, struct, sys
+proto, index, request, reply = sys.argv[1:]
+tcp = proto == 'tcp'
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as client:
+    client.settimeout(75)
+    client.setsockopt(socket.IPPROTO_IP, 31, struct.pack('!I', int(index)))
+    client.bind(('{runtime.LOCAL}', 0))
+    client.connect(('{runtime.PEER}', {runtime.TEST_PORT}))
+    payload = struct.pack('!H', client.getsockname()[1]) + bytes.fromhex(request)
+    if tcp:
+        client.sendall(payload)
+        with client.makefile('rb') as response:
+            data = response.read(64)
+    else:
+        if client.send(payload) != len(payload):
+            sys.exit(2)
+        data = client.recv(1024)
+    sys.exit(0 if data == bytes.fromhex(reply) else 3)
+"""
+
+
+def direct_exchange(core, child, lab, index, proto, origin, proxy_port):
+    image = Path(sys.executable).with_name('pythonw.exe')
+    request, reply = secrets.token_bytes(64), secrets.token_bytes(64)
+    args = [image, '-IB', '-c', DIRECT_CLIENT, proto, str(index), request.hex(), reply.hex()]
+    with subprocess.Popen(args, cwd=core.parent) as sender:
+        try:
+            with ExitStack() as stack:
+                if proto == 'tcp':
+                    conn, source = origin.accept()
+                    stack.enter_context(conn)
+                    conn.settimeout(wg.TIMEOUT)
+                    data = wg.read_exact(conn, len(request) + 2)
+                else:
+                    data, source = origin.recvfrom(1024)
+                require(data[2:] == request, f'Direct {proto} origin mismatch')
+                port, = struct.unpack('!H', data[:2])
+                require(port != proxy_port, 'Application source port reused')
+                check_sender(proto, port, image, sender)
+                check_owners(core, child, lab, proto, source, origin, direct=True)
+                if proto == 'tcp':
+                    conn.sendall(reply)
+                else:
+                    require(origin.sendto(reply, source) == len(reply), 'Short direct UDP reply')
+            require(sender.wait(timeout=wg.TIMEOUT) == 0, f'Direct {proto} reply mismatch')
+        except TimeoutError as error:
+            raise RuntimeError(f'No direct {proto} challenge from pythonw.exe (exit={sender.poll()})') from error
+        finally:
+            if sender.poll() is None:
+                sender.kill()
+                sender.wait(timeout=10)
 
 
 def exchange(core, child, lab, index, link, proto, origin):
@@ -98,6 +182,9 @@ def exchange(core, child, lab, index, link, proto, origin):
                           struct.pack('=I' if ipv6 else '!I', index))
         client.bind((local, 0))
         client.connect((target, runtime.TEST_PORT))
+        if not ipv6:
+            proxy_port = client.getsockname()[1]
+            check_sender(proto, proxy_port, Path(sys.executable))
         if proto == 'tcp':
             client.sendall(request)
             conn, source = origin.accept()
@@ -114,9 +201,14 @@ def exchange(core, child, lab, index, link, proto, origin):
             check_owners(core, child, lab, proto, source, origin)
             require(origin.sendto(reply, source) == len(reply), 'Short UDP reply')
             require(client.recv(1024) == reply, f'{case} reply mismatch')
-    require(lab.initiation and lab.response and lab.data_sent > sent and lab.data_received > received,
-            f'Missing WireGuard handshake or bidirectional transport data for {case}')
-    return {'flow': case, 'sent': lab.data_sent - sent, 'received': lab.data_received - received}
+        require(lab.initiation and lab.response and lab.data_sent > sent and lab.data_received > received,
+                f'Missing WireGuard handshake or bidirectional transport data for {case}')
+        receipt = {'flow': case, 'sent': lab.data_sent - sent, 'received': lab.data_received - received}
+        if not ipv6:
+            # Keep the first socket bound so the second cannot reuse a UDP mapping.
+            direct_exchange(core, child, lab, index, proto, origin, proxy_port)
+            receipt.update(destination=f'{target}:{runtime.TEST_PORT}', direct='pythonw.exe', wireguard='python.exe')
+        return receipt
 
 
 def check_host():
@@ -132,6 +224,10 @@ def check_host():
         ($os.Caption -match 'Windows Server 2025' -and !$rules) | ConvertTo-Json
     """)
     require(clean is True, 'Expected Windows Server 2025 without sing-box firewall exceptions')
+    image = Path(sys.executable)
+    sibling = image.with_name('pythonw.exe')
+    require(image.name == 'python.exe' and sibling.is_file() and sibling.resolve() == sibling
+            and not sibling.samefile(image), 'Process split requires distinct python.exe and pythonw.exe')
 
 
 def exercise(core, directory, before):

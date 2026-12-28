@@ -56,7 +56,7 @@ class WireGuardTunTest(unittest.TestCase):
         ports = [(10001, 10002), (10003, 10004)]
         settings = probe.config((wg.LOCAL, 18000), ('private', 'public'), ports)
         self.assertNotIn('dns', settings)
-        self.assertNotIn('outbounds', settings)
+        self.assertEqual(settings['outbounds'], [dict(type='direct', tag='direct')])
         inbound, = settings['inbounds']
         self.assertEqual(inbound, dict(type='tun', tag='probe', interface_name='Velum-CI',
                                        address=['192.0.2.1/30', '2001:db8:19::1/126'], stack='gvisor',
@@ -67,7 +67,12 @@ class WireGuardTunTest(unittest.TestCase):
                                                   allowed_ips=['192.0.2.1/32', '2001:db8:18::1/128'])])
         self.assertEqual(settings['route']['final'], 'wg')
         rules = settings['route']['rules']
-        self.assertEqual(len(rules), 5)
+        self.assertEqual(len(rules), 7)
+        for direct, proxy in ((rules[0], rules[1]), (rules[2], rules[3])):
+            self.assertEqual(proxy['process_name'], ['python.exe'])
+            self.assertEqual(direct, dict(proxy, process_name=['pythonw.exe'], outbound='direct',
+                                          override_address='127.0.0.1'))
+        rules = [rules[1], rules[3], *rules[4:]]
         self.assertEqual(rules[-1], {'action': 'reject'})
         for i, rule in enumerate(rules[:-1]):
             self.assertEqual(rule['network'], ('tcp', 'udp')[i % 2])
@@ -91,12 +96,56 @@ class WireGuardTunTest(unittest.TestCase):
         with patch.object(runtime, 'powershell', return_value=state) as ps:
             args = (core, child, lab, 'tcp', (wg.LOCAL, 12348), origin)
             probe.check_owners(*args)
+            with self.assertRaises(RuntimeError):
+                probe.check_owners(*args, direct=True)
+            ps.return_value = dict(state, source=[1])
+            probe.check_owners(*args, direct=True)
             for change in (dict(listeners=None), dict(listeners=[53]), dict(client=[1, 2]), dict(server=[]), dict(source=[1]),
                            dict(processes=processes[:1]), dict(processes=[processes[0], dict(processes[1], parent=0)]),
                            dict(processes=[dict(processes[0], path='other/sing-box.exe'), processes[1]])):
                 ps.return_value = dict(state, **change)
                 with self.subTest(change=change), self.assertRaises(RuntimeError):
                     probe.check_owners(*args)
+
+    def test_direct_process_must_own_socket_and_remain_alive(self):
+        image = Path('runtime/pythonw.exe')
+        sender = Mock(pid=3, poll=lambda: None)
+        state = dict(owners=[3], path=str(image), parent=os.getpid())
+        with patch.object(runtime, 'powershell', return_value=state) as ps:
+            for proto in ('tcp', 'udp'):
+                ps.return_value = state
+                probe.check_sender(proto, 30001, image, sender)
+                for change in (dict(owners=[]), dict(owners=[3, 5]), dict(owners=[4]),
+                               dict(path='runtime/python.exe'), dict(parent=0)):
+                    ps.return_value = dict(state, **change)
+                    with self.subTest(change=change), self.assertRaises(RuntimeError):
+                        probe.check_sender(proto, 30001, image, sender)
+            sender.poll = Mock(side_effect=[None, 1])
+            ps.return_value = state
+            with self.assertRaises(RuntimeError):
+                probe.check_sender('udp', 30001, image, sender)
+
+    def test_direct_datagram_requires_new_port_and_fresh_roundtrip(self):
+        compile(probe.DIRECT_CLIENT, '<direct-client>', 'exec')
+        for port, data, status in ((30002, b'new', 0), (30001, b'new', 0),
+                                   (30002, b'old', 0), (30002, b'new', 3)):
+            with self.subTest(port=port, data=data, status=status), \
+                    patch.object(probe.subprocess, 'Popen') as launch, patch.object(probe, 'check_sender'), \
+                    patch.object(probe, 'check_owners') as owners, \
+                    patch.object(probe.secrets, 'token_bytes', side_effect=[b'new', b'reply']):
+                origin, source = Mock(), (wg.LOCAL, 30100)
+                origin.recvfrom.return_value = (struct.pack('!H', port) + data, source)
+                origin.sendto.return_value = 5
+                sender = launch.return_value.__enter__.return_value
+                sender.wait.return_value = status
+                args = (Path('sing-box.exe'), Mock(), Mock(), 17, 'udp', origin, 30001)
+                if port == 30001 or data != b'new' or status:
+                    with self.assertRaises(RuntimeError):
+                        probe.direct_exchange(*args)
+                else:
+                    probe.direct_exchange(*args)
+                    owners.assert_called_once_with(*args[:3], 'udp', source, origin, direct=True)
+                    origin.sendto.assert_called_once_with(b'reply', source)
 
     def test_udp_pinned_interface_and_fresh_bidirectional_data_required(self):
         for i, link in enumerate(probe.LINKS):
@@ -115,7 +164,8 @@ class WireGuardTunTest(unittest.TestCase):
                     return len(reply)
 
                 origin.sendto.side_effect = sendto
-                with patch.object(probe, 'check_owners'), patch.object(probe.socket, 'socket') as create, \
+                with patch.object(probe, 'check_sender'), patch.object(probe, 'direct_exchange') as direct, \
+                        patch.object(probe, 'check_owners'), patch.object(probe.socket, 'socket') as create, \
                         patch.object(probe.secrets, 'token_bytes', side_effect=[b'request', b'reply']):
                     create.return_value.__enter__.return_value = client
                     args = ('core', Mock(), lab, 17, link, 'udp', origin)
@@ -124,7 +174,13 @@ class WireGuardTunTest(unittest.TestCase):
                             probe.exchange(*args)
                     else:
                         receipt = probe.exchange(*args)
-                        self.assertEqual(receipt, dict(flow=('udp4', 'udp6')[i], sent=1, received=1))
+                        expected = dict(flow=('udp4', 'udp6')[i], sent=1, received=1)
+                        if i == 0:
+                            direct.assert_called_once_with(*args[:4], 'udp', origin, client.getsockname()[1])
+                            expected.update(destination='192.0.2.2:18080', direct='pythonw.exe', wireguard='python.exe')
+                        else:
+                            direct.assert_not_called()
+                        self.assertEqual(receipt, expected)
                         client.setsockopt.assert_called_once_with(
                             (probe.socket.IPPROTO_IP, probe.socket.IPPROTO_IPV6)[i], 31,
                             struct.pack(('!I', '=I')[i], 17))
