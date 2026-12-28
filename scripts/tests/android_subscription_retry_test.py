@@ -21,9 +21,9 @@ def node(label, **attrs):
                             'bounds': '[10,100][80,150]', **attrs})
 
 
-def import_form(*, busy=True):
+def import_form(*, busy=False):
     # At 360x640 the preview heading has scrolled away, but the footer is pinned.
-    field = node('', text=lab.HTTPS['URL'], focused='true', focusable='true',
+    field = node('', text='' if busy else lab.HTTPS['URL'], focused='true', focusable='true',
                  bounds='[36,40][324,96]',
                  **{'class': 'android.view.View' if busy else 'android.widget.EditText'})
     return [field, node('Вставить'), node('Файл'), node('QR из файла'),
@@ -47,13 +47,15 @@ class RetryTests(unittest.TestCase):
             lab.run(SimpleNamespace(disposable=False))
 
     def test_secret_in_any_attribute_fails_without_echoing_it(self):
-        for value in (lab.CANARY, lab.HTTPS['URL'], 'VLESS://user', lab.PRIVATE[-1]):
+        for value, category in [(lab.CANARY, 'canary'), (lab.HTTPS['URL'], 'URL'),
+                                ('VLESS://user', 'payload'), (lab.PRIVATE[-1], 'UUID')]:
             with self.subTest(value=value):
-                screens = [[node('Loading', hint=value)], [node(lab.RETRY)]]
+                screens = [[node('Loading', hint=value + '?secret=credentials')], [node(lab.RETRY)]]
                 with patch.dict(lab.X, app_screens=lambda **kw: screens):
                     with self.assertRaises(Failure) as failure:
                         lab.screen(lab.RETRY)
-                    self.assertNotIn(value, str(failure.exception))
+                    self.assertEqual(str(failure.exception),
+                                     f'Private fixture data exposed in Android UI (result, hint, {category})')
 
     def test_only_the_submitted_field_is_expected_during_import(self):
         notice = [node(lab.RETRY), node(lab.REASON), node(lab.COUNTS),
@@ -66,8 +68,19 @@ class RetryTests(unittest.TestCase):
             with patch.dict(lab.X, app_screens=lambda **kw: [form]):
                 with self.assertRaisesRegex(Failure, 'Missing retry'):
                     lab.import_notice()
+                if not busy:
+                    with self.assertRaisesRegex(Failure, 'Private fixture'):
+                        lab.screen(lab.RETRY)
+
+    def test_submission_permanently_ends_the_url_exception(self):
+        leaked = import_form(busy=True)
+        leaked[0].set('text', lab.HTTPS['URL'])
+        editable = import_form()
+        mixed = editable + [node('Добавление...')]
+        for frames in ([leaked], [mixed], [import_form(busy=True), editable]):
+            with self.subTest(count=len(frames)), patch.dict(lab.X, app_screens=lambda **kw: frames):
                 with self.assertRaisesRegex(Failure, 'Private fixture'):
-                    lab.screen(lab.RETRY)
+                    lab.import_notice()
 
     def test_other_attributes_fields_and_partial_results_still_fail(self):
         url = lab.HTTPS['URL']
@@ -81,7 +94,8 @@ class RetryTests(unittest.TestCase):
                 with self.assertRaisesRegex(Failure, 'Private fixture') as error:
                     lab.import_notice()
                 self.assertNotIn(value, str(error.exception))
-        for index, key, value in [(0, 'focusable', 'false'), (1, 'content-desc', ''),
+        for index, key, value in [(0, 'focusable', 'false'), (0, 'enabled', 'false'),
+                                  (0, 'class', 'android.view.View'), (1, 'content-desc', ''),
                                   (6, 'content-desc', '')]:
             form = import_form()
             form[index].set(key, value)
