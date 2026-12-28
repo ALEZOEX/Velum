@@ -15,6 +15,17 @@ import windows_wireguard_tun as probe
 from windows_wireguard_tun import runtime, wg
 
 
+def owner_metadata(v2):
+    dependency = '\tdep\tgithub.com/sagernet/sing\tv0.7.13'
+    tags = '\tbuild\t-tags=with_gvisor,velum_owner_lab'
+    if v2:
+        dependency += '\n\t=>\t./velum-win-udp2\t(devel)\t\n'
+        tags += ',velum_udp_lab'
+    else:
+        dependency += '\th1:XNYgd8e3cxMULs/LLJspdn/deHrnPWyrrglNHeCUAYM='
+    return dependency + '\n' + tags + '\n'
+
+
 class WireGuardTunTest(unittest.TestCase):
     def test_outer_transport_counts_exclude_keepalives_and_invalid_handshakes(self):
         front = Mock(getsockname=lambda: (wg.LOCAL, 30100))
@@ -81,11 +92,33 @@ class WireGuardTunTest(unittest.TestCase):
                 probe.run(owner_lab=True)
             self.assertIn(r'*\sing-box*.exe', ps.call_args.args[0])
 
+    def test_owner_modes_require_matching_tags_and_dependency(self):
+        for reuse, legacy, mode in [('false', 'false', 'baseline'), ('true', 'true', 'legacy_cache'),
+                                    ('true', 'false', 'v2')]:
+            with self.subTest(mode=mode), patch.dict(os.environ, VELUM_OWNER_UDP_REUSE=reuse,
+                                                     VELUM_OWNER_LEGACY_CACHE=legacy):
+                metadata = owner_metadata(mode == 'v2')
+                self.assertEqual(probe.verify_owner_build(metadata), mode)
+                for invalid in (owner_metadata(mode != 'v2'), metadata.replace('v0.7.13', 'v0.7.130'),
+                                metadata.replace('velum_owner_lab', 'velum_owner_lab_fake'),
+                                metadata + metadata, metadata.replace('velum-win-udp2', 'other'),
+                                metadata.replace(',velum_udp_lab', ''), metadata.replace('(devel)', 'v1'),
+                                metadata.replace('velum_owner_lab', 'velum_owner_lab,velum_udp_lab'),
+                                metadata.replace('h1:', 'h2:'), metadata.replace('sing\t', 'sing-box\t')):
+                    if invalid != metadata:
+                        with self.assertRaises(RuntimeError):
+                            probe.verify_owner_build(invalid)
+        for reuse, legacy in [('false', 'true'), ('true', ''), ('', 'false'), ('True', 'false')]:
+            with patch.dict(os.environ, VELUM_OWNER_UDP_REUSE=reuse, VELUM_OWNER_LEGACY_CACHE=legacy), \
+                    self.assertRaisesRegex(RuntimeError, 'inputs'):
+                probe.verify_owner_build(owner_metadata(False))
+
     def test_lab_requires_tagged_image_and_writes_own_evidence_after_cleanup(self):
         digest = hashlib.sha256(b'lab').hexdigest()
         state = dict(routes=['3|0.0.0.0/0|10.0.0.1|20|10'], dns=['3|2|'], source=[], source6=[], adapter=[])
         with tempfile.TemporaryDirectory() as temp, patch.dict(
                 os.environ, RUNNER_TEMP=temp, VELUM_WG_SHA256=digest, VELUM_OWNER_SHA256='bad',
+                VELUM_OWNER_UDP_REUSE="false", VELUM_OWNER_LEGACY_CACHE="false",
                 GITHUB_SHA='commit', GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='2'), \
                 patch.object(probe, 'check_host') as host, patch.object(probe.subprocess, 'check_output') as version, \
                 patch.object(runtime, 'snapshot', return_value=state), patch.object(runtime, 'wait_for_baseline') as cleanup, \
@@ -103,7 +136,7 @@ class WireGuardTunTest(unittest.TestCase):
             version.assert_called_once_with(['go', 'version', '-m', core], text=True, timeout=10)
             exercise.assert_not_called()
             report = Path(temp) / 'velum-owner-lab.json'
-            version.side_effect = ['\tbuild\t-tags=with_gvisor,velum_owner_lab\n', '1.12.12'] * 3
+            version.side_effect = [owner_metadata(False), '1.12.12'] * 3
             cleanup.side_effect = [RuntimeError('dirty'), None]
             with self.assertRaisesRegex(RuntimeError, 'dirty'):
                 probe.run(owner_lab=True)
@@ -126,6 +159,7 @@ class WireGuardTunTest(unittest.TestCase):
             self.assertEqual([c.kwargs for c in exercise.call_args_list],
                              [dict(owner_lab=True), dict(owner_lab=True, selected=True)])
             evidence = json.loads(report.read_text())
+            self.assertEqual(evidence['owner_mode'], 'baseline')
             self.assertEqual(evidence['flows'], ['original'])
             self.assertEqual(evidence['selected_flows'], ['selected'])
             self.assertIn('owner lab core', json.loads(report.read_text())['scope'])

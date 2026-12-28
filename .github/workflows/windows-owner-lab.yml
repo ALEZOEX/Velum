@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       udp_reuse:
-        description: Check UDP port reuse across applications (experimental, may fail)
+        description: Check UDP port reuse with the v2 core by default
+        type: boolean
+        default: false
+      legacy_cache:
+        description: Use the legacy cache for comparison (requires udp_reuse)
         type: boolean
         default: false
 
@@ -20,6 +24,8 @@ jobs:
     env:
       CGO_ENABLED: '0'
       GOMAXPROCS: '2'
+      VELUM_OWNER_UDP_REUSE: ${{ toJSON(inputs.udp_reuse) }}
+      VELUM_OWNER_LEGACY_CACHE: ${{ toJSON(inputs.legacy_cache) }}
       VELUM_OWNER_VM: disposable-hosted
     defaults:
       run:
@@ -29,6 +35,9 @@ jobs:
         env:
           HOSTING: ${{ runner.environment }}
         run: |
+          if ($env:VELUM_OWNER_LEGACY_CACHE -ceq 'true' -and $env:VELUM_OWNER_UDP_REUSE -cne 'true') {
+            throw 'legacy_cache requires udp_reuse'
+          }
           $user = [System.Security.Principal.WindowsIdentity]::GetCurrent()
           $admin = [System.Security.Principal.WindowsPrincipal]::new($user)
           $model = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).Model
@@ -70,13 +79,15 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'velum-owner-lab'
           New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
           $core = Join-Path $dir 'sing-box-owner-lab.exe'
-          python -IB scripts/build-desktop-core.py --target windows --windows-owner-lab --output $core
+          $flags = @('--target', 'windows', '--windows-owner-lab', '--output', $core)
+          if ($env:VELUM_OWNER_UDP_REUSE -ceq 'true' -and $env:VELUM_OWNER_LEGACY_CACHE -ceq 'false') {
+            $flags += '--windows-udp-lease'
+          }
+          python -IB scripts/build-desktop-core.py @flags
           if ($LASTEXITCODE -ne 0) { throw 'Windows owner lab build failed' }
           $hash = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant()
           "VELUM_OWNER_SHA256=$hash" >> $env:GITHUB_ENV
       - name: Verify dual-stack application routing and WireGuard on Wintun
-        env:
-          VELUM_OWNER_UDP_REUSE: ${{ toJSON(inputs.udp_reuse) }}
         run: python -IB scripts/tests/windows_wireguard_tun.py --disposable-ci --windows-owner-lab
       - uses: actions/upload-artifact@v4
         with:

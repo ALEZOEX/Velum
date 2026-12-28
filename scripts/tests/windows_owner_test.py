@@ -33,23 +33,50 @@ class WindowsOwnerTest(unittest.TestCase):
                 self.assertEqual(failure.exception.code, 2)
                 env['verified_copy'].assert_not_called()
 
+    def test_udp_lease_requires_the_isolated_owner_image(self):
+        for args in (['--output', self.release], ['--output', self.lab], ['--wfp-lab', '--output', 'sing-box-wfp-lab.exe']):
+            argv = ['build', '--target', 'windows', '--windows-udp-lease', *args]
+            with self.subTest(args=args), mock.patch('sys.argv', argv), redirect_stderr(io.StringIO()), \
+                    mock.patch.dict(MAIN.__globals__, verified_copy=mock.Mock()) as env:
+                with self.assertRaises(SystemExit) as failure:
+                    MAIN()
+                self.assertEqual(failure.exception.code, 2)
+                env['verified_copy'].assert_not_called()
+
     def test_release_and_lab_are_separate(self):
-        for lab in (False, True):
+        for lab, lease in ((False, False), (True, False), (True, True)):
             output = self.lab if lab else self.release
             argv = ['build', '--target', 'windows', '--output', output]
             if lab:
                 argv.append('--windows-owner-lab')
+            if lease:
+                argv.append('--windows-udp-lease')
             adapter = mock.Mock()
             replace = mock.Mock()
-            with self.subTest(lab=lab), mock.patch('sys.argv', argv), mock.patch.dict(
+            windows = mock.Mock()
+            windows.name = 'nt'
+            with self.subTest(lab=lab, lease=lease), mock.patch('sys.argv', argv), mock.patch.dict(
                     MAIN.__globals__, verified_copy=mock.Mock(return_value=self.box), DNS=mock.MagicMock(),
-                    windows_owner_adapter=adapter, patched_module=replace), mock.patch('subprocess.run') as run, \
+                    windows_owner_adapter=adapter, patched_module=replace, os=windows,
+                    apply_udp_patch=mock.Mock()), mock.patch('shutil.copyfile') as copy, mock.patch('subprocess.run') as run, \
                     mock.patch('builtins.print'):
                 MAIN()
-                command, = run.call_args.args
+                commands = [call.args[0] for call in run.call_args_list]
+                self.assertEqual(len(commands), 2 if lease else 1)
+                if lease:
+                    self.assertEqual(commands[0][:2], ['go', 'test'])
+                    self.assertEqual(commands[0][-2:], ['^TestVelumWindowsOwnerUDP', './common/process'])
+                    self.assertTrue(run.call_args_list[0].kwargs['check'])
+                else:
+                    copy.assert_not_called()
+                command = commands[-1]
+                self.assertEqual(command[:2], ['go', 'build'])
                 self.assertEqual(command[command.index('-o') + 1], output)
                 tags = command[command.index('-tags') + 1]
-                self.assertEqual(tags, BUILD['TAGS'] + (',velum_owner_lab' if lab else ''))
+                expected = BUILD['TAGS'] + (',velum_owner_lab' if lab else '')
+                self.assertCountEqual(tags.split(','), expected.split(',') + (['velum_udp_lab'] if lease else []))
+                names = [c.args[3] for c in replace.call_args_list]
+                self.assertEqual(names.count('velum-win-udp2'), int(lease))
                 self.assertEqual(adapter.call_args_list, [mock.call(self.box)] if lab else [])
                 self.assertEqual('patch_windows_tun' in [c.args[-1] for c in replace.call_args_list], lab)
 
