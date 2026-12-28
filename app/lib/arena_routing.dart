@@ -999,7 +999,11 @@ class _ArenaRoutingState extends State<ArenaRouting> {
               ? 'Сервер совпадает, но правила могли измениться. Отключите VPN и проверьте настройки подписки.'
               : mismatch
               ? 'Правила выбранного сервера могут отличаться от действующих. Для смены профиля отключитесь.'
-              : 'Чтобы вернуть общий профиль, отключитесь и откройте правила в настройках подписки.',
+              : [
+                  if (source != null && !client.androidVpn)
+                    sourceTrafficNotice(source),
+                  'Чтобы вернуть общий профиль, отключитесь и откройте правила в настройках подписки.',
+                ].join('\n'),
         ),
         trailing: mismatch || source == null
             ? null
@@ -1085,7 +1089,11 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                     ? null
                     : () => showRoutePreview(context, client, profiles.active),
                 icon: const Icon(Icons.play_arrow_outlined),
-                label: const Text('Симуляция'),
+                label: Text(
+                  approvedSource != null && !client.androidVpn
+                      ? 'Симуляция общего профиля'
+                      : 'Симуляция',
+                ),
               ),
             OutlinedButton.icon(
               onPressed: () => Navigator.push(

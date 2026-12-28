@@ -13,6 +13,33 @@ const _labels = {
   SourceAppMode.only: 'Выбранные',
 };
 
+String sourceTrafficNotice(Subscription source) {
+  final apps = source.sourceApps;
+  final count = apps.processes.length;
+  final providerDirect =
+      source.approvedRouting?.rules.any((rule) => rule['action'] == 'direct') ==
+      true;
+  return switch (apps.mode) {
+    SourceAppMode.provider =>
+      providerDirect
+          ? 'По правилам подписки часть трафика может идти напрямую и раскрыть ваш IP.'
+          : 'В одобренных правилах подписки нет прямого выхода.',
+    SourceAppMode.direct => [
+      '«Напрямую» · выбрано приложений — $count. Их трафик идёт в обход VPN, если раньше не сработало правило подписки.',
+      if (providerDirect) 'В подписке есть и другие прямые правила.',
+      'Прямой выход может раскрыть ваш IP, в том числе через локальный прокси Velum.',
+    ].join(' '),
+    SourceAppMode.only =>
+      '«Выбранные» · через VPN только выбранные приложения ($count). После блокировок остальной трафик TCP и UDP идёт напрямую и может раскрыть ваш IP. $_onlyGuardNotice',
+  };
+}
+
+const _localProxyNotice =
+    'Правила действуют и для локального прокси Velum. Через него трафик тоже может идти напрямую.';
+
+const _onlyGuardNotice =
+    'Блокировка соединений неизвестных процессов действует только в TUN. Через локальный прокси такой трафик может выйти напрямую.';
+
 bool _desktop(VelumClient client) =>
     !client.androidVpn && (Platform.isWindows || Platform.isLinux);
 
@@ -65,7 +92,7 @@ class DesktopSourceApps extends StatelessWidget {
       subtitle: Text(
         [
           if (local)
-            '${_labels[apps.mode]} · ${apps.processes.length}'
+            sourceTrafficNotice(source)
           else
             'Обход · по одобренным правилам',
           if (local && client.settings['mode'] != 'tun')
@@ -194,7 +221,7 @@ class _EditorState extends State<_Editor> {
         else
           'Правило приложений встанет после последней блокировки (№ ${last + 1}). Любое совпадение раньше имеет приоритет.',
       ].join(' '),
-      SourceAppMode.only => 'Сначала действуют все блокировки подписки. Затем выбранные приложения идут через VPN, остальной TCP и UDP — напрямую. Другие правила подписки не применяются. Если процесс не определён, соединение блокируется.',
+      SourceAppMode.only => 'Сначала действуют все блокировки подписки. Затем выбранные приложения идут через VPN, остальной TCP и UDP — напрямую. Другие правила подписки не применяются.',
     };
   }
 
@@ -258,8 +285,11 @@ class _EditorState extends State<_Editor> {
                       const Text(
                         'Для игры выберите файл самого игрового процесса. Если система не определит процесс, сработают обычные правила подписки.',
                       ),
+                    const Text(_localProxyNotice),
+                    if (mode == SourceAppMode.only)
+                      const Text(_onlyGuardNotice),
                     const Text(
-                      'DNS перехватывается до правил. Выбор приложений действует в TUN и не распространяется на системный DNS и локальный прокси.',
+                      'DNS перехватывается до правил. Выбор приложений не управляет системным DNS.',
                     ),
                     Text(
                       client.usesWindowsService

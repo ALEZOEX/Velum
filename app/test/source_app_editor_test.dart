@@ -119,6 +119,9 @@ void main() {
     final client = await _open(tester);
     await _tap(tester, find.text('Напрямую'));
     expect(find.textContaining('№ 2'), findsOneWidget);
+    expect(find.textContaining('для локального прокси Velum'), findsOneWidget);
+    expect(find.textContaining('системным DNS'), findsOneWidget);
+    expect(find.textContaining('с точностью до регистра'), findsOneWidget);
     await _tap(tester, find.text('Выбрать файл'));
     expect(find.text('Client.exe'), findsOneWidget);
     expect(tester.widget<FilledButton>(_save).onPressed, isNull);
@@ -149,6 +152,14 @@ void main() {
       client.update();
       await tester.pumpAndSettle();
       await _tap(tester, only);
+      expect(find.textContaining('особенно для UDP'), findsOneWidget);
+      expect(find.textContaining('действует только в TUN'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'Через локальный прокси такой трафик может выйти напрямую',
+        ),
+        findsOneWidget,
+      );
       await _tap(tester, find.text('Выбрать файл'));
       await _tap(tester, find.byType(Checkbox));
       expect(tester.widget<FilledButton>(_save).onPressed, isNotNull);

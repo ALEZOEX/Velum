@@ -261,7 +261,12 @@ class _ReviewState extends State<_Review> {
     ),
   );
 
-  Widget summary(RouteProfile profile, String title, _GeoStatus geo) {
+  Widget summary(
+    RouteProfile profile,
+    String title,
+    _GeoStatus geo, {
+    bool withApps = false,
+  }) {
     final theme = Theme.of(context);
     final counts = <String, int>{};
     for (final row in profile.rules) {
@@ -296,7 +301,11 @@ class _ReviewState extends State<_Review> {
             ),
           TextButton(
             onPressed: saving ? null : () => rules(profile, title),
-            child: Text('Все правила · ${profile.rules.length}'),
+            child: Text(
+              withApps
+                  ? 'Итоговые правила · ${profile.rules.length}'
+                  : 'Все правила · ${profile.rules.length}',
+            ),
           ),
         ],
       ),
@@ -309,6 +318,11 @@ class _ReviewState extends State<_Review> {
     builder: (context, _) {
       final status = _RoutingStatus(client, source);
       final saved = source.approvedRouting;
+      final effective = !client.androidVpn &&
+              saved != null &&
+              source.sourceApps.mode != SourceAppMode.provider
+          ? effectiveSourceRouting(saved, source.sourceApps)
+          : null;
       final proposal = status.proposal;
       final loading = client.preparingSubscriptionGeo(source.id) || retrying;
       // The subscription queue does not install bases for the general profile.
@@ -360,6 +374,13 @@ class _ReviewState extends State<_Review> {
                 if (saved != null && proposal != null)
                   const Text('Новая версия требует вашего согласия.'),
                 if (saved != null) ...[
+                  if (effective != null)
+                    summary(
+                      effective,
+                      'Правила с учётом приложений',
+                      _GeoStatus(client.routeCatalog, effective.rules),
+                      withApps: true,
+                    ),
                   summary(saved, 'Принятая версия', status.selected),
                   DesktopSourceApps(
                     client: client,
