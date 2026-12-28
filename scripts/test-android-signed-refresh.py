@@ -5,7 +5,7 @@ Run python3 -IB scripts/test-android-signed-refresh.py --disposable --previous
 preview1.apk --apk preview2.apk with a trusted preview.1 x86_64 release in a
 fresh isolated English AOSP 34 VelumLab as in test-android-preserve.py.
 Only synthetic local JSON is imported. No VPN, network or private storage
-access. For upgrades to previews 3 through 8 use --preview with the target number.
+access. For upgrades to preview.3 and later use --preview with the target number.
 Discard the AVD afterwards.
 """
 import argparse
@@ -90,7 +90,8 @@ def verify_migration():
 
 def run(args):
     require(args.disposable, 'Requires --disposable')
-    require(not args.migration or args.preview == 8, '--migration requires --preview 8')
+    require(not args.migration or (args.preview in PAIRS and (args.preview or 0) >= 8),
+            '--migration requires --preview 8 or later')
     previous, current = args.previous.resolve(strict=True), args.apk.resolve(strict=True)
     for path in (previous, current):
         CHECK['check_apk'](path, release=True, abi='x86_64')
@@ -134,7 +135,7 @@ def refresh_parser():
                         choices=[str(n) for n in PAIRS if n is not None],
                         help='Upgrade from the preceding preview. Omit for preview.1 to preview.2.')
     parser.add_argument('--migration', action='store_true',
-                        help='For --preview 8, add five manual profiles, a favorite and routing rules.')
+                        help='For --preview 8 or later, add five manual profiles, a favorite and routing rules.')
     return parser
 
 
