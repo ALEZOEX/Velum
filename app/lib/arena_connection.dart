@@ -8,6 +8,7 @@ import 'arena_icons.dart';
 import 'arena_style.dart';
 import 'arena_orb.dart';
 import 'arena_traffic.dart';
+import 'profile_title.dart';
 import 'rotating_refresh.dart';
 import 'network_mode_control.dart';
 import 'mobile_subscription_link.dart';
@@ -193,7 +194,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           owner == client &&
           applied &&
           owner.profiles.elementAtOrNull(owner.selected) == best) {
-        note('Auto · выбран ${best.name} · TCP ${replies[best]} мс');
+        note('Auto · выбран ${safeProfileTitle(best)} · TCP ${replies[best]} мс');
       }
     } finally {
       owner.removeListener(changed);
@@ -260,7 +261,9 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           .where((p) => p.subscriptionId == current?.id)
           .toList();
       final tcp = visible.where((p) => p.tcpProbeSupported).toList();
-      if (sort == 'name') visible.sort((a, b) => a.name.compareTo(b.name));
+      if (sort == 'name') {
+        visible.sort((a, b) => safeProfileTitle(a).compareTo(safeProfileTitle(b)));
+      }
       if (sort == 'ping') {
         visible.sort(
           (a, b) => (a.tcpProbeSupported ? a.latencyMs ?? 999999 : 999999)
@@ -851,7 +854,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                   width: 40,
                   height: 40,
                   decoration: decoration(selected: isSelected, radius: 12),
-                  child: Center(child: _flag(profile.name)),
+                  child: Center(child: _flag(safeProfileTitle(profile))),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -859,7 +862,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        profile.name,
+                        safeProfileTitle(profile),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1088,6 +1091,9 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     }
   }
 
+  String _activeTitle(Profile? profile) =>
+      profile == null ? 'Ядро запущено' : safeProfileTitle(profile);
+
   Widget _orb() => Column(
     children: [
       const SizedBox(height: 4),
@@ -1125,7 +1131,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
             : running && client.activeProfileMismatch
             ? 'Активен другой профиль'
             : running
-            ? selected?.name ?? 'Ядро запущено'
+            ? _activeTitle(selected)
             : 'Нажмите для подключения',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
