@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_routing.dart';
@@ -45,7 +47,8 @@ class _Client extends VelumClient {
   @override
   bool get supportsProcessRouteGuard => guard;
   @override
-  bool get usesWindowsService => true;
+  bool get usesWindowsService => windows;
+  bool windows = true;
 
   @override
   Future<void> setSourceApps(Subscription source, SourceAppPolicy apps) async {
@@ -109,6 +112,40 @@ void main() {
     await _tap(tester, find.text('Обход'));
     expect(warning, findsNothing);
   });
+
+  if (Platform.isLinux) {
+    testWidgets(
+      'Linux requires UDP protection for local choices and warns about shared sockets',
+      (tester) async {
+        final client = await _open(tester);
+        client.windows = false;
+        client.guard = true;
+        client.update();
+        await tester.pumpAndSettle();
+        expect(find.text(VelumClient.linuxTunUdpLeaseNotice), findsOneWidget);
+        for (final mode in ['Напрямую', 'Выбранные']) {
+          final chip = find.widgetWithText(ChoiceChip, mode);
+          expect(tester.widget<ChoiceChip>(chip).onSelected, isNull);
+        }
+        client.status['linuxTunUdpLease'] = true;
+        client.update();
+        await tester.pumpAndSettle();
+        for (final mode in ['Напрямую', 'Выбранные']) {
+          await _tap(tester, find.text(mode));
+          final warning = find.textContaining('общий UDP-сокет');
+          await tester.ensureVisible(warning);
+          await tester.pumpAndSettle();
+          expect(
+            find.bySemanticsLabel(
+              RegExp('общий UDP-сокет.*одновременно.*в обход VPN.*kill switch'),
+            ),
+            findsOneWidget,
+          );
+          expect(find.textContaining('до конца UDP-сессии'), findsNothing);
+        }
+      },
+    );
+  }
 
   testWidgets('restoring the approved policy clears the local list', (
     tester,

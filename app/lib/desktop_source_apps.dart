@@ -170,9 +170,14 @@ class _EditorState extends State<_Editor> {
 
   bool get local => mode != SourceAppMode.provider;
   bool get enabled => !busy && _blocked(client, source) == null;
+  bool available(SourceAppMode choice) =>
+      choice == SourceAppMode.provider ||
+      (!client.needsLinuxTunUdpUpdate &&
+          (choice != SourceAppMode.only || client.supportsProcessRouteGuard));
+
   bool get canSave =>
       enabled &&
-      (mode != SourceAppMode.only || client.supportsProcessRouteGuard) &&
+      available(mode) &&
       (local
           ? processes.isNotEmpty && consent
           : source.sourceApps.mode != mode);
@@ -292,17 +297,16 @@ class _EditorState extends State<_Editor> {
                         ChoiceChip(
                           label: Text(entry.value),
                           selected: mode == entry.key,
-                          onSelected:
-                              enabled &&
-                                  (entry.key != SourceAppMode.only ||
-                                      client.supportsProcessRouteGuard)
+                          onSelected: enabled && available(entry.key)
                               ? (_) => edit(() => mode = entry.key)
                               : null,
                         ),
                     ],
                   ),
                   Text(description),
-                  if (!client.supportsProcessRouteGuard)
+                  if (client.needsLinuxTunUdpUpdate)
+                    const Text(VelumClient.linuxTunUdpLeaseNotice)
+                  else if (!client.supportsProcessRouteGuard)
                     const Text(
                       'Режим «Выбранные» недоступен. Служба не подтвердила блокировку соединений неизвестных процессов.',
                     ),
@@ -315,9 +319,14 @@ class _EditorState extends State<_Editor> {
                       const Text(
                         'Для игры выберите файл самого игрового процесса. Если система не определит процесс, сработают обычные правила подписки.',
                       ),
-                    const Text(
-                      'Если другое приложение использует тот же локальный IP и порт до конца UDP-сессии, его трафик может пойти прежним маршрутом, в том числе в обход VPN.',
-                    ),
+                    if (client.usesWindowsService)
+                      const Text(
+                        'Если другое приложение использует тот же локальный IP и порт до конца UDP-сессии, его трафик может пойти прежним маршрутом, в том числе в обход VPN.',
+                      )
+                    else
+                      const Text(
+                        'Если приложения используют общий UDP-сокет или одновременно занимают один локальный IP и порт, Linux может неверно определить владельца. Трафик может выйти в обход VPN. Не используйте правила приложений как аварийную блокировку трафика (kill switch).',
+                      ),
                     const Text(_localProxyNotice),
                     if (mode == SourceAppMode.only)
                       const Text(_onlyGuardNotice),

@@ -35,6 +35,7 @@ void main() {
   late String app;
   late String digest;
   late bool guard;
+  bool? lease;
   late bool pending;
   late bool running;
   void Function()? beforeStatus;
@@ -59,6 +60,7 @@ void main() {
     connects.clear();
     beforeStatus = null;
     guard = true;
+    lease = true;
     pending = false;
     running = false;
     digest = '';
@@ -86,6 +88,7 @@ void main() {
                 'profileSourceSupported': true,
                 'connectionPending': pending,
                 'processRouteGuard': guard,
+                if (lease != null) 'linuxTunUdpLease': lease,
                 'activeRuleDigest': running ? digest : '',
                 if (running) ...{
                   'activeProfile': _server.fingerprint,
@@ -139,6 +142,10 @@ void main() {
       digest = hash(expected);
       await client.reconnect();
       expect(connects.single['settings']['rules'], expected);
+      expect(
+        connects.single['requireLinuxTunUdpLease'],
+        Platform.isLinux ? true : null,
+      );
       expect(connects.single, isNot(contains('requireProcessRouteGuard')));
       expect(connects.single['exclusions'], isEmpty);
       expect(client.activeProfileMismatch, isFalse);
@@ -163,6 +170,10 @@ void main() {
     digest = hash(expected);
     await client.reconnect();
     expect(connects.single['requireProcessRouteGuard'], isTrue);
+    expect(
+      connects.single['requireLinuxTunUdpLease'],
+      Platform.isLinux ? true : null,
+    );
     expect(connects.single['settings']['rules'], expected);
     expect(connects.single['exclusions'], isEmpty);
     expect(client.activeProfileMismatch, isFalse);
@@ -190,6 +201,7 @@ void main() {
     digest = hash(_provider.rules);
     await client.reconnect();
     expect(connects.single['settings']['rules'], _provider.rules);
+    expect(connects.single, isNot(contains('requireLinuxTunUdpLease')));
     expect(connects.single, isNot(contains('requireProcessRouteGuard')));
     expect(client.activeProfileMismatch, isFalse);
   });
@@ -206,6 +218,40 @@ void main() {
       expect(connects, isEmpty);
     },
   );
+
+  if (Platform.isLinux) {
+    for (final mode in [SourceAppMode.direct, SourceAppMode.only]) {
+      test(
+        'legacy daemon blocks ${mode.name} on save and connect, allows removal',
+        () async {
+          lease = null;
+          await expectLater(
+            client.setSourceApps(getSource(), choice(mode)),
+            throwsA(
+              isA<FormatException>().having(
+                (e) => e.message,
+                'message',
+                VelumClient.linuxTunUdpLeaseNotice,
+              ),
+            ),
+          );
+          expect(getSource().sourceApps.mode, SourceAppMode.provider);
+          lease = true;
+          await client.refresh();
+          await client.setSourceApps(getSource(), choice(mode));
+          lease = false;
+          await client.reconnect();
+          expect(connects, isEmpty);
+          expect(client.message, VelumClient.linuxTunUdpLeaseNotice);
+          await client.setSourceApps(
+            getSource(),
+            const SourceAppPolicy.provider(),
+          );
+          expect(getSource().sourceApps.mode, SourceAppMode.provider);
+        },
+      );
+    }
+  }
 
   test('guard lost after last poll prevents saving only', () async {
     guard = false;
