@@ -12,6 +12,7 @@ import os
 import runpy
 from pathlib import Path
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -366,6 +367,9 @@ class RouteEcho(socketserver.BaseRequestHandler):
         packet, sock = self.request
         with self.server.receipts.open('a') as log:
             print(packet.hex(), file=log)
+        if packet.startswith(b'share:'):
+            with self.server.receipts.with_name('udp-share.log').open('a') as log:
+                print(packet.hex(), self.client_address[0], file=log)
         sock.sendto(packet + self.client_address[0].encode('ascii'), self.client_address)
 
 
@@ -885,7 +889,82 @@ with socket.socket(socket.AF_INET6 if ':' in address else socket.AF_INET, socket
     return errors
 
 
-def check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http):
+def check_udp_share(folder, launcher, target, direct, *, selected):
+    require_isolation(is_peer=False)
+    v6 = ':' in target
+    with socket.socket(socket.AF_INET6 if v6 else socket.AF_INET, socket.SOCK_DGRAM) as route:
+        route.connect((target, 8080))
+        source = route.getsockname()[0]
+    port = 19101 + int(selected) + 2 * int(v6)
+    first, second = (sys.executable, launcher) if selected else (launcher, sys.executable)
+    label = f'XHTTP UDP share IPv{6 if v6 else 4} {"only" if selected else "direct"}'
+    before, after = ['share:' + secrets.token_hex(12) for _ in range(2)]
+    during = ('share:only:' if selected else 'share:proxy:') + secrets.token_hex(12)
+    probe = """
+import socket
+import sys
+
+source, port, target, nonce, *resume = sys.argv[1:]
+destination = (target, 8080)
+with socket.socket(socket.AF_INET6 if ':' in target else socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(4)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((source, int(port)))
+    for index, value in enumerate([nonce, *resume]):
+        if index and sys.stdin.readline().strip() != 'resume':
+            sys.exit('Missing UDP resume barrier')
+        packet = value.encode()
+        if sock.getsockname()[:2] != (source, int(port)) or sock.sendto(packet, destination) != len(packet):
+            sys.exit('UDP bind or send failed')
+        try:
+            reply, sender = sock.recvfrom(256)
+        except (TimeoutError, ConnectionRefusedError):
+            if resume:
+                raise
+            print('no reply')
+        else:
+            if sender[:2] != destination or not reply.startswith(packet):
+                sys.exit('Wrong UDP sender or stale payload')
+            print(reply.decode(), flush=True)
+"""
+
+    def command(exe, *nonces):
+        return [str(exe), '-I', '-S', '-c', probe, source, str(port), target, *nonces]
+
+    # A cannot close or rebind while B runs. Wait for A's first echo before
+    # B binds, then reap B before resuming A on the original descriptor.
+    with subprocess.Popen(command(first, before, after), stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as held:
+        try:
+            wait_for(lambda: select.select([held.stdout], [], [], 0)[0], held)
+            assert held.stdout.readline().strip() == before + direct, f'{label}: A did not start direct'
+            result = subprocess.run(command(second, during), stdout=subprocess.PIPE, text=True,
+                                    timeout=PROCESS_PROBE_TIMEOUT, check=True)
+            recovered, _ = held.communicate('resume\n', timeout=PROCESS_PROBE_TIMEOUT)
+            assert held.returncode == 0 and recovered.strip() == after + direct, f'{label}: A did not recover'
+        finally:
+            stop(held)
+
+    # A reply can land on either socket. Check the peer even if B timed out.
+    # An unknown owner can use the proxy fallback, but the guarded direct
+    # fallback in Only must reject it. Both controls must reach the same peer.
+    rows = [line.split() for line in (folder / 'udp-share.log').read_text().splitlines()]
+
+    def peers(nonce):
+        return [peer for packet, peer in rows if packet == nonce.encode().hex()]
+
+    assert peers(before) == peers(after) == [direct], f'{label}: missing direct receipts for A'
+    observed = peers(during)
+    expected = [] if selected else [target]
+    reply = result.stdout.strip()
+    # A missing echo does not invalidate a positive proxy receipt.
+    if observed != expected or (reply != 'no reply' and (selected or reply != during + target)):
+        return [f'{label}: B expected {expected}, peer recorded {observed}, reply {reply!r}']
+    print(f'PASS {label}: direct, {"blocked" if selected else "proxy"}, direct', flush=True)
+    return []
+
+
+def check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http, *, share_folder=None):
     require_isolation(is_peer=False)
     # Both executables run identical requests. Only /proc/<pid>/exe differs.
     probe = """
@@ -953,6 +1032,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 
     reuse_errors = check_udp_reuse(launcher, target, direct, selected=False)
     reuse_errors += check_udp_reuse(launcher, 'fd00:19::2', 'fd00:18::1', selected=False)
+    if share_folder is not None:
+        reuse_errors += check_udp_share(share_folder, launcher, target, direct, selected=False)
+        reuse_errors += check_udp_share(share_folder, launcher, 'fd00:19::2', 'fd00:18::1', selected=False)
 
     # Flip only the selected action while the default stays proxied.
     switch(block, ('process', launcher.name, 'proxy'), *proxy)
@@ -967,6 +1049,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 
     reuse_errors += check_udp_reuse(launcher, target, direct, selected=True)
     reuse_errors += check_udp_reuse(launcher, 'fd00:19::2', 'fd00:18::1', selected=True)
+    if share_folder is not None:
+        reuse_errors += check_udp_share(share_folder, launcher, target, direct, selected=True)
+        reuse_errors += check_udp_share(share_folder, launcher, 'fd00:19::2', 'fd00:18::1', selected=True)
 
     # Valid ordinary rules, but a process ahead of the provider block could
     # bypass it. A guarded replacement must fail without restarting the TUN.
@@ -1001,7 +1086,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 
 
 def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *, xhttp,
-                            example_profiles=False, geo_snapshots=None):
+                            example_profiles=False, geo_snapshots=None, udp_share=False):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
     blocked = []
@@ -1192,7 +1277,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             tcp(direct if fallback == 'direct' else target)
             udp(direct if fallback == 'direct' else target)
 
-    check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http)
+    check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http,
+                              share_folder=folder if udp_share else None)
 
     with policy('distinct processes sharing a TCP source port',
                 ('process', launcher.name, 'proxy'),
@@ -1227,6 +1313,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 
     received = (folder / 'udp.log').read_text().splitlines()
     assert not set(blocked).intersection(received), 'Rejected UDP reached the server'
+    if udp_share:
+        # Catch late deliveries even after the Only tunnel was disconnected.
+        assert not any(row.startswith(b'share:only:'.hex()) for row in received), 'Only UDP reached the server'
     received_http = (folder / 'route-http.log').read_text().splitlines()
     assert not set(blocked_http).intersection(received_http), 'Rejected HTTP reached the server'
 
@@ -1569,7 +1658,7 @@ def check_reality_sni(folder, api, vision, xhttp, baseline):
 
 
 def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_geosites=(), *, import_geo_api=False,
-             example_profiles=False, dns_overlap=False, geo_snapshots=None):
+             example_profiles=False, dns_overlap=False, geo_snapshots=None, udp_share=False):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -1681,7 +1770,7 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
                 check_domain_dns(api, folder, geo=True)
             check_mixed_destinations(api, folder, baseline, geo=bool(datasets), game_geosites=game_geosites)
             check_destination_rules(api, folder, baseline, datasets, import_geo_api, xhttp=xhttp,
-                                    example_profiles=example_profiles, geo_snapshots=geo_snapshots)
+                                    example_profiles=example_profiles, geo_snapshots=geo_snapshots, udp_share=udp_share)
             before_dns_rpf = reverse_path_drops()
             try:
                 check_domain_dns(api, folder)
@@ -1806,6 +1895,7 @@ def main(argv):
         return peer(Path(argv[1]))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--udp-share', action='store_true', help='check XHTTP routing for simultaneous UDP port owners')
     parser.add_argument('--dns-overlap', action='store_true', help='check concurrent UDP DNS over Hysteria2 across a query timeout')
     parser.add_argument('--sni-only', action='store_true', help='verify Reality ClientHello SNI and HTTP delivery for Vision and XHTTP')
     geo = parser.add_mutually_exclusive_group()
@@ -1822,6 +1912,8 @@ def main(argv):
     parser.add_argument('--soak-cycles', type=int, metavar='N',
                         help='measure N connect, Vision to XHTTP switch and disconnect cycles in the isolated lab')
     args = parser.parse_args(argv)
+    if args.sni_only and args.udp_share:
+        parser.error('--udp-share cannot be combined with --sni-only')
     if args.sni_only and args.geo_snapshots:
         parser.error('--geo-snapshots cannot be combined with --sni-only')
     if args.import_geo_api and not args.geo_dir:
@@ -1840,6 +1932,8 @@ def main(argv):
         options = {'import_geo_api': True} if args.import_geo_api else {}
         if args.geo_snapshots:
             options['geo_snapshots'] = args.geo_snapshots
+        if args.udp_share:
+            options['udp_share'] = True
         if args.dns_overlap:
             options['dns_overlap'] = True
         if args.example_profiles:
@@ -1861,6 +1955,9 @@ def main(argv):
         timeout += 14 * API_TIMEOUT + 8 + 13 * PROCESS_PROBE_TIMEOUT
         # Two policies, two families, two UDP socket modes, three processes.
         timeout += 24 * PROCESS_PROBE_TIMEOUT
+    if args.udp_share:
+        command.append('--udp-share')
+        timeout += 4 * (8 + 2 * PROCESS_PROBE_TIMEOUT)  # A ready, B probe, A recovery
     if args.dns_overlap:
         command.append('--dns-overlap')
         timeout += 2 * API_TIMEOUT + 25  # Connect, overlapping DNS deadlines, disconnect and cleanup
