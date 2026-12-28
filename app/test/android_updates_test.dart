@@ -55,6 +55,7 @@ class _Platform extends AndroidUpdatePlatform {
   AndroidRelease? available;
   UpdateMode preference = UpdateMode.manual;
   Completer<void>? gate;
+  VoidCallback? onMarkChecked;
 
   @override
   Future<AndroidBuild?> info() async {
@@ -76,6 +77,7 @@ class _Platform extends AndroidUpdatePlatform {
   Future<void> mode(UpdateMode value) async => preference = value;
   @override
   Future<void> markChecked(AndroidRelease? value) async {
+    onMarkChecked?.call();
     checkedAt = now.millisecondsSinceEpoch;
     available = value;
   }
@@ -209,6 +211,22 @@ void main() {
       expect(http.requests, 2);
     },
   );
+
+  test('cancel a check only before saving the result', () async {
+    await updates.resume(openPage: true);
+    updates.addListener(updates.cancel);
+    await updates.check();
+    expect(updates.note, 'Проверка отменена');
+    expect(http.requests, 0);
+    expect(os.checkedAt, 0);
+    updates.removeListener(updates.cancel);
+
+    os.onMarkChecked = updates.cancel;
+    await updates.check();
+    expect(updates.note, isNull);
+    expect(updates.release?.version, _next);
+    expect(os.available, same(updates.release));
+  });
 
   test('unmetered restart uses the last offer without installing', () async {
     os.preference = UpdateMode.unmetered;

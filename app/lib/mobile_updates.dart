@@ -134,6 +134,7 @@ class _UpdatesPageState extends State<_UpdatesPage> {
                 final label = switch (updates.step) {
                   UpdateStep.opening => 'Проверяем установленную версию…',
                   UpdateStep.checking => 'Ищем новые выпуски…',
+                  UpdateStep.saving => 'Сохраняем результат проверки…',
                   UpdateStep.downloading => 'Скачиваем APK…',
                   UpdateStep.verifying => 'Проверяем файл и подпись…',
                   UpdateStep.installing => 'Передаём пакет в Android…',
