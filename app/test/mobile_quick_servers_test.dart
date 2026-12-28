@@ -98,6 +98,21 @@ void main() {
       expect(power.hitTestable(), findsOneWidget);
       expect(find.text('Туннель запущен').hitTestable(), findsOneWidget);
       if (size.width == 320) {
+        final feed = find.byKey(const ValueKey('home-feed'));
+        final button = find.byKey(const ValueKey('home-toggle-all'));
+        expect(
+          t.getRect(refresh).bottom,
+          lessThanOrEqualTo(t.getRect(feed).bottom),
+        );
+        expect(t.getSize(button).shortestSide, greaterThanOrEqualTo(48));
+        for (final name in ['Свернуть все', 'Развернуть все']) {
+          expect(find.byTooltip(name).hitTestable(), findsOneWidget);
+          await t.tap(button);
+          await t.pumpAndSettle();
+          expect(refresh.hitTestable(), findsOneWidget);
+          expect(client.selected, 0);
+          expect(calls, isEmpty);
+        }
         await t.dragUntilVisible(
           favorite,
           find.byKey(const ValueKey('home-feed')),

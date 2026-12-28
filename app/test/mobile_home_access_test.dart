@@ -81,6 +81,12 @@ void main() {
       client.busy = false;
       client.notifyListeners();
       await t.pumpAndSettle();
+      final refresh = find.byKey(const ValueKey('home-refresh-a'));
+      await t.ensureVisible(refresh);
+      await t.pumpAndSettle();
+      expect(refresh.hitTestable(), findsOneWidget);
+      expect(t.widget<IconButton>(refresh).onPressed, isNotNull);
+      expect(client.selected, 0);
       await tap(t, find.text('Автоподбор'));
       await tap(t, find.text('Отмена'));
       await tap(t, find.byType(NavigationDestination).at(2));

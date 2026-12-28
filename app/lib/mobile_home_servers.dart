@@ -15,6 +15,7 @@ class MobileHomeServers extends StatefulWidget {
   const MobileHomeServers({
     super.key,
     required this.client,
+    this.connection,
     required this.selectedTile,
     required this.toolbar,
     required this.commands,
@@ -25,6 +26,7 @@ class MobileHomeServers extends StatefulWidget {
   });
 
   final VelumClient client;
+  final Widget? connection;
   final Widget? selectedTile;
   final Widget toolbar;
   final Widget footer;
@@ -148,6 +150,17 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
 
     Widget toolbar() {
       if (profiles.length == 1) return widget.toolbar;
+      final label = allClosed ? 'Развернуть все' : 'Свернуть все';
+      void toggleAll() => setState(() {
+        collapsed.clear();
+        if (!allClosed) {
+          for (final group in groups) {
+            if (group.size > 0) collapsed.add(group.id);
+          }
+        }
+        _indexRows();
+      });
+
       final toggle = TextButton(
         key: const ValueKey('home-toggle-all'),
         style: TextButton.styleFrom(
@@ -155,20 +168,12 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
           padding: const EdgeInsets.symmetric(horizontal: 6),
           textStyle: theme.labelMedium,
         ),
-        onPressed: () => setState(() {
-          collapsed.clear();
-          if (!allClosed) {
-            for (final group in groups) {
-              if (group.size > 0) collapsed.add(group.id);
-            }
-          }
-          _indexRows();
-        }),
-        child: Text(allClosed ? 'Развернуть все' : 'Свернуть все'),
+        onPressed: toggleAll,
+        child: Text(label),
       );
       return LayoutBuilder(
         builder: (_, constraints) {
-          if (largeText || constraints.maxWidth < 310) {
+          if (largeText || constraints.maxWidth < 232) {
             return Column(
               children: [
                 widget.toolbar,
@@ -182,7 +187,19 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
               Expanded(child: widget.toolbar),
               Padding(
                 padding: const EdgeInsets.only(top: 4, left: 4),
-                child: toggle,
+                child: constraints.maxWidth < 310
+                    ? IconButton(
+                        key: const ValueKey('home-toggle-all'),
+                        tooltip: label,
+                        style: IconButton.styleFrom(
+                          minimumSize: const Size.square(48),
+                        ),
+                        onPressed: toggleAll,
+                        icon: Icon(
+                          allClosed ? Icons.unfold_more : Icons.unfold_less,
+                        ),
+                      )
+                    : toggle,
               ),
             ],
           );
@@ -264,6 +281,10 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Keep the connection, toolbar and first subscription in
+              // one scrollable section. With large fonts the connection
+              // alone can be taller than the viewport.
+              if (widget.connection case final connection?) connection,
               toolbar(),
               header(groups.first),
               Material(

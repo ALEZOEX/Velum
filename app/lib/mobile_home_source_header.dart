@@ -198,7 +198,9 @@ class MobileHomeSourceHeader extends StatelessWidget {
               builder: (context, box) {
                 if (bar == null) return caption;
                 final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-                if (box.maxWidth < 144 + 48 + 136 * scale) {
+                // Allow a short wrapped caption between the 48 dp toggle
+                // and three actions even on a 320 dp phone.
+                if (box.maxWidth < 144 + 48 + 104 * scale) {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [

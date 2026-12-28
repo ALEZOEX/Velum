@@ -909,13 +909,15 @@ class _ConnectionState extends State<_Connection> {
               (split ||
                   box.maxWidth < 360 ||
                   MediaQuery.textScalerOf(context).scale(14) > 18);
+          // On phones, keep route details with the feed. A long policy
+          // summary must not push the subscription controls off the screen.
           final summary = liftSelection
               ? MobileCard(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Semantics(selected: true, child: selectedTile),
-                      routing,
+                      if (split) routing,
                     ],
                   ),
                 )
@@ -956,7 +958,7 @@ class _ConnectionState extends State<_Connection> {
             constraints: BoxConstraints(minHeight: feed ? 0 : box.maxHeight),
             child: Padding(
               padding: feed
-                  ? const EdgeInsets.fromLTRB(12, 4, 12, 0)
+                  ? const EdgeInsets.only(top: 4)
                   : const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: split
                   ? Row(
@@ -977,7 +979,7 @@ class _ConnectionState extends State<_Connection> {
                         control,
                         SizedBox(
                           height: feed
-                              ? 8
+                              ? (compact && liftSelection ? 4 : 8)
                               : compact
                               ? 12
                               : 24,
@@ -992,16 +994,16 @@ class _ConnectionState extends State<_Connection> {
             key: const ValueKey('home-feed'),
             controller: widget.feed,
             slivers: [
-              SliverToBoxAdapter(child: top),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                 sliver: MobileHomeServers(
                   client: client,
+                  connection: top,
                   selectedTile: liftSelection ? null : selectedTile,
                   toolbar: actions,
                   commands: commands,
                   footer: Column(
-                    children: [if (!liftSelection) routing, ...telemetry],
+                    children: [if (!split) routing, ...telemetry],
                   ),
                   onChoose: busy || client.profileSelectionLocked
                       ? null
