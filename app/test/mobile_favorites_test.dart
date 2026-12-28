@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
+import 'package:velum/mobile_actions.dart';
 import 'package:velum/mobile_probes.dart';
 
 class _Socket extends Fake implements Socket {
@@ -46,7 +47,10 @@ void main() {
   final calls = <String>[];
   final favorites = find.text('Избранное');
   final sheet = find.byKey(const ValueKey('favorite-servers'));
-  final alternative = find.widgetWithText(ListTile, 'VLESS · XHTTP · TLS');
+  Finder inSheet(Finder finder) => find.descendant(of: sheet, matching: finder);
+  final alternative = inSheet(
+    find.widgetWithText(ListTile, 'VLESS · XHTTP · TLS'),
+  );
 
   Future<void> open(
     WidgetTester t, {
@@ -124,7 +128,14 @@ void main() {
     final history = find.textContaining(
       RegExp(r'^Последний замер TCP · <?[0-9]+ мс'),
     );
-    expect(history, findsOneWidget);
+    final selectedHistory = find.descendant(
+      of: find.ancestor(
+        of: find.byKey(const ValueKey('quick-server')),
+        matching: find.byType(MobileCard),
+      ),
+      matching: history,
+    );
+    expect(selectedHistory, findsOneWidget);
     // The alternate profile shares the measured endpoint with the selection.
     expect(
       find.descendant(
@@ -143,8 +154,11 @@ void main() {
         .map((tile) => (tile.key as ObjectKey).value as Profile)
         .toList();
     expect(order(), original);
-    expect(find.text('UDP · TCP не проверяется'), findsOneWidget);
-    expect(find.text('Последний замер TCP · нет соединения'), findsOneWidget);
+    expect(inSheet(find.text('UDP · TCP не проверяется')), findsOneWidget);
+    expect(
+      inSheet(find.text('Последний замер TCP · нет соединения')),
+      findsOneWidget,
+    );
     await t.tap(sort);
     await t.pumpAndSettle();
     expect(order().take(2), [original.first, original.last]);
@@ -159,7 +173,7 @@ void main() {
     await t.pumpAndSettle();
     expect(client.selections, [3]);
     expect(client.profiles, orderedEquals(original));
-    expect(history, findsOneWidget);
+    expect(selectedHistory, findsOneWidget);
     expect(dials, ['192.0.2.1', '192.0.2.2']);
     expect(calls, isEmpty);
     expect(t.takeException(), isNull);
