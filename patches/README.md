@@ -78,3 +78,31 @@ different programs sharing a source port. Recheck both before retiring this
 patch. The Android and Windows builds do not apply it. Socket lookup cannot
 authenticate an executable, especially if a process shares descriptors,
 changes its name or exits during inspection.
+
+## Linux TUN UDP session ownership
+
+The Linux desktop build also verifies and privately replaces
+[sing v0.7.13](https://github.com/SagerNet/sing/blob/v0.7.13/common/udpnat2/service.go).
+The [cache patch](sing-0.7.13-udp-lease.patch) enables ownership checks only
+when the [TUN handler](sing-box-1.12.12-udp-lease.patch) supplies a lookup.
+For Velum this happens with process rules. The unguarded path keeps its
+source-only grouping. The Windows and Android builds omit both patches.
+
+Guarded entries distinguish destinations. This can increase cache pressure
+and create separate outbound mappings for a socket talking to several peers.
+The [Linux lookup](udp_lease_linux.go) records the descriptor and executable
+used to classify a new session. The route and validator share that result.
+A hit checks two procfs links. A changed owner closes the entry before a new
+lookup. Recorded owners are also checked before writing replies. A session
+without a resolved executable cannot serve another outbound packet. Existing
+unknown-owner and DNS rules still govern its first packet. An idle entry for
+a different destination may remain cached until use, expiry or eviction.
+
+These checks address sequential port reuse. They cannot establish who sent
+a packet queued before a close, distinguish processes sharing an open file,
+or detect every competing socket added after a successful lookup. A check
+can race a socket change. Test the same tuple with two executables in the
+isolated Linux network lab. Include an unchanged source with multiple peers.
+Run the Linux desktop core test command above for cache and descriptor tests.
+On upgrade, review both upstream cache lifetime operations and the path from
+the TUN handler to route matching before carrying these patches forward.

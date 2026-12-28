@@ -51,11 +51,29 @@ def verified_copy(parent, name, module, version, checksum):
     return target
 
 
+def patch_udp_cache(module):
+    hashes = {
+        'conn.go': 'e9bf3cce46822af56efcc86581920e8569fc7fbc71910ec9a72a5ac0a436ffbc',
+        'service.go': '3011460ce5fb88b9b43722527098cd32752244089d04f13537a3bcb0db7623d0',
+    }
+    for name, digest in hashes.items():
+        path = module / 'common/udpnat2' / name
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise SystemExit(f'Review UDP lease against pinned {name}')
+    patch = ROOT / 'patches/sing-0.7.13-udp-lease.patch'
+    subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=module, check=True)
+
+
+SING = dict(MODULE='github.com/sagernet/sing', VERSION='v0.7.13',
+            CHECKSUM='h1:XNYgd8e3cxMULs/LLJspdn/deHrnPWyrrglNHeCUAYM=', patch_udp_cache=patch_udp_cache)
+
+
 def linux_adapters(box):
     # The complete module was checked before applying these zero-context hunks.
-    for name in ('tun-fd', 'linux-process'):
+    for name in ('tun-fd', 'linux-process', 'udp-lease'):
         patch = ROOT / 'patches' / f'sing-box-1.12.12-{name}.patch'
         subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=box, check=True)
+    shutil.copyfile(ROOT / 'patches/udp_lease_linux.go', box / 'common/process/udp_lease_linux.go')
     shutil.copyfile(ROOT / 'patches/socket_owner_linux.go', box / 'common/process/socket_owner_linux.go')
     subprocess.run(['gofmt', '-w', 'option/tun.go', 'protocol/tun/inbound.go',
                     'common/process/searcher_linux.go', 'common/process/searcher_linux_shared.go'],
@@ -122,6 +140,7 @@ def main():
         DNS['patch_dns_transport'](box)
         if not windows:
             linux_adapters(box)
+            sing = patched_module(box, env, SING, 'velum-sing', 'patch_udp_cache')
         wg = patched_module(box, env, WG, 'velum-wireguard-go', 'patch_wireguard')
         if args.windows_owner_lab:
             windows_owner_adapter(box)
@@ -132,8 +151,13 @@ def main():
             if not windows:
                 shutil.copyfile(ROOT / 'scripts/testdata/socket_owner_linux_test.go',
                                 box / 'common/process/socket_owner_linux_test.go')
-                subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
-                                '^TestVelumSocketOwner', './common/process'], cwd=box, env=env, check=True)
+                shutil.copyfile(ROOT / 'patches/udp_lease_linux_test.go',
+                                box / 'common/process/udp_lease_linux_test.go')
+                shutil.copyfile(ROOT / 'patches/udp_cache_linux_test.go',
+                                sing / 'common/udpnat2/udp_cache_linux_test.go')
+                subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-timeout=1m', '-run',
+                                '^TestVelum(SocketOwner|UDP)', './common/process', SING['MODULE'] + '/common/udpnat2'],
+                               cwd=box, env=env, check=True)
             shutil.copyfile(ROOT / 'scripts/testdata/wireguard_addr_test.go',
                             wg / 'conn/velum_addr_test.go')
             subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
