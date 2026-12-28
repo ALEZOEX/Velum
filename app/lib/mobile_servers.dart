@@ -25,13 +25,18 @@ const _anyConnection = (protocol: null, transport: null);
 
 enum _Removal { once, hide }
 
-Map<String, int> _sourceCounts(VelumClient client) {
+({Map<String, int> counts, Set<String> vless}) _sourceStats(
+  VelumClient client,
+) {
   final counts = {for (final sub in client.subscriptions) sub.id: 0};
+  final vless = <String>{};
   for (final profile in client.profiles) {
     final id = profile.subscriptionId;
-    if (id != null && counts.containsKey(id)) counts[id] = counts[id]! + 1;
+    if (id == null || !counts.containsKey(id)) continue;
+    counts[id] = counts[id]! + 1;
+    if (profile.uri.startsWith('vless://')) vless.add(id);
   }
-  return counts;
+  return (counts: counts, vless: vless);
 }
 
 enum _SourcePage { servers, subscription }
@@ -958,7 +963,7 @@ class _MobileServersState extends State<MobileServers> {
     final filtered = needle.isNotEmpty || favorites || source != null || active;
     final numbers = duplicateProfileNumbers(client.profiles);
     final names = mobileSourceLabels(client.subscriptions);
-    final counts = _sourceCounts(client);
+    final counts = _sourceStats(client).counts;
     final profiles = client.filteredProfiles(
       favoritesOnly: favorites,
       sort: sort == 'tcp' ? 'original' : sort,
@@ -1850,7 +1855,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
               : names[s.id]!.toLowerCase().contains(query),
         )
         .toList();
-    final counts = _sourceCounts(client);
+    final (:counts, :vless) = _sourceStats(client);
     final now = DateTime.now();
     return CustomScrollView(
       key: id == null ? PageStorageKey((client, MobileSubscriptions)) : null,
@@ -1899,7 +1904,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         ],
         SliverPadding(
           padding: const EdgeInsets.all(12),
-          sliver: _cards(context, rows, counts, names, now),
+          sliver: _cards(context, rows, counts, vless, names, now),
         ),
       ],
     );
@@ -2038,6 +2043,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
     BuildContext context,
     List<Subscription> rows,
     Map<String, int> counts,
+    Set<String> vless,
     Map<String, String> names,
     DateTime now,
   ) {
@@ -2062,9 +2068,14 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                 sub.error.isEmpty
             ? client.discoveryMessage(sub)
             : null;
-        final reviewLabel = compactNotice == null
-            ? 'Проверить ответ подписки'
-            : 'Сравнить с полным списком Xray';
+        final offerXray = offerMobileXrayReview(
+          sub,
+          hasVless: vless.contains(sub.id),
+          notice: compactNotice,
+        );
+        final reviewLabel = offerXray
+            ? 'Сравнить с полным списком Xray'
+            : 'Проверить ответ подписки';
         final used = sub.usedBytes;
         final limit = sub.total;
         return MobileCard(
@@ -2165,7 +2176,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                             context,
                             client,
                             sub,
-                            preferFullXray: compactNotice != null,
+                            preferFullXray: offerXray,
                           ),
                     child: Text(reviewLabel, textAlign: TextAlign.center),
                   ),

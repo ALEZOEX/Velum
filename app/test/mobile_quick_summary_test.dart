@@ -42,6 +42,34 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  testWidgets(
+    'legacy mixed feed still offers review when a non-VLESS row is selected',
+    (t) async {
+      final client = _Client();
+      addTearDown(client.dispose);
+      client.subscriptions[0] = const Subscription(
+        id: 'feed',
+        title: 'Старая подписка',
+        url: 'https://feed.invalid/private-token',
+      );
+      client.profiles[0] = parseProfile(
+        'socks5://node.invalid:1080#Other',
+        subscriptionId: 'feed',
+      );
+      await t.pumpWidget(MobileApp(client: client));
+      await t.pumpAndSettle();
+      final check = find.text('Видны не все серверы?');
+      await t.ensureVisible(check);
+      await t.pumpAndSettle();
+      await t.tap(check);
+      await t.pumpAndSettle();
+      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(find.textContaining('private-token'), findsNothing);
+      expect(client.subscriptions.single.fullXray, isFalse);
+      expect(client.selected, 0);
+    },
+  );
+
   testWidgets('short import offers Xray review before the first refresh', (
     t,
   ) async {

@@ -5,6 +5,22 @@ import 'subscription_agent.dart';
 String mobileSourceTitle(Subscription sub) =>
     sensitiveSubscriptionText(sub.title) ? 'Подписка' : sub.title;
 
+/// Reconstruct only the manual comparison action from saved profiles.
+/// Discovery results are transient. A missing format is possible on upgrade.
+bool offerMobileXrayReview(
+  Subscription sub, {
+  required bool hasVless,
+  required String? notice,
+}) =>
+    !sub.fullXray &&
+    !sub.originalOnly &&
+    sub.error.isEmpty &&
+    (notice != null ||
+        hasVless &&
+            (sub.importFormat == null ||
+                sub.importFormat == SubscriptionFormat.links ||
+                sub.importFormat == SubscriptionFormat.encodedLinks));
+
 /// Use the same positions as the Auto rows, even in a filtered list.
 /// Never use the display label or an ordinal as the navigation key.
 Map<String, String> mobileSourceLabels(List<Subscription> sources) {

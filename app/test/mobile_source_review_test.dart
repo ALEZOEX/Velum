@@ -98,6 +98,78 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final format in [
+    null,
+    SubscriptionFormat.links,
+    SubscriptionFormat.encodedLinks,
+  ]) {
+    testWidgets('saved VLESS list offers an explicit full check ($format)', (
+      t,
+    ) async {
+      final saved = Subscription(
+        id: 'legacy',
+        title: 'Сохранённая подписка',
+        url: 'https://provider.invalid/private-token',
+        importFormat: format,
+      );
+      client.profiles.addAll([
+        for (var i = 0; i < 4; i++)
+          Profile(
+            'vless://test@node$i.invalid:443',
+            'Node$i',
+            subscriptionId: saved.id,
+          ),
+      ]);
+      expect(client.discoveryMessage(saved), isNull);
+      await mount(t, saved);
+      await tap(t, find.text('Сравнить с полным списком Xray'));
+      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(client.requests, isEmpty);
+      expect(find.textContaining('private-token'), findsNothing);
+      await tap(t, find.text('Проверить'));
+      expect(client.formats, [true]);
+      await tap(t, find.text('Отмена'));
+      expect(client.saves, 0);
+      expect(client.profiles, hasLength(4));
+      expect(client.subscriptions.single, same(saved));
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('VLESS in another source or an opt-out never prefills Xray', (
+    t,
+  ) async {
+    client.profiles.addAll([
+      const Profile(
+        'vless://test@other.invalid:443',
+        'Another',
+        subscriptionId: 'b',
+      ),
+      const Profile('socks5://host.invalid:1080', 'Here', subscriptionId: 'a'),
+    ]);
+    await mount(t, sub);
+    expect(review, findsOneWidget);
+    client.profiles[1] = const Profile(
+      'vless://test@here.invalid:443',
+      'Here',
+      subscriptionId: 'a',
+    );
+    for (final source in [
+      sub.copyWith(originalOnly: true),
+      sub.copyWith(importFormat: SubscriptionFormat.xray),
+      sub.copyWith(error: 'Подписка вернула HTTP 503.'),
+    ]) {
+      client.subscriptions[0] = source;
+      client.notifyListeners();
+      await t.pumpAndSettle();
+      expect(find.text('Сравнить с полным списком Xray'), findsNothing);
+      await tap(t, review);
+      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+      await tap(t, find.text('Отмена'));
+    }
+    expect(client.requests, isEmpty);
+  });
+
   testWidgets('compare twice and only apply the approved response', (
     tester,
   ) async {

@@ -8,6 +8,7 @@ import 'arena_icons.dart';
 import 'client.dart';
 import 'mobile_auto_check.dart';
 import 'mobile_probes.dart';
+import 'mobile_source_labels.dart';
 import 'subscription_agent.dart';
 import 'subscription_review_dialog.dart';
 
@@ -45,18 +46,23 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
   // keep it intact, so they need neither a profile scan nor an Auto probe.
   Subscription? _countedSource;
   int _profileCount = 0;
-  int _sourceCount = 0;
+  var _sourceSummary = (count: 0, hasVless: false);
 
-  int sourceCount(Subscription sub) {
+  ({int count, bool hasVless}) sourceSummary(Subscription sub) {
     if (!identical(sub, _countedSource) ||
         _profileCount != client.profiles.length) {
       _countedSource = sub;
       _profileCount = client.profiles.length;
-      _sourceCount = client.profiles
-          .where((p) => p.subscriptionId == sub.id)
-          .length;
+      var count = 0;
+      var hasVless = false;
+      for (final p in client.profiles) {
+        if (p.subscriptionId != sub.id) continue;
+        count++;
+        if (p.uri.startsWith('vless://')) hasVless = true;
+      }
+      _sourceSummary = (count: count, hasVless: hasVless);
     }
-    return _sourceCount;
+    return _sourceSummary;
   }
 
   List<Profile> autoTargets(Profile profile) {
@@ -418,13 +424,11 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     final showServers = client.profiles.length > 1 && widget.onServers != null;
     final offerXray =
         subscription != null &&
-        !subscription.fullXray &&
-        !subscription.originalOnly &&
-        (client.discoveryMessage(subscription) != null ||
-            profile.uri.startsWith('vless://') &&
-                (subscription.importFormat == SubscriptionFormat.links ||
-                    subscription.importFormat ==
-                        SubscriptionFormat.encodedLinks));
+        offerMobileXrayReview(
+          subscription,
+          hasVless: sourceSummary(subscription).hasVless,
+          notice: client.discoveryMessage(subscription),
+        );
     final explanation = providerAuto
         ? 'Автоподбор по HTTPS или TCP в группе Auto провайдера'
         : profile.subscriptionId == null
@@ -560,7 +564,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                   ? null
                   : const Icon(Icons.chevron_right, size: 20),
               label: Text(
-                'Серверов в подписке · ${sourceCount(subscription)}',
+                'Серверов в подписке · ${sourceSummary(subscription).count}',
                 textAlign: TextAlign.center,
               ),
             ),
