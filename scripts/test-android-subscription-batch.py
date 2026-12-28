@@ -109,9 +109,10 @@ def home_button(label):
             require(button.get('clickable') == 'true', 'Home action is not clickable')
             x, y = LAB['control_center'](button)
             require(left < x < right and top < y < bottom, 'Home action outside feed')
-            if previous == (x, y):
+            position = (views[0].get('bounds'), button.get('bounds'))
+            if previous == position:
                 return button
-            previous = (x, y)
+            previous = position
             continue
         previous = None
         require(swipes < 4, 'Home action did not scroll into view')
@@ -124,6 +125,10 @@ def home_button(label):
 def refresh_from_home(server, original, selected):
     UPGRADE['guard'](installed=True)
     tap(home_button('Свернуть все'))
+    ui('Развернуть все', 'VPN', f'Все серверы · {COUNT}', unique=True,
+       absent=('Свернуть все', 'Отключить VPN'))
+    require(saved(2, COUNT - 2, selected=COUNT - 1) == [original, selected],
+            'Collapsing sources changed selection or subscriptions')
     button = home_button(f'Обновить подписку · №1 {HTTPS["TITLE"]}')
     consumed(server)
     server.steps[PATHS[0]] = response(1, 2)
