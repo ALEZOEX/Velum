@@ -5,7 +5,7 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from xml.etree.ElementTree import Element
 
 
@@ -49,22 +49,32 @@ class RetryTests(unittest.TestCase):
             with patch.dict(lab.X, app_screens=lambda **kw: screens), self.assertRaises(Failure):
                 lab.screen(lab.RETRY, lab.REASON)
 
-    def simulate(self, fault=None):
+    def simulate(self, fault=None, *, after_notice=False):
         server = SimpleNamespace(steps=[self.short, lab.FAULT], unexpected=False)
         taps = []
         links = base64.b64decode(self.short[1], validate=True).decode().splitlines()
         rows = [dict(uri=links[i % 4].replace(f'front{i % 4 + 1}.', f'front{i + 1}.'))
                 for i in range(193)]
         members = [hashlib.sha256(row['uri'].split('#')[0].encode()).hexdigest() for row in rows]
+        notice = [node('Импортировано 4 из 4. Пропущено дублей 0.\n'
+                       'Список Xray не принят. Подписка вернула HTTP 503.'),
+                  node('Проверить полный список'), node('North001'), node('Подключить VPN')]
+        if fault == 'wrong home':
+            notice.pop()
+        compare = 'Сравнить с полным списком Xray'
+        card = [node(compare), node(lab.REASON if fault != 'silent' else 'Обновлено')]
         screens = iter([
-            [node('Импортировано 4 из 4. Пропущено дублей 0.\n'
-                  'Список Xray не принят. Подписка вернула HTTP 503.'), node('Проверить полный список')],
+            notice,
+            *([[node('Подписки'), node('North001'), node('Подключить VPN')],
+               [node('Ссылка подписки'), node('Серверы · 4'), node(lab.HTTPS['TITLE'])],
+               card] if after_notice else []),
             [node('Проверить ответ'), node(lab.REASON)],
             [node('Полный список Xray')],
             [node('Проверить')],
             [node('Ранее — 4 · Получено — 193\nК импорту — 193 · Дубликаты — 0\n'
                   'С SNI — 193\nTCP — 97 · XHTTP — 96\nФормат — JSON Xray')],
             [node('Сохранить')],
+            *([[node('VPN'), node('Проверить ответ подписки')]] if after_notice else []),
             [node('Серверы'), node('North001'), node('Подключить VPN')],
             [node('Авто'), node('Профилей 191 · VelumLab'), node('Профилей 193  ·  TCP-адресов 1')],
         ])
@@ -77,7 +87,7 @@ class RetryTests(unittest.TestCase):
         def tap(target):
             label = target.get('content-desc')
             taps.append(label)
-            if label == lab.RETRY:
+            if label in (lab.RETRY, compare):
                 self.assertEqual(server.steps, [])
                 server.unexpected = fault == 'automatic'
             if label == 'Проверить':
@@ -97,18 +107,29 @@ class RetryTests(unittest.TestCase):
             auto = members[:191]
             if fault == 'wrong member':
                 auto[-1] = members[-1]
-            return rows, dict(id='source', lastUpdated='new', fullXray=True, autoTransports=auto)
+            lost = fault == 'lost restart' and restart.called
+            return rows, dict(id='source', lastUpdated='new', fullXray=not lost, autoTransports=auto)
 
+        restart = Mock()
         with (patch.object(lab, 'shell'), patch.object(lab, 'tap', side_effect=tap),
-              patch.dict(lab.X, app_screens=lambda **kw: [next(screens)]),
-              patch.dict(lab.HTTPS, import_url=initial, snapshot=snapshot),
-              patch.dict(lab.UPGRADE, guard=lambda **kw: None)):
-            lab.exercise(server, self.short, self.full)
+              patch.dict(lab.X, app_screens=lambda **kw: [next(screens, [])]),
+              patch.dict(lab.HTTPS, submit_url=initial, snapshot=snapshot),
+              patch.dict(lab.UPGRADE, guard=lambda **kw: None, launch=restart)):
+            lab.exercise(server, self.short, self.full, after_notice=after_notice)
+            restart.assert_called_once_with('North001')
         return taps
 
     def test_explicit_retry_then_save(self):
         self.assertEqual(self.simulate(), ['Проверить полный список', 'Проверить',
                                            'Сохранить', 'Серверы'])
+
+    def test_expired_notice_leaves_a_manual_action_on_the_source(self):
+        self.assertEqual(self.simulate(after_notice=True),
+                         ['Подписки', 'Сравнить с полным списком Xray', 'Проверить',
+                          'Сохранить', 'VPN', 'Серверы'])
+        for fault in ('silent', 'automatic', 'lost restart', 'wrong home'):
+            with self.subTest(fault=fault), self.assertRaises(Failure):
+                self.simulate(fault, after_notice=True)
 
     def test_unexpected_requests_early_writes_and_wrong_group_fail(self):
         for fault, message in [('automatic', 'HTTPS'), ('refetch', 'HTTPS'), ('early', 'Preview'),
