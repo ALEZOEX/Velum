@@ -55,12 +55,17 @@ def extra_profiles():
 
 def add_favorite():
     # The quick picker has no edit menu. Use the full Servers tab.
-    tap(ui('Серверы', 'Подключить VPN', unique=True))
+    # The import SnackBar can intercept taps while the tab is already in
+    # the accessibility tree. Check both in the same fresh home snapshot.
+    print('STEP open Servers after import', flush=True)
+    tap(MANAGEMENT['screen']('Серверы', 'Подключить VPN', LAST,
+                             absent=('Импортировано 5 из 5. Пропущено дублей 0.',)))
     tap(SIGNED['control']())
     shell('input text extra5.invalid && input keyevent ENTER')
     tap(MANAGEMENT['screen']('Extra5', 'SNI · extra5.invalid',
                              'Профилей 1 из 193  ·  TCP-адресов 1', menu=True))
     tap(ui('В избранное', 'Параметры сервера', unique=True))
+    print('STEP verify favorite on the previous release', flush=True)
     SIGNED['control']('Extra5', 'SNI · extra5.invalid', 'В избранном')
 
 
