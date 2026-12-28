@@ -114,10 +114,10 @@ def peers(root, before_listen=None):
         geo.check_downloads()
 
 
-def get(resource):
+def get(resource, *, token_path=None):
     connection = http.client.HTTPConnection('127.0.0.1', 27841, timeout=2)
     try:
-        token = Path(os.environ['VELUM_TOKEN_FILE']).read_text().strip()
+        token = (token_path or Path(os.environ['VELUM_TOKEN_FILE'])).read_text().strip()
         connection.request('GET', '/v1/' + resource, headers={'Authorization': 'Bearer ' + token})
         reply = connection.getresponse()
         require(reply.status == 200)
