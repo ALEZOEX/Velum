@@ -5,6 +5,7 @@ import 'client.dart';
 import 'desktop_subscription_refresh.dart';
 import 'arena_icons.dart';
 import 'arena_style.dart';
+import 'profile_title.dart';
 import 'rotating_refresh.dart';
 import 'server_transport.dart';
 
@@ -305,7 +306,7 @@ class _ArenaServersState extends State<ArenaServers> {
       children: [
         Expanded(
           child: Text(
-            'Лучший пинг TCP · ${best.latencyMs} мс · ${best.name}',
+            'Лучший пинг TCP · ${best.latencyMs} мс · ${safeProfileTitle(best)}',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 12),
@@ -390,7 +391,7 @@ class _ArenaServersState extends State<ArenaServers> {
       if (sort != 'none') {
         list.sort((a, b) {
           final order = sort == 'name'
-              ? a.$2.name.compareTo(b.$2.name)
+              ? safeProfileTitle(a.$2).compareTo(safeProfileTitle(b.$2))
               : tcpTime(a.$2).compareTo(tcpTime(b.$2));
           return order != 0 ? order : a.$1.compareTo(b.$1);
         });
@@ -980,7 +981,7 @@ class _ArenaServersState extends State<ArenaServers> {
                             : const Color(0x24a855f7),
                       ),
                     ),
-                    child: Center(child: _flag(profile.name)),
+                    child: Center(child: _flag(safeProfileTitle(profile))),
                   ),
                   const SizedBox(width: 12),
                 ],
@@ -990,7 +991,7 @@ class _ArenaServersState extends State<ArenaServers> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        profile.name,
+                        safeProfileTitle(profile),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1244,7 +1245,7 @@ class _ServerDetails {
     return _ServerDetails(
       info.name,
       label,
-      '${profile.name} $host:$port $protocol $label'.toLowerCase(),
+      '${safeProfileTitle(profile)} $host:$port $protocol $label'.toLowerCase(),
       profile.tcpProbeSupported
           ? (server.contains(':') ? server : server.toLowerCase(), port)
           : null,
