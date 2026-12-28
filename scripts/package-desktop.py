@@ -89,8 +89,8 @@ def check_backend(path, target, name):
             raise ValueError(f'Wrong socket owner lookup for {target}: {path}')
         # A previous FD-capable Linux core has the same upstream version and
         # tags, but it can reuse an unrelated process's direct UDP session.
-        local_sing = b'=>\t./velum-sing\t'
-        guarded = b'\ndep\tgithub.com/sagernet/sing\tv0.7.13\n' + local_sing + b'(devel)\t\n'
+        local_sing = b'=>\t./velum-sing'
+        guarded = b'\ndep\tgithub.com/sagernet/sing\tv0.7.13\n' + local_sing + b'-udp2\t(devel)\t\n'
         if (target == 'linux' and data.find(guarded) == -1 or
                 target == 'windows' and data.find(local_sing) != -1):
             raise ValueError(f'Wrong UDP session ownership adapter for {target}: {path}')

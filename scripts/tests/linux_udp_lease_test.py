@@ -45,7 +45,7 @@ class LinuxUDPLeaseTest(unittest.TestCase):
                     mock.patch('subprocess.check_output', return_value=b'{"Version":"v0.7.13"}'):
                 source = dict(sing, patch_udp_cache=mock.Mock())
                 with self.assertRaisesRegex(SystemExit, 'replacement not selected'):
-                    BUILD['patched_module'](root, {}, source, 'velum-sing', 'patch_udp_cache')
+                    BUILD['patched_module'](root, {}, source, 'velum-sing-udp2', 'patch_udp_cache')
 
 
 if __name__ == '__main__':
