@@ -58,9 +58,10 @@ class CatalogServer(HTTPS['FixtureServer']):
     # Bind the fixed IP without HTTPServer's reverse hostname lookup.
     server_bind = socketserver.TCPServer.server_bind
     allow_reuse_address = False
+    expected_host = NAME
 
     def check_name(self, _socket, name, _context):
-        if name != NAME:
+        if name != self.expected_host:
             self.unexpected = True
             return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
 
@@ -84,7 +85,7 @@ class Catalog(http.server.BaseHTTPRequestHandler):
         # Reject credentials, request bodies, duplicate Host and normalized targets.
         if (peer.provider.steps or self.path not in peer.remaining
                 or self.requestline != f'GET {self.path} HTTP/1.1'
-                or self.headers.get_all('Host') != [NAME]
+                or self.headers.get_all('Host') != [peer.expected_host]
                 or any(k.lower() not in ('host', 'user-agent', 'connection') for k in self.headers)
                 or self.headers.get_all('Connection') not in (None, ['close'])
                 or self.headers.get_all('User-Agent') != ['Go-http-client/1.1']):
