@@ -202,7 +202,8 @@ class _MobileServersState extends State<MobileServers> {
   @override
   void didUpdateWidget(MobileServers oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (client != oldWidget.client) {
+    if (!identical(client, oldWidget.client)) {
+      _order = null;
       autoRequest?.cancel();
       autoSource = null;
       autoRequest = null;
@@ -918,11 +919,60 @@ class _MobileServersState extends State<MobileServers> {
     );
   }
 
+  // The client mutates its list in place. Keep only the current order,
+  // without keeping removed profiles (and their credentials) alive.
+  ({
+    String? source,
+    String sort,
+    bool favorites,
+    List<WeakReference<Profile>> input,
+    List<WeakReference<Profile>> output,
+  })?
+  _order;
+
+  bool _sameRows(List<WeakReference<Profile>> input) {
+    final rows = client.profiles;
+    if (rows.length != input.length) return false;
+    for (var i = 0; i < rows.length; i++) {
+      if (!identical(rows[i], input[i].target)) return false;
+    }
+    return true;
+  }
+
+  List<Profile> _orderedProfiles(String? source) {
+    final order = _order;
+    if (order != null &&
+        order.source == source &&
+        order.sort == sort &&
+        order.favorites == favorites &&
+        _sameRows(order.input)) {
+      // All output rows still belong to client.profiles. Search, grouping
+      // and live TCP results can freely mutate this per-build copy.
+      return [for (final row in order.output) row.target!];
+    }
+    final rows = client.filteredProfiles(
+      favoritesOnly: favorites,
+      sort: sort == 'tcp' ? 'original' : sort,
+      subscriptionId: source,
+    );
+    _order = (
+      source: source,
+      sort: sort,
+      favorites: favorites,
+      input: client.profiles
+          .map(WeakReference<Profile>.new)
+          .toList(growable: false),
+      output: rows.map(WeakReference<Profile>.new).toList(growable: false),
+    );
+    return rows;
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.initialSubscriptionId != null &&
         subscriptionId == widget.initialSubscriptionId &&
         !client.subscriptions.any((s) => s.id == subscriptionId)) {
+      _order = null;
       return _EmptyList(
         title: 'Подписка удалена',
         action: 'Назад',
@@ -930,6 +980,7 @@ class _MobileServersState extends State<MobileServers> {
       );
     }
     if (client.profiles.isEmpty) {
+      _order = null;
       return _EmptyList(
         title: 'Нет серверов',
         action: 'Добавить сервер',
@@ -953,11 +1004,7 @@ class _MobileServersState extends State<MobileServers> {
     final numbers = duplicateProfileNumbers(client.profiles);
     final names = mobileSourceLabels(client.subscriptions);
     final counts = _sourceStats(client).counts;
-    final profiles = client.filteredProfiles(
-      favoritesOnly: favorites,
-      sort: sort == 'tcp' ? 'original' : sort,
-      subscriptionId: source?.id,
-    );
+    final profiles = _orderedProfiles(source?.id);
     if (needle.isNotEmpty) {
       final terms = needle.split(RegExp(r'\s+'));
       profiles.removeWhere((profile) {
