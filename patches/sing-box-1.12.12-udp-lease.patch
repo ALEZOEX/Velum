@@ -23,13 +23,15 @@
 +++ b/protocol/tun/inbound.go
 @@ -14,0 +15 @@
 +	"github.com/sagernet/sing-box/common/process"
-@@ -482,0 +484,7 @@
-+func (t *Inbound) VelumUDPLease() func(context.Context, netip.AddrPort, netip.AddrPort) (context.Context, func() bool) {
+@@ -482,0 +484,9 @@
++func (t *Inbound) VelumUDPLease() (func(netip.AddrPort, netip.AddrPort) uint64, func(context.Context, uint64) (context.Context, func() bool)) {
 +	if rules, ok := t.router.(interface{ VelumProcessRules() bool }); ok && rules.VelumProcessRules() {
-+		return process.LeaseUDP
++		return func(src, dst netip.AddrPort) uint64 {
++			return process.UDPSocketID(t.ctx, src, dst)
++		}, process.LeaseUDP
 +	}
-+	return nil
++	return nil, nil
 +}
 +
-@@ -493,0 +502 @@
+@@ -493,0 +504 @@
 +	metadata.ProcessInfo = process.UDPProcessInfo(ctx)

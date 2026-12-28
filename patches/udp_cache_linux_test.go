@@ -17,11 +17,17 @@ import (
 )
 
 type leaseProbe struct {
+	lookup  lookupFunc
 	lease   leaseFunc
 	created chan *natConn
 }
 
-func (h *leaseProbe) VelumUDPLease() leaseFunc { return h.lease }
+func (h *leaseProbe) VelumUDPLease() (lookupFunc, leaseFunc) {
+	if h.lookup != nil || h.lease == nil {
+		return h.lookup, h.lease
+	}
+	return func(netip.AddrPort, netip.AddrPort) uint64 { return 1 }, h.lease
+}
 
 type snapshotKey struct{}
 
@@ -60,13 +66,16 @@ func TestVelumUDPReuse(t *testing.T) {
 	h := &leaseProbe{created: make(chan *natConn, 10)}
 	var owner, scans int
 	var service *Service
-	h.lease = func(ctx context.Context, local, remote netip.AddrPort) (context.Context, func() bool) {
+	h.lookup = func(local, remote netip.AddrPort) uint64 {
 		if local != src.AddrPort() || !remote.IsValid() {
 			t.Fatal("incomplete tuple")
 		}
 		service.cache.Peek(flowKey{local, remote}) // must be outside the LRU lock
+		return uint64(owner)
+	}
+	h.lease = func(ctx context.Context, observed uint64) (context.Context, func() bool) {
 		scans++
-		id := owner
+		id := int(observed)
 		ctx = context.WithValue(ctx, snapshotKey{}, id)
 		if id == 0 {
 			return ctx, nil
@@ -123,11 +132,61 @@ func TestVelumUDPReuse(t *testing.T) {
 	}
 }
 
+func TestVelumUDPSharedSocket(t *testing.T) {
+	// A keeps the original descriptor and executable throughout. Only the
+	// diagnostic lookup can see B arrive. B may exit before route creation.
+	src := M.SocksaddrFromNetIP(netip.MustParseAddrPort("192.0.2.1:1234"))
+	dst := M.SocksaddrFromNetIP(netip.MustParseAddrPort("192.0.2.2:8080"))
+	owner := uint64(71)
+	var lookups int
+	var snapshots []uint64
+	h := &leaseProbe{created: make(chan *natConn, 4)}
+	h.lookup = func(_, _ netip.AddrPort) uint64 {
+		lookups++
+		return owner
+	}
+	h.lease = func(ctx context.Context, id uint64) (context.Context, func() bool) {
+		snapshots = append(snapshots, id)
+		ctx = context.WithValue(ctx, snapshotKey{}, id)
+		if id == 0 {
+			return ctx, nil
+		}
+		return ctx, func() bool { return true }
+	}
+	var reply replyProbe
+	s := New(h, func(_, _ M.Socksaddr, _ any) (bool, context.Context, N.PacketWriter, N.CloseHandlerFunc) {
+		owner = 71 // B left before route creation. Never repeat the first lookup.
+		return true, context.Background(), &reply, nil
+	}, time.Minute, true)
+	defer s.Purge()
+	send := func(payload string) {
+		s.NewPacket([][]byte{[]byte(payload)}, src, dst, nil)
+	}
+	send("first")
+	first := h.next(t)
+	readProbe(t, first, "first")
+	owner = 0
+	if err := first.WritePacket(buf.New(), dst); err != io.ErrClosedPipe || reply.writes != 0 {
+		t.Fatal("late reply delivered to a shared port")
+	}
+	send("shared")
+	shared := h.next(t)
+	readProbe(t, shared, "shared")
+	if first.Timeout() != 0 || shared.owner != 0 || shared.valid != nil {
+		t.Fatal("ambiguous datagram retained a direct lease")
+	}
+	send("recovered")
+	readProbe(t, h.next(t), "recovered")
+	if lookups != 4 || len(snapshots) != 3 || snapshots[0] != 71 || snapshots[1] != 0 || snapshots[2] != 71 {
+		t.Fatalf("lookups %d snapshots %v", lookups, snapshots)
+	}
+}
+
 func TestVelumUDPParallel(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		h := &leaseProbe{created: make(chan *natConn, 16)}
 		if enabled {
-			h.lease = func(ctx context.Context, _, _ netip.AddrPort) (context.Context, func() bool) {
+			h.lease = func(ctx context.Context, _ uint64) (context.Context, func() bool) {
 				return context.WithValue(ctx, snapshotKey{}, 1), func() bool { return true }
 			}
 		}
@@ -166,7 +225,7 @@ func TestVelumUDPExpired(t *testing.T) {
 	for _, name := range []string{"same-flow", "different-flow"} {
 		t.Run(name, func(t *testing.T) {
 			h := &leaseProbe{created: make(chan *natConn, 1)}
-			h.lease = func(ctx context.Context, _, _ netip.AddrPort) (context.Context, func() bool) {
+			h.lease = func(ctx context.Context, _ uint64) (context.Context, func() bool) {
 				return context.WithValue(ctx, snapshotKey{}, 1), func() bool { return true }
 			}
 			s := New(h, func(_, _ M.Socksaddr, _ any) (bool, context.Context, N.PacketWriter, N.CloseHandlerFunc) {
@@ -204,7 +263,7 @@ func TestVelumUDPClosedUnknown(t *testing.T) {
 	for _, guarded := range []bool{false, true} {
 		h := &leaseProbe{created: make(chan *natConn, 2)}
 		if guarded {
-			h.lease = func(ctx context.Context, _, _ netip.AddrPort) (context.Context, func() bool) {
+			h.lease = func(ctx context.Context, _ uint64) (context.Context, func() bool) {
 				return context.WithValue(ctx, snapshotKey{}, 1), nil
 			}
 		}

@@ -48,7 +48,7 @@ func TestVelumUDPUnknownSnapshot(t *testing.T) {
 	if UDPProcessInfo(ctx) != nil {
 		t.Fatal("ordinary path has a lease")
 	}
-	ctx, valid := LeaseUDP(ctx, netip.AddrPort{}, netip.AddrPort{})
+	ctx, valid := LeaseUDP(ctx, UDPSocketID(ctx, netip.AddrPort{}, netip.AddrPort{}))
 	info := UDPProcessInfo(ctx)
 	if valid != nil || info == nil || info.ProcessPath != "" || info.UserId != -1 {
 		t.Fatal("unknown owner must be explicit and non-reusable")
@@ -83,7 +83,8 @@ func BenchmarkVelumUDPLease(b *testing.B) {
 			if err != nil || inode == 0 || uid != uint32(os.Getuid()) {
 				b.Fatalf("unexpected owner inode=%d uid=%d err=%v", inode, uid, err)
 			}
-			snapshot, valid := LeaseUDP(ctx, src, peer)
+			owner := UDPSocketID(ctx, src, peer)
+			snapshot, valid := LeaseUDP(ctx, owner)
 			exe, err := os.Readlink("/proc/self/exe")
 			if err != nil || valid == nil || !valid() || UDPProcessInfo(snapshot).ProcessPath != exe {
 				b.Fatalf("cannot verify benchmark socket and executable (%v)", err)
@@ -109,7 +110,7 @@ func BenchmarkVelumUDPLease(b *testing.B) {
 			b.Run("LeaseUDP", func(b *testing.B) {
 				b.ReportAllocs()
 				for i := 0; i < b.N; i++ {
-					next, check := LeaseUDP(ctx, src, peer)
+					next, check := LeaseUDP(ctx, UDPSocketID(ctx, src, peer))
 					if check == nil || UDPProcessInfo(next).ProcessPath != exe {
 						b.Fatal("lost socket owner")
 					}

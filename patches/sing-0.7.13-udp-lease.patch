@@ -2,22 +2,23 @@
 +++ b/common/udpnat2/conn.go
 @@ -6 +5,0 @@
 -	"net/netip"
-@@ -29 +28,4 @@
+@@ -29 +28,5 @@
 -	cache           freelru.Cache[netip.AddrPort, *natConn]
 +	cache           freelru.Cache[flowKey, *natConn]
 +	key             flowKey
 +	valid           func() bool
-+	guarded         bool
-@@ -56,0 +59,16 @@
++	lookup          lookupFunc
++	owner           uint64
+@@ -56,0 +60,16 @@
 +	// A late response can target a reused port even when its new owner
 +	// has only contacted a different destination.
-+	if c.valid != nil && !c.valid() {
-+		buffer.Release()
-+		return io.ErrClosedPipe
-+	}
-+	// Unknown owners have no validator. An in-flight reply may still
-+	// arrive after eviction and must not reach a replacement socket.
-+	if c.guarded {
++	if c.lookup != nil {
++		if c.valid != nil && (c.lookup(c.key.source, c.key.destination) != c.owner || !c.valid()) {
++			buffer.Release()
++			return io.ErrClosedPipe
++		}
++		// Unknown owners have no validator. An in-flight reply may still
++		// arrive after eviction and must not reach a replacement socket.
 +		select {
 +		case <-c.doneChan:
 +			buffer.Release()
@@ -25,13 +26,13 @@
 +		default:
 +		}
 +	}
-@@ -100 +118 @@
+@@ -100 +119 @@
 -	rawConn, lifetime, loaded := c.cache.PeekWithLifetime(c.localAddr.AddrPort())
 +	rawConn, lifetime, loaded := c.cache.PeekWithLifetime(c.key)
-@@ -108 +126 @@
+@@ -108 +127 @@
 -	return c.cache.UpdateLifetime(c.localAddr.AddrPort(), c, timeout)
 +	return c.cache.UpdateLifetime(c.key, c, timeout)
-@@ -114 +132,4 @@
+@@ -114 +133,4 @@
 -		common.Close(c.handler)
 +		c.handlerAccess.RLock()
 +		handler := c.handler
@@ -41,90 +42,100 @@
 +++ b/common/udpnat2/service.go
 @@ -5,0 +6 @@
 +	"sync"
-@@ -15,0 +17,11 @@
+@@ -15,0 +17,15 @@
 +type flowKey struct {
 +	source, destination netip.AddrPort
 +}
 +
-+type leaseFunc = func(context.Context, netip.AddrPort, netip.AddrPort) (context.Context, func() bool)
++// Zero is an unknown or ambiguous socket. Lookup must see the packet's
++// current owner even when the previous owner's descriptor is still open.
++type lookupFunc = func(netip.AddrPort, netip.AddrPort) uint64
++type leaseFunc = func(context.Context, uint64) (context.Context, func() bool)
 +
 +type ownerGuard struct {
-+	lease leaseFunc
-+	locks [64]sync.Mutex
++	lookup lookupFunc
++	lease  leaseFunc
++	locks  [64]sync.Mutex
 +}
 +
-@@ -17 +29,2 @@
+@@ -17 +33,2 @@
 -	cache   freelru.Cache[netip.AddrPort, *natConn]
 +	guard   *ownerGuard
 +	cache   freelru.Cache[flowKey, *natConn]
-@@ -28 +41 @@
+@@ -28 +45 @@
 -	var cache freelru.Cache[netip.AddrPort, *natConn]
 +	var cache freelru.Cache[flowKey, *natConn]
-@@ -30 +43 @@
+@@ -30 +47 @@
 -		cache = common.Must1(freelru.NewSynced[netip.AddrPort, *natConn](1024, maphash.NewHasher[netip.AddrPort]().Hash32))
 +		cache = common.Must1(freelru.NewSynced[flowKey, *natConn](1024, maphash.NewHasher[flowKey]().Hash32))
-@@ -32 +45 @@
+@@ -32 +49 @@
 -		cache = common.Must1(freelru.NewSharded[netip.AddrPort, *natConn](1024, maphash.NewHasher[netip.AddrPort]().Hash32))
 +		cache = common.Must1(freelru.NewSharded[flowKey, *natConn](1024, maphash.NewHasher[flowKey]().Hash32))
-@@ -35 +48 @@
+@@ -35 +52 @@
 -	cache.SetHealthCheck(func(port netip.AddrPort, conn *natConn) bool {
 +	cache.SetHealthCheck(func(port flowKey, conn *natConn) bool {
-@@ -43 +56 @@
+@@ -43 +60 @@
 -	cache.SetOnEvict(func(_ netip.AddrPort, conn *natConn) {
 +	cache.SetOnEvict(func(_ flowKey, conn *natConn) {
-@@ -45,0 +59,6 @@
+@@ -45,0 +63,8 @@
 +	var guard *ownerGuard
-+	if provider, ok := handler.(interface{ VelumUDPLease() leaseFunc }); ok {
-+		if lease := provider.VelumUDPLease(); lease != nil {
-+			guard = &ownerGuard{lease: lease}
++	if provider, ok := handler.(interface {
++		VelumUDPLease() (lookupFunc, leaseFunc)
++	}); ok {
++		if lookup, lease := provider.VelumUDPLease(); lookup != nil && lease != nil {
++			guard = &ownerGuard{lookup: lookup, lease: lease}
 +		}
 +	}
-@@ -46,0 +66 @@
+@@ -46,0 +72 @@
 +		guard:   guard,
-@@ -54 +74,5 @@
+@@ -54 +80,5 @@
 -	conn, _, ok := s.cache.GetAndRefreshOrAdd(source.AddrPort(), func() (*natConn, bool) {
 +	key := flowKey{source: source.AddrPort()}
 +	if s.guard != nil {
 +		key.destination = destination.AddrPort()
 +	}
-+	create := func() (*natConn, bool) {
-@@ -60,0 +85 @@
++	create := func(owner uint64) (*natConn, bool) {
+@@ -60,0 +91 @@
 +			key:          key,
-@@ -66,0 +92,8 @@
+@@ -66,0 +98,9 @@
 +		if s.guard != nil {
-+			newConn.guarded = true
-+			ctx, newConn.valid = s.guard.lease(ctx, key.source, key.destination)
++			newConn.lookup = s.guard.lookup
++			newConn.owner = owner
++			ctx, newConn.valid = s.guard.lease(ctx, owner)
 +			// Add bypasses GetAndRefreshOrAdd's sweep. Free expired
 +			// entries first, before a full shard can evict a live flow.
 +			s.cache.PurgeExpired()
 +			s.cache.Add(key, newConn)
 +		}
-@@ -69 +102,8 @@
+@@ -69 +109,8 @@
 -	})
 +	}
 +	var conn *natConn
 +	var ok bool
 +	if s.guard == nil {
-+		conn, _, ok = s.cache.GetAndRefreshOrAdd(key, create)
++		conn, _, ok = s.cache.GetAndRefreshOrAdd(key, func() (*natConn, bool) { return create(0) })
 +	} else {
 +		conn, ok = s.guardedConn(key, create)
 +	}
-@@ -97,0 +138,18 @@
+@@ -95,0 +143,21 @@
++}
++
 +// Serialize replacement of one flow without holding a cache shard across
 +// prepare, the socket diagnostic query, or the process walk.
-+func (s *Service) guardedConn(key flowKey, create func() (*natConn, bool)) (*natConn, bool) {
++func (s *Service) guardedConn(key flowKey, create func(uint64) (*natConn, bool)) (*natConn, bool) {
 +	lock := &s.guard.locks[key.source.Port()%uint16(len(s.guard.locks))]
 +	lock.Lock()
 +	defer lock.Unlock()
++	// Pass the same observation to the router on a cache miss. A second
++	// lookup after an ambiguous sender left could incorrectly allow direct.
++	owner := s.guard.lookup(key.source, key.destination)
 +	// GetAndRefresh alone would revive an already expired session.
 +	if conn, ok := s.cache.Peek(key); ok {
-+		if conn.valid != nil && conn.valid() {
++		if owner != 0 && conn.owner == owner && conn.valid != nil && conn.valid() {
 +			if current, live := s.cache.GetAndRefresh(key); live && current == conn {
 +				return conn, true
 +			}
 +		}
 +		s.cache.Remove(key) // OnEvict closes the previous session.
 +	}
-+	return create()
-+}
-+
++	return create(owner)

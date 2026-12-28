@@ -26,13 +26,25 @@ func (l *udpLease) valid() bool {
 
 type udpOwnerKey struct{}
 
-// Resolve once for the route and its cache validator. An unknown owner has an
+// UDPSocketID is sampled once per guarded datagram. The original socket may
+// still exist alongside a second socket using SO_REUSEADDR or SO_REUSEPORT.
+// The pair is an opaque cache key. Inode zero is never a valid owner.
+func UDPSocketID(ctx context.Context, src, dst netip.AddrPort) uint64 {
+	inode, uid, err := findSocketOwner(ctx, "udp", src, dst)
+	if err != nil || inode == 0 {
+		return 0
+	}
+	return uint64(inode)<<32 | uint64(uid)
+}
+
+// Walk /proc only for a new session. An unknown owner has an
 // explicit empty path so matchRule cannot retry against a later port owner.
 // The existing Linux TUN rules decide whether that packet must be rejected.
-func LeaseUDP(ctx context.Context, src, dst netip.AddrPort) (context.Context, func() bool) {
+func LeaseUDP(ctx context.Context, owner uint64) (context.Context, func() bool) {
 	info := &Info{UserId: -1}
 	var valid func() bool
-	if inode, uid, err := findSocketOwner(ctx, "udp", src, dst); err == nil {
+	inode, uid := uint32(owner>>32), uint32(owner)
+	if inode != 0 {
 		info.UserId = int32(uid)
 		var lease udpLease
 		if path, err := resolveProcessNameByProcSearch(inode, uid, &lease); err == nil {
