@@ -84,16 +84,7 @@ void main() {
       await t.pumpAndSettle();
       final favorite = find.byKey(ObjectKey(client.profiles.last));
       final second = find.byKey(ObjectKey(client.profiles[2]));
-      expect(t.getTopLeft(favorite).dy, lessThan(t.getTopLeft(second).dy));
-      // A manual profile belongs to its own section after this provider.
-      expect(
-        find.byKey(ObjectKey(client.profiles[1])).hitTestable(),
-        findsNothing,
-      );
-      expect(find.bySemanticsLabel('Прага'), findsNothing);
-      expect(find.bySemanticsLabel(RegExp('№7 · Прага')), findsOneWidget);
       expect(find.byKey(const ValueKey('home-feed')), findsOneWidget);
-      expect(t.getSize(favorite).height, greaterThanOrEqualTo(48));
       for (final name in ['Пинг', 'Проверить HTTPS', 'Обновить']) {
         final button = find.widgetWithText(TextButton, name);
         expect(button.hitTestable(), findsOneWidget);
@@ -103,12 +94,25 @@ void main() {
       expect(power.hitTestable(), findsOneWidget);
       expect(find.text('Туннель запущен').hitTestable(), findsOneWidget);
       if (size.width == 320) {
-        await t.ensureVisible(favorite);
+        await t.dragUntilVisible(
+          favorite,
+          find.byKey(const ValueKey('home-feed')),
+          const Offset(0, -140),
+        );
         await t.pumpAndSettle();
       } else {
         expect(second.hitTestable(), findsOneWidget);
       }
       expect(favorite.hitTestable(), findsOneWidget);
+      expect(t.getSize(favorite).height, greaterThanOrEqualTo(48));
+      expect(t.getTopLeft(favorite).dy, lessThan(t.getTopLeft(second).dy));
+      // A manual profile belongs to its own section after this provider.
+      expect(
+        find.byKey(ObjectKey(client.profiles[1])).hitTestable(),
+        findsNothing,
+      );
+      expect(find.bySemanticsLabel('Прага'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('№7 · Прага')), findsOneWidget);
       final point = t.getCenter(favorite);
       await t.tapAt(point);
       await t.tapAt(point);

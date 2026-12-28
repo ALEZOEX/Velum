@@ -720,7 +720,7 @@ class _ConnectionState extends State<_Connection> {
     final alternatives = ready && client.profiles.length > 1;
     final feed = alternatives || ready && profile.subscriptionId != null;
 
-    Widget home(Widget actions, bool busy) {
+    Widget home(Widget actions, bool busy, [Widget? review]) {
       final details = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -754,10 +754,7 @@ class _ConnectionState extends State<_Connection> {
                 children: [
                   ListTile(
                     key: const ValueKey('quick-server'),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 4,
-                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                     // Prioritize the SNI over the decorative icon on small phones.
                     leading: MediaQuery.sizeOf(context).width < 360
                         ? null
@@ -770,7 +767,7 @@ class _ConnectionState extends State<_Connection> {
                           ?.copyWith(fontWeight: FontWeight.bold),
                     ),
                     subtitle: MobileProfileInfo(profile: profile),
-                    trailing: const ArenaGlyph('ChevronDown', size: 20),
+                    trailing: const ArenaGlyph('ChevronRight', size: 20),
                     onTap: pickServer,
                   ),
                   actions,
@@ -778,7 +775,8 @@ class _ConnectionState extends State<_Connection> {
                   MobileRouting(
                     client: client,
                     compact: true,
-                    inline: alternatives,
+                    inline: feed,
+                    review: review,
                   ),
                 ],
               ),

@@ -118,6 +118,7 @@ void main() {
       find.text('Серверов в подписке · 193').hitTestable(),
       findsOneWidget,
     );
+    expect(find.text('Управлять').hitTestable(), findsOneWidget);
     expect(
       find.byKey(ObjectKey(client.profiles[2])).hitTestable(),
       findsOneWidget,
@@ -198,7 +199,11 @@ void main() {
   ) async {
     final client = _Client(first: 1);
     await mount(t, client, size: const Size(320, 568), scale: 2);
-    await tap(t, find.byTooltip('Управление подпиской · Север'));
+    final control = find.byTooltip('Управление подпиской · Север');
+    await t.dragUntilVisible(control, feed, const Offset(0, -180));
+    await t.pumpAndSettle();
+    expect(t.getSize(control).shortestSide, greaterThanOrEqualTo(48));
+    await tap(t, control);
     expect(find.text('Ссылка подписки'), findsOneWidget);
     expect(find.text('Удалить подписку'), findsOneWidget);
     expect(client.choices, isEmpty);

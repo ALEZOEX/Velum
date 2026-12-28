@@ -23,7 +23,7 @@ class MobileQuickActions extends StatefulWidget {
 
   /// Keep probe ownership here even when the lazy server rows scroll off
   /// screen. The surrounding home and the buttons share the same busy state.
-  final Widget Function(Widget actions, bool busy)? home;
+  final Widget Function(Widget actions, bool busy, Widget? review)? home;
 
   @override
   State<MobileQuickActions> createState() => _MobileQuickActionsState();
@@ -419,7 +419,6 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
 
     final subscription = source;
     final providerAuto = subscription?.autoTransports.isNotEmpty == true;
-    final showServers = client.profiles.length > 1 && widget.home != null;
     final offerXray =
         subscription != null &&
         offerMobileXrayReview(
@@ -433,7 +432,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
         ? 'Автоподбор по HTTPS или TCP среди добавленных вручную серверов'
         : 'Автоподбор по HTTPS или TCP в текущей подписке';
 
-    final narrow = showServers && MediaQuery.sizeOf(context).width < 360;
+    final narrow = MediaQuery.sizeOf(context).width < 360;
     Widget action(String label, String icon, VoidCallback? onTap) => TextButton(
       onPressed: onTap,
       style: TextButton.styleFrom(
@@ -453,42 +452,88 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       ),
     );
 
+    final showHttps = activeEndpoint && profile.proxyCheckSupported;
+    final buttons = [
+      action(
+        'Пинг',
+        'Activity',
+        !busy && activeEndpoint && profile.tcpProbeSupported
+            ? measureActive
+            : canMeasure && profile.tcpProbeSupported
+            ? () => measure(auto: false)
+            : null,
+      ),
+      if (showHttps)
+        action(
+          'Проверить HTTPS',
+          'Shield',
+          !busy ? () => measureActive(https: true) : null,
+        )
+      else
+        Tooltip(
+          message: explanation,
+          child: action(
+            'Автоподбор',
+            'Sparkles',
+            canMeasure ? () => measure(auto: true) : null,
+          ),
+        ),
+      if (subscription != null)
+        action('Обновить', 'RefreshCw', canRefresh ? refresh : null),
+    ];
+    final review =
+        subscription != null &&
+            !busy &&
+            (offerXray ||
+                identical(subscription, refreshedSource) && result != null)
+        ? TextButton(
+            style: TextButton.styleFrom(minimumSize: const Size.square(48)),
+            onPressed: () => reviewSubscription(
+              context,
+              client,
+              subscription,
+              preferFullXray:
+                  !subscription.fullXray && !subscription.originalOnly,
+            ),
+            child: Text(
+              subscription.fullXray || subscription.originalOnly
+                  ? 'Проверить ответ подписки'
+                  : 'Видны не все серверы?',
+              textAlign: TextAlign.center,
+            ),
+          )
+        : null;
     final actions = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       child: Column(
         children: [
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              action(
-                'Пинг',
-                'Activity',
-                !busy && activeEndpoint && profile.tcpProbeSupported
-                    ? measureActive
-                    : canMeasure && profile.tcpProbeSupported
-                    ? () => measure(auto: false)
-                    : null,
-              ),
-              if (activeEndpoint && profile.proxyCheckSupported)
-                action(
-                  'Проверить HTTPS',
-                  'Shield',
-                  !busy ? () => measureActive(https: true) : null,
-                )
-              else
-                Tooltip(
-                  message: explanation,
-                  child: action(
-                    'Автоподбор',
-                    'Sparkles',
-                    canMeasure ? () => measure(auto: true) : null,
-                  ),
+          LayoutBuilder(
+            builder: (context, box) {
+              if (box.maxWidth < 266 ||
+                  MediaQuery.textScalerOf(context).scale(12) > 15) {
+                return Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: buttons,
+                );
+              }
+              // Keep the tap areas aligned. The active tunnel offers a longer
+              // HTTPS check in place of automatic selection.
+              return IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 6,
+                  children: [
+                    for (final (index, button) in buttons.indexed)
+                      Expanded(
+                        flex: showHttps ? const [5, 9, 6][index] : 1,
+                        child: button,
+                      ),
+                  ],
                 ),
-              if (subscription != null)
-                action('Обновить', 'RefreshCw', canRefresh ? refresh : null),
-            ],
+              );
+            },
           ),
           if (checkingHttps)
             TextButton.icon(
@@ -527,7 +572,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          if (canMeasure && (providerAuto || message == null && showServers))
+          if (canMeasure && providerAuto)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
@@ -544,27 +589,10 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          if (subscription case final sub?
-              when !busy &&
-                  (offerXray ||
-                      identical(subscription, refreshedSource) &&
-                          result != null))
-            TextButton(
-              onPressed: () => reviewSubscription(
-                context,
-                client,
-                sub,
-                preferFullXray: !sub.fullXray && !sub.originalOnly,
-              ),
-              child: Text(
-                sub.fullXray || sub.originalOnly
-                    ? 'Проверить ответ подписки'
-                    : 'Видны не все серверы?',
-              ),
-            ),
+          if (widget.home == null && review != null) review,
         ],
       ),
     );
-    return widget.home?.call(actions, busy) ?? actions;
+    return widget.home?.call(actions, busy, review) ?? actions;
   }
 }

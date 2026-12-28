@@ -16,10 +16,12 @@ class MobileRouting extends StatelessWidget {
     required this.client,
     this.compact = false,
     this.inline = false,
+    this.review,
   });
   final VelumClient client;
   final bool compact;
   final bool inline;
+  final Widget? review;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -46,6 +48,8 @@ class MobileRouting extends StatelessWidget {
           ),
           if (source.approvedRouting == null)
             _tile(context)
+          else if (review != null)
+            review!
           else if (!compact)
             ExpansionTile(
               title: const Text('Общий профиль для остальных серверов'),
@@ -118,9 +122,17 @@ class MobileRouting extends StatelessWidget {
         exceptions == 0 &&
         client.routeSaveWarning.isEmpty &&
         MediaQuery.textScalerOf(context).scale(14) <= 17;
+    final paired =
+        short &&
+        review != null &&
+        MediaQuery.sizeOf(context).width >= 320 &&
+        MediaQuery.textScalerOf(context).scale(14) <= 15;
     final tile = ListTile(
       minTileHeight: short ? 48 : null,
       dense: short,
+      minLeadingWidth: paired ? 20 : null,
+      horizontalTitleGap: paired ? 6 : null,
+      contentPadding: paired ? const EdgeInsets.symmetric(horizontal: 8) : null,
       leading: compact
           ? Icon(
               Icons.alt_route_rounded,
@@ -136,7 +148,10 @@ class MobileRouting extends StatelessWidget {
                 spacing: 8,
                 children: [
                   const Text('Маршрутизация'),
-                  Text('$name', style: Theme.of(context).textTheme.bodySmall),
+                  Text(
+                    active ? 'При старте · $name' : '$name',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ],
               ),
             )
@@ -148,7 +163,7 @@ class MobileRouting extends StatelessWidget {
           : compact
           ? Text(summary.join('\n'), semanticsLabel: saved.join('\n'))
           : Text(saved.join('\n')),
-      trailing: const ArenaGlyph('ChevronRight', size: 20),
+      trailing: paired ? null : const ArenaGlyph('ChevronRight', size: 20),
       onTap: () => Navigator.push(
         context,
         MaterialPageRoute<void>(
@@ -163,25 +178,36 @@ class MobileRouting extends StatelessWidget {
         ),
       ),
     );
+    if (paired) {
+      return Row(
+        children: [
+          Expanded(flex: 5, child: tile),
+          Expanded(flex: 4, child: review!),
+        ],
+      );
+    }
     final notice = byRules ? _geoNotice(rows) : null;
-    if (notice == null) return tile;
+    if (notice == null && review == null) return tile;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ?review,
         tile,
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(notice, style: Theme.of(context).textTheme.bodyMedium),
-        ),
-        TextButton(
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute<void>(
-              builder: (_) => RouteCatalogPage(client: client),
-            ),
+        if (notice != null) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(notice, style: Theme.of(context).textTheme.bodyMedium),
           ),
-          child: const Text('Проверить геобазы'),
-        ),
+          TextButton(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => RouteCatalogPage(client: client),
+              ),
+            ),
+            child: const Text('Проверить геобазы'),
+          ),
+        ],
       ],
     );
   }

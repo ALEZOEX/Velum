@@ -122,7 +122,10 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
       return Padding(
         padding: const EdgeInsets.only(top: 10),
         child: Material(
-          color: colors.surfaceContainerHigh,
+          color: Color.alphaBlend(
+            colors.primary.withValues(alpha: .07),
+            surface,
+          ),
           borderRadius: BorderRadius.vertical(
             top: const Radius.circular(16),
             bottom: Radius.circular(closed || group.size == 0 ? 16 : 0),
@@ -131,6 +134,9 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
             children: [
               if (group.size > 0)
                 IconButton(
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size.square(48),
+                  ),
                   tooltip: '${closed ? 'Развернуть' : 'Свернуть'} · $title',
                   onPressed: () => setState(() {
                     if (!collapsed.remove(id)) collapsed.add(id);
@@ -158,10 +164,26 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
                       ),
               ),
               if (id != null && source != null)
-                IconButton(
-                  tooltip: 'Управление подпиской · $title',
-                  onPressed: () => widget.onManage(id),
-                  icon: const Icon(Icons.more_horiz),
+                Tooltip(
+                  message: 'Управление подпиской · $title',
+                  child:
+                      MediaQuery.textScalerOf(context).scale(14) > 19 ||
+                          MediaQuery.sizeOf(context).width < 314
+                      ? IconButton(
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size.square(48),
+                          ),
+                          onPressed: () => widget.onManage(id),
+                          icon: const Icon(Icons.tune_rounded),
+                        )
+                      : TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size.square(48),
+                            textStyle: theme.labelMedium,
+                          ),
+                          onPressed: () => widget.onManage(id),
+                          child: const Text('Управлять'),
+                        ),
                 ),
             ],
           ),
@@ -192,11 +214,11 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
           enabled: widget.onChoose != null,
           onTap: () => widget.onChoose?.call(row),
           leading: Icon(
-            row.favorite ? Icons.star_rounded : Icons.radio_button_unchecked,
+            row.favorite ? Icons.star_rounded : Icons.dns_outlined,
             size: 20,
             color: row.favorite && widget.onChoose != null
                 ? colors.primary
-                : null,
+                : colors.onSurfaceVariant,
             semanticLabel: row.favorite ? 'В избранном' : null,
           ),
           title: Text(
@@ -204,7 +226,7 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
             semanticsLabel: ordinal,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: theme.titleSmall,
+            style: theme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
           ),
           subtitle: ambiguous
               ? Column(

@@ -434,7 +434,7 @@ void main() {
     await t.pumpWidget(MobileApp(client: client));
     await t.pumpAndSettle();
     expect(
-      find.textContaining('по HTTPS или TCP в текущей подписке'),
+      find.byTooltip('Автоподбор по HTTPS или TCP в текущей подписке'),
       findsOneWidget,
     );
     final second = find.byKey(ObjectKey(client.profiles[2]));
