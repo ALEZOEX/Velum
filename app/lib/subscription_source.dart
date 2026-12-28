@@ -15,7 +15,9 @@ Uri xraySubscriptionSource(Uri source) {
   for (var i = 0; i < fields.length; i++) {
     final field = fields[i];
     final separator = field.indexOf('=');
-    final rawName = separator < 0 ? field : field.substring(0, separator);
+    // Some query parsers strip one leading '?' before interpreting keys.
+    final start = i == 0 && field.startsWith('?') ? 1 : 0;
+    final rawName = field.substring(start, separator < 0 ? null : separator);
     String name;
     try {
       name = Uri.decodeQueryComponent(rawName);
