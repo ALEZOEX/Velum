@@ -1,10 +1,17 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
+import 'package:velum/mobile_probes.dart';
 import 'package:velum/mobile_servers.dart';
+
+class _Socket extends Fake implements Socket {
+  @override
+  void destroy() {}
+}
 
 class _Client extends VelumClient {
   _Client()
@@ -35,13 +42,14 @@ class _Client extends VelumClient {
   }
 }
 
-Widget _screen(_Client client) => MaterialApp(
+Widget _screen(_Client client, {MobileTcpConnect? connect}) => MaterialApp(
   theme: arenaTheme(Brightness.dark),
   home: Scaffold(
     body: ListenableBuilder(
       listenable: client,
       builder: (_, _) => MobileServers(
         client: client,
+        connect: connect,
         onSelected: () {},
         onImport: () => fail('Unexpected import'),
       ),
@@ -106,6 +114,55 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Bravo'), findsOneWidget);
     expect(client.filterCalls, 3);
+  });
+
+  testWidgets('New TCP results reorder rows without refiltering', (t) async {
+    final client = _Client()
+      ..profiles.addAll(const [
+        Profile('socks5://a.invalid:1080', 'Alpha', id: 'a'),
+        Profile('socks5://b.invalid:1080', 'Beta', id: 'b'),
+      ]);
+    addTearDown(client.dispose);
+    late String slowHost;
+    late Completer<Socket> pending;
+    Future<ConnectionTask<Socket>> connect(String host, int port) async {
+      final socket = host == slowHost
+          ? pending.future
+          : Future<Socket>.value(_Socket());
+      return ConnectionTask.fromSocket(socket, () {});
+    }
+
+    await t.pumpWidget(_screen(client, connect: connect));
+    await t.tap(find.byTooltip('Сортировка'));
+    await t.pumpAndSettle();
+    await t.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'По задержке TCP'),
+    );
+    await t.pumpAndSettle();
+    final calls = client.filterCalls;
+    double top(String name) =>
+        t.getTopLeft(find.widgetWithText(ListTile, name)).dy;
+
+    for (final (host, first, second) in [
+      ('a.invalid', 'Beta', 'Alpha'),
+      ('b.invalid', 'Alpha', 'Beta'),
+    ]) {
+      slowHost = host;
+      pending = Completer<Socket>();
+      await t.tap(find.text('Пинг TCP'));
+      await t.pump();
+      expect(top(second), lessThan(top(first)));
+      // Stopwatch uses real time. Let the fast socket finish before
+      // releasing the first dial so the millisecond readings cannot tie.
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      pending.complete(_Socket());
+      await t.pumpAndSettle();
+      expect(find.text('Ответили 2'), findsOneWidget);
+      expect(top(first), lessThan(top(second)));
+      expect(client.filterCalls, calls);
+    }
   });
 
   testWidgets('Losing the selected source restores all servers', (t) async {
