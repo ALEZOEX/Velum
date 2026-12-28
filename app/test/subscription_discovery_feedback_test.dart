@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -22,6 +23,8 @@ class _Client extends VelumClient {
 
   final checks = <bool?>[];
   bool failImport = false;
+  Completer<void>? pending;
+  String reason = _reason;
 
   @override
   Future<void> importText(
@@ -31,6 +34,7 @@ class _Client extends VelumClient {
     bool? fullXray,
     bool resetSourceFormat = false,
   }) async {
+    if (pending != null) await pending!.future;
     if (failImport) {
       throw const FormatException('Подписка вернула HTTP 403. $_url');
     }
@@ -47,7 +51,7 @@ class _Client extends VelumClient {
   }
 
   @override
-  String? discoveryMessage(Subscription source) => _reason;
+  String? discoveryMessage(Subscription source) => reason;
 
   @override
   Future<SubscriptionReview> previewSubscription(
@@ -75,8 +79,11 @@ void main() {
     WidgetTester tester, {
     bool fail = false,
     ThemeData? theme,
+    Completer<void>? pending,
   }) async {
-    client = _Client()..failImport = fail;
+    client = _Client()
+      ..failImport = fail
+      ..pending = pending;
     addTearDown(client.dispose);
     await tester.binding.setSurfaceSize(const Size(320, 568));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -213,6 +220,36 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets('late input cannot detach HTTP 503 from the submitted URL', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    await paste(tester, pending: pending);
+    const reason = 'Список Xray не принят. Подписка вернула HTTP 503.';
+    client.reason = reason;
+    final input = tester.widget<TextField>(
+      find.byKey(const ValueKey('arena-import-input')),
+    );
+    expect(input.readOnly, isTrue);
+    // Replay the last edit queued before the read-only rebuild.
+    input.inputFormatters!.single.formatEditUpdate(
+      TextEditingValue.empty,
+      const TextEditingValue(text: 'x'),
+    );
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('${client.lastImportSummary}\n$reason'), findsOneWidget);
+    expect(
+      find.text('Проверить полный список').hitTestable(),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 19));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    expect(client.checks, isEmpty);
+    expect(client.subscriptions.single.url, _url);
+  });
 
   testWidgets('busy source directs the user back to its card', (tester) async {
     await paste(tester);
