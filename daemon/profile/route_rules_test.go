@@ -2,6 +2,7 @@ package profile_test
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"velum/daemon/profile"
@@ -75,20 +76,26 @@ func TestDestinationRules(t *testing.T) {
 		map[string]any{"action": "route", "outbound": "proxy", "process_name": []string{"EpicGamesLauncher.exe"}},
 		map[string]any{"action": "reject", "process_path": []string{"/opt/Launcher"}},
 	}
-	linuxExtra := len(want)
+	guardIndex := len(want)
 	for _, k := range []string{"http", "tls", "quic", "bittorrent", "stun"} {
 		settings.Rules = append(settings.Rules, profile.RouteRule{Type: "protocol", Action: "block", Value: k})
 		want = append(want, map[string]any{"action": "reject", "protocol": k})
 	}
 	for _, platform := range []string{"linux", "windows", "android"} {
 		t.Run(platform, func(t *testing.T) {
-			cfg, err := profile.BuildConfigForOS(map[string]any{"tag": "proxy"}, true, "", settings, platform)
+			input := settings
+			expected := slices.Clone(want)
+			if platform == "windows" {
+				input.Rules = slices.Clone(settings.Rules)
+				input.Rules[9].Value = "Launcher.exe"
+				expected[guardIndex-1] = map[string]any{"action": "reject", "process_name": []string{"Launcher.exe"}}
+			}
+			cfg, err := profile.BuildConfigForOS(map[string]any{"tag": "proxy"}, true, "", input, platform)
 			if err != nil {
 				t.Fatal(err)
 			}
-			expected := want
-			if platform == "linux" {
-				expected = append(append(want[:linuxExtra:linuxExtra], unknownTUNProcess()), want[linuxExtra:]...)
+			if platform == "linux" || platform == "windows" {
+				expected = slices.Insert(expected, guardIndex, any(unknownProcessOn(platform)))
 			}
 			if got := cfg["route"].(map[string]any)["rules"]; !reflect.DeepEqual(got, expected) {
 				t.Fatalf("route precedence or selectors changed: %#v", got)

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path"
 	"runtime"
 	"strconv"
 	"strings"
@@ -292,15 +293,23 @@ func BuildConfigWithOutbound(out map[string]any, tun bool, interfaceName string,
 	return BuildConfigForOS(out, tun, interfaceName, s, runtime.GOOS)
 }
 
+const windowsTUNName = "Velum"
+
 // A Linux socket lookup can return just a UID. Both process_name and
 // process_path then miss. Keep sniff and DNS first (PreMatch stops at sniff)
 // and only reject unknown TUN owners where the normal match could leak.
 // ApplyExclusions calls this again for just the newly appended rules.
-func protectLinuxProcessRoutes(rules []any, start int) []any {
+func protectProcessRoutes(rules []any, start int, windows bool) []any {
+	knownPath := ".+"
+	if windows {
+		// sing-box 1.12.12 uses :System Idle Process and :System for
+		// PID 0 and 4. Neither is an executable returned by Windows.
+		knownPath = "^[^:]"
+	}
 	rejectUnknown := func(selector map[string]any) map[string]any {
 		conditions := []any{
 			map[string]any{"inbound": "tun"},
-			map[string]any{"process_path_regex": []string{".+"}, "invert": true},
+			map[string]any{"process_path_regex": []string{knownPath}, "invert": true},
 		}
 		if selector != nil {
 			match := maps.Clone(selector)
@@ -366,7 +375,7 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 		strictRoute := true
 		mtu := s.MTU
 		if goos == "windows" {
-			tunName = "Velum"
+			tunName = windowsTUNName
 			// Windows supports strict_route: it marks unsupported networks
 			// unreachable and prevents multi-homed DNS leaks. Keep it enabled;
 			// auto_route plus route.auto_detect_interface prevents loops.
@@ -413,6 +422,18 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 			if e != nil {
 				return nil, e
 			}
+			if tun && rule.Type == "process" {
+				// A path sent as process_name can never match filepath.Base.
+				// Do not silently let an invalid proxy/block rule fall through.
+				value := strings.TrimSpace(rule.Value)
+				if goos == "windows" && strings.ContainsAny(value, `/\:`) {
+					return nil, errors.New("В Windows укажите имя процесса без пути, например Game.exe")
+				}
+				if goos == "linux" && (strings.Contains(value, `\`) || value == "/" || value == "." || value == ".." ||
+					path.Clean(value) != value || !path.IsAbs(value) && strings.Contains(value, "/")) {
+					return nil, errors.New("Укажите имя процесса или абсолютный путь Linux")
+				}
+			}
 			if ids, ok := r["rule_set"].([]string); ok && !used[ids[0]] {
 				id := ids[0]
 				set, ok := s.sets[id]
@@ -448,8 +469,8 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 			}
 		}
 	}
-	if tun && goos == "linux" && s.RouteMode == "rules" {
-		rules = protectLinuxProcessRoutes(rules, 0)
+	if tun && (goos == "linux" || goos == "windows") && s.RouteMode == "rules" {
+		rules = protectProcessRoutes(rules, 0, goos == "windows")
 	}
 	route := map[string]any{"auto_detect_interface": true, "final": "proxy", "rules": rules}
 	if len(sets) > 0 {
