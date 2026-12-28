@@ -2,25 +2,36 @@
 +++ b/common/udpnat2/conn.go
 @@ -6 +5,0 @@
 -	"net/netip"
-@@ -29 +28,3 @@
+@@ -29 +28,4 @@
 -	cache           freelru.Cache[netip.AddrPort, *natConn]
 +	cache           freelru.Cache[flowKey, *natConn]
 +	key             flowKey
 +	valid           func() bool
-@@ -56,0 +58,6 @@
++	guarded         bool
+@@ -56,0 +59,16 @@
 +	// A late response can target a reused port even when its new owner
 +	// has only contacted a different destination.
 +	if c.valid != nil && !c.valid() {
 +		buffer.Release()
 +		return io.ErrClosedPipe
 +	}
-@@ -100 +107 @@
++	// Unknown owners have no validator. An in-flight reply may still
++	// arrive after eviction and must not reach a replacement socket.
++	if c.guarded {
++		select {
++		case <-c.doneChan:
++			buffer.Release()
++			return io.ErrClosedPipe
++		default:
++		}
++	}
+@@ -100 +118 @@
 -	rawConn, lifetime, loaded := c.cache.PeekWithLifetime(c.localAddr.AddrPort())
 +	rawConn, lifetime, loaded := c.cache.PeekWithLifetime(c.key)
-@@ -108 +115 @@
+@@ -108 +126 @@
 -	return c.cache.UpdateLifetime(c.localAddr.AddrPort(), c, timeout)
 +	return c.cache.UpdateLifetime(c.key, c, timeout)
-@@ -114 +121,4 @@
+@@ -114 +132,4 @@
 -		common.Close(c.handler)
 +		c.handlerAccess.RLock()
 +		handler := c.handler
@@ -79,12 +90,16 @@
 +	create := func() (*natConn, bool) {
 @@ -60,0 +85 @@
 +			key:          key,
-@@ -66,0 +92,4 @@
+@@ -66,0 +92,8 @@
 +		if s.guard != nil {
++			newConn.guarded = true
 +			ctx, newConn.valid = s.guard.lease(ctx, key.source, key.destination)
++			// Add bypasses GetAndRefreshOrAdd's sweep. Free expired
++			// entries first, before a full shard can evict a live flow.
++			s.cache.PurgeExpired()
 +			s.cache.Add(key, newConn)
 +		}
-@@ -69 +98,8 @@
+@@ -69 +102,8 @@
 -	})
 +	}
 +	var conn *natConn
@@ -94,19 +109,22 @@
 +	} else {
 +		conn, ok = s.guardedConn(key, create)
 +	}
-@@ -95,0 +132,15 @@
-+}
-+
+@@ -97,0 +138,18 @@
 +// Serialize replacement of one flow without holding a cache shard across
 +// prepare, the socket diagnostic query, or the process walk.
 +func (s *Service) guardedConn(key flowKey, create func() (*natConn, bool)) (*natConn, bool) {
 +	lock := &s.guard.locks[key.source.Port()%uint16(len(s.guard.locks))]
 +	lock.Lock()
 +	defer lock.Unlock()
-+	if conn, ok := s.cache.GetAndRefresh(key); ok {
++	// GetAndRefresh alone would revive an already expired session.
++	if conn, ok := s.cache.Peek(key); ok {
 +		if conn.valid != nil && conn.valid() {
-+			return conn, true
++			if current, live := s.cache.GetAndRefresh(key); live && current == conn {
++				return conn, true
++			}
 +		}
 +		s.cache.Remove(key) // OnEvict closes the previous session.
 +	}
 +	return create()
++}
++
