@@ -21,6 +21,7 @@ class _Child extends Fake implements Process {
   final errors = StreamController<List<int>>();
   final exit = Completer<int>();
   bool exitOnClose = true;
+  int result = 0;
 
   @override
   late final _Input stdin = _Input(() {
@@ -35,7 +36,7 @@ class _Child extends Fake implements Process {
 
   void finish() {
     if (exit.isCompleted) return;
-    exit.complete(0);
+    exit.complete(result);
     unawaited(output.close());
     unawaited(errors.close());
   }
@@ -184,6 +185,38 @@ void _consoleTests() {
       expect(calls, hasLength(2));
     },
   );
+
+  test('nonzero shutdown after ready fails until a new launch', () async {
+    final console = make();
+    child.result = 1;
+    child.output.add(ready.codeUnits);
+    await console.start(tokenFile: token);
+    await expectLater(console.stop(), failure);
+    expect(console.active, isFalse);
+    expect(console.exitFailed, isTrue);
+    await expectLater(console.stop(), failure);
+    expect(child.stdin.closes, 1);
+    child = _Child();
+    child.output.add(ready.codeUnits);
+    await console.start(tokenFile: token);
+    expect(console.exitFailed, isFalse);
+    await console.stop();
+  });
+
+  test('late failed exit survives a stop timeout', () async {
+    final console = make(stop: Duration.zero);
+    child.exitOnClose = false;
+    child.result = 1;
+    child.output.add(ready.codeUnits);
+    await console.start(tokenFile: token);
+    await expectLater(console.stop(), failure);
+    expect(console.stopping, isTrue);
+    child.finish();
+    await child.exitCode;
+    expect(console.active, isFalse);
+    expect(console.exitFailed, isTrue);
+    await expectLater(console.stop(), failure);
+  });
 
   test('early exit and launch exceptions never leak process details', () async {
     child.finish();

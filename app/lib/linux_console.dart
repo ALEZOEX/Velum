@@ -28,6 +28,9 @@ class LinuxConsole {
   _Session? _session;
 
   bool get active => _session != null;
+  bool get stopping => _session?.stopping == true;
+  bool _exitFailed = false;
+  bool get exitFailed => _exitFailed;
 
   static Future<int> _fileMode(String path) async =>
       (await FileStat.stat(path)).mode;
@@ -49,6 +52,7 @@ class LinuxConsole {
       return current.started;
     }
 
+    _exitFailed = false;
     final session = _session = _Session(tokenFile);
     session.started = _start(session);
     return session.started;
@@ -110,7 +114,8 @@ class LinuxConsole {
     }
     session.attach(child);
     try {
-      await child.exitCode;
+      final code = await child.exitCode;
+      _exitFailed = session.announced && code != 0;
     } catch (_) {
       // Retain ownership if the OS could not confirm exit.
       session.cancel();
@@ -122,18 +127,26 @@ class LinuxConsole {
   void _finish(_Session session) {
     if (_session == session) _session = null;
     session.release();
-    session.done.complete();
+    session.done.complete(_exitFailed);
   }
 
   Future<void> stop() async {
     final current = _session;
-    if (current != null) await _stop(current);
+    if (current != null) {
+      await _stop(current);
+    } else if (_exitFailed) {
+      throw _shutdownError;
+    }
   }
+
+  static const _shutdownError = FormatException(
+    'Локальный процесс Velum завершился с ошибкой. Остановка прокси не подтверждена.',
+  );
 
   Future<void> _stop(_Session session) async {
     session.cancel();
     try {
-      await session.done.future.timeout(_stopTimeout);
+      if (await session.done.future.timeout(_stopTimeout)) throw _shutdownError;
     } on TimeoutException {
       throw const FormatException(
         'Локальный прокси ещё не завершился. Повторите остановку.',
@@ -147,7 +160,8 @@ class _Session {
   final String tokenFile;
   late final Future<void> started;
   final ready = Completer<bool>();
-  final done = Completer<void>();
+  final done = Completer<bool>();
+  bool announced = false;
   bool stopping = false;
   Process? _child;
 
@@ -169,6 +183,7 @@ class _Session {
             return;
           }
           if (offset == expected.length) {
+            announced = true;
             signal(true);
             return;
           }
