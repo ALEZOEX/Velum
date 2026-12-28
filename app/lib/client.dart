@@ -4524,6 +4524,11 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
+  // A stopped transport can still have a scheduled console reconnect.
+  bool _consoleStopped(Map<String, dynamic> response) =>
+      const ['disconnected', 'error'].contains(response['state']) &&
+      response['connectionPending'] != true;
+
   Future<void> finishExit({bool force = false}) async {
     if (!force) await _verifyExitProxy();
     if (_exitDaemonFinished) return;
@@ -4538,14 +4543,14 @@ class VelumClient extends ChangeNotifier {
         _exitDaemonFinished = true;
         return;
       }
-      if (!['disconnected', 'error'].contains(latest['state'])) {
+      if (!_consoleStopped(latest)) {
         if (owner != 'console') {
           throw const FormatException(
             'Не удалось определить владельца сетевого демона.',
           );
         }
         final stopped = await _request('disconnect', {});
-        if (!['disconnected', 'error'].contains(stopped['state'])) {
+        if (!_consoleStopped(stopped)) {
           throw const FormatException(
             'Локальный демон не подтвердил отключение.',
           );
