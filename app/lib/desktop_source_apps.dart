@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'client.dart';
 import 'process_picker.dart';
+import 'route_rules.dart';
 import 'source_app_policy.dart';
 import 'subscription_agent.dart';
 
@@ -116,6 +117,38 @@ class DesktopSourceApps extends StatelessWidget {
   }
 }
 
+String directAppNotice(List<RouteRule> rules, List<String> processes) {
+  final last = rules.lastIndexWhere((rule) => rule['action'] == 'block');
+  if (last < 0) return 'Правило приложений сработает первым.';
+
+  final selected = processes.toSet();
+  final overlaps = <String>[];
+  final transports = <String>{};
+  for (var i = 0; i <= last && selected.isNotEmpty; i++) {
+    final rule = rules[i];
+    final value = rule['value']!;
+    if (rule['type'] == 'process') {
+      final before = selected.length;
+      selected.removeWhere((path) => path == value || path.endsWith('/$value'));
+      if (before == selected.length) {
+        continue;
+      }
+    } else if (rule['type'] != 'protocol' ||
+        (value != 'tcp' && value != 'udp') ||
+        !transports.add(value)) {
+      continue;
+    }
+    final target = rule['type'] == 'process' ? 'процесс' : value.toUpperCase();
+    overlaps.add('№ ${i + 1} ($target) — ${routeActions[rule['action']]}');
+    if (overlaps.length == 3) break;
+  }
+  return [
+    '«Напрямую» действует после последней блокировки (№ ${last + 1}). Первое совпавшее правило определяет маршрут.',
+    if (overlaps.isNotEmpty)
+      'Проверьте более ранние правила подписки для выбранных приложений: ${overlaps.join(', ')}.',
+  ].join(' ');
+}
+
 class _Editor extends StatefulWidget {
   const _Editor(this.tile);
   final DesktopSourceApps tile;
@@ -210,17 +243,12 @@ class _EditorState extends State<_Editor> {
   }
 
   String get description {
-    final rules = source.approvedRouting!.rules;
-    final last = rules.lastIndexWhere((rule) => rule['action'] == 'block');
     return switch (mode) {
       SourceAppMode.provider => 'Действуют все одобренные правила подписки. Локальный список будет удалён.',
-      SourceAppMode.direct => [
-        'Выбранные приложения выходят напрямую. Все правила подписки остаются в исходном порядке.',
-        if (last < 0)
-          'Правило приложений сработает первым.'
-        else
-          'Правило приложений встанет после последней блокировки (№ ${last + 1}). Любое совпадение раньше имеет приоритет.',
-      ].join(' '),
+      SourceAppMode.direct => directAppNotice(
+        source.approvedRouting!.rules,
+        processes,
+      ),
       SourceAppMode.only => 'Сначала действуют все блокировки подписки. Затем выбранные приложения идут через VPN, остальной TCP и UDP — напрямую. Другие правила подписки не применяются.',
     };
   }
