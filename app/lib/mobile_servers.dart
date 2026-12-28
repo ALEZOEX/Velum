@@ -54,7 +54,12 @@ Future<bool?> _openSourcePage(
   return Navigator.of(context).push<bool>(
     MaterialPageRoute(
       builder: (context) {
-        void selected() => Navigator.pop(context, true);
+        void selected() {
+          if (ModalRoute.of(context)?.isCurrent == true) {
+            Navigator.pop(context, true);
+          }
+        }
+
         void onImport() => Navigator.pop(context, false);
 
         return Scaffold(
@@ -803,22 +808,31 @@ class _MobileServersState extends State<MobileServers>
 
   Future<void> choose(Profile profile) async {
     final index = client.indexOf(profile);
-    if (choosing ||
+    if (ModalRoute.of(context)?.isCurrent == false ||
+        choosing ||
         index < 0 ||
         client.profiles[index].uri != profile.uri ||
         client.profileSelectionLocked) {
       return;
     }
     cancelAuto();
+    final owner = client;
+    final source = widget.initialSubscriptionId;
     if (index != client.selected || client.activeProfileMismatch) {
       setState(() => choosing = true);
       final ok = await runMobileAction(
         context,
-        () => client.activateProfile(index),
+        () => owner.activateProfile(index),
         command: client.running ? client : null,
       );
       if (!mounted) return;
       setState(() => choosing = false);
+      if (!identical(owner, client) ||
+          source != widget.initialSubscriptionId ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          source != null && !owner.subscriptions.any((s) => s.id == source)) {
+        return;
+      }
       if (!ok) {
         // The current search may hide the server Android kept running.
         if (client.running &&
@@ -828,7 +842,16 @@ class _MobileServersState extends State<MobileServers>
         }
         return;
       }
-      if (client.indexOf(profile) != client.selected) return;
+      final current = owner.profiles.elementAtOrNull(owner.selected);
+      if (current == null ||
+          current.id != profile.id ||
+          current.subscriptionId != profile.subscriptionId ||
+          current.uri != profile.uri ||
+          owner.activeProfileMismatch) {
+        return;
+      }
+      finishSelection(current);
+      return;
     }
     finishSelection(profile);
   }
