@@ -172,6 +172,22 @@ class InstallerTest(unittest.TestCase):
         self.invoke()
         self.assertEqual((BASE / 'velumd').read_bytes(), b'new inert daemon')
 
+    def test_state_query_failure_leaves_old_service_and_files_untouched(self):
+        self.invoke()
+        before = self.snapshot()
+        for query in ('is-active', 'is-enabled'):
+            with self.subTest(query=query):
+                count = len(self.calls())
+                Path('/run/fail-' + query).touch()
+                result = self.invoke('uninstall', script=BASE / 'velum-service-control', success=False)
+                self.assertIn(query, result.stderr)
+                self.assertTrue(all(call[0] in ('show', 'is-active', 'is-enabled')
+                                    for call in self.calls()[count:]))
+                self.assertEqual(self.snapshot(), before)
+                self.assertTrue(Path('/run/active').exists())
+                self.assertTrue(Path('/run/enabled').exists())
+                self.assertFalse(list(Path('/etc').glob('.velum-recovery-*')))
+
     def test_first_install_reload_failure_rolls_back_everything(self):
         Path('/run/fail-daemon-reload').touch()
         self.invoke(success=False)

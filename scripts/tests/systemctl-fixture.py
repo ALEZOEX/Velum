@@ -49,9 +49,15 @@ if action == 'show':
           ('/etc/systemd/system/velum.service' if Path('/etc/systemd/system/velum.service').exists() else ''))
     sys.exit(0)
 if action == 'is-active':
-    sys.exit(0 if (run / 'active').exists() else 3)
+    active = (run / 'active').exists()
+    if '--quiet' not in args:
+        print('active' if active else 'inactive')
+    sys.exit(0 if active else 3)
 if action == 'is-enabled':
-    sys.exit(0 if (run / 'enabled').exists() else 1)
+    enabled = (run / 'enabled').exists()
+    if '--quiet' not in args:
+        print('enabled' if enabled else 'disabled')
+    sys.exit(0 if enabled else 1)
 if action in ('stop', 'restart') or (action == 'disable' and '--now' in args):
     if (run / 'api-pid').exists():
         try:

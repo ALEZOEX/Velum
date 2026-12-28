@@ -262,6 +262,22 @@ def systemctl(*args, check=True):
     return result.returncode == 0
 
 
+def service_state():
+    # A query error can have the same exit status as a disabled unit. Only
+    # proceed with stable states the rollback can actually reproduce.
+    def query(command, states):
+        result = subprocess.run(['/usr/bin/systemctl', command, 'velum.service'],
+                                env=ENV, capture_output=True, text=True)
+        key = result.returncode, result.stdout.strip()
+        if result.stderr.strip() or key not in states:
+            raise InstallError(f'Cannot establish velum.service state with systemctl {command}')
+        return states[key]
+
+    active = query('is-active', {(0, 'active'): True, (3, 'inactive'): False, (3, 'failed'): False})
+    enabled = query('is-enabled', {(0, 'enabled'): True, (1, 'disabled'): False})
+    return active, enabled
+
+
 def verify_unit_fragment(old_unit):
     result = subprocess.run(['/usr/bin/systemctl', 'show', '--value', '--property=FragmentPath', 'velum.service'],
                             env=ENV, capture_output=True, text=True)
@@ -435,6 +451,8 @@ def transact(args, script):
                 raise InstallError('Not a verified, complete Velum service installation')
             verify_unit_fragment(old_unit)
             systemctl(args.action, 'velum.service', *(['--no-pager'] if args.action == 'status' else []))
+            if args.action == 'stop':
+                require_tun_cleanup()
             return
 
         if args.action == 'uninstall':
@@ -444,8 +462,7 @@ def transact(args, script):
             if old_tree is None or not old_unit:
                 raise InstallError('Incomplete installation: refusing automatic removal of unowned files')
             verify_unit_fragment(old_unit)
-            was_active = systemctl('is-active', '--quiet', 'velum.service', check=False)
-            was_enabled = systemctl('is-enabled', '--quiet', 'velum.service', check=False)
+            was_active, was_enabled = service_state()
             saved_name = '.velum-remove-' + secrets.token_hex(12)
             recovery = RecoveryBackup(config_parent, {'unit': old_unit, 'policy': old_policy, 'token': old_token},
                                       {'action': 'uninstall', 'active': was_active, 'enabled': was_enabled,
@@ -517,8 +534,7 @@ def transact(args, script):
         if not 32 <= len(token) <= 255 or any(c < 33 or c > 126 for c in token):
             raise InstallError('GUI token must contain 32..255 printable non-space bytes')
         verify_unit_fragment(old_unit)
-        was_active = systemctl('is-active', '--quiet', 'velum.service', check=False)
-        was_enabled = systemctl('is-enabled', '--quiet', 'velum.service', check=False)
+        was_active, was_enabled = service_state() if old_unit else (False, False)
         if not args.no_start and not was_active:
             with socket.socket() as listener:
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -575,11 +591,14 @@ def transact(args, script):
             if touched:
                 # Do not replace/delete files under a process we failed to stop.
                 try:
-                    systemctl('stop', 'velum.service')
+                    # A token write can fail before the first unit exists.
+                    # Inspect the directory because publication can also fail
+                    # after the atomic rename, e.g. during the directory fsync.
+                    published = units.exists(UNIT.name)
+                    if old_unit or published:
+                        systemctl('stop', 'velum.service')
                     require_tun_cleanup()
-                    # Remove enable links while the managed unit still exists;
-                    # disabling after deleting a first-install unit may fail.
-                    if not was_enabled and units.exists(UNIT.name):
+                    if not was_enabled and published:
                         systemctl('disable', 'velum.service')
                     restore_tree(parent, saved_name, old_directory, old_tree, stage, staged)
                     units.restore(UNIT.name, old_unit)
@@ -588,10 +607,11 @@ def transact(args, script):
                         config.restore('token', old_token)
                     if config_created:
                         os.rmdir(CONFIG.name, dir_fd=config_parent.fd)
-                    systemctl('daemon-reload')
+                    if old_unit or published:
+                        systemctl('daemon-reload')
                     if was_enabled:
                         systemctl('enable', 'velum.service')
-                    elif old_unit is None:
+                    elif old_unit is None and published:
                         systemctl('reset-failed', 'velum.service', check=False)
                     if was_active:
                         systemctl('reset-failed', 'velum.service')
