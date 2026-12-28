@@ -44,6 +44,50 @@ def home(*actions):
 
 
 class BatchTest(unittest.TestCase):
+    def test_open_duplicate_source_reveals_only_its_filtered_rows(self):
+        title = '№2 VelumLab'
+        button = ET.Element('node', text='Открыть серверы подписки', clickable='true')
+        notice = [button] + [ET.Element('node', text=text)
+                             for text in (title, 'North001', 'Подключить VPN', 'Подписки')]
+        tab = ET.Element('node', text='Подписки')
+        start = [tab, ET.Element('node', text='Фильтр по подписке\n' + title),
+                 ET.Element('node', text='Профилей 2 из 4  ·  TCP-адресов 1'),
+                 ET.Element('node', scrollable='true', bounds='[20,120][700,1120]')]
+        row = ET.Element('node', text='North003\nSNI · front3.invalid')
+        frames = iter([[notice], [notice, start, start + [row]]])
+        with patch.dict(lab.X, app_screens=lambda: next(frames)), patch.object(lab, 'tap') as tap, \
+                patch.object(lab, 'shell') as shell, patch.object(lab, 'saved') as saved:
+            self.assertIs(lab.open_second_source(), saved.return_value)
+        saved.assert_called_once_with(2, 2)
+        self.assertEqual([item.args[0] for item in tap.call_args_list], [button, tab])
+        shell.assert_called_once_with('input swipe 360 920 360 720 600')
+
+    def test_second_source_requires_same_frame_and_never_echoes_a_dump(self):
+        tab = ET.Element('node', text='Подписки')
+        count = ET.Element('node', text='Профилей 2 из 4  ·  TCP-адресов 1')
+        row = ET.Element('node', text='North003')
+        good = [tab, count, row]
+        invalid = [[good + [ET.Element('node', text=name)]] for name in ('North001', 'South002', '№1 VelumLab')]
+        invalid += [[good + [tab]], [[tab, count], [tab, row]], [good + [ET.Element('node', hint=lab.URLS[1])]],
+                    [[tab, row, ET.Element('node', text='Профилей 4  ·  TCP-адресов 1')]],
+                    [[tab, row, ET.Element('node', text='Профилей 2 из 4  ·  TCP-адресов 2')]],
+                    [good + [ET.Element('node', text='Подключить VPN')]]]
+        for frames in invalid:
+            with patch.dict(lab.X, app_screens=lambda: frames), patch.object(lab, 'shell') as shell, \
+                    self.assertRaises(lab.LAB['Failure']) as raised:
+                lab.second_source_tab('№2 VelumLab')
+            shell.assert_not_called()
+            self.assertNotIn(lab.URLS[0], str(raised.exception))
+            self.assertNotIn('North001', str(raised.exception))
+
+    def test_missing_source_control_reports_only_fixed_flags(self):
+        frame = [ET.Element('node', text=text) for text in
+                 ('Подписки', 'private-marker', 'Подключить VPN', 'North001')]
+        with patch.dict(lab.X, app_screens=lambda: [frame] * 2), \
+                self.assertRaisesRegex(lab.LAB['Failure'], '110001') as raised:
+            lab.second_source_tab('№2 VelumLab')
+        self.assertNotIn('private-marker', str(raised.exception))
+
     def test_home_refresh_preserves_selected_duplicate_and_waits_for_commit(self):
         target = 'Обновить подписку · №1 VelumLab'
         collapse = home(('Свернуть все', 800))
