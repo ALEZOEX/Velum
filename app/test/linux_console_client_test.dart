@@ -73,7 +73,7 @@ void main() {
     late VelumClient client;
     late Map<String, dynamic> response;
     late List<String> requests;
-    setUp(() {
+    void prepare() {
       response = _idle;
       requests = [];
       console = _Console();
@@ -86,11 +86,14 @@ void main() {
         },
       );
       addTearDown(client.dispose);
-    });
+    }
 
     testWidgets('button starts a local process only and stops it explicitly', (
       tester,
     ) async {
+      // The serialized command queue and its futures must be constructed
+      // inside the widget binding's fake clock.
+      prepare();
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -119,6 +122,7 @@ void main() {
     test(
       'coalesces starts and blocks service changes while launching',
       () async {
+        prepare();
         console.release = Completer<void>();
         final first = client.changeLinuxConsole(start: true);
         await console.starting.future;
@@ -137,6 +141,7 @@ void main() {
     );
 
     test('service check blocks a competing local start', () async {
+      prepare();
       final service = _Service(console);
       addTearDown(service.dispose);
       final result = expectLater(
@@ -151,6 +156,7 @@ void main() {
     });
 
     test('no fallback while protected, managed, configured for TUN or at another API', () async {
+      prepare();
       client.settings['mode'] = 'tun';
       await client.changeLinuxConsole(start: true);
       client.settings['mode'] = 'proxy';
@@ -177,6 +183,7 @@ void main() {
     });
 
     test('unconfirmed startup releases only the owned child', () async {
+      prepare();
       for (final bad in [
         {'serviceMode': 'systemd'},
         {'state': 'running'},
@@ -195,6 +202,7 @@ void main() {
     });
 
     test('a server starting a connection during stop stays online', () async {
+      prepare();
       await client.changeLinuxConsole(start: true);
       response = {..._idle, 'connectionPending': true};
       await client.changeLinuxConsole(start: false);
@@ -210,6 +218,7 @@ void main() {
     test(
       'cancel exit keeps idle child and final exit closes it once',
       () async {
+        prepare();
         await client.changeLinuxConsole(start: true);
         await client.prepareForExit();
         expect(console.active, isTrue);
@@ -224,6 +233,7 @@ void main() {
     );
 
     test('a failed stop is retryable without posting disconnect', () async {
+      prepare();
       await client.changeLinuxConsole(start: true);
       response = {..._idle, 'state': 'running', 'mode': 'proxy'};
       await client.refresh();
@@ -238,6 +248,7 @@ void main() {
     });
 
     test('shutdown during spawn joins the child before exit', () async {
+      prepare();
       console.release = Completer<void>();
       final task = client.changeLinuxConsole(start: true);
       await console.starting.future;
