@@ -43,6 +43,8 @@ void main() {
     final calls = <String>[];
     var source = 'https://sub.invalid/private-first';
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      // EditableText checks paste availability without reading clipboard data.
+      if (call.method == 'Clipboard.hasStrings') return {'value': true};
       if (call.method.startsWith('Clipboard.')) calls.add(call.method);
       if (call.method == 'Clipboard.getData') return {'text': source};
       return null;
