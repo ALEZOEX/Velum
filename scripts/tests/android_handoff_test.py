@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 import warnings
@@ -26,6 +27,78 @@ X86 = 'app-x86_64-release.apk'
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class UnsignedStageTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='unsigned stage ')))
+        self.out = self.root / 'app/build/app/outputs/flutter-apk'
+        self.out.mkdir(parents=True)
+        for name in (ARM, X86):
+            with zipfile.ZipFile(self.out / name, 'w') as archive:
+                archive.writestr('AndroidManifest.xml', b'synthetic')
+        self.signer = self.root / 'build-tools/test/apksigner'
+        self.signer.parent.mkdir(parents=True)
+        self.signer.write_text(
+            '#!/bin/bash\nset -eu\n[[ $1 == verify && $# == 2 ]]\n'
+            'cat "$2.report" >&2\nexit "$(cat "$2.status")"\n')
+        self.signer.chmod(0o700)
+        self.report = 'DOES NOT VERIFY\nERROR: Missing META-INF/MANIFEST.MF\n'
+        for name in (ARM, X86):
+            self.result(name, 1, self.report)
+        (self.root / 'scripts').symlink_to(SCRIPT.parent, target_is_directory=True)
+        workflow = (SCRIPT.parents[1] / '.github/workflows/android.yml').read_text()
+        stage = workflow.split('- name: Stage verified unsigned ABI splits', 1)[1]
+        self.stage = textwrap.dedent(stage.split('run: |', 1)[1].split('      - uses:', 1)[0])
+
+    def result(self, name, status, report):
+        (self.out / (name + '.report')).write_text(report)
+        (self.out / (name + '.status')).write_text(str(status))
+
+    def stage_apks(self, success=False):
+        result = subprocess.run(['bash', '-c', self.stage], cwd=self.root, timeout=10,
+                                env={'ANDROID_HOME': str(self.root), 'BUILD_TOOLS': 'test',
+                                     'GITHUB_SHA': COMMIT}, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        self.assertEqual((self.root / 'unsigned').exists(), success)
+        if not success:
+            self.assertIn('Unsigned handoff refused', result.stderr)
+
+    def test_exact_unsigned_report_for_both_splits(self):
+        self.stage_apks(success=True)
+        output = self.root / 'unsigned'
+        self.assertEqual({path.name for path in output.iterdir()}, set(handoff.LIMITS))
+        with zipfile.ZipFile(self.root / 'handoff.zip', 'w') as archive:
+            for path in output.iterdir():
+                archive.write(path, path.name)
+        with zipfile.ZipFile(self.root / 'handoff.zip') as archive:
+            handoff.verify(archive, COMMIT)
+
+    def test_launch_failure_or_unrecognized_report_stops_before_copying_either_split(self):
+        for status, report in [(0, ''), (1, ''), (1, 'DOES NOT VERIFY\nERROR: Invalid signature\n'),
+                               (1, self.report + 'unexpected\n'), (2, self.report),
+                               (126, self.report), (127, self.report)]:
+            with self.subTest(status=status, report=report):
+                self.result(X86, status, report)
+                self.stage_apks()
+        self.result(X86, 1, self.report)
+        self.signer.chmod(0o600)
+        self.stage_apks()
+        self.signer.unlink()
+        self.stage_apks()
+
+    def test_rejects_signature_metadata_even_with_expected_report(self):
+        for entry in ('META-INF/CERT.SF', 'META-INF/other.rsa', 'META-INF/MANIFEST.MF'):
+            with self.subTest(entry=entry):
+                with zipfile.ZipFile(self.out / ARM, 'w') as archive:
+                    archive.writestr('AndroidManifest.xml', b'synthetic')
+                    archive.writestr(entry, b'marker')
+                self.stage_apks()
+        with zipfile.ZipFile(self.out / ARM, 'w') as archive:
+            archive.writestr('AndroidManifest.xml', b'synthetic')
+            archive.fp.write(b'APK Sig Block 42')
+            archive.start_dir = archive.fp.tell()
+        self.stage_apks()
 
 
 class HandoffTest(unittest.TestCase):
