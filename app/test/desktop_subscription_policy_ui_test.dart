@@ -34,6 +34,7 @@ class _Client extends VelumClient {
     state = 'disconnected';
     status = {
       'profileSourceSupported': true,
+      'windowsTunOwnerVersion': 2,
       'linuxTunUdpLeaseVersion': 2,
       'activeRuleDigest': '',
       'connectionPending': false,
@@ -285,6 +286,7 @@ void main() {
       'activeProfile': _server.fingerprint,
       'connectionPending': false,
       'profileSourceSupported': true,
+      'windowsTunOwnerVersion': 2,
       'activeSource': 'ca978112ca1bbdca',
       'activeRuleDigest': subscriptionRuleDigest(_policy, client.geoRevision),
     };

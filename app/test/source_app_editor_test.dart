@@ -35,6 +35,7 @@ class _Client extends VelumClient {
     settings['mode'] = 'tun';
     status = {
       'profileSourceSupported': true,
+      'windowsTunOwnerVersion': 2,
       'activeRuleDigest': '',
       'connectionPending': false,
     };
@@ -113,6 +114,22 @@ void main() {
     expect(warning, findsNothing);
   });
 
+  testWidgets('Windows requires owner support even with a guard', (
+    tester,
+  ) async {
+    final client = await _open(tester);
+    client.guard = true;
+    client.status.remove('windowsTunOwnerVersion');
+    client.status['linuxTunUdpLeaseVersion'] = 2;
+    client.update();
+    await tester.pumpAndSettle();
+    expect(find.text(VelumClient.windowsTunOwnerNotice), findsOneWidget);
+    for (final mode in ['Напрямую', 'Выбранные']) {
+      final chip = find.widgetWithText(ChoiceChip, mode);
+      expect(tester.widget<ChoiceChip>(chip).onSelected, isNull);
+    }
+  });
+
   if (Platform.isLinux) {
     testWidgets(
       'Linux requires UDP protection for local choices and warns about shared sockets',
@@ -167,6 +184,10 @@ void main() {
     );
     await _tap(tester, _tile);
     expect(tester.widget<FilledButton>(_save).onPressed, isNull);
+    client.status.remove('windowsTunOwnerVersion');
+    client.update();
+    await tester.pumpAndSettle();
+    expect(find.text(VelumClient.windowsTunOwnerNotice), findsOneWidget);
     await _tap(tester, find.text('Обход'));
     await _tap(tester, _save);
     expect(client.writes.single.mode, SourceAppMode.provider);

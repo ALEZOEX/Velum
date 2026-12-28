@@ -34,6 +34,7 @@ void main() {
           ..settings['mode'] = 'tun'
           ..status = {
             'profileSourceSupported': true,
+            'windowsTunOwnerVersion': 2,
             'activeRuleDigest': '',
             'connectionPending': false,
             'processRouteGuard': true,

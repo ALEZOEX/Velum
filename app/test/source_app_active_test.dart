@@ -72,6 +72,7 @@ void main() {
       addTearDown(client.dispose);
       client.status = {
         'profileSourceSupported': true,
+        'windowsTunOwnerVersion': 2,
         'connectionPending': false,
         'processRouteGuard': true,
         'linuxTunUdpLeaseVersion': 2,
