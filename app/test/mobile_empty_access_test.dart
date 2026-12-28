@@ -19,8 +19,6 @@ void main() {
         tester.platformDispatcher.textScaleFactorTestValue = scale;
         addTearDown(tester.view.reset);
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-        final semantics = tester.ensureSemantics();
-        addTearDown(semantics.dispose);
         final client = VelumClient.android(
           directory: Directory('unused'),
           request: (method, _) async => fail(method),
