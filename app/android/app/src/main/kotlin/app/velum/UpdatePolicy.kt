@@ -39,6 +39,8 @@ internal object UpdatePolicy {
         require(currentCode > 0 && targetCode > currentCode)
         val old = versionParts(current, installed = true)
         val new = versionParts(target, installed = false)
+        // Stable installations follow stable releases even when the base version increases.
+        require('-' in current || '-' !in target)
         val difference = requireNotNull(old.indices.firstOrNull { old[it] != new[it] })
         require(new[difference] > old[difference])
     }
