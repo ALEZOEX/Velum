@@ -145,7 +145,9 @@ class MobileSettings extends StatelessWidget {
             title: const Text('Подключаться при запуске'),
             subtitle: client.androidVpn
                 ? const Text(
-                    'При открытии Velum подключит выбранный сервер. '
+                    'При запуске Velum попробует подключиться к выбранному '
+                    'серверу, если VPN выключен. При возврате из фона '
+                    'приложение только обновит статус VPN. '
                     'Блокировку без VPN включает Android.',
                   )
                 : null,

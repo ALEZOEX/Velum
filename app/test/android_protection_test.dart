@@ -84,7 +84,8 @@ void main() {
     client.notifyListeners();
     await t.pumpAndSettle();
     expect(find.textContaining('Автоподключение выключено'), findsNothing);
-    expect(find.textContaining('При открытии Velum'), findsOneWidget);
+    expect(find.textContaining('При запуске Velum попробует'), findsOneWidget);
+    expect(find.textContaining('При возврате из фона'), findsOneWidget);
     final warning = find.textContaining('Оставьте блокировку');
     await t.ensureVisible(warning);
     await t.pumpAndSettle();
