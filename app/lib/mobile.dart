@@ -911,7 +911,13 @@ class _ConnectionState extends State<_Connection> {
                   MediaQuery.textScalerOf(context).scale(14) > 18);
           final summary = liftSelection
               ? MobileCard(
-                  child: Semantics(selected: true, child: selectedTile),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Semantics(selected: true, child: selectedTile),
+                      routing,
+                    ],
+                  ),
                 )
               : details;
           final compact =
@@ -994,7 +1000,9 @@ class _ConnectionState extends State<_Connection> {
                   selectedTile: liftSelection ? null : selectedTile,
                   toolbar: actions,
                   commands: commands,
-                  footer: Column(children: [routing, ...telemetry]),
+                  footer: Column(
+                    children: [if (!liftSelection) routing, ...telemetry],
+                  ),
                   onChoose: busy || client.profileSelectionLocked
                       ? null
                       : choose,
