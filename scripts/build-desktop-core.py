@@ -53,7 +53,7 @@ def verified_copy(parent, name, module, version, checksum):
 
 def apply_udp_patch(module, patch):
     if os.name == 'nt':
-        # Git for Windows is already required by the disposable lab. Its
+        # Use Git for Windows to apply the verified module patches. Its
         # checkout can have CRLF, whereas module archive members use LF.
         subprocess.run(['git', '-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', '-p1', '-'],
                        input=patch.read_bytes().replace(b'\r\n', b'\n'), cwd=module, check=True,
@@ -98,7 +98,7 @@ def windows_owner_adapter(box, *, tests=False):
     data = searcher.read_bytes()
     if hashlib.sha256(data).hexdigest() != 'bcb9444ffb2b8c7e6d385ed13c34512cac05e3b46320e68105fc400db75232cb':
         raise SystemExit('Review Windows process lookup against the pinned sing-box source')
-    # The pinned file ends with FindProcessInfo and getProcessPath. The lab
+    # The pinned file ends with FindProcessInfo and getProcessPath. The adapter
     # keeps the process handle open while rechecking ownership instead.
     prefix = data[:data.index(b'\tpid, err := winiphlpapi.FindPid(network, source)')]
     prefix = prefix.replace(b'\t"syscall"\n', b'').replace(b'\n\t"golang.org/x/sys/windows"\n', b'')
@@ -112,10 +112,10 @@ def windows_owner_adapter(box, *, tests=False):
             shutil.copyfile(ROOT / 'patches' / filename, process / filename)
 
 
-def windows_udp_adapter(box, env):
+def windows_udp_adapter(box, env, replacement):
     """Share the cache with Linux, never its /proc lookup or TUN FD adapter."""
     apply_udp_patch(box, ROOT / 'patches/sing-box-1.12.12-udp-lease.patch')
-    patched_module(box, env, SING, 'velum-win-udp2', 'patch_udp_cache')
+    patched_module(box, env, SING, replacement, 'patch_udp_cache')
     for name in ('udp_lease_windows.go', 'udp_lease_windows_test.go'):
         shutil.copyfile(ROOT / 'patches' / name, box / 'common/process' / name)
 
@@ -136,13 +136,15 @@ def patched_module(box, env, source, name, apply):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--target', choices=['linux', 'windows'], required=True)
-    lab = parser.add_mutually_exclusive_group()
-    lab.add_argument('--windows-owner-lab', action='store_true',
-                     help='Build the isolated Windows socket owner fixture')
-    lab.add_argument('--wfp-lab', action='store_true',
-                     help='Build the isolated Windows gVisor fixture without automatic firewall changes')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--windows-process-owner-v2', action='store_true',
+                      help='Opt in to the Windows process owner v2 release candidate')
+    mode.add_argument('--windows-owner-lab', action='store_true',
+                      help='Build the isolated Windows socket owner fixture')
+    mode.add_argument('--wfp-lab', action='store_true',
+                      help='Build the isolated Windows gVisor fixture without automatic firewall changes')
     parser.add_argument('--windows-udp-lease', action='store_true',
                         help='Recheck UDP ownership per packet in the Windows owner lab only')
     action = parser.add_mutually_exclusive_group()
@@ -150,6 +152,8 @@ def main():
     action.add_argument('--test', action='store_true', help='Run socket owner, WireGuard and UDP DNS regressions')
     args = parser.parse_args()
     windows = args.target == 'windows'
+    if args.windows_process_owner_v2 and not windows:
+        parser.error('--windows-process-owner-v2 requires --target windows')
     if args.windows_udp_lease and not args.windows_owner_lab:
         parser.error('--windows-udp-lease requires --windows-owner-lab')
     if args.wfp_lab and (not windows or not args.output or args.output.name != 'sing-box-wfp-lab.exe'):
@@ -157,6 +161,13 @@ def main():
     if args.windows_owner_lab and (not windows or not args.output or args.output.name != 'sing-box-owner-lab.exe'):
         parser.error('--windows-owner-lab requires --target windows and an explicit sing-box-owner-lab.exe output')
     output = (args.output or ROOT / 'bin' / ('sing-box.exe' if windows else 'sing-box')).absolute()
+    tags = TAGS
+    if args.windows_process_owner_v2:
+        tags += ',velum_process_owner_v2'
+    elif args.windows_owner_lab:
+        tags += ',velum_owner_lab'
+        if args.windows_udp_lease:
+            tags += ',velum_udp_lab'
     env = dict(ENV, GOOS=args.target)
     with tempfile.TemporaryDirectory(prefix='velum-core-') as tmp:
         box = verified_copy(Path(tmp), 'sing-box', BOX, VERSION, CHECKSUM)
@@ -168,7 +179,10 @@ def main():
         if args.windows_owner_lab:
             windows_owner_adapter(box)
             if args.windows_udp_lease:
-                windows_udp_adapter(box, env)
+                windows_udp_adapter(box, env, 'velum-win-udp2')
+        if args.windows_process_owner_v2:
+            windows_owner_adapter(box, tests=True)
+            windows_udp_adapter(box, env, 'velum-win-owner2')
         if args.wfp_lab or args.windows_owner_lab:
             tun = runpy.run_path(str(ROOT / 'scripts/windows_tun_compat.py'))
             patched_module(box, env, tun, 'velum-wfp-lab-tun', 'patch_windows_tun')
@@ -195,23 +209,23 @@ def main():
             )]
             subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-timeout=2m', *udp_tests],
                            cwd=box, env=env, check=True)
-            if windows:
-                # Run last so the lab adapter cannot affect the regular regressions.
+            # Keep the default regressions independent of the owner adapter.
+            if windows and not args.windows_process_owner_v2:
                 windows_owner_adapter(box, tests=True)
-                subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
-                                '^TestVelumWindowsOwner', './common/process'], cwd=box, env=env, check=True)
+        if windows and (args.test or (args.windows_process_owner_v2 and os.name == 'nt')):
+            test_tags = ['-tags', tags] if args.windows_process_owner_v2 else []
+            subprocess.run(['go', 'test', '-mod=readonly', '-count=1', *test_tags, '-run',
+                            '^TestVelumWindowsOwner', './common/process'], cwd=box, env=env, check=True)
+        if args.test:
             return
         output.parent.mkdir(parents=True, exist_ok=True)
         ldflags = ('-s -w ' if windows else '') + f'-X {BOX}/constant.Version={VERSION[1:]}'
         # A module archive has no checkout. Do not stamp a repository
         # enclosing TMPDIR into a third-party binary.
-        tags = TAGS + ',velum_owner_lab' if args.windows_owner_lab else TAGS
-        if args.windows_udp_lease:
-            tags += ',velum_udp_lab'
-            if os.name == 'nt':
-                subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
-                                '^TestVelumWindowsOwnerUDP', './common/process'],
-                               cwd=box, env=env, check=True)
+        if args.windows_udp_lease and os.name == 'nt':
+            subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
+                            '^TestVelumWindowsOwnerUDP', './common/process'],
+                           cwd=box, env=env, check=True)
         subprocess.run(['go', 'build', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags', ldflags,
                         '-tags', tags, '-o', str(output), './cmd/sing-box'],
                        cwd=box, env=env, check=True)

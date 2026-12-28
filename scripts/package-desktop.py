@@ -46,6 +46,13 @@ SUPPORT = {
               'scripts/build-linux-core.py', 'scripts/linux-guard/velum_guard.py'),
     'windows': ('scripts/install-windows-service.ps1',),
 }
+WINDOWS_OWNER_SOURCES = (
+    'patches/sing-0.7.13-udp-lease.patch', 'patches/sing-box-1.12.12-udp-lease.patch',
+    'patches/socket_owner_windows.go', 'patches/socket_match_windows.go',
+    'patches/socket_table_windows.go', 'patches/udp_lease_windows.go',
+    'patches/socket_tcp_windows_test.go', 'patches/socket_udp_windows_test.go',
+    'patches/socket_table_windows_test.go', 'patches/udp_lease_windows_test.go',
+)
 EXECUTABLES = {'velum', 'bin/velumd', 'bin/sing-box', 'bin/xray', *LINUX_SCRIPTS}
 
 
@@ -70,13 +77,19 @@ def check_backend(path, target, name):
         if data.find(b'path\t' + BACKENDS[name] + b'\nmod\t') == -1:
             raise ValueError(f'Expected Go package {BACKENDS[name].decode()} in {path}')
         if name != 'sing-box':
-            return
+            return ()
         if data.find(b'=>\t./velum-win-udp') != -1:
             raise ValueError(f'Cannot package a Windows UDP lab core: {path}')
-        if data.find(b'=>\t./velum-wfp-lab-tun\t') != -1:
+        if data.find(b'=>\t./velum-wfp-lab-tun') != -1:
             raise ValueError(f'Cannot package a WFP lab core: {path}')
         tags = b'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
-        if data.find(b'build\t-tags=' + tags + b'\n') == -1:
+        tag_key = b'build\t-tags='
+        tag_pos = data.find(tag_key)
+        v2_tags = tag_key + tags + b',velum_process_owner_v2\n'
+        record = data[tag_pos:tag_pos + len(v2_tags)]
+        owner_v2 = target == 'windows' and record == v2_tags
+        if (tag_pos == -1 or data.find(tag_key, tag_pos + 1) != -1
+                or not (owner_v2 or record.startswith(tag_key + tags + b'\n'))):
             raise ValueError(f'Expected sing-box build tags {tags.decode()} in {path}')
         replacement = (
             f"\ndep\t{WG['MODULE']}\t{WG['VERSION']}\n"
@@ -92,10 +105,26 @@ def check_backend(path, target, name):
         # A previous FD-capable Linux core has the same upstream version and
         # tags, but it can reuse an unrelated process's direct UDP session.
         local_sing = b'=>\t./velum-sing'
-        guarded = b'\ndep\tgithub.com/sagernet/sing\tv0.7.13\n' + local_sing + b'-udp2\t(devel)\t\n'
+        sing_dep = b'\ndep\tgithub.com/sagernet/sing\t'
+        pinned_sing = sing_dep + b'v0.7.13\n'
+        guarded = pinned_sing + local_sing + b'-udp2\t(devel)\t\n'
         if (target == 'linux' and data.find(guarded) == -1 or
                 target == 'windows' and data.find(local_sing) != -1):
             raise ValueError(f'Wrong UDP session ownership adapter for {target}: {path}')
+        # A release tag and the version-specific replacement must occur together.
+        # Reject a second (even identical) record and near-miss replacement names.
+        win_prefix = b'=>\t./velum-win-'
+        win_pos = data.find(win_prefix)
+        if owner_v2:
+            win_guard = pinned_sing + win_prefix + b'owner2\t(devel)\t\n'
+            dep_pos = data.find(sing_dep)
+            if (dep_pos == -1 or data[dep_pos:dep_pos + len(win_guard)] != win_guard
+                    or data.find(win_prefix, win_pos + 1) != -1 or data.find(sing_dep, dep_pos + 1) != -1):
+                raise ValueError(f'Expected Windows process owner v2 replacement in {path}')
+            return WINDOWS_OWNER_SOURCES
+        if win_pos != -1:
+            raise ValueError(f'Unexpected Windows process owner replacement in {path}')
+        return ()
 
 
 def check_windows_asset(relative, seen):
@@ -151,7 +180,8 @@ def files_for(target, bundle, binaries):
     for name in BACKENDS:
         filename = name + suffix
         add(binaries, filename, 'bin/' + filename)
-        check_backend(binaries / filename, target, name)
+        for source in check_backend(binaries / filename, target, name):
+            add(ROOT, source)
     add(ROOT, 'patches/LICENSE.wireguard-go', 'bin/LICENSE.wireguard-go')
     add(binaries, 'LICENSE.xray' + suffix, 'bin/LICENSE.xray' + suffix)
     if (binaries / 'LICENSE.sing-box').exists():
