@@ -145,6 +145,7 @@ void main() {
   final surface = find.byKey(const ValueKey('home-capture'));
   final power = find.byKey(const ValueKey('arena-power'));
   final selected = find.byKey(const ValueKey('quick-server'));
+  final receipt = find.byKey(const ValueKey('mobile-import-receipt'));
 
   Future<void> mount(
     WidgetTester t,
@@ -199,24 +200,23 @@ void main() {
     // The protected import route is still on top during the reverse
     // animation. Its modal barrier cannot expose the result to TalkBack.
     expect(find.byType(SnackBar), findsNothing);
+    expect(receipt, findsNothing);
     await t.pumpAndSettle();
     final open = find.text('Открыть серверы подписки');
     expect(open.hitTestable(), findsOneWidget);
     expect(find.bySemanticsLabel('Открыть серверы подписки'), findsOneWidget);
     expect(
-      find.descendant(
-        of: find.byType(SnackBar),
-        matching: find.text('№2 Север'),
-      ),
+      find.descendant(of: receipt, matching: find.text('№2 Север')),
       findsOneWidget,
     );
     expect(selected.hitTestable(), findsOneWidget);
     expect(
       t.getRect(selected).bottom,
-      lessThanOrEqualTo(t.getRect(find.byType(SnackBar)).top),
+      lessThanOrEqualTo(t.getRect(receipt).top),
     );
     await t.tap(open);
     await t.pumpAndSettle();
+    expect(receipt, findsNothing);
     expect(find.text('Node0'), findsOneWidget);
     expect(find.text(active.name), findsNothing);
     expect(client.profiles[client.selected], same(active));
@@ -249,7 +249,7 @@ void main() {
         expect(selected.hitTestable(), findsOneWidget);
         expect(
           t.getRect(selected).bottom,
-          lessThanOrEqualTo(t.getRect(find.byType(SnackBar)).top),
+          lessThanOrEqualTo(t.getRect(receipt).top),
         );
         if (partial) {
           expect(
@@ -258,6 +258,7 @@ void main() {
           );
           await t.tap(find.text('Проверить полный список'));
           await t.pumpAndSettle();
+          expect(receipt, findsNothing);
           expect(find.text('Проверить ответ'), findsOneWidget);
         } else {
           await t.tap(selected);
@@ -267,6 +268,65 @@ void main() {
       },
     );
   }
+
+  testWidgets('Retry stays reachable while Android accessibility reconnects', (
+    t,
+  ) async {
+    final client = _AddingClient(true);
+    await mount(t, client, size: const Size(360, 640));
+    addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tap(t, find.byTooltip('Добавить сервер или подписку'));
+    await t.enterText(
+      find.byKey(const ValueKey('arena-import-input')),
+      'https://feed.invalid/list',
+    );
+    await t.pumpAndSettle();
+    await tap(t, find.text('Добавить провайдера'));
+
+    final action = find.text('Проверить полный список');
+    final node = t.getSemantics(action).id;
+    for (final enabled in [true, false, true, false]) {
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(accessibleNavigation: enabled);
+      await t.pump(const Duration(seconds: 4));
+      expect(t.getSemantics(action).id, node);
+      expect(action.hitTestable(), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('HTTP 503')), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp('Импортировано 4 из 4')),
+        findsOneWidget,
+      );
+      expect(selected.hitTestable(), findsOneWidget);
+      expect(power.hitTestable(), findsOneWidget);
+    }
+    await t.pump(const Duration(seconds: 3));
+    await t.pumpAndSettle();
+    expect(receipt, findsNothing);
+    expect(client.profiles, hasLength(4));
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('A result can be dismissed early at large font size', (t) async {
+    final client = _AddingClient(true);
+    await mount(t, client, size: const Size(320, 568), scale: 1.6);
+    await tap(t, find.byTooltip('Добавить сервер или подписку'));
+    await t.enterText(
+      find.byKey(const ValueKey('arena-import-input')),
+      'https://feed.invalid/list',
+    );
+    await t.pumpAndSettle();
+    await tap(t, find.text('Добавить провайдера'));
+    final close = find.byTooltip('Скрыть результат импорта');
+    expect(close.hitTestable(), findsOneWidget);
+    expect(t.getSize(close).shortestSide, greaterThanOrEqualTo(48));
+    await t.ensureVisible(find.text('Проверить полный список'));
+    await t.pumpAndSettle();
+    expect(find.text('Проверить полный список').hitTestable(), findsOneWidget);
+    await tap(t, close);
+    expect(receipt, findsNothing);
+    expect(selected.hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets('Home renders just the visible start of a full 193-server feed', (
     t,
