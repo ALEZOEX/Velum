@@ -438,13 +438,19 @@ class _ArenaImportState extends State<ArenaImport> {
             ),
           );
         }
+        // A partial import requires reading both the counts and the reason
+        // before deciding whether to compare. Let the user dismiss it early.
+        final partial = discovery != null && sub != null && !sub.fullXray;
         messenger
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
               content: feedback,
+              showCloseIcon: partial,
               duration: Duration(
-                seconds: discovery == null && open == null ? 4 : 10,
+                seconds: partial
+                    ? 18
+                    : (discovery == null && open == null ? 4 : 10),
               ),
             ),
           );
