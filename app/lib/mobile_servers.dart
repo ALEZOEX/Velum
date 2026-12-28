@@ -2055,6 +2055,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                 sub.error.isEmpty
             ? client.discoveryMessage(sub)
             : null;
+        final reviewLabel = compactNotice == null
+            ? 'Проверить ответ подписки'
+            : 'Сравнить с полным списком Xray';
         final used = sub.usedBytes;
         final limit = sub.total;
         return MobileCard(
@@ -2157,12 +2160,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                             sub,
                             preferFullXray: compactNotice != null,
                           ),
-                    child: Text(
-                      compactNotice == null
-                          ? 'Проверить ответ подписки'
-                          : 'Сравнить с полным списком Xray',
-                      textAlign: TextAlign.center,
-                    ),
+                    child: Text(reviewLabel, textAlign: TextAlign.center),
                   ),
                 ],
                 const SizedBox(height: 8),
@@ -2289,7 +2287,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                     Text(
                       canReview
                           ? 'Список зависит от формата подписки и User-Agent. '
-                                'Нажмите «Проверить ответ подписки», чтобы сравнить количество серверов до сохранения.'
+                                'Нажмите «$reviewLabel», чтобы сравнить количество серверов до сохранения.'
                           : 'Список на этом устройстве может зависеть от формата подписки и User-Agent. '
                                 'Уточните значение у провайдера. После смены User-Agent в настройках подписки нажмите «Обновить».',
                     ),

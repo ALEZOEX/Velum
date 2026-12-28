@@ -121,6 +121,14 @@ void main() {
       const compare = 'Сравнить с полным списком Xray';
       expect(find.text(_reason), findsOneWidget);
       expect(find.textContaining('private-token'), findsNothing);
+      const details = 'Как считается число серверов';
+      await tap(tester, details);
+      expect(find.textContaining('Нажмите «$compare»'), findsOneWidget);
+      expect(
+        find.textContaining('Нажмите «Проверить ответ подписки»'),
+        findsNothing,
+      );
+      await tap(tester, details);
       await tap(tester, compare);
       expect(
         tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
