@@ -111,7 +111,9 @@ def files_for(target, bundle, binaries):
 
     for name in GUI[target]:
         add(bundle, name)
-    check_executable(files[GUI[target][0]], target)
+    for name in GUI[target]:
+        if name == GUI[target][0] or name.endswith('.dll'):
+            check_executable(files[name], target)
     add(bundle, 'data/icudtl.dat')
     # Only the generated asset tree is recursive. Build directories can also
     # contain test manifests with absolute paths, old backends or local logs.

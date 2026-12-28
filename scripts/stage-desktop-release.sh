@@ -108,12 +108,17 @@ def engine_hashes():
     with zipfile.ZipFile(archive) as package:
         # Reject ambiguous Windows paths before selecting the canonical entries.
         seen = set()
+        files = set()
         for member in package.infolist():
             path = PureWindowsPath(member.filename)
             require(member.orig_filename == member.filename and not path.anchor and '..' not in path.parts
                     and all(not part.endswith((' ', '.')) and ':' not in part for part in path.parts)
                     and path not in seen, 'Unsafe or duplicate Windows ZIP path')
             seen.add(path)
+            if not member.is_dir():
+                files.add(path)
+        require(not any(parent in files for path in seen for parent in path.parents),
+                'Windows ZIP file also used as directory')
         for name in ('velumd.exe', 'sing-box.exe', 'xray.exe'):
             path = 'bin/' + name
             require(path in package.namelist(), 'Missing Windows executable ' + name)
