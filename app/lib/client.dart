@@ -330,6 +330,11 @@ class VelumClient extends ChangeNotifier {
   static const linuxTunUdpLeaseNotice =
       'Для правил приложений в TUN обновите службу и ядро Velum для Linux. Служба не подтвердила защиту при повторном использовании UDP-порта.';
 
+  static const windowsTunOwnerNotice =
+      'Для правил приложений в TUN обновите службу и ядро Velum для Windows или уберите правила приложений. Служба не подтвердила проверку владельца UDP-порта.';
+
+  bool get _windowsDesktop => !androidVpn && usesWindowsService;
+
   bool get _linuxDesktop =>
       Platform.isLinux && !androidVpn && !usesWindowsService;
 
@@ -341,21 +346,35 @@ class VelumClient extends ChangeNotifier {
   bool get needsLinuxTunUdpUpdate =>
       _linuxDesktop && !_supportsLinuxTunUdpLease(status);
 
+  static bool _supportsWindowsTunOwner(Map<String, dynamic> data) {
+    final version = data['windowsTunOwnerVersion'];
+    return version is int && version == 2;
+  }
+
+  String? get tunProcessUpdateNotice {
+    if (_windowsDesktop && !_supportsWindowsTunOwner(status)) {
+      return windowsTunOwnerNotice;
+    }
+    return needsLinuxTunUdpUpdate ? linuxTunUdpLeaseNotice : null;
+  }
+
+  static const _processGuardNotice =
+      'Режим «Выбранные» недоступен. Служба не подтвердила блокировку соединений неизвестных процессов.';
+
   void _requireSourceAppSupport(SourceAppPolicy apps) {
     if (androidVpn ||
-        !(Platform.isWindows || Platform.isLinux) ||
+        !(usesWindowsService || Platform.isLinux) ||
         settings['mode'] != 'tun') {
       throw const FormatException(
         'Для правил приложений подписки включите режим TUN на ПК.',
       );
     }
-    if (apps.mode != SourceAppMode.provider && needsLinuxTunUdpUpdate) {
-      throw const FormatException(linuxTunUdpLeaseNotice);
+    final notice = tunProcessUpdateNotice;
+    if (apps.mode != SourceAppMode.provider && notice != null) {
+      throw FormatException(notice);
     }
     if (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard) {
-      throw const FormatException(
-        'Режим «Выбранные» недоступен. Служба не подтвердила блокировку соединений неизвестных процессов.',
-      );
+      throw const FormatException(_processGuardNotice);
     }
     if (!supportsSubscriptionRouting) {
       throw const FormatException(
@@ -387,9 +406,13 @@ class VelumClient extends ChangeNotifier {
     notifyListeners();
     try {
       // Revalidate against this OS even for a policy built by another caller.
-      final checked = SourceAppPolicy(apps.mode, apps.processes);
+      final checked = SourceAppPolicy(
+        apps.mode,
+        apps.processes,
+        windows: usesWindowsService,
+      );
       effectiveSourceRouting(source.approvedRouting!, checked);
-      if (Platform.isLinux) {
+      if (_linuxDesktop) {
         for (final path in checked.processes) {
           if (await linuxProcessPath(path) != path) {
             throw const FormatException('Выберите исполняемый файл заново.');
@@ -1006,7 +1029,7 @@ class VelumClient extends ChangeNotifier {
     final apps = source.sourceApps;
     if (apps.mode != SourceAppMode.provider &&
         (mode != 'tun' ||
-            needsLinuxTunUdpUpdate ||
+            tunProcessUpdateNotice != null ||
             (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard))) {
       return false;
     }
@@ -3219,7 +3242,10 @@ class VelumClient extends ChangeNotifier {
           ? storedSubscriptionRouting(row['approvedRouting'])
           : null;
       final apps = approved != null && !androidVpn
-          ? SourceAppPolicy.fromJson(row['sourceApps'])
+          ? SourceAppPolicy.fromJson(
+              row['sourceApps'],
+              windows: usesWindowsService,
+            )
           : const SourceAppPolicy.provider();
       if (approved != null) effectiveSourceRouting(approved, apps);
       subs.add(
@@ -3553,6 +3579,12 @@ class VelumClient extends ChangeNotifier {
       if (response.statusCode >= 400) {
         if (data['state'] is String && requestRevision == _daemonRevision) {
           _apply(data);
+        }
+        if (path == 'connect' &&
+            body?['requireWindowsTunOwnerVersion'] == 2 &&
+            !_supportsWindowsTunOwner(data) &&
+            data['state'] is String) {
+          throw const FormatException(windowsTunOwnerNotice);
         }
         if (path == 'connect' &&
             body?['requireLinuxTunUdpLease'] == true &&
@@ -4047,12 +4079,16 @@ class VelumClient extends ChangeNotifier {
           if (approved == null) {
             throw const FormatException('Проверьте правила подписки.');
           }
-          _requireSourceAppSupport(apps);
+          // Windows may have upgraded since the previous poll. Check its
+          // capabilities against the fresh status below, even on a retry.
+          if (!_windowsDesktop) _requireSourceAppSupport(apps);
         }
         final provider = approved == null
             ? null
             : effectiveSourceRouting(approved, apps);
-        if (provider != null && !supportsSubscriptionRouting) {
+        if (provider != null &&
+            !(customApps && _windowsDesktop) &&
+            !supportsSubscriptionRouting) {
           throw const FormatException(
             'Для этих правил подписки обновите службу Velum. Общие правила не применены.',
           );
@@ -4087,20 +4123,20 @@ class VelumClient extends ChangeNotifier {
                 catalog: routeCatalog,
               )
             : const <RouteRule>[];
-        final requireLease =
-            _linuxDesktop &&
+        final requireTunProcesses =
+            (_linuxDesktop || _windowsDesktop) &&
             network['mode'] == 'tun' &&
             rules.any((rule) => rule['type'] == 'process');
-        if ((policy != null || customApps || requireLease) && !androidVpn) {
+        if ((policy != null || customApps || requireTunProcesses) &&
+            !androidVpn) {
           // The desktop service can outlive the GUI. A matching server URI
           // alone doesn't distinguish a system tunnel from a local proxy.
           final status = await _request('status');
           if (_closing || revision != _connectionRevision) return;
           _apply(status);
-          if (requireLease) {
-            if (needsLinuxTunUdpUpdate) {
-              throw const FormatException(linuxTunUdpLeaseNotice);
-            }
+          if (requireTunProcesses) {
+            final notice = tunProcessUpdateNotice;
+            if (notice != null) throw FormatException(notice);
             if (!_sameNetworkSettings(original, settings)) {
               throw const FormatException(
                 'Настройки изменились. Повторите подключение.',
@@ -4121,7 +4157,9 @@ class VelumClient extends ChangeNotifier {
           );
         }
         if (target != null &&
-            (supportsSubscriptionRouting || provider != null || requireLease)) {
+            (supportsSubscriptionRouting ||
+                provider != null ||
+                requireTunProcesses)) {
           // A catalog read can overlap provider replacement or deletion.
           // Never send a different profile under an earlier policy snapshot.
           if (indexOf(target) < 0 ||
@@ -4152,12 +4190,26 @@ class VelumClient extends ChangeNotifier {
                   rules: rules,
                   providerRules: provider != null,
                   requireProcessRouteGuard: apps.mode == SourceAppMode.only,
-                  requireLinuxTunUdpLease: requireLease,
+                  requireLinuxTunUdpLease: requireTunProcesses && _linuxDesktop,
+                  requireWindowsTunOwner:
+                      requireTunProcesses && _windowsDesktop,
                 )
               : {},
         );
         if (revision != _connectionRevision) return;
-        if (requireLease && !_supportsLinuxTunUdpLease(data)) {
+        if (requireTunProcesses &&
+            _windowsDesktop &&
+            !_supportsWindowsTunOwner(data)) {
+          throw const FormatException(windowsTunOwnerNotice);
+        }
+        if (_windowsDesktop &&
+            apps.mode == SourceAppMode.only &&
+            data['processRouteGuard'] != true) {
+          throw const FormatException(_processGuardNotice);
+        }
+        if (requireTunProcesses &&
+            _linuxDesktop &&
+            !_supportsLinuxTunUdpLease(data)) {
           throw const FormatException(linuxTunUdpLeaseNotice);
         }
         // A request can start while the replacement command is in flight.
@@ -4265,6 +4317,7 @@ class VelumClient extends ChangeNotifier {
     required List<RouteRule> rules,
     required bool providerRules,
     required bool requireLinuxTunUdpLease,
+    bool requireWindowsTunOwner = false,
     bool requireProcessRouteGuard = false,
   }) {
     final direct = (providerRules ? '' : exclusions)
@@ -4297,6 +4350,7 @@ class VelumClient extends ChangeNotifier {
         'requireLinuxTunUdpLease': true,
         'requireLinuxTunUdpLeaseVersion': 2,
       },
+      if (requireWindowsTunOwner) 'requireWindowsTunOwnerVersion': 2,
       if (requireProcessRouteGuard) 'requireProcessRouteGuard': true,
       if (supportsSubscriptionRouting && (!androidVpn || !profile.wireGuard))
         'profileSource': _sourceMarker(profile.subscriptionId),
@@ -4304,7 +4358,9 @@ class VelumClient extends ChangeNotifier {
       'settings': {
         for (final key in _networkKeys) key: network[key],
         'geoRevision': ?GeoRevision.read(network).override,
-        if (requireLinuxTunUdpLease || network['routeMode'] == 'global')
+        if (requireLinuxTunUdpLease ||
+            requireWindowsTunOwner ||
+            network['routeMode'] == 'global')
           'rules': rules,
       },
     };

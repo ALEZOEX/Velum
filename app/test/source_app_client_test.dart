@@ -88,6 +88,7 @@ void main() {
                 'profileSourceSupported': true,
                 'connectionPending': pending,
                 'processRouteGuard': guard,
+                if (Platform.isWindows) 'windowsTunOwnerVersion': 2,
                 'linuxTunUdpLease': true,
                 'linuxTunUdpLeaseVersion': ?lease,
                 'activeRuleDigest': running ? digest : '',
@@ -144,6 +145,10 @@ void main() {
       await client.reconnect();
       expect(connects.single['settings']['rules'], expected);
       expect(
+        connects.single['requireWindowsTunOwnerVersion'],
+        Platform.isWindows ? 2 : null,
+      );
+      expect(
         connects.single['requireLinuxTunUdpLease'],
         Platform.isLinux ? true : null,
       );
@@ -175,6 +180,10 @@ void main() {
     digest = hash(expected);
     await client.reconnect();
     expect(connects.single['requireProcessRouteGuard'], isTrue);
+    expect(
+      connects.single['requireWindowsTunOwnerVersion'],
+      Platform.isWindows ? 2 : null,
+    );
     expect(
       connects.single['requireLinuxTunUdpLease'],
       Platform.isLinux ? true : null,
@@ -211,6 +220,7 @@ void main() {
     await client.reconnect();
     expect(connects.single['settings']['rules'], _provider.rules);
     expect(connects.single, isNot(contains('requireLinuxTunUdpLease')));
+    expect(connects.single, isNot(contains('requireWindowsTunOwnerVersion')));
     expect(connects.single, isNot(contains('requireProcessRouteGuard')));
     expect(client.activeProfileMismatch, isFalse);
   });

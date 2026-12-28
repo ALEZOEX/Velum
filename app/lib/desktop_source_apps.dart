@@ -172,7 +172,7 @@ class _EditorState extends State<_Editor> {
   bool get enabled => !busy && _blocked(client, source) == null;
   bool available(SourceAppMode choice) =>
       choice == SourceAppMode.provider ||
-      (!client.needsLinuxTunUdpUpdate &&
+      (client.tunProcessUpdateNotice == null &&
           (choice != SourceAppMode.only || client.supportsProcessRouteGuard));
 
   bool get canSave =>
@@ -304,8 +304,8 @@ class _EditorState extends State<_Editor> {
                     ],
                   ),
                   Text(description),
-                  if (client.needsLinuxTunUdpUpdate)
-                    const Text(VelumClient.linuxTunUdpLeaseNotice)
+                  if (client.tunProcessUpdateNotice case final notice?)
+                    Text(notice)
                   else if (!client.supportsProcessRouteGuard)
                     const Text(
                       'Режим «Выбранные» недоступен. Служба не подтвердила блокировку соединений неизвестных процессов.',
