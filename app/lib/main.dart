@@ -2049,25 +2049,27 @@ class _HomeState extends State<Home> {
     String label,
     String value, {
     bool multiline = false,
-  }) async {
-    final controller = TextEditingController(text: value);
-    final result = await showDialog<String>(
+  }) {
+    // The field owns its controller through the dialog's exit animation.
+    var draft = value;
+    return showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
         content: SizedBox(
           width: 480,
-          child: TextField(
-            controller: controller,
+          child: TextFormField(
+            initialValue: value,
+            onChanged: (text) => draft = text,
             autofocus: true,
             minLines: multiline ? 3 : 1,
             maxLines: multiline ? 6 : 1,
             autocorrect: false,
             enableSuggestions: false,
             decoration: InputDecoration(labelText: label),
-            onSubmitted: multiline
+            onFieldSubmitted: multiline
                 ? null
-                : (_) => Navigator.pop(context, controller.text.trim()),
+                : (text) => Navigator.pop(context, text.trim()),
           ),
         ),
         actions: [
@@ -2076,14 +2078,12 @@ class _HomeState extends State<Home> {
             child: const Text('Отмена'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            onPressed: () => Navigator.pop(context, draft.trim()),
             child: const Text('Сохранить'),
           ),
         ],
       ),
     );
-    controller.dispose();
-    return result;
   }
 
   Future<bool> confirm(String title, String body) async =>
