@@ -184,6 +184,42 @@ void main() {
     },
   );
 
+  test('manual import before desktop startup stages Geo exactly once', () async {
+    client = open(desktop: true)..state = 'offline';
+    await add();
+    expect(attempts, isEmpty);
+    expect(source().suggestedRouting, isNotNull);
+    expect(source().approvedRouting, isNull);
+    reached = Completer<void>();
+    barrier = Completer<void>();
+    await client.refresh();
+    await reached!.future;
+    await client.refresh();
+    expect(attempts, [_geo.first]);
+    barrier!.complete();
+    await finish();
+    expect(attempts, _geo);
+    expect(installed, _geo.toSet());
+    expect(source().approvedRouting, isNull);
+    expect(connects, isEmpty);
+    installed.clear();
+    await client.refresh();
+    expect(client.preparingSubscriptionGeo(source().id), isFalse);
+    expect(attempts, _geo);
+  });
+
+  test('removing an offline import discards deferred Geo consent', () async {
+    client = open(desktop: true)..state = 'offline';
+    await add();
+    final old = source();
+    await client.removeSubscription(old.id);
+    // A replacement with the same ID is still a different local revision.
+    client.subscriptions.add(old.copyWith(title: 'New source'));
+    await client.refresh();
+    expect(client.preparingSubscriptionGeo(old.id), isFalse);
+    expect(attempts, isEmpty);
+  });
+
   test('desktop import stages known Geo bases, waits for consent and isolates rules', () async {
     client = open(desktop: true);
     await client.refresh();
