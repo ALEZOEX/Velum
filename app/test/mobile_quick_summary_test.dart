@@ -26,7 +26,7 @@ class _Client extends VelumClient {
       const Subscription(
         id: 'feed',
         title: 'Пробная подписка',
-        url: 'https://feed.invalid',
+        url: 'https://feed.invalid/list?signature=private-token',
         importFormat: SubscriptionFormat.encodedLinks,
       ),
     );
@@ -65,6 +65,16 @@ void main() {
     expect(find.text('Полный список Xray'), findsOneWidget);
     expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
     expect(client.subscriptions.single.fullXray, isFalse);
+    expect(find.textContaining('private-token'), findsNothing);
+    await t.ensureVisible(find.text('Отмена'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Отмена'));
+    await t.pumpAndSettle();
+    expect(client.subscriptions.single.fullXray, isFalse);
+    expect(
+      client.subscriptions.single.url,
+      'https://feed.invalid/list?signature=private-token',
+    );
     expect(client.candidateLookups, 0);
     expect(t.takeException(), isNull);
   });
