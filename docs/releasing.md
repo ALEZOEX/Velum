@@ -36,8 +36,9 @@ SHA коммита и архив через `scripts/verify-android-handoff.py` 
    Для preview.9 исходный код версии 15008 даёт 17008 для arm64-v8a и
    19008 для x86_64. У preview.8 это 17007 и 19007 соответственно.
    Для проверки обновления с preview.8 запустите в одноразовой Android-среде
-   `python3 -IB scripts/test-android-signed-refresh.py --disposable --previous preview8.apk --apk preview9.apk --preview 9 --migration`.
-   Здесь оба APK должны быть подписанными сборками x86_64. Проверка охватывает
+   `python3 -IB scripts/test-android-signed-refresh.py --disposable --previous preview8.apk --apk preview9.apk --preview 9 --migration --official`.
+   Здесь оба APK должны быть подписанными сборками x86_64. Флаг `--official`
+   сверяет подпись с закреплённым сертификатом Velum. Проверка охватывает
    193 профиля, текущий сервер, избранное, поиск SNI и два правила маршрутизации.
 2. Создайте черновик с флагом Pre-release. Приложите только два подписанных
    release APK, `velum-android-notices.zip` и `SHA256SUMS-android`. Сверьте
