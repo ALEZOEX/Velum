@@ -16,7 +16,7 @@ on:
       scenario:
         description: 'Offline guest test to run when avd is enabled'
         type: choice
-        options: [all, wireguard, xhttp, vision, scope, subscriptions, subscription-retry, subscription-card, subscription-batch, subscription-management, subscription-live, subscription-geo, subscription-geo-auto, signed-suite, signed-reliability, signed-device, signed-upgrade, signed-xhttp, signed-expanded, signed-geo, signed-lockdown, signed-wireguard, signed-revoke]
+        options: [all, wireguard, xhttp, vision, scope, subscriptions, subscription-retry, subscription-card, subscription-batch, subscription-management, subscription-live, subscription-geo, subscription-geo-auto, signed-suite, signed-reliability, signed-device, signed-upgrade, signed-xhttp, signed-expanded, signed-geo, signed-lockdown, signed-wireguard, signed-revoke, signed-installer]
         default: all
       upgrade:
         description: 'Signed scenarios only. Target preview number, x86_64 asset ID and SHA-256 separated by colons.'
@@ -289,7 +289,7 @@ jobs:
           ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-retry","subscription-card","subscription-batch","subscription-management","subscription-live","subscription-geo","subscription-geo-auto"]'
               || inputs.scenario == 'signed-suite' && '["signed-upgrade","signed-expanded","signed-xhttp"]'
               || inputs.scenario == 'signed-reliability' && '["signed-geo","signed-lockdown"]'
-              || inputs.scenario == 'signed-device' && '["signed-wireguard","signed-revoke"]'
+              || inputs.scenario == 'signed-device' && '["signed-wireguard","signed-revoke","signed-installer"]'
               || inputs.scenario == 'all' && '["wireguard","xhttp","vision"]'
               || format('[{0}]', toJSON(inputs.scenario))) }}
     runs-on: ubuntu-24.04
@@ -410,7 +410,7 @@ jobs:
             packages+=('platforms;android-36' 'build-tools;36.0.0')
           fi
           case "$SCENARIO" in
-            scope|signed-upgrade|signed-expanded|signed-revoke) ;;
+            scope|signed-upgrade|signed-expanded|signed-revoke|signed-installer) ;;
             *) packages+=('ndk;28.2.13676358') ;;
           esac
           sdkmanager --install "${packages[@]}"
@@ -462,7 +462,7 @@ jobs:
           # or emulator exit state left by an earlier scenario.
           scenario="$VELUM_AVD_SCENARIO"
           case "$scenario" in
-            wireguard|xhttp|vision|scope|signed-upgrade|signed-expanded|signed-xhttp|signed-geo|signed-lockdown|signed-wireguard|signed-revoke) ;;
+            wireguard|xhttp|vision|scope|signed-upgrade|signed-expanded|signed-xhttp|signed-geo|signed-lockdown|signed-wireguard|signed-revoke|signed-installer) ;;
             subscription-retry|subscription-card|subscription-batch|subscription-management|subscription-live|subscription-geo|subscription-geo-auto) ;;
             *) exit 2 ;;
           esac

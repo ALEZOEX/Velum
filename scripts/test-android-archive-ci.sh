@@ -35,7 +35,7 @@ case "$scenario" in
     wireguard|vision|signed-wireguard) test -x bin/sing-box ;;
     xhttp) test -x bin/sing-box; test -x bin/xray ;;
     scope) test -x "${JAVA_HOME:?}/bin/javac" ;;
-    signed-upgrade|signed-expanded|signed-lockdown|signed-revoke) ;;
+    signed-upgrade|signed-expanded|signed-lockdown|signed-revoke|signed-installer) ;;
     signed-geo) test -s "$RUNNER_TEMP/geo-export/velum-geo-bundle.json" ;;
     signed-xhttp) test -x bin/sing-box; test -x bin/xray ;;
     subscription-retry|subscription-card|subscription-batch|subscription-management|subscription-live|subscription-geo|subscription-geo-auto)
@@ -198,6 +198,9 @@ if [[ "$SCENARIO" == signed-* ]]; then
             python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_hosted_handoff"]()'
             python3 -uIB scripts/test-android-signed-wireguard.py --disposable --official --hosted "${args[@]}" \
                 --ndk "$ANDROID_HOME/ndk/28.2.13676358" --core "$PWD/bin/sing-box" --outage --require-first-http4
+            ;;
+        signed-installer)
+            python3 -uIB scripts/test-android-package-installer.py --disposable --official --hosted "${args[@]}"
             ;;
         signed-revoke)
             python3 -uIB scripts/test-android-signed-revoke.py --disposable --official --hosted "${args[@]}"
