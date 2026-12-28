@@ -1,13 +1,12 @@
 """Offline Windows GUI probe contracts. Never launch Velum or load UI Automation."""
-import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/test-windows-desktop-ui.ps1'
@@ -17,22 +16,21 @@ POWERSHELL = shutil.which('powershell') or shutil.which('pwsh')
 
 
 class DesktopUiTest(unittest.TestCase):
-    def test_isolated_local_profiles(self):
-        fixture = json.loads(SOURCE.split("$fixture = @'\n")[1].split("\n'@")[0])
-        self.assertEqual(fixture['version'], 2)
-        self.assertEqual(fixture['selected'], 0)
-        self.assertEqual(fixture['subscriptions'], [])
-        self.assertEqual(fixture['settings'], dict.fromkeys(
-            ['autoConnect', 'reconnect', 'systemProxy', 'autostart',
-             'geoAutoUpdate', 'minimizeToTray'], False))
-        self.assertEqual([row['name'] for row in fixture['profiles']],
-                         ['VelumFixtureA', 'VelumFixtureB'])
-        endpoints = [urlsplit(row['uri']) for row in fixture['profiles']]
-        self.assertEqual(len(set(endpoints)), 2)
-        for endpoint in endpoints:
-            self.assertEqual(endpoint.netloc, f'127.0.0.1:{endpoint.port}')
-            self.assertEqual(endpoint.scheme, 'socks5')
-            self.assertFalse(endpoint.path or endpoint.query or endpoint.fragment)
+    def test_probe_uses_checked_archive_before_upload(self):
+        workflow = (ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8')
+        desktop = workflow.split('  desktop:\n')[1].split('  linux-package-runtime:')[0]
+        self.assertLess(desktop.index('sha256sum -c'), desktop.index('windows_ui_fixture_test.py'))
+        self.assertLess(desktop.index('windows_ui_fixture_test.py'), desktop.index('windows_desktop_ui_test.py'))
+        probe = desktop.index('test-windows-desktop-ui.ps1 -ConfirmDisposable')
+        self.assertLess(desktop.index('windows_desktop_ui_test.py'), probe)
+        self.assertLess(probe, desktop.index('actions/upload-artifact'))
+        self.assertIn(r'\dist\velum-windows-x64.zip', SOURCE)
+        self.assertNotIn(r'app\build', SOURCE)
+        operations = ['Get-FileHash -LiteralPath $archive', 'ReadAllText("$archive.sha256")',
+                      'python -IB -m zipfile -e $archive $release', "$exe = Join-Path $release 'velum.exe'",
+                      '[Diagnostics.ProcessStartInfo]::new($exe)', '[Diagnostics.Process]::Start($start)']
+        indices = [SOURCE.index(op) for op in operations]
+        self.assertEqual(indices, sorted(indices))
 
     def test_gate_and_child_environment_precede_launch(self):
         before, after = SOURCE.split('[Diagnostics.Process]::Start($start)')
@@ -49,7 +47,7 @@ class DesktopUiTest(unittest.TestCase):
         self.assertIn("$start.EnvironmentVariables['VELUM_TOKEN_FILE'] = $token", before)
         self.assertNotIn('WriteAllText($token', SOURCE)
         self.assertIn('Assert-VelumSelection 0', before)
-        self.assertLess(after.index('$app.WaitForExit(15000)'), after.index('Assert-VelumSelection 1'))
+        self.assertLess(after.index('$app.WaitForExit(15000)'), after.index('Assert-VelumSelection 50'))
         self.assertIn('Remove-Item -LiteralPath $dir', after)
 
     def test_only_process_scoped_navigation_and_selection_are_invoked(self):
@@ -63,11 +61,13 @@ class DesktopUiTest(unittest.TestCase):
         self.assertIn('match != null) throw', view)
         self.assertEqual(view.count('.accDoDefaultAction('), 1)
         self.assertLess(view.rindex('VerifyOwner(view);'), view.index('.accDoDefaultAction('))
-        self.assertIn("$Label -cnotin @('Серверы','VelumFixtureB','Подключение')", SOURCE)
-        self.assertEqual(re.findall(r"Wait-VelumButton '([^']+)' -Activate", SOURCE),
-                         ['Серверы', 'VelumFixtureB', 'Подключение'])
+        actions = ['Серверы', 'VelumFixtureB', 'Избранное', 'VelumFixtureC',
+                   'Сбросить фильтры', 'VelumProvider1', 'Подключение']
+        allowlist = SOURCE.split('$Label -cnotin @(')[1].split(')')[0]
+        self.assertEqual(re.findall(r"'([^']+)'", allowlist), actions)
+        self.assertEqual(re.findall(r"Wait-VelumButton '([^']+)' -Activate", SOURCE), actions)
         self.assertEqual(re.findall(r"Wait-VelumButton '([^']+)' -Selected", SOURCE),
-                         ['VelumFixtureA', 'VelumFixtureB'])
+                         ['VelumFixtureA', 'VelumFixtureB', 'Избранное', 'VelumFixtureC', 'VelumFixtureC'])
         self.assertEqual(SOURCE.count("Wait-VelumButton 'Подключить'"), 2)
         self.assertTrue(SCRIPT.read_bytes().startswith(b'\xef\xbb\xbf'))  # Windows PowerShell 5.1
 
@@ -78,7 +78,7 @@ class DesktopUiTest(unittest.TestCase):
         request = client.split('Future<Map<String, dynamic>> _request(')[1]
         self.assertLess(request.index('await _tokenFile.readAsString()'),
                         request.index('HttpClient()'))
-        self.assertIn('if (!running) return select(index);', client)
+        self.assertRegex(client, r'if \(!running\) return (?:androidVpn \? _selectWhileIdle\(index\) : )?select\(index\);')
 
     @unittest.skipUnless(POWERSHELL and os.name == 'nt', 'Windows PowerShell unavailable')
     def test_native_selection_and_visibility_filters(self):
@@ -89,6 +89,8 @@ class DesktopUiTest(unittest.TestCase):
 $ErrorActionPreference = 'Stop'
 Add-Type -Path $args[0] -ReferencedAssemblies 'System.dll','Accessibility.dll'
 if (![WindowsFlutterView]::Matches('VelumFixtureA', "VelumFixtureA`nSOCKS5")) { throw 'Merged row' }
+if (![WindowsFlutterView]::Matches('VelumProvider1', "VelumProvider1`n50")) { throw 'Provider' }
+if ([WindowsFlutterView]::Matches('VelumProvider1', 'VelumProvider10')) { throw 'Provider prefix' }
 if ([WindowsFlutterView]::Matches('VelumFixtureA', 'VelumFixtureAB')) { throw 'Prefix' }
 if ([WindowsFlutterView]::Matches('Серверы', 'Мои Серверы')) { throw 'Partial button' }
 if (![WindowsFlutterView]::ExpectedState(2, $true)) { throw 'Selected' }
@@ -104,32 +106,43 @@ foreach ($state in 1,2,0x8000,0x10000) {
     @unittest.skipUnless(POWERSHELL, 'PowerShell unavailable')
     def test_powershell_parser_and_persistence_refusals(self):
         # Parse the whole probe, execute only its fixture and persistence check.
-        check = SOURCE[SOURCE.index('$fixture ='):SOURCE.index('$app = $null')]
+        check = SOURCE[SOURCE.index('function Assert-VelumSelection'):SOURCE.index('$app = $null')]
         self.assertNotIn('::Start(', check)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'offline.ps1'
+            fixture = Path(temp) / 'fixture.json'
+            fixture.write_bytes(subprocess.check_output(
+                [sys.executable, '-IB', str(ROOT / 'scripts/testdata/windows_ui_fixture.py')], timeout=10))
             path.write_text(r"""
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $null = [scriptblock]::Create([IO.File]::ReadAllText($args[0]))
+$fixture = [IO.File]::ReadAllText($args[1])
 $profiles = Join-Path $PSScriptRoot 'profiles.json'
 $token = Join-Path $PSScriptRoot 'token'
 """ + check + r"""
 [IO.File]::WriteAllText($profiles, $fixture)
 Assert-VelumSelection 0
-foreach ($case in 'unchanged','renamed','proxy','token') {
+$saved = $fixture | ConvertFrom-Json
+$saved.selected = 50
+[IO.File]::WriteAllText($profiles, ($saved | ConvertTo-Json -Depth 5))
+Assert-VelumSelection 50
+foreach ($case in 'unchanged','renamed','owner','favorite','provider','proxy','token') {
     $doc = $fixture | ConvertFrom-Json
-    if ($case -ne 'unchanged') { $doc.selected = 1 }
-    if ($case -eq 'renamed') { $doc.profiles[1].name = 'unexpected' }
+    if ($case -ne 'unchanged') { $doc.selected = 50 }
+    if ($case -eq 'renamed') { $doc.profiles[193].name = 'unexpected' }
+    if ($case -eq 'owner') { $doc.profiles[50].subscriptionId = 'provider-1' }
+    if ($case -eq 'favorite') { $doc.profiles[50].favorite = $false }
+    if ($case -eq 'provider') { $doc.subscriptions[2].autoUpdate = $true }
     if ($case -eq 'proxy') { $doc.settings.systemProxy = $true }
     if ($case -eq 'token') { [IO.File]::WriteAllText($token, '') }
     [IO.File]::WriteAllText($profiles, ($doc | ConvertTo-Json -Depth 5))
-    try { Assert-VelumSelection 1 } catch { continue }
+    try { Assert-VelumSelection 50 } catch { continue }
     throw "Accepted $case"
 }
 """, encoding='utf-8-sig')
             subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-File', str(path),
-                            str(SCRIPT)], check=True, timeout=30)
+                            str(SCRIPT), str(fixture)], check=True, timeout=30)
 
 
 if __name__ == '__main__':

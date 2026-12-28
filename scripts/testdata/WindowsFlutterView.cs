@@ -40,12 +40,13 @@ public sealed class WindowsFlutterView
             throw new InvalidOperationException("Unexpected window owner");
     }
 
-    // Only the two synthetic server rows have merged labels. Do not log any names.
+    // Only the synthetic rows and group header may have merged labels. Do not log any names.
     public static bool Matches(string label, string name)
     {
         if (String.IsNullOrEmpty(name)) return false;
         if (label == name) return true;
-        if (label != "VelumFixtureA" && label != "VelumFixtureB") return false;
+        if (label != "VelumFixtureA" && label != "VelumFixtureB" &&
+            label != "VelumFixtureC" && label != "VelumProvider1") return false;
         return Array.IndexOf(name.Split((char[])null, StringSplitOptions.RemoveEmptyEntries), label) >= 0;
     }
 

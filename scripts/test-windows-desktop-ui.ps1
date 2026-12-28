@@ -1,4 +1,4 @@
-﻿# Windows PowerShell 5.1, immediately after flutter build windows --release.
+﻿# Windows PowerShell 5.1, after packaging and checking the release ZIP.
 # Run only in the Build desktop job on a disposable interactive hosted runner.
 param([switch]$ConfirmDisposable)
 
@@ -17,18 +17,19 @@ if (!$ConfirmDisposable -or [Environment]::OSVersion.Platform -ne 'Win32NT' -or
 
 Add-Type -Path (Join-Path $PSScriptRoot 'testdata\WindowsFlutterView.cs') `
     -ReferencedAssemblies 'System.dll','Accessibility.dll'
-$release = (Resolve-Path -LiteralPath "$PSScriptRoot\..\app\build\windows\x64\runner\Release").Path
-$exe = Join-Path $release 'velum.exe'
-if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or
+$archive = (Resolve-Path -LiteralPath "$PSScriptRoot\..\dist\velum-windows-x64.zip").Path
+$digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+if ([IO.File]::ReadAllText("$archive.sha256").Trim() -cne "$digest  velum-windows-x64.zip" -or
     (Get-Process -Name velum,velumd -ErrorAction SilentlyContinue) -or
     (Get-Service -Name Velum -ErrorAction SilentlyContinue)) {
-    throw 'Expected a fresh Windows GUI build without an existing Velum instance or service.'
+    throw 'Expected a verified Windows ZIP without an existing Velum instance or service.'
 }
 
 # A selected row is checked via its native selected state. Never click the
 # connection button or retry an action after dispatch, even on a COM error.
 function Wait-VelumButton([string]$Label, [switch]$Selected, [switch]$Activate) {
-    if ($Activate -and ($Selected -or $Label -cnotin @('Серверы','VelumFixtureB','Подключение'))) {
+    if ($Activate -and ($Selected -or $Label -cnotin @('Серверы','VelumFixtureB','Избранное',
+            'VelumFixtureC','Сбросить фильтры','VelumProvider1','Подключение'))) {
         throw 'Unexpected desktop action'
     }
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -50,33 +51,29 @@ function Wait-VelumButton([string]$Label, [switch]$Selected, [switch]$Activate) 
     throw "MSAA did not expose a unique visible button $Label (selected=$Selected, $status)"
 }
 
-$fixture = @'
-{
-  "version": 2, "selected": 0, "subscriptions": [],
-  "profiles": [
-    {"name": "VelumFixtureA", "uri": "socks5://127.0.0.1:41001"},
-    {"name": "VelumFixtureB", "uri": "socks5://127.0.0.1:41002"}
-  ],
-  "settings": {
-    "autoConnect": false, "reconnect": false, "systemProxy": false,
-    "autostart": false, "geoAutoUpdate": false, "minimizeToTray": false
-  }
-}
-'@
+$fixture = python -IB "$PSScriptRoot\testdata\windows_ui_fixture.py"
+if ($LASTEXITCODE -ne 0) { throw 'Failed to generate offline profiles' }
 
 function Assert-VelumSelection([int]$Expected) {
     $doc = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
     $original = $fixture | ConvertFrom-Json
     if ($doc.version -ne 2 -or ($doc.selected -isnot [int] -and $doc.selected -isnot [long]) -or
         $doc.selected -ne $Expected -or
-        $doc.profiles.Count -ne 2 -or $doc.subscriptions.Count -ne 0 -or
+        $doc.profiles.Count -ne 194 -or $doc.subscriptions.Count -ne 4 -or
         (Test-Path -LiteralPath $token)) {
         throw 'Unexpected persisted selection, profile count, subscriptions or token'
     }
-    foreach ($index in 0,1) {
-        if ($doc.profiles[$index].name -cne $original.profiles[$index].name -or
-            $doc.profiles[$index].uri -cne $original.profiles[$index].uri) {
-            throw 'Unexpected change to synthetic profiles'
+    # Velum adds default fields on save. Every original field, type and
+    # position must survive, including favorite flags and provider ownership.
+    foreach ($collection in 'profiles','subscriptions') {
+        for ($i = 0; $i -lt $doc.$collection.Count; $i++) {
+            $row = $doc.$collection[$i]
+            foreach ($field in $original.$collection[$i].PSObject.Properties) {
+                $key = $field.Name
+                if (!$field.Value.Equals($row.$key)) {
+                    throw "Unexpected change to $collection at index $i ($key)"
+                }
+            }
         }
     }
     foreach ($key in $original.settings.PSObject.Properties.Name) {
@@ -90,6 +87,14 @@ $app = $null
 $dir = Join-Path $env:RUNNER_TEMP ("velum-ui-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $dir | Out-Null
 try {
+    # Only the verified ZIP produced in this job. Keep the executable
+    # directory separate from the child's disposable configuration.
+    $release = Join-Path $dir 'package'
+    python -IB -m zipfile -e $archive $release
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the Windows ZIP' }
+    $exe = Join-Path $release 'velum.exe'
+    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing packaged GUI' }
+    Write-Host "Testing velum-windows-x64.zip SHA256 $digest"
     $profiles = Join-Path $dir 'profiles.json'
     $token = Join-Path $dir 'missing-token'
     [IO.File]::WriteAllText($profiles, $fixture, [Text.UTF8Encoding]::new($false))
@@ -113,6 +118,16 @@ try {
     Wait-VelumButton 'VelumFixtureB' -Activate
     Wait-VelumButton 'VelumFixtureB' -Selected
     Wait-VelumButton 'VelumFixtureA'
+    # C is the only favorite, initially outside the lazy viewport. Select
+    # it in the filtered list, then find it again in the full second group.
+    Wait-VelumButton 'Избранное' -Activate
+    Wait-VelumButton 'Избранное' -Selected
+    Wait-VelumButton 'VelumFixtureC' -Activate
+    Wait-VelumButton 'VelumFixtureC' -Selected
+    Wait-VelumButton 'Сбросить фильтры' -Activate
+    Wait-VelumButton 'VelumFixtureB'
+    Wait-VelumButton 'VelumProvider1' -Activate
+    Wait-VelumButton 'VelumFixtureC' -Selected
     Wait-VelumButton 'Подключение' -Activate
     Wait-VelumButton 'Подключить'
 
@@ -120,7 +135,7 @@ try {
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
         throw 'Velum did not exit cleanly'
     }
-    Assert-VelumSelection 1
+    Assert-VelumSelection 50
 } finally {
     if ($null -ne $app) {
         if (!$app.HasExited) {
