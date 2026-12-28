@@ -44,20 +44,76 @@ def fixture(*, nested_labels=False):
     return section(groups[:1]) + b'\r\n\r\n' + section(groups[1:])
 
 
+def empty_imports(*, isolated_clipboard=False, deny_camera=False):
+    """Start and finish on empty Home. Opt in only on a fresh AVD with
+    clipboard sync disabled before boot and no clipboard contents. Camera
+    denial requires an isolated guest with a synthetic camera.
+    """
+    ui, tap = PROBE['SUB']['ui'], PROBE['SUB']['tap']
+    plus = 'Добавить сервер или подписку'
+    shortcuts = ('Добавить', 'Вставить ссылку', 'Сканировать QR-код')
+    empty = 'В буфере обмена нет текста.'
+    camera = runpy.run_path(str(Path(__file__).with_name('test-android-signed-camera.py')))
+
+    def reveal_error(nodes):
+        for node in nodes:
+            if LAB['label'](node) == 'QR из файла':
+                x, y = LAB['control_center'](node)
+                LAB['shell'](f'input swipe {x} {y} {x} {y // 2} 400')
+                return True
+        return False
+
+    for tab, title in [(None, 'Добавить сервер'), ('Серверы', 'Нет серверов'),
+                       ('Подписки', 'Нет подписок')]:
+        if tab:
+            tap(ui(tab, plus, unique=True))
+        for action in (plus, *shortcuts):
+            target = ui(action, title, unique=True, timeout=90)
+            if action == shortcuts[1] and not isolated_clipboard:
+                continue
+            if action == shortcuts[2]:
+                if tab or not deny_camera:
+                    continue
+                camera['permission'](False)
+            tap(target)
+            if action == shortcuts[2]:
+                camera['consent'](False)
+                camera['screen'](camera['SCAN'], camera['FILE'], camera['ERROR'])
+                camera['permission'](False)
+            ui('Файл', 'Вставить', unique=True)
+            if action == shortcuts[1]:
+                ui(empty, on_missing=reveal_error)
+            tap(ui('Закрыть импорт', unique=True, absent=() if action == shortcuts[1] else (empty,)))
+            ui(title, *shortcuts, unique=True, absent=('Закрыть импорт',))
+    tap(ui('VPN', 'Нет подписок', unique=True))
+    ui(plus, 'Добавить сервер', *shortcuts, unique=True)
+
+
 def run(args):
     first, last = PROBE['FIRST'], PROBE['LAST']
     if args.nested_labels:
         first, last = 'Lab · TCP · Group001', 'Lab · XHTTP · Group094'
+
+    def import_sections(**kwargs):
+        if args.isolated_clipboard:
+            PROBE['SUB']['tap'](PROBE['SUB']['ui']('Закрыть импорт', unique=True))
+            empty_imports(isolated_clipboard=True)
+            PROBE['SUB']['tap'](PROBE['SUB']['ui']('Добавить', 'Добавить сервер', unique=True))
+        PROBE['SUB']['import_file'](preview='JSON Xray в Base64 · новых профилей — 188 из 188',
+                                    **kwargs)
+
     PROBE['run'](
         args, first=first, last=last, fixture=partial(fixture, nested_labels=args.nested_labels),
-        import_file=partial(PROBE['SUB']['import_file'],
-                            preview='JSON Xray в Base64 · новых профилей — 188 из 188'))
+        import_file=import_sections)
 
 
 def section_parser():
     parser = SIGNED['signed_parser'](__doc__)
     parser.add_argument('--nested-labels', action='store_true',
                         help='Put group identifiers in outbound names under repeated labels.')
+    parser.add_argument('--isolated-clipboard', action='store_true',
+                        help='Exercise paste only on a fresh empty AVD with clipboard sync '
+                             'disabled before boot and an empty clipboard.')
     return parser
 
 
