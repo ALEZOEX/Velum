@@ -83,6 +83,28 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets('Home distinguishes identical server and subscription names', (
+    t,
+  ) async {
+    final client = _Client();
+    client.subscriptions[0] = client.subscriptions.single.copyWith(
+      title: 'Node0',
+    );
+    await mount(t, client);
+    final source = find.widgetWithText(TextButton, 'Node0');
+    final serverLabel = t.getSemantics(chosen).label.split('\n');
+    final sourceLabel = t.getSemantics(source).label.split('\n');
+    expect(serverLabel.first, 'Node0');
+    expect(serverLabel, contains('SNI · front0.invalid'));
+    expect(sourceLabel.first, 'Подписка · Node0');
+    expect(sourceLabel, contains('Серверов в подписке · 193'));
+    expect(t.getSemantics(source).id, isNot(t.getSemantics(chosen).id));
+    await t.tap(chosen);
+    await t.pumpAndSettle();
+    expect(find.text('Выбор сервера'), findsOneWidget);
+    expect(client.toggles, 0);
+  });
+
   testWidgets('The connection prompt and the power button share a tap guard', (
     t,
   ) async {

@@ -83,6 +83,7 @@ class MobileHomeSourceHeader extends StatelessWidget {
       children: [
         Text(
           title,
+          semanticsLabel: s == null ? null : 'Подписка · $title',
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: theme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
