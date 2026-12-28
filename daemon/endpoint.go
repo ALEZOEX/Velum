@@ -326,8 +326,11 @@ func validateWindowsTUNEndpoint(remote, iface string, lookup func(string) (*net.
 		return nil // sing-box tracks the default adapter itself.
 	}
 	adapter, err := lookup(iface)
-	if err != nil || !windowsTUNUplinkReady(adapter) {
+	if err != nil || adapter == nil || !windowsTUNUplinkReady(adapter) {
 		return fmt.Errorf("Исходящий интерфейс %s недоступен или является TUN Velum", iface)
+	}
+	if adapter.Flags&net.FlagLoopback != 0 && !ip.Unmap().IsLoopback() {
+		return fmt.Errorf("Интерфейс %s (loopback) не подходит для подключения к удалённому серверу", iface)
 	}
 	return nil
 }
