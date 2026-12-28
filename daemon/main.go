@@ -111,6 +111,7 @@ type service struct {
 	done                                                 chan struct{}
 	state, lastError, core, interfaceName, dir, token    string
 	tun                                                  bool
+	windowsProcessOwner                                  bool
 	tunActive                                            bool
 	tunManaged                                           bool
 	tunLife                                              io.Closer
@@ -1023,9 +1024,7 @@ func (s *service) statusView() map[string]any {
 	pending := s.starting || state != "running" && s.desired != nil
 	return map[string]any{
 		// Capabilities apply to a future TUN session, even while stopped.
-		// Windows guards missing paths but its core can still pick the first
-		// of several matching sockets. Do not offer strict selection there.
-		"processRouteGuard":      s.tun && runtime.GOOS == "linux",
+		"processRouteGuard":      s.tun && (runtime.GOOS == "linux" || runtime.GOOS == "windows" && s.windowsProcessOwner),
 		"profileSourceSupported": true, "activeSource": s.activeSource,
 		"activeRuleDigest": ruleDigest, "connectionPending": pending,
 		"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode,
@@ -1226,6 +1225,42 @@ func resolvePaths(cfg *daemonConfig) error {
 	return nil
 }
 
+const coreVersionLine = "sing-box version 1.12.12\n"
+
+// Only a release core with the verified Windows owner implementation may
+// advertise this tag. The version output describes compatibility, not trust.
+func hasWindowsProcessOwner(version string) bool {
+	// sing-box 1.12.12 prints Environment, optional Tags, optional Revision,
+	// then CGO. Reject ambiguous output, including multiple Tags lines.
+	body, ok := strings.CutPrefix(version, coreVersionLine+"\nEnvironment: ")
+	if !ok {
+		return false
+	}
+	env, rest, ok := strings.Cut(body, "\nTags: ")
+	goVersion, arch, windows := strings.Cut(env, " windows/")
+	if !ok || !windows || goVersion == "" || arch == "" || strings.ContainsAny(env, "\r\n") || strings.ContainsAny(arch, " /\t") {
+		return false
+	}
+	tags, tail, _ := strings.Cut(rest, "\n")
+	if strings.HasPrefix(tail, "Revision: ") {
+		_, tail, _ = strings.Cut(tail, "\n")
+	}
+	if tail != "CGO: disabled\n" && tail != "CGO: enabled\n" {
+		return false
+	}
+	found := false
+	for tag := range strings.SplitSeq(tags, ",") {
+		tag = strings.TrimSpace(tag)
+		if tag == "" || strings.ContainsAny(tag, " \t\r") || strings.HasSuffix(tag, "_lab") {
+			return false
+		}
+		if tag == "velum_process_owner_v1" {
+			found = true
+		}
+	}
+	return found
+}
+
 func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 	if err := initChildJob(); err != nil {
 		return nil, err
@@ -1252,7 +1287,7 @@ func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 	vctx, vcancel := context.WithTimeout(context.Background(), 5*time.Second)
 	version, verr := exec.CommandContext(vctx, cfg.core, "version").Output()
 	vcancel()
-	if verr != nil || !strings.Contains(string(version), "sing-box version 1.12.12\n") {
+	if verr != nil || !strings.Contains(string(version), coreVersionLine) {
 		return nil, errors.New("requires sing-box 1.12.12; rebuild using make core")
 	}
 	if cfg.tunAllowed && runtime.GOOS == "linux" {
@@ -1291,6 +1326,7 @@ func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 		return nil, err
 	}
 	s := &service{geoDir: geoDirectory(managedBy, dir), xray: cfg.xray, core: cfg.core, interfaceName: cfg.interfaceName, tun: cfg.tunAllowed, dir: dir, token: token, state: "disconnected", serviceMode: managedBy}
+	s.windowsProcessOwner = runtime.GOOS == "windows" && hasWindowsProcessOwner(string(version))
 	listener, err := net.Listen("tcp4", "127.0.0.1:27841")
 	if err != nil {
 		_ = os.RemoveAll(dir)
