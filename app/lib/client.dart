@@ -334,8 +334,12 @@ class VelumClient extends ChangeNotifier {
         'Для правил приложений подписки включите режим TUN на ПК.',
       );
     }
-    if (!supportsSubscriptionRouting ||
-        (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard)) {
+    if (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard) {
+      throw const FormatException(
+        'Режим «Выбранные» недоступен. Служба не подтвердила блокировку соединений неизвестных процессов.',
+      );
+    }
+    if (!supportsSubscriptionRouting) {
       throw const FormatException(
         'Обновите службу Velum для правил приложений подписки.',
       );

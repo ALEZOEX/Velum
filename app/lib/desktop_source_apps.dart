@@ -142,8 +142,14 @@ class _EditorState extends State<_Editor> {
         error = 'Приложение уже в списке.';
         return;
       }
-      SourceAppPolicy(mode, [...processes, value], windows: windows);
+      final candidate = SourceAppPolicy(mode, [
+        ...processes,
+        value,
+      ], windows: windows);
+      effectiveSourceRouting(source.approvedRouting!, candidate);
       edit(() => processes.add(value));
+    } on FormatException catch (problem) {
+      error = problem.message;
     } catch (_) {
       error = 'Не удалось добавить файл. Проверьте формат и размер списка.';
     } finally {
@@ -168,8 +174,11 @@ class _EditorState extends State<_Editor> {
       }
       return;
     }
-    if (mounted && ModalRoute.isCurrentOf(context) == true) {
+    if (!mounted) return;
+    if (ModalRoute.isCurrentOf(context) == true) {
       Navigator.pop(context, true);
+    } else {
+      setState(() => busy = false);
     }
   }
 
@@ -237,11 +246,17 @@ class _EditorState extends State<_Editor> {
                   ),
                   Text(description),
                   if (!client.supportsProcessRouteGuard)
-                    const Text('Для режима «Выбранные» обновите службу Velum.'),
+                    const Text(
+                      'Режим «Выбранные» недоступен. Служба не подтвердила блокировку соединений неизвестных процессов.',
+                    ),
                   if (local) ...[
                     if (mode == SourceAppMode.only)
                       const Text(
                         'Система может ошибиться при определении процесса, особенно для UDP. Тогда трафик выбранного приложения может выйти напрямую.',
+                      )
+                    else
+                      const Text(
+                        'Для игры выберите файл самого игрового процесса. Если система не определит процесс, сработают обычные правила подписки.',
                       ),
                     const Text(
                       'DNS перехватывается до правил. Выбор приложений действует в TUN и не распространяется на системный DNS и локальный прокси.',
