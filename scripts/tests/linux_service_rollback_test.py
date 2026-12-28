@@ -1,0 +1,154 @@
+"""Offline installer transactions. All filesystem and systemd operations are mocks."""
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+script = Path(__file__).parents[1] / 'linux_service_installer.py'
+spec = importlib.util.spec_from_file_location('offline_installer', script)
+installer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(installer)
+
+
+class RollbackTest(unittest.TestCase):
+    def setUp(self):
+        self.files = {}
+        self.actions = []
+        self.installed = False
+        self.fail_after_publish = False
+        self.enabled = False
+        self.active_query = (3, 'inactive', '')
+        self.enabled_query = (1, '', 'injected systemctl failure: is-enabled')
+        self.args = SimpleNamespace(action='install', uid=1000, token_file='/fixture/token',
+                                    bin_dir=None, interface='', no_start=True)
+
+        def directory(path):
+            folder = Mock(path=path)
+            folder.exists.side_effect = lambda name: path / name in self.files
+            folder.snapshot.side_effect = lambda name: self.files.get(path / name)
+            if path == installer.CONFIG and not self.fail_after_publish:
+                folder.write.side_effect = OSError('token publication failed')
+            if path == installer.UNIT.parent and self.fail_after_publish:
+                def publish(name, data, mode):
+                    self.files[path / name] = (data, mode)
+                    self.installed = True
+                    raise OSError('unit fsync failed')
+                folder.write.side_effect = publish
+            return folder
+
+        def run(argv, **kwargs):
+            action = argv[1]
+            self.actions.append(action)
+            code, out, err = 0, '', ''
+            if action == 'show' and self.installed:
+                out = str(installer.UNIT)
+            elif action == 'is-active':
+                code, out, err = self.active_query
+            elif action == 'is-enabled':
+                code, out, err = self.enabled_query
+            elif action == 'stop' and not self.installed:
+                code, err = 5, 'Unit velum.service not loaded.'
+            elif action in ('enable', 'disable'):
+                self.enabled = action == 'enable'
+            return SimpleNamespace(returncode=code, stdout=out, stderr=err)
+
+        self.restore = Mock()
+        adapter = patch.multiple(
+            installer, Directory=directory, os=Mock(), subprocess=Mock(run=run),
+            read_file=Mock(return_value=(b'a' * 64, 0o600)),
+            tree=Mock(return_value=(Mock(), {name: (b'', 0o755) for name in installer.NAMES})),
+            require_tun_cleanup=Mock(), RecoveryBackup=Mock(), clear_recovery=Mock(),
+            restore_tree=self.restore, ready=Mock(), socket=Mock(), secrets=Mock(token_hex=lambda _: 'fixture'))
+        adapter.start()
+        self.addCleanup(adapter.stop)
+
+    def test_first_install_can_restore_tree_before_unit_exists(self):
+        with self.assertRaisesRegex(OSError, 'token publication failed'):
+            installer.transact(self.args, script)
+        self.restore.assert_called_once()
+        self.assertEqual(self.actions, ['show'])
+        installer.clear_recovery.assert_called_once()
+
+    def test_first_install_stops_published_unit_after_directory_sync_failure(self):
+        self.fail_after_publish = True
+        with self.assertRaisesRegex(OSError, 'unit fsync failed'):
+            installer.transact(self.args, script)
+        self.assertEqual(self.actions, ['show', 'stop', 'disable', 'daemon-reload', 'reset-failed'])
+        self.restore.assert_called_once()
+
+    def existing_installation(self):
+        self.installed = self.enabled = True
+        self.files[installer.BASE] = True
+        self.files[installer.UNIT] = (installer.unit_bytes(True, ''), 0o644)
+        self.files[installer.CONFIG] = True
+        self.files[installer.CONFIG / 'token'] = (b'a' * 64, 0o600)
+
+    def test_stop_reports_pending_tun_recovery(self):
+        self.existing_installation()
+        self.args.action = 'stop'
+        installer.require_tun_cleanup.side_effect = installer.InstallError('pending recovery')
+        with self.assertRaisesRegex(installer.InstallError, 'pending recovery'):
+            installer.transact(self.args, script)
+        self.assertIn('stop', self.actions)
+
+    def test_uninstall_does_not_disable_service_after_failed_state_query(self):
+        self.existing_installation()
+        self.args.action = 'uninstall'
+        installer.require_tun_cleanup.side_effect = installer.InstallError('pending recovery')
+        with self.assertRaisesRegex(installer.InstallError, 'is-enabled'):
+            installer.transact(self.args, script)
+        self.assertTrue(self.enabled, self.actions)
+        self.assertEqual(self.actions, ['show', 'is-active', 'is-enabled'])
+        installer.RecoveryBackup.assert_not_called()
+
+    def test_update_rejects_ambiguous_enablement_before_staging(self):
+        self.existing_installation()
+        for result in [(1, '', ''), (1, 'masked', ''), (0, 'enabled-runtime', ''),
+                       (1, 'enabled', ''), (1, 'disabled', 'query failed')]:
+            with self.subTest(result=result):
+                self.actions.clear()
+                self.enabled_query = result
+                with self.assertRaisesRegex(installer.InstallError, 'is-enabled'):
+                    installer.transact(self.args, script)
+                self.assertEqual(self.actions, ['show', 'is-active', 'is-enabled'])
+                installer.os.mkdir.assert_not_called()
+                installer.os.rename.assert_not_called()
+
+    def test_update_rejects_failed_or_transitional_activity_queries(self):
+        self.existing_installation()
+        for result in [(1, '', 'query failed'), (3, 'activating', ''), (0, 'inactive', '')]:
+            with self.subTest(result=result):
+                self.actions.clear()
+                self.active_query = result
+                with self.assertRaisesRegex(installer.InstallError, 'is-active'):
+                    installer.transact(self.args, script)
+                self.assertEqual(self.actions, ['show', 'is-active'])
+                installer.os.mkdir.assert_not_called()
+
+    def test_failed_upgrade_restores_previous_active_and_enabled_states(self):
+        self.existing_installation()
+        for active in (False, True):
+            for enabled in (False, True):
+                with self.subTest(active=active, enabled=enabled):
+                    self.actions.clear()
+                    self.enabled = enabled
+                    self.active_query = (0, 'active', '') if active else (3, 'inactive', '')
+                    self.enabled_query = (0, 'enabled', '') if enabled else (1, 'disabled', '')
+                    with self.assertRaisesRegex(OSError, 'token publication failed'):
+                        installer.transact(self.args, script)
+                    self.assertIn('stop', self.actions)
+                    self.assertEqual('start' in self.actions, active)
+                    self.assertIn('enable' if enabled else 'disable', self.actions)
+                    self.assertEqual(self.enabled, enabled)
+
+    def test_clean_stop_checks_recovery_after_stopping(self):
+        self.existing_installation()
+        self.args.action = 'stop'
+        installer.require_tun_cleanup.side_effect = lambda: self.actions.append('cleanup')
+        installer.transact(self.args, script)
+        self.assertEqual(self.actions, ['show', 'stop', 'cleanup'])
+
+
+if __name__ == '__main__':
+    unittest.main()
