@@ -544,8 +544,8 @@ class _ImportReceiptState extends State<_ImportReceipt>
   // Android settings can cover it without unmounting it. Give the user
   // the full reading time once the actions are visible again.
   void _scheduleDismissal() {
-    if (!_current ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (!_current || (state != null && state != AppLifecycleState.resumed)) {
       _timer?.cancel();
       _timer = null;
       return;
