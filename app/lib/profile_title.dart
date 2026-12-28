@@ -43,8 +43,9 @@ String _title(Profile profile, Uri? parsed, Map<String, dynamic>? vmess) {
     if (sensitiveSubscriptionText(title) ||
         _privateKey.hasMatch(title) ||
         containsProfileCredential(parsed, title) ||
-        _repeatsLogin(parsed, title))
+        _repeatsLogin(parsed, title)) {
       return fallback;
+    }
     final id = vmess?['id'];
     if (id is String && id.isNotEmpty && title.contains(id)) return fallback;
     if (parsed.scheme == 'vless') {

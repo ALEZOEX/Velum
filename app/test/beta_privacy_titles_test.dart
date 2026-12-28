@@ -15,7 +15,7 @@ void main() {
     addTearDown(client.dispose);
     client.profiles.addAll([
       parseProfile('trojan://demo42@example.invalid:443#demo42'),
-      parseProfile('trojan://demo42@example.invalid:443#token%3Ddemo42'),
+      parseProfile('trojan://other@example.invalid:443#token%3Ddemo42'),
       parseProfile('trojan://other@north.invalid:8443#North%20Bay'),
     ]);
     await tester.pumpWidget(
