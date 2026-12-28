@@ -147,7 +147,8 @@ class DesktopUITest(unittest.TestCase):
         rows = [idle, selected, action]
         self.assertEqual(ui.profile_action(rows, ui.SECOND, ui.FIRST), (target, 1))
         for bad in ([selected, action], [idle, action],
-                    rows + [(Mock(), ui.SOURCE, [])],
+                    rows + [(Mock(), ui.SOURCE, [])], rows + [selected],
+                    [idle, (Mock(), 'Tooltip\n' + ui.FIRST, []), action],
                     [idle, selected, (target, ui.SECOND + '0', ['tap'])],
                     [idle, (Mock(), ui.FIRST, ['tap']), action]):
             self.assertIsNone(ui.profile_action(bad, ui.SECOND, ui.FIRST))
