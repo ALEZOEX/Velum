@@ -84,6 +84,18 @@ func (version *udpLeaseVersion) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type windowsOwnerVersion uint8
+
+const windowsTunOwnerVersion windowsOwnerVersion = 2
+
+func (version *windowsOwnerVersion) UnmarshalJSON(data []byte) error {
+	if *version != 0 || string(data) != "2" {
+		return errors.New("Некорректная версия защиты процессов Windows TUN")
+	}
+	*version = windowsTunOwnerVersion
+	return nil
+}
+
 type ConnectRequest struct {
 	resolvedServer           netip.Addr
 	endpoint                 *endpointPin
@@ -96,7 +108,8 @@ type ConnectRequest struct {
 	RequireProcessRouteGuard processGuardRequirement `json:"requireProcessRouteGuard,omitempty"`
 	RequireLinuxTunUDPLease  processGuardRequirement `json:"requireLinuxTunUdpLease,omitempty"`
 
-	RequireLinuxTunUDPLeaseVersion udpLeaseVersion `json:"requireLinuxTunUdpLeaseVersion,omitempty"`
+	RequireWindowsTunOwnerVersion  windowsOwnerVersion `json:"requireWindowsTunOwnerVersion,omitempty"`
+	RequireLinuxTunUDPLeaseVersion udpLeaseVersion     `json:"requireLinuxTunUdpLeaseVersion,omitempty"`
 }
 
 // ruleDigest identifies the ordered client rules for status reconciliation.
@@ -276,13 +289,17 @@ func (s *service) processRouteGuard(goos string) bool {
 // Build metadata distinguishes the patched core from older builds of the
 // same version. The executable must already be trusted by the installer.
 func hasLinuxTunUDPLease(info *buildinfo.BuildInfo) bool {
+	return hasSingReplacement(info, "./velum-sing-udp2")
+}
+
+func hasSingReplacement(info *buildinfo.BuildInfo, replacement string) bool {
 	if info == nil || info.Path != "github.com/sagernet/sing-box/cmd/sing-box" {
 		return false
 	}
 	for _, dep := range info.Deps {
 		if dep.Path == "github.com/sagernet/sing" {
 			return dep.Version == "v0.7.13" && dep.Replace != nil &&
-				dep.Replace.Path == "./velum-sing-udp2" && dep.Replace.Version == "(devel)"
+				dep.Replace.Path == replacement && dep.Replace.Version == "(devel)"
 		}
 	}
 	return false
@@ -292,17 +309,34 @@ func (s *service) supportsLinuxTunUDPLease() bool {
 	return runtime.GOOS == "linux" && s.tun && s.linuxTunUDPLease
 }
 
+func (s *service) windowsTunOwnerVersion(goos string) windowsOwnerVersion {
+	if goos == "windows" && s.processRouteGuard(goos) {
+		return windowsTunOwnerVersion
+	}
+	return 0
+}
+
 func (s *service) validateProcessRouteGuard(req ConnectRequest) error {
 	if err := s.validateSelectedProcessGuard(req); err != nil {
 		return err
+	}
+	processRules := req.Settings.RouteMode == "rules" &&
+		slices.ContainsFunc(req.Settings.Rules, func(r RouteRule) bool { return r.Type == "process" })
+	windowsTun := runtime.GOOS == "windows" && (req.Settings.Mode == "tun" || req.Settings.Mode == "" && s.tun)
+	required := req.RequireWindowsTunOwnerVersion
+	if required == 0 && windowsTun && processRules {
+		// Older clients can send process rules without a version requirement.
+		required = windowsTunOwnerVersion
+	}
+	if required != 0 && (!windowsTun || s.windowsTunOwnerVersion(runtime.GOOS) != required) {
+		return errors.New("Для правил процессов в Windows TUN обновите службу Velum и ядро sing-box")
 	}
 	linuxTun := managedEndpoint(s.tun, req)
 	if linuxTun && s.supportsLinuxTunUDPLease() {
 		return nil
 	}
 	// Older clients omit the requirement even when routing by process.
-	if bool(req.RequireLinuxTunUDPLease) || req.RequireLinuxTunUDPLeaseVersion != 0 || (linuxTun && req.Settings.RouteMode == "rules" &&
-		slices.ContainsFunc(req.Settings.Rules, func(r RouteRule) bool { return r.Type == "process" })) {
+	if bool(req.RequireLinuxTunUDPLease) || req.RequireLinuxTunUDPLeaseVersion != 0 || (linuxTun && processRules) {
 		return errors.New("Для правил процессов в Linux TUN нужна защита UDP. Обновите службу Velum и ядро sing-box")
 	}
 	return nil
@@ -1152,6 +1186,7 @@ func (s *service) statusView() map[string]any {
 	return map[string]any{
 		// Capabilities apply to a future TUN session, even while stopped.
 		"processRouteGuard":       s.processRouteGuard(runtime.GOOS),
+		"windowsTunOwnerVersion":  s.windowsTunOwnerVersion(runtime.GOOS),
 		"linuxTunUdpLease":        leaseVersion != 0,
 		"linuxTunUdpLeaseVersion": leaseVersion,
 		"profileSourceSupported":  true, "activeSource": s.activeSource,
@@ -1358,7 +1393,10 @@ const coreVersionLine = "sing-box version 1.12.12\n"
 
 // Only a release core with the verified Windows owner implementation may
 // advertise this tag. The version output describes compatibility, not trust.
-func hasWindowsProcessOwner(version string) bool {
+func hasWindowsProcessOwner(version string, info *buildinfo.BuildInfo) bool {
+	if !hasSingReplacement(info, "./velum-win-owner2") {
+		return false
+	}
 	// sing-box 1.12.12 prints Environment, optional Tags, optional Revision,
 	// then CGO. Reject ambiguous output, including multiple Tags lines.
 	body, ok := strings.CutPrefix(version, coreVersionLine+"\nEnvironment: ")
@@ -1383,7 +1421,10 @@ func hasWindowsProcessOwner(version string) bool {
 		if tag == "" || strings.ContainsAny(tag, " \t\r") || strings.HasSuffix(tag, "_lab") {
 			return false
 		}
-		if tag == "velum_process_owner_v1" {
+		if strings.HasPrefix(tag, "velum_process_owner_") {
+			if found || tag != "velum_process_owner_v2" {
+				return false
+			}
 			found = true
 		}
 	}
@@ -1455,10 +1496,10 @@ func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 		return nil, err
 	}
 	s := &service{geoDir: geoDirectory(managedBy, dir), xray: cfg.xray, core: cfg.core, interfaceName: cfg.interfaceName, tun: cfg.tunAllowed, dir: dir, token: token, state: "disconnected", serviceMode: managedBy}
-	s.windowsProcessOwner = runtime.GOOS == "windows" && hasWindowsProcessOwner(string(version))
-	if cfg.tunAllowed && runtime.GOOS == "linux" {
+	if cfg.tunAllowed && (runtime.GOOS == "linux" || runtime.GOOS == "windows") {
 		info, err := buildinfo.ReadFile(cfg.core)
-		s.linuxTunUDPLease = err == nil && hasLinuxTunUDPLease(info)
+		s.linuxTunUDPLease = runtime.GOOS == "linux" && err == nil && hasLinuxTunUDPLease(info)
+		s.windowsProcessOwner = runtime.GOOS == "windows" && err == nil && hasWindowsProcessOwner(string(version), info)
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:27841")
 	if err != nil {
