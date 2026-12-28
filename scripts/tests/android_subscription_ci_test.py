@@ -43,7 +43,7 @@ class SubscriptionDispatchTests(unittest.TestCase):
         script = ARCHIVE.read_text(encoding='utf-8')
         self.assertIn('avd-$scenario', guest)
         self.assertIn('avd-$scenario', script)
-        for scenario in ('retry', 'card', 'batch', 'management', 'live', 'geo', 'geo-auto'):
+        for scenario in ('retry', 'card', 'home', 'batch', 'management', 'live', 'geo', 'geo-auto'):
             self.assertIn('subscription-' + scenario, guest)
             self.assertIn('subscription-' + scenario, script)
 
@@ -79,8 +79,11 @@ class SubscriptionDispatchTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
         guest = workflow.split('\n  guest:\n')[1]
         selection = guest.split("inputs.scenario == 'subscriptions' && '", 1)[1].split("'", 1)[0]
-        scenarios = ['subscription-' + s for s in ('retry', 'card', 'batch', 'management', 'live', 'geo', 'geo-auto')]
+        scenarios = ['subscription-' + s for s in ('retry', 'card', 'home', 'batch', 'management', 'live', 'geo', 'geo-auto')]
         self.assertCountEqual(json.loads(selection), scenarios)
+        self.assertIn('subscription-home', workflow.split('options: [', 1)[1].split(']', 1)[0].split(', '))
+        dispatch = ARCHIVE.read_text().split('        subscription-home)\n', 1)[1].split(';;', 1)[0]
+        self.assertEqual(dispatch.strip(), 'python3 -uIB scripts/test-android-home-actions.py "${args[@]}"')
         self.assertIn('fail-fast: false', guest)
         self.assertIn('VELUM_AVD_SCENARIO: ${{ matrix.scenario }}', guest)
         self.assertNotIn('for scenario in', guest)

@@ -10,11 +10,13 @@ import 'geo_file_match.dart';
 import 'imports.dart';
 import 'linux_service.dart';
 import 'models.dart';
+import 'process_picker.dart';
 import 'route_dataset.dart';
 import 'route_exchange.dart';
 import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
+import 'source_app_policy.dart';
 import 'subscription_agent.dart';
 import 'subscription_discovery.dart';
 import 'subscription_parse.dart';
@@ -310,6 +312,77 @@ class VelumClient extends ChangeNotifier {
           subscriptions[subscriptions.indexOf(source)] = source.copyWith(
             approvedRouting: enabled ? policy : null,
             replaceApproval: true,
+          );
+        },
+        validate: validate,
+        changesSourcePolicy: () => true,
+      );
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  bool get supportsProcessRouteGuard =>
+      !androidVpn && status['processRouteGuard'] == true;
+
+  void _requireSourceAppSupport(SourceAppPolicy apps) {
+    if (androidVpn ||
+        !(Platform.isWindows || Platform.isLinux) ||
+        settings['mode'] != 'tun') {
+      throw const FormatException(
+        'Для правил приложений подписки включите режим TUN на ПК.',
+      );
+    }
+    if (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard) {
+      throw const FormatException(
+        'Режим «Выбранные» недоступен. Служба не подтвердила блокировку соединений неизвестных процессов.',
+      );
+    }
+    if (!supportsSubscriptionRouting) {
+      throw const FormatException(
+        'Обновите службу Velum для правил приложений подписки.',
+      );
+    }
+  }
+
+  /// A local choice belongs to the exact approval shown by the editor.
+  /// It never mutates the downloaded rules or reconnects the service.
+  Future<void> setSourceApps(Subscription source, SourceAppPolicy apps) async {
+    void validate() {
+      if (_closing ||
+          _disposed ||
+          !canChangeSourcePolicy ||
+          updatingSubscriptions.contains(source.id) ||
+          source.approvedRouting == null ||
+          !identical(_subscription(source.id), source)) {
+        throw const FormatException(
+          'Отключите VPN и откройте актуальную версию правил.',
+        );
+      }
+      _requireSourceAppSupport(apps);
+    }
+
+    if (busy) throw const FormatException('Дождитесь завершения операции.');
+    validate();
+    busy = true;
+    notifyListeners();
+    try {
+      // Revalidate against this OS even for a policy built by another caller.
+      final checked = SourceAppPolicy(apps.mode, apps.processes);
+      effectiveSourceRouting(source.approvedRouting!, checked);
+      if (Platform.isLinux) {
+        for (final path in checked.processes) {
+          if (await linuxProcessPath(path) != path) {
+            throw const FormatException('Выберите исполняемый файл заново.');
+          }
+          validate();
+        }
+      }
+      await _mutate(
+        () {
+          subscriptions[subscriptions.indexOf(source)] = source.copyWith(
+            sourceApps: checked,
           );
         },
         validate: validate,
@@ -826,6 +899,7 @@ class VelumClient extends ChangeNotifier {
   bool? _vpnRequested;
   String? _pendingProfileFingerprint;
   RouteProfile? _digestPolicy;
+  SourceAppPolicy? _digestApps;
   GeoRevision? _digestRevision;
   String _expectedRuleDigest = '';
   // Two providers may use the same URI under different policies. Keep the
@@ -908,16 +982,29 @@ class VelumClient extends ChangeNotifier {
   bool _matchesActive(Profile profile) {
     if (!_matchesActiveSource(profile)) return false;
     if (androidVpn || profile.subscriptionId == null) return true;
-    final approved = _subscription(profile.subscriptionId)?.approvedRouting;
-    if (approved == null) return true;
+    final source = _subscription(profile.subscriptionId);
+    final approved = source?.approvedRouting;
+    if (source == null || approved == null) return true;
+    final apps = source.sourceApps;
+    if (apps.mode != SourceAppMode.provider &&
+        (mode != 'tun' ||
+            (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard))) {
+      return false;
+    }
     if (!supportsSubscriptionRouting ||
         status['activeSource'] != _sourceMarker(profile.subscriptionId)) {
       return false;
     }
     // Approved lists are immutable. Reuse the digest across traffic polls.
     final revision = geoRevision;
-    if (!identical(approved, _digestPolicy) || revision != _digestRevision) {
-      _expectedRuleDigest = subscriptionRuleDigest(approved, revision);
+    if (!identical(approved, _digestPolicy) ||
+        !identical(apps, _digestApps) ||
+        revision != _digestRevision) {
+      _expectedRuleDigest = subscriptionRuleDigest(
+        effectiveSourceRouting(approved, apps),
+        revision,
+      );
+      _digestApps = apps;
       _digestPolicy = approved;
       _digestRevision = revision;
     }
@@ -1001,8 +1088,52 @@ class VelumClient extends ChangeNotifier {
     return _initialization ??= _initialize();
   }
 
+  Future<void> _backupBeforeMigration(List<int> bytes) async {
+    final backup = File('${directory.path}/profiles.v1.backup.json');
+    Future<FileSystemEntityType> type() =>
+        FileSystemEntity.type(backup.path, followLinks: false);
+
+    final initial = await type();
+    List<int>? partial;
+    if (initial == FileSystemEntityType.file) {
+      // Older versions could leave an empty or truncated file. Only repair
+      // an exact prefix of this source. Preserve other migrations' backups.
+      if (await backup.length() >= bytes.length) return;
+      final previous = await backup.readAsBytes();
+      if (previous.length >= bytes.length ||
+          !listEquals(previous, bytes.sublist(0, previous.length))) {
+        return;
+      }
+      // The source is already validated JSON. If the remaining bytes are
+      // all whitespace, the earlier copy contains the entire document.
+      if (bytes.skip(previous.length).every((byte) => byte <= 32)) return;
+      partial = previous;
+    } else if (initial != FileSystemEntityType.notFound) {
+      throw const FileSystemException('Недопустимый файл резервной копии.');
+    }
+
+    final staging = await directory.createTemp('.velum-v1-');
+    final tmp = File('${staging.path}/backup');
+    try {
+      await _privateWrite(tmp, bytes);
+      if (await type() != initial ||
+          (partial != null &&
+              !listEquals(await backup.readAsBytes(), partial))) {
+        throw const FileSystemException('Резервная копия изменилась.');
+      }
+      await tmp.rename(backup.path);
+    } finally {
+      if (await tmp.exists()) await tmp.delete();
+      await staging.delete();
+    }
+  }
+
   Future<void> _loadProfiles() async {
     try {
+      if (await FileSystemEntity.isLink(directory.path) ||
+          await FileSystemEntity.isLink(_file.path)) {
+        throw const FileSystemException('Недопустимый путь к профилям.');
+      }
       await _prepareDirectory();
       if (await _file.exists()) {
         final bytes = await _file.readAsBytes();
@@ -1012,10 +1143,7 @@ class VelumClient extends ChangeNotifier {
         final document = _validatedDocument(jsonDecode(utf8.decode(bytes)));
         _applyDocument(document);
         if (document['migrated'] == true) {
-          final original = File('${directory.path}/profiles.v1.backup.json');
-          if (!await original.exists()) {
-            await _privateWrite(original, bytes);
-          }
+          await _backupBeforeMigration(bytes);
           await _save();
         }
       }
@@ -1338,6 +1466,7 @@ class VelumClient extends ChangeNotifier {
       before?.fullXray == current?.fullXray &&
       before?.originalOnly == current?.originalOnly &&
       before?.approvedRouting == current?.approvedRouting &&
+      before?.sourceApps == current?.sourceApps &&
       before?.lastUpdated == current?.lastUpdated &&
       setEquals(before?.hiddenServers, current?.hiddenServers);
 
@@ -1591,7 +1720,11 @@ class VelumClient extends ChangeNotifier {
     Map<String, List<Profile>> byEndpoint(Iterable<Profile> entries) {
       final groups = <String, List<Profile>>{};
       for (final p in entries) {
-        (groups[p.uri.split('#').first] ??= []).add(p);
+        // Equivalent spellings count as aliases, but a label-only rename
+        // below must still preserve the literal connection URI.
+        final key = vlessSubscriptionIdentity(p.providerUri)?.$1 ??
+            p.uri.split('#').first;
+        (groups[key] ??= []).add(p);
       }
       return groups;
     }
@@ -1643,40 +1776,46 @@ class VelumClient extends ChangeNotifier {
         }
       }
     }
-    final missing = byEndpoint(unmatched.values);
-    final added = byEndpoint(
-      replacements.where((p) => !previous.containsKey(p.uri) && !moved.containsKey(p.uri)),
-    );
-    for (final entry in added.entries) {
-      final old = missing[entry.key];
-      if (old != null && old.length == 1 && entry.value.length == 1) {
-        previous[entry.value.single.uri] = old.single;
-        unmatched.remove(old.single.providerUri);
+    if (unmatched.isNotEmpty) {
+      final missing = byEndpoint(unmatched.values);
+      final added = byEndpoint(
+        replacements.where(
+          (p) => !previous.containsKey(p.uri) && !moved.containsKey(p.uri),
+        ),
+      );
+      for (final entry in added.entries) {
+        final old = missing[entry.key];
+        if (old != null &&
+            old.length == 1 &&
+            entry.value.length == 1 &&
+            old.single.uri.split('#').first ==
+                entry.value.single.uri.split('#').first) {
+          previous[entry.value.single.uri] = old.single;
+          unmatched.remove(old.single.providerUri);
+        }
       }
     }
 
     // A changed connection URI needs a fresh identity, even when the
     // old preferences can safely follow the replacement.
     if (xray && unmatched.isNotEmpty) {
-      // Link feeds and Xray can serialize the same VLESS fields in a
-      // different order. Compare raw fields so escaping stays significant.
-      // Count all aliases, even those already assigned by exact URI.
+      // Count all aliases by decoded endpoint, even those already assigned
+      // by exact URI. A rename may reorder fields but not change their bytes.
       Map<String, Profile?> uniqueVless(Iterable<Profile> rows) {
         final targets = <String, Profile?>{};
         for (final p in rows) {
-          if (!p.uri.startsWith('vless://')) continue;
-          final endpoint = p.uri.split('#').first;
-          final start = endpoint.indexOf('?');
-          if (start < 0) continue;
-          final fields = endpoint.substring(start + 1).split('&')..sort();
-          final names = <String>{};
-          if (fields.any((field) => !names.add(field.split('=').first))) {
-            continue;
-          }
-          final key = '${endpoint.substring(0, start)}?${fields.join('&')}';
+          final key = vlessSubscriptionIdentity(p.providerUri)?.$1;
+          if (key == null) continue;
           targets[key] = targets.containsKey(key) ? null : p;
         }
         return targets;
+      }
+
+      String rawFields(Profile p) {
+        final endpoint = p.providerUri.split('#').first;
+        final fields = endpoint.substring(endpoint.indexOf('?') + 1).split('&')
+          ..sort();
+        return fields.join('&');
       }
 
       final existing = profiles.where((p) => p.subscriptionId == id);
@@ -1687,6 +1826,7 @@ class VelumClient extends ChangeNotifier {
         if (p != null &&
             old != null &&
             !previous.containsKey(p.uri) &&
+            rawFields(p) == rawFields(old) &&
             unmatched.remove(old.providerUri) != null) {
           moved[p.uri] = old;
         }
@@ -1988,6 +2128,7 @@ class VelumClient extends ChangeNotifier {
             () {
               subscriptions[index] = result.subscription;
               if (replacement) {
+                _discovery[result.subscription] = result.discoveryMessage;
                 final chosen = profiles.elementAtOrNull(selected);
                 final offset = profiles.indexWhere((p) => p.subscriptionId == id);
                 profiles.removeWhere((p) => p.subscriptionId == id);
@@ -2318,8 +2459,20 @@ class VelumClient extends ChangeNotifier {
     late final int index;
     return _mutate(
       () {
+        // Follow equivalent spellings only when this provider has one
+        // matching row. Otherwise hide just the literal row the user chose.
+        final digest = profile.providerDigest;
+        final ambiguous = profiles.any(
+          (p) =>
+              !identical(p, profile) &&
+              p.subscriptionId == profile.subscriptionId &&
+              p.providerDigest == digest,
+        );
         subscriptions[index] = source!.copyWith(
-          hiddenServers: {...source.hiddenServers, profile.providerDigest},
+          hiddenServers: {
+            ...source.hiddenServers,
+            if (ambiguous) profile.rawProviderDigest else digest,
+          },
         );
         profiles.remove(profile);
         _keepSelection(chosen);
@@ -2600,7 +2753,7 @@ class VelumClient extends ChangeNotifier {
     }
     final document = {
       'format': 'velum-backup',
-      ..._document(),
+      ..._document(local: false),
       'settings': {...settings}..remove('geoRevision'),
     };
     final pretty = const JsonEncoder.withIndent('  ').convert(document);
@@ -2692,10 +2845,10 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  Map<String, dynamic> _document() => {
+  Map<String, dynamic> _document({bool local = true}) => {
     'version': 2,
     'profiles': profiles.map((p) => p.toJson()).toList(),
-    'subscriptions': subscriptions.map((s) => s.toJson()).toList(),
+    'subscriptions': subscriptions.map((s) => s.toJson(local: local)).toList(),
     'selected': selected,
     'exclusions': exclusions,
     'settings': settings,
@@ -2974,6 +3127,14 @@ class VelumClient extends ChangeNotifier {
         return DateTime.parse(v);
       }
 
+      // Portable imports never grant consent to a direct route.
+      final approved = retainLegacy
+          ? storedSubscriptionRouting(row['approvedRouting'])
+          : null;
+      final apps = approved != null && !androidVpn
+          ? SourceAppPolicy.fromJson(row['sourceApps'])
+          : const SourceAppPolicy.provider();
+      if (approved != null) effectiveSourceRouting(approved, apps);
       subs.add(
         Subscription(
           id: row['id'] as String,
@@ -2985,10 +3146,8 @@ class VelumClient extends ChangeNotifier {
           hiddenServers: _readServerHashes(row, 'hiddenServers'),
           autoTransports: _readServerHashes(row, 'autoTransports'),
           suggestedRouting: storedSubscriptionRouting(row['suggestedRouting']),
-          // A portable backup does not grant consent to a direct route.
-          approvedRouting: retainLegacy
-              ? storedSubscriptionRouting(row['approvedRouting'])
-              : null,
+          approvedRouting: approved,
+          sourceApps: apps,
           unsupportedRouting: row['unsupportedRouting'] == true,
           autoUpdate: row['autoUpdate'] as bool? ?? false,
           intervalMinutes: minutes,
@@ -3787,7 +3946,19 @@ class VelumClient extends ChangeNotifier {
         if (connect && target == null) {
           throw const FormatException('Выберите сервер.');
         }
-        final provider = _subscription(target?.subscriptionId)?.approvedRouting;
+        final source = _subscription(target?.subscriptionId);
+        final approved = source?.approvedRouting;
+        final apps = source?.sourceApps ?? const SourceAppPolicy.provider();
+        final customApps = apps.mode != SourceAppMode.provider;
+        if (customApps) {
+          if (approved == null) {
+            throw const FormatException('Проверьте правила подписки.');
+          }
+          _requireSourceAppSupport(apps);
+        }
+        final provider = approved == null
+            ? null
+            : effectiveSourceRouting(approved, apps);
         if (provider != null && !supportsSubscriptionRouting) {
           throw const FormatException(
             'Для этих правил подписки обновите службу Velum. Общие правила не применены.',
@@ -3816,12 +3987,13 @@ class VelumClient extends ChangeNotifier {
             );
           }
         }
-        if (policy != null && !androidVpn) {
+        if ((policy != null || customApps) && !androidVpn) {
           // The desktop service can outlive the GUI. A matching server URI
           // alone doesn't distinguish a system tunnel from a local proxy.
           final status = await _request('status');
           if (_closing || revision != _connectionRevision) return;
           _apply(status);
+          if (customApps) _requireSourceAppSupport(apps);
         }
         if (policy != null &&
             (!running ||
@@ -3842,7 +4014,10 @@ class VelumClient extends ChangeNotifier {
               profiles[indexOf(target)].uri != target.uri ||
               (candidate == null && indexOf(target) != selected) ||
               _subscription(target.subscriptionId)?.approvedRouting !=
-                  provider ||
+                  approved ||
+              _subscription(target.subscriptionId)?.sourceApps !=
+                  source?.sourceApps ||
+              (customApps && !_sameNetworkSettings(original, settings)) ||
               (provider != null &&
                   (geoRevision != GeoRevision.read(network) ||
                       !supportsSubscriptionRouting))) {

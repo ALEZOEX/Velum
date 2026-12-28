@@ -185,7 +185,7 @@ def remove(server, rows, sub):
         button = screen(action, 'Подтвердите удаление', question)
         require(saved(4) == (rows, sub), 'Subscription changed before confirmation')
         tap(button)
-    screen('Нет подписок', 'Добавить подписку')
+    screen('Нет подписок', 'Добавить', 'Вставить ссылку', 'Сканировать QR-код', absent=(TITLE,))
     state = json.loads(shell('run-as app.velum cat no_backup/profiles.json'))
     require(state['subscriptions'] == [] and state['profiles'] == [],
             'Removal left a source or server behind')

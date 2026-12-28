@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'desktop_source_apps.dart';
 import 'geo_file_picker.dart';
 import 'live_routes.dart';
 import 'mobile_subscription_routing.dart';
@@ -971,13 +972,17 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     );
   }
 
+  Subscription? get approvedSource {
+    final id = client.profiles.elementAtOrNull(client.selected)?.subscriptionId;
+    return client.subscriptions
+        .where((s) => s.id == id && s.approvedRouting != null)
+        .firstOrNull;
+  }
+
   Widget sessionCard() {
     final mismatch = client.activeProfileMismatch;
     final unconfirmed = client.subscriptionRoutingUnconfirmed;
-    final id = client.profiles.elementAtOrNull(client.selected)?.subscriptionId;
-    final source = client.subscriptions
-        .where((s) => s.id == id && s.approvedRouting != null)
-        .firstOrNull;
+    final source = approvedSource;
     return Card(
       margin: EdgeInsets.zero,
       child: ListTile(
@@ -994,7 +999,11 @@ class _ArenaRoutingState extends State<ArenaRouting> {
               ? 'Сервер совпадает, но правила могли измениться. Отключите VPN и проверьте настройки подписки.'
               : mismatch
               ? 'Правила выбранного сервера могут отличаться от действующих. Для смены профиля отключитесь.'
-              : 'Чтобы вернуть общий профиль, отключитесь и откройте правила в настройках подписки.',
+              : [
+                  if (source != null && !client.androidVpn)
+                    sourceTrafficNotice(source),
+                  'Чтобы вернуть общий профиль, отключитесь и откройте правила в настройках подписки.',
+                ].join('\n'),
         ),
         trailing: mismatch || source == null
             ? null
@@ -1029,6 +1038,8 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         if (sessionOnly)
           sessionCard()
         else ...[
+          if (approvedSource case final subscription?)
+            DesktopSourceApps(client: client, source: subscription),
           profileCard(),
           if (client.routeSaveWarning.isNotEmpty)
             Text(client.routeSaveWarning, style: TextStyle(color: colors.error)),
@@ -1078,7 +1089,11 @@ class _ArenaRoutingState extends State<ArenaRouting> {
                     ? null
                     : () => showRoutePreview(context, client, profiles.active),
                 icon: const Icon(Icons.play_arrow_outlined),
-                label: const Text('Симуляция'),
+                label: Text(
+                  approvedSource != null && !client.androidVpn
+                      ? 'Симуляция общего профиля'
+                      : 'Симуляция',
+                ),
               ),
             OutlinedButton.icon(
               onPressed: () => Navigator.push(

@@ -5,8 +5,14 @@ import 'models.dart';
 typedef ServerTransport = ({String name, List<String> security});
 
 ServerTransport serverTransport(Profile profile) {
-  if (!profile.tcpProbeSupported) return const (name: 'UDP', security: []);
-  final uri = Uri.parse(profile.uri);
+  // XHTTP over HTTP/3 uses UDP, but still belongs in the XHTTP filter
+  // and subscription counts. Never infer a type from ambiguous VLESS fields.
+  final uri = Uri.tryParse(profile.uri);
+  if (uri == null) return const (name: 'Другой', security: []);
+  if (!profile.tcpProbeSupported &&
+      (uri.scheme != 'vless' || !profile.proxyCheckSupported)) {
+    return const (name: 'UDP', security: []);
+  }
   if (!const {'vmess', 'vless', 'trojan'}.contains(uri.scheme)) {
     return const (name: 'TCP', security: []);
   }

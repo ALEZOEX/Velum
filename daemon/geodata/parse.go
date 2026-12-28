@@ -185,12 +185,31 @@ func (p *parser) values(out *[]string, normalize func(string) string) bool {
 	return len(*out) > 0 && p.token(json.Delim(']'))
 }
 
+// A public network address can still head a prefix spanning excluded addresses.
+var excludedNetworks = [...]netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("fc00::/7"),
+}
+
 func cidr(v string) string {
 	prefix, err := netip.ParsePrefix(v)
 	ip := prefix.Addr()
 	if err != nil || prefix.Bits() == 0 || prefix != prefix.Masked() || ip.Is4In6() ||
-		!ip.IsGlobalUnicast() || ip.IsPrivate() {
+		!ip.IsGlobalUnicast() {
 		return ""
+	}
+	for _, excluded := range excludedNetworks {
+		if prefix.Overlaps(excluded) {
+			return ""
+		}
 	}
 	return prefix.String()
 }

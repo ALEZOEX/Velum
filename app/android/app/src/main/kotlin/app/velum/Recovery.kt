@@ -1,9 +1,9 @@
 package app.velum
 
 import java.io.DataInputStream
-import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.CharacterCodingException
+import java.util.UUID
 import java.util.concurrent.Executor
 
 /** One non-creating registration per TUN, owned by the service worker. */
@@ -37,15 +37,23 @@ internal enum class NotificationStop {
     END_SESSION, KEEP_STICKY, STOP_IDLE;
 
     companion object {
+        fun idle(state: String, hasPending: Boolean) =
+            !hasPending && (state == "disconnected" || state == "error")
+
+        fun readPolicy(alwaysOn: () -> Boolean?): Boolean? =
+            try { alwaysOn() } catch (_: RuntimeException) { null }
+
         fun decide(
-            state: String, hasPending: Boolean, hasTunnel: Boolean, alwaysOn: () -> Boolean?
+            state: String, hasPending: Boolean, hasTunnel: Boolean,
+            generation: SessionGeneration, uri: String?,
+            alwaysOn: () -> Boolean?
         ): NotificationStop {
+            if (idle(state, hasPending)) return STOP_IDLE
             if (hasPending) return KEEP_STICKY
-            if (state == "disconnected" || state == "error") return STOP_IDLE
             // Android can report false before establish(), including for Always-on.
-            if (!hasTunnel || (state != "running" && state != "reconnecting")) return KEEP_STICKY
-            val enabled = try { alwaysOn() } catch (_: RuntimeException) { null }
-            return if (enabled == false) END_SESSION else KEEP_STICKY
+            if (uri != generation.stopUri() || !hasTunnel) return KEEP_STICKY
+            if (state != "running" && state != "reconnecting") return KEEP_STICKY
+            return if (readPolicy(alwaysOn) == false) END_SESSION else KEEP_STICKY
         }
     }
 }
@@ -55,6 +63,11 @@ internal enum class Recovery {
     HOLD_SCOPE, RETRY_ACCEPTED, KEEP_ACTIVE, STOP;
 
     companion object {
+        // A queued switch may still fail before it replaces an accepted reader.
+        // A disconnect or revoke must invalidate even an accepted one.
+        fun keepReader(id: Long, generation: SessionGeneration, accepted: Boolean, revoked: Boolean) =
+            !revoked && !generation.forgotten(id) && (accepted || generation.current == id)
+
         fun decide(
             scopeInvalid: Boolean, hasTunnel: Boolean, hasEngine: Boolean,
             hasAccepted: Boolean, automatic: Boolean, retryable: Boolean
@@ -72,6 +85,10 @@ internal enum class Recovery {
 
 /** Only the main looper advances the generation. The worker reads it during retries and handoffs. */
 internal class SessionGeneration {
+    // Android may retain a PendingIntent after process death. The sequence alone can repeat.
+    private val process = UUID.randomUUID()
+    fun stopUri(id: Long = current) = "velum://stop/$process/$id"
+
     private var sequence = 0L
     @Volatile private var forgottenThrough = -1L
     @Volatile private var stoppingId = -1L
@@ -106,6 +123,13 @@ internal class SessionGeneration {
     }
 
     val stopping get() = stoppingId == current
+
+    // A queued stop owns teardown and its completion must still publish any storage failure.
+    fun destroyOwner(): Boolean {
+        if (stopping) return false
+        advance()
+        return true
+    }
 
     fun canConnect(id: Long, revoked: Boolean) = !revoked && current == id && !forgotten(id)
 
@@ -159,6 +183,12 @@ internal class ActiveSession<N : Any, S : Any>(
 /** Decisions run on the session worker, against the link it still owns. */
 internal enum class NetworkEvent {
     AVAILABLE, LOST, UPDATED;
+
+    companion object {
+        // A suspended link or captive portal can still match the network
+        // request, so Android need not deliver onLost.
+        fun capabilities(usable: Boolean) = if (usable) UPDATED else LOST
+    }
 
     fun sessionId(observed: Long, reader: Long?, generation: SessionGeneration): Long {
         // A queued manual request supersedes old retries, but a reader it
@@ -244,6 +274,15 @@ internal class SocketRoute<T : Any>(private val permitted: (T) -> Boolean = { tr
     }
 }
 
+// Refreshing an existing notification must not abort a handoff or teardown.
+// The initial startForeground call still has to succeed.
+internal fun updateVpnNotification(post: () -> Unit): Boolean = try {
+    post()
+    true
+} catch (_: RuntimeException) {
+    false
+}
+
 // Network loss and binder revocation can precede delivery without advancing
 // the generation. Read both consent and status on the main looper.
 internal fun <S : Any> connectReply(
@@ -319,7 +358,10 @@ internal fun readSessionBody(input: InputStream, size: Long): String? {
 internal interface SessionStorage {
     // Missing or malformed data is replaceable. I/O failures must propagate.
     fun read(): String?
-    fun save(body: String)
+    // Only publish may replace the restore request. Stage returns the draft read back from disk.
+    fun stage(body: String): String?
+    fun publish()
+    fun discard()
     fun clear()
 }
 
@@ -388,54 +430,24 @@ internal class SessionRequest(val body: String, uri: String, profileSource: Any?
         forget: () -> Boolean = { false }, current: () -> Boolean
     ): Boolean {
         if (!current() || forget()) return false
-        // Even a retry of the accepted request must inspect the file. A
-        // failed rollback may have removed it to discard a rejected request.
-        // An I/O error must abort replacement before the first write.
         val before = disk.read()
         if (!current() || forget()) return false
         if (before == body) return true
-        var written = false
         var committed = false
         try {
-            disk.save(body)
-            written = true
-            check(disk.read() == body)
-            committed = current() && !forget()
-            return committed
+            check(disk.stage(body) == body)
+            if (!current() || forget()) return false
+            // A successful atomic rename is the commit point. Never write the
+            // previous request back over an intervening disconnect or revoke.
+            disk.publish()
+            committed = true
         } finally {
-            if (!committed) rollback(disk, before, written, forget)
+            if (forget()) {
+                disk.clear()
+                committed = false
+            } else if (!committed) disk.discard()
         }
-    }
-
-    private fun rollback(disk: SessionStorage, before: String?, written: Boolean, forget: () -> Boolean) {
-        // A late write error may still leave the candidate on disk. A
-        // transient verification failure after restoring the old request
-        // must not cause us to erase it. Retry only the read, never the write.
-        fun matches(expected: String, unreadable: Boolean): Boolean = try {
-            disk.read() == expected
-        } catch (_: IOException) {
-            try { disk.read() == expected } catch (_: Exception) { unreadable }
-        } catch (_: Exception) {
-            unreadable
-        }
-        // An atomic save can silently leave the original in place. Never
-        // overwrite an intervening clear or a different request.
-        val candidate = matches(body, unreadable = written)
-        if (forget()) {
-            disk.clear()
-            return
-        }
-        if (!candidate) return
-        if (before != null) {
-            try {
-                disk.save(before)
-            } catch (_: Exception) {
-                // The write may have taken effect. Verify before deleting anything.
-            }
-            val restored = matches(before, unreadable = false)
-            if (restored && !forget()) return
-        }
-        disk.clear()
+        return committed
     }
 }
 

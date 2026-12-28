@@ -152,6 +152,17 @@ void main() {
     }
   });
 
+  test('peer padding is allowed only around the port separator', () {
+    for (final (endpoint, authority) in [
+      ('192.0.2.1 \t: 51820', '192.0.2.1:51820'),
+      ('[2001:DB8:0::1]\t :\t51820', _endpoint),
+    ]) {
+      final config = _source.replaceFirst(_endpoint, endpoint);
+      final raw = 'wireguard://$authority/${_encode(utf8.encode(config))}';
+      expect(wireGuardConfig(raw) == config, isTrue);
+    }
+  });
+
   test('private URI must identify the single peer in the file', () {
     String encode(String config) => '$_prefix${_encode(utf8.encode(config))}';
     final alias = _source.replaceFirst(
@@ -163,6 +174,8 @@ void main() {
     final raw = encode(ipv4).replaceFirst(_endpoint, '192.0.2.1:80');
     expect(wireGuardConfig(raw) == ipv4, isTrue);
     for (final config in [
+      _source.replaceFirst(_endpoint, '[2001:db8::1 ]:51820'),
+      _source.replaceFirst(_endpoint, '[2001:db8::1]:51 820'),
       _source.replaceFirst(_endpoint, '[2001:db8::2]:51820'),
       _source.replaceFirst(_endpoint, '[2001:db8::1]:51821'),
       _source.replaceFirst('Endpoint=', '#\u2028Endpoint='),

@@ -743,7 +743,7 @@ class WindowsRuntimeTest(unittest.TestCase):
         for n, sock in enumerate(sockets):
             sock.__enter__.return_value = sock
             sock.getsockname.return_value = ('127.0.0.1', 4000 + n)
-        child = Mock(poll=lambda: None)
+        child = Mock(poll=lambda: None, returncode=0)
         with tempfile.TemporaryDirectory() as temp, patch.object(runtime.socket, 'socket', side_effect=sockets), \
                 patch.object(runtime.subprocess, 'run'), patch.object(runtime, 'process', return_value=nullcontext(child)), \
                 patch.object(runtime, 'snapshot', return_value=self.dual_state()), \
@@ -792,4 +792,7 @@ class WindowsRuntimeTest(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    # Windows CI runs this file directly instead of using test discovery.
+    from windows_wintun_shutdown_test import WintunShutdownTest
+
     unittest.main()

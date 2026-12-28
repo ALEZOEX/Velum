@@ -61,6 +61,8 @@ class _MobilePrivateScreenState extends State<_MobilePrivateScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // A platform reply can arrive during the route's exit animation.
+    if (ModalRoute.isActiveOf(context) == false) return const SizedBox.shrink();
     if (ready == true) return widget.child;
     if (ready == null) return const SizedBox.shrink();
     return AlertDialog(

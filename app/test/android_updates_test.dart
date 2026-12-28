@@ -55,6 +55,7 @@ class _Platform extends AndroidUpdatePlatform {
   AndroidRelease? available;
   UpdateMode preference = UpdateMode.manual;
   Completer<void>? gate;
+  VoidCallback? onMarkChecked;
 
   @override
   Future<AndroidBuild?> info() async {
@@ -76,6 +77,7 @@ class _Platform extends AndroidUpdatePlatform {
   Future<void> mode(UpdateMode value) async => preference = value;
   @override
   Future<void> markChecked(AndroidRelease? value) async {
+    onMarkChecked?.call();
     checkedAt = now.millisecondsSinceEpoch;
     available = value;
   }
@@ -209,6 +211,22 @@ void main() {
       expect(http.requests, 2);
     },
   );
+
+  test('cancel a check only before saving the result', () async {
+    await updates.resume(openPage: true);
+    updates.addListener(updates.cancel);
+    await updates.check();
+    expect(updates.note, 'Проверка отменена');
+    expect(http.requests, 0);
+    expect(os.checkedAt, 0);
+    updates.removeListener(updates.cancel);
+
+    os.onMarkChecked = updates.cancel;
+    await updates.check();
+    expect(updates.note, isNull);
+    expect(updates.release?.version, _next);
+    expect(os.available, same(updates.release));
+  });
 
   test('unmetered restart uses the last offer without installing', () async {
     os.preference = UpdateMode.unmetered;
@@ -398,6 +416,20 @@ void main() {
     },
   );
 
+  test('partial discard clears install readiness', () async {
+    os.allowed = true;
+    await manual();
+    await updates.download();
+    expect(updates.ready, isTrue);
+    Directory(file('candidate.tmp').path).createSync();
+    await updates.discard();
+    expect(file('candidate.apk').existsSync(), isFalse);
+    expect(updates.error, isNotNull);
+    expect(updates.ready, isFalse);
+    await updates.install(disconnected: () => true);
+    expect(os.installations, 0);
+  });
+
   test('cache never follows an APK symlink', () async {
     await manual();
     final unrelated = file('unrelated')..writeAsStringSync('unchanged');
@@ -469,6 +501,21 @@ void main() {
     client.notifyListeners();
     await tester.pumpAndSettle();
     await tester.tap(install);
+    await tester.pumpAndSettle();
+    // A replacement with the same version still needs fresh consent.
+    final changed = {...updates.release!.metadata, 'sha256': 'b' * 64};
+    file('candidate.json').writeAsStringSync(jsonEncode(changed));
+    updates.pause();
+    await tester.runAsync(() => updates.resume());
+    await tester.pumpAndSettle();
+    expect(updates.release!.sha256, 'b' * 64);
+    await tester.tap(find.text('Продолжить'));
+    await tester.pumpAndSettle();
+    expect(os.installations, 0);
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    updates.pause();
+    await tester.runAsync(() => updates.resume());
     await tester.pumpAndSettle();
     await tester.tap(find.text('Продолжить'));
     await tester.pumpAndSettle();

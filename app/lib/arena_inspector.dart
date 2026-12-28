@@ -7,6 +7,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'arena_icons.dart';
 import 'arena_style.dart';
 import 'client.dart';
+import 'profile_title.dart';
 import 'wireguard.dart';
 
 class ArenaInspector extends StatefulWidget {
@@ -36,7 +37,7 @@ class _ArenaInspectorState extends State<ArenaInspector> {
       if (p.wireGuard) {
         return AlertDialog(
           scrollable: true,
-          title: Text(p.name),
+          title: Text(safeProfileTitle(p)),
           content: Text(
             'WireGuard · UDP · ${Uri.parse(p.uri).authority}\n\n$wireGuardHint\n\n$wireGuardSecret',
           ),
@@ -95,7 +96,7 @@ class _ArenaInspectorState extends State<ArenaInspector> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            p.name,
+                            safeProfileTitle(p),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(

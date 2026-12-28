@@ -29,6 +29,10 @@ fun main() {
     rejects { update("0.1.1", 24000) }
     rejects { update("0.1.1", 23999) }
     rejects { UpdatePolicy.checkVersion("0.1.0", 1, "0.1.0-beta.2", 2) }
+    for (name in listOf("0.1.1-alpha.1", "0.2.0-beta.1")) {
+        rejects { UpdatePolicy.checkVersion("0.1.0", 1, name, 2) }
+    }
+    UpdatePolicy.checkVersion("0.1.0", 1, "0.1.1", 2)
 
     val cache = Files.createTempDirectory("update-policy").toFile()
     try {

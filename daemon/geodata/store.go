@@ -54,7 +54,13 @@ func New(dir string) (*Store, error) {
 	if err != nil || !base.IsDir() || !private(base) {
 		return nil, ErrCache
 	}
-	return &Store{dir: dir, base: base, client: downloadClient()}, nil
+	store := &Store{dir: dir, base: base, client: downloadClient()}
+	// Windows Lstat may defer resolving the directory ID until SameFile.
+	// Resolve it now so a replacement before the first read is detected.
+	if !store.safeDir() {
+		return nil, ErrCache
+	}
+	return store, nil
 }
 
 func (s *Store) safeDir() bool {
@@ -360,6 +366,10 @@ func (s *Store) fetch(ctx context.Context, src source) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(src.Size)+1))
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	// A reader can return excess bytes and a transport error together.
+	if len(data) > src.Size {
+		return nil, ErrIntegrity
 	}
 	if err != nil {
 		return nil, downloadFailure(err)

@@ -62,6 +62,27 @@ def linux_adapters(box):
                    cwd=box, check=True)
 
 
+def windows_owner_adapter(box, *, tests=False):
+    """Replace the source-only lookup in a disposable, verified Windows copy."""
+    process = box / 'common/process'
+    searcher = process / 'searcher_windows.go'
+    data = searcher.read_bytes()
+    if hashlib.sha256(data).hexdigest() != 'bcb9444ffb2b8c7e6d385ed13c34512cac05e3b46320e68105fc400db75232cb':
+        raise SystemExit('Review Windows process lookup against the pinned sing-box source')
+    # The pinned file ends with FindProcessInfo and getProcessPath. The lab
+    # keeps the process handle open while rechecking ownership instead.
+    prefix = data[:data.index(b'\tpid, err := winiphlpapi.FindPid(network, source)')]
+    prefix = prefix.replace(b'\t"syscall"\n', b'').replace(b'\n\t"golang.org/x/sys/windows"\n', b'')
+    searcher.write_bytes(prefix + b'\treturn findSocketProcess(ctx, network, source, destination)\n}\n')
+    for name in ('owner', 'match', 'table'):
+        filename = f'socket_{name}_windows.go'
+        shutil.copyfile(ROOT / 'patches' / filename, process / filename)
+    if tests:
+        for name in ('tcp', 'udp', 'table'):
+            filename = f'socket_{name}_windows_test.go'
+            shutil.copyfile(ROOT / 'patches' / filename, process / filename)
+
+
 def patched_module(box, env, source, name, apply):
     # Keep a version-specific, relative replacement in Go build info, without
     # leaking temporary paths. A different selected version must fail the build.
@@ -80,15 +101,20 @@ def patched_module(box, env, source, name, apply):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', choices=['linux', 'windows'], required=True)
-    parser.add_argument('--wfp-lab', action='store_true',
-                        help='Build the isolated Windows gVisor fixture without automatic firewall changes')
+    lab = parser.add_mutually_exclusive_group()
+    lab.add_argument('--windows-owner-lab', action='store_true',
+                     help='Build the isolated Windows socket owner fixture')
+    lab.add_argument('--wfp-lab', action='store_true',
+                     help='Build the isolated Windows gVisor fixture without automatic firewall changes')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--output', type=Path)
-    action.add_argument('--test', action='store_true', help='Run the WireGuard address and UDP DNS regressions')
+    action.add_argument('--test', action='store_true', help='Run socket owner, WireGuard and UDP DNS regressions')
     args = parser.parse_args()
     windows = args.target == 'windows'
     if args.wfp_lab and (not windows or not args.output or args.output.name != 'sing-box-wfp-lab.exe'):
         parser.error('--wfp-lab requires --target windows and an explicit sing-box-wfp-lab.exe output')
+    if args.windows_owner_lab and (not windows or not args.output or args.output.name != 'sing-box-owner-lab.exe'):
+        parser.error('--windows-owner-lab requires --target windows and an explicit sing-box-owner-lab.exe output')
     output = (args.output or ROOT / 'bin' / ('sing-box.exe' if windows else 'sing-box')).absolute()
     env = dict(ENV, GOOS=args.target)
     with tempfile.TemporaryDirectory(prefix='velum-core-') as tmp:
@@ -97,7 +123,9 @@ def main():
         if not windows:
             linux_adapters(box)
         wg = patched_module(box, env, WG, 'velum-wireguard-go', 'patch_wireguard')
-        if args.wfp_lab:
+        if args.windows_owner_lab:
+            windows_owner_adapter(box)
+        if args.wfp_lab or args.windows_owner_lab:
             tun = runpy.run_path(str(ROOT / 'scripts/windows_tun_compat.py'))
             patched_module(box, env, tun, 'velum-wfp-lab-tun', 'patch_windows_tun')
         if args.test:
@@ -118,13 +146,19 @@ def main():
             )]
             subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-timeout=2m', *udp_tests],
                            cwd=box, env=env, check=True)
+            if windows:
+                # Run last so the lab adapter cannot affect the regular regressions.
+                windows_owner_adapter(box, tests=True)
+                subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
+                                '^TestVelumWindowsOwner', './common/process'], cwd=box, env=env, check=True)
             return
         output.parent.mkdir(parents=True, exist_ok=True)
         ldflags = ('-s -w ' if windows else '') + f'-X {BOX}/constant.Version={VERSION[1:]}'
         # A module archive has no checkout. Do not stamp a repository
         # enclosing TMPDIR into a third-party binary.
+        tags = TAGS + ',velum_owner_lab' if args.windows_owner_lab else TAGS
         subprocess.run(['go', 'build', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags', ldflags,
-                        '-tags', TAGS, '-o', str(output), './cmd/sing-box'],
+                        '-tags', tags, '-o', str(output), './cmd/sing-box'],
                        cwd=box, env=env, check=True)
     print(f'Built {args.target} sing-box {VERSION} with WireGuard and UDP DNS fixes: {output}')
 

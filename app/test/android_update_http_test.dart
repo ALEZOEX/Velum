@@ -248,6 +248,33 @@ void main() {
     },
   );
 
+  test('cancel interrupts stalled redirect cleanup and allows retry', () async {
+    final cancelling = Completer<void>();
+    final cleanup = Completer<void>();
+    final body = StreamController<List<int>>(
+      onCancel: () {
+        cancelling.complete();
+        return cleanup.future;
+      },
+    );
+    final client = _Client([
+      _Reply(statusCode: 302, location: _cdn, data: body.stream),
+    ]);
+    final result = download(client);
+    try {
+      await cancelling.future;
+      update.cancel();
+      await expectLater(result.timeout(const Duration(seconds: 2)), fails);
+      expect(client.urls, [_asset]);
+      expect(client.closed, isTrue);
+      expect(dir.listSync(), isEmpty);
+      await download(_Client([_Reply()]));
+    } finally {
+      cleanup.complete();
+      await body.close();
+    }
+  });
+
   test('polling cancels even a silent response', () async {
     final body = StreamController<List<int>>();
     final client = _Client([_Reply(data: body.stream)]);

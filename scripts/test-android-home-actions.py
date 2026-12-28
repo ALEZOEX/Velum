@@ -55,8 +55,16 @@ def snapshot(selected, count):
     return rows, sub
 
 
+def selected_card(nodes, name):
+    # Both servers can be visible in the group. Match the selected tile's
+    # title and SNI together, never a title and an unrelated row's subtitle.
+    sni = 'SNI · front1.invalid' if name == FIRST else 'SNI · front2.invalid'
+    cards = [X['label_lines'](node) for node in nodes if LAB['label'](node) == name]
+    return len(cards) == 1 and sni in cards[0]
+
+
 def action(button, current):
-    tap(ui(button, current, OFF, POWER, unique=True))
+    tap(ui(button, current, OFF, POWER, unique=True, absent=('Отключить VPN',)))
 
 
 def probe_result(peer, saved, selected, prefix):
@@ -66,7 +74,7 @@ def probe_result(peer, saved, selected, prefix):
     result = r'(?:<1|[1-9][0-9]*) мс' if selected else 'нет соединения'
     for nodes in X['app_screens'](timeout=45):
         lines = [line for node in nodes for line in X['label_lines'](node)]
-        if {name, POWER, OFF} <= set(lines) and any(
+        if selected_card(nodes, name) and {POWER, OFF} <= set(lines) and any(
                 re.fullmatch(re.escape(prefix) + result, line) for line in lines):
             break
     else:
@@ -84,7 +92,7 @@ def probe_result(peer, saved, selected, prefix):
 def restart_screen():
     for nodes in X['app_screens']():
         lines = [line for node in nodes for line in X['label_lines'](node)]
-        if {SECOND, OFF, POWER, 'Пинг', 'Автоподбор', 'Обновить'} <= set(lines):
+        if selected_card(nodes, SECOND) and {OFF, POWER, 'Пинг', 'Автоподбор', 'Обновить'} <= set(lines):
             require(not any(line.startswith(('Последний замер TCP', 'Пинг TCP', 'Выбран лучший'))
                             for line in lines), 'Stale TCP result after restart')
             return
@@ -110,6 +118,7 @@ def exercise(server, peer):
     probe_result(peer, saved, 0, 'Пинг TCP · ')
     action('Автоподбор', FIRST)
     button = ui('Только TCP', 'Проверить через серверы', unique=True)
+    require(snapshot(0, 2) == saved, 'Selection or profiles changed before explicit choice')
     require(not select.select([peer], [], [], 0)[0], 'TCP before explicit choice')
     tap(button)
     probe_result(peer, saved, 1, 'Выбран лучший · TCP · ')

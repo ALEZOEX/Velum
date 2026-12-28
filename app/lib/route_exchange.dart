@@ -262,11 +262,13 @@ RouteProfile importRouting(
   String text, {
   required bool android,
   RouteCatalog catalog = const {},
+  bool requireExplicitBypass = false,
 }) {
   final preview = previewRoutingImport(
     text,
     android: android,
     catalog: catalog,
+    requireExplicitBypass: requireExplicitBypass,
   );
   if (preview.review != null) {
     throw const FormatException(
@@ -281,6 +283,7 @@ RoutingImportPreview previewRoutingImport(
   String text, {
   required bool android,
   RouteCatalog catalog = const {},
+  bool requireExplicitBypass = false,
 }) {
   _checkSize(text);
   final source = text.trim();
@@ -346,6 +349,10 @@ RoutingImportPreview previewRoutingImport(
       'В профиле есть неподдерживаемые поля. Проверьте формат и порядок групп.',
     );
   }
+  // A provider proposal must not depend on INCY's implicit exception for
+  // private networks, including when a link is reduced to bare Base64.
+  final checkBypass =
+      _incyBypass.any(data.containsKey) || requireExplicitBypass && !happ;
   RoutingReview? review;
   if (incyClipboard) {
     if (data.length != allowed.length || !_incyClipboardSettings(data)) {
@@ -356,8 +363,7 @@ RoutingImportPreview previewRoutingImport(
     review = data['bypassPrivateIPs'] == true
         ? RoutingReview.incyWithPrivateBypass
         : RoutingReview.incy;
-  } else if (_incyBypass.any(data.containsKey) &&
-      !_incyBypass.every((key) => data[key] == false)) {
+  } else if (checkBypass && !_incyBypass.every((key) => data[key] == false)) {
     throw const FormatException(
       'В ссылке INCY укажите оба параметра обхода со значением false.',
     );

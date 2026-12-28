@@ -66,11 +66,21 @@ String _decodeSection(String section) {
   return text;
 }
 
+// base64.normalize treats each %XX escape as one symbol, even when
+// whitespace was removed inside it before decoding.
+final _foldTokens = RegExp(
+  r'%[\s\u0085]*[\da-fA-F][\s\u0085]*[\da-fA-F]|[\s\u0085]+',
+);
+
 Iterable<int> _foldOffsets(String section) sync* {
   var removed = 0;
-  for (final gap in _gap.allMatches(section)) {
-    final offset = gap.start - removed;
-    removed += gap.end - gap.start;
+  for (final token in _foldTokens.allMatches(section)) {
+    if (section[token.start] == '%') {
+      removed += token.end - token.start - 1;
+      continue;
+    }
+    final offset = token.start - removed;
+    removed += token.end - token.start;
     if (offset % 4 == 0) yield offset ~/ 4 * 3;
   }
 }

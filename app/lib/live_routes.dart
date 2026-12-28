@@ -181,8 +181,29 @@ class _LiveRoutesState extends State<LiveRoutes> {
                 const Text(
                   'Фоновый трафик тоже влияет на счётчики. Определить приложение по ним нельзя.',
                 ),
-                const Text(
-                  'GeoSite группирует домены, GeoIP — IP-адреса. «Симуляция» рассчитывает маршрут локально без чтения этих баз.',
+                ListenableBuilder(
+                  listenable: widget.client,
+                  builder: (context, _) {
+                    final client = widget.client;
+                    final active = client.status['activeProfile'];
+                    if (active is! String ||
+                        active.isEmpty ||
+                        client.selected < 0 ||
+                        client.selected >= client.profiles.length ||
+                        client.activeProfileMismatch) {
+                      return const Text(
+                        'Не удалось подтвердить, что действуют правила выбранного профиля. Снимок показывает соединения текущего сеанса.',
+                      );
+                    }
+                    if (!client.androidVpn && client.usingSubscriptionRouting) {
+                      return const Text(
+                        'Действуют правила подписки. По группе соединений нельзя определить конкретное правило.',
+                      );
+                    }
+                    return const Text(
+                      'Снимок показывает открытые соединения. «Симуляция» даёт прогноз по локальным правилам без чтения баз GeoSite и GeoIP.',
+                    );
+                  },
                 ),
               ],
             ],

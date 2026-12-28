@@ -1,0 +1,51 @@
+"""Offline checks for dispatch boundaries. Never start a guest or desktop."""
+from pathlib import Path
+import subprocess
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / 'scripts/test-linux-archive-ci.sh'
+
+
+class DesktopArchiveTest(unittest.TestCase):
+    def test_refuse_local_use_before_accessing_the_archive(self):
+        result = subprocess.run(['/bin/bash', str(SCRIPT), 'desktop-ui'], env={},
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('Requires the hosted', result.stderr)
+
+    def test_consume_current_build_without_publishing(self):
+        workflow = (ROOT / '.github/workflows/build.yml').read_text()
+        job = workflow.split('\n  linux-desktop-ui:\n')[1].split('\n  linux-package-runtime:')[0]
+        self.assertIn('needs: desktop', job)
+        self.assertIn("github.event_name == 'workflow_dispatch' && !inputs.publish", job)
+        self.assertIn("inputs.linux_vm == 'desktop-ui' || inputs.linux_vm == 'recovery-suite'", job)
+        self.assertIn('actions/download-artifact@v4', job)
+        self.assertIn('name: desktop-linux', job)
+        self.assertIn('path: dist', job)
+        self.assertIn('persist-credentials: false', job)
+        self.assertIn('bash scripts/test-linux-archive-ci.sh desktop-ui', job)
+        for unexpected in ('run-id:', 'upload-artifact', 'secrets.', 'continue-on-error'):
+            self.assertNotIn(unexpected, job)
+
+    def test_private_namespace_and_mounts_precede_unpack_and_launch(self):
+        script = SCRIPT.read_text()
+        prefix, inner = script.split("<<'DESKTOP'\n", 1)
+        body, rest = inner.split('\nDESKTOP\n', 1)
+        subprocess.run(['/bin/bash', '-n'], input=body, text=True, check=True)
+        self.assertLess(prefix.index('sha256sum "$archive"'), prefix.index('unshare --user'))
+        self.assertIn('--map-root-user --mount --net --pid', prefix)
+        self.assertIn('--fork --mount-proc --kill-child=KILL env -i', prefix)
+        setup, launch = body.split('tar --no-same-owner -xzf "dist/$1" -C /tmp')
+        for guard in ('test "$$" = 1', 'test "$HOST_NET" !=', 'test "$HOST_MNT" !=',
+                      'mount --make-rprivate /', 'tmpfs /run', 'tmpfs /tmp'):
+            self.assertIn(guard, setup)
+        self.assertIn('test-linux-desktop-ui.py --bundle /tmp/bundle', launch)
+        self.assertNotIn('sudo', body)
+        self.assertNotIn('curl', body)
+        self.assertIn('exit 0\nfi\n[[ -c /dev/kvm', rest)
+
+
+if __name__ == '__main__':
+    unittest.main()

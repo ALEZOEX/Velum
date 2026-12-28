@@ -16,7 +16,7 @@ on:
       scenario:
         description: 'Offline guest test to run when avd is enabled'
         type: choice
-        options: [all, wireguard, xhttp, vision, scope, subscriptions, subscription-retry, subscription-card, subscription-batch, subscription-management, subscription-live, subscription-geo, subscription-geo-auto, signed-suite, signed-reliability, signed-device, signed-upgrade, signed-xhttp, signed-expanded, signed-geo, signed-lockdown, signed-wireguard, signed-revoke, signed-installer]
+        options: [all, wireguard, xhttp, vision, scope, subscriptions, subscription-retry, subscription-card, subscription-home, subscription-batch, subscription-management, subscription-live, subscription-geo, subscription-geo-auto, signed-suite, signed-reliability, signed-device, signed-upgrade, signed-xhttp, signed-expanded, signed-geo, signed-lockdown, signed-wireguard, signed-revoke, signed-installer]
         default: all
       upgrade:
         description: 'Signed scenarios only. Target preview number, x86_64 asset ID and SHA-256 separated by colons.'
@@ -227,17 +227,12 @@ jobs:
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.preview)
         run: |
           set -euo pipefail
+          out=app/build/app/outputs/flutter-apk
+          splits=("$out/app-arm64-v8a-release.apk" "$out/app-x86_64-release.apk")
+          python3 -IB scripts/check-android-unsigned.py \
+            --apksigner "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" "${splits[@]}"
           mkdir unsigned
-          for abi in arm64-v8a x86_64; do
-            file="app-$abi-release.apk"
-            src="app/build/app/outputs/flutter-apk/$file"
-            # Never mix a locally signed or debug application into the handoff.
-            if "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify "$src"; then
-              echo "Expected an unsigned release build"
-              exit 1
-            fi
-            cp "$src" "unsigned/$file"
-          done
+          cp -- "${splits[@]}" unsigned/
           cd unsigned
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
           sha256sum SOURCE_COMMIT app-*-release.apk > SHA256SUMS
@@ -286,7 +281,7 @@ jobs:
       fail-fast: false
       matrix:
         scenario: >-
-          ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-retry","subscription-card","subscription-batch","subscription-management","subscription-live","subscription-geo","subscription-geo-auto"]'
+          ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-retry","subscription-card","subscription-home","subscription-batch","subscription-management","subscription-live","subscription-geo","subscription-geo-auto"]'
               || inputs.scenario == 'signed-suite' && '["signed-upgrade","signed-expanded","signed-xhttp"]'
               || inputs.scenario == 'signed-reliability' && '["signed-geo","signed-lockdown"]'
               || inputs.scenario == 'signed-device' && '["signed-wireguard","signed-revoke","signed-installer"]'
@@ -463,7 +458,7 @@ jobs:
           scenario="$VELUM_AVD_SCENARIO"
           case "$scenario" in
             wireguard|xhttp|vision|scope|signed-upgrade|signed-expanded|signed-xhttp|signed-geo|signed-lockdown|signed-wireguard|signed-revoke|signed-installer) ;;
-            subscription-retry|subscription-card|subscription-batch|subscription-management|subscription-live|subscription-geo|subscription-geo-auto) ;;
+            subscription-retry|subscription-card|subscription-home|subscription-batch|subscription-management|subscription-live|subscription-geo|subscription-geo-auto) ;;
             *) exit 2 ;;
           esac
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$scenario"

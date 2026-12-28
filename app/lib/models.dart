@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import 'route_profiles.dart';
+import 'source_app_policy.dart';
 
 /// URI escaping and field order may change between link and JSON feeds.
 /// Preserve every unique value and the provider label, and keep an exact
@@ -366,6 +367,7 @@ class Subscription {
     this.autoTransports = const {},
     this.suggestedRouting,
     this.approvedRouting,
+    this.sourceApps = const SourceAppPolicy.provider(),
     this.unsupportedRouting = false,
     this.hiddenServers = const {},
     this.autoUpdate = false,
@@ -392,6 +394,7 @@ class Subscription {
   final Set<String> autoTransports;
   final RouteProfile? suggestedRouting;
   final RouteProfile? approvedRouting;
+  final SourceAppPolicy sourceApps;
   final bool unsupportedRouting;
   final Set<String> hiddenServers;
   final bool autoUpdate;
@@ -433,6 +436,7 @@ class Subscription {
     bool? unsupportedRouting,
     RouteProfile? approvedRouting,
     bool replaceApproval = false,
+    SourceAppPolicy? sourceApps,
     Set<String>? hiddenServers,
     bool? autoUpdate,
     int? intervalMinutes,
@@ -462,6 +466,9 @@ class Subscription {
     suggestedRouting: replaceSuggestion ? suggestedRouting : this.suggestedRouting,
     unsupportedRouting: unsupportedRouting ?? this.unsupportedRouting,
     approvedRouting: replaceApproval ? approvedRouting : this.approvedRouting,
+    sourceApps: replaceApproval || this.approvedRouting == null
+        ? const SourceAppPolicy.provider()
+        : sourceApps ?? this.sourceApps,
     hiddenServers: hiddenServers == null
         ? this.hiddenServers
         : Set.unmodifiable(hiddenServers),
@@ -495,7 +502,7 @@ class Subscription {
     webpageUrl: webpageUrl ?? this.webpageUrl,
     announceText: announceText ?? this.announceText,
   );
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({bool local = false}) => {
     'id': id,
     'url': url,
     'title': title,
@@ -505,6 +512,10 @@ class Subscription {
     if (autoTransports.isNotEmpty) 'autoTransports': autoTransports.toList(),
     if (suggestedRouting != null) 'suggestedRouting': suggestedRouting!.toJson(),
     if (approvedRouting != null) 'approvedRouting': approvedRouting!.toJson(),
+    if (local &&
+        approvedRouting != null &&
+        sourceApps.mode != SourceAppMode.provider)
+      'sourceApps': sourceApps.toJson(),
     if (unsupportedRouting) 'unsupportedRouting': true,
     if (hiddenServers.isNotEmpty) 'hiddenServers': hiddenServers.toList(),
     'autoUpdate': autoUpdate,
