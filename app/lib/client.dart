@@ -327,6 +327,15 @@ class VelumClient extends ChangeNotifier {
   bool get supportsProcessRouteGuard =>
       !androidVpn && status['processRouteGuard'] == true;
 
+  static const linuxTunUdpLeaseNotice =
+      'Для правил приложений в TUN обновите службу и ядро Velum для Linux. Служба не подтвердила защиту при повторном использовании UDP-порта.';
+
+  bool get _linuxDesktop =>
+      Platform.isLinux && !androidVpn && !usesWindowsService;
+
+  bool get needsLinuxTunUdpUpdate =>
+      _linuxDesktop && status['linuxTunUdpLease'] != true;
+
   void _requireSourceAppSupport(SourceAppPolicy apps) {
     if (androidVpn ||
         !(Platform.isWindows || Platform.isLinux) ||
@@ -334,6 +343,9 @@ class VelumClient extends ChangeNotifier {
       throw const FormatException(
         'Для правил приложений подписки включите режим TUN на ПК.',
       );
+    }
+    if (apps.mode != SourceAppMode.provider && needsLinuxTunUdpUpdate) {
+      throw const FormatException(linuxTunUdpLeaseNotice);
     }
     if (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard) {
       throw const FormatException(
@@ -989,6 +1001,7 @@ class VelumClient extends ChangeNotifier {
     final apps = source.sourceApps;
     if (apps.mode != SourceAppMode.provider &&
         (mode != 'tun' ||
+            needsLinuxTunUdpUpdate ||
             (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard))) {
       return false;
     }
@@ -3536,6 +3549,12 @@ class VelumClient extends ChangeNotifier {
         if (data['state'] is String && requestRevision == _daemonRevision) {
           _apply(data);
         }
+        if (path == 'connect' &&
+            body?['requireLinuxTunUdpLease'] == true &&
+            data['linuxTunUdpLease'] != true &&
+            data['state'] is String) {
+          throw const FormatException(linuxTunUdpLeaseNotice);
+        }
         throw FormatException(
           data['error'] is String
               ? data['error'] as String
@@ -4056,12 +4075,33 @@ class VelumClient extends ChangeNotifier {
             );
           }
         }
-        if ((policy != null || customApps) && !androidVpn) {
+        final rules = connect && network['routeMode'] == 'rules'
+            ? routeRules(
+                network['rules'],
+                android: androidVpn,
+                catalog: routeCatalog,
+              )
+            : const <RouteRule>[];
+        final requireLease =
+            _linuxDesktop &&
+            network['mode'] == 'tun' &&
+            rules.any((rule) => rule['type'] == 'process');
+        if ((policy != null || customApps || requireLease) && !androidVpn) {
           // The desktop service can outlive the GUI. A matching server URI
           // alone doesn't distinguish a system tunnel from a local proxy.
           final status = await _request('status');
           if (_closing || revision != _connectionRevision) return;
           _apply(status);
+          if (requireLease) {
+            if (needsLinuxTunUdpUpdate) {
+              throw const FormatException(linuxTunUdpLeaseNotice);
+            }
+            if (!_sameNetworkSettings(original, settings)) {
+              throw const FormatException(
+                'Настройки изменились. Повторите подключение.',
+              );
+            }
+          }
           if (customApps) _requireSourceAppSupport(apps);
         }
         if (policy != null &&
@@ -4076,7 +4116,7 @@ class VelumClient extends ChangeNotifier {
           );
         }
         if (target != null &&
-            (supportsSubscriptionRouting || provider != null)) {
+            (supportsSubscriptionRouting || provider != null || requireLease)) {
           // A catalog read can overlap provider replacement or deletion.
           // Never send a different profile under an earlier policy snapshot.
           if (indexOf(target) < 0 ||
@@ -4104,12 +4144,17 @@ class VelumClient extends ChangeNotifier {
               ? _connectBody(
                   target!,
                   network,
+                  rules: rules,
                   providerRules: provider != null,
                   requireProcessRouteGuard: apps.mode == SourceAppMode.only,
+                  requireLinuxTunUdpLease: requireLease,
                 )
               : {},
         );
         if (revision != _connectionRevision) return;
+        if (requireLease && data['linuxTunUdpLease'] != true) {
+          throw const FormatException(linuxTunUdpLeaseNotice);
+        }
         // A request can start while the replacement command is in flight.
         _routeRevision++;
         _apply(
@@ -4212,16 +4257,11 @@ class VelumClient extends ChangeNotifier {
   Map<String, dynamic> _connectBody(
     Profile profile,
     Map<String, dynamic> network, {
+    required List<RouteRule> rules,
     required bool providerRules,
+    required bool requireLinuxTunUdpLease,
     bool requireProcessRouteGuard = false,
   }) {
-    final rules = network['routeMode'] == 'rules'
-        ? routeRules(
-            network['rules'],
-            android: androidVpn,
-            catalog: routeCatalog,
-          )
-        : const <RouteRule>[];
     final direct = (providerRules ? '' : exclusions)
         .split(RegExp(r'[,\n]'))
         .map((v) => v.trim())
@@ -4246,7 +4286,7 @@ class VelumClient extends ChangeNotifier {
     return {
       'uri': profile.uri,
       // The service answering /connect may have restarted after /status.
-      // Never send a direct fallback for Selected without this precondition.
+      if (requireLinuxTunUdpLease) 'requireLinuxTunUdpLease': true,
       if (requireProcessRouteGuard) 'requireProcessRouteGuard': true,
       if (supportsSubscriptionRouting && (!androidVpn || !profile.wireGuard))
         'profileSource': _sourceMarker(profile.subscriptionId),
@@ -4254,7 +4294,8 @@ class VelumClient extends ChangeNotifier {
       'settings': {
         for (final key in _networkKeys) key: network[key],
         'geoRevision': ?GeoRevision.read(network).override,
-        if (network['routeMode'] == 'global') 'rules': const [],
+        if (requireLinuxTunUdpLease || network['routeMode'] == 'global')
+          'rules': rules,
       },
     };
   }
