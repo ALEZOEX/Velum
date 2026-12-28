@@ -14,6 +14,8 @@ func TestVelumWindowsOwnerUDP(t *testing.T) {
 	mapped := addr("[::ffff:192.0.2.1]:50000")
 	any4 := addr("0.0.0.0:50000")
 	any6 := addr("[::]:50000")
+	scopedAny := addr("[::%7]:50000")
+	scopedMapped := addr("[::ffff:192.0.2.1%7]:50000")
 	exact := socketRow{local: v4, pid: 101}
 	for _, tc := range []struct {
 		name   string
@@ -25,6 +27,11 @@ func TestVelumWindowsOwnerUDP(t *testing.T) {
 		{"IPv6", v6, []socketRow{{local: v6, pid: 102}}, 102},
 		{"mapped source", mapped, []socketRow{exact}, 101},
 		{"mapped row", v4, []socketRow{{local: mapped, pid: 103}}, 103},
+		{"mapped source with scope", scopedMapped, []socketRow{exact}, 0},
+		{"mapped row with scope", v4, []socketRow{{local: scopedMapped, pid: 103}}, 0},
+		{"scoped wildcard source", scopedAny, []socketRow{{local: any6, pid: 104}}, 0},
+		{"scoped wildcard conflict", v4, []socketRow{exact, {local: scopedAny, pid: 105}}, 0},
+		{"unrelated scoped row", v4, []socketRow{{local: addr("[::ffff:192.0.2.2%7]:50000"), pid: 106}, exact}, 101},
 		{"IPv4 wildcard", v4, []socketRow{{local: any4, pid: 104}}, 104},
 		{"IPv6 wildcard", v6, []socketRow{{local: any6, pid: 105}}, 105},
 		{"unknown IPV6_V6ONLY", v4, []socketRow{{local: any6, pid: 106}}, 0},

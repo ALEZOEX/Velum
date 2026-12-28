@@ -52,3 +52,15 @@ func TestVelumWindowsOwnerTCPReservedPID(t *testing.T) {
 		}
 	}
 }
+
+func TestVelumWindowsOwnerTCPMappedScope(t *testing.T) {
+	parse := netip.MustParseAddrPort
+	src, dst := parse("192.0.2.1:50000"), parse("198.51.100.1:443")
+	scoped := parse("[::ffff:198.51.100.1%7]:443")
+	for _, pair := range [][2]netip.AddrPort{{dst, scoped}, {scoped, dst}} {
+		rows := []socketRow{{local: src, remote: pair[1], pid: 101}}
+		if pid, err := matchSocketPID("tcp", src, pair[0], rows); err == nil || pid != 0 {
+			t.Errorf("scoped mapped peer %v returned PID %d, error %v", pair, pid, err)
+		}
+	}
+}
