@@ -53,6 +53,7 @@ void main() {
   }
 
   Future<void> open(WidgetTester t) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     client = _Client();
     addTearDown(client.dispose);
     t.view.physicalSize = const Size(320, 568);
