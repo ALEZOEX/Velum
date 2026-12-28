@@ -182,13 +182,17 @@ class BatchTest(unittest.TestCase):
             with self.subTest(second=second):
                 actions = []
                 ui = Mock()
+                button = ET.Element('node', text='Добавить провайдера', clickable='true', enabled='true')
+                taps = []
                 start = lab.HTTPS['import_url']
                 with patch.dict(start.__globals__, ui=ui,
-                                tap=lambda _: None, shell=actions.append,
+                                tap=taps.append, shell=actions.append,
                                 hide_keyboard=lambda: None), \
-                        patch.dict(lab.X, control=lambda: {'focused': 'true'}), \
+                        patch.dict(lab.X, control=lambda: {'focused': 'true'},
+                                   app_screens=lambda: [[button], [button]]), \
                         patch.dict(lab.LAB, control_center=lambda _: (10, 30)):
                     start(second_source=second)
+                self.assertEqual(taps.count(button), 1)
                 self.assertEqual(ui.call_args_list[0].args, ('Добавить сервер или подписку', *context))
                 self.assertEqual(actions[0], f'input text {target}')
 
