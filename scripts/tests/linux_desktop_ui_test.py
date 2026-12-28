@@ -31,6 +31,46 @@ class DesktopUITest(unittest.TestCase):
                         VELUM_CONFIG_DIR=str(self.root / 'config'),
                         VELUM_TOKEN_FILE=str(self.token))
 
+    def test_console_requires_idle_proxy_without_tun(self):
+        idle = dict(serviceMode='console', state='disconnected', connectionPending=False,
+                    tunAllowed=False, mode='proxy', engineState='stopped', reconnectAttempts=0)
+        ui.console_status(idle)
+        for key, bad in dict(serviceMode='systemd', state='connected', connectionPending=True,
+                             tunAllowed=True, mode='tun', engineState='starting', reconnectAttempts=1).items():
+            with self.subTest(key=key), self.assertRaises(ui.Failure):
+                ui.console_status({**idle, key: bad})
+            with self.subTest(missing=key), self.assertRaises(ui.Failure):
+                ui.console_status({k: v for k, v in idle.items() if k != key})
+
+    @patch.object(ui, 'bundled_daemons')
+    @patch.object(ui, 'listeners')
+    def test_local_listener_must_be_only_loopback_api(self, listeners, daemons):
+        api = ('tcp', '0100007F:6CC1', '123')
+        for other in [('tcp', '00000000:6CC1', '123'), ('tcp6', '::1:6CC1', '123'),
+                      ('tcp', '0100007F:0820', '124'), ('udp', '0100007F:6CC1', '123')]:
+            for listeners.return_value in ([other], [api, other]):
+                with self.assertRaises(ui.Failure):
+                    ui.local_child(Mock(), Mock())
+        daemons.assert_not_called()
+        listeners.return_value = [api]
+        daemons.return_value = []
+        self.assertIsNone(ui.local_child(Mock(), Mock()))
+
+    @patch.object(ui, 'window')
+    @patch.object(ui, 'listeners')
+    @patch.object(ui, 'bundled_daemons', return_value=[])
+    @patch.object(Path, 'exists', return_value=False)
+    def test_refuse_autostart_before_click(self, exists, daemons, listeners, window):
+        listeners.side_effect = [[], [('tcp', '0100007F:6CC1', '123')]]
+        press = Mock()
+        refresh = Mock(return_value=[(Mock(), 'Запустить без службы', ['click'])])
+        app = Mock()
+        app.poll.return_value = None
+        window.return_value.__enter__.return_value = (app, refresh, Mock(), press)
+        with self.assertRaisesRegex(ui.Failure, 'before consent'):
+            ui.first_launch(None, None, Path('/bundle/velum'), False, Mock())
+        press.assert_not_called()
+
     @patch.object(ui.subprocess, 'Popen')
     @patch.object(ui.sys, 'argv', ['test', '--bundle', '/bundle'])
     @patch.object(Path, 'read_text', return_value='0 0 4294967295')
@@ -252,7 +292,8 @@ class DesktopUITest(unittest.TestCase):
                 dict(profiles=rows, subscriptions=[])))
 
         @contextlib.contextmanager
-        def fake_process(binary):
+        def fake_process(binary, env=None):
+            self.assertIsNone(env)
             events.append('launch')
             if events.count('launch') == 2:
                 self.assertEqual(state[0], 'saved')
