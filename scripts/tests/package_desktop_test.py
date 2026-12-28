@@ -21,7 +21,7 @@ XRAY = b'path\tgithub.com/xtls/xray-core/main\nmod\tgithub.com/xtls/xray-core\t(
 WIREGUARD = (b'dep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\n'
              b'=>\t./velum-wireguard-go\t(devel)\t\n\n')
 UDP_LEASE = (b'dep\tgithub.com/sagernet/sing\tv0.7.13\n'
-             b'=>\t./velum-sing\t(devel)\t\n\n')
+             b'=>\t./velum-sing-udp2\t(devel)\t\n\n')
 CORE = (b'path\tgithub.com/sagernet/sing-box/cmd/sing-box\n'
         b'mod\tgithub.com/sagernet/sing-box\t(devel)\n' + WIREGUARD)
 CORE_SUPPORT = ('scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
@@ -210,6 +210,15 @@ class PackageTest(unittest.TestCase):
                 with self.subTest(target=target, dependency=dependency):
                     path.write_bytes(original.replace(WIREGUARD, dependency))
                     self.build(target, 'wireguard-go replacement')
+
+    def test_old_and_similar_udp_markers_rejected(self):
+        for target, name in (('linux', 'sing-box'), ('windows', 'sing-box.exe')):
+            path = self.bin / name
+            base = path.read_bytes().replace(UDP_LEASE, b'')
+            for marker in (b'velum-sing', b'velum-sing-udp20'):
+                with self.subTest(target=target, marker=marker):
+                    path.write_bytes(base + b'\n' + UDP_LEASE.replace(b'velum-sing-udp2', marker))
+                    self.build(target, 'UDP session ownership')
 
     def test_incompatible_core_or_executable_is_rejected(self):
         for target, name, data, error in (

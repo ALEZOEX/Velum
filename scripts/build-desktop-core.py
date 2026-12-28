@@ -140,7 +140,7 @@ def main():
         DNS['patch_dns_transport'](box)
         if not windows:
             linux_adapters(box)
-            sing = patched_module(box, env, SING, 'velum-sing', 'patch_udp_cache')
+            sing = patched_module(box, env, SING, 'velum-sing-udp2', 'patch_udp_cache')
         wg = patched_module(box, env, WG, 'velum-wireguard-go', 'patch_wireguard')
         if args.windows_owner_lab:
             windows_owner_adapter(box)
