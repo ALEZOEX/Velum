@@ -146,6 +146,7 @@ void main() {
     final point = t.getCenter(row);
     await t.tapAt(point);
     await t.tapAt(point);
+    await t.pump(const Duration(milliseconds: 350));
     await t.pumpAndSettle();
     expect(client.choices, [189]);
     expect(client.running, isFalse);

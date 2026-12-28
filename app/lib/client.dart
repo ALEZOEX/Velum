@@ -795,6 +795,8 @@ class VelumClient extends ChangeNotifier {
   String message = '';
   String _androidActionError = '';
   bool busy = false;
+  bool _selecting = false;
+  bool get selectingProfile => _selecting;
   bool pinging = false;
   Timer? _timer;
   Timer? _desktopCheckExpiry;
@@ -869,6 +871,7 @@ class VelumClient extends ChangeNotifier {
   // During a background retry Android still owns the previous profile.
   bool get profileSelectionLocked =>
       busy ||
+      _selecting ||
       _pendingSession ||
       (androidVpn && (connecting || disconnecting || state == 'offline'));
   bool get proxyInboundActive => running && (mode == 'proxy' || mode.isEmpty);
@@ -2268,8 +2271,23 @@ class VelumClient extends ChangeNotifier {
     if (index == selected && !activeProfileMismatch) {
       return Future<void>.value();
     }
-    if (!running) return select(index);
+    if (!running) return androidVpn ? _selectWhileIdle(index) : select(index);
     return _connectionCommand(true, candidate: profiles[index]);
+  }
+
+  // Selecting while disconnected writes profiles.json without executing a
+  // connection command. Own that interval across tab changes too. Do not
+  // turn it into a fictitious VPN connection or block a real disconnect.
+  Future<void> _selectWhileIdle(int index) async {
+    _selecting = true;
+    try {
+      final saved = select(index);
+      notifyListeners();
+      await saved;
+    } finally {
+      _selecting = false;
+      notifyListeners();
+    }
   }
 
   Future<void> remove(int index) async {
@@ -3993,6 +4011,7 @@ class VelumClient extends ChangeNotifier {
     // Explicit disconnect() still supersedes an in-flight desktop command.
     if (busy) return _connectionWork;
     if (androidVpn && state == 'offline') return refresh();
+    if (_selecting && !running && !connecting) return Future<void>.value();
     if (androidVpn && disconnecting) return _connectionWork;
     // A rejected command is not evidence that the tunnel is active. Only
     // fall back to the last intent when the daemon's state is unknown.

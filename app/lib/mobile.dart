@@ -456,6 +456,7 @@ class _Connection extends StatefulWidget {
 class _ConnectionState extends State<_Connection> {
   VelumClient get client => widget.client;
   Timer? _doubleTap;
+  bool _feedMoved = false;
 
   Future<void> manageSource(String id) async {
     if (!client.subscriptions.any((s) => s.id == id)) return;
@@ -469,12 +470,19 @@ class _ConnectionState extends State<_Connection> {
   }
 
   void showSelection() {
-    if (widget.feed.hasClients && widget.feed.offset > 0) widget.feed.jumpTo(0);
+    if (!widget.feed.hasClients || widget.feed.offset <= 0) return;
+    // The second tap can land on a different control after the scroll jump.
+    // Only shield the feed for the rest of the original double-tap window.
+    if (_doubleTap != null) setState(() => _feedMoved = true);
+    widget.feed.jumpTo(0);
   }
 
   void guardDoubleTap() {
     _doubleTap?.cancel();
-    _doubleTap = Timer(kDoubleTapTimeout, () => _doubleTap = null);
+    _doubleTap = Timer(kDoubleTapTimeout, () {
+      _doubleTap = null;
+      if (_feedMoved) setState(() => _feedMoved = false);
+    });
   }
 
   Future<void> pickFavorite() async {
@@ -500,7 +508,13 @@ class _ConnectionState extends State<_Connection> {
       () => client.activateProfile(index),
       command: client.running ? client : null,
     );
-    if (applied && mounted && client.indexOf(profile) == client.selected) {
+    if (!mounted || client.indexOf(profile) != client.selected) return;
+    // Android can confirm a new tunnel even when saving the local choice
+    // fails. Keep the error visible alongside the confirmed server.
+    if (applied ||
+        client.running &&
+            client.activeProfile == profile.fingerprint &&
+            !client.activeProfileMismatch) {
       showSelection();
     }
   }
@@ -584,13 +598,16 @@ class _ConnectionState extends State<_Connection> {
         : client.profiles[client.selected];
     final state = client.state;
     final traffic = client.status['traffic'];
-    final pending = client.busy || client.disconnecting;
+    final selecting =
+        client.selectingProfile && !client.running && !client.connecting;
+    final pending = client.busy || client.disconnecting || selecting;
     final active = client.running && !pending;
     final canStop = active || client.connecting;
     final offline = state == 'offline';
     final needsProfile = profile == null && !canStop;
     final title = switch (state) {
       _ when client.disconnecting => 'Отключение…',
+      _ when selecting => 'Сохраняем выбор…',
       _ when client.busy => client.running ? 'Смена сервера…' : 'Подключение…',
       'offline' => 'Статус VPN неизвестен',
       'running' when client.verified => 'Соединение проверено',
@@ -623,7 +640,10 @@ class _ConnectionState extends State<_Connection> {
         onPressed: () {
           // Android can answer and repaint between the two taps. A second
           // tap must not reverse the first command.
-          if (client.busy || client.state != state || _doubleTap != null) {
+          if (client.busy ||
+              selecting ||
+              client.state != state ||
+              _doubleTap != null) {
             return;
           }
           guardDoubleTap();
@@ -895,7 +915,9 @@ class _ConnectionState extends State<_Connection> {
       final favorites = client.profiles.any((p) => p.favorite);
       return Column(
         children: [
-          Expanded(child: connection),
+          Expanded(
+            child: AbsorbPointer(absorbing: _feedMoved, child: connection),
+          ),
           if (alternatives || favorites)
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,

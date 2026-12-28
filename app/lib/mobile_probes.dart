@@ -43,7 +43,7 @@ class MobileProbes extends ChangeNotifier {
   bool get running => _run != null;
   bool get allowed =>
       client.androidVpn &&
-      !client.busy &&
+      !client.profileSelectionLocked &&
       (client.state == 'disconnected' || client.state == 'error');
 
   // Profile is immutable. Avoid decoding every VMess JSON again on each

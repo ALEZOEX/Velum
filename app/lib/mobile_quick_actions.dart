@@ -103,7 +103,12 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       refreshing ||
       client.updatingSubscriptions.contains(current?.subscriptionId);
   bool get busy =>
-      asking || updating || saving || run != null || activeRequest != null;
+      client.selectingProfile ||
+      asking ||
+      updating ||
+      saving ||
+      run != null ||
+      activeRequest != null;
   bool get canRefresh =>
       !busy &&
       !client.profileSelectionLocked &&
