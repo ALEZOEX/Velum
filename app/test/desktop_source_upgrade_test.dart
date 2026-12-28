@@ -74,6 +74,8 @@ void main() {
               'uri': links[i],
               'subscriptionId': 'saved',
               'favorite': i == 1,
+              if (i == 1) 'name': 'Мой быстрый',
+              if (i == 1) 'customName': true,
             },
           {'id': 'duplicate', 'uri': links[2], 'subscriptionId': 'other'},
         ],
@@ -113,6 +115,7 @@ void main() {
 
     final compact = base64.encode(utf8.encode(links.join('\n')));
     final expanded = _expanded();
+    late String selectedId, favoriteId;
     await HttpOverrides.runZoned(
       () async {
         for (final stage in ['refresh', 'approve', 'restart']) {
@@ -131,6 +134,11 @@ void main() {
             if (stage == 'refresh') {
               expect(reads, isEmpty);
               expect(client.profiles.take(4).map((p) => p.uri), links);
+              expect(client.profiles[client.selected].id, 'old-2');
+              expect(
+                client.profiles.singleWhere((p) => p.favorite).id,
+                'old-1',
+              );
               expect(source().fullXray, isFalse);
               await client.updateSubscription('saved');
             }
@@ -148,31 +156,52 @@ void main() {
               'front-187.invalid',
             );
             final selected = client.profiles[client.selected];
-            expect(selected.id, 'old-2');
+            expect(selected.subscriptionId, 'saved');
+            expect(selected.name, 'Primary-2');
             expect(selected.sni, 'front-2.invalid');
             final favorite = client.profiles.singleWhere((p) => p.favorite);
-            expect(favorite.id, 'old-1');
+            expect(favorite.subscriptionId, 'saved');
+            expect(favorite.name, 'Мой быстрый');
+            expect(favorite.customName, isTrue);
             expect(favorite.sni, 'front-1.invalid');
+            // Conversion reorders URI parameters. A changed literal URI
+            // gets a fresh ID, then that ID must survive both restarts.
+            if (stage == 'refresh') {
+              expect(selected.uri, isNot(links[2]));
+              expect(selected.id, isNot('old-2'));
+              expect(favorite.uri, isNot(links[1]));
+              expect(favorite.id, isNot('old-1'));
+              selectedId = selected.id;
+              favoriteId = favorite.id;
+              expect(selectedId, isNot(favoriteId));
+            } else {
+              expect(selected.id, selectedId);
+              expect(favorite.id, favoriteId);
+            }
             final other = client.profiles.singleWhere(
               (p) => p.subscriptionId == 'other',
             );
             expect(other.id, 'duplicate');
             expect(other.uri, links[2]);
-            expect(
-              source().suggestedRouting?.rules,
-              contains({'action': 'direct', 'type': 'geoip', 'value': 'ru'}),
-            );
+            expect(source().suggestedRouting?.rules, [
+              {'action': 'direct', 'type': 'geoip', 'value': 'ru'},
+              {'action': 'proxy', 'type': 'protocol', 'value': 'tcp'},
+              {'action': 'proxy', 'type': 'protocol', 'value': 'udp'},
+            ]);
             if (stage != 'restart') expect(source().approvedRouting, isNull);
-            if (stage == 'refresh')
+            if (stage == 'refresh') {
               await client.prepareSubscriptionGeo(source());
+            }
             expect(installs, ['geoip:ru']);
-            if (stage == 'approve')
+            if (stage == 'approve') {
               await client.setSubscriptionRouting(source(), enabled: true);
-            if (stage != 'refresh')
+            }
+            if (stage != 'refresh') {
               expect(
                 source().approvedRouting?.rules,
                 source().suggestedRouting!.rules,
               );
+            }
             expect(
               client.subscriptions
                   .singleWhere((s) => s.id == 'other')
