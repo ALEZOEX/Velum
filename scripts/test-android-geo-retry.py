@@ -35,10 +35,10 @@ RETRY = 'Повторить загрузку'
 FAILURE = 'Не все геобазы удалось скачать и проверить.'
 
 
-def answer(data):
+def answer(data, qname=QNAME):
     # Only address queries for the pinned hostname. Never forward a packet.
-    end = 12 + len(QNAME)
-    if len(data) < end + 4 or data[12:end].lower() != QNAME:
+    end = 12 + len(qname)
+    if len(data) < end + 4 or data[12:end].lower() != qname:
         return None
     ident, flags, questions, answers, authority, _ = struct.unpack_from('!6H', data)
     kind, qclass = struct.unpack_from('!HH', data, end)
@@ -50,20 +50,28 @@ def answer(data):
 
 
 @contextmanager
-def failed_download():
+def private_dns(qname):
     PREP['PEER']['isolation']()
     row, = json.loads(subprocess.check_output(
         ['ip', '-j', 'route', 'get', DEST], timeout=5, stderr=subprocess.DEVNULL))
     require(row.get('type') == 'local' and row.get('dev') == 'lo', 'Expected a private Geo test route')
-    dns_seen, hello = threading.Event(), threading.Event()
+    dns_seen = threading.Event()
 
     class Names(socketserver.BaseRequestHandler):
         def handle(self):
             data, sock = self.request
-            response = answer(data)
+            response = answer(data, qname)
             if response:
                 dns_seen.set()
                 sock.sendto(response, self.client_address)
+
+    with serve(socketserver.UDPServer(('127.0.0.1', 53), Names)):
+        yield dns_seen
+
+
+@contextmanager
+def failed_download():
+    hello = threading.Event()
 
     def reject(_socket, name, _context):
         if name == NAME:
@@ -79,7 +87,7 @@ def failed_download():
             with suppress(OSError), context.wrap_socket(self.request, server_side=True):
                 pass
 
-    with serve(socketserver.UDPServer(('127.0.0.1', 53), Names)), \
+    with private_dns(QNAME) as dns_seen, \
             serve(socketserver.TCPServer((DEST, 443), Refusal)):
         yield dns_seen, hello
 
