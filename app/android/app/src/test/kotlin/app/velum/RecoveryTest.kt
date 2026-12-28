@@ -531,7 +531,9 @@ private fun pauseAfterFailedPersistence() {
     var underlying = listOf("mobile")
     val disk = object : SessionStorage {
         override fun read(): String = throw java.io.IOException("storage unavailable")
-        override fun save(body: String) = error("unexpected write")
+        override fun stage(body: String): String? = error("unexpected write")
+        override fun publish() = error("unexpected publish")
+        override fun discard() = error("unexpected discard")
         override fun clear() = error("unexpected clear")
     }
     check(route.startOnNetwork("wifi", { true }, {}, {}, {}, { true }) {
