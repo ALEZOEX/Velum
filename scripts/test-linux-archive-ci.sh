@@ -1,22 +1,48 @@
 #!/usr/bin/env bash
-# One fresh GitHub-hosted runner and one offline guest per archive scenario.
+# One fresh GitHub-hosted runner and one offline environment per archive scenario.
 set -euo pipefail
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
    ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REPOSITORY:-} == ALEZOEX/Velum &&
-   $EUID -ne 0 && -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || {
-    echo 'Requires the hosted, non-root Velum Linux VM job with KVM.' >&2
+   $EUID -ne 0 ]] || {
+    echo 'Requires the hosted, non-root Velum Linux job.' >&2
     exit 2
 }
 case "${1:-}" in
-    guard|resolved|unguarded-split|split-recovery|boot) mode=$1 ;;
-    *) echo 'Expected guard, resolved, unguarded-split, split-recovery or boot.' >&2; exit 2 ;;
+    guard|resolved|unguarded-split|split-recovery|boot|desktop-ui) mode=$1 ;;
+    *) echo 'Expected guard, resolved, unguarded-split, split-recovery, boot or desktop-ui.' >&2; exit 2 ;;
 esac
 [[ $# == 1 ]]
 cd "${GITHUB_WORKSPACE:?}"
 archive=velum-linux-x64.tar.gz
-(cd dist && sha256sum --strict -c "$archive.sha256")
+# Pin the filename too. A valid checksum for a different file is not proof.
+(cd dist && sha256sum "$archive" | cmp - "$archive.sha256")
+if [[ $mode == desktop-ui ]]; then
+    # The namespace owns all GUI descendants. No host X11, D-Bus or token.
+    timeout --kill-after=10s 180s unshare --user --map-root-user --mount --net --pid \
+        --fork --mount-proc --kill-child=KILL env -i PATH=/usr/bin:/bin \
+        HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
+        HOME=/tmp/home XDG_RUNTIME_DIR=/run/ui VELUM_CONFIG_DIR=/tmp/config \
+        VELUM_TOKEN_FILE=/run/ui/token bash -seu -- "$archive" <<'DESKTOP'
+test "$$" = 1
+test "$HOST_NET" != "$(readlink /proc/self/ns/net)"
+test "$HOST_MNT" != "$(readlink /proc/self/ns/mnt)"
+mount --make-rprivate /
+mount -t tmpfs -o size=32m,mode=0700 tmpfs /run
+mount -t tmpfs -o size=768m,mode=1777 tmpfs /tmp
+umask 077
+mkdir "$HOME" "$XDG_RUNTIME_DIR" "$VELUM_CONFIG_DIR"
+printf '%064d\n' 0 > "$VELUM_TOKEN_FILE"
+tar --no-same-owner -xzf "dist/$1" -C /tmp
+exec /usr/bin/python3 -IB scripts/test-linux-desktop-ui.py --bundle /tmp/bundle --diagnostic
+DESKTOP
+    exit 0
+fi
+[[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || {
+    echo 'Requires KVM for the hosted Linux VM job.' >&2
+    exit 2
+}
 work=$(mktemp -d "${RUNNER_TEMP:?}/velum-guest.XXXXXXXX")
 image=debian-13-genericcloud-amd64-20261217-2695.qcow2
 digest=95353a3ba8480eb3560ccbb6cff82738d9d0fb066cc30fff9ce8d6978468f8cb82d5b935b8f150d3f481f33dba62be6b2236e7a79111e33569762269867a2e42
