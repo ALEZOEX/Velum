@@ -83,8 +83,9 @@ class ProfileSourcesTest(unittest.TestCase):
             self.assertEqual((address, requested_host), (target, host))
             self.assertNotIn(path, paths)
             paths.append(path)
-            http_peer = target if wrong_peer == (i, 'tcp') else peer
-            udp_peer = target if wrong_peer == (i, 'udp') else peer
+            opposite = direct if peer == target else target
+            http_peer = opposite if wrong_peer == (i, 'tcp') else peer
+            udp_peer = opposite if wrong_peer == (i, 'udp') else peer
             proof = None if i == 2 and wrong_peer != (i, 'tcp') else {'peer': http_peer, 'path': path}
             return json.dumps(proof) + '\n' + packet + udp_peer + '\n'
 
@@ -111,6 +112,11 @@ class ProfileSourcesTest(unittest.TestCase):
     def test_xhttp_must_detect_http_leak(self):
         with self.assertRaisesRegex(AssertionError, 'blocked.fixture.test'):
             self.process_switches((2, 'tcp'))
+
+    def test_xhttp_must_detect_direct_leak_in_proxy_only_mode(self):
+        for proto, evidence in [('tcp', 'blocked.fixture.test'), ('udp', 'game:')]:
+            with self.subTest(proto=proto), self.assertRaisesRegex(AssertionError, evidence):
+                self.process_switches((5, proto))
 
     def test_xhttp_must_detect_stale_udp_after_removal(self):
         with self.assertRaisesRegex(AssertionError, 'game:'):
