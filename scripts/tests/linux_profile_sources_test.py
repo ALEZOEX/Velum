@@ -50,6 +50,7 @@ class ProfileSourcesTest(unittest.TestCase):
             self.status = dict(state='running', mode='tun', activeSource=body['profileSource'],
                                activeRuleDigest=hashlib.sha256(packed.encode()).hexdigest(), connectionPending=False,
                                activeProfile=hashlib.sha256(body['uri'].encode()).hexdigest()[:16],
+                               engine='sing-box+xray' if 'type=xhttp' in body['uri'] else 'sing-box',
                                connectedAt='now')
         else:
             self.assertEqual(path, 'status')
@@ -57,6 +58,63 @@ class ProfileSourcesTest(unittest.TestCase):
 
     def exercise(self):
         lab.check_profile_sources(self.api, 'baseline', self.tcp, self.udp)
+
+    def process_switches(self, wrong_peer=None):
+        target, direct = '198.19.0.2', '198.18.0.1'
+        launcher = Path('/fixture/EpicGamesLauncher.exe')
+        denied = 'blocked.fixture.test'
+        expected = [
+            (str(launcher), direct, 'fixture.test'), (lab.sys.executable, target, 'fixture.test'),
+            (str(launcher), direct, denied),
+            (str(launcher), target, 'fixture.test'), (lab.sys.executable, target, 'fixture.test'),
+            (str(launcher), target, denied), (lab.sys.executable, direct, denied),
+            (str(launcher), direct, denied), (lab.sys.executable, direct, denied),
+        ]
+        self.routes.side_effect = ['baseline']
+        lab.run.side_effect = lambda *args: '[]' if args == ('ip', '-j', 'link') else 'dev velum0'
+        paths = []
+
+        def observe(command, *, timeout, text):
+            i = len(paths)
+            exe, peer, host = expected[i]
+            self.assertEqual(command[:4], [exe, '-I', '-S', '-c'])
+            compile(command[4], '<process-probe>', 'exec')
+            address, path, requested_host, packet = command[5:]
+            self.assertEqual((address, requested_host), (target, host))
+            self.assertNotIn(path, paths)
+            paths.append(path)
+            http_peer = target if wrong_peer == (i, 'tcp') else peer
+            udp_peer = target if wrong_peer == (i, 'udp') else peer
+            proof = None if i == 2 and wrong_peer != (i, 'tcp') else {'peer': http_peer, 'path': path}
+            return json.dumps(proof) + '\n' + packet + udp_peer + '\n'
+
+        blocked = []
+        with patch.object(lab.subprocess, 'check_output', side_effect=observe):
+            lab.check_xhttp_process_rules(self.api, 'vless://fixture?type=xhttp', 'baseline',
+                                          launcher, target, direct, blocked)
+        self.assertEqual(len(paths), len(expected))
+        self.assertEqual(blocked, [paths[2]])
+        requests = [c.args[1] for c in self.api.call_args_list if c.args[0] == 'connect']
+        self.assertEqual(len({(r['uri'], r['profileSource']) for r in requests}), 1)
+        rows = [[(r['type'], r['value'], r['action']) for r in req['settings']['rules']] for req in requests]
+        fallback = [('protocol', proto, 'direct') for proto in ('tcp', 'udp')]
+        self.assertEqual(rows, [
+            [('domainExact', denied, 'block'), ('process', launcher.name, 'direct'),
+             ('protocol', 'tcp', 'proxy'), ('protocol', 'udp', 'proxy')],
+            [('domainExact', denied, 'block'), ('process', launcher.name, 'proxy'),
+             ('protocol', 'tcp', 'proxy'), ('protocol', 'udp', 'proxy')],
+            [('process', launcher.name, 'proxy'), *fallback], fallback])
+
+    def test_xhttp_process_switches(self):
+        self.process_switches()
+
+    def test_xhttp_must_detect_http_leak(self):
+        with self.assertRaisesRegex(AssertionError, 'blocked.fixture.test'):
+            self.process_switches((2, 'tcp'))
+
+    def test_xhttp_must_detect_stale_udp_after_removal(self):
+        with self.assertRaisesRegex(AssertionError, 'game:'):
+            self.process_switches((7, 'udp'))
 
     def test_isolation_precedes_connections(self):
         self.isolation.side_effect = RuntimeError('missing namespace')

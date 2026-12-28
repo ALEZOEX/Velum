@@ -36,6 +36,7 @@ HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 STATUS_INTERVAL_MS = 50
 API_TIMEOUT = 20
 SWITCH_HTTP_TIMEOUT = 12
+PROCESS_PROBE_TIMEOUT = 16
 GEO_DEFAULT = '45a96d80ce08dff8da0a4b8e3832ca5c6ebf0088'
 GEO_REVIEWED = '3136ff1071dc3189e43f31912dce6e48b63610ad'
 # Added and removed RU prefixes. Both destinations live on the isolated peer's lo.
@@ -688,12 +689,25 @@ def check_game_outage(policy, tcp, *, extended=False):
                 run('nft', 'delete', 'table', *table)
 
 
+def verify_active_rules(api, reply, active, *, engine=None):
+    profile = hashlib.sha256(active['uri'].encode()).hexdigest()[:16]
+    order = ['velum-rules-v1', '']
+    for rule in active['settings']['rules']:
+        order.extend([rule['action'], rule['type'], rule['value']])
+    digest = hashlib.sha256(json.dumps(order, separators=(',', ':')).encode()).hexdigest()
+    for status in (reply, api('status')):
+        assert status['state'] == 'running' and status['mode'] == 'tun', status
+        assert status['activeProfile'] == profile and status['activeSource'] == active['profileSource'], status
+        assert status['activeRuleDigest'] == digest and not status['connectionPending'], status
+        if engine is not None:
+            assert status['engine'] == engine, status
+
+
 def check_profile_sources(api, baseline, tcp, udp):
     require_isolation(is_peer=False)
     # The daemon receives the source as metadata. The client supplies each
     # provider's rules explicitly, even when both lists contain the same URI.
     uri = 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost'
-    profile = hashlib.sha256(uri.encode()).hexdigest()[:16]
     hosts = ('one.fixture.test', 'two.fixture.test', 'three.fixture.test', 'four.fixture.test')
 
     def request(source, actions, stun, datagram):
@@ -707,14 +721,7 @@ def check_profile_sources(api, baseline, tcp, udp):
     second = request('fedcba9876543210', ('proxy', 'direct', 'direct', 'block'), 'block', 'direct')
 
     def verify(reply, active):
-        order = ['velum-rules-v1', '']
-        for rule in active['settings']['rules']:
-            order.extend([rule['action'], rule['type'], rule['value']])
-        digest = hashlib.sha256(json.dumps(order, separators=(',', ':')).encode()).hexdigest()
-        for status in (reply, api('status')):
-            assert status['state'] == 'running' and status['mode'] == 'tun', status
-            assert status['activeProfile'] == profile and status['activeSource'] == active['profileSource'], status
-            assert status['activeRuleDigest'] == digest and not status['connectionPending'], status
+        verify_active_rules(api, reply, active)
         for proxy, direct in [('198.19.0.2', '198.18.0.1'), ('fd00:19::2', 'fd00:18::1')]:
             peers = (direct, proxy, None, direct) if active is first else (proxy, direct, direct, None)
             for host, peer in zip(hosts, peers):
@@ -809,7 +816,91 @@ with socket.socket() as sock:
         verify_direct('/route/shared-after')
 
 
-def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *,
+def check_tun_routes(target, direct):
+    # Neither an unbound root client nor another UID with an explicit
+    # physical source may skip the TUN based on a server-side return rule.
+    for proto in ('tcp', 'udp'):
+        for source in [[], ['from', direct, 'uid', '1000']]:
+            route = run('ip', '-4', 'route', 'get', target, *source, 'ipproto', proto, 'dport', '8080')
+            assert 'dev velum0' in route, route
+
+
+def check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http):
+    require_isolation(is_peer=False)
+    # Both executables run identical requests. Only /proc/<pid>/exe differs.
+    probe = """
+import http.client
+import json
+import socket
+import sys
+
+address, path, host, datagram = sys.argv[1:]
+conn = http.client.HTTPConnection(address, 8080, timeout=4)
+try:
+    conn.request('GET', path, headers={'Host': host})
+    print(json.dumps(json.load(conn.getresponse())))
+except (ConnectionResetError, ConnectionRefusedError, http.client.RemoteDisconnected):
+    print('null')
+finally:
+    conn.close()
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(4)
+    sock.connect((address, 8080))
+    sock.send(datagram.encode())
+    print(sock.recv(256).decode())
+"""
+
+    def flows(executable, expected, host='fixture.test', *, deny_http=False):
+        nonce = secrets.token_hex(12)
+        path, datagram = '/route/' + nonce, 'game:' + nonce
+        if deny_http:
+            blocked_http.append(path)
+        output = subprocess.check_output(
+            [str(executable), '-I', '-S', '-c', probe, target, path, host, datagram],
+            timeout=PROCESS_PROBE_TIMEOUT, text=True)
+        http, udp = output.splitlines()
+        proof = None if deny_http else {'peer': expected, 'path': path}
+        assert json.loads(http) == proof, (executable, host, http, proof)
+        assert udp == datagram + expected, (executable, udp, expected)
+
+    def switch(*rows):
+        rules = [{'type': t, 'value': v, 'action': a} for t, v, a in rows]
+        request = {'uri': xhttp, 'profileSource': '0123456789abcdef',
+                   'settings': {'routeMode': 'rules', 'rules': rules}}
+        verify_active_rules(api, api('connect', request), request, engine='sing-box+xray')
+        check_tun_routes(target, direct)
+
+    drops = reverse_path_drops()
+    deny = 'blocked.fixture.test'
+    block = ('domainExact', deny, 'block')
+    proxy = [('protocol', proto, 'proxy') for proto in ('tcp', 'udp')]
+    switch(block, ('process', launcher.name, 'direct'), *proxy)
+    flows(launcher, direct)
+    flows(sys.executable, target)
+    flows(launcher, direct, deny, deny_http=True)
+
+    # Flip only the selected action while the default stays proxied.
+    switch(block, ('process', launcher.name, 'proxy'), *proxy)
+    flows(launcher, target)
+    flows(sys.executable, target)
+
+    fallback = [('protocol', proto, 'direct') for proto in ('tcp', 'udp')]
+    switch(('process', launcher.name, 'proxy'), *fallback)
+    flows(launcher, target, deny)
+    flows(sys.executable, direct, deny)
+
+    # Remove just the process rule on the same live profile.
+    switch(*fallback)
+    flows(launcher, direct, deny)
+    flows(sys.executable, direct, deny)
+    assert api('disconnect', {})['state'] == 'disconnected'
+    wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
+    assert routing_snapshot() == baseline, 'XHTTP process rules left stale routes or policy rules'
+    assert reverse_path_drops() == drops, 'XHTTP process rules lost a return packet'
+    print('PASS XHTTP process direct, domain block, proxy and removal with TCP/UDP controls', flush=True)
+
+
+def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *, xhttp,
                             example_profiles=False, geo_snapshots=None):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
@@ -824,12 +915,7 @@ def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api
         request = {'uri': 'hy2://velum-local-test@198.18.0.2:8443?sni=localhost', 'settings': settings}
         before = reverse_path_drops()
         assert api('connect', request)['state'] == 'running'
-        # Neither an unbound root client nor another UID with an explicit
-        # physical source may skip the TUN based on a server-side return rule.
-        for proto in ('tcp', 'udp'):
-            for source in [[], ['from', direct, 'uid', '1000']]:
-                route = run('ip', '-4', 'route', 'get', target, *source, 'ipproto', proto, 'dport', '8080')
-                assert 'dev velum0' in route, route
+        check_tun_routes(target, direct)
         yield request
         assert api('disconnect', {})['state'] == 'disconnected'
         assert reverse_path_drops() == before, f'{label} lost a return packet'
@@ -1005,6 +1091,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             assert seen == [expected, 'launcher' + expected], seen
             tcp(direct if fallback == 'direct' else target)
             udp(direct if fallback == 'direct' else target)
+
+    check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http)
 
     with policy('distinct processes sharing a TCP source port',
                 ('process', launcher.name, 'proxy'),
@@ -1492,7 +1580,7 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
                 (folder / 'geo-aaaa').write_text(geo_ipv6_probe(datasets['geoip:ru']))
                 check_domain_dns(api, folder, geo=True)
             check_mixed_destinations(api, folder, baseline, geo=bool(datasets), game_geosites=game_geosites)
-            check_destination_rules(api, folder, baseline, datasets, import_geo_api,
+            check_destination_rules(api, folder, baseline, datasets, import_geo_api, xhttp=xhttp,
                                     example_profiles=example_profiles, geo_snapshots=geo_snapshots)
             before_dns_rpf = reverse_path_drops()
             try:
@@ -1668,6 +1756,9 @@ def main(argv):
     command = ['unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork',
                '--mount-proc', '--kill-child=KILL', sys.executable, str(Path(__file__).resolve()), '--isolated']
     timeout = 90
+    if not args.sni_only:
+        # Four XHTTP policy updates with status, disconnect, TUN removal and nine TCP/UDP probes.
+        timeout += 9 * API_TIMEOUT + 8 + 9 * PROCESS_PROBE_TIMEOUT
     if args.dns_overlap:
         command.append('--dns-overlap')
         timeout += 2 * API_TIMEOUT + 25  # Connect, overlapping DNS deadlines, disconnect and cleanup
