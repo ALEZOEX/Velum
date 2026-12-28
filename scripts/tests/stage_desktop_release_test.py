@@ -189,6 +189,12 @@ class ReleaseTest(unittest.TestCase):
                 self.write_tar(entries)
                 self.stage()
 
+    def test_revision_requires_a_complete_line_and_consistent_copies(self):
+        for body in (b'not-' + STAMP[1:], STAMP + STAMP[:-2] + b'\n', STAMP + STAMP[:-1]):
+            with self.subTest(body=body):
+                self.write_tar([('bundle/bin/velumd', body)])
+                self.stage()
+
     def test_windows_daemon_revision_even_with_matching_hashes_in_all_reports(self):
         body = STAMP.replace(b'a' * 40, b'b' * 40)
         self.replace_windows_daemon_and_hashes(body)
