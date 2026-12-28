@@ -65,7 +65,9 @@ void main() {
     await tester.pump();
     expect(client.requested, 1);
 
-    final filter = find.byTooltip('Протокол и транспорт');
+    final filter = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Протокол и транспорт',
+    );
     await tester.tap(filter);
     await tester.pumpAndSettle();
     final sheet = find.text('Показать · 2');
