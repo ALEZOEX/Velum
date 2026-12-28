@@ -538,10 +538,9 @@ _SourceLink _sourceLink(
   final group = record == null ? '' : title(record);
   String displayName(Object? value) => value is String ? value.trim() : '';
 
-  final titleOrTag = group.isEmpty && tag == null ? title(out) : '';
-  final primary = group.isEmpty && tag == null
-      ? (titleOrTag.isEmpty ? displayName(out['tag']) : titleOrTag)
-      : group;
+  final link = _link(out, record: record, label: tag, fullXray: fullXray);
+  // A server address used as a fallback can equal an explicit title.
+  final primary = tag == null ? link.name.trim() : group;
   String alternate(Object? value) {
     final text = displayName(value);
     return text == primary || text == tag ? '' : text;
@@ -557,12 +556,7 @@ _SourceLink _sourceLink(
     alternate(record?['name']),
     if (fallback.isNotEmpty) fallback,
   ];
-  return (
-    uri: _link(out, record: record, label: tag, fullXray: fullXray),
-    group: primary,
-    tag: tag ?? '',
-    names: names,
-  );
+  return (uri: link.uri, group: primary, tag: tag ?? '', names: names);
 }
 
 // Match the native VLESS option bounds. Restrict integers to their JSON
@@ -632,7 +626,7 @@ Map<String, String> _grpcOptions(Object? raw, String? sni) {
   };
 }
 
-String _link(
+({String uri, String name}) _link(
   _Object out, {
   _Object? record,
   String? label,
@@ -804,12 +798,20 @@ String _link(
       query.addAll(_grpcOptions(value.value, sni));
     } else {
       _require(['xhttpSettings', 'splithttpSettings'].contains(value.key));
-      final options = _fields(value.value, 'mode path host headers extra');
+      final options = _fields(
+        value.value,
+        'mode path host headers extra xPaddingBytes xmux',
+      );
       // SplitHTTPConfig.Build retains the outer host, path and mode when
       // extra is present. Never discard provider headers or advanced options.
       final headers = options['headers'] as _Object?;
       _require(headers == null || headers.isEmpty);
-      final extra = options['extra'] as _Object?;
+      final inline =
+          options.containsKey('xPaddingBytes') || options.containsKey('xmux');
+      _require(!inline || !options.containsKey('extra'));
+      final extra = inline
+          ? {'xPaddingBytes': options['xPaddingBytes'], 'xmux': options['xmux']}
+          : options['extra'] as _Object?;
       if (extra != null && extra.isNotEmpty) {
         _require(fullXray);
         query.addAll(_xhttpExtra(extra));
@@ -839,7 +841,7 @@ String _link(
           .map(_text)
           .firstWhere((value) => value.trim().isNotEmpty, orElse: () => server);
   _require(name.length <= 200);
-  return Uri(
+  final uri = Uri(
     scheme: 'vless',
     userInfo: id,
     host: server,
@@ -851,4 +853,5 @@ String _link(
         ? name.replaceAll('%', '%25')
         : Uri.encodeComponent(name),
   ).toString();
+  return (uri: uri, name: name);
 }
