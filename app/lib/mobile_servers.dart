@@ -2277,7 +2277,11 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => showSubscriptionLink(context, client, sub),
                   ),
-                SubscriptionRoutingTile(client: client, source: sub),
+                SubscriptionRoutingTile(
+                  client: client,
+                  source: sub,
+                  showNextStep: true,
+                ),
                 if (sub.hiddenServers.isNotEmpty) ...[
                   Text('Скрыто серверов · ${sub.hiddenServers.length}'),
                   TextButton.icon(

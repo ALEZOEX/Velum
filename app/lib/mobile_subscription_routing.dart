@@ -79,12 +79,39 @@ class SubscriptionRoutingTile extends StatelessWidget {
     required this.source,
     this.compact = false,
     this.onOpen,
+    this.showNextStep = false,
   });
 
   final VelumClient client;
   final Subscription source;
   final bool compact;
   final VoidCallback? onOpen;
+  final bool showNextStep;
+
+  String _nextStep(_RoutingStatus status) {
+    final saved = source.approvedRouting != null;
+    if (status.proposal case final proposal?) {
+      final action = saved ? 'Принять новую версию' : 'Принять правила';
+      final direct = source.suggestedRouting!.rules.any(
+        (rule) => rule['action'] == 'direct',
+      );
+      return [
+        if (proposal.missing > 0)
+          'Откройте правила и завершите загрузку недостающих геобаз.'
+        else
+          'Откройте правила для проверки.',
+        if (direct) 'Часть трафика может идти в обход VPN.',
+        'Если согласны, нажмите «$action».',
+      ].join(' ');
+    }
+    if (saved && status.selected.missing > 0) {
+      return 'Откройте правила и проверьте загрузку геобаз перед подключением.';
+    }
+    if (saved) {
+      return 'Выбор сохранён для следующего подключения. Откройте правила для проверки.';
+    }
+    return 'Откройте правила, чтобы узнать причину.';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -109,6 +136,7 @@ class SubscriptionRoutingTile extends StatelessWidget {
             'Предложение провайдера',
             proposal.label,
           ],
+          if (showNextStep) _nextStep(status),
         ];
         // The confirmation and the saved status refer to the same decision.
         // Leave proposals, failures and missing sets fully visible.
