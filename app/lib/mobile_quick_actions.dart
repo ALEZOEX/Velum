@@ -65,6 +65,27 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     return _sourceSummary;
   }
 
+  Widget sourceCount(Subscription sub) {
+    final label = 'Серверов в подписке · ${sourceSummary(sub).count}';
+    final onSource = widget.onSource;
+    if (onSource == null) {
+      return Text(
+        label,
+        textAlign: TextAlign.center,
+        style: Theme.of(context).textTheme.bodySmall,
+      );
+    }
+    return TextButton.icon(
+      style: TextButton.styleFrom(minimumSize: const Size.square(48)),
+      onPressed: () {
+        if (identical(sub, source)) onSource(sub.id);
+      },
+      iconAlignment: IconAlignment.end,
+      icon: const Icon(Icons.chevron_right, size: 20),
+      label: Text(label, textAlign: TextAlign.center),
+    );
+  }
+
   List<Profile> autoTargets(Profile profile) {
     final sub = source;
     if (sub != null) {
@@ -550,24 +571,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
           ],
           if (subscription != null &&
               (client.profiles.length > 1 || subscription.importFormat != null))
-            TextButton.icon(
-              style: TextButton.styleFrom(minimumSize: const Size.square(48)),
-              onPressed: widget.onSource == null
-                  ? null
-                  : () {
-                      if (identical(subscription, source)) {
-                        widget.onSource!(subscription.id);
-                      }
-                    },
-              iconAlignment: IconAlignment.end,
-              icon: widget.onSource == null
-                  ? null
-                  : const Icon(Icons.chevron_right, size: 20),
-              label: Text(
-                'Серверов в подписке · ${sourceSummary(subscription).count}',
-                textAlign: TextAlign.center,
-              ),
-            ),
+            sourceCount(subscription),
           if (subscription case final sub?
               when !busy &&
                   (offerXray ||

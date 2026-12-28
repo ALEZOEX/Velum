@@ -834,6 +834,14 @@ void main() {
       find.byKey(const ValueKey('mobile-view')),
       matchesGoldenFile('goldens/mobile-subscription-home.png'),
     );
+    final check = find.text('Видны не все серверы?');
+    await tester.ensureVisible(check);
+    await tester.pumpAndSettle();
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+    expect(client.subscriptions.single.fullXray, isFalse);
+    expect(calls, isEmpty);
   }, skip: !Platform.isLinux);
 
   testWidgets('Active VPN keeps ping and refresh above compact navigation', (
