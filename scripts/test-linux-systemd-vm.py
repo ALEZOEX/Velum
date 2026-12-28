@@ -100,6 +100,15 @@ POLKIT_SCENARIOS = [
     'installed-stop-before-uninstall',
     'installed-uninstall-preserves-user-token',
 ]
+POLKIT_UPDATE_SCENARIOS = [
+    *POLKIT_SCENARIOS[:2],
+    'installed-restart-interrupted-at-password',
+    *POLKIT_SCENARIOS[2:6],
+    'updated-token-revoked-old-access',
+    'updated-restart-authenticated',
+    *POLKIT_SCENARIOS[6:],
+    'removed-unit-policy-and-api',
+]
 GUARD_SCENARIOS = [
     'wireguard-enable-http-udp-ipv4-ipv6-dns',
     'lock-survived-cgroup-sigkill-and-restart',
@@ -214,10 +223,17 @@ def read_result(log, mode, xray, isolate_time=False):
             or mode == 'network-manager-failover' and not failover_evidence(result)
             or mode == 'gui-package' and (
                 result.get('passed') != GUI_SCENARIOS or result.get('pkexec') != 'mocked')
-            or mode == 'polkit-package' and (
+            or mode == 'polkit-update' and (
+                set(result) != {'success', 'mode', 'xray', 'passed', 'controller', 'agent', 'action', 'pkexec',
+                                'deniedExit', 'invalidTokenStatus', 'interruptExit', 'oldTokenStatus'}
+                or lines.index(results[0]) > lines.index(exits[0])
+                or type(result.get('interruptExit')) is not int or result['interruptExit'] not in (-2, 126, 130, 254)
+                or type(result.get('oldTokenStatus')) is not int or result['oldTokenStatus'] != 401)
+            or mode in ('polkit-package', 'polkit-update') and (
                 result.get('controller') != 'LinuxServiceController'
                 or type(result.get('deniedExit')) is not int or type(result.get('invalidTokenStatus')) is not int
-                or result.get('passed') != POLKIT_SCENARIOS or result.get('pkexec') != 'real'
+                or result.get('passed') != (POLKIT_UPDATE_SCENARIOS if mode == 'polkit-update' else POLKIT_SCENARIOS)
+                or result.get('pkexec') != 'real'
                 or result.get('agent') != 'text' or result.get('action') != 'app.velum.service.control'
                 or result.get('deniedExit') != 127 or result.get('invalidTokenStatus') != 401)
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
@@ -235,6 +251,8 @@ def main():
     mode.add_argument('--gui-package', type=Path, help='Test the GUI controller with a trusted Linux tar.gz and mocked pkexec')
     mode.add_argument('--polkit-package', type=Path,
                       help='Test the GUI controller with real text authentication, a trusted archive and --polkit-debs')
+    parser.add_argument('--polkit-update', action='store_true',
+                        help='Interrupt a real prompt and rotate the client token during --polkit-package reinstall')
     parser.add_argument('--polkit-debs', type=Path, help='Directory with pinned Debian 13.8 pkexec.deb')
     mode.add_argument('--guard-package', type=Path, help='Exercise the packaged guard and WireGuard with real systemd')
     parser.add_argument('--guard-reboot', action='store_true',
@@ -266,6 +284,8 @@ def main():
         parser.error('--core requires --daemon')
     if not args.core and (args.daemon or args.xray):
         parser.error('Package checks use only binaries from the archive')
+    if args.polkit_update and not args.polkit_package:
+        parser.error('--polkit-update requires --polkit-package')
     if bool(args.polkit_debs) != bool(args.polkit_package):
         parser.error('Use --polkit-package and --polkit-debs together')
     if bool(args.nft_debs) != bool(args.guard_package):
@@ -350,6 +370,8 @@ def main():
         entry = 'recovery.py'
         if args.polkit_package:
             stage_debs(args.polkit_debs, seed / 'polkit-debs', POLKIT_DEBS)
+            if args.polkit_update:
+                (seed / 'polkit-update').touch()
             entry = 'polkit-qa.py'
             shutil.copyfile(polkit_fixture, seed / entry)
         if args.gui_package or args.polkit_package:
@@ -393,7 +415,7 @@ runcmd:
         return
     expected = 'guard-package' if args.guard_package else 'gui-package' if args.gui_package else 'tun-recovery'
     if args.polkit_package:
-        expected = 'polkit-package'
+        expected = 'polkit-update' if args.polkit_update else 'polkit-package'
     if args.resolved_debs:
         expected = 'unguarded-split' if args.probe_unguarded_split else 'resolved-package'
         if args.split_recovery:
