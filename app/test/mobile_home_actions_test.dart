@@ -403,7 +403,6 @@ void main() {
       addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
       await t.pumpWidget(MobileApp(client: client));
       await t.pumpAndSettle();
-      expect(find.bySemanticsLabel('Обновить'), findsOneWidget);
       for (final label in ['Пинг', 'Автоподбор', 'Обновить']) {
         final button = label == 'Обновить'
             ? find.byKey(const ValueKey('home-refresh-a'))
@@ -413,6 +412,9 @@ void main() {
           await t.pumpAndSettle();
         }
         expect(button.hitTestable(), findsOneWidget);
+        if (label == 'Обновить') {
+          expect(find.bySemanticsLabel(label), findsOneWidget);
+        }
         if (size.height == 740) {
           expect(
             t.getRect(button).bottom,
