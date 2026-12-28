@@ -234,6 +234,12 @@ class ReleaseTest(unittest.TestCase):
                 self.write_zip([*BINARIES.items(), (duplicate, BINARIES['bin/velumd.exe'])])
                 self.stage()
 
+    def test_windows_file_cannot_also_be_an_extraction_directory(self):
+        for conflict in ('BIN', 'Bin/Velumd.exe/child'):
+            with self.subTest(path=conflict):
+                self.write_zip([*BINARIES.items(), (conflict, b'file')])
+                self.stage()
+
     def test_symlink_with_the_same_digest_is_not_an_executable(self):
         link = zipfile.ZipInfo('bin/velumd.exe')
         link.external_attr = (stat.S_IFLNK | 0o777) << 16

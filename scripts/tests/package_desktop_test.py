@@ -58,7 +58,7 @@ class PackageTest(unittest.TestCase):
                      'file_selector_windows_plugin.dll', 'cnativeapi.dll', 'native_assets.json'):
             file = self.gui / path
             file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_bytes(b'asset')
+            file.write_bytes(PE if path.endswith('.dll') else b'asset')
         (self.gui / 'velum').write_bytes(ELF)
         (self.gui / 'velum.exe').write_bytes(PE)
         for name, info in (('velumd', DAEMON), ('xray', XRAY)):
@@ -148,6 +148,15 @@ class PackageTest(unittest.TestCase):
                 self.assertTrue(member.name == 'bundle' or member.name.startswith('bundle/'))
                 self.assertIn(member.mode, (0o644, 0o755))
                 self.assertFalse(member.name.endswith(('.exe', '.dll', '.log', '/token', 'native_assets.json')))
+
+    def test_windows_rejects_non_pe_runtime_dll(self):
+        for name in ('flutter_windows.dll', 'file_selector_windows_plugin.dll', 'cnativeapi.dll'):
+            with self.subTest(name=name):
+                path = self.gui / name
+                original = path.read_bytes()
+                path.write_bytes(ELF)
+                self.build('windows', 'windows x64')
+                path.write_bytes(original)
 
     def test_windows_gui_daemon_and_licenses(self):
         with zipfile.ZipFile(self.build('windows')) as package:
