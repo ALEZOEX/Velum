@@ -3,7 +3,7 @@
 # Consume report data as JSON. Never run or source anything from an artifact.
 set -euo pipefail
 
-src=${1:?expected a directory with the six Build artifacts}
+src=${1:?expected a directory with the seven Build artifacts}
 out=${2:?expected an unused output path}
 sha=${3:?expected the tagged commit}
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
@@ -65,6 +65,8 @@ def check_engine(stream, name, size):
     total = 0
     daemon = name in ('velumd', 'velumd.exe')
     found = False
+    expected = commit.encode() + b'\n'
+    marker = b'\nbuild\tvcs.revision='
     tail = b''
     for block in iter(lambda: stream.read(1024 * 1024), b''):
         total += len(block)
@@ -74,32 +76,46 @@ def check_engine(stream, name, size):
             # Go may embed the same build settings twice. Check every stamp,
             # including a revision line spanning two consecutive blocks.
             window = tail + block
-            for stamp in re.finditer(rb'build\tvcs\.revision=([0-9a-f]{40})\n', window):
-                require(stamp[1] == commit.encode(), f'Unexpected {name} revision')
+            for stamp in re.finditer(re.escape(marker), window):
+                if stamp.end() + len(expected) > len(window) and total < size:
+                    break
+                require(window.startswith(expected, stamp.end()), f'Unexpected {name} revision')
                 found = True
-            tail = window[-64:]
+            tail = window[-(len(marker) + len(expected) - 1):]
     require(total == size, f'Truncated {name}')
     require(not daemon or found, f'Missing {name} revision')
     return digest.hexdigest()
 
 
+def check_directories(paths, files):
+    require(not any(parent in files for path in paths for parent in path.parents),
+            'Archive file also used as directory')
+
+
 def verify_linux():
     package = root / 'desktop-linux' / linux
     require(package.stat().st_size <= MAX_ARCHIVE, 'Linux archive exceeds size limit')
-    found = False
+    required = {'bundle/velum', 'bundle/bin/velumd', 'bundle/bin/sing-box', 'bundle/bin/xray'}
+    seen = set()
+    files = set()
     with tarfile.open(package, 'r|gz') as bundle:
         for member in bundle:
             path = PurePosixPath(member.name)
-            require(not path.is_absolute() and '..' not in path.parts and (member.isdir() or member.isfile()),
-                    'Unsafe Linux archive path or type')
-            if path.as_posix() != 'bundle/bin/velumd':
-                continue
-            require(not found and member.name == 'bundle/bin/velumd' and member.isfile(),
-                    'Invalid or duplicate Linux daemon')
-            with bundle.extractfile(member) as stream:
-                check_engine(stream, 'velumd', member.size)
-            found = True
-    require(found, 'Missing Linux daemon')
+            require(path.parts and path.parts[0] == 'bundle' and '..' not in path.parts
+                    and member.name == path.as_posix() and path not in seen
+                    and (member.isdir() or member.isfile()), 'Unsafe or duplicate Linux archive entry')
+            seen.add(path)
+            if member.isfile():
+                files.add(path)
+            if member.name in required:
+                require(member.isfile() and member.mode == 0o755 and member.size > 0,
+                        'Invalid Linux executable ' + member.name)
+                required.remove(member.name)
+            if member.name == 'bundle/bin/velumd':
+                with bundle.extractfile(member) as stream:
+                    check_engine(stream, 'velumd', member.size)
+    check_directories(seen, files)
+    require(not required, f'Missing Linux executables: {sorted(required)}')
 
 
 def engine_hashes():
@@ -108,12 +124,16 @@ def engine_hashes():
     with zipfile.ZipFile(archive) as package:
         # Reject ambiguous Windows paths before selecting the canonical entries.
         seen = set()
+        files = set()
         for member in package.infolist():
             path = PureWindowsPath(member.filename)
             require(member.orig_filename == member.filename and not path.anchor and '..' not in path.parts
                     and all(not part.endswith((' ', '.')) and ':' not in part for part in path.parts)
                     and path not in seen, 'Unsafe or duplicate Windows ZIP path')
             seen.add(path)
+            if not member.is_dir():
+                files.add(path)
+        check_directories(seen, files)
         for name in ('velumd.exe', 'sing-box.exe', 'xray.exe'):
             path = 'bin/' + name
             require(path in package.namelist(), 'Missing Windows executable ' + name)
@@ -161,10 +181,12 @@ for probe in ('proxy', 'wintun', 'xhttp', 'wireguard', 'vision'):
                 and wireguard_session(sessions[0], 'disconnect') and wireguard_session(sessions[1], 'kill'), error)
 PY
 
+# Use the same directory for mkdir, cp and cd even when CDPATH is set.
+[[ "$out" = /* ]] || out="$PWD/$out"
 mkdir "$out"
-cp "$src/desktop-linux/$linux" "$src/desktop-windows/$windows" "$out/"
+cp -- "$src/desktop-linux/$linux" "$src/desktop-windows/$windows" "$out/"
 (
-  cd "$out"
+  cd -P "$out"
   printf '%s  %s\n' "$linux_sha" "$linux" "$windows_sha" "$windows" > SHA256SUMS
   sha256sum -c SHA256SUMS
 )

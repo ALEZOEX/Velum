@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import struct
@@ -17,6 +18,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'stage-desktop-release.sh'
 COMMIT = 'a' * 40
 STAMP = f'\nbuild\tvcs.revision={COMMIT}\n'.encode()
 BINARIES = {'bin/velumd.exe': b'daemon' + STAMP, 'bin/sing-box.exe': b'core', 'bin/xray.exe': b'xray'}
+LINUX_EXECUTABLES = ('bundle/velum', 'bundle/bin/sing-box', 'bundle/bin/xray')
 
 
 class ReleaseTest(unittest.TestCase):
@@ -69,10 +71,17 @@ class ReleaseTest(unittest.TestCase):
                 package.writestr(path, data)
         self.refresh_zip_hash()
 
-    def write_tar(self, entries):
+    def write_tar(self, entries, *, omit=None, mode=0o755):
         with tarfile.open(self.linux, 'w:gz') as package:
+            for name in LINUX_EXECUTABLES:
+                if name != omit:
+                    member = tarfile.TarInfo(name)
+                    member.mode = 0o755
+                    member.size = 1
+                    package.addfile(member, io.BytesIO(b'x'))
             for name, body in entries:
                 member = tarfile.TarInfo(name)
+                member.mode = mode
                 member.size = len(body)
                 package.addfile(member, io.BytesIO(body))
         self.checksum(self.linux)
@@ -100,6 +109,18 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual((self.out / 'SHA256SUMS').read_text(),
                          f'{hashlib.sha256(self.linux.read_bytes()).hexdigest()}  {self.linux.name}\n'
                          f'{self.zip_digest}  {self.windows.name}\n')
+
+    def test_relative_output_ignores_cdpath(self):
+        other = self.root / 'other'
+        shadow = other / 'dist'
+        shadow.mkdir(parents=True)
+        existing = shadow / 'SHA256SUMS'
+        existing.write_bytes(b'previous release')
+        result = subprocess.run(['bash', SCRIPT, '.', 'dist', COMMIT], cwd=self.root,
+                                env={**os.environ, 'CDPATH': str(other)}, capture_output=True, timeout=10)
+        self.assertEqual(existing.read_bytes(), b'previous release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'dist/SHA256SUMS').is_file())
 
     def replace_windows_daemon_and_hashes(self, body):
         self.write_zip({**BINARIES, 'bin/velumd.exe': body}.items())
@@ -146,13 +167,32 @@ class ReleaseTest(unittest.TestCase):
                     self.stage()
             checksum.write_bytes(original)
 
+    def test_linux_requires_runnable_bundle(self):
+        daemon = ('bundle/bin/velumd', STAMP)
+        for options in ({'omit': 'bundle/bin/xray'}, {'mode': 0o644}, {'mode': 0o4755}):
+            with self.subTest(options=options):
+                self.write_tar([daemon], **options)
+                self.stage()
+        self.write_tar([daemon, ('bundle/bin/xray', b'replacement')])
+        self.stage()
+        self.write_tar([daemon, ('outside', b'x')])
+        self.stage()
+        self.write_tar([daemon, ('bundle/bin', b'file')])
+        self.stage()
+
     def test_linux_daemon_revision_even_with_updated_checksum(self):
         daemon = 'bundle/bin/velumd'
         other = STAMP.replace(b'a' * 40, b'b' * 40)
         for entries in ([(daemon, other)], [(daemon, STAMP + other)], [(daemon, b'no revision')],
-                        [('bundle/bin/sing-box', STAMP)], [(daemon, STAMP), (daemon, STAMP)]):
+                        [('bundle/bin/other', STAMP)], [(daemon, STAMP), (daemon, STAMP)]):
             with self.subTest(entries=entries):
                 self.write_tar(entries)
+                self.stage()
+
+    def test_revision_requires_a_complete_line_and_consistent_copies(self):
+        for body in (b'not-' + STAMP[1:], STAMP + STAMP[:-2] + b'\n', STAMP + STAMP[:-1]):
+            with self.subTest(body=body):
+                self.write_tar([('bundle/bin/velumd', body)])
                 self.stage()
 
     def test_windows_daemon_revision_even_with_matching_hashes_in_all_reports(self):
@@ -198,6 +238,12 @@ class ReleaseTest(unittest.TestCase):
             with self.subTest(path=duplicate), warnings.catch_warnings():
                 warnings.filterwarnings('ignore', 'Duplicate name', UserWarning)
                 self.write_zip([*BINARIES.items(), (duplicate, BINARIES['bin/velumd.exe'])])
+                self.stage()
+
+    def test_windows_file_cannot_also_be_an_extraction_directory(self):
+        for conflict in ('BIN', 'Bin/Velumd.exe/child'):
+            with self.subTest(path=conflict):
+                self.write_zip([*BINARIES.items(), (conflict, b'file')])
                 self.stage()
 
     def test_symlink_with_the_same_digest_is_not_an_executable(self):
