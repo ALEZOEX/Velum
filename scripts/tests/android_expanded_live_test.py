@@ -138,6 +138,16 @@ class ExpandedLiveTest(unittest.TestCase):
                          [call(lab.LAB[a], b'synthetic', xhttp=True) for a in ('IPV4', 'IPV6')] * 2)
         lab.TRAFFIC['restart'].assert_called_once_with()
 
+    def test_dns_uses_exact_guest_binary_installed_by_the_fixture(self):
+        # A second runpy load generates another random device path. Drive
+        # exchange() for real up to its shell boundary, before any ADB call.
+        install = lab.GAMES['ROUTES']
+        query = lab.ROUTES['dns_query']('other.test', 28)
+        with patch.dict(lab.ROUTES['exchange'].__globals__, shell=Mock()) as env:
+            lab.ROUTES['exchange']('UDP', '172.28.0.2', 53, query)
+            env['shell'].assert_called_once_with(
+                f"{install['CLIENT']} UDP 172.28.0.2 53 {len(query)}", data=query, timeout=14)
+
     def test_discovery_search_reorder_restart_and_dual_stack_twice(self):
         self.simulate()
 

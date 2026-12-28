@@ -25,7 +25,9 @@ REVIEW = runpy.run_path(str(HERE / 'test-android-provider-routing.py'))
 FULL = REVIEW['FULL']
 HTTPS = FULL['HTTPS']
 PEER = runpy.run_path(str(HERE / 'test-android-signed-xhttp.py'))
-GAMES = runpy.run_path(str(HERE / 'test-android-signed-geo-traffic.py'))
+# The XHTTP peer has already loaded the Geo probe. Reuse that instance:
+# each fresh load generates a different executable path on the guest.
+GAMES = PEER['PROBE']
 ROUTES = GAMES['ROUTES']
 LAB, PREP = PEER['LAB'], PEER['PREP']
 require = LAB['require']
