@@ -1,5 +1,6 @@
 """Signed APK staging must not accept arbitrary paths, tags or binaries."""
 import hashlib
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -61,6 +62,20 @@ class UpgradeAssetTests(unittest.TestCase):
         source = (ROOT / 'scripts/test-android-archive-ci.sh').read_text()
         self.assertIn('test-android-signed-refresh.py --disposable --migration --official', source)
         self.assertNotIn('GH_TOKEN', source)
+
+    def test_signed_suite_uses_release_assets_and_never_installs_a_lab_apk(self):
+        workflow = (ROOT / '.github/workflows/android.yml').read_text()
+        matrix = workflow.split("inputs.scenario == 'signed-suite' && '", 1)[1].split("'", 1)[0]
+        self.assertCountEqual(json.loads(matrix), ['signed-upgrade', 'signed-expanded', 'signed-xhttp'])
+        self.assertIn("if: startsWith(matrix.scenario, 'signed-')", workflow)
+        source = (ROOT / 'scripts/test-android-archive-ci.sh').read_text()
+        signed = source.split('if [[ "$SCENARIO" == signed-* ]]; then', 1)[1].split('exit 0', 1)[0]
+        self.assertIn('--apk "$UPGRADE_DIR/candidate.apk"', signed)
+        self.assertNotIn('SUBSCRIPTION_APK', signed)
+        self.assertNotIn('debug.apk', signed)
+        self.assertIn('test-android-signed-expanded.py --disposable --official', signed)
+        self.assertIn('test-android-signed-xhttp.py --disposable --official --handoff', signed)
+        self.assertIn('["prepare_uplinks"]()', signed)
 
 
 if __name__ == '__main__':

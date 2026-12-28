@@ -16,10 +16,10 @@ on:
       scenario:
         description: 'Offline guest test to run when avd is enabled'
         type: choice
-        options: [all, wireguard, xhttp, vision, scope, subscriptions, signed-upgrade]
+        options: [all, wireguard, xhttp, vision, scope, subscriptions, signed-upgrade, signed-suite]
         default: all
       upgrade:
-        description: 'Only signed-upgrade. Target preview number, x86_64 asset ID and SHA-256 separated by colons.'
+        description: 'Signed scenarios only. Target preview number, x86_64 asset ID and SHA-256 separated by colons.'
         type: string
         default: ''
 
@@ -29,9 +29,9 @@ permissions:
 jobs:
   debug:
     name: Debug APK / arm64-v8a and x86_64
-    # This one manual scenario uses two existing release splits. It cannot
+    # Signed manual scenarios use two existing release splits. They cannot
     # replace the normal build, preview handoff or the default guest suite.
-    if: github.event_name != 'workflow_dispatch' || !inputs.avd || inputs.scenario != 'signed-upgrade' || inputs.preview
+    if: github.event_name != 'workflow_dispatch' || !inputs.avd || !startsWith(inputs.scenario, 'signed-') || inputs.preview
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
@@ -279,12 +279,13 @@ jobs:
     name: Android 14 / ${{ matrix.scenario }}
     needs: debug
     if: github.event_name == 'workflow_dispatch' && inputs.avd && !cancelled() &&
-        (needs.debug.result == 'success' || (inputs.scenario == 'signed-upgrade' && needs.debug.result == 'skipped' && !inputs.preview))
+        (needs.debug.result == 'success' || (startsWith(inputs.scenario, 'signed-') && needs.debug.result == 'skipped' && !inputs.preview))
     strategy:
       fail-fast: false
       matrix:
         scenario: >-
           ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-retry","subscription-card","subscription-batch","subscription-live","subscription-geo"]'
+              || inputs.scenario == 'signed-suite' && '["signed-upgrade","signed-expanded","signed-xhttp"]'
               || inputs.scenario == 'all' && '["wireguard","xhttp","vision"]'
               || format('[{0}]', toJSON(inputs.scenario))) }}
     runs-on: ubuntu-24.04
@@ -294,12 +295,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
-        if: matrix.scenario != 'signed-upgrade'
+        if: ${{ !startsWith(matrix.scenario, 'signed-') }}
         with:
           name: velum-android-debug
           path: dist
       - name: Fetch signed preview pair with read-only access
-        if: matrix.scenario == 'signed-upgrade'
+        if: startsWith(matrix.scenario, 'signed-')
         env:
           UPGRADE: ${{ inputs.upgrade }}
           GH_TOKEN: ${{ github.token }}
@@ -309,14 +310,14 @@ jobs:
           SCENARIO: ${{ matrix.scenario }}
         run: |
           set -euo pipefail
-          if [[ "$SCENARIO" != signed-upgrade ]]; then
+          if [[ "$SCENARIO" != signed-* ]]; then
             (cd dist && sha256sum --strict -c velum-android-debug.apk.sha256)
           fi
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test -c /dev/kvm
           sudo apt-get -qy update
           packages=(acl)
-          if [[ "$SCENARIO" == signed-upgrade || "$SCENARIO" == subscription-* ]]; then
+          if [[ "$SCENARIO" == signed-* || "$SCENARIO" == subscription-* ]]; then
             packages+=(xvfb mesa-utils libgl1-mesa-dri)
           fi
           sudo apt-get -qy install --no-install-recommends "${packages[@]}"
@@ -326,15 +327,15 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - uses: actions/setup-go@v5
-        if: contains(fromJSON('["wireguard","vision","xhttp","subscription-live"]'), matrix.scenario)
+        if: contains(fromJSON('["wireguard","vision","xhttp","subscription-live","signed-xhttp"]'), matrix.scenario)
         with:
           go-version: '1.27.3'
           cache-dependency-path: daemon/go.sum
       - name: Build the pinned gateway for the offline guest
-        if: contains(fromJSON('["wireguard","vision","xhttp","subscription-live"]'), matrix.scenario)
+        if: contains(fromJSON('["wireguard","vision","xhttp","subscription-live","signed-xhttp"]'), matrix.scenario)
         run: make core
       - name: Fetch and verify the pinned Xray bridge
-        if: matrix.scenario == 'xhttp' || matrix.scenario == 'subscription-live'
+        if: matrix.scenario == 'xhttp' || matrix.scenario == 'subscription-live' || matrix.scenario == 'signed-xhttp'
         run: make xray
       - name: Select only pinned Geo files for the offline recovery test
         if: matrix.scenario == 'subscription-geo'
@@ -371,7 +372,7 @@ jobs:
               Path('.velum-geo-source/geo'), all_catalog=True)
           PY
       - uses: actions/setup-java@v4
-        if: matrix.scenario == 'scope' || matrix.scenario == 'signed-upgrade' || startsWith(matrix.scenario, 'subscription-')
+        if: matrix.scenario == 'scope' || startsWith(matrix.scenario, 'signed-') || startsWith(matrix.scenario, 'subscription-')
         with:
           distribution: temurin
           java-version: '21'
@@ -384,11 +385,15 @@ jobs:
         run: |
           set -euo pipefail
           image='system-images;android-34;default;x86_64'
-          if [[ "$SCENARIO" == scope || "$SCENARIO" == signed-upgrade ]]; then
-            sdkmanager --install emulator "$image" 'platforms;android-36' 'build-tools;36.0.0'
-          else
-            sdkmanager --install emulator "$image" 'ndk;28.2.13676358'
+          packages=(emulator "$image")
+          if [[ "$SCENARIO" == scope || "$SCENARIO" == signed-* || "$SCENARIO" == subscription-* ]]; then
+            packages+=('platforms;android-36' 'build-tools;36.0.0')
           fi
+          case "$SCENARIO" in
+            scope|signed-upgrade|signed-expanded) ;;
+            *) packages+=('ndk;28.2.13676358') ;;
+          esac
+          sdkmanager --install "${packages[@]}"
           grep -E '^Pkg.Revision=' "$ANDROID_HOME/emulator/source.properties"
           grep -Fxq 'Pkg.Revision=2' "$ANDROID_HOME/system-images/android-34/default/x86_64/source.properties"
       # Only the disposable guest job builds the lab entry point. This job
@@ -402,7 +407,6 @@ jobs:
         if: startsWith(matrix.scenario, 'subscription-')
         run: |
           set -euo pipefail
-          sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0'
           for abi in arm64-v8a x86_64; do
             dir="app/android/app/src/main/jniLibs/$abi"
             mkdir -p "$dir"
@@ -423,7 +427,7 @@ jobs:
           # or emulator exit state left by an earlier scenario.
           scenario="$VELUM_AVD_SCENARIO"
           case "$scenario" in
-            wireguard|xhttp|vision|scope|signed-upgrade) ;;
+            wireguard|xhttp|vision|scope|signed-upgrade|signed-expanded|signed-xhttp) ;;
             subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo) ;;
             *) exit 2 ;;
           esac

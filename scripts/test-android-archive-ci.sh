@@ -19,10 +19,11 @@ if compgen -e | grep -E '^(ADB|ANDROID_(SERIAL|ADB))' >/dev/null; then
 fi
 cd "${GITHUB_WORKSPACE:?}"
 scenario=${VELUM_AVD_SCENARIO:-wireguard}
-if [[ "$scenario" == signed-upgrade ]]; then
+if [[ "$scenario" == signed-* ]]; then
     test -s "$RUNNER_TEMP/upgrade/previous.apk"
     test -s "$RUNNER_TEMP/upgrade/candidate.apk"
     grep -Eq '^[1-9][0-9]{0,2}$' "$RUNNER_TEMP/upgrade/preview"
+    test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
 else
     (cd dist && sha256sum --strict -c velum-android-debug.apk.sha256)
 fi
@@ -34,7 +35,8 @@ case "$scenario" in
     wireguard|vision) test -x bin/sing-box ;;
     xhttp) test -x bin/sing-box; test -x bin/xray ;;
     scope) test -x "${JAVA_HOME:?}/bin/javac" ;;
-    signed-upgrade) test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ;;
+    signed-upgrade|signed-expanded) ;;
+    signed-xhttp) test -x bin/sing-box; test -x bin/xray ;;
     subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo)
         test -f "$RUNNER_TEMP/subscription-lab.apk"
         if [[ "$scenario" == subscription-live ]]; then
@@ -77,7 +79,7 @@ ip -6 addr add 2001:db8:aaaa::1/128 dev lo
 # before booting the AVD and keep the only interface in the lab as lo.
 python3 -IB -c 'import socket as s; assert s.getaddrinfo("::1", 0, s.AF_INET6, s.SOCK_STREAM, 0, s.AI_ADDRCONFIG)'
 python3 -IB -c 'import runpy; runpy.run_path("scripts/test-android-wireguard-peer.py")["isolation"]()'
-if [[ "$SCENARIO" == subscription-* || "$SCENARIO" == signed-upgrade ]]; then
+if [[ "$SCENARIO" == subscription-* || "$SCENARIO" == signed-* ]]; then
     # Match the tested software-rendered Flutter lab. The display, its
     # sockets, and the renderer live only in this offline PID/mount namespace.
     mount -t tmpfs -o size=128m,mode=1777 tmpfs /tmp
@@ -159,11 +161,37 @@ boot() {
 }
 boot
 echo 'Ready: fresh offline AOSP API 34'
-if [[ "$SCENARIO" == signed-upgrade ]]; then
+run_xhttp_probe() {
+    python3 -uIB scripts/test-android-xhttp.py --profiles "$LAB/transport.json" \
+        --observe-sni --observe-routes >"$LAB/transport.log" 2>&1 &
+    local transport=$! limit=$((SECONDS + 60))
+    until test -s "$LAB/transport.json" && grep -q '^READY ' "$LAB/transport.log"; do
+        kill -0 "$transport"
+        (( SECONDS < limit )) || { echo 'XHTTP peer unavailable'; exit 1; }
+        sleep 1
+    done
+    python3 -uIB "$@" --hosted --ndk "$ANDROID_HOME/ndk/28.2.13676358" --xhttp "$LAB/transport.json"
+    kill -TERM "$transport"
+    wait "$transport"
+}
+if [[ "$SCENARIO" == signed-* ]]; then
     device shell settings put system screen_off_timeout 1200000
-    python3 -uIB scripts/test-android-signed-refresh.py --disposable --migration --official \
-        --preview "$(cat "$UPGRADE_DIR/preview")" --previous "$UPGRADE_DIR/previous.apk" \
-        --apk "$UPGRADE_DIR/candidate.apk"
+    args=(--preview "$(cat "$UPGRADE_DIR/preview")" --previous "$UPGRADE_DIR/previous.apk"
+          --apk "$UPGRADE_DIR/candidate.apk")
+    case "$SCENARIO" in
+        signed-upgrade)
+            python3 -uIB scripts/test-android-signed-refresh.py --disposable --migration --official "${args[@]}"
+            ;;
+        signed-expanded)
+            python3 -uIB scripts/test-android-signed-expanded.py --disposable --official "${args[@]}"
+            ;;
+        signed-xhttp)
+            python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_uplinks"]()'
+            run_xhttp_probe scripts/test-android-signed-xhttp.py --disposable --official --handoff "${args[@]}"
+            ;;
+        *) exit 2 ;;
+    esac
+    kill -0 "$engine"
     exit 0
 fi
 if [[ "$SCENARIO" == subscription-* ]]; then
@@ -190,19 +218,7 @@ while "WIFI" not in prep["guard"]():
                 --catalog .velum-geo-source/geo
             ;;
         subscription-live)
-            python3 -uIB scripts/test-android-xhttp.py --profiles "$LAB/transport.json" \
-                --observe-sni --observe-routes >"$LAB/transport.log" 2>&1 &
-            transport=$!
-            limit=$((SECONDS + 60))
-            until test -s "$LAB/transport.json" && grep -q '^READY ' "$LAB/transport.log"; do
-                kill -0 "$transport"
-                (( SECONDS < limit )) || { echo 'XHTTP peer unavailable'; exit 1; }
-                sleep 1
-            done
-            python3 -uIB scripts/test-android-expanded-live.py "${args[@]}" --hosted \
-                --ndk "$ANDROID_HOME/ndk/28.2.13676358" --xhttp "$LAB/transport.json"
-            kill -TERM "$transport"
-            wait "$transport"
+            run_xhttp_probe scripts/test-android-expanded-live.py "${args[@]}"
             ;;
         *) exit 2 ;;
     esac
