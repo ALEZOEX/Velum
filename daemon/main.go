@@ -1010,8 +1010,13 @@ func (s *service) statusView() map[string]any {
 	case "error":
 		engineState = "error"
 	}
-	if message == "" && s.endpoint != nil {
-		message = s.endpoint.Message
+	if pin := s.endpoint; pin != nil {
+		// Keep the check or control error intact when the route recovers.
+		if message == "" {
+			message = pin.Message
+		} else if state == "running" && pin.NeedsReconnect && pin.Message != "" && message != pin.Message {
+			message = pin.Message + "\n" + message
+		}
 	}
 	// A stopped core may still have a target for /v1/reconnect, even
 	// when automatic retries are disabled. An explicit stop forgets it.
