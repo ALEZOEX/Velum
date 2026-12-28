@@ -471,8 +471,14 @@ void main() {
     client.notifyListeners();
     await t.pumpAndSettle();
     final other = find.byKey(ObjectKey(client.profiles.first));
+    await t.dragUntilVisible(
+      other,
+      find.byKey(const ValueKey('home-feed')),
+      const Offset(0, -150),
+    );
+    await t.pumpAndSettle();
     expect(t.widget<ListTile>(other).enabled, isFalse);
-    await t.ensureVisible(other);
+    expect(other.hitTestable(), findsOneWidget);
     await t.tap(other);
     await t.pumpAndSettle();
     expect(client.switches, isEmpty);
@@ -514,7 +520,7 @@ void main() {
         of: find.text('Серверов в подписке · 186'),
         matching: find.bySubtype<TextButton>(),
       );
-      await t.ensureVisible(source);
+      await t.dragUntilVisible(source, feed, const Offset(0, 180));
       await t.pumpAndSettle();
       expect(source.hitTestable(), findsOneWidget);
       expect(t.getSize(source).shortestSide, greaterThanOrEqualTo(48));
