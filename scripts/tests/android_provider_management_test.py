@@ -145,6 +145,8 @@ class ManagementTests(unittest.TestCase):
                 return screen(*labels, **kwargs)
             elif labels[0] == 'Обновить' and lab.RESTORE_NOTICE in kwargs.get('absent', ()):
                 sleep.assert_called_with(5)
+            elif labels[0] == 'Нет подписок':
+                return screen(*labels, **kwargs)
             elif labels[0] == 'Удалить подписку':
                 sleep.assert_called_with(9)
             return 'Действия с сервером' if kwargs.get('menu') else labels[0]
@@ -156,7 +158,8 @@ class ManagementTests(unittest.TestCase):
             [list(map(node, ('Обновить', 'VelumLab', 'Серверы · 3', lab.HIDDEN, lab.RESTORE)))],
             [card + [node(lab.RESTORE), node(lab.REFRESH_NOTICE + '\nСводка')],
              card + [restore]],
-            [list(map(node, ('Обновить', 'VelumLab', 'Серверы · 4')))]]
+            [list(map(node, ('Обновить', 'VelumLab', 'Серверы · 4')))],
+            [list(map(node, ('Нет подписок', 'Добавить', 'Вставить ссылку', 'Сканировать QR-код')))]]
         hidden = dict(self.source, hiddenServers=['digest'])
         filtered = dict(hidden, lastUpdated='t2', importSummary=lab.FILTERED)
         reset = dict(self.source, lastUpdated='t2', importSummary=lab.FILTERED)

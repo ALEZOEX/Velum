@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -35,7 +36,89 @@ def state():
     return {'subscriptions': sources, 'profiles': rows}
 
 
+def home(*actions):
+    nodes = [ET.Element('node', text='VPN'), ET.Element('node', text=f'Все серверы · {lab.COUNT}'),
+             ET.Element('node', scrollable='true', bounds='[0,100][600,1100]')]
+    return nodes + [ET.Element('node', text=label, clickable='true', enabled='true',
+                              bounds=f'[200,{y}][300,{y + 60}]') for label, y in actions]
+
+
 class BatchTest(unittest.TestCase):
+    def test_home_refresh_preserves_selected_duplicate_and_waits_for_commit(self):
+        target = 'Обновить подписку · №1 VelumLab'
+        collapse = home(('Свернуть все', 800))
+        before = home(('Обновить', 500))
+        after = home(('Обновить', 300), (target, 850))
+        screens = iter([[collapse, collapse], [before, home((target, 950)), after, after]])
+        original = ([{'id': 'a'}], {'id': 'first', 'lastUpdated': 'initial'})
+        selected = ([{'id': 'b'}], {'id': 'second', 'lastUpdated': 'initial'})
+        current = (original[0], dict(original[1], lastUpdated='later'))
+        server = SimpleNamespace(steps={}, unexpected=False, agent=lab.HTTPS['DEFAULT_AGENT'])
+        taps = []
+
+        def tap(node):
+            taps.append(lab.LAB['label'](node))
+            if len(taps) == 2:
+                self.assertIs(node, after[-1])
+                self.assertEqual(server.steps, {'/velum': lab.response(1, 2)})
+                self.assertEqual(request(server, '/velum')[0], 200)
+
+        with patch.dict(lab.UPGRADE, guard=Mock()), patch.dict(lab.X, app_screens=lambda: next(screens)), \
+                patch.object(lab, 'shell') as shell, patch.object(lab, 'tap', tap), patch.object(lab, 'ui') as ui, \
+                patch.object(lab.time, 'sleep'), patch('builtins.print'), \
+                patch.object(lab, 'saved', side_effect=[[original, selected], [original, selected],
+                                                        [current, selected]]) as saved:
+            lab.refresh_from_home(server, original, selected)
+        self.assertEqual(taps, ['Свернуть все', target])
+        shell.assert_called_once_with('input swipe 300 900 300 500 700')
+        ui.assert_called_once_with('Развернуть все', 'VPN', 'Все серверы · 188', unique=True,
+                                   absent=('Свернуть все', 'Отключить VPN'))
+        self.assertEqual(saved.call_count, 3)
+        saved.assert_called_with(2, 186, selected=187)
+
+    def test_home_search_rejects_unsafe_or_missing_controls(self):
+        target = ('Свернуть все', 800)
+        for nodes, gestures in [([], 0), (home(target, target), 0),
+                                (home(('Отключить VPN', 300)), 0), (home(), 4)]:
+            with self.subTest(gestures=gestures), patch.dict(lab.X, app_screens=lambda: [nodes] * 6), \
+                    patch.object(lab, 'shell') as shell:
+                with self.assertRaises(lab.LAB['Failure']):
+                    lab.home_button(target[0])
+                self.assertEqual(shell.call_count, gestures)
+
+    def test_collapse_must_not_change_selection_or_trigger_a_refresh(self):
+        server = SimpleNamespace(steps={}, unexpected=False)
+        with patch.dict(lab.UPGRADE, guard=Mock()), patch.object(lab, 'ui'), \
+                patch.object(lab, 'home_button', side_effect=lambda name: name), \
+                patch.object(lab, 'tap') as tapped, patch.object(lab, 'saved', return_value=['first', 'other']):
+            with self.assertRaisesRegex(lab.LAB['Failure'], 'Collapsing'):
+                lab.refresh_from_home(server, 'first', 'selected')
+        tapped.assert_called_once_with('Свернуть все')
+        self.assertFalse(server.steps)
+
+    def test_home_refresh_fails_closed_without_retapping(self):
+        for fault in ('wrong path', 'other source changed', 'no commit'):
+            server = SimpleNamespace(steps={}, unexpected=False, agent=lab.HTTPS['DEFAULT_AGENT'])
+            original = ([], {'id': 'first', 'lastUpdated': 'initial'})
+            selected = ([], {'id': 'second', 'lastUpdated': 'initial'})
+
+            def tap(button):
+                if button != 'Свернуть все':
+                    request(server, '/velum2' if fault == 'wrong path' else '/velum')
+
+            other = original if fault == 'other source changed' else selected
+            with self.subTest(fault=fault), patch.dict(lab.UPGRADE, guard=Mock()), \
+                    patch.object(lab, 'home_button', side_effect=lambda name: name), \
+                    patch.object(lab, 'tap', side_effect=tap) as tapped, patch('builtins.print'), \
+                    patch.object(lab, 'ui'), patch.object(lab, 'saved',
+                                                        side_effect=[[original, selected], [original, other]]), \
+                    patch.object(lab.time, 'monotonic', side_effect=[0, 1, 31]), \
+                    patch.object(lab.time, 'sleep') as sleep:
+                with self.assertRaises(lab.LAB['Failure']):
+                    lab.refresh_from_home(server, original, selected)
+                self.assertEqual(tapped.call_count, 2)
+                self.assertEqual(sleep.call_count, int(fault == 'no commit'))
+
     def test_import_context_tracks_home_state_and_target(self):
         for second, context, target in (
             (False, ('Добавить сервер',), lab.URLS[0]),

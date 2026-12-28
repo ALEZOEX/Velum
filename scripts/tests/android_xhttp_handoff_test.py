@@ -98,6 +98,33 @@ class HandoffTest(unittest.TestCase):
             runner.run(args)
         install.assert_not_called()
 
+    @staticmethod
+    def home(timestamp):
+        return [{'content-desc': text} for text in
+                ('Отключить VPN', 'Туннель запущен', VPN['NAME'], 'Время сеанса ' + timestamp)]
+
+    def test_timer_requires_advancing_live_readings_before_handoff(self):
+        self.scenario.check_timer = True
+        screens = Mock(return_value=[self.home('00:00:59'), self.home('00:00:59'), self.home('00:01:00')])
+        with patch.dict(VPN['SUB'], app_screens=screens):
+            self.scenario.exercise(b'profile')
+        screens.assert_called_once_with(timeout=30)
+        self.assertEqual(self.trace.read_bytes(), b'HH46' * 5)
+
+    def test_invalid_frozen_or_unrelated_time_cannot_start_handoff(self):
+        self.scenario.check_timer = True
+        initial = self.home('00:00:02')
+        later = self.home('00:00:03')
+        for sample in (initial, later[1:], later[:-1], later + later[-1:],
+                       self.home('00:00:01'), self.home('00:00:60'),
+                       self.home('private-marker'), later + [{'text': 'Подключить VPN'}]):
+            with patch.dict(VPN['SUB'], app_screens=lambda **_: [initial, sample]), \
+                    self.assertRaises(LAB['Failure']) as raised:
+                self.scenario.exercise(b'profile')
+            self.assertNotIn('private-marker', str(raised.exception))
+            self.assertEqual(self.commands, [])
+            self.assertEqual(self.probes, [])
+
     def test_complete_cycle_and_new_vpn(self):
         self.scenario.exercise(b'profile')
         self.assertEqual(self.trace.read_bytes(), b'HH46' * 5)

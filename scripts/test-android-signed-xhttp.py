@@ -75,8 +75,35 @@ def check_traffic(witness, nonce, *, routes=None, **import_options):
     exercise(LAB['sni_count'](witness), traffic, **import_options)
 
 
+def check_home_timer():
+    # Keep the active controls visible for the following handoff. Require two
+    # readings from the same running Home state without tapping or scrolling.
+    previous = None
+    for nodes in VPN['SUB']['app_screens'](timeout=30):
+        labels = [LAB['label'](node) for node in nodes]
+        if any(labels.count(label) != 1 for label in ('Отключить VPN', 'Туннель запущен', VPN['NAME'])):
+            continue
+        lines = [line for node in nodes for line in VPN['SUB']['label_lines'](node)
+                 if line.startswith('Время сеанса ')]
+        if not lines:
+            continue
+        require(len(lines) == 1 and 'Подключить VPN' not in labels, 'Ambiguous active Home state')
+        match = re.fullmatch(r'Время сеанса ([0-9]{2,}):([0-5][0-9]):([0-5][0-9])', lines[0])
+        require(match, 'Invalid Home session time')
+        hours, minutes, seconds = map(int, match.groups())
+        elapsed = hours * 3600 + minutes * 60 + seconds
+        if previous is not None:
+            require(elapsed >= previous, 'Home session timer moved backwards')
+            if elapsed > previous:
+                print('PASS active Home session timer advanced', flush=True)
+                return
+        previous = elapsed
+    raise LAB['Failure']('No advancing Home session timer')
+
+
 class Handoff:
-    def __init__(self, path, nonce):
+    def __init__(self, path, nonce, *, check_timer=False):
+        self.check_timer = check_timer
         self.trace = path.with_name(path.name + '.routes')
         self.sni = path.with_name(path.name + '.sni')
         self.expected = b''
@@ -174,6 +201,9 @@ class Handoff:
 
     def cycle(self, previous):
         self.session()
+        if self.check_timer:
+            check_home_timer()
+            self.check_session()
         self.probe('WIFI', previous)
         require('MOBILE' in self.check_session(), 'Expected active cellular data before handoff')
         LAB['require_hspa']()
@@ -230,7 +260,8 @@ def run(args):
     data, nonce = fixture(args.xhttp)
     witness = args.xhttp.with_name(args.xhttp.name + '.sni')
     LAB['sni_count'](witness)
-    scenario = Handoff(args.xhttp, nonce) if handoff else None
+    check_timer = code >= 19008 and getattr(args, 'preview', 0) >= 9
+    scenario = Handoff(args.xhttp, nonce, check_timer=check_timer) if handoff else None
     VPN['UPGRADE']['install'](apk, code, replace=False)
     if scenario:
         with PROBE['guest_probe'](args.ndk):

@@ -5,8 +5,10 @@ Discard the AVD afterwards. No VPN or clipboard.
 """
 import argparse
 import json
+import re
 import runpy
 import subprocess
+import time
 import zipfile
 from pathlib import Path
 
@@ -84,6 +86,69 @@ def open_second_source():
                absent=(HTTPS['FIRST'], HTTPS['SECOND'])))
 
 
+def home_button(label):
+    # The current source comes first, even when it is №2. Keep the two
+    # pinned Home controls in view and never guess a button by position.
+    previous = None
+    swipes = 0
+    for nodes in X['app_screens']():
+        labels = [LAB['label'](node) for node in nodes]
+        require(all(labels.count(key) == 1 for key in ('VPN', f'Все серверы · {COUNT}'))
+                and 'Отключить VPN' not in labels, 'Expected disconnected Velum Home')
+        require(not any(URLS[0] in value for node in nodes for value in node.attrib.values()),
+                'Subscription URL exposed on Home')
+        views = [node for node in nodes if node.get('scrollable') == 'true']
+        require(len(views) == 1, 'Expected one Home scroll area')
+        bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', views[0].get('bounds', ''))
+        require(bounds, 'Invalid Home scroll area')
+        left, top, right, bottom = map(int, bounds.groups())
+        require(right > left and bottom - top >= 300, 'Empty or small Home scroll area')
+        require(labels.count(label) <= 1, 'Ambiguous Home action')
+        if label in labels:
+            button = nodes[labels.index(label)]
+            require(button.get('clickable') == 'true', 'Home action is not clickable')
+            x, y = LAB['control_center'](button)
+            require(left < x < right and top < y < bottom, 'Home action outside feed')
+            position = (views[0].get('bounds'), button.get('bounds'))
+            if previous == position:
+                return button
+            previous = position
+            continue
+        previous = None
+        require(swipes < 4, 'Home action did not scroll into view')
+        x, pad = (left + right) // 2, (bottom - top) // 5
+        shell(f'input swipe {x} {bottom - pad} {x} {top + 2 * pad} 700')
+        swipes += 1
+    raise LAB['Failure']('No stable Home action')
+
+
+def refresh_from_home(server, original, selected):
+    UPGRADE['guard'](installed=True)
+    tap(home_button('Свернуть все'))
+    ui('Развернуть все', 'VPN', f'Все серверы · {COUNT}', unique=True,
+       absent=('Свернуть все', 'Отключить VPN'))
+    require(saved(2, COUNT - 2, selected=COUNT - 1) == [original, selected],
+            'Collapsing sources changed selection or subscriptions')
+    button = home_button(f'Обновить подписку · №1 {HTTPS["TITLE"]}')
+    consumed(server)
+    server.steps[PATHS[0]] = response(1, 2)
+    tap(button)
+    # A consumed request precedes the asynchronous store commit. Poll only
+    # the store, never repeat the action if the response or commit is slow.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        require(not server.unexpected, 'Unexpected Home refresh request')
+        if not server.steps:
+            current, other = saved(2, COUNT - 2, selected=COUNT - 1)
+            require(other == selected, 'Home refresh changed the selected source')
+            if current != original:
+                updated(original, current)
+                consumed(server)
+                return
+        time.sleep(.5)
+    raise LAB['Failure']('Missing committed Home refresh')
+
+
 def exercise(server):
     first, second = PATHS
     server.RequestHandlerClass = BatchProvider
@@ -122,6 +187,7 @@ def exercise(server):
     require(saved(2, COUNT - 2, selected=COUNT - 1) == [recovered, untouched],
             'Source data or XHTTP selection changed on restart')
     consumed(server)
+    refresh_from_home(server, recovered, untouched)
 
 
 def run(args):
@@ -133,7 +199,8 @@ def run(args):
         shell(launch, timeout=45)
         exercise(server)
         UPGRADE['guard'](installed=True)
-    print(f'PASS two HTTPS sources, 4 to {COUNT} profiles, partial failure, selective retry and XHTTP restart')
+    print(f'PASS two HTTPS sources, 4 to {COUNT} profiles, partial failure, selective retry,'
+          ' XHTTP restart and non-selected Home refresh')
 
 
 if __name__ == '__main__':

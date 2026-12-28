@@ -23,7 +23,8 @@ def store(selected=0, count=2):
 
 
 def screen(name, message):
-    return [{'content-desc': name + '\nSNI'}, {'text': lab.OFF},
+    host = 'front1.invalid' if name == lab.FIRST else 'front2.invalid'
+    return [{'content-desc': f'{name}\nTCP\nSNI · {host}'}, {'text': lab.OFF},
             {'text': lab.POWER}, {'text': message}]
 
 
@@ -66,6 +67,32 @@ class HomeTests(unittest.TestCase):
             lab.snapshot(0, 2)
         self.assertNotIn('secret', str(raised.exception))
 
+    def test_selected_card_requires_matching_sni_on_the_same_node(self):
+        nodes = screen(lab.FIRST, 'Пинг TCP · нет соединения')
+        self.assertTrue(lab.selected_card(nodes, lab.FIRST))
+        self.assertFalse(lab.selected_card(nodes * 2, lab.FIRST))
+        nodes[0] = {'content-desc': lab.FIRST + '\nSNI · front2.invalid'}
+        nodes.append({'text': 'SNI · front1.invalid'})
+        self.assertFalse(lab.selected_card(nodes, lab.FIRST))
+
+    def test_selection_must_be_an_integer_index(self):
+        for value in (False, True, 0.0, 1.0):
+            with self.subTest(value=value), self.assertRaises(Failure):
+                self.state['selected'] = value
+                lab.snapshot(int(value), 2)
+
+    def test_ping_must_preserve_selected_profile_identity(self):
+        saved = lab.snapshot(0, 2)
+        nodes = screen(lab.FIRST, 'Пинг TCP · нет соединения')
+        for field in ('selection', 'identity'):
+            self.state = store()
+            if field == 'selection':
+                self.state['selected'] = 1
+            else:
+                self.state['profiles'][0]['id'] = 'new'
+            with patch.dict(lab.X, app_screens=lambda **kwargs: [nodes]), self.assertRaises(Failure):
+                lab.probe_result(self.peer, saved, 0, 'Пинг TCP · ')
+
     def test_positive_label_needs_new_empty_stream(self):
         self.state = store(1)
         saved = lab.snapshot(1, 2)
@@ -87,9 +114,12 @@ class HomeTests(unittest.TestCase):
         with patch.dict(lab.X, app_screens=lambda **kwargs: dumps), self.assertRaises(Failure):
             lab.probe_result(self.peer, lab.snapshot(0, 2), 0, 'Пинг TCP · ')
 
+    def restart_nodes(self):
+        return screen(lab.SECOND, 'Пинг') + [
+            {'text': 'Автоподбор'}, {'text': 'Обновить'}]
+
     def test_rejects_stale_session_measurement_after_restart(self):
-        nodes = screen(lab.SECOND, 'Пинг') + [
-            {'text': 'Автоподбор'}, {'text': 'Обновить'}, {'text': 'Последний замер TCP · 1 мс'}]
+        nodes = self.restart_nodes() + [{'text': 'Последний замер TCP · 1 мс'}]
         with patch.dict(lab.X, app_screens=lambda: [nodes]), self.assertRaisesRegex(Failure, 'Stale'):
             lab.restart_screen()
 
@@ -102,7 +132,7 @@ class HomeTests(unittest.TestCase):
         dumps = [[screen(lab.FIRST, 'Пинг TCP · нет соединения')],
                  [screen(lab.SECOND, 'Выбран лучший · TCP · <1 мс')],
                  [screen(lab.SECOND, 'Пинг TCP · 17 мс')],
-                 [screen(lab.SECOND, 'Пинг') + [{'text': 'Автоподбор'}, {'text': 'Обновить'}]]]
+                 [self.restart_nodes()]]
         self.enterContext(patch.dict(lab.X, app_screens=Mock(side_effect=dumps)))
         empty, ready = ([], [], []), ([self.peer], [], [])
         self.select.side_effect = [empty, empty, ready, empty, ready, empty, empty]

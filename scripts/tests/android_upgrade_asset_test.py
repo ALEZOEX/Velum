@@ -73,7 +73,10 @@ class UpgradeAssetTests(unittest.TestCase):
         self.assertIn('--apk "$UPGRADE_DIR/candidate.apk"', signed)
         self.assertNotIn('SUBSCRIPTION_APK', signed)
         self.assertNotIn('debug.apk', signed)
-        self.assertIn('test-android-signed-expanded.py --disposable --official', signed)
+        self.assertIn('test-android-signed-expanded.py --disposable --official --hosted', signed)
+        self.assertIn('graphics+=(-camera-back emulated -camera-front none)', source)
+        self.assertLess(source.index('Xvfb "$DISPLAY"'), source.index('graphics+=(-camera-back'))
+        self.assertNotIn('webcam', source)
         self.assertIn('test-android-signed-xhttp.py --disposable --official --handoff', signed)
         self.assertLess(signed.index('["prepare_hosted_handoff"]()'),
                         signed.index('run_xhttp_probe scripts/test-android-signed-xhttp.py'))
