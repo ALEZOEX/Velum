@@ -44,6 +44,17 @@ def home(*actions):
 
 
 class BatchTest(unittest.TestCase):
+    def test_import_notice_requires_one_complete_frame_and_reports_only_flags(self):
+        labels = ('Открыть серверы подписки', '№2 VelumLab', 'North001', 'Подключить VPN')
+        frames = [[ET.Element('node', text=text) for text in row]
+                  for row in [(*labels[:2], 'private-marker'), labels[2:]]]
+        with patch.dict(lab.X, app_screens=lambda: frames), patch.object(lab, 'tap') as tap, \
+                self.assertRaisesRegex(lab.LAB['Failure'], '0011,1100') as error:
+            lab.open_second_source()
+        tap.assert_not_called()
+        self.assertNotIn('private-marker', str(error.exception))
+        self.assertNotIn('North001', str(error.exception))
+
     def test_open_duplicate_source_reveals_only_its_filtered_rows(self):
         title = '№2 VelumLab'
         button = ET.Element('node', text='Открыть серверы подписки', clickable='true')

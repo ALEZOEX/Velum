@@ -54,12 +54,15 @@ def server_menu(nodes, row):
 def screen(*labels, absent=(), menu=False, scroll=False):
     """Require one unambiguous target and its context in the same app window."""
     swipes = 0
+    observed = set()
     for nodes in X['app_screens']():
         lines = [line for node in nodes for line in X['label_lines'](node)]
         # A text or hint can leak a link even when content-desc says it is hidden.
         require(not any(URL in value for node in nodes for value in node.attrib.values()),
                 'Subscription URL exposed in accessibility tree')
         if not set(labels).issubset(lines) or any(label in lines for label in absent):
+            # Keep each frame separate. Do not retain accessible text or URLs.
+            observed.add(''.join('1' if key in lines else '0' for key in (*labels, *absent)))
             if scroll and swipes < 4:
                 regions = [list(map(int, re.findall(r'\d+', node.get('bounds', ''))))
                            for node in nodes if node.get('scrollable') == 'true']
@@ -75,7 +78,8 @@ def screen(*labels, absent=(), menu=False, scroll=False):
         matches = [node for node in nodes if labels[0] in X['label_lines'](node)]
         require(len(matches) == 1, 'Ambiguous management control')
         return server_menu(nodes, matches[0]) if menu else matches[0]
-    raise LAB['Failure']('Missing management control or context for ' + labels[0])
+    raise LAB['Failure']('Missing management control or context (required, then excluded): '
+                         + (','.join(sorted(observed)) or 'no frames'))
 
 
 def saved(count, *, hidden=False, summary=SUMMARY):
