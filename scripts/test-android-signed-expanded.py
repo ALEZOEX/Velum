@@ -48,6 +48,9 @@ def home_screen(selected=None):
             name = f'North{selected:03}'
             if any(labels.count(label) != 1 for label in (name, 'VPN выключен', 'Подключить VPN')):
                 continue
+            power = nodes[labels.index('Подключить VPN')]
+            if power.get('enabled') != 'true' or power.get('clickable') != 'true':
+                continue
             card = nodes[labels.index(name)]
             if f'SNI · front{selected}.invalid' not in SUB['label_lines'](card):
                 continue
@@ -85,10 +88,11 @@ def home_selection():
             if y < bottom - pad:
                 # A fling can still be settling. Confirm the same position in
                 # a fresh dump and never retry the tap, even on timeout.
-                if previous == (x, y):
+                position = (views[0].get('bounds'), row.get('bounds'))
+                if previous == position:
                     tap(row)
                     break
-                previous = (x, y)
+                previous = position
                 continue
         previous = None
         require(swipes < 6, 'Home profile did not scroll into view')
