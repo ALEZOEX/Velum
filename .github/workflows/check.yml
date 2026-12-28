@@ -19,6 +19,7 @@ jobs:
       - name: Verify release artifact selection offline
         run: |
           python3 -I scripts/tests/package_desktop_test.py
+          python3 -IB scripts/tests/windows_process_owner_v2_test.py
           python3 -IB scripts/tests/package_geo_offline_test.py
           python3 -I scripts/tests/stage_desktop_release_test.py
           python3 -IB scripts/tests/dns_transport_compat_test.py
@@ -240,6 +241,9 @@ jobs:
       - name: Native descriptor, path and install-policy tests (no SCM changes)
         working-directory: daemon
         run: go test -v -run '^TestService' ./...
+      - name: Check TUN process ownership negotiation before a service can switch profiles
+        working-directory: daemon
+        run: go test -v -count=1 -run '^Test(SelectedRequest|WindowsTunOwner|WindowsProcessOwner|ProcessRouteGuardStatus)' .
       - name: NTFS fixtures in disposable hosted Windows VM (no SCM changes)
         working-directory: daemon
         shell: pwsh

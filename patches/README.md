@@ -94,6 +94,15 @@ process creation time across two table reads. These identify a process
 instance, not a particular socket. The lab uses no Linux FD adapter.
 The desktop packager rejects the experiment even if a lab binary is renamed.
 
+The separate Windows release candidate uses `--windows-process-owner-v2`
+and the stock sing-tun module. Only this build combines the
+`velum_process_owner_v2` tag and `./velum-win-owner2` replacement. The
+packager checks complete Go module records for consistency, then checks the
+pair within a record. The daemon checks the tag and compiled dependency
+before reporting `windowsTunOwnerVersion` 2. None of these checks establish
+the identity of the installer or replace a packet test. The default Windows
+package still uses the original core, so process rules in TUN are unavailable.
+
 Guarded entries distinguish destinations. This can increase cache pressure
 and create separate outbound mappings for a socket talking to several peers.
 The [Linux lookup](udp_lease_linux.go) records the descriptor and executable
