@@ -16,7 +16,7 @@
 - [Диагностика Android и Lockdown](android-protection.md) · [Сканирование QR](android-qr.md)
 - [Работа с исходниками](development.md) · [Сборка, установка и выпуск](releasing.md)
 - Linux — [служба](linux-service.md), [владение TUN](linux-tun-ownership.md), [проверка systemd](linux-systemd-recovery.md), [проверка распакованного GUI](linux-gui-vm.md), [direct CIDR](linux-direct-cidr.md), [смена адреса сервера](dynamic-endpoint.md)
-- Windows — [установка и ограничения](windows.md), [ACL](windows-service-acl.md), [аудит F1](windows-service-acl-review.md), [испытание Wintun](windows-runtime.md)
+- Windows — [установка и ограничения](windows.md), [ACL](windows-service-acl.md), [аудит F1](windows-service-acl-review.md), [испытание Wintun](windows-runtime.md), [стенд выбора приложения](windows-owner-lab.md)
 - Android — [мобильная служба и испытания](android.md), [сквозной тест](android-vpn-test.md), [SOCKS5 и DNS](android-peer.md), [Vision и Hysteria2](android-transports.md), [XHTTP](android-xhttp.md), [сборка Xray](adr/0003-android-xray.md), [лицензии Android](android-licenses.md), [смена ядра и FD](adr/0002-android-tun-detach.md)
 - Desktop — [интерфейс](arena-flutter.md) и [закрытие окна, трей и восстановление](window-lifecycle.md)
 
