@@ -61,9 +61,11 @@ void main() {
     expect(client.profiles, hasLength(1));
     expect(client.subscriptions, isEmpty);
     expect(find.textContaining('synthetic-token'), findsNothing);
-    if (find.text('Нет подписок').evaluate().isNotEmpty) {
-      expect(find.byType(SnackBar), findsOneWidget);
-    }
+    expect(find.text('Нет подписок'), findsOneWidget);
+    expect(
+      find.text('Импорт из QR-кода завершён. Откройте «Серверы».'),
+      findsOneWidget,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

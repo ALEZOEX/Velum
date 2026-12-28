@@ -279,7 +279,15 @@ class _ArenaImportState extends State<ArenaImport> {
       if (imported && mounted && ModalRoute.of(context)?.isCurrent == true) {
         final client = widget.client;
         final ready = wg && !client.running && !client.profileSelectionLocked;
-        if (wg && !ready) {
+        if (!wg && mobile) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text('Импорт из QR-кода завершён. Откройте «Серверы».'),
+              ),
+            );
+        } else if (wg && !ready) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text('Профиль WireGuard добавлен в «Серверы».'),
