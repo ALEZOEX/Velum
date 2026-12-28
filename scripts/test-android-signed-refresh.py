@@ -22,6 +22,8 @@ SIGNED, SUB, UPGRADE = PROBE['SIGNED'], PROBE['SUB'], PROBE['UPGRADE']
 LAB, CHECK = PROBE['LAB'], PROBE['GEO']['CHECK']
 require, shell, ui, tap = SUB['require'], SUB['shell'], SUB['ui'], SUB['tap']
 FIRST, LAST = PROBE['FIRST'], PROBE['LAST']
+# Public fingerprint from both published preview.7 and preview.8 x86_64 APKs.
+VELUM_SIGNER = b'e28cb6cd9c340531054bf448d7b60dc70228ff995283c3494a5d600bab9d5a8d'
 
 
 PAIRS = {
@@ -100,6 +102,7 @@ def run(args):
     new, next_signer = SIGNED['release'](current, new_version)
     require((old, new) == (old_code, new_code), 'Unexpected preview version codes')
     require(signer == next_signer, 'Signing certificate mismatch')
+    require(not args.official or signer == VELUM_SIGNER, 'Unexpected Velum signing certificate')
 
     UPGRADE['install'](previous, old, replace=False)
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
@@ -136,6 +139,8 @@ def refresh_parser():
                         help='Upgrade from the preceding preview. Omit for preview.1 to preview.2.')
     parser.add_argument('--migration', action='store_true',
                         help='For --preview 8 or later, add five manual profiles, a favorite and routing rules.')
+    parser.add_argument('--official', action='store_true',
+                        help='Also require the published Velum certificate on both APKs.')
     return parser
 
 

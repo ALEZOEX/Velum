@@ -33,7 +33,8 @@ class SignedRefreshTests(unittest.TestCase):
         self.enterContext(patch.dict('os.environ', ANDROID_HOME='/sdk'))
         self.enterContext(patch('builtins.print'))
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.args = Namespace(disposable=True, preview=None, migration=False, previous=root / 'old.apk', apk=root / 'new.apk')
+        self.args = Namespace(disposable=True, preview=None, migration=False, official=False,
+                              previous=root / 'old.apk', apk=root / 'new.apk')
         for path in (self.args.previous, self.args.apk):
             with zipfile.ZipFile(path, 'w') as archive:
                 archive.writestr('AndroidManifest.xml', b'manifest')
@@ -107,6 +108,19 @@ class SignedRefreshTests(unittest.TestCase):
 
     def test_migration_from_eight_to_nine(self):
         self.check_migration(9, EIGHTH, NINTH, 19007)
+
+    def test_official_pair_does_not_accept_two_identically_resigned_apks(self):
+        self.args.official = True
+        self.args.preview = 9
+        self.tools.side_effect = [EIGHTH, CERT, NINTH, CERT]
+        with self.assertRaisesRegex(Failure, 'Velum signing certificate'):
+            lab.run(self.args)
+        self.events.install.assert_not_called()
+        official = CERT.replace(b'ab' * 32, lab.VELUM_SIGNER)
+        self.tools.side_effect = [EIGHTH, official, NINTH, official]
+        lab.run(self.args)
+        self.assertEqual(self.events.install.call_args_list, [
+            call(self.args.previous, 19007, replace=False), call(self.args.apk, 19008, replace=True)])
 
     def check_migration(self, target, previous, current, code):
         args = lab.refresh_parser().parse_args([

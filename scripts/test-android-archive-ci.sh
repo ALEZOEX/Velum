@@ -14,16 +14,23 @@ if compgen -e | grep -E '^(ADB|ANDROID_(SERIAL|ADB))' >/dev/null; then
     exit 2
 fi
 cd "${GITHUB_WORKSPACE:?}"
-(cd dist && sha256sum --strict -c velum-android-debug.apk.sha256)
+scenario=${VELUM_AVD_SCENARIO:-wireguard}
+if [[ "$scenario" == signed-upgrade ]]; then
+    test -s "$RUNNER_TEMP/upgrade/previous.apk"
+    test -s "$RUNNER_TEMP/upgrade/candidate.apk"
+    grep -Eq '^[1-9][0-9]{0,2}$' "$RUNNER_TEMP/upgrade/preview"
+else
+    (cd dist && sha256sum --strict -c velum-android-debug.apk.sha256)
+fi
 lab=$(mktemp -d "${RUNNER_TEMP:?}/velum-avd.XXXXXXXX")
 mkdir "$lab/home" "$lab/run"
 test -x "$ANDROID_HOME/emulator/emulator"
 test -x "$ANDROID_HOME/platform-tools/adb"
-scenario=${VELUM_AVD_SCENARIO:-wireguard}
 case "$scenario" in
     wireguard|vision) test -x bin/sing-box ;;
     xhttp) test -x bin/sing-box; test -x bin/xray ;;
     scope) test -x "${JAVA_HOME:?}/bin/javac" ;;
+    signed-upgrade) test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ;;
     subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo)
         test -f "$RUNNER_TEMP/subscription-lab.apk"
         if [[ "$scenario" == subscription-live ]]; then
@@ -44,6 +51,7 @@ timeout --kill-after=15s 18m unshare --user --map-root-user --mount --net --pid 
     LANG=C.UTF-8 JAVA_HOME="${JAVA_HOME:-}" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
     ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$scenario" ANDROID_EMULATOR_HOME="$lab/home" \
     SUBSCRIPTION_APK="$RUNNER_TEMP/subscription-lab.apk" \
+    UPGRADE_DIR="$RUNNER_TEMP/upgrade" \
     ANDROID_USER_HOME="$lab/home" LP_NUM_THREADS=2 \
     HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
     PATH="$ANDROID_HOME/platform-tools:/usr/bin:/bin:/usr/sbin:/sbin" bash -seu <<'NAMESPACE'
@@ -65,7 +73,7 @@ ip -6 addr add 2001:db8:aaaa::1/128 dev lo
 # before booting the AVD and keep the only interface in the lab as lo.
 python3 -IB -c 'import socket as s; assert s.getaddrinfo("::1", 0, s.AF_INET6, s.SOCK_STREAM, 0, s.AI_ADDRCONFIG)'
 python3 -IB -c 'import runpy; runpy.run_path("scripts/test-android-wireguard-peer.py")["isolation"]()'
-if [[ "$SCENARIO" == subscription-* ]]; then
+if [[ "$SCENARIO" == subscription-* || "$SCENARIO" == signed-upgrade ]]; then
     graphics=(-gpu swiftshader)
     if [[ "$SCENARIO" == subscription-geo ]]; then
         # A local route, never an additional interface address. The isolation
@@ -134,6 +142,13 @@ boot() {
 }
 boot
 echo 'Ready: fresh offline AOSP API 34'
+if [[ "$SCENARIO" == signed-upgrade ]]; then
+    device shell settings put system screen_off_timeout 1200000
+    python3 -uIB scripts/test-android-signed-refresh.py --disposable --migration --official \
+        --preview "$(cat "$UPGRADE_DIR/preview")" --previous "$UPGRADE_DIR/previous.apk" \
+        --apk "$UPGRADE_DIR/candidate.apk"
+    exit 0
+fi
 if [[ "$SCENARIO" == subscription-* ]]; then
     device shell settings put system screen_off_timeout 1200000
     python3 -uIB -c '

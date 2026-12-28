@@ -10,14 +10,18 @@ on:
         type: boolean
         default: false
       avd:
-        description: 'Run the debug APK on a disposable Android 14 x86_64 emulator'
+        description: 'Run an offline test on a disposable Android 14 x86_64 emulator'
         type: boolean
         default: false
       scenario:
         description: 'Offline guest test to run when avd is enabled'
         type: choice
-        options: [all, wireguard, xhttp, vision, scope, subscriptions]
+        options: [all, wireguard, xhttp, vision, scope, subscriptions, signed-upgrade]
         default: all
+      upgrade:
+        description: 'Only signed-upgrade. Target preview number, x86_64 asset ID and SHA-256 separated by colons.'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -25,6 +29,9 @@ permissions:
 jobs:
   debug:
     name: Debug APK / arm64-v8a and x86_64
+    # This one manual scenario uses two existing release splits. It cannot
+    # replace the normal build, preview handoff or the default guest suite.
+    if: github.event_name != 'workflow_dispatch' || !inputs.avd || inputs.scenario != 'signed-upgrade' || inputs.preview
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
@@ -83,6 +90,7 @@ jobs:
           python3 -IB scripts/tests/android_package_installer_test.py
           python3 -IB scripts/tests/android_private_screen_test.py
           python3 -IB scripts/tests/android_signed_refresh_test.py
+          python3 -IB scripts/tests/android_upgrade_asset_test.py
           python3 -IB scripts/tests/android_signed_expanded_test.py
           python3 -IB scripts/tests/android_signed_https_rejection_test.py
           python3 -IB scripts/tests/android_signed_soak_test.py
@@ -270,7 +278,8 @@ jobs:
   guest:
     name: Android 14 / ${{ matrix.scenario }}
     needs: debug
-    if: github.event_name == 'workflow_dispatch' && inputs.avd
+    if: github.event_name == 'workflow_dispatch' && inputs.avd && !cancelled() &&
+        (needs.debug.result == 'success' || (inputs.scenario == 'signed-upgrade' && needs.debug.result == 'skipped' && !inputs.preview))
     strategy:
       fail-fast: false
       matrix:
@@ -285,13 +294,24 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: matrix.scenario != 'signed-upgrade'
         with:
           name: velum-android-debug
           path: dist
-      - name: Confirm the debug APK and require hosted KVM
+      - name: Fetch signed preview pair with read-only access
+        if: matrix.scenario == 'signed-upgrade'
+        env:
+          UPGRADE: ${{ inputs.upgrade }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/android-upgrade-asset.py
+      - name: Confirm guest inputs and require hosted KVM
+        env:
+          SCENARIO: ${{ matrix.scenario }}
         run: |
           set -euo pipefail
-          (cd dist && sha256sum --strict -c velum-android-debug.apk.sha256)
+          if [[ "$SCENARIO" != signed-upgrade ]]; then
+            (cd dist && sha256sum --strict -c velum-android-debug.apk.sha256)
+          fi
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test -c /dev/kvm
           sudo apt-get -qy update
@@ -302,12 +322,12 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - uses: actions/setup-go@v5
-        if: matrix.scenario != 'scope' && matrix.scenario != 'subscription-ui'
+        if: matrix.scenario != 'scope' && matrix.scenario != 'subscription-ui' && matrix.scenario != 'signed-upgrade'
         with:
           go-version: '1.27.3'
           cache-dependency-path: daemon/go.sum
       - name: Build the pinned gateway for the offline guest
-        if: matrix.scenario != 'scope' && matrix.scenario != 'subscription-ui'
+        if: matrix.scenario != 'scope' && matrix.scenario != 'subscription-ui' && matrix.scenario != 'signed-upgrade'
         run: make core
       - name: Fetch and verify the pinned Xray bridge
         if: matrix.scenario == 'xhttp' || matrix.scenario == 'subscription-network'
@@ -347,7 +367,7 @@ jobs:
               Path('.velum-geo-source/geo'), all_catalog=True)
           PY
       - uses: actions/setup-java@v4
-        if: matrix.scenario == 'scope' || startsWith(matrix.scenario, 'subscription-')
+        if: matrix.scenario == 'scope' || matrix.scenario == 'signed-upgrade' || startsWith(matrix.scenario, 'subscription-')
         with:
           distribution: temurin
           java-version: '21'
@@ -360,7 +380,7 @@ jobs:
         run: |
           set -euo pipefail
           image='system-images;android-34;default;x86_64'
-          if [[ "$SCENARIO" == scope ]]; then
+          if [[ "$SCENARIO" == scope || "$SCENARIO" == signed-upgrade ]]; then
             sdkmanager --install emulator "$image" 'platforms;android-36' 'build-tools;36.0.0'
           else
             sdkmanager --install emulator "$image" 'ndk;28.2.13676358'
@@ -398,7 +418,7 @@ jobs:
           case "$SUITE" in
             subscription-ui) cases=(subscription-retry subscription-card subscription-batch) ;;
             subscription-network) cases=(subscription-live subscription-geo) ;;
-            wireguard|xhttp|vision|scope) cases=("$SUITE") ;;
+            wireguard|xhttp|vision|scope|signed-upgrade) cases=("$SUITE") ;;
             *) exit 2 ;;
           esac
           failed=0
