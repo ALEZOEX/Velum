@@ -160,6 +160,47 @@ class NetworkModeControl extends StatelessWidget {
               ),
             ),
             if (effective == 'proxy') ...[
+              if (client.changingLinuxConsole) ...[
+                const SizedBox(height: 12),
+                const LinearProgressIndicator(
+                  semanticsLabel: 'Меняем состояние локального прокси',
+                ),
+              ] else if (client.canStartLinuxConsole) ...[
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  key: const ValueKey('linux-console-start'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 48),
+                  ),
+                  onPressed: () => client.changeLinuxConsole(start: true),
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: const Text('Запустить без службы'),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Запустится только локальный процесс. Затем выберите сервер и нажмите кнопку подключения. Для игр и всего компьютера нужна служба TUN.',
+                  style: TextStyle(fontSize: 12, height: 1.4),
+                ),
+              ] else if (client.ownsLinuxConsole) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Локальный режим'),
+                    if (client.canStopLinuxConsole)
+                      TextButton.icon(
+                        key: const ValueKey('linux-console-stop'),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                        ),
+                        onPressed: () => client.changeLinuxConsole(start: false),
+                        icon: const Icon(Icons.stop_circle_outlined, size: 20),
+                        label: const Text('Остановить локальный режим'),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 10),
               Container(
                 padding:

@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import 'geo_file_match.dart';
 import 'imports.dart';
+import 'linux_console.dart';
 import 'linux_service.dart';
 import 'models.dart';
 import 'process_picker.dart';
@@ -141,7 +142,9 @@ class VelumClient extends ChangeNotifier {
     this.daemonRequest,
     this.proxyListenerProbe,
     LinuxServiceController? linuxServiceController,
+    LinuxConsole? linuxConsole,
   }) : androidVpn = false,
+       _linuxConsole = linuxConsole,
        _pickWireGuard = null,
        directory =
            directory ??
@@ -881,6 +884,10 @@ class VelumClient extends ChangeNotifier {
   final DaemonRequest? daemonRequest;
   final ProxyListenerProbe? proxyListenerProbe;
   final LinuxServiceController _linuxServiceController;
+  LinuxConsole? _linuxConsole;
+  bool _consoleChanging = false;
+  bool _serviceChanging = false;
+  bool get changingLinuxConsole => _consoleChanging;
   SystemProxyManager? proxyManager;
   SystemProxyStatus systemProxyStatus = SystemProxyStatus.disabled;
 
@@ -3606,7 +3613,9 @@ class VelumClient extends ChangeNotifier {
   }
 
   Future<void> refresh() {
-    if (_closing || busy || _polling) return Future<void>.value();
+    if (_closing || busy || _polling || _consoleChanging) {
+      return Future<void>.value();
+    }
     final work = _refresh();
     _refreshTasks.add(work);
     return work.whenComplete(() => _refreshTasks.remove(work));
@@ -4055,7 +4064,7 @@ class VelumClient extends ChangeNotifier {
     final original = settings;
     final snapshot = activeProfile;
     final originalExclusions = exclusions;
-    if (androidVpn && busy) return _connectionWork;
+    if (_consoleChanging || (androidVpn && busy)) return _connectionWork;
     _cancelCurrentCheck();
     final revision = ++_connectionRevision;
     _daemonRevision++;
@@ -4477,6 +4486,132 @@ class VelumClient extends ChangeNotifier {
   @protected
   Future<bool> hasLinuxSystemd() => Directory('/run/systemd/system').exists();
 
+  bool get ownsLinuxConsole => _linuxConsole?.active == true;
+
+  // An offline service can still be protecting a connection. Never start a
+  // fallback on its behalf, on another API address, or for a TUN profile.
+  bool get canStartLinuxConsole =>
+      _linuxDesktop &&
+      (_statusTimerStarted || daemonRequest != null) &&
+      !_serviceChanging &&
+      !ownsLinuxConsole &&
+      !_closing &&
+      !_disposed &&
+      !_consoleChanging &&
+      !_selecting &&
+      !protectionMayBeActive &&
+      state == 'offline' &&
+      !managedByService &&
+      settings['mode'] == 'proxy' &&
+      apiBase.toString() == 'http://127.0.0.1:27841/v1/' &&
+      (daemonRequest == null || _linuxConsole != null);
+
+  bool get canStopLinuxConsole =>
+      _linuxDesktop &&
+      ownsLinuxConsole &&
+      !_closing &&
+      !_disposed &&
+      !_consoleChanging &&
+      !_selecting &&
+      !protectionMayBeActive &&
+      serviceMode == 'console' &&
+      (state == 'disconnected' || state == 'error');
+
+  Future<void> changeLinuxConsole({required bool start}) {
+    if (_consoleChanging) return _connectionWork;
+    if (!(start ? canStartLinuxConsole : canStopLinuxConsole)) {
+      return Future<void>.value();
+    }
+    _consoleChanging = true;
+    final revision = ++_connectionRevision;
+    _daemonRevision++;
+    _connectionWork = _connectionWork.then((_) async {
+      try {
+        if (_closing || revision != _connectionRevision) return;
+        await _runCommand(() async {
+          if (start) {
+            if (state != 'offline' ||
+                settings['mode'] != 'proxy' ||
+                managedByService) {
+              return;
+            }
+            await _startBundledConsole();
+          } else {
+            final current = await _request('status');
+            if (_closing) return;
+            _apply(current);
+            if (current['serviceMode'] != 'console' ||
+                current['tunAllowed'] != false ||
+                current['connectionPending'] != false ||
+                !_consoleStopped(current)) {
+              throw const FormatException('Сначала отключите соединение.');
+            }
+            await _linuxConsole!.stop();
+            if (!_closing) _markOffline();
+          }
+        });
+      } finally {
+        _consoleChanging = false;
+        notifyListeners();
+      }
+    });
+    notifyListeners();
+    return _connectionWork;
+  }
+
+  Future<void> _startBundledConsole() async {
+    if (_token.isEmpty && daemonRequest == null) {
+      throw const FormatException(
+        'Не удалось подготовить доступ к локальному процессу. Проверьте права на папку Velum.',
+      );
+    }
+    final console = _linuxConsole ??= LinuxConsole();
+    await console.start(tokenFile: _tokenFile.absolute.path);
+    try {
+      if (_closing) {
+        await console.stop();
+        return;
+      }
+      final current = await _request('status');
+      if (_closing) {
+        await console.stop();
+        return;
+      }
+      if (!console.active ||
+          current['serviceMode'] != 'console' ||
+          current['tunAllowed'] != false ||
+          current['state'] != 'disconnected' ||
+          current['connectionPending'] != false) {
+        throw const FormatException('Не удалось подтвердить локальный режим.');
+      }
+      _apply(current);
+    } catch (_) {
+      await console.stop();
+      throw const FormatException(
+        'Локальный режим не подтверждён. Проверьте, не запущена ли другая служба Velum.',
+      );
+    }
+  }
+
+  Future<void> _changeLinuxService(Future<void> Function() action) async {
+    if (_consoleChanging || ownsLinuxConsole) {
+      throw const FormatException(
+        'Остановите локальный режим на главном экране перед запуском службы.',
+      );
+    }
+    if (_serviceChanging) {
+      throw const FormatException('Подождите завершения операции со службой.');
+    }
+    _serviceChanging = true;
+    notifyListeners();
+    try {
+      await action();
+    } finally {
+      _serviceChanging = false;
+      notifyListeners();
+    }
+  }
+
   Future<LinuxServiceState> checkLinuxServiceState() async {
     if (!Platform.isLinux) return LinuxServiceState.notInstalled;
     try {
@@ -4515,7 +4650,10 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  Future<void> startLinuxService({bool restart = false}) async {
+  Future<void> startLinuxService({bool restart = false}) =>
+      _changeLinuxService(() => _startLinuxService(restart));
+
+  Future<void> _startLinuxService(bool restart) async {
     if (!Platform.isLinux) {
       throw const FormatException('Действие доступно только на Linux.');
     }
@@ -4562,7 +4700,9 @@ class VelumClient extends ChangeNotifier {
     );
   }
 
-  Future<void> stopLinuxService() async {
+  Future<void> stopLinuxService() => _changeLinuxService(_stopLinuxService);
+
+  Future<void> _stopLinuxService() async {
     if (!Platform.isLinux) {
       throw const FormatException('Действие доступно только на Linux.');
     }
@@ -4578,7 +4718,10 @@ class VelumClient extends ChangeNotifier {
     await refresh();
   }
 
-  Future<void> uninstallLinuxService() async {
+  Future<void> uninstallLinuxService() =>
+      _changeLinuxService(_uninstallLinuxService);
+
+  Future<void> _uninstallLinuxService() async {
     if (!Platform.isLinux) {
       throw const FormatException('Действие доступно только на Linux.');
     }
@@ -4594,7 +4737,10 @@ class VelumClient extends ChangeNotifier {
     await refresh();
   }
 
-  Future<void> installLinuxService() async {
+  Future<void> installLinuxService() =>
+      _changeLinuxService(_installLinuxService);
+
+  Future<void> _installLinuxService() async {
     if (!Platform.isLinux) {
       throw const FormatException('Действие доступно только на Linux.');
     }
@@ -4717,6 +4863,22 @@ class VelumClient extends ChangeNotifier {
   Future<void> finishExit({bool force = false}) async {
     if (!force) await _verifyExitProxy();
     if (_exitDaemonFinished) return;
+    // Keep an idle owned process alive through a cancelled exit as well.
+    // Closing its private input ends only this process, even if a service
+    // has since replaced it on the public loopback port.
+    if (ownsLinuxConsole) {
+      try {
+        await _linuxConsole!.stop();
+      } catch (_) {
+        if (!force) {
+          throw const FormatException(
+            'Локальный процесс Velum не подтвердил завершение.',
+          );
+        }
+      }
+      _exitDaemonFinished = true;
+      return;
+    }
     if (!(_exitSnapshot?.protectionExpected ?? false) || managedByService) {
       _exitDaemonFinished = true;
       return;
@@ -4794,8 +4956,19 @@ class VelumClient extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    unawaited(shutdown());
+    unawaited(_disposeClient());
     super.dispose();
+  }
+
+  Future<void> _disposeClient() async {
+    await shutdown();
+    if (ownsLinuxConsole && !_exitDaemonFinished) {
+      // Flutter can tear down a view without invoking the window controller.
+      // Its async disposal has no dialog. Normal exit reports stop errors.
+      try {
+        await _linuxConsole!.stop();
+      } catch (_) {}
+    }
   }
 }
 
