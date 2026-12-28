@@ -6,7 +6,8 @@ inside a disposable unshare --map-root-user --mount --pid --fork --mount-proc
 --net environment with private tmpfs /tmp and /run. Supply fresh HOME,
 XDG_RUNTIME_DIR, VELUM_CONFIG_DIR and a synthetic VELUM_TOKEN_FILE on them.
 The caller owns isolation and teardown. No desktop or bus is reused.
-Requires Xvfb, GTK 3, dbus-daemon, AT-SPI and PyGObject.
+Requires Xvfb, GTK 3, dbus-daemon, AT-SPI and PyGObject. The subscription
+pass also needs xdotool for GTK's native chooser and a masked /dev/net/tun.
 """
 import argparse
 from contextlib import contextmanager
@@ -42,12 +43,19 @@ SOURCE = 'Atlas 001'
 PROVIDER = 'Boreal'
 FIRST = 'Boreal 001'
 SECOND = 'Boreal 002'
+APPLICATIONS = 'Приложения для этой подписки'
+CONSENT = 'Согласен на прямой выход в обход VPN. Он может раскрыть мой реальный IP.'
+PROBE = '/tmp/home/VelumProbe'
 LABELS = (XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST, SECOND,
           ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, DELETE, PROMPT, CONFIRM, NAME,
           'Отмена', 'Закрыть импорт', PASTE, 'Серверы', 'Подключить', 'Мои серверы', 'VLESS', 'TCP', 'TLS',
           'Ожидание ссылки', 'Не удалось распознать данные', 'Добавить провайдера',
           'HTTPS-подписка', 'Правила подписки', 'Принять правила', 'Геобаз готово',
-          'Загрузка геобаз', 'Повторить загрузку', 'VelumLab', 'North001', 'Подписки')
+          'Загрузка геобаз', 'Повторить загрузку', 'VelumLab', 'North001', 'Подписки',
+          'Настройки подписки', 'Локальный прокси', 'Весь трафик · TUN', 'Системный туннель TUN',
+          APPLICATIONS, 'Выбрать файл', 'Удалить подписку', 'Напрямую', 'Обход',
+          'Выбранные', 'Сохранить', 'Серверов к удалению', CONSENT, PROBE, 'Open File',
+          'Open', 'Cancel', 'VelumProbe', 'Location', 'Search', 'Home')
 
 
 class Failure(Exception):
@@ -286,29 +294,34 @@ def isolated_clipboard():
 def window(desktop, GLib, binary, diagnostic):
     with process(binary) as app:
         rows = []
+        latest = []
 
         def refresh():
-            nonlocal rows
+            nonlocal rows, latest
             while GLib.MainContext.default().iteration(False):
                 pass
             try:
                 rows = snapshot(desktop, app.pid)
-            except GLib.Error:
+                if rows:
+                    latest = rows
+            except GLib.Error as err:
+                if diagnostic:
+                    print('AT-SPI refresh interrupted', int(err.code), flush=True)
                 rows = []
             return rows
 
         def see(label, timeout=15):
             return wait(app, label, lambda: find(refresh(), label), timeout=timeout)
 
-        def press(label):
-            node, index = wait(app, label, lambda: find(refresh(), label, True))
+        def press(label, timeout=15):
+            node, index = wait(app, label, lambda: find(refresh(), label, True), timeout=timeout)
             require(node.do_action(index), 'failed action ' + label)
 
         try:
             yield app, refresh, see, press
         except Exception:
             if diagnostic:
-                diagnose(rows)
+                diagnose(latest)
             raise
 
 
@@ -380,14 +393,86 @@ def exercise(desktop, GLib, binary, diagnostic):
                 print('Selected ' + target + ' among 194 profiles', flush=True)
 
 
+def press_app_editor(app, refresh):
+    # GTK exposes the ListTile as "title\ncurrent policy". Only the first
+    # line identifies the tile. Neither a subtitle nor a partial title does.
+    def tile():
+        return find([(node, name.partition('\n')[0], actions)
+                     for node, name, actions in refresh()], APPLICATIONS, True)
+
+    node, index = wait(app, 'app policy editor', tile)
+    require(node.do_action(index), 'app policy editor action failed')
+
+
+def pick_probe(app, refresh):
+    # Only ever type into this GUI's own GTK dialog on the private Xvfb.
+    # The selected executable is not started.
+    require(os.environ.get('DISPLAY') == ':77' and os.getpid() == 1
+            and Path('/tmp/.X11-unix/X77').is_socket(),
+            'expected a private subscription display')
+
+    def x(*args, search=False):
+        result = subprocess.run(['/usr/bin/xdotool', *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=6, text=True)
+        if search and result.returncode == 1 and not result.stdout:
+            return None
+        require(result.returncode == 0, 'GTK picker command failed')
+        return result.stdout.strip()
+
+    win = wait(app, 'native GTK file chooser',
+               lambda: x('search', '--onlyvisible', '--all', '--pid', str(app.pid),
+                         '--name', '^Open File$', search=True))
+    require(win.isdecimal() and x('getwindowpid', win) == str(app.pid),
+            'non-unique or foreign GTK file chooser')
+    x('windowfocus', '--sync', win)
+    wait(app, 'GTK chooser buttons', lambda: find(refresh(), 'Open File'))
+    require(x('getwindowfocus') == win, 'native GTK chooser lost focus')
+    x('key', 'ctrl+l')
+    from gi.repository import Atspi
+
+    def location():
+        for node, _, _ in refresh():
+            if (node.get_editable_text_iface() is not None
+                    and node.get_state_set().contains(Atspi.StateType.FOCUSED)):
+                return node
+        return None
+
+    editor = wait(app, 'GTK location entry', location)
+    require(editor.set_text_contents(PROBE) and Atspi.Text.get_text(editor, 0, -1) == PROBE,
+            'GTK picker did not accept exact probe path')
+    require(x('getwindowfocus') == win, 'native GTK chooser lost focus')
+
+    def open_button():
+        target = find(refresh(), 'Open', True)
+        if target and target[0].get_state_set().contains(Atspi.StateType.SENSITIVE):
+            return target
+        return None
+
+    button, idx = wait(app, 'enabled native Open', open_button)
+    require(Atspi.Text.get_text(editor, 0, -1) == PROBE and button.do_action(idx),
+            'GTK picker failed to open probe')
+
+
+def app_mode(path, mode):
+    sub, = json.loads(path.read_bytes())['subscriptions']
+    if mode == 'provider':
+        return 'sourceApps' not in sub
+    return sub.get('sourceApps') == dict(mode=mode, processes=[PROBE])
+
+
 def subscription(desktop, GLib, binary, diagnostic, catalog):
     """Run the actual console daemon and release GUI without enabling TUN."""
     lab = runpy.run_path(str(LIBRARY.with_name('linux-desktop-https.py')))
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
     matches = lab['LAB']['matches']
     url = lab['URL']
-    with lab['peers'](catalog) as geo, process(binary.parent / 'bin' / 'velumd',
-                                       '--token-file', os.environ['VELUM_TOKEN_FILE']) as daemon:
+    require(not Path('/dev/net/tun').exists(), 'desktop UI test requires a masked TUN device')
+    with open(PROBE, 'xb') as file:
+        file.write(Path('/usr/bin/true').read_bytes())
+    Path(PROBE).chmod(0o700)
+    with lab['peers'](catalog) as geo, process(
+            binary.parent / 'bin' / 'velumd', '--tun',
+            '--token-file', os.environ['VELUM_TOKEN_FILE']) as daemon:
         wait(daemon, 'console daemon', lab['idle'])
         require(lab['inventory'](False), 'unexpected preinstalled Geo data')
         print('Fresh Geo catalog, console daemon idle', flush=True)
@@ -427,7 +512,67 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
             see('North001')
             require(matches(config, url, approved=True) and lab['inventory'](True)
                     and lab['idle'](), 'unexpected state after restart')
-        print('Verified RU, Epic Games, explicit approval and GUI restart, VPN off', flush=True)
+            print('Verified RU, Epic Games, explicit approval and GUI restart, VPN off', flush=True)
+            press('Локальный прокси')
+            press('Весь трафик · TUN')
+            see('Системный туннель TUN')
+            require(lab['idle'](), 'mode selection connected VPN')
+            print('Selected TUN without connecting', flush=True)
+            press('Настройки подписки', timeout=35)
+            see('Ссылка подписки')
+            print('Subscription settings opened on Home', flush=True)
+            see('Приложения для этой подписки')
+            press_app_editor(app, refresh)
+            press('Напрямую')
+            press('Выбрать файл')
+            pick_probe(app, refresh)
+            see(PROBE)
+            see(CONSENT)
+            require(app_mode(config, 'provider') and not find(refresh(), 'Сохранить', True),
+                    'direct policy ready before explicit consent')
+            press(CONSENT)
+            press('Сохранить')
+            wait(app, 'save direct app', lambda: app_mode(config, 'direct'))
+            require(matches(config, url, approved=True) and lab['idle'](),
+                    'saving an app replaced the approved policy or connected VPN')
+            print('Saved direct app via native GTK picker after consent', flush=True)
+        with window(desktop, GLib, binary, diagnostic) as (app, refresh, see, press):
+            see('North001')
+            require(matches(config, url, approved=True) and app_mode(config, 'direct')
+                    and lab['idle'](), 'unexpected policy after second restart')
+            press('Настройки подписки')
+            press_app_editor(app, refresh)
+            see(PROBE)
+            press('Выбранные')
+            see('выбранные приложения идут через VPN, остальной TCP и UDP — напрямую.')
+            see(CONSENT)
+            require(app_mode(config, 'direct') and not find(refresh(), 'Сохранить', True),
+                    'selected-only policy reused direct consent')
+            press(CONSENT)
+            press('Сохранить')
+            wait(app, 'save selected-only app', lambda: app_mode(config, 'only'))
+            require(matches(config, url, approved=True) and lab['idle'](),
+                    'selected-only changed provider approval or connected VPN')
+            print('Verified explicit consent for selected-only mode', flush=True)
+            press('Настройки подписки')
+            press_app_editor(app, refresh)
+            see(PROBE)
+            press('Обход')
+            press('Сохранить')
+            wait(app, 'return to provider rules', lambda: app_mode(config, 'provider'))
+            require(matches(config, url, approved=True), 'reset lost the approved policy')
+            print('Verified direct app after restart and restored provider policy', flush=True)
+            for confirm in (False, True):
+                press('Настройки подписки')
+                press('Удалить подписку')
+                see(f'Серверов к удалению · {len(lab["LAB"]["LINKS"])}')
+                press(CONFIRM if confirm else 'Отмена')
+                if not confirm:
+                    see('North001')
+                    require(matches(config, url, approved=True), 'cancel removed subscription')
+            wait(app, 'delete subscription', lambda: stored(config, False))
+            require(lab['inventory'](True) and lab['idle'](), 'unexpected state after deletion')
+            print('Verified cancellation and single-action subscription removal, VPN off', flush=True)
 
 
 def main():

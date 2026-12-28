@@ -133,6 +133,53 @@ class DesktopUITest(unittest.TestCase):
             ui.find(rows * 2, ui.SAVE, True)
         button.do_action.assert_not_called()
 
+    def test_application_editor_requires_exact_unique_title(self):
+        app, node = Mock(), Mock()
+        app.poll.return_value = None
+        rows = [(node, f'Other\n{ui.APPLICATIONS}', ['tap']),
+                (node, ui.APPLICATIONS + '?', ['tap']),
+                (node, ui.APPLICATIONS + '\nОбход · по одобренным правилам', ['focus', 'tap'])]
+        ui.press_app_editor(app, lambda: rows)
+        node.do_action.assert_called_once_with(1)
+        with self.assertRaises(ui.Failure):
+            ui.press_app_editor(app, lambda: rows + rows)
+        node.do_action.assert_called_once()
+
+    @patch.object(ui.subprocess, 'run')
+    def test_native_chooser_refuses_host_or_ambiguous_window(self, run):
+        with patch.dict(ui.os.environ, DISPLAY=':0'), self.assertRaises(ui.Failure):
+            ui.pick_probe(Mock(), Mock())
+        run.assert_not_called()
+        app = Mock(pid=19)
+        app.poll.return_value = None
+        with patch.dict(ui.os.environ, DISPLAY=':77'), patch.object(ui.os, 'getpid', return_value=1), \
+                patch.object(Path, 'is_socket', return_value=True):
+            run.return_value = Mock(returncode=0, stdout='120\n122\n')
+            with self.assertRaises(ui.Failure):
+                ui.pick_probe(app, Mock())
+            self.assertEqual(run.call_count, 1)
+            run.reset_mock()
+            run.side_effect = [Mock(returncode=0, stdout=value) for value in ('120', '234')]
+            with self.assertRaises(ui.Failure):
+                ui.pick_probe(app, Mock())
+            self.assertEqual([call.args[0][1] for call in run.call_args_list], ['search', 'getwindowpid'])
+
+    def test_saved_application_policy_has_exact_local_scope(self):
+        path = self.root / 'profiles.json'
+
+        def save(data):
+            path.write_text(json.dumps({'subscriptions': [data]}))
+
+        save({})
+        self.assertTrue(ui.app_mode(path, 'provider'))
+        self.assertFalse(ui.app_mode(path, 'direct'))
+        save({'sourceApps': dict(mode='direct', processes=[ui.PROBE])})
+        self.assertTrue(ui.app_mode(path, 'direct'))
+        self.assertFalse(ui.app_mode(path, 'provider'))
+        self.assertFalse(ui.app_mode(path, 'only'))
+        save({'sourceApps': dict(mode='direct', processes=[ui.PROBE, '/usr/bin/other'])})
+        self.assertFalse(ui.app_mode(path, 'direct'))
+
     def test_diagnostic_never_echoes_arbitrary_text_or_action(self):
         node = Mock()
         node.get_role.return_value.value_nick = 'button'

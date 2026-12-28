@@ -26,6 +26,7 @@ class DesktopArchiveTest(unittest.TestCase):
         self.assertIn('path: dist', job)
         self.assertIn('persist-credentials: false', job)
         self.assertIn(' libgles2', job)
+        self.assertIn(' xdotool ', job)
         self.assertIn('repository: MetaCubeX/meta-rules-dat', job)
         self.assertIn('ref: ${{ steps.catalog.outputs.revision }}', job)
         self.assertIn('sparse-checkout-cone-mode: false', job)
@@ -53,6 +54,8 @@ class DesktopArchiveTest(unittest.TestCase):
         for guard in ('test "$$" = 1', 'test "$HOST_NET" !=', 'test "$HOST_MNT" !=',
                       'mount --make-rprivate /', 'tmpfs /run', 'tmpfs /tmp'):
             self.assertIn(guard, setup)
+        self.assertLess(setup.index('mount --make-rprivate /'), setup.index('tmpfs /dev/net'))
+        self.assertLess(setup.index('tmpfs /dev/net'), setup.index('test ! -e /dev/net/tun'))
         self.assertIn('test-linux-desktop-ui.py --bundle /tmp/bundle', launch)
         self.assertIn('subscription) set -- --subscription-catalog "$PWD/.velum-geo-source/geo"', launch)
         self.assertIn('local) set -- ;;', launch)
