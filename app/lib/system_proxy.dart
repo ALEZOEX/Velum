@@ -349,6 +349,10 @@ abstract class SystemProxyManager {
     return _same(current, _config(session['applied']));
   }
 
+  // Older journals could retain 'active' during a multi-field update.
+  bool _active(Map<String, dynamic> session) =>
+      session['phase'] == 'active' && session['pending'] == null;
+
   Future<SystemProxyStatus> getStatus(String host, int port) async {
     if (!isSupported) return SystemProxyStatus.unsupported;
     try {
@@ -357,8 +361,7 @@ abstract class SystemProxyManager {
       if (session != null && !_owned(session, current)) {
         return SystemProxyStatus.conflict;
       }
-      if (_operationFailed ||
-          (session != null && session['phase'] != 'active')) {
+      if (_operationFailed || (session != null && !_active(session))) {
         return SystemProxyStatus.error;
       }
       if (!current.enabled) return SystemProxyStatus.disabled;
@@ -452,13 +455,16 @@ abstract class SystemProxyManager {
         'id':
             '${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32)}',
         'original': current.toJson(),
-        'applied': current.toJson(),
-        'phase': 'applying',
       };
-      await _saveSession(session);
     } else if (!_owned(session, current)) {
       throw const SystemProxyConflictException();
     }
+    // Mark reconfiguration before the first OS write, including crashes
+    // between fields. A retry may find all fields already at their targets.
+    session['phase'] = 'applying';
+    session['applied'] = current.toJson();
+    session.remove('pending');
+    await _saveSession(session);
     _operationFailed = false;
     try {
       await applyPlatformProxy(host: host, port: port, exceptions: exceptions);
@@ -512,7 +518,7 @@ abstract class SystemProxyManager {
     final session = (await _session())!;
     final current = await readCurrentConfig();
     if (!_owned(session, current)) throw const SystemProxyConflictException();
-    if (session['phase'] == 'active' &&
+    if (_active(session) &&
         isVpnRunning &&
         userWantsProxy &&
         isProxyInboundActive) {

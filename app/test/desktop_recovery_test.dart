@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +54,11 @@ void main() {
       expect(os.fields['httpProxy'], 'http://$host:2081');
       expect(os.fields['httpsProxy'], 'http://$host:2080');
       os.failKey = null;
+      final journal = jsonDecode(await manager.backupFile.readAsString()) as Map;
+      expect(journal['phase'], 'applying');
+      // Prior versions kept 'active' even with an unfinished OS write.
+      journal['phase'] = 'active';
+      await manager.backupFile.writeAsString(jsonEncode(journal));
       final restarted = os.manager(directory);
       final status = await restarted.getStatus(host, 2081);
       final recovered = await restarted.recoverIfOrphaned(
@@ -70,7 +76,7 @@ void main() {
     skip: !Platform.isLinux,
   );
 
-  test('console exit cancels a retry after the core dies during cleanup', () async {
+  test('console exit cancels a retry after a core crash', () async {
     final daemon = ControlledDaemon()..serviceMode = 'console';
     final client = VelumClient(
       directory: directory,
@@ -87,6 +93,28 @@ void main() {
       await client.finishExit();
       expect(daemon.disconnects, 1);
       expect(daemon.state, 'disconnected');
+    } finally {
+      await client.shutdown();
+      client.dispose();
+    }
+  });
+
+  test('console exit requires confirmation that retries stopped', () async {
+    final daemon = ControlledDaemon()..serviceMode = 'console';
+    final client = VelumClient(
+      directory: directory,
+      daemonRequest: (path, body) async {
+        final response = await daemon.request(path, body);
+        return {...response, 'connectionPending': daemon.disconnects == 1};
+      },
+    );
+    try {
+      await client.refresh();
+      await client.prepareForExit();
+      await expectLater(client.finishExit(), throwsFormatException);
+      expect(daemon.state, 'disconnected');
+      await client.finishExit();
+      expect(daemon.disconnects, 2);
     } finally {
       await client.shutdown();
       client.dispose();
