@@ -109,6 +109,12 @@ def config(relay, keys, ports, *, owner_lab=False, selected=False):
 
 
 def check_owners(core, child, lab, proto, source, origin, *, direct=False):
+    expected = 'direct' if direct else 'wireguard'
+    require(observed_path(core, child, lab, proto, source, origin) == expected,
+            f'Unexpected socket owner on {expected} {proto} path')
+
+
+def observed_path(core, child, lab, proto, source, origin):
     # Check live Popen handles on both sides of the OS query. Require both
     # endpoints of the outer path. At the same loopback witness, only the
     # local core may deliver direct traffic and only the peer may deliver WG.
@@ -138,10 +144,11 @@ def check_owners(core, child, lab, proto, source, origin, *, direct=False):
     require(len(processes) == 2 and {p['pid'] for p in processes} == {child.pid, lab.server.pid}
             and all(p['parent'] == os.getpid() and Path(p['path']) == core for p in processes),
             'Unexpected core image or parent process')
-    expected = child.pid if direct else lab.server.pid
+    owners = set(state['source'])
     require(state['listeners'] == [] and set(state['client']) == {child.pid}
-            and set(state['server']) == {lab.server.pid} and set(state['source']) == {expected},
-            f'Unexpected listener or socket owner on {"direct" if direct else "WireGuard"} {proto} path')
+            and set(state['server']) == {lab.server.pid} and owners in ({child.pid}, {lab.server.pid}),
+            f'Unexpected listener or socket owner on {proto} path')
+    return 'direct' if owners == {child.pid} else 'wireguard'
 
 
 def check_sender(proto, link, port, image, sender=None):
@@ -267,6 +274,95 @@ def exchange(core, child, lab, index, link, proto, origin, *, owner_lab=False):
         return receipt
 
 
+# As with DIRECT_CLIENT, pythonw.exe reports the result via its exit code.
+# A bind or interface failure is inconclusive, never evidence of a route.
+REUSE_CLIENT = f"""
+import socket, struct, sys
+index, local, target, port, mode, request, reply = sys.argv[1:]
+ipv6 = ':' in local
+source = (local, int(port))
+peer = (target, {runtime.TEST_PORT})
+with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM) as client:
+    client.settimeout(75)
+    try:
+        client.setsockopt(socket.IPPROTO_IPV6 if ipv6 else socket.IPPROTO_IP, 31,
+                          struct.pack('=I' if ipv6 else '!I', int(index)))
+        client.bind(source)
+    except OSError:
+        sys.exit(4)
+    payload = bytes.fromhex(request)
+    if mode == 'connected':
+        client.connect(peer)
+        sent = client.send(payload)
+    else:
+        sent = client.sendto(payload, peer)
+    if sent != len(payload):
+        sys.exit(2)
+    data, address = client.recvfrom(1024)
+    if data != bytes.fromhex(reply) or address[:2] != peer or client.getsockname()[:2] != source:
+        sys.exit(3)
+    sys.exit(0)
+"""
+
+
+def reuse_step(core, child, lab, index, link, origin, image, port, mode):
+    request, reply = secrets.token_bytes(64), secrets.token_bytes(64)
+    args = [image, '-IB', '-c', REUSE_CLIENT, str(index), *link, str(port), mode, request.hex(), reply.hex()]
+    sent, received = lab.data_sent, lab.data_received
+    with subprocess.Popen(args, cwd=core.parent) as sender:
+        try:
+            try:
+                data, source = origin.recvfrom(1024)
+            except TimeoutError as error:
+                status = sender.poll()
+                if status == 4:
+                    raise RuntimeError('Cannot pin Wintun or bind the requested UDP port') from error
+                raise RuntimeError(f'No UDP challenge (exit={status})') from error
+            require(data == request, 'Stale or unexpected UDP challenge')
+            check_sender('udp', link, port, image, sender)
+            path = observed_path(core, child, lab, 'udp', source, origin)
+            require(origin.sendto(reply, source) == len(reply), 'Short UDP reply')
+            require(sender.wait(timeout=wg.TIMEOUT) == 0, 'UDP sender rejected reply, peer or local endpoint')
+            if path == 'wireguard':
+                require(lab.initiation and lab.response and lab.data_sent > sent and lab.data_received > received,
+                        'Missing bidirectional WireGuard data for UDP reuse')
+            return path
+        finally:
+            if sender.poll() is None:
+                sender.kill()
+                sender.wait(timeout=10)
+
+
+def reuse_series(core, child, lab, index, link, origin, selected):
+    require(core.name == LAB_IMAGE and link in LINKS, 'UDP reuse requires the owner lab')
+    # Separate tuples between modes, policies and families. Wait for exit
+    # before rebinding. Never request SO_REUSEADDR or retry with a new port.
+    base = 19100 + 4 * LINKS.index(link) + 2 * int(selected)
+    order = ('python.exe', 'pythonw.exe') if selected else ('pythonw.exe', 'python.exe')
+    results = []
+    for port, mode in enumerate(('connected', 'sendto'), base):
+        for step, image in enumerate((*order, order[0]), 1):
+            label = f'UDP reuse {link[0]}:{port} {mode} step {step} {image}'
+            expected = 'direct' if image == 'pythonw.exe' else 'wireguard'
+            try:
+                path = reuse_step(core, child, lab, index, link, origin,
+                                  Path(sys.executable).with_name(image), port, mode)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+                raise RuntimeError(f'{label}: {error}') from error
+            print(f'{label}: verified reply, expected {expected}, observed {path}', flush=True)
+            results.append(dict(mode=mode, port=port, step=step, image=image, expected=expected, observed=path))
+    return results
+
+
+def validate_reuse(flows):
+    # Finish both policies and restore the VM even on a stale routing decision.
+    groups = [flow.get('udp_reuse', []) for flow in flows if flow['flow'] in ('udp4', 'udp6')]
+    require(len(groups) == 4 and all(len(group) == 6 for group in groups),
+            'Incomplete Windows UDP port reuse checks')
+    failures = [row for group in groups for row in group if row['expected'] != row['observed']]
+    require(not failures, f'Windows UDP port reuse routed to the wrong application path: {failures}')
+
+
 def check_owner_vm():
     # runtime.check_vm deliberately accepts only push workflows. Keep its
     # release gate intact and require the dedicated manual job here.
@@ -350,6 +446,8 @@ def exercise(core, directory, before, *, owner_lab=False, selected=False):
                     receipts.append(exchange(core, child, lab, index, link, proto, origin, owner_lab=owner_lab))
                     if selected and proto == 'tcp':
                         receipts[-1]['rejected_port'] = BLOCKED_PORT
+                    if owner_lab and proto == 'udp' and os.getenv('VELUM_OWNER_UDP_REUSE') == 'true':
+                        receipts[-1]['udp_reuse'] = reuse_series(core, child, lab, index, link, origin, selected)
                     active = runtime.snapshot()
                     require(runtime.check_active(before, active, dual=True) == index and f'{index}|2|' in active['dns']
                             and child.poll() is None and lab.server.poll() is None and not lab.failed,
@@ -397,6 +495,8 @@ def run(*, owner_lab=False):
             runtime.wait_for_baseline(before)
         finally:
             check_host(owner_lab=owner_lab)
+    if owner_lab and os.getenv('VELUM_OWNER_UDP_REUSE') == 'true':
+        validate_reuse(receipts + selected)
     result = {'commit': os.environ['GITHUB_SHA'], 'run': os.environ['GITHUB_RUN_ID'],
               'attempt': os.environ['GITHUB_RUN_ATTEMPT'], 'core_sha256': digest,
               'scope': f'{scope}, gVisor Wintun on-link only, loopback WireGuard relay, no velumd',
