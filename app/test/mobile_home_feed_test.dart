@@ -205,6 +205,49 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('Sensitive titles are hidden before and after switching', (
+    t,
+  ) async {
+    final client = _Client(first: 3);
+    final secrets = [
+      'https://feed.invalid/private-one',
+      'Private key = private-two',
+      '11111111-1111-4111-8111-111111111111',
+    ];
+    for (final (i, label) in secrets.indexed) {
+      client.profiles[i] = client.profiles[i].copyWith(name: label);
+    }
+    await mount(t, client);
+    void verifyLabels() {
+      for (final label in secrets) {
+        expect(find.textContaining(label), findsNothing);
+        expect(
+          find.bySemanticsLabel(RegExp(RegExp.escape(label))),
+          findsNothing,
+        );
+      }
+      expect(
+        find.descendant(of: selected, matching: find.text('VLESS')),
+        findsOneWidget,
+      );
+    }
+
+    verifyLabels();
+    final next = find.byKey(ObjectKey(client.profiles[1]));
+    expect(
+      find.descendant(of: next, matching: find.text('№2 · VLESS')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: next, matching: find.text('SNI · front-1.invalid')),
+      findsOneWidget,
+    );
+    await tap(t, next);
+    expect(client.choices, [1]);
+    verifyLabels();
+    expect(client.profiles.map((row) => row.name), secrets);
+  });
+
   testWidgets('Home returns to the power control on VPN tab retap', (t) async {
     final client = _Client();
     await mount(t, client);

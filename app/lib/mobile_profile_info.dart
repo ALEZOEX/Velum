@@ -93,7 +93,11 @@ bool _containsCredential(Uri uri, String value) {
   );
 }
 
-String mobileProfileTitle(Profile profile) =>
+// Profile instances are immutable. Never retain a decoded URI or a raw
+// credential in the display cache. A rename or refresh replaces the key.
+final _displayTitles = Expando<String>();
+
+String mobileProfileTitle(Profile profile) => _displayTitles[profile] ??=
     _displayTitle(Uri.parse(profile.uri), profile.name);
 
 // Search and details already have a parsed URI. Keep it local to each call.

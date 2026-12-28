@@ -5,7 +5,6 @@ import 'client.dart';
 import 'mobile_probes.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_source_labels.dart';
-import 'subscription_agent.dart';
 
 /// One scrollable feed below the VPN control. Rows are built only as they
 /// approach the viewport. The selected profile already has its own tile.
@@ -173,9 +172,8 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
     Widget server(_Group group, int offset) {
       final index = group[offset];
       final row = profiles[index];
-      final title = sensitiveSubscriptionText(row.name)
-          ? row.protocol
-          : row.name;
+      final title = mobileProfileTitle(row);
+      final ambiguous = duplicates.containsKey(row) || title != row.name;
       final ordinal = '№${index + 1} · $title';
       final last = offset == group.size - 1;
       final latency = MobileProbes.lastLabel(widget.client, row);
@@ -202,18 +200,29 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
             semanticLabel: row.favorite ? 'В избранном' : null,
           ),
           title: Text(
-            duplicates.containsKey(row) ? ordinal : title,
+            ambiguous ? ordinal : title,
             semanticsLabel: ordinal,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.titleSmall,
           ),
-          subtitle: Text(
-            [mobileTransport(row), ?latency].join(' · '),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
-          ),
+          subtitle: ambiguous
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MobileProfileInfo(profile: row),
+                    if (latency != null) Text(latency),
+                  ],
+                )
+              : Text(
+                  [mobileTransport(row), ?latency].join(' · '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
         ),
       );
     }

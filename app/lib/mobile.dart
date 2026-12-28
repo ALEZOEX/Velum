@@ -763,7 +763,7 @@ class _ConnectionState extends State<_Connection> {
                         ? null
                         : ArenaGlyph('Server', size: 22, color: colors.primary),
                     title: Text(
-                      profile.name,
+                      mobileProfileTitle(profile),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium
