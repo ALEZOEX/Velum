@@ -403,8 +403,11 @@ void main() {
       addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
       await t.pumpWidget(MobileApp(client: client));
       await t.pumpAndSettle();
+      expect(find.bySemanticsLabel('Обновить'), findsOneWidget);
       for (final label in ['Пинг', 'Автоподбор', 'Обновить']) {
-        final button = find.widgetWithText(TextButton, label);
+        final button = label == 'Обновить'
+            ? find.byKey(const ValueKey('home-refresh-a'))
+            : find.widgetWithText(TextButton, label);
         if (size.width == 320 || size.width > size.height) {
           await t.ensureVisible(button);
           await t.pumpAndSettle();
@@ -775,7 +778,7 @@ void main() {
       addTearDown(t.view.reset);
       await t.pumpWidget(MobileApp(client: client));
       await t.pumpAndSettle();
-      await t.tap(find.text('Обновить'));
+      await t.tap(find.byKey(const ValueKey('home-refresh-a')));
       await t.pumpAndSettle();
       expect(client.updates, ['a']);
       expect(
@@ -783,7 +786,7 @@ void main() {
         findsOneWidget,
       );
       client.failure = 'Обновление получило меньше серверов (1 вместо 2). Проверьте ответ подписки.';
-      await t.tap(find.text('Обновить'));
+      await t.tap(find.byKey(const ValueKey('home-refresh-a')));
       await t.pumpAndSettle();
       expect(
         find.textContaining('Ответ отклонён · 1 вместо 2'),
@@ -792,7 +795,7 @@ void main() {
       const limit =
           'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.';
       client.failure = limit;
-      await t.tap(find.text('Обновить'));
+      await t.tap(find.byKey(const ValueKey('home-refresh-a')));
       await t.pumpAndSettle();
       expect(find.text(limit), findsOneWidget);
       for (final failure in [
@@ -800,7 +803,7 @@ void main() {
         '$limit https://feed.invalid/private-a',
       ]) {
         client.failure = failure;
-        await t.tap(find.text('Обновить'));
+        await t.tap(find.byKey(const ValueKey('home-refresh-a')));
         await t.pumpAndSettle();
         expect(find.textContaining('private-a'), findsNothing);
         expect(find.text('Не удалось обновить подписку'), findsOneWidget);

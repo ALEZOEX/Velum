@@ -25,7 +25,7 @@ class MobileHomeServers extends StatefulWidget {
   });
 
   final VelumClient client;
-  final Widget selectedTile;
+  final Widget? selectedTile;
   final Widget toolbar;
   final Widget footer;
   final MobileSourceCommands commands;
@@ -263,18 +263,16 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
                     : null,
                 child: Column(
                   children: [
-                    Ink(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          left: BorderSide(color: colors.primary, width: 4),
+                    if (widget.selectedTile case final tile?)
+                      Ink(
+                        decoration: BoxDecoration(
+                          border: Border(
+                            left: BorderSide(color: colors.primary, width: 4),
+                          ),
+                          color: colors.primary.withValues(alpha: .115),
                         ),
-                        color: colors.primary.withValues(alpha: .115),
+                        child: Semantics(selected: true, child: tile),
                       ),
-                      child: Semantics(
-                        selected: true,
-                        child: widget.selectedTile,
-                      ),
-                    ),
                     widget.footer,
                   ],
                 ),

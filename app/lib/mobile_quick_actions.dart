@@ -733,7 +733,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          if (!compact && canMeasure && providerAuto)
+          if (canMeasure && providerAuto)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(

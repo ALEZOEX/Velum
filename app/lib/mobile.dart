@@ -901,6 +901,19 @@ class _ConnectionState extends State<_Connection> {
         builder: (context, box) {
           final split =
               box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
+          // A tall source header can push the current server below the
+          // navigation bar. Keep the picker beside the power control on a
+          // tablet and immediately below it on narrow, large-text phones.
+          final liftSelection =
+              feed &&
+              (split ||
+                  box.maxWidth < 360 ||
+                  MediaQuery.textScalerOf(context).scale(14) > 18);
+          final summary = liftSelection
+              ? MobileCard(
+                  child: Semantics(selected: true, child: selectedTile),
+                )
+              : details;
           final compact =
               !split &&
               box.maxWidth >= 300 &&
@@ -947,7 +960,7 @@ class _ConnectionState extends State<_Connection> {
                       children: [
                         Expanded(flex: 4, child: control),
                         const SizedBox(width: 24),
-                        Expanded(flex: 5, child: details),
+                        Expanded(flex: 5, child: summary),
                       ],
                     )
                   : Column(
@@ -963,7 +976,7 @@ class _ConnectionState extends State<_Connection> {
                               ? 12
                               : 24,
                         ),
-                        details,
+                        summary,
                       ],
                     ),
             ),
@@ -978,7 +991,7 @@ class _ConnectionState extends State<_Connection> {
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                 sliver: MobileHomeServers(
                   client: client,
-                  selectedTile: selectedTile,
+                  selectedTile: liftSelection ? null : selectedTile,
                   toolbar: actions,
                   commands: commands,
                   footer: Column(children: [routing, ...telemetry]),
