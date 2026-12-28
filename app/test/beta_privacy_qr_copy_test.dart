@@ -49,7 +49,17 @@ void main() {
     expect(find.byType(TextFormField, skipOffstage: false), findsNothing);
     expect(find.text('draft.invalid', skipOffstage: false), findsNothing);
     expect(find.text('Личная копия скрыта.'), findsOneWidget);
-    await t.tap(find.text('Закрыть'));
+    await t.tap(find.text('Показать'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<TextFormField>(find.byType(TextFormField).last).initialValue,
+      'draft.invalid',
+    );
+    save();
+    await t.pumpAndSettle();
+    expect(find.text('Сохранить копию'), findsOneWidget);
+    expect(calls, isEmpty);
+    await t.tap(find.text('Отмена'));
     await t.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     await dialog;
