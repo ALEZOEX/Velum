@@ -54,7 +54,13 @@ func New(dir string) (*Store, error) {
 	if err != nil || !base.IsDir() || !private(base) {
 		return nil, ErrCache
 	}
-	return &Store{dir: dir, base: base, client: downloadClient()}, nil
+	store := &Store{dir: dir, base: base, client: downloadClient()}
+	// Windows Lstat may defer resolving the directory ID until SameFile.
+	// Resolve it now so a replacement before the first read is detected.
+	if !store.safeDir() {
+		return nil, ErrCache
+	}
+	return store, nil
 }
 
 func (s *Store) safeDir() bool {
