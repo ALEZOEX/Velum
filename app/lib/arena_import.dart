@@ -421,11 +421,13 @@ class _ArenaImportState extends State<ArenaImport> {
       final sub = subId == null
           ? null
           : client.subscriptions.where((s) => s.id == subId).firstOrNull;
+      final closing = mobile ? ModalRoute.of(context) : null;
+      final messenger = ScaffoldMessenger.of(context);
+      SnackBar? notice;
       if ((mobile || remote) && summary.isNotEmpty) {
         final discovery = mobile && sub != null
             ? client.discoveryMessage(sub)
             : null;
-        final messenger = ScaffoldMessenger.of(context);
         final open =
             mobile &&
                 sub != null &&
@@ -518,21 +520,24 @@ class _ArenaImportState extends State<ArenaImport> {
         // A partial import requires reading both the counts and the reason
         // before deciding whether to compare. Let the user dismiss it early.
         final partial = discovery != null && sub != null && !sub.fullXray;
-        messenger
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: feedback,
-              showCloseIcon: partial,
-              duration: Duration(
-                seconds: partial
-                    ? 18
-                    : (discovery == null && open == null ? 4 : 10),
-              ),
-            ),
-          );
+        notice = SnackBar(
+          content: feedback,
+          showCloseIcon: partial,
+          duration: Duration(
+            seconds: partial ? 18 : (discovery == null && open == null ? 4 : 10),
+          ),
+        );
       }
       nav.pop();
+      // Announce the result only once Android can see the underlying screen.
+      // Navigator.pop starts the animation but leaves the dialog barrier up.
+      if (closing != null) await closing.completed;
+      if (!nav.mounted || !messenger.mounted) return;
+      if (notice != null) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(notice);
+      }
       if (sub != null &&
           sub.suggestedRouting != null &&
           sub.approvedRouting == null &&
