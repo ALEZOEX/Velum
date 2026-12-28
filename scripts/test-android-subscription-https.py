@@ -129,6 +129,25 @@ def agent_field():
     return fields[0]
 
 
+def submit_once():
+    # IME dismissal and the scroll gesture can move the action while ADB
+    # obtains the hierarchy. Require a stable centre, never repeat a submission.
+    previous = None
+    for nodes in X['app_screens']():
+        actions = [node for node in nodes if LAB['label'](node) == 'Добавить провайдера']
+        require(len(actions) <= 1, 'Ambiguous provider import button')
+        if not actions or actions[0].get('clickable') != 'true':
+            previous = None
+            continue
+        node = actions[0]
+        centre = LAB['control_center'](node)
+        if previous == centre:
+            tap(node)
+            return
+        previous = centre
+    raise LAB['Failure']('No stable enabled provider import button')
+
+
 def submit_url(custom_agent=False, *, full_xray=False, first=FIRST, second_source=False):
     # After the first import the selected profile replaces the empty-state CTA.
     context = (first, 'Подключить VPN') if second_source else ('Добавить сервер',)
@@ -154,7 +173,7 @@ def submit_url(custom_agent=False, *, full_xray=False, first=FIRST, second_sourc
         require(agent_field().get('focused') == 'true', 'User-Agent input has no focus')
         shell(f'input text {CUSTOM_AGENT}')
         hide_keyboard()
-    tap(ui('Добавить провайдера', unique=True))
+    submit_once()
 
 
 def import_url(custom_agent=False, *, full_xray=False, first=FIRST, review_rules=False,

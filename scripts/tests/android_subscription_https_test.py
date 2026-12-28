@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
+import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -18,6 +19,25 @@ Failure = lab.LAB['Failure']
 
 
 class HttpsTests(unittest.TestCase):
+    def test_submit_once_after_two_stable_frames(self):
+        def action(y):
+            return ET.Element('node', text='Добавить провайдера', enabled='true',
+                              clickable='true', bounds=f'[50,{y}][650,{y+96}]')
+        early, late = action(1070), action(910)
+        for frames, valid in (([[early], [late], [late], [late]], True),
+                              ([[early], [late]], False),
+                              ([[early], [], [early]], False),
+                              ([[late, late], [late]], False)):
+            with self.subTest(valid=valid), patch.dict(lab.X, app_screens=lambda: frames), \
+                    patch.object(lab, 'tap') as tap:
+                if valid:
+                    lab.submit_once()
+                    tap.assert_called_once_with(late)
+                else:
+                    with self.assertRaises(Failure):
+                        lab.submit_once()
+                    tap.assert_not_called()
+
     def setUp(self):
         self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Offline only')))
         self.enterContext(patch('socket.socket', side_effect=AssertionError('No real sockets')))
@@ -131,10 +151,13 @@ class HttpsTests(unittest.TestCase):
                 bounds="[0,200][100,300]" focused="true"/>
         </hierarchy>""".encode()
         for custom in (False, True):
+            submit = dict(node, text='Добавить провайдера', clickable='true')
             with patch.object(lab, 'shell', return_value=form) as shell, \
-                    patch.object(lab, 'ui', return_value=node) as ui, patch.object(lab, 'tap'), \
-                    patch.dict(lab.X, control=lambda: {'focused': 'true'}):
+                    patch.object(lab, 'ui', return_value=node) as ui, patch.object(lab, 'tap') as tap, \
+                    patch.dict(lab.X, control=lambda: {'focused': 'true'},
+                               app_screens=lambda: [[submit], [submit]]):
                 lab.import_url(custom)
+            self.assertEqual([call.args for call in tap.call_args_list].count((submit,)), 1)
             entered = [c.args[0] for c in shell.call_args_list if c.args[0].startswith('input text')]
             self.assertEqual(entered, ['input text ' + lab.URL] +
                              (['input text Fixture/1.0'] if custom else []))
