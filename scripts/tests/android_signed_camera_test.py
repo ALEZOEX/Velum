@@ -104,9 +104,9 @@ class CameraTests(unittest.TestCase):
                 lab.permission(True)
 
     def test_guard_import_and_restart_order(self):
-        args = Namespace(disposable=False, apk=Path('candidate.apk'), preview=8)
+        args = Namespace(disposable=False, apk=Path('candidate.apk'), preview=9)
         events = Mock()
-        events.candidate.return_value = (args.apk, 19007)
+        events.candidate.return_value = (args.apk, 19008)
         events.shell.return_value = b''
         events.screen.side_effect = lambda label, *args, **kwargs: label
         self.enterContext(patch.dict(lab.PREP, guard=events.guard))
@@ -123,7 +123,7 @@ class CameraTests(unittest.TestCase):
         timeline = iter(events.mock_calls)
         for expected in [
             call.guard(disposable_local=True), call.cameras(self.tmp, Path('/dev')),
-            call.candidate(args), call.install(args.apk, 19007, replace=False),
+            call.candidate(args), call.install(args.apk, 19008, replace=False),
             call.tap('Добавить сервер или подписку'), call.screen(lab.SCAN, lab.FILE),
             call.permission(False), call.tap(lab.SCAN), call.consent(False),
             call.screen(lab.SCAN, lab.FILE, lab.ERROR), call.permission(False),
@@ -147,6 +147,13 @@ class CameraTests(unittest.TestCase):
             'Добавить сервер или подписку', lab.SCAN, lab.SCAN, 'Отмена',
             'Сканировать QR-код', 'Отмена', 'Добавить сервер или подписку', lab.SCAN, 'Добавить',
         ])
+
+        events.reset_mock()
+        args.preview = 8
+        events.candidate.return_value = (args.apk, 19007)
+        lab.run(args)
+        self.assertNotIn(call(lab.HOME_QR), events.tap.call_args_list)
+        self.assertEqual(events.consent.call_args_list, [call(False), call(True)])
 
 
 if __name__ == '__main__':

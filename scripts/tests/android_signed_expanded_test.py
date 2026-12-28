@@ -38,10 +38,12 @@ class SignedExpandedTests(unittest.TestCase):
         self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Offline only')))
         self.enterContext(patch('socket.socket', side_effect=AssertionError('No network')))
         self.enterContext(patch('builtins.print'))
-        self.args = Namespace(disposable=True, preview=8, previous=Path('old.apk'), apk=Path('new.apk'))
+        self.args = Namespace(disposable=True, hosted=False, preview=8, previous=Path('old.apk'), apk=Path('new.apk'))
         self.events = e = Mock()
         e.candidate.return_value = (self.args.apk, 19007)
         e.shell.return_value = b''
+        self.enterContext(patch.dict(lab.PREP, guard=e.preflight))
+        self.enterContext(patch.dict(lab.SECTIONS, empty_imports=e.shortcuts))
         self.enterContext(patch.dict(lab.GEO, candidate=e.candidate))
         self.enterContext(patch.dict(lab.UPGRADE, install=e.install, guard=e.guard, launch=e.launch))
         e.ui.return_value = node('Файл', bounds='[50,320][150,400]')
@@ -54,9 +56,22 @@ class SignedExpandedTests(unittest.TestCase):
     def test_official_cli_accepts_numbered_preview(self):
         args = lab.expanded_parser().parse_args([
             '--disposable', '--previous', 'old.apk', '--apk', 'new.apk',
-            '--official', '--preview', '9'])
+            '--official', '--hosted', '--preview', '9'])
+        self.assertTrue(args.hosted)
         self.assertTrue(args.official)
         self.assertEqual(args.preview, 9)
+
+    def test_hosted_shortcuts_require_official_isolated_guest(self):
+        self.args.hosted = True
+        self.args.official = False
+        with self.assertRaisesRegex(Failure, 'official'):
+            lab.run(self.args)
+        self.assertFalse(self.events.mock_calls)
+        self.args.official = True
+        self.events.preflight.side_effect = lab.PREP['LAB']['Failure']('No hosted guest')
+        with self.assertRaisesRegex(lab.PREP['LAB']['Failure'], 'hosted'):
+            lab.run(self.args)
+        self.assertEqual(self.events.mock_calls, [call.preflight()])
 
     def test_requires_disposable_and_verified_candidate_before_install(self):
         self.args.disposable = False
@@ -95,6 +110,7 @@ class SignedExpandedTests(unittest.TestCase):
                 self.assertEqual(members[number - 1], dict(proxy, tag=f'{tag}-{number:03}'))
 
     def test_preview_scrolls_after_picker_then_rechecks_selection_after_restart(self):
+        self.args.hosted = self.args.official = True
         self.args.preview = 9
         e = self.events
         e.candidate.return_value = (self.args.apk, 19008)
@@ -102,6 +118,11 @@ class SignedExpandedTests(unittest.TestCase):
         e.screens.return_value = iter([home(193), home(None, row(top=940)), home(None, row(top=600)),
                                        home(None, row()), home(None, stable), home(7), home(7)])
         lab.run(self.args)
+        self.assertEqual(e.mock_calls[:7], [
+            call.preflight(), call.candidate(self.args), call.install(self.args.apk, 19008, replace=False),
+            call.shell('am start -W -n app.velum/.MainActivity', timeout=45),
+            call.shortcuts(isolated_clipboard=True, deny_camera=True), call.guard(installed=True),
+            call.ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90)])
         timeline = e.mock_calls[e.mock_calls.index(call.ui('North193', 'Подключить VPN', unique=True)) + 1:]
         swipe = call.shell('input swipe 300 900 300 500 700')
         self.assertEqual(timeline, [
@@ -171,6 +192,7 @@ class SignedExpandedTests(unittest.TestCase):
         lab.run(self.args)
         e = self.events
         e.screens.assert_not_called()
+        e.shortcuts.assert_not_called()
         e.install.assert_called_once_with(self.args.apk, 19007, replace=False)
         e.pick.assert_called_once()
         path = '/sdcard/Download/' + e.pick.call_args.args[0]

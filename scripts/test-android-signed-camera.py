@@ -9,7 +9,7 @@ Add emulator options -camera-back imagefile:/absolute/qr.png -camera-front none
 (or -camera-back virtualscene -virtualscene-poster wall=/absolute/qr.png
 -camera-front none). Never use a webcam. Unlock the empty portrait guest.
   python3 -IB scripts/test-android-signed-camera.py --disposable --previous
-  alpha5.apk --apk candidate.apk [--preview 8]
+  alpha5.apk --apk candidate.apk [--preview 9]
 Use trusted splits. Discard the AVD on any exit. No file import, clipboard,
 network or VPN needed. Checks sampled accessibility nodes and app UID logs
 for literal synthetic credentials, not private app storage.
@@ -145,13 +145,15 @@ def run(args):
     permission(True)
     screen(SCAN, FILE)
     shell('input keyevent BACK')
-    shortcut = screen(HOME_QR, 'Добавить сервер', 'Вставить ссылку', 'Добавить сервер или подписку')
-    permission(True)
-    tap(shortcut)
-    tap(screen('Отмена', 'Добавить сервер?', PREVIEW, 'Добавить', timeout=90))
-    permission(True)
-    screen(SCAN, FILE)
-    shell('input keyevent BACK')
+    if args.preview >= 9 and code >= 19008:
+        shortcut = screen(HOME_QR, 'Добавить сервер', 'Вставить ссылку', 'Добавить сервер или подписку')
+        permission(True)
+        tap(shortcut)
+        tap(screen('Отмена', 'Добавить сервер?', PREVIEW, 'Добавить', timeout=90))
+        permission(True)
+        screen(SCAN, FILE)
+        shell('input keyevent BACK')
+        print('PASS direct QR shortcut and cancellation from empty Home', flush=True)
     tap(screen('Добавить сервер или подписку', 'Добавить сервер'))
     tap(screen(SCAN, FILE))
     tap(screen('Добавить', 'Добавить сервер?', PREVIEW, 'Отмена', timeout=90))
@@ -164,7 +166,7 @@ def run(args):
     screen(NAME, 'Подключить VPN', timeout=90)
     logs()
     UPGRADE['guard'](installed=True)
-    print(f'PASS signed versionCode={code} camera deny, allow, cancel, home QR, rescan, '
+    print(f'PASS signed versionCode={code} camera deny, allow, cancel, rescan, '
           'SOCKS5 selected after restart, no credential markers in sampled UI or UID logs')
 
 

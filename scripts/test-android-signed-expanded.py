@@ -4,7 +4,9 @@
 Run python3 -IB scripts/test-android-signed-expanded.py --disposable --previous
 alpha5.apk --apk candidate.apk --preview 9 in a fresh isolated English AOSP
 34 x86_64 VelumLab as in test-android-preserve.py. Only the candidate is
-installed. No network, CA, private storage inspection or VPN. Discard the AVD.
+installed. With --hosted, preview.9+ also exercises empty import shortcuts in
+the fresh private Xvfb guest, including an empty clipboard and camera denial.
+No network, CA, private storage inspection or VPN. Discard the AVD.
 """
 from pathlib import Path
 import re
@@ -14,7 +16,9 @@ import zipfile
 import zlib
 
 
-PROBE = runpy.run_path(str(Path(__file__).with_name('test-android-signed-groups.py')))
+SECTIONS = runpy.run_path(str(Path(__file__).with_name('test-android-signed-sections.py')))
+PROBE = SECTIONS['PROBE']
+PREP = runpy.run_path(str(Path(__file__).with_name('test-android-prepare-ci.py')))
 EXPANDED = runpy.run_path(str(Path(__file__).with_name('test-android-expanded-xray.py')))
 SIGNED, LAB, GEO = PROBE['SIGNED'], PROBE['LAB'], PROBE['GEO']
 SUB, UPGRADE = PROBE['SUB'], PROBE['UPGRADE']
@@ -108,9 +112,17 @@ def home_selection():
 
 def run(args):
     require(args.disposable, 'Requires --disposable')
+    if args.hosted:
+        require(args.official, 'Hosted shortcut checks require an official APK')
+        PREP['guard']()
     apk, code = GEO['candidate'](args)
     UPGRADE['install'](apk, code, replace=False)
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
+    if args.hosted and args.preview >= 9 and code >= 19008:
+        SECTIONS['empty_imports'](isolated_clipboard=True, deny_camera=True)
+        UPGRADE['guard'](installed=True)
+        print('PASS empty Home, Servers and Subscriptions, manual import, empty paste and QR denial',
+              flush=True)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
     SUB['import_file'](data=fixture(), first='North001',
                        preview='JSON Xray · новых профилей — 193 из 193',
@@ -136,6 +148,8 @@ def run(args):
 
 def expanded_parser():
     parser = SIGNED['signed_parser'](__doc__, allow_official=True)
+    parser.add_argument('--hosted', action='store_true',
+                        help='Require the hosted disposable AVD with a private empty Xvfb clipboard.')
     return parser
 
 
@@ -143,7 +157,8 @@ if __name__ == '__main__':
     parser = expanded_parser()
     try:
         run(parser.parse_args())
-    except (LAB['Failure'], GEO['LAB']['Failure']) as error:
+    except (LAB['Failure'], GEO['LAB']['Failure'],
+            PREP['LAB']['Failure'], PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure']) as error:
         parser.exit(1, f'FAIL {error}\n')
     except (OSError, EOFError, ValueError, TypeError, KeyError, RuntimeError,
             subprocess.SubprocessError, zipfile.BadZipFile, zlib.error) as error:

@@ -46,14 +46,15 @@ def fixture(*, nested_labels=False):
 
 def empty_imports(*, isolated_clipboard=False, deny_camera=False):
     """Start and finish on empty Home. Opt in only on a fresh AVD with
-    clipboard sync disabled before boot and no clipboard contents. Camera
+    a private empty Xvfb clipboard and no external display connection. Camera
     denial requires an isolated guest with a synthetic camera.
     """
     ui, tap = PROBE['SUB']['ui'], PROBE['SUB']['tap']
     plus = 'Добавить сервер или подписку'
     shortcuts = ('Добавить', 'Вставить ссылку', 'Сканировать QR-код')
     empty = 'В буфере обмена нет текста.'
-    camera = runpy.run_path(str(Path(__file__).with_name('test-android-signed-camera.py')))
+    if deny_camera:
+        camera = runpy.run_path(str(Path(__file__).with_name('test-android-signed-camera.py')))
 
     def reveal_error(nodes):
         for node in nodes:
@@ -74,17 +75,23 @@ def empty_imports(*, isolated_clipboard=False, deny_camera=False):
             if action == shortcuts[2]:
                 if tab or not deny_camera:
                     continue
-                camera['permission'](False)
-            tap(target)
-            if action == shortcuts[2]:
-                camera['consent'](False)
-                camera['screen'](camera['SCAN'], camera['FILE'], camera['ERROR'])
-                camera['permission'](False)
-            ui('Файл', 'Вставить', unique=True)
-            if action == shortcuts[1]:
-                ui(empty, on_missing=reveal_error)
-            tap(ui('Закрыть импорт', unique=True, absent=() if action == shortcuts[1] else (empty,)))
-            ui(title, *shortcuts, unique=True, absent=('Закрыть импорт',))
+                try:
+                    camera['permission'](False)
+                    tap(target)
+                    camera['consent'](False)
+                    camera['screen'](camera['SCAN'], camera['FILE'], camera['ERROR'])
+                    camera['permission'](False)
+                except camera['LAB']['Failure'] as error:
+                    raise LAB['Failure'](str(error)) from error
+            else:
+                tap(target)
+                ui('Файл', 'Вставить', unique=True, absent=(empty,) if action != shortcuts[1] else ())
+                if action == shortcuts[1]:
+                    ui(empty, on_missing=reveal_error)
+            # Errors can scroll the dialog header out of view. There is no
+            # focused input, so one Back must dismiss the dialog itself.
+            LAB['shell']('input keyevent BACK')
+            ui(title, *shortcuts, unique=True, absent=('Файл', 'Вставить'))
     tap(ui('VPN', 'Нет подписок', unique=True))
     ui(plus, 'Добавить сервер', *shortcuts, unique=True)
 
@@ -94,26 +101,16 @@ def run(args):
     if args.nested_labels:
         first, last = 'Lab · TCP · Group001', 'Lab · XHTTP · Group094'
 
-    def import_sections(**kwargs):
-        if args.isolated_clipboard:
-            PROBE['SUB']['tap'](PROBE['SUB']['ui']('Закрыть импорт', unique=True))
-            empty_imports(isolated_clipboard=True)
-            PROBE['SUB']['tap'](PROBE['SUB']['ui']('Добавить', 'Добавить сервер', unique=True))
-        PROBE['SUB']['import_file'](preview='JSON Xray в Base64 · новых профилей — 188 из 188',
-                                    **kwargs)
-
     PROBE['run'](
         args, first=first, last=last, fixture=partial(fixture, nested_labels=args.nested_labels),
-        import_file=import_sections)
+        import_file=partial(PROBE['SUB']['import_file'],
+                            preview='JSON Xray в Base64 · новых профилей — 188 из 188'))
 
 
 def section_parser():
     parser = SIGNED['signed_parser'](__doc__)
     parser.add_argument('--nested-labels', action='store_true',
                         help='Put group identifiers in outbound names under repeated labels.')
-    parser.add_argument('--isolated-clipboard', action='store_true',
-                        help='Exercise paste only on a fresh empty AVD with clipboard sync '
-                             'disabled before boot and an empty clipboard.')
     return parser
 
 

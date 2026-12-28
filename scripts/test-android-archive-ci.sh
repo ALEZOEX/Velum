@@ -96,6 +96,11 @@ if [[ "$SCENARIO" == subscription-* || "$SCENARIO" == signed-* ]]; then
     glxinfo -B >"$LAB/glx.log" 2>&1
     grep 'OpenGL renderer string: llvmpipe' "$LAB/glx.log"
     graphics=(-gpu host)
+    if [[ "$SCENARIO" == signed-expanded ]]; then
+        # The fresh guest can share only this namespace's empty Xvfb clipboard.
+        # The permission-denial probe must never open a host camera.
+        graphics+=(-camera-back emulated -camera-front none)
+    fi
     if [[ "$SCENARIO" == subscription-geo || "$SCENARIO" == subscription-geo-auto ]]; then
         # A local route, never an additional interface address. The isolation
         # check still requires the original, exact set of loopback addresses.
@@ -188,7 +193,7 @@ if [[ "$SCENARIO" == signed-* ]]; then
             python3 -uIB scripts/test-android-signed-refresh.py --disposable --migration --official "${args[@]}"
             ;;
         signed-expanded)
-            python3 -uIB scripts/test-android-signed-expanded.py --disposable --official "${args[@]}"
+            python3 -uIB scripts/test-android-signed-expanded.py --disposable --official --hosted "${args[@]}"
             ;;
         signed-xhttp)
             python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_hosted_handoff"]()'
