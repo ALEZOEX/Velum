@@ -38,10 +38,20 @@ void main() {
       await tester.pumpAndSettle();
       final dialog = find.byWidgetPredicate((widget) => widget is Dialog);
       expect(dialog, findsOneWidget);
-      expect(
-        find.descendant(of: dialog, matching: find.text(detail)),
-        findsOneWidget,
-      );
+      if (label == 'Сервер DNS') {
+        // The hint can be identical to the saved value. Check the editable
+        // value so an empty field with a placeholder cannot pass this test.
+        final field = find.descendant(
+          of: dialog,
+          matching: find.byType(EditableText),
+        );
+        expect(tester.widget<EditableText>(field).controller.text, detail);
+      } else {
+        expect(
+          find.descendant(of: dialog, matching: find.text(detail)),
+          findsOneWidget,
+        );
+      }
       Navigator.pop(tester.element(dialog));
       await tester.pumpAndSettle();
     }

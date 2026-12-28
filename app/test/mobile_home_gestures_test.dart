@@ -175,7 +175,7 @@ void main() {
     (t) async {
       final client = _Client();
       await mount(t, client);
-      final refresh = find.widgetWithText(TextButton, 'Обновить');
+      final refresh = find.byKey(const ValueKey('home-refresh-one'));
       final point = t.getCenter(refresh);
       final target = await reveal(t, client, 166);
       final controller = t.widget<CustomScrollView>(scroll).controller!;

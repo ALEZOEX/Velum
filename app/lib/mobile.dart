@@ -15,6 +15,8 @@ import 'mobile_actions.dart';
 import 'mobile_favorites.dart';
 import 'mobile_home_servers.dart';
 import 'mobile_import_shortcuts.dart';
+import 'mobile_latency.dart';
+import 'mobile_source_commands.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_quick_actions.dart';
 import 'mobile_servers.dart';
@@ -311,6 +313,12 @@ class _HomeState extends State<_Home> {
             ),
           ),
         ),
+        if (page == 0)
+          IconButton(
+            tooltip: 'Открыть настройки VPN',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => goTo(3),
+          ),
         IconButton(
           tooltip: 'Журнал VPN',
           icon: const ArenaGlyph('Terminal', size: 22),
@@ -784,7 +792,66 @@ class _ConnectionState extends State<_Connection> {
     final alternatives = ready && client.profiles.length > 1;
     final feed = alternatives || ready && profile.subscriptionId != null;
 
-    Widget home(Widget actions, bool busy, [Widget? review]) {
+    Widget home(
+      Widget actions,
+      bool busy, [
+      Widget? review,
+      MobileSourceCommands commands = const MobileSourceCommands(),
+    ]) {
+      final selectedTile = profile == null
+          ? const SizedBox.shrink()
+          : ListTile(
+              key: const ValueKey('quick-server'),
+              contentPadding: const EdgeInsets.only(left: 16, right: 6),
+              horizontalTitleGap: 10,
+              // Prioritize the SNI over the decorative icon on small phones.
+              leading: MediaQuery.sizeOf(context).width < 360
+                  ? null
+                  : ArenaGlyph('Server', size: 22, color: colors.primary),
+              title: Text(
+                mobileProfileTitle(profile),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              subtitle: MobileProfileInfo(profile: profile),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (feed &&
+                      MediaQuery.sizeOf(context).width >= 360 &&
+                      MediaQuery.textScalerOf(context).scale(14) <= 18)
+                    MobileLatency(client: client, profile: profile),
+                  HomeProfileInfoButton(profile: profile),
+                ],
+              ),
+              onTap: pickServer,
+            );
+      final routing = MobileRouting(
+        client: client,
+        compact: true,
+        inline: feed,
+        review: review,
+      );
+      final telemetry = <Widget>[
+        // The first sample can arrive mid-tap. Keep telemetry below actions
+        // so the connection controls stay in reach when rates appear.
+        if (traffic
+            case {'source': final String source, 'bytes': final int bytes}
+            when active &&
+                client.uptimeSeconds >= 0 &&
+                bytes > 0 &&
+                (source == 'tun' || source == 'uid'))
+          MobileTraffic(
+            key: ValueKey((client.liveRouteSession, source)),
+            uptime: client.status['uptimeSeconds'] as int?,
+            appOnly: source == 'uid',
+            bytes: bytes,
+            downloadRate: traffic['downloadRate'],
+            uploadRate: traffic['uploadRate'],
+          ),
+      ];
       final details = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -809,37 +876,14 @@ class _ConnectionState extends State<_Connection> {
             )
           else if (profile == null)
             widget.emptyActions
-          else
+          else if (!feed)
             MobileCard(
               child: Column(
                 children: [
-                  ListTile(
-                    key: const ValueKey('quick-server'),
-                    contentPadding: const EdgeInsets.only(left: 16, right: 6),
-                    horizontalTitleGap: 10,
-                    // Prioritize the SNI over the decorative icon on small phones.
-                    leading: MediaQuery.sizeOf(context).width < 360
-                        ? null
-                        : ArenaGlyph('Server', size: 22, color: colors.primary),
-                    title: Text(
-                      mobileProfileTitle(profile),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.bold),
-                    ),
-                    subtitle: MobileProfileInfo(profile: profile),
-                    trailing: HomeProfileInfoButton(profile: profile),
-                    onTap: pickServer,
-                  ),
+                  selectedTile,
                   actions,
                   const Divider(height: 1, indent: 16, endIndent: 16),
-                  MobileRouting(
-                    client: client,
-                    compact: true,
-                    inline: feed,
-                    review: review,
-                  ),
+                  routing,
                 ],
               ),
             ),
@@ -850,22 +894,7 @@ class _ConnectionState extends State<_Connection> {
             const SizedBox(height: 10),
             MobileCard(child: MobileRouting(client: client, compact: true)),
           ],
-          // The first sample can arrive mid-tap. Keep telemetry below actions
-          // so the connection controls stay in reach when rates appear.
-          if (traffic
-              case {'source': final String source, 'bytes': final int bytes}
-              when active &&
-                  client.uptimeSeconds >= 0 &&
-                  bytes > 0 &&
-                  (source == 'tun' || source == 'uid'))
-            MobileTraffic(
-              key: ValueKey((client.liveRouteSession, source)),
-              uptime: client.status['uptimeSeconds'] as int?,
-              appOnly: source == 'uid',
-              bytes: bytes,
-              downloadRate: traffic['downloadRate'],
-              uploadRate: traffic['uploadRate'],
-            ),
+          if (!feed) ...telemetry,
         ],
       );
       final connection = LayoutBuilder(
@@ -873,12 +902,18 @@ class _ConnectionState extends State<_Connection> {
           final split =
               box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
           final compact =
-              !split && (feed || box.maxHeight < 500) && box.maxWidth >= 300;
+              !split &&
+              box.maxWidth >= 300 &&
+              (box.maxHeight < 500 ||
+                  (feed &&
+                      alternatives &&
+                      (box.maxHeight < (active ? 740 : 570) ||
+                          MediaQuery.textScalerOf(context).scale(14) > 18)));
           final orb = SizedBox.square(
             dimension: compact
-                ? alternatives
-                      ? 84.0
-                      : 96.0
+                ? (box.maxHeight * .16).clamp(84.0, 136.0)
+                : feed && alternatives && !split
+                ? (box.maxHeight * .24).clamp(128.0, 186.0)
                 : (box.maxHeight * (split ? .54 : .30)).clamp(112.0, 192.0),
             child: FittedBox(child: power),
           );
@@ -894,8 +929,8 @@ class _ConnectionState extends State<_Connection> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     orb,
-                    const SizedBox(height: 12),
-                    status(compact: false),
+                    SizedBox(height: feed ? 4 : 12),
+                    status(compact: feed && alternatives),
                   ],
                 );
           final top = ConstrainedBox(
@@ -943,6 +978,10 @@ class _ConnectionState extends State<_Connection> {
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                 sliver: MobileHomeServers(
                   client: client,
+                  selectedTile: selectedTile,
+                  toolbar: actions,
+                  commands: commands,
+                  footer: Column(children: [routing, ...telemetry]),
                   onChoose: busy || client.profileSelectionLocked
                       ? null
                       : choose,
@@ -997,6 +1036,8 @@ class _ConnectionState extends State<_Connection> {
     }
 
     if (!ready) return home(const SizedBox.shrink(), true);
-    return MobileQuickActions(client: client, home: home);
+    return feed
+        ? MobileQuickActions(client: client, sourceHome: home)
+        : MobileQuickActions(client: client, home: home);
   }
 }

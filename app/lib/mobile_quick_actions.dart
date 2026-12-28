@@ -532,7 +532,13 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       _ when run != null => null,
       'offline' => 'Дождитесь проверки статуса VPN',
       _ when result != null => result,
-      _ when compact && !probes.allowed && profile.tcpProbeSupported => null,
+      _
+          when compact &&
+              client.profiles.length > 1 &&
+              activeEndpoint &&
+              profile.tcpProbeSupported &&
+              profile.proxyCheckSupported =>
+        null,
       _ when activeEndpoint && profile.tcpProbeSupported =>
         'Автоподбор доступен при выключенном VPN',
       _ when !profile.tcpProbeSupported => MobileProbes.lastLabel(
@@ -608,10 +614,13 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
             : null,
       ),
       if (showHttps)
-        action(
-          'Проверить HTTPS',
-          'Shield',
-          !busy ? () => measureActive(https: true) : null,
+        Tooltip(
+          message: 'Автоподбор доступен при выключенном VPN',
+          child: action(
+            'Проверить HTTPS',
+            'Shield',
+            !busy ? () => measureActive(https: true) : null,
+          ),
         )
       else
         Tooltip(
