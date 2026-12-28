@@ -12,6 +12,7 @@ import base64
 from pathlib import Path
 import runpy
 import subprocess
+import time
 import zipfile
 
 
@@ -51,6 +52,9 @@ def submitted_field(nodes, labels):
 
 def screen(target, *context, absent=(), timeout=30, submitting=False):
     observed = set()
+    start = time.monotonic()
+    frames = 0
+    home_at = None
     for nodes in X['app_screens'](timeout=timeout):
         labels = {line for node in nodes for line in X['label_lines'](node)}
         # Never exempt a mixed hierarchy or a later frame after any result.
@@ -70,6 +74,12 @@ def screen(target, *context, absent=(), timeout=30, submitting=False):
                     raise LAB['Failure'](
                         f'Private fixture data exposed in Android UI ({stage}, {kind}, {category})')
         if target == RETRY:
+            frames += 1
+            if frames == 1:
+                print(f'First readable import frame after {time.monotonic() - start:.1f}s', flush=True)
+            if home_at is None and set(NOTICE[-2:]) <= labels:
+                home_at = time.monotonic() - start
+                print(f'First selected server and power together after {home_at:.1f}s', flush=True)
             # Report only which of the five fixed markers were visible in
             # the same frame. Never persist UI text, even on a failed runner.
             observed.add(''.join('1' if label in labels else '0' for label in NOTICE))
@@ -79,6 +89,7 @@ def screen(target, *context, absent=(), timeout=30, submitting=False):
         require(len(matches) == 1, 'Ambiguous retry control')
         return matches[0]
     if target == RETRY:
+        print(f'Readable import frames: {frames}', flush=True)
         raise LAB['Failure']('Missing retry notice (action/reason/count/selected/power): '
                              + (','.join(sorted(observed)) or 'no frames'))
     raise LAB['Failure']('Missing retry control or context for ' + target)

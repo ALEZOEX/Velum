@@ -117,6 +117,7 @@ def exercise(server, short, reordered, peer):
     print('PASS expanded discovery and stored profiles. Opening server picker', flush=True)
     tap(ui(HTTPS['FIRST'], 'Подключить VPN', unique=True))
     ui('Выбор сервера')
+    print('PASS opened picker through the selected server. Searching by SNI', flush=True)
     control = FULL['control']
     tap(control())
     require(control().get('focused') == 'true', 'Server search has no focus')
