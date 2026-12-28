@@ -67,6 +67,9 @@ class _ArenaImportState extends State<ArenaImport> {
   String? error;
   String? wireGuard;
   String? userAgent;
+  static const defaults = Subscription(id: '', title: '', url: '');
+  bool savedCustomAgent = false;
+  bool resetAgent = false;
   bool fromFile = false;
   bool? fullXray;
   bool resetSourceFormat = false;
@@ -109,6 +112,8 @@ class _ArenaImportState extends State<ArenaImport> {
       error = secret && mobile ? wireGuardFileOnly : null;
       wireGuard = secret && !mobile ? value : null;
       userAgent = null;
+      savedCustomAgent = false;
+      resetAgent = false;
       fromFile = file;
       fullXray = null;
       resetSourceFormat = false;
@@ -146,6 +151,7 @@ class _ArenaImportState extends State<ArenaImport> {
       final saved = widget.client.subscriptions
           .where((s) => s.id == id)
           .firstOrNull;
+      savedCustomAgent = saved != null && saved.userAgent != defaults.userAgent;
       if (saved != null && (saved.fullXray || saved.originalOnly)) {
         fullXray ??= saved.fullXray;
       }
@@ -279,7 +285,17 @@ class _ArenaImportState extends State<ArenaImport> {
       if (imported && mounted && ModalRoute.of(context)?.isCurrent == true) {
         final client = widget.client;
         final ready = wg && !client.running && !client.profileSelectionLocked;
-        if (wg && !ready) {
+        if (!wg && mobile) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Импорт из QR-кода завершён. Откройте «Серверы».',
+                ),
+              ),
+            );
+        } else if (wg && !ready) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text('Профиль WireGuard добавлен в «Серверы».'),
@@ -370,7 +386,12 @@ class _ArenaImportState extends State<ArenaImport> {
         await widget.client.importXrayServers(servers);
       } else {
         final value = preview?.remote == true ? userAgent?.trim() : null;
-        final agent = value == null || value.isEmpty ? null : value;
+        // Null preserves the saved identity. Discovery needs the default one.
+        final agent = value != null && value.isNotEmpty
+            ? value
+            : resetAgent
+            ? defaults.userAgent
+            : null;
         final issue = validateSubscriptionAgent(agent);
         if (issue != null) throw FormatException(issue);
         await widget.client.importText(
@@ -920,6 +941,9 @@ class _ArenaImportState extends State<ArenaImport> {
                       : () => setState(() {
                           resetSourceFormat = fullXray == false;
                           fullXray = resetSourceFormat ? null : false;
+                          if (resetSourceFormat && savedCustomAgent) {
+                            resetAgent = true;
+                          }
                         }),
                   child: Text(
                     fullXray == null
@@ -937,6 +961,9 @@ class _ArenaImportState extends State<ArenaImport> {
                       ? null
                       : () => setState(() {
                           error = null;
+                          if (userAgent != null && savedCustomAgent) {
+                            resetAgent = true;
+                          }
                           userAgent = userAgent == null ? '' : null;
                         }),
                   icon: Icon(
@@ -948,6 +975,20 @@ class _ArenaImportState extends State<ArenaImport> {
                         : 'Сбросить User-Agent',
                   ),
                 ),
+                if (savedCustomAgent && userAgent == null)
+                  Text(
+                    resetAgent
+                        ? 'При добавлении вернём стандартный User-Agent Velum.'
+                        : 'Сохранён свой User-Agent. Для автоматического поиска '
+                              'расширенного списка нужен стандартный User-Agent Velum.',
+                  ),
+                if (savedCustomAgent && !resetAgent && userAgent == null)
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () => setState(() => resetAgent = true),
+                    child: const Text('Сбросить User-Agent'),
+                  ),
                 if (userAgent != null) ...[
                   TextField(
                     key: const ValueKey('arena-import-user-agent'),
