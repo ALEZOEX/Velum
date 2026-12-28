@@ -315,6 +315,9 @@ class _EditorState extends State<_Editor> {
                       const Text(
                         'Для игры выберите файл самого игрового процесса. Если система не определит процесс, сработают обычные правила подписки.',
                       ),
+                    const Text(
+                      'Если другое приложение использует тот же локальный IP и порт до конца UDP-сессии, его трафик может пойти прежним маршрутом, в том числе в обход VPN.',
+                    ),
                     const Text(_localProxyNotice),
                     if (mode == SourceAppMode.only)
                       const Text(_onlyGuardNotice),

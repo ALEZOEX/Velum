@@ -86,6 +86,32 @@ Future<_Client> _open(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('UDP reuse warning is accessible in both local modes', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    addTearDown(semantics.dispose);
+    final client = await _open(tester);
+    client.guard = true;
+    client.update();
+    await tester.pumpAndSettle();
+    final warning = find.textContaining('до конца UDP-сессии');
+    expect(warning, findsNothing);
+    for (final mode in ['Напрямую', 'Выбранные']) {
+      await _tap(tester, find.text(mode));
+      await tester.ensureVisible(warning);
+      await tester.pumpAndSettle();
+      expect(
+        find.bySemanticsLabel(
+          RegExp('тот же локальный IP и порт.*прежним маршрутом.*в обход VPN'),
+        ),
+        findsOneWidget,
+      );
+    }
+    await _tap(tester, find.text('Обход'));
+    expect(warning, findsNothing);
+  });
+
   testWidgets('restoring the approved policy clears the local list', (
     tester,
   ) async {
