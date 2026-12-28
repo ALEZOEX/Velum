@@ -21,7 +21,7 @@ bool _newVersion(Subscription source) {
 }
 
 class _GeoStatus {
-  _GeoStatus(RouteCatalog catalog, List<dynamic> rules) {
+  _GeoStatus(RouteCatalog catalog, Iterable<dynamic> rules) {
     final bases = <_Geo>{
       for (final rule in rules)
         if (rule case {'type': String type, 'value': String value})
@@ -44,9 +44,14 @@ class _RoutingStatus {
     final catalog = client.routeCatalog;
     final approved = source.approvedRouting;
     final settings = client.settings;
+    // In selected-app mode only provider blocks survive the local override.
+    onlyApps = !client.androidVpn && source.sourceApps.mode == SourceAppMode.only;
+    final activeRules = onlyApps
+        ? approved?.rules.where((rule) => rule['action'] == 'block')
+        : approved?.rules;
     selected = _GeoStatus(
       catalog,
-      approved?.rules ??
+      activeRules ??
           (settings['routeMode'] == 'rules'
               ? settings['rules'] as List
               : const []),
@@ -59,6 +64,7 @@ class _RoutingStatus {
         : 'Выбрана одобренная вами версия';
   }
 
+  late final bool onlyApps;
   late final _GeoStatus selected;
   late final _GeoStatus? proposal;
   late final String selection;
@@ -264,7 +270,7 @@ class _ReviewState extends State<_Review> {
   Widget summary(
     RouteProfile profile,
     String title,
-    _GeoStatus geo, {
+    _GeoStatus? geo, {
     bool withApps = false,
   }) {
     final theme = Theme.of(context);
@@ -289,8 +295,10 @@ class _ReviewState extends State<_Review> {
                 '${routeActions[entry.key]} · ${entry.value}',
             ].join('\n'),
           ),
-          Text(geo.label),
-          if (geo.missing > 0) Text('Не хватает геобаз · ${geo.missing}'),
+          if (geo != null) ...[
+            Text(geo.label),
+            if (geo.missing > 0) Text('Не хватает геобаз · ${geo.missing}'),
+          ],
           if (counts.containsKey('direct'))
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -379,10 +387,14 @@ class _ReviewState extends State<_Review> {
                     summary(
                       effective,
                       'Правила с учётом приложений',
-                      _GeoStatus(client.routeCatalog, effective.rules),
+                      status.selected,
                       withApps: true,
                     ),
-                  summary(saved, 'Принятая версия', status.selected),
+                  summary(
+                    saved,
+                    'Принятая версия',
+                    status.onlyApps ? null : status.selected,
+                  ),
                   DesktopSourceApps(
                     client: client,
                     source: source,
