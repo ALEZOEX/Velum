@@ -123,14 +123,6 @@ jobs:
       - name: Build release GUI
         working-directory: app
         run: flutter build ${{ matrix.target }} --release
-      - name: Check Windows desktop selection and exit on the isolated runner
-        if: matrix.target == 'windows' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: powershell
-        timeout-minutes: 5
-        run: |
-          python -IB scripts/tests/windows_desktop_ui_test.py
-          if ($LASTEXITCODE -ne 0) { throw 'Offline checks failed' }
-          .\scripts\test-windows-desktop-ui.ps1 -ConfirmDisposable
       - name: Require relocatable Linux plugin lookup
         if: runner.os == 'Linux'
         shell: bash
@@ -153,6 +145,16 @@ jobs:
           mkdir -p dist
           python scripts/package-desktop.py "${{ matrix.target }}" | tee "dist/${{ matrix.archive }}.sha256"
           (cd dist && sha256sum -c "${{ matrix.archive }}.sha256")
+      - name: Check filtering, selection and exit in the final Windows ZIP
+        if: matrix.target == 'windows' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          python -IB scripts/tests/windows_ui_fixture_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic profile checks failed' }
+          python -IB scripts/tests/windows_desktop_ui_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Offline checks failed' }
+          .\scripts\test-windows-desktop-ui.ps1 -ConfirmDisposable
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
