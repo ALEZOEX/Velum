@@ -6,7 +6,15 @@ import 'android_release.dart';
 import 'android_update_http.dart';
 import 'android_update_platform.dart';
 
-enum UpdateStep { idle, opening, checking, downloading, verifying, installing }
+enum UpdateStep {
+  idle,
+  opening,
+  checking,
+  saving,
+  downloading,
+  verifying,
+  installing,
+}
 
 /// One foreground owner per Android engine. Refreshing VPN stats cannot
 /// trigger an update, and only explicit commands can enter the installer.
@@ -67,7 +75,11 @@ class AndroidUpdates extends ChangeNotifier {
     } catch (_) {
       if (!_cancelled) error ??= failure;
     } finally {
-      if (_cancelled) note = 'Загрузка отменена';
+      if (_cancelled) {
+        note = step == UpdateStep.checking
+            ? 'Проверка отменена'
+            : 'Загрузка отменена';
+      }
       _step(UpdateStep.idle);
     }
   }
@@ -204,6 +216,7 @@ class AndroidUpdates extends ChangeNotifier {
 
   Future<void> _check(AndroidBuild installed) async {
     _step(UpdateStep.checking);
+    if (_stop) return;
     try {
       final body = await _http.releases();
       if (_stop) return;
@@ -213,6 +226,7 @@ class AndroidUpdates extends ChangeNotifier {
         abi: installed.abi,
         strict: true,
       );
+      _step(UpdateStep.saving);
       await _platform.markChecked(next);
       if (_closed) return;
       _retryAt = null;
@@ -294,8 +308,8 @@ class AndroidUpdates extends ChangeNotifier {
     await _execute(UpdateStep.opening, () async {
       await _platform.suppress(release!.version);
       _suppressed = release!.version;
-      await UpdateCache(installed).discard();
       ready = false;
+      await UpdateCache(installed).discard();
       release = newer ?? release;
       newer = null;
       note = 'Скачанный APK удалён';
