@@ -1,5 +1,6 @@
 """Offline negative checks for the hosted WireGuard/Wintun fixture."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import struct
@@ -51,6 +52,68 @@ class WireGuardTunTest(unittest.TestCase):
                 patch.object(runtime, 'check_vm'), patch.object(runtime, 'powershell', return_value=False), \
                 self.assertRaisesRegex(RuntimeError, 'Server 2025'):
             probe.check_host()
+
+    def test_owner_lab_requires_manual_job_and_clean_elevated_host(self):
+        env = dict(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted', RUNNER_OS='Windows',
+                   RUNNER_ARCH='X64', GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main',
+                   GITHUB_WORKFLOW='Windows owner lab', GITHUB_JOB='owner-lab', VELUM_OWNER_VM='disposable-hosted')
+        with patch.object(sys, 'platform', 'win32'), patch.object(probe.ctypes, 'windll', create=True) as dll, \
+                patch.object(runtime, 'powershell') as ps, patch.dict(os.environ, env, clear=True):
+            for key, value in env.items():
+                with self.subTest(key=key), patch.dict(os.environ, {key: value + '-other'}), \
+                        self.assertRaisesRegex(RuntimeError, 'manual hosted'):
+                    probe.run(owner_lab=True)
+            with self.assertRaisesRegex(RuntimeError, 'WireGuard job'):
+                probe.run()
+            admin = dll.shell32.IsUserAnAdmin
+            admin.assert_not_called()
+            admin.return_value = False
+            with self.assertRaisesRegex(RuntimeError, 'elevated'):
+                probe.run(owner_lab=True)
+            ps.assert_not_called()
+            admin.return_value = True
+            ps.return_value = False
+            with self.assertRaisesRegex(RuntimeError, 'pre-existing'):
+                probe.run(owner_lab=True)
+            ps.side_effect = [True, False]
+            with self.assertRaisesRegex(RuntimeError, 'Server 2025'):
+                probe.run(owner_lab=True)
+            self.assertIn(r'*\sing-box*.exe', ps.call_args.args[0])
+
+    def test_lab_requires_tagged_image_and_writes_own_evidence_after_cleanup(self):
+        digest = hashlib.sha256(b'lab').hexdigest()
+        state = dict(routes=['3|0.0.0.0/0|10.0.0.1|20|10'], dns=['3|2|'], source=[], source6=[], adapter=[])
+        with tempfile.TemporaryDirectory() as temp, patch.dict(
+                os.environ, RUNNER_TEMP=temp, VELUM_WG_SHA256=digest, VELUM_OWNER_SHA256='bad',
+                GITHUB_SHA='commit', GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='2'), \
+                patch.object(probe, 'check_host') as host, patch.object(probe.subprocess, 'check_output') as version, \
+                patch.object(runtime, 'snapshot', return_value=state), patch.object(runtime, 'wait_for_baseline') as cleanup, \
+                patch.object(probe, 'exercise', return_value=[]) as exercise, patch('builtins.print'):
+            core = Path(temp).resolve() / 'velum-owner-lab/sing-box-owner-lab.exe'
+            core.parent.mkdir()
+            core.write_bytes(b'lab')
+            with self.assertRaisesRegex(RuntimeError, 'changed after build'):
+                probe.run(owner_lab=True)
+            version.assert_not_called()
+            os.environ['VELUM_OWNER_SHA256'] = digest
+            version.return_value = '\tbuild\t-tags=with_gvisor,velum_owner_lab_fake\n'
+            with self.assertRaisesRegex(RuntimeError, 'build tag'):
+                probe.run(owner_lab=True)
+            version.assert_called_once_with(['go', 'version', '-m', core], text=True, timeout=10)
+            exercise.assert_not_called()
+            report = Path(temp) / 'velum-owner-lab.json'
+            version.side_effect = ['\tbuild\t-tags=with_gvisor,velum_owner_lab\n', '1.12.12'] * 2
+            cleanup.side_effect = [RuntimeError('dirty'), None]
+            with self.assertRaisesRegex(RuntimeError, 'dirty'):
+                probe.run(owner_lab=True)
+            self.assertFalse(report.exists())
+            host.reset_mock()
+            probe.run(owner_lab=True)
+            self.assertEqual(host.call_count, 2)
+            self.assertTrue(all(call.kwargs == {'owner_lab': True} for call in host.call_args_list))
+            self.assertEqual(exercise.call_args.args[0], core)
+            self.assertIn('owner lab core', json.loads(report.read_text())['scope'])
+            self.assertFalse((Path(temp) / 'velum-wg-runtime.json').exists())
 
     def test_only_on_link_sources_and_destinations_reach_userspace_peer(self):
         ports = [(10001, 10002), (10003, 10004)]
@@ -106,6 +169,14 @@ class WireGuardTunTest(unittest.TestCase):
                 ps.return_value = dict(state, **change)
                 with self.subTest(change=change), self.assertRaises(RuntimeError):
                     probe.check_owners(*args)
+
+            candidate = core.with_name(probe.LAB_IMAGE)
+            ps.return_value = state
+            with self.assertRaisesRegex(RuntimeError, 'core image'):
+                probe.check_owners(candidate, *args[1:])
+            ps.return_value = dict(state, processes=[dict(p, path=str(candidate)) for p in processes])
+            probe.check_owners(candidate, *args[1:])
+            self.assertIn("Name='sing-box-owner-lab.exe'", ps.call_args.args[0])
 
     def test_direct_process_must_own_socket_and_remain_alive(self):
         image = Path('runtime/pythonw.exe')
