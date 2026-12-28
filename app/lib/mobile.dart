@@ -815,7 +815,7 @@ class _ConnectionState extends State<_Connection> {
                 style: Theme.of(context).textTheme.titleMedium
                     ?.copyWith(fontWeight: FontWeight.bold),
               ),
-              subtitle: MobileProfileInfo(profile: profile),
+              subtitle: MobileProfileInfo(profile: profile, showFullSni: true),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
