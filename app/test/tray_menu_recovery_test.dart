@@ -34,10 +34,33 @@ class _TrayClient extends VelumClient {
 }
 
 void main() {
+  test('reinitialization restores the menu and hides the login', () async {
+    final client = _TrayClient()
+      ..profiles.add(
+        const Profile('hy2://sunset@192.0.2.1:443', 'EU sunset', favorite: true),
+      );
+    final tray = _RetryTray()..failNext = true;
+    final service = VelumTrayService(
+      client: client,
+      trayAdapter: tray,
+      windowAdapter: MockWindowActionAdapter(),
+    );
+    addTearDown(client.dispose);
+    addTearDown(service.dispose);
+
+    await service.initialize();
+    expect(tray.currentMenu, isNull);
+    await service.initialize();
+    expect(tray.listeners, [service]);
+    expect(tray.currentMenu!.toJson().toString(), isNot(contains('sunset')));
+  });
+
   test('tray retries a failed menu binding without a state change', () async {
     final client = _TrayClient()
       ..state = 'disconnected'
-      ..profiles.add(const Profile('hy2://fake@192.0.2.1:443', 'Alpha', id: 'a'));
+      ..profiles.add(
+        const Profile('hy2://fake@192.0.2.1:443', 'Alpha', id: 'a'),
+      );
     final tray = _RetryTray();
     final service = VelumTrayService(
       client: client,
