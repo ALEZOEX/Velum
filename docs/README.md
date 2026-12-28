@@ -6,7 +6,7 @@
 - [Архитектура и границы платформ](architecture.md) · [Решения](adr/0001-runtime-ownership.md) · [Безопасность](security.md) · [Правила DNS](adr/0004-dns-policy.md)
 - [WireGuard на Linux, Windows и Android, импорт и хранение ключей](wireguard.md)
 - [Как импортировать подписку и проверить количество серверов, SNI и Host](subscription-import.md)
-- [Как пустить игры напрямую на Linux и Windows](help/desktop-games-ru.md)
+- [Первый запуск на Arch Linux](help/arch-start-ru.md) · [Как пустить игры напрямую на Linux и Windows](help/desktop-games-ru.md)
 - [Вижу только часть серверов](help/subscription-count-ru.md) · [Правила для одной подписки на Android](adr/0009-subscription-policy.md)
 - [Редактор маршрутов](routing.md) · [Happ и INCY](routing-exchange.md) · [Обновление геобаз](geodata.md) · [Порядок применения](adr/0005-route-policy.md) · [Процессы Linux](adr/0010-linux-process-routing.md)
 - [Android · установка геобаз и выбор профиля](help/geo-quickstart-ru.md)
