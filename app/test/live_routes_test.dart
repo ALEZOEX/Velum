@@ -6,6 +6,34 @@ import 'package:velum/client.dart';
 import 'package:velum/live_routes.dart';
 
 void main() {
+  testWidgets('a process group cannot confirm a mismatched profile', (
+    tester,
+  ) async {
+    final client = VelumClient(
+      directory: Directory('unused'),
+      daemonRequest: (_, _) async => {
+        'entries': [
+          {
+            'kind': 'process',
+            'action': 'proxy',
+            'count': 2,
+            'process': '/private/path',
+          },
+        ],
+      },
+    )
+      ..state = 'running'
+      ..status = {'activeProfile': 'private-fingerprint'};
+    client.profiles.add(const Profile('socks5://a.invalid:443', 'private'));
+    addTearDown(client.dispose);
+    await tester.pumpWidget(MaterialApp(home: LiveRoutes(client: client)));
+    await tester.pumpAndSettle();
+    expect(find.text('Процесс · Через прокси · 2'), findsOneWidget);
+    expect(find.textContaining('правила выбранного профиля'), findsOneWidget);
+    expect(find.textContaining('Симуляция'), findsNothing);
+    expect(find.textContaining('private'), findsNothing);
+  });
+
   testWidgets(
     'active routes are refreshed explicitly without showing endpoint metadata',
     (tester) async {
