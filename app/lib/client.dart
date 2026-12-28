@@ -259,12 +259,35 @@ class VelumClient extends ChangeNotifier {
       ? _providerGeo.prepare(source, automatic: false)
       : Future.value();
 
-  void _prepareProviderGeo(String id) {
+  // A manual import can precede the first daemon startup. Retain the intent
+  // only on that exact in-memory source. Deletion, replacement and reopening
+  // the GUI must never turn old data into a new network request.
+  final _deferredGeo = Expando<bool>();
+  bool _hasDeferredGeo = false;
+
+  void _prepareProviderGeo(String id, {bool allowDeferral = true}) {
     final sub = _subscription(id);
-    if (supportsSubscriptionRouting &&
-        sub != null &&
-        subscriptionGeoIds(sub).isNotEmpty) {
-      unawaited(_providerGeo.prepare(sub, automatic: true));
+    if (sub == null || subscriptionGeoIds(sub).isEmpty) return;
+    if (!androidVpn && (state == 'offline' || !supportsSubscriptionRouting)) {
+      if (allowDeferral) {
+        _deferredGeo[sub] = true;
+        _hasDeferredGeo = true;
+      }
+      return;
+    }
+    _deferredGeo[sub] = null;
+    unawaited(_providerGeo.prepare(sub, automatic: true));
+  }
+
+  void _resumeImportedGeo() {
+    if (!_hasDeferredGeo || !canChangeSourcePolicy || !supportsSubscriptionRouting) {
+      return;
+    }
+    _hasDeferredGeo = false;
+    for (final source in subscriptions.toList()) {
+      if (_deferredGeo[source] != true) continue;
+      _deferredGeo[source] = null;
+      unawaited(_providerGeo.prepare(source, automatic: true));
     }
   }
 
@@ -2299,7 +2322,7 @@ class VelumClient extends ChangeNotifier {
       );
       if (!automatic && warning != null) message = warning!;
       if (index >= 0 && warning == null && (!automatic || settings['geoAutoUpdate'] == true)) {
-        _prepareProviderGeo(id);
+        _prepareProviderGeo(id, allowDeferral: !automatic);
       }
     } catch (error) {
       if (_closing) return;
@@ -3737,6 +3760,7 @@ class VelumClient extends ChangeNotifier {
         ? _androidActionError
         : data['error'] as String? ?? '';
     _queueProxy();
+    _resumeImportedGeo();
   }
 
   int get _localProxyPort {
