@@ -55,6 +55,11 @@ internal enum class Recovery {
     HOLD_SCOPE, RETRY_ACCEPTED, KEEP_ACTIVE, STOP;
 
     companion object {
+        // A queued switch may still fail before it replaces an accepted reader.
+        // A disconnect or revoke must invalidate even an accepted one.
+        fun keepReader(id: Long, generation: SessionGeneration, accepted: Boolean, revoked: Boolean) =
+            !revoked && !generation.forgotten(id) && (accepted || generation.current == id)
+
         fun decide(
             scopeInvalid: Boolean, hasTunnel: Boolean, hasEngine: Boolean,
             hasAccepted: Boolean, automatic: Boolean, retryable: Boolean
@@ -426,29 +431,31 @@ internal class SessionRequest(val body: String, uri: String, profileSource: Any?
         // A late write error may still leave the candidate on disk. A
         // transient verification failure after restoring the old request
         // must not cause us to erase it. Retry only the read, never the write.
-        fun matches(expected: String, unreadable: Boolean): Boolean = try {
+        fun matches(expected: String): Boolean? = try {
             disk.read() == expected
         } catch (_: IOException) {
-            try { disk.read() == expected } catch (_: Exception) { unreadable }
+            try { disk.read() == expected } catch (_: Exception) { null }
         } catch (_: Exception) {
-            unreadable
+            null
         }
         // An atomic save can silently leave the original in place. Never
         // overwrite an intervening clear or a different request.
-        val candidate = matches(body, unreadable = written)
+        val candidate = matches(body)
         if (forget()) {
             disk.clear()
             return
         }
-        if (!candidate) return
+        if (candidate == false) return
         if (before != null) {
             try {
                 disk.save(before)
             } catch (_: Exception) {
                 // The write may have taken effect. Verify before deleting anything.
             }
-            val restored = matches(before, unreadable = false)
-            if (restored && !forget()) return
+            // If save threw and neither read could confirm replacement, the
+            // original may still be intact. Never erase it on that evidence.
+            val keep = if (!written && candidate == null) matches(body) != true else matches(before) == true
+            if (keep && !forget()) return
         }
         disk.clear()
     }

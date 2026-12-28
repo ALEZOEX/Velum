@@ -839,9 +839,9 @@ class VelumVpnService : VpnService() {
             }
         } finally {
             if (VpnEngine.loaded) VpnEngine.close(false)
-            // The newer command owns teardown. Keep the TUN until that command
-            // runs, even if cancellation raced the native handoff.
-            if (replaced && !canConnect(id)) stopEngine()
+            if (replaced && (owner !== this || !Recovery.keepReader(id, generation, accepted, revokePending))) {
+                stopEngine()
+            }
             if (reply != null) {
                 main.post(connectReply(accepted, message, current = { canConnect(id) },
                     snapshot = { visibleSession() }, status = { encodeStatus(it) }, success = reply::success,
