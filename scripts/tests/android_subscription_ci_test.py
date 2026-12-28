@@ -43,7 +43,7 @@ class SubscriptionDispatchTests(unittest.TestCase):
         script = ARCHIVE.read_text(encoding='utf-8')
         self.assertIn('avd-$scenario', guest)
         self.assertIn('avd-$scenario', script)
-        for scenario in ('retry', 'card', 'batch', 'live', 'geo', 'geo-auto'):
+        for scenario in ('retry', 'card', 'batch', 'management', 'live', 'geo', 'geo-auto'):
             self.assertIn('subscription-' + scenario, guest)
             self.assertIn('subscription-' + scenario, script)
 
@@ -60,6 +60,7 @@ class SubscriptionDispatchTests(unittest.TestCase):
         self.assertIn('unzip -p dist/velum-android-debug.apk', guest)
         script = ARCHIVE.read_text(encoding='utf-8')
         self.assertIn('subscription-geo-auto)\n            python3 -uIB scripts/test-android-geo-auto.py', script)
+        self.assertIn('subscription-management)\n            python3 -uIB scripts/test-android-provider-management.py', script)
         self.assertIn('subscription-geo)\n            python3 -uIB scripts/test-android-geo-retry.py', script)
         self.assertIn('ip -4 route add local 198.51.100.27/32 dev lo', script.split('mount --make-rprivate /')[1])
 
@@ -78,7 +79,7 @@ class SubscriptionDispatchTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
         guest = workflow.split('\n  guest:\n')[1]
         selection = guest.split("inputs.scenario == 'subscriptions' && '", 1)[1].split("'", 1)[0]
-        scenarios = ['subscription-' + s for s in ('retry', 'card', 'batch', 'live', 'geo', 'geo-auto')]
+        scenarios = ['subscription-' + s for s in ('retry', 'card', 'batch', 'management', 'live', 'geo', 'geo-auto')]
         self.assertCountEqual(json.loads(selection), scenarios)
         self.assertIn('fail-fast: false', guest)
         self.assertIn('VELUM_AVD_SCENARIO: ${{ matrix.scenario }}', guest)
