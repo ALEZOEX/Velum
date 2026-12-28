@@ -24,6 +24,8 @@ const (
 	LinuxTUNRuleEnd   = LinuxTUNRuleStart + 10
 )
 
+const maxRouteRules = 500
+
 type RouteRule struct {
 	Action string `json:"action"`
 	Type   string `json:"type"`
@@ -47,35 +49,87 @@ type ConnectionSettings struct {
 
 // ValidGeoSelection checks a syntactically valid connection request after
 // typed decoding. encoding/json merges repeated objects, folds field names
-// and silently ignores null for strings. None may change the selected catalog.
-// Omission retains the legacy default. Validate checks the revision itself.
+// and silently ignores null for strings. None may change the selected catalog
+// or the ordered rules that use it. Omission retains legacy defaults.
 func ValidGeoSelection(body []byte) bool {
-	for _, name := range []string{"settings", "geoRevision"} {
-		d := json.NewDecoder(bytes.NewReader(body))
+	request := selectionFields(body, "settings")
+	if request == nil {
+		return false
+	}
+	if request["settings"] == nil {
+		return true
+	}
+	settings := selectionFields(request["settings"], "geoRevision", "routeMode", "rules")
+	if settings == nil {
+		return false
+	}
+	for _, name := range []string{"geoRevision", "routeMode"} {
+		if value := settings[name]; value != nil && value[0] != '"' {
+			return false
+		}
+	}
+	rules := settings["rules"]
+	if rules == nil {
+		return true
+	}
+	d := json.NewDecoder(bytes.NewReader(rules))
+	if start, err := d.Token(); err != nil || start != json.Delim('[') {
+		return false
+	}
+	// Walk the array with one decoder, without copying and reparsing each rule.
+	for count := 0; d.More(); count++ {
+		if count >= maxRouteRules {
+			return false
+		}
 		if start, err := d.Token(); err != nil || start != json.Delim('{') {
 			return false
 		}
-		var selected json.RawMessage
+		required := map[string]bool{"type": true, "value": true, "action": true}
 		for d.More() {
-			token, err := d.Token()
-			key, ok := token.(string)
-			var value json.RawMessage
-			if err != nil || !ok || d.Decode(&value) != nil {
+			key, err := d.Token()
+			name, ok := key.(string)
+			if err != nil || !ok || !required[name] {
 				return false
 			}
-			if strings.EqualFold(key, name) {
-				if key != name || selected != nil {
-					return false
-				}
-				selected = value
+			delete(required, name)
+			value, err := d.Token()
+			if _, ok := value.(string); err != nil || !ok {
+				return false
 			}
 		}
-		if selected == nil {
-			return true
+		if end, err := d.Token(); err != nil || end != json.Delim('}') || len(required) != 0 {
+			return false
 		}
-		body = selected
 	}
-	return len(body) > 0 && body[0] == '"'
+	return true
+}
+
+// Read each selected field exactly as spelled, at most once.
+func selectionFields(body []byte, names ...string) map[string]json.RawMessage {
+	d := json.NewDecoder(bytes.NewReader(body))
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
+		return nil
+	}
+	fields := make(map[string]json.RawMessage)
+	for d.More() {
+		token, err := d.Token()
+		key, ok := token.(string)
+		var value json.RawMessage
+		if err != nil || !ok || d.Decode(&value) != nil {
+			return nil
+		}
+		for _, name := range names {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			if key != name || fields[key] != nil {
+				return nil
+			}
+			fields[key] = value
+			break
+		}
+	}
+	return fields
 }
 
 func (s ConnectionSettings) Validate(tunAllowed bool) error {
@@ -97,7 +151,7 @@ func (s ConnectionSettings) Validate(tunAllowed bool) error {
 	if !geodata.ValidRevision(s.GeoRevision) {
 		return errors.New("Неизвестная версия геобаз")
 	}
-	if len(s.Rules) > 500 {
+	if len(s.Rules) > maxRouteRules {
 		return errors.New("Не более 500 правил")
 	}
 	if s.Interface != "" {
@@ -426,8 +480,15 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 				// A path sent as process_name can never match filepath.Base.
 				// Do not silently let an invalid proxy/block rule fall through.
 				value := strings.TrimSpace(rule.Value)
-				if goos == "windows" && strings.ContainsAny(value, `/\:`) {
-					return nil, errors.New("В Windows укажите имя процесса без пути, например Game.exe")
+				if goos == "windows" {
+					if strings.ContainsAny(value, `/\:*?"<>|`) || strings.HasSuffix(value, ".") {
+						return nil, errors.New("В Windows укажите имя процесса без пути, например Game.exe")
+					}
+					for _, c := range rule.Value {
+						if c < ' ' || c == 0x7f {
+							return nil, errors.New("Некорректное имя процесса Windows")
+						}
+					}
 				}
 				if goos == "linux" && (strings.Contains(value, `\`) || value == "/" || value == "." || value == ".." ||
 					path.Clean(value) != value || !path.IsAbs(value) && strings.Contains(value, "/")) {
