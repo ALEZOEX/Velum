@@ -114,6 +114,7 @@ def exercise(server, short, reordered, peer):
     FULL['consumed'](server)
     initial = stored()
     discovered(initial, short)
+    print('PASS expanded discovery and stored profiles. Opening server picker', flush=True)
     tap(ui(HTTPS['FIRST'], 'Подключить VPN', unique=True))
     ui('Выбор сервера')
     control = FULL['control']
@@ -125,11 +126,13 @@ def exercise(server, short, reordered, peer):
     ui(NAME, 'Подключить VPN', unique=True)
     selected = dict(initial, selected=INDEX)
     require(stored() == selected, 'SNI search selected the wrong profile')
+    print('PASS partner selection. Configuring DNS and starting VPN', flush=True)
     PEER['VPN']['exercise_imported'](LAB['sni_count'](peer.sni),
                                      lambda previous: probe(peer, previous, selected))
     print('PASS ordinary HTTPS 4 to 193, partner-190, XHTTP SNI, HTTP v4/v6 and DNS A/AAAA', flush=True)
     saved = selected['profiles'], selected['subscriptions'][0]
     updated = EXPANDED['refresh'](server, reordered, saved, current=NAME, selected=INDEX)
+    print('PASS reordered refresh. Restarting app for second VPN probe', flush=True)
     TRAFFIC['restart']()
     require(stored() == updated, 'Restart changed refreshed profiles or selection')
     previous = LAB['sni_count'](peer.sni)

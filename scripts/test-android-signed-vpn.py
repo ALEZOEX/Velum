@@ -33,13 +33,29 @@ def configure_dns():
     # The release defaults to DoH. A numeric DNS setting selects UDP on
     # port 53, which the local SOCKS fixture answers for test names only.
     tap(ui('Настройки', NAME, unique=True))
-    x, y = LAB['control_center'](ui('VPN', 'Приложения VPN', unique=True))
+
+    def scroll(x, y):
+        shell(f'input swipe {x} {3*y//4} {x} {y//3} 500')
+
+    def reveal_apps(nodes):
+        # On compact phones the subscription routing card can push the
+        # app picker below the fold. The home tab also shows this card.
+        labels = [LAB['label'](node) for node in nodes]
+        if ('VPN' not in labels or 'Правила подписки' not in labels
+                or not {'Подключение', 'Профили маршрутизации'}.intersection(labels)):
+            return False
+        require(labels.count('VPN') == 1, 'Ambiguous settings navigation')
+        scroll(*LAB['control_center'](nodes[labels.index('VPN')]))
+        return True
+
+    tab = ui('VPN', 'Приложения VPN', unique=True, on_missing=reveal_apps)
+    x, y = LAB['control_center'](tab)
     for _ in range(6):
         # The scrollable body precedes the fixed navigation bar.
         item = ui('Сервер DNS', alternative_targets=('VPN',))
         if LAB['label'](item) == 'Сервер DNS':
             break
-        shell(f'input swipe {x} {3*y//4} {x} {y//3} 500')
+        scroll(x, y)
     tap(ui('Сервер DNS', unique=True))
     ui('Сохранить', 'Отмена', unique=True)
     require(SUB['control']().get('focused') == 'true', 'DNS editor has no focus')
