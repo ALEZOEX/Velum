@@ -8,6 +8,7 @@ import 'arena_icons.dart';
 import 'client.dart';
 import 'mobile_auto_check.dart';
 import 'mobile_probes.dart';
+import 'mobile_source_commands.dart';
 import 'mobile_source_labels.dart';
 import 'subscription_privacy.dart' show profileFileTooLargeMessage;
 import 'subscription_review_dialog.dart';
@@ -15,8 +16,12 @@ import 'subscription_review_dialog.dart';
 /// The home card only measures on demand. A run belongs to one selection,
 /// one immutable set of candidates and one visible route.
 class MobileQuickActions extends StatefulWidget {
-  MobileQuickActions({required this.client, this.connect, this.home})
-    : super(key: ObjectKey(client));
+  MobileQuickActions({
+    required this.client,
+    this.connect,
+    this.home,
+    this.sourceHome,
+  }) : super(key: ObjectKey(client));
 
   final VelumClient client;
   final MobileTcpConnect? connect;
@@ -24,6 +29,13 @@ class MobileQuickActions extends StatefulWidget {
   /// Keep probe ownership here even when the lazy server rows scroll off
   /// screen. The surrounding home and the buttons share the same busy state.
   final Widget Function(Widget actions, bool busy, Widget? review)? home;
+  final Widget Function(
+    Widget actions,
+    bool busy,
+    Widget? review,
+    MobileSourceCommands commands,
+  )?
+  sourceHome;
 
   @override
   State<MobileQuickActions> createState() => _MobileQuickActionsState();
@@ -78,6 +90,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     Profile profile,
     List<Profile> targets,
     MobileAutoCheck? auto,
+    Subscription? provider,
     (int, int) session,
   })?
   run;
@@ -85,12 +98,28 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
   bool checkingHttps = false;
   Timer? doubleTap;
   bool saving = false;
-  bool refreshing = false;
+  String? refreshingId;
+  ({Subscription provider, String text})? feedback;
+
   Profile? subject;
   String? result;
   Subscription? refreshedSource;
   (int, int)? resultSession;
   Object? activeRequest;
+
+  Subscription? lookup(String id) =>
+      client.subscriptions.where((s) => s.id == id).firstOrNull;
+
+  Iterable<Profile> membersOf(Subscription sub) =>
+      client.profiles.where((p) => p.subscriptionId == sub.id);
+
+  bool available(Subscription sub) =>
+      mounted &&
+      ModalRoute.of(context)?.isCurrent != false &&
+      identical(lookup(sub.id), sub);
+
+  bool get canPingGroup =>
+      !busy && probes.allowed && client.updatingSubscriptions.isEmpty;
 
   bool get activeEndpoint =>
       client.androidVpn &&
@@ -100,7 +129,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       !client.activeProfileMismatch;
 
   bool get updating =>
-      refreshing ||
+      refreshingId != null ||
       client.updatingSubscriptions.contains(current?.subscriptionId);
   bool get busy =>
       client.selectingProfile ||
@@ -119,7 +148,8 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
   @override
   void initState() {
     super.initState();
-    probes = MobileProbes(client, connect: widget.connect);
+    probes = MobileProbes(client, connect: widget.connect)
+      ..addListener(progress);
     lifecycle = AppLifecycleListener(onInactive: cancel);
     client.addListener(changed);
   }
@@ -130,13 +160,28 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     if (ModalRoute.isCurrentOf(context) == false) cancel();
   }
 
+  void progress() {
+    if (run?.provider != null && probes.running) setState(() {});
+  }
+
   void changed() {
+    final provider = feedback?.provider;
+    if (provider != null && !identical(provider, lookup(provider.id))) {
+      feedback = null;
+    }
     final pending = run;
     if (pending != null &&
         (!probes.allowed ||
             updating ||
             current != pending.profile ||
             pending.session != client.diagnosticSession ||
+            pending.provider != null &&
+                (!identical(lookup(pending.provider!.id), pending.provider) ||
+                    client.updatingSubscriptions.isNotEmpty ||
+                    !listEquals(
+                      pending.targets,
+                      membersOf(pending.provider!).toList(),
+                    )) ||
             pending.auto != null &&
                 !listEquals(pending.targets, autoTargets(pending.profile)))) {
       cancel();
@@ -274,7 +319,13 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       subject = profile;
       refreshedSource = null;
       resultSession = null;
-      run = (profile: profile, targets: targets, auto: batch, session: session);
+      run = (
+        profile: profile,
+        targets: targets,
+        auto: batch,
+        session: session,
+        provider: null,
+      );
       result = null;
     });
     if (batch == null) {
@@ -330,16 +381,79 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     });
   }
 
-  Future<void> refresh() async {
-    final sub = source;
+  Future<void> pingGroup(Subscription sub) async {
+    if (!available(sub) || !canPingGroup) return;
     final profile = current;
-    if (!canRefresh || sub == null || profile == null) return;
-    final before = group(profile).map((p) => p.id).toSet();
+    if (profile == null) return;
+    final targets = membersOf(sub).toList();
+    if (!targets.any((p) => p.tcpProbeSupported)) {
+      setState(() => feedback = (provider: sub, text: 'Нет серверов TCP'));
+      return;
+    }
+    final session = client.diagnosticSession;
     setState(() {
-      refreshedSource = null;
-      refreshing = true;
-      resultSession = null;
-      result = null;
+      feedback = null;
+      run = (
+        profile: profile,
+        targets: targets,
+        auto: null,
+        session: session,
+        provider: sub,
+      );
+    });
+    await probes.start(targets);
+    if (!mounted || run?.targets != targets) return;
+    setState(() {
+      run = null;
+      if (!canPingGroup ||
+          !available(sub) ||
+          current != profile ||
+          session != client.diagnosticSession) {
+        return;
+      }
+      final summary = probes.summary(targets);
+      feedback = (
+        provider: sub,
+        text: 'TCP · ответили ${summary.answered} из ${summary.total}',
+      );
+    });
+  }
+
+  MobileSourceCommands commands() {
+    final pending = run;
+    final pingingId = pending?.provider?.id;
+    return MobileSourceCommands(
+      refresh: canRefresh ? refresh : null,
+      ping: canPingGroup ? pingGroup : null,
+      refreshingId: refreshingId,
+      pingingId: pingingId,
+      feedbackId: pingingId ?? feedback?.provider.id,
+      feedback: pingingId == null
+          ? feedback?.text
+          : 'TCP ${probes.completed} из ${probes.total}',
+      cancelPing: pingingId == null
+          ? null
+          : () {
+              if (mounted && run?.targets == pending!.targets) cancel();
+            },
+    );
+  }
+
+  Future<void> refresh(Subscription sub) async {
+    if (!available(sub) || !canRefresh) return;
+    final profile = current;
+    if (profile == null) return;
+    final selected = profile.subscriptionId == sub.id;
+    final members = membersOf(sub);
+    final before = members.map((p) => p.id).toSet();
+    setState(() {
+      refreshingId = sub.id;
+      feedback = null;
+      if (selected) {
+        refreshedSource = null;
+        resultSession = null;
+        result = null;
+      }
     });
     var failed = false;
     try {
@@ -348,10 +462,8 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       failed = true;
     }
     if (!mounted) return;
-    setState(() => refreshing = false);
-    final latest = client.subscriptions
-        .where((s) => s.id == sub.id)
-        .firstOrNull;
+    setState(() => refreshingId = null);
+    final latest = lookup(sub.id);
     if (latest == null ||
         latest.url != sub.url ||
         latest.userAgent != sub.userAgent ||
@@ -372,14 +484,18 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
         latest.lastUpdated == sub.lastUpdated) {
       message = 'Обновление не подтверждено';
     } else {
-      final added = group(profile).where((p) => !before.contains(p.id)).length;
+      final added = members.where((p) => !before.contains(p.id)).length;
       message = latest.fullXray && !sub.fullXray
-          ? 'Полный список · серверов ${group(profile).length}'
+          ? 'Полный список · серверов ${members.length}'
           : [
               'Подписка обновлена · новых серверов $added',
               if (!latest.fullXray && !latest.originalOnly)
                 ?client.discoveryMessage(latest),
             ].join('\n');
+    }
+    if (!selected) {
+      setState(() => feedback = (provider: latest, text: message));
+      return;
     }
     // A provider can remove the selected row even if the total grew. The
     // service retains its session and the active card may disappear entirely.
@@ -401,16 +517,22 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
   Widget build(BuildContext context) {
     final profile = current;
     if (profile == null) return const SizedBox.shrink();
+    final compact = widget.sourceHome != null;
     final colors = Theme.of(context).colorScheme;
     final canMeasure = !busy && probes.allowed;
     final message = switch (client.state) {
       _ when saving => 'Сохраняем выбор…',
-      _ when updating => 'Обновляем подписку…',
+      _
+          when updating &&
+              (refreshingId == null ||
+                  refreshingId == profile.subscriptionId) =>
+        'Обновляем подписку…',
       _ when checkingHttps => null,
       _ when activeRequest != null => 'Измеряем TCP до сервера…',
       _ when run != null => null,
       'offline' => 'Дождитесь проверки статуса VPN',
       _ when result != null => result,
+      _ when compact && !probes.allowed && profile.tcpProbeSupported => null,
       _ when activeEndpoint && profile.tcpProbeSupported =>
         'Автоподбор доступен при выключенном VPN',
       _ when !profile.tcpProbeSupported => MobileProbes.lastLabel(
@@ -441,20 +563,37 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     Widget action(String label, String icon, VoidCallback? onTap) => TextButton(
       onPressed: onTap,
       style: TextButton.styleFrom(
-        minimumSize: const Size(64, 54),
+        minimumSize: compact ? const Size.square(48) : const Size(64, 54),
         backgroundColor: colors.primary.withValues(alpha: .08),
-        padding: EdgeInsets.symmetric(horizontal: narrow ? 4 : 8, vertical: 6),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact
+              ? 2
+              : narrow
+              ? 4
+              : 8,
+          vertical: 6,
+        ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         textStyle: Theme.of(context).textTheme.labelMedium,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ArenaGlyph(icon, size: 18),
-          const SizedBox(height: 4),
-          Text(label, textAlign: TextAlign.center),
-        ],
-      ),
+      child: compact
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ArenaGlyph(icon, size: 16),
+                const SizedBox(width: 4),
+                Flexible(child: Text(label, textAlign: TextAlign.center)),
+              ],
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ArenaGlyph(icon, size: 18),
+                const SizedBox(height: 4),
+                Text(label, textAlign: TextAlign.center),
+              ],
+            ),
     );
 
     final showHttps = activeEndpoint && profile.proxyCheckSupported;
@@ -483,8 +622,12 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
             canMeasure ? () => measure(auto: true) : null,
           ),
         ),
-      if (subscription != null)
-        action('Обновить', 'RefreshCw', canRefresh ? refresh : null),
+      if (!compact && subscription != null)
+        action(
+          'Обновить',
+          'RefreshCw',
+          canRefresh ? () => refresh(subscription) : null,
+        ),
     ];
     final review =
         subscription != null &&
@@ -509,12 +652,12 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
           )
         : null;
     final actions = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 8, vertical: 4),
       child: Column(
         children: [
           LayoutBuilder(
             builder: (context, box) {
-              if (box.maxWidth < 266 ||
+              if (box.maxWidth < (compact ? 170 : 266) ||
                   MediaQuery.textScalerOf(context).scale(12) > 15) {
                 return Wrap(
                   alignment: WrapAlignment.center,
@@ -532,7 +675,11 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                   children: [
                     for (final (index, button) in buttons.indexed)
                       Expanded(
-                        flex: showHttps ? const [5, 9, 6][index] : 1,
+                        flex: compact
+                            ? (index == 0 ? 2 : 3)
+                            : showHttps
+                            ? const [5, 9, 6][index]
+                            : 1,
                         child: button,
                       ),
                   ],
@@ -546,7 +693,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               icon: const Icon(Icons.close, size: 18),
               label: const Text('Отмена · Проверяем HTTPS…'),
             )
-          else if (run != null && !saving)
+          else if (run != null && run?.provider == null && !saving)
             ListenableBuilder(
               listenable: probes,
               builder: (_, _) => TextButton.icon(
@@ -577,7 +724,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          if (canMeasure && providerAuto)
+          if (!compact && canMeasure && providerAuto)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
@@ -586,7 +733,8 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-          if (widget.home == null &&
+          if (!compact &&
+              widget.home == null &&
               subscription != null &&
               (client.profiles.length > 1 || subscription.importFormat != null))
             Text(
@@ -594,10 +742,12 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          if (widget.home == null && review != null) review,
+          if (!compact && widget.home == null && review != null) review,
         ],
       ),
     );
-    return widget.home?.call(actions, busy, review) ?? actions;
+    return widget.sourceHome?.call(actions, busy, review, commands()) ??
+        widget.home?.call(actions, busy, review) ??
+        actions;
   }
 }
