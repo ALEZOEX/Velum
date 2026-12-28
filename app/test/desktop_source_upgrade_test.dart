@@ -170,7 +170,9 @@ void main() {
                 await finished.future;
                 expect(client.subscriptionGeoError('saved'), isEmpty);
                 expect(
-                  client.datasets.singleWhere((e) => e.id == 'geoip:ru').installed,
+                  client.datasets
+                      .singleWhere((e) => e.id == 'geoip:ru')
+                      .installed,
                   isTrue,
                 );
               } finally {
