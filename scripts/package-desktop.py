@@ -167,7 +167,7 @@ def files_for(target, bundle, binaries):
                  'docs/subscription-import.md',
                  'docs/help/subscription-count-ru.md', 'docs/help/geo-quickstart-ru.md',
                  'docs/help/android-field-ru.md', 'docs/help/desktop-games-ru.md',
-                 'docs/help/arch-start-ru.md',
+                 'docs/help/arch-start-ru.md', 'docs/linux.md',
                  'docs/architecture.md', 'docs/adr/0001-runtime-ownership.md',
                  'docs/feature-matrix.md', 'docs/roadmap.md', 'docs/development.md',
                  'docs/testing.md', 'docs/releasing.md', 'docs/security.md',
