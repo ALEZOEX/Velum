@@ -26,6 +26,14 @@ PREVIOUS_SELECTION = 'North187'
 CANDIDATES = runpy.run_path(str(Path(__file__).with_name('android-preview-version.py')))['CANDIDATES']
 
 
+# Public fingerprint from both published preview.7 and preview.8 x86_64 APKs.
+VELUM_SIGNER = b'e28cb6cd9c340531054bf448d7b60dc70228ff995283c3494a5d600bab9d5a8d'
+PAIRS = {
+    n: (CANDIDATES[n - 1], current)
+    for n, current in CANDIDATES.items() if n >= 2
+}
+
+
 class PreviewAction(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if namespace.preview:
@@ -33,7 +41,7 @@ class PreviewAction(argparse.Action):
         namespace.preview = 1 if values is None else int(values)
 
 
-def signed_parser(description):
+def signed_parser(description, *, allow_official=False):
     parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--previous', type=Path, required=True)
@@ -42,7 +50,22 @@ def signed_parser(description):
                         choices=[str(n) for n in CANDIDATES if n >= 2],
                         help='Use a private preview by number. Bare --preview requires preview.1 (19000). '
                              'Omit for official alpha.6 (24000).')
+    if allow_official:
+        parser.add_argument('--official', action='store_true',
+                            help='Require --preview N (N >= 2), --previous preview N-1 and the '
+                                 'published Velum certificate on both APKs.')
     return parser
+
+
+def verify_adjacent(previous, current, preview, *, official):
+    require(preview in PAIRS, 'Expected --preview 2 or later for adjacent APKs')
+    (old_version, old_code), (new_version, new_code) = PAIRS[preview]
+    old, signer = release(previous, old_version)
+    new, next_signer = release(current, new_version)
+    require((old, new) == (old_code, new_code), 'Unexpected preview version codes')
+    require(signer == next_signer, 'Signing certificate mismatch')
+    require(not official or signer == VELUM_SIGNER, 'Unexpected Velum signing certificate')
+    return old, new
 
 
 def verify_pair(previous, current, preview):

@@ -31,6 +31,13 @@ class SignedExpandedTests(unittest.TestCase):
             self.enterContext(patch.dict(scope, ui=e.ui, shell=e.shell, tap=e.tap,
                                          control=e.control, pick_file=e.pick))
 
+    def test_official_cli_accepts_numbered_preview(self):
+        args = lab.expanded_parser().parse_args([
+            '--disposable', '--previous', 'old.apk', '--apk', 'new.apk',
+            '--official', '--preview', '9'])
+        self.assertTrue(args.official)
+        self.assertEqual(args.preview, 9)
+
     def test_requires_disposable_and_verified_candidate_before_install(self):
         self.args.disposable = False
         with self.assertRaisesRegex(Failure, 'disposable'):

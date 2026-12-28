@@ -61,8 +61,13 @@ def run(args):
           'South190 and South192 retained across restarts, North193 selected by SNI', flush=True)
 
 
+def expanded_parser():
+    parser = SIGNED['signed_parser'](__doc__, allow_official=True)
+    return parser
+
+
 if __name__ == '__main__':
-    parser = SIGNED['signed_parser'](__doc__)
+    parser = expanded_parser()
     try:
         run(parser.parse_args())
     except (LAB['Failure'], GEO['LAB']['Failure']) as error:

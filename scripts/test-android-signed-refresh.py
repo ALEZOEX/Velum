@@ -22,15 +22,7 @@ SIGNED, SUB, UPGRADE = PROBE['SIGNED'], PROBE['SUB'], PROBE['UPGRADE']
 LAB, CHECK = PROBE['LAB'], PROBE['GEO']['CHECK']
 require, shell, ui, tap = SUB['require'], SUB['shell'], SUB['ui'], SUB['tap']
 FIRST, LAST = PROBE['FIRST'], PROBE['LAST']
-# Public fingerprint from both published preview.7 and preview.8 x86_64 APKs.
-VELUM_SIGNER = b'e28cb6cd9c340531054bf448d7b60dc70228ff995283c3494a5d600bab9d5a8d'
-
-
-PAIRS = {
-    None: (SIGNED['CANDIDATES'][1], SIGNED['CANDIDATES'][2]),
-    **{n: (SIGNED['CANDIDATES'][n - 1], current)
-       for n, current in SIGNED['CANDIDATES'].items() if n >= 3},
-}
+VELUM_SIGNER = SIGNED['VELUM_SIGNER']
 
 
 def select_last():
@@ -101,17 +93,13 @@ def verify_migration():
 
 def run(args):
     require(args.disposable, 'Requires --disposable')
-    require(not args.migration or (args.preview in PAIRS and (args.preview or 0) >= 8),
+    require(not args.migration or (args.preview in SIGNED['PAIRS'] and (args.preview or 0) >= 8),
             '--migration requires --preview 8 or later')
     previous, current = args.previous.resolve(strict=True), args.apk.resolve(strict=True)
     for path in (previous, current):
         CHECK['check_apk'](path, release=True, abi='x86_64')
-    (old_version, old_code), (new_version, new_code) = PAIRS[args.preview]
-    old, signer = SIGNED['release'](previous, old_version)
-    new, next_signer = SIGNED['release'](current, new_version)
-    require((old, new) == (old_code, new_code), 'Unexpected preview version codes')
-    require(signer == next_signer, 'Signing certificate mismatch')
-    require(not args.official or signer == VELUM_SIGNER, 'Unexpected Velum signing certificate')
+    target = 2 if args.preview is None else args.preview
+    old, new = SIGNED['verify_adjacent'](previous, current, target, official=args.official)
 
     print('STEP install previous version', flush=True)
     UPGRADE['install'](previous, old, replace=False)
@@ -150,7 +138,7 @@ def refresh_parser():
     parser.add_argument('--previous', type=Path, required=True)
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--preview', action=SIGNED['PreviewAction'],
-                        choices=[str(n) for n in PAIRS if n is not None],
+                        choices=[str(n) for n in SIGNED['PAIRS'] if n >= 3],
                         help='Upgrade from the preceding preview. Omit for preview.1 to preview.2.')
     parser.add_argument('--migration', action='store_true',
                         help='For --preview 8 or later, add five manual profiles, a favorite and routing rules.')

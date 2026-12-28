@@ -40,6 +40,14 @@ class SignedXhttpTest(unittest.TestCase):
         self.enterContext(patch.dict(lab.VPN, exercise=e.exercise))
         e.exercise.side_effect = lambda before, traffic, **kw: traffic(before)
 
+    def test_official_cli_accepts_numbered_preview(self):
+        args = lab.xhttp_parser().parse_args([
+            '--disposable', '--previous', 'old.apk', '--apk', 'new.apk',
+            '--official', '--preview', '9', '--hosted', '--xhttp', 'peer.json'])
+        self.assertTrue(args.official)
+        self.assertEqual(args.preview, 9)
+        self.assertTrue(args.hosted)
+
     def test_import_passes_json_and_challenges_both_families(self):
         self.e.http.side_effect = lambda *a, **kw: self.witness.write_bytes(b'++')
         lab.run(self.args)
@@ -87,6 +95,23 @@ class SignedXhttpTest(unittest.TestCase):
             lab.run(self.args)
         self.e.install.assert_not_called()
         self.e.exercise.assert_not_called()
+
+    def test_hosted_requires_official_before_guard(self):
+        self.args.hosted = True
+        with self.assertRaisesRegex(lab.LAB['Failure'], '--official'):
+            lab.run(self.args)
+        self.e.guard.assert_not_called()
+        self.e.install.assert_not_called()
+
+    def test_hosted_checks_ci_guard_and_handoff_uplinks(self):
+        self.args.hosted = self.args.official = self.args.handoff = True
+        self.args.ndk = Path('ndk')
+        self.e.guard.return_value = {'WIFI': 1}
+        with self.assertRaisesRegex(lab.LAB['Failure'], 'both uplinks'):
+            lab.run(self.args)
+        self.e.guard.assert_called_once_with(disposable_local=False)
+        self.e.candidate.assert_not_called()
+        self.e.install.assert_not_called()
 
     def test_refuses_unisolated_lab(self):
         self.e.guard.side_effect = lab.LAB['Failure']('No isolation')
