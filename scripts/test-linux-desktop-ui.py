@@ -28,6 +28,7 @@ PASTE = 'Вставить'
 SAVE = 'Добавить сервер'
 FIELD = 'Ссылка или WireGuard .conf'
 PREVIEW = 'новых профилей — 1 из 1'
+XRAY_PREVIEW = 'JSON Xray · новых профилей — 194 из 194'
 DETAILS = 'Параметры сервера'
 INSPECTOR = 'Профиль JSON'
 DELETE = 'Удалить сервер'
@@ -39,7 +40,7 @@ SOURCE = 'Atlas 001'
 PROVIDER = 'Boreal'
 FIRST = 'Boreal 001'
 SECOND = 'Boreal 002'
-LABELS = (IDLE, SOURCE, PROVIDER, FIRST, SECOND,
+LABELS = (XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST, SECOND,
           ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, DELETE, PROMPT, CONFIRM, NAME,
           'Отмена', 'Закрыть импорт', PASTE, 'Серверы', 'Подключить', 'Мои серверы', 'VLESS', 'TCP', 'TLS',
           'Ожидание ссылки', 'Не удалось распознать данные')
@@ -248,9 +249,9 @@ def isolated_clipboard():
 
 def exercise(desktop, GLib, binary, diagnostic):
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
+    library = load_library()
     for stage in ('import', 'delete', 'choose', 'reopen'):
         if stage == 'choose':
-            library = load_library()
             library.seed(config)
             require(library.matches(config, SOURCE), 'invalid library seed')
         with process(binary) as app:
@@ -285,12 +286,16 @@ def exercise(desktop, GLib, binary, diagnostic):
                     # Flutter may acknowledge EditableText without running its input formatter.
                     # GTK serves the synthetic clipboard via refresh() on this private X server.
                     clipboard = isolated_clipboard()
-                    clipboard.set_text(URI, -1)
-                    try:
-                        press(PASTE)
-                        see(PREVIEW)
-                    finally:
-                        clipboard.clear()
+                    # Preview a raw Xray array, then replace the draft. Only the
+                    # single URI may reach storage when the user confirms.
+                    for payload, expected in ((library.xray_feed(), XRAY_PREVIEW), (URI, PREVIEW)):
+                        clipboard.set_text(payload, -1)
+                        try:
+                            press(PASTE)
+                            see(expected)
+                        finally:
+                            clipboard.clear()
+                    print('Previewed 194 JSON Xray records and replaced the draft', flush=True)
                     press(SAVE)
                     wait(app, 'profile save', lambda: stored(config, True))
                     see(NAME)

@@ -19,6 +19,14 @@ class DesktopLibraryTest(unittest.TestCase):
         seed(self.path)
         self.data = json.loads(self.path.read_text())
 
+    def test_xray_paste_has_independent_tcp_and_xhttp_endpoints(self):
+        rows = json.loads(fixture['xray_feed']())
+        self.assertEqual(len(rows), 194)
+        endpoints = {r['settings']['address'] for r in rows}
+        self.assertEqual(len(endpoints), 194)
+        self.assertTrue(all(host.endswith('.invalid') for host in endpoints))
+        self.assertEqual({r['streamSettings']['network'] for r in rows}, {'tcp', 'xhttp'})
+
     def test_isolated_sources(self):
         self.assertTrue(matches(self.path, 'Atlas 001'))
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)

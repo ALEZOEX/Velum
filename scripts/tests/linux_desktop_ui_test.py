@@ -175,7 +175,7 @@ class DesktopUITest(unittest.TestCase):
             checks.append(name)
             return path == store and selected == [name]
 
-        library = Mock(seed=seed, matches=matches)
+        library = Mock(seed=seed, matches=matches, xray_feed=lambda: 'fixture-json')
         profile = dict(uri=ui.URI, name=ui.NAME, subscriptionId=None)
 
         def save(rows):
@@ -217,7 +217,8 @@ class DesktopUITest(unittest.TestCase):
             name = (Mock(), ui.NAME, [])
             return {
                 'home': [button(ui.ADD, 'editing')],
-                'editing': [(field, ui.FIELD, []), button(ui.PASTE, 'preview')],
+                'editing': [(field, ui.FIELD, []), button(ui.PASTE, 'bulk')],
+                'bulk': [(Mock(), ui.XRAY_PREVIEW, []), button(ui.PASTE, 'preview')],
                 'preview': [(Mock(), ui.PREVIEW, []), button(ui.SAVE, 'saved')],
                 'saved': [name],
                 'reopened': [name, button(ui.DETAILS, 'inspector')],
@@ -239,8 +240,9 @@ class DesktopUITest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             ui.exercise(Mock(), glib, 'velum', False)
-        clipboard.clear.assert_called_once_with()
-        self.assertEqual(events, ['launch', ui.ADD, ui.URI, ui.PASTE, ui.SAVE,
+        self.assertEqual(clipboard.clear.call_count, 2)
+        self.assertEqual(events, ['launch', ui.ADD, 'fixture-json', ui.PASTE,
+                                  ui.URI, ui.PASTE, ui.SAVE,
                                   'launch', ui.DETAILS, ui.DELETE, ui.CONFIRM,
                                   'seed', 'launch', ui.PROVIDER, ui.FIRST,
                                   'launch', ui.PROVIDER, ui.SECOND])

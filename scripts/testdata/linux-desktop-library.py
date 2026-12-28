@@ -14,6 +14,17 @@ def stable_id(value):
     return f'{result:016x}'
 
 
+def xray_feed():
+    """Unconverted JSON for the real paste and preview path."""
+    return json.dumps([
+        dict(remarks=f'Offline {index:03}', protocol='vless',
+             settings=dict(address=f'node{index}.invalid', port=443,
+                           id=f'00000000-0000-4000-8000-{index:012}'),
+             streamSettings=dict(network='xhttp' if index % 2 else 'tcp', security='tls'))
+        for index in range(1, 195)
+    ])
+
+
 def library():
     subscriptions = []
     profiles = []
@@ -34,7 +45,8 @@ def library():
             elif title == 'Cedar' or (title == 'Atlas' and index == 2):
                 endpoint = f'trojan://fixture@{host}:443?security=tls'
             else:
-                endpoint = f'vless://{uuid}@{host}:443?type=tcp&security=tls&encryption=none'
+                network = 'xhttp' if title == 'Boreal' and index % 2 else 'tcp'
+                endpoint = f'vless://{uuid}@{host}:443?type={network}&security=tls&encryption=none'
             uri = endpoint + '#' + quote(name)
             profiles.append(dict(id=stable_id(f'{source}|{uri}'), uri=uri,
                                  subscriptionId=source, name=name, favorite=False))
