@@ -108,6 +108,9 @@ def exercise(server, short, full, *, after_notice=False):
     # Don't consume the first home hierarchy in a separate wait. UIAutomator
     # can take several seconds per dump, longer than the notice lifetime.
     retry = import_notice()
+    # Both paths require the complete notice and exactly the compact request
+    # followed by the failed discovery before accepting any user action.
+    consumed(server)
     if after_notice:
         tap(screen('Подписки', HTTPS['FIRST'], 'Подключить VPN',
                    absent=(RETRY, REASON, COUNTS)))

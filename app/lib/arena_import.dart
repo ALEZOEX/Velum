@@ -89,6 +89,8 @@ class _ArenaImportState extends State<ArenaImport> {
   // Keep complete pasted payloads out of the controller, undo history and
   // semantics tree. A new paste replaces the hidden draft.
   TextEditingValue filter(TextEditingValue old, TextEditingValue next) {
+    // A final IME edit can arrive before readOnly reaches the platform.
+    if (busy) return old;
     final selection = old.selection;
     final inserted =
         next.text.length -
@@ -377,6 +379,8 @@ class _ArenaImportState extends State<ArenaImport> {
       error = null;
     });
     try {
+      final submitted = draft;
+      final remote = preview?.remote == true;
       final title = name.text.trim().isEmpty ? null : name.text.trim();
       final config = wireGuard;
       final servers = serverFile;
@@ -385,7 +389,7 @@ class _ArenaImportState extends State<ArenaImport> {
       } else if (servers != null) {
         await widget.client.importXrayServers(servers);
       } else {
-        final value = preview?.remote == true ? userAgent?.trim() : null;
+        final value = remote ? userAgent?.trim() : null;
         // Null preserves the saved identity. Discovery needs the default one.
         final agent = value != null && value.isNotEmpty
             ? value
@@ -395,7 +399,7 @@ class _ArenaImportState extends State<ArenaImport> {
         final issue = validateSubscriptionAgent(agent);
         if (issue != null) throw FormatException(issue);
         await widget.client.importText(
-          draft,
+          submitted,
           title: title,
           userAgent: agent,
           fullXray: fullXray,
@@ -407,13 +411,13 @@ class _ArenaImportState extends State<ArenaImport> {
       final client = widget.client;
       final nav = Navigator.of(context);
       final subId =
-          client.supportsSubscriptionRouting && preview?.remote == true
-          ? 'sub-${stableId(unwrapImport(draft))}'
+          client.supportsSubscriptionRouting && remote
+          ? 'sub-${stableId(unwrapImport(submitted))}'
           : null;
       final sub = subId == null
           ? null
           : client.subscriptions.where((s) => s.id == subId).firstOrNull;
-      if ((mobile || preview?.remote == true) && summary.isNotEmpty) {
+      if ((mobile || remote) && summary.isNotEmpty) {
         final discovery = mobile && sub != null
             ? client.discoveryMessage(sub)
             : null;
@@ -439,6 +443,7 @@ class _ArenaImportState extends State<ArenaImport> {
               maxHeight: MediaQuery.sizeOf(context).height * .65,
             ),
             child: SingleChildScrollView(
+              primary: false,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -451,10 +456,12 @@ class _ArenaImportState extends State<ArenaImport> {
                     ),
                   if (discovery == null)
                     Text(summary)
-                  else ...[
-                    if (safeImportCounts(sub) case final counts?) Text(counts),
-                    Text(discovery),
-                  ],
+                  else
+                    // Expose the result and its reason as one announcement.
+                    Text([
+                      if (safeImportCounts(sub) case final counts?) counts,
+                      discovery,
+                    ].join('\n')),
                   if (discovery != null && !sub.fullXray)
                     TextButton(
                       style: button,

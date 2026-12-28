@@ -106,6 +106,18 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(str(failure.exception),
                          'Missing retry notice (action/reason/count/selected/power): 01100,10000')
 
+    def test_counts_only_home_cannot_be_combined_with_a_later_action(self):
+        home = [node(lab.HTTPS['FIRST']), node('Подключить VPN')]
+        frames = [import_form(), home, [node(lab.COUNTS), *home]]
+        with patch.dict(lab.X, app_screens=lambda **kw: frames):
+            with self.assertRaisesRegex(Failure, '00000,00011,00111$'):
+                lab.import_notice()
+            frames.append([node(lab.RETRY), node(lab.REASON), *home])
+            with self.assertRaisesRegex(Failure, '00111,11011$'):
+                lab.import_notice()
+            frames.append([node(lab.RETRY), node(lab.COUNTS + '\n' + lab.REASON), *home])
+            self.assertIs(lab.import_notice(), frames[-1][0])
+
     def test_requires_unambiguous_action_and_reason_together(self):
         for screens in ([[node(lab.RETRY)], [node(lab.REASON)]],
                         [[node(lab.RETRY), node(lab.RETRY), node(lab.REASON)]]):
@@ -153,6 +165,7 @@ class RetryTests(unittest.TestCase):
             self.assertIs(server.RequestHandlerClass, lab.EXPANDED['FULL']['AutomaticProvider'])
             self.assertEqual(server.steps.pop(0), self.short)
             self.assertEqual(server.steps.pop(0), (503, lab.CANARY.encode(), None))
+            server.unexpected = fault == 'extra discovery'
 
         def tap(target):
             label = target.get('content-desc')
@@ -201,7 +214,8 @@ class RetryTests(unittest.TestCase):
                          ['Подписки', 'Сравнить с полным списком Xray',
                           'Подписки', 'Сравнить с полным списком Xray',
                           'Проверить', 'Сохранить', 'VPN', 'Серверы'])
-        for fault in ('silent', 'automatic', 'lost restart', 'wrong home', 'lost comparison'):
+        for fault in ('silent', 'automatic', 'lost restart', 'wrong home', 'lost comparison',
+                      'extra discovery'):
             with self.subTest(fault=fault), self.assertRaises(Failure):
                 self.simulate(fault, after_notice=True)
 
