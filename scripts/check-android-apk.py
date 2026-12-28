@@ -16,7 +16,7 @@ MACHINES = {'arm64-v8a': 183, 'x86_64': 62}  # ELF EM_AARCH64, EM_X86_64
 # VpnEngine.kt calls System.loadLibrary("velum"), so the filename must match.
 LIBRARIES = ('libvelum.so', 'libflutter.so')
 LAB_CA = b'velum-hy2-lab-ca.pem'
-LAB_MARKERS = (LAB_CA, b'velum-subscription-lab.pem', b'velum-probe-lab.pem')
+LAB_MARKERS = (LAB_CA, b'velum-subscription-lab.pem', b'velum-probe-lab.pem', b'velum-geo-lab.pem')
 MARKER_OVERLAP = max(map(len, LAB_MARKERS)) - 1
 
 

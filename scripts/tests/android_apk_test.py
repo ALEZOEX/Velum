@@ -42,6 +42,13 @@ def archive(files, extra=(), compression=zipfile.ZIP_STORED):
 
 
 class AndroidApkTest(unittest.TestCase):
+    def test_geo_lab_marker(self):
+        for release in (False, True):
+            files = components(release)
+            files["lib/x86_64/libvelum.so"] += b"/data/user/0/app.velum/no_backup/velum-geo-lab.pem"
+            with self.assertRaisesRegex(ValueError, "lab trust configuration"):
+                checker.check_apk(archive(files), release)
+
     def test_normal_debug_release_and_splits(self):
         for release, abi in ((False, None), (True, None), (True, 'arm64-v8a'), (True, 'x86_64')):
             with self.subTest(release=release, abi=abi):
