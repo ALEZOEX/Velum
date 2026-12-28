@@ -60,7 +60,10 @@ internal class LastSession(context: Context) : SessionStorage {
 
     override fun discard() {
         try {
-            Os.unlink(draft.path)
+            // The public Android API exposes remove(), which can also delete
+            // empty directories. Only a regular file can be a staged request.
+            check(OsConstants.S_ISREG(Os.lstat(draft.path).st_mode))
+            Os.remove(draft.path)
         } catch (e: ErrnoException) {
             if (e.errno != OsConstants.ENOENT) throw e
         }

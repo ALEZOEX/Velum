@@ -30,6 +30,9 @@ flutter test --no-pub test/android_release_test.dart test/android_update_http_te
 ```
 
 Из корня проекта запустите `bash scripts/test-android-recovery.sh`.
+С установленным SDK 36 и заданным `ANDROID_HOME` добавьте `--android-sdk`.
+Этот флаг проверяет и компиляцию файлового хранилища сеанса по публичному
+API Android. Для проверки записи и восстановления на устройстве нужен AVD.
 Загрузку двух настоящих APK из публичного релиза проверяйте отдельно
 [по подписанным оригиналам](releasing.md#подписанная-android-alpha).
 

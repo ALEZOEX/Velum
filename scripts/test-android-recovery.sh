@@ -7,10 +7,22 @@ gradle=("${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-9.3.1-bin/*/gr
 lib=${gradle[0]}
 stdlib=("$lib"/kotlin-stdlib-[0-9]*.jar)
 [[ -f ${stdlib[0]} ]]
+classpath=${stdlib[0]}
+sources=()
+case ${1:-} in
+    --android-sdk)
+        android_jar=${ANDROID_HOME:?}/platforms/android-36/android.jar
+        [[ -r $android_jar ]] || { echo "Android SDK 36 required" >&2; exit 1; }
+        classpath+=":$android_jar"
+        sources+=(app/src/main/kotlin/app/velum/LastSession.kt)
+        ;;
+    '') ;;
+    *) echo "Usage: $0 [--android-sdk]" >&2; exit 2 ;;
+esac
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
 java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-    -no-stdlib -no-reflect -cp "${stdlib[0]}" -d "$out" \
+    -no-stdlib -no-reflect -cp "$classpath" -d "$out" "${sources[@]}" \
     app/src/main/kotlin/app/velum/{SessionTraffic,Recovery,WireGuardImport,GeoImport,ProfileImport,EndpointPing,ProxyCheck,UpdatePolicy}.kt \
     app/src/test/kotlin/app/velum/{SessionTraffic,Recovery,NotificationStop,SessionStorage,RejectedSessionRestore,WireGuardImport,GeoImport,ProfileImport,EndpointPing,ProxyCheck,UpdatePolicy}Test.kt
 for test in SessionTraffic Recovery NotificationStop SessionStorage RejectedSessionRestore WireGuardImport GeoImport ProfileImport EndpointPing ProxyCheck UpdatePolicy; do

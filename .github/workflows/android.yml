@@ -205,7 +205,7 @@ jobs:
           if grep -q '^application-debuggable' "$RUNNER_TEMP/velum-release-badging.txt"; then exit 1; fi
       - name: Verify Android recovery and session accounting on the JVM
         run: |
-          bash scripts/test-android-recovery.sh
+          bash scripts/test-android-recovery.sh --android-sdk
           bash scripts/test-android-qr-camera.sh
           python3 -IB scripts/tests/android_app_scope_test.py
           python3 -IB scripts/tests/android_scope_window_test.py
