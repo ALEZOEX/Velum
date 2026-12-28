@@ -181,6 +181,8 @@ class _HomeState extends State<_Home> {
   ];
 
   int page = 0;
+  PageStorageBucket serverView = PageStorageBucket();
+  String? serverSource;
   VelumClient get client => widget.client;
   AndroidUpdates? updates;
   AppLifecycleListener? updateLifecycle;
@@ -236,6 +238,14 @@ class _HomeState extends State<_Home> {
   void goTo(int index) {
     FocusScope.of(context).unfocus();
     setState(() => page = index);
+  }
+
+  // An explicit count on Home promises a particular list. A normal tab
+  // switch should still restore the user's search, filters and scroll.
+  void openServers([String? sourceId]) {
+    serverView = PageStorageBucket();
+    serverSource = sourceId;
+    goTo(1);
   }
 
   Future<void> openImport() async {
@@ -324,10 +334,14 @@ class _HomeState extends State<_Home> {
     final body = ListenableBuilder(
       listenable: client,
       builder: (_, _) => switch (page) {
-        1 => MobileServers(
-          client: client,
-          onSelected: () => goTo(0),
-          onImport: openImport,
+        1 => PageStorage(
+          bucket: serverView,
+          child: MobileServers(
+            client: client,
+            initialTabSourceId: serverSource,
+            onSelected: () => goTo(0),
+            onImport: openImport,
+          ),
         ),
         2 => MobileSubscriptions(
           client: client,
@@ -337,7 +351,7 @@ class _HomeState extends State<_Home> {
         3 => MobileSettings(client: client, updates: updates),
         _ => _Connection(
           client: client,
-          onServers: () => goTo(1),
+          onServers: openServers,
           onImport: openImport,
         ),
       },
@@ -406,7 +420,7 @@ class _Connection extends StatefulWidget {
   });
 
   final VelumClient client;
-  final VoidCallback onServers;
+  final void Function([String? sourceId]) onServers;
   final VoidCallback onImport;
 
   @override
@@ -708,6 +722,7 @@ class _ConnectionState extends State<_Connection> {
                   client: client,
                   onChoose: choose,
                   onServers: widget.onServers,
+                  onSource: widget.onServers,
                 ),
                 const Divider(indent: 16, endIndent: 16),
                 MobileRouting(client: client, compact: true),

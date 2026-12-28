@@ -19,12 +19,14 @@ class MobileQuickActions extends StatefulWidget {
     this.connect,
     this.onChoose,
     this.onServers,
+    this.onSource,
   }) : super(key: ObjectKey(client));
 
   final VelumClient client;
   final MobileTcpConnect? connect;
   final ValueChanged<Profile>? onChoose;
   final VoidCallback? onServers;
+  final ValueChanged<String>? onSource;
 
   @override
   State<MobileQuickActions> createState() => _MobileQuickActionsState();
@@ -435,10 +437,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       style: TextButton.styleFrom(
         minimumSize: const Size(64, 54),
         backgroundColor: colors.primary.withValues(alpha: .08),
-        padding: EdgeInsets.symmetric(
-          horizontal: narrow ? 4 : 8,
-          vertical: 6,
-        ),
+        padding: EdgeInsets.symmetric(horizontal: narrow ? 4 : 8, vertical: 6),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         textStyle: Theme.of(context).textTheme.labelMedium,
       ),
@@ -547,10 +546,23 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
           ],
           if (subscription != null &&
               (client.profiles.length > 1 || subscription.importFormat != null))
-            Text(
-              'Серверов в подписке · ${sourceCount(subscription)}',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodySmall,
+            TextButton.icon(
+              style: TextButton.styleFrom(minimumSize: const Size.square(48)),
+              onPressed: widget.onSource == null
+                  ? null
+                  : () {
+                      if (identical(subscription, source)) {
+                        widget.onSource!(subscription.id);
+                      }
+                    },
+              iconAlignment: IconAlignment.end,
+              icon: widget.onSource == null
+                  ? null
+                  : const Icon(Icons.chevron_right, size: 20),
+              label: Text(
+                'Серверов в подписке · ${sourceCount(subscription)}',
+                textAlign: TextAlign.center,
+              ),
             ),
           if (subscription case final sub?
               when !busy &&

@@ -97,6 +97,62 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets(
+    'home counts open the promised list while tabs preserve filters',
+    (t) async {
+      client.subscriptions.add(
+        const Subscription(
+          id: 's',
+          title: 'Юг',
+          url: 'https://example.invalid/s',
+        ),
+      );
+      client.profiles.add(
+        parseProfile('socks5://192.0.2.7:1080#Мадрид', subscriptionId: 's'),
+      );
+      client.selected = 1;
+      await mount(t);
+      final home = find.byType(NavigationDestination).first;
+      final servers = find.byType(NavigationDestination).at(1);
+      final source = find.byType(DropdownButton<String>);
+      final field = find.byType(TextField);
+      String? scope() => t.widget<DropdownButton<String>>(source).value;
+      String query() => t.widget<TextField>(field).controller!.text;
+
+      await tap(t, servers);
+      await tap(t, source);
+      await tap(t, find.text('Юг').last);
+      await t.enterText(field, 'Мад');
+      await t.pumpAndSettle();
+      await tap(t, home);
+      await tap(t, servers);
+      expect(scope(), 's');
+      expect(query(), 'Мад');
+      expect(find.text('Мадрид'), findsOneWidget);
+
+      await tap(t, home);
+      await tap(t, find.text('Серверов в подписке · 2'));
+      expect(scope(), 'n');
+      expect(query(), isEmpty);
+      expect(find.text('Берлин'), findsOneWidget);
+      expect(find.text('Осло'), findsOneWidget);
+      expect(find.text('Мадрид'), findsNothing);
+      await tap(t, find.byTooltip('Только избранные'));
+      await t.enterText(field, 'Бер');
+      await t.pumpAndSettle();
+      await tap(t, home);
+      await tap(t, find.text('Все серверы · 4'));
+      expect(scope(), isNull);
+      expect(query(), isEmpty);
+      expect(find.text('Мадрид'), findsOneWidget);
+      expect(find.text('Осло'), findsOneWidget);
+      expect(find.text('Хельсинки'), findsOneWidget);
+      expect(client.selected, 1);
+      expect(client.choices, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('a save notice leaves the server tab usable immediately', (
     t,
   ) async {

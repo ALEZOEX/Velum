@@ -87,13 +87,20 @@ class MobileServers extends StatefulWidget {
     required this.onSelected,
     required this.onImport,
     this.initialSubscriptionId,
+    this.initialTabSourceId,
     this.connect,
     this.quickPick = false,
-  });
+  }) : assert(
+         initialTabSourceId == null ||
+             (initialSubscriptionId == null && !quickPick),
+       );
   final VelumClient client;
   final VoidCallback onSelected;
   final VoidCallback onImport;
   final String? initialSubscriptionId;
+  // A fresh tab opened from Home can start filtered but remains a tab.
+  // The separate subscription picker has its own search and back stack.
+  final String? initialTabSourceId;
   final MobileTcpConnect? connect;
   final bool quickPick;
 
@@ -141,7 +148,7 @@ class _MobileServersState extends State<MobileServers> {
   @override
   void initState() {
     super.initState();
-    subscriptionId = widget.initialSubscriptionId;
+    subscriptionId = widget.initialSubscriptionId ?? widget.initialTabSourceId;
     if (tabKey case final key?) {
       final saved = PageStorage.maybeOf(context)
           ?.readState(context, identifier: key);
