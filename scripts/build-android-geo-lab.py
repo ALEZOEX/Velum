@@ -65,7 +65,7 @@ def overlay(root):
     catalog = package / 'catalog.go'
     store = package / 'store.go'
     urls = reviewed(catalog, 'fca723a4ea8c73e9406145579dd6cd526b0e110e3fd61dbec87995ba0c10e02a')
-    client = reviewed(store, 'fa39bc268734745bbc17e6c726a575ab3b4ad5a21087492c317def5a406f913b')
+    client = reviewed(store, 'e405f5af7669dacaad66261b0b41cdd3dd37a9792a90932ab2080ac51c849a87')
     urls = urls.replace('raw.githubusercontent.com', 'geo.velum.test')
     client = client.replace('"crypto/tls"', '"crypto/tls"\n\t"crypto/x509"\n\t"encoding/pem"')
     client = client.replace('func downloadClient()', LAB_ROOTS + 'func downloadClient()')
