@@ -458,6 +458,32 @@ def exercise(core, directory, before, *, owner_lab=False, selected=False):
     return receipts
 
 
+def verify_owner_build(metadata):
+    reuse = os.getenv('VELUM_OWNER_UDP_REUSE')
+    legacy = os.getenv('VELUM_OWNER_LEGACY_CACHE')
+    modes = {('false', 'false'): 'baseline', ('true', 'false'): 'v2', ('true', 'true'): 'legacy_cache'}
+    require((reuse, legacy) in modes, 'Invalid owner lab inputs')
+    mode = modes[reuse, legacy]
+    lines = metadata.splitlines()
+    tags = [line.split('=', 1)[1].split(',') for line in lines if line.startswith('\tbuild\t-tags=')]
+    require(len(tags) == 1 and tags[0].count('velum_owner_lab') == 1, 'Missing Windows owner lab build tag')
+    require(tags[0].count('velum_udp_lab') == int(mode == 'v2'), 'Unexpected UDP build tag')
+    rows = [line.split() for line in lines]
+    sing = [i for i, row in enumerate(rows) if row[:2] == ['dep', 'github.com/sagernet/sing']]
+    require(len(sing) == 1, 'Expected one sing dependency')
+    index, = sing
+    expected = ['dep', 'github.com/sagernet/sing', 'v0.7.13']
+    replacements = [i for i, row in enumerate(rows) if row[:2] == ['=>', './velum-win-udp2']]
+    if mode == 'v2':
+        require(rows[index] == expected and replacements == [index + 1] and
+                rows[index + 1] == ['=>', './velum-win-udp2', '(devel)'], 'Unexpected UDP replacement')
+    else:
+        expected.append('h1:XNYgd8e3cxMULs/LLJspdn/deHrnPWyrrglNHeCUAYM=')
+        require(rows[index] == expected and not replacements and
+                index + 1 < len(rows) and rows[index + 1][:1] != ['=>'], 'Expected original sing dependency')
+    return mode
+
+
 def run(*, owner_lab=False):
     check_host(owner_lab=owner_lab)
     temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
@@ -471,9 +497,7 @@ def run(*, owner_lab=False):
     require(digest == os.environ[hash_key], 'Core changed after build')
     if owner_lab:
         metadata = subprocess.check_output(['go', 'version', '-m', core], text=True, timeout=10)
-        tags = [line.split('=', 1)[1].split(',') for line in metadata.splitlines()
-                if line.startswith('\tbuild\t-tags=')]
-        require(len(tags) == 1 and 'velum_owner_lab' in tags[0], 'Missing Windows owner lab build tag')
+        mode = verify_owner_build(metadata)
     version = subprocess.check_output([core, 'version', '--name'], text=True, timeout=10)
     require(version.strip() == '1.12.12', 'Unexpected sing-box version')
     before = runtime.snapshot()
@@ -502,6 +526,7 @@ def run(*, owner_lab=False):
               'scope': f'{scope}, gVisor Wintun on-link only, loopback WireGuard relay, no velumd',
               'flows': receipts, 'baseline_restored': True}
     if owner_lab:
+        result['owner_mode'] = mode
         result['selected_flows'] = selected
     with (temp / f'{folder}.json').open('x', encoding='utf-8') as output:
         json.dump(result, output, indent=2)
