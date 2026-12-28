@@ -1,0 +1,195 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
+import 'package:velum/route_dataset.dart';
+
+import 'fixtures/expanded_subscription_http.dart';
+import 'fixtures/subscription_http.dart';
+
+const _uuid = '00000000-0000-4000-8000-000000000001';
+
+String _link(int i) =>
+    'vless://$_uuid@edge.invalid:443?sni=front-$i.invalid'
+    '&security=tls&type=tcp&encryption=none#Primary-$i';
+
+String _expanded() => jsonEncode([
+  for (var i = 187; i >= 0; i--)
+    {
+      'remarks': i < 4 ? 'Primary-$i' : 'Secondary-$i',
+      'outbounds': [
+        {
+          'tag': 'proxy',
+          'protocol': 'vless',
+          'settings': {'address': 'edge.invalid', 'port': 443, 'id': _uuid},
+          'streamSettings': {
+            'network': 'tcp',
+            'security': 'tls',
+            'tlsSettings': {'serverName': 'front-$i.invalid'},
+          },
+        },
+        {'tag': 'direct', 'protocol': 'freedom'},
+      ],
+      'routing': {
+        'domainStrategy': 'AsIs',
+        'rules': [
+          {
+            'type': 'field',
+            'outboundTag': 'direct',
+            'ip': ['geoip:ru'],
+          },
+          {'type': 'field', 'outboundTag': 'proxy', 'network': 'tcp,udp'},
+        ],
+      },
+    },
+]);
+
+void main() {
+  test('desktop alpha.5 manual refresh discovers Xray and scopes consent across restart', () async {
+    final path = await Directory.systemTemp.createTemp(
+      'velum-desktop-upgrade-',
+    );
+    addTearDown(() => path.delete(recursive: true));
+    final links = List.generate(4, _link);
+    // The old store predates discovery flags. Another subscription shares
+    // the selected endpoint but must keep its own identity and policy.
+    await File('${path.path}/profiles.json').writeAsString(
+      jsonEncode({
+        'version': 2,
+        'subscriptions': [
+          {
+            'id': 'saved',
+            'url': subscriptionTestUrl,
+            'title': 'Мои серверы',
+            'lastUpdated': '2026-01-01T00:00:00Z',
+            'importFormat': 'encodedLinks',
+          },
+          {'id': 'other', 'url': 'https://other.invalid/sub', 'title': 'Other'},
+        ],
+        'profiles': [
+          for (var i = 0; i < 4; i++)
+            {
+              'id': 'old-$i',
+              'uri': links[i],
+              'subscriptionId': 'saved',
+              'favorite': i == 1,
+            },
+          {'id': 'duplicate', 'uri': links[2], 'subscriptionId': 'other'},
+        ],
+        'selected': 2,
+      }),
+    );
+
+    final reads = <String>[];
+    final installs = <String>[];
+    Future<Map<String, dynamic>> daemon(
+      String method,
+      Map<String, dynamic>? body,
+    ) async {
+      if (method == 'geodata') {
+        if (body != null) installs.add(body['id'] as String);
+        return {
+          'entries': [
+            {
+              'id': 'geoip:ru',
+              'count': 4,
+              'size': 6,
+              'version': GeoRevision.standard.version,
+              'sha256': 'a' * 64,
+              'installed': installs.isNotEmpty,
+            },
+          ],
+        };
+      }
+      expect(method, 'status');
+      return {
+        'state': 'disconnected',
+        'profileSourceSupported': true,
+        'activeRuleDigest': '',
+        'connectionPending': false,
+      };
+    }
+
+    final compact = base64.encode(utf8.encode(links.join('\n')));
+    final expanded = _expanded();
+    await HttpOverrides.runZoned(
+      () async {
+        for (final stage in ['refresh', 'approve', 'restart']) {
+          final client = VelumClient(
+            directory: path,
+            daemonRequest: daemon,
+            proxyManager: UnsupportedSystemProxyManager(
+              configDirectory: path,
+              reason: 'Isolated test',
+            ),
+          );
+          try {
+            await client.initialize();
+            Subscription source() =>
+                client.subscriptions.singleWhere((s) => s.id == 'saved');
+            if (stage == 'refresh') {
+              expect(reads, isEmpty);
+              expect(client.profiles.take(4).map((p) => p.uri), links);
+              expect(source().fullXray, isFalse);
+              await client.updateSubscription('saved');
+            }
+            expect(source().title, 'Мои серверы');
+            expect(source().fullXray, isTrue);
+            final rows = client.profiles.where(
+              (p) => p.subscriptionId == 'saved',
+            );
+            expect(rows, hasLength(188));
+            expect(rows.map((p) => p.sni).toSet(), {
+              for (var i = 0; i < 188; i++) 'front-$i.invalid',
+            });
+            expect(
+              rows.singleWhere((p) => p.name == 'Secondary-187').sni,
+              'front-187.invalid',
+            );
+            final selected = client.profiles[client.selected];
+            expect(selected.id, 'old-2');
+            expect(selected.sni, 'front-2.invalid');
+            final favorite = client.profiles.singleWhere((p) => p.favorite);
+            expect(favorite.id, 'old-1');
+            expect(favorite.sni, 'front-1.invalid');
+            final other = client.profiles.singleWhere(
+              (p) => p.subscriptionId == 'other',
+            );
+            expect(other.id, 'duplicate');
+            expect(other.uri, links[2]);
+            expect(
+              source().suggestedRouting?.rules,
+              contains({'action': 'direct', 'type': 'geoip', 'value': 'ru'}),
+            );
+            if (stage != 'restart') expect(source().approvedRouting, isNull);
+            if (stage == 'refresh')
+              await client.prepareSubscriptionGeo(source());
+            expect(installs, ['geoip:ru']);
+            if (stage == 'approve')
+              await client.setSubscriptionRouting(source(), enabled: true);
+            if (stage != 'refresh')
+              expect(
+                source().approvedRouting?.rules,
+                source().suggestedRouting!.rules,
+              );
+            expect(
+              client.subscriptions
+                  .singleWhere((s) => s.id == 'other')
+                  .approvedRouting,
+              isNull,
+            );
+            expect(client.settings['routeMode'], 'global');
+          } finally {
+            await client.shutdown();
+            client.dispose();
+          }
+        }
+      },
+      createHttpClient: (_) =>
+          ExpandedSubscriptionHttp(compact, expanded, reads),
+    );
+    expect(reads, ['compact', 'full']);
+    expect(installs, ['geoip:ru']);
+  });
+}
