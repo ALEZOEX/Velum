@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -85,12 +86,18 @@ void main() {
 
     final reads = <String>[];
     final installs = <String>[];
+    final installRequested = Completer<void>();
+    final allowInstall = Completer<void>();
     Future<Map<String, dynamic>> daemon(
       String method,
       Map<String, dynamic>? body,
     ) async {
       if (method == 'geodata') {
-        if (body != null) installs.add(body['id'] as String);
+        if (body != null) {
+          installs.add(body['id'] as String);
+          if (!installRequested.isCompleted) installRequested.complete();
+          await allowInstall.future;
+        }
         return {
           'entries': [
             {
@@ -99,7 +106,7 @@ void main() {
               'size': 6,
               'version': GeoRevision.standard.version,
               'sha256': 'a' * 64,
-              'installed': installs.isNotEmpty,
+              'installed': allowInstall.isCompleted,
             },
           ],
         };
@@ -140,7 +147,37 @@ void main() {
                 'old-1',
               );
               expect(source().fullXray, isFalse);
+              expect(installs, isEmpty);
               await client.updateSubscription('saved');
+
+              // Refresh must enqueue the install before any routing review.
+              expect(client.preparingSubscriptionGeo('saved'), isTrue);
+              final finished = Completer<void>();
+              void onChange() {
+                if (!client.preparingSubscriptionGeo('saved') &&
+                    !finished.isCompleted) {
+                  finished.complete();
+                }
+              }
+
+              client.addListener(onChange);
+              try {
+                await Future.any([installRequested.future, finished.future]);
+                expect(installs, ['geoip:ru']);
+                expect(source().approvedRouting, isNull);
+                expect(client.preparingSubscriptionGeo('saved'), isTrue);
+                allowInstall.complete();
+                await finished.future;
+                expect(client.subscriptionGeoError('saved'), isEmpty);
+                expect(
+                  client.datasets
+                      .singleWhere((e) => e.id == 'geoip:ru')
+                      .installed,
+                  isTrue,
+                );
+              } finally {
+                client.removeListener(onChange);
+              }
             }
             expect(source().title, 'Мои серверы');
             expect(source().fullXray, isTrue);
@@ -189,9 +226,6 @@ void main() {
               {'action': 'proxy', 'type': 'protocol', 'value': 'udp'},
             ]);
             if (stage != 'restart') expect(source().approvedRouting, isNull);
-            if (stage == 'refresh') {
-              await client.prepareSubscriptionGeo(source());
-            }
             expect(installs, ['geoip:ru']);
             if (stage == 'approve') {
               await client.setSubscriptionRouting(source(), enabled: true);
@@ -210,6 +244,7 @@ void main() {
             );
             expect(client.settings['routeMode'], 'global');
           } finally {
+            if (!allowInstall.isCompleted) allowInstall.complete();
             await client.shutdown();
             client.dispose();
           }
