@@ -82,7 +82,9 @@ String wireGuardConfig(String raw) => _readWireGuard(raw).config;
 
 // Check the identity shown by the UI before storing or loading a profile.
 // The core remains responsible for complete directive and key validation.
-final _endpoint = RegExp(r'^(?:\[([a-fA-F0-9:.]+)\]|([0-9.]+)):([0-9]{1,5})$');
+final _endpoint = RegExp(
+  r'^(?:\[([a-fA-F0-9:.]+)\]|([0-9.]+))[ \t]*:[ \t]*([0-9]{1,5})$',
+);
 
 bool _matchesPeer(String config, InternetAddress address, int port) {
   var interfaceSeen = false;
