@@ -38,6 +38,8 @@ DELETE = 'Удалить сервер'
 PROMPT = 'Удалить сервер?'
 CONFIRM = 'Продолжить'
 LIBRARY = Path(__file__).resolve().parent / 'testdata' / 'linux-desktop-library.py'
+LOCAL_START = 'Запустить без службы'
+LOCAL_READY = 'Локальный режим'
 IDLE = 'Нажмите для подключения'
 SOURCE = 'Atlas 001'
 PROVIDER = 'Boreal'
@@ -46,7 +48,7 @@ SECOND = 'Boreal 002'
 APPLICATIONS = 'Приложения для этой подписки'
 CONSENT = 'Согласен на прямой выход в обход VPN. Он может раскрыть мой реальный IP.'
 PROBE = '/tmp/home/VelumProbe'
-LABELS = (XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST, SECOND,
+LABELS = (LOCAL_START, LOCAL_READY, XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST, SECOND,
           ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, DELETE, PROMPT, CONFIRM, NAME,
           'Отмена', 'Закрыть импорт', PASTE, 'Серверы', 'Подключить', 'Мои серверы', 'VLESS', 'TCP', 'TLS',
           'Ожидание ссылки', 'Не удалось распознать данные', 'Добавить провайдера',
@@ -161,9 +163,9 @@ def startup_diagnostic(data):
 
 
 @contextmanager
-def process(*argv):
+def process(*argv, env=None):
     with tempfile.TemporaryFile(dir='/tmp') as errors, \
-            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=errors) as child:
         try:
             yield child
@@ -291,8 +293,8 @@ def isolated_clipboard():
 
 
 @contextmanager
-def window(desktop, GLib, binary, diagnostic):
-    with process(binary) as app:
+def window(desktop, GLib, binary, diagnostic, env=None):
+    with process(binary, env=env) as app:
         rows = []
         latest = []
 
@@ -460,12 +462,102 @@ def app_mode(path, mode):
     return sub.get('sourceApps') == dict(mode=mode, processes=[PROBE])
 
 
+API_SOCKET = ('tcp', f'0100007F:{27841:04X}')
+
+
+def listeners():
+    # /proc/net is scoped to the test's private network namespace.
+    result = []
+    for table in ('tcp', 'tcp6', 'udp', 'udp6'):
+        path = Path('/proc/net') / table
+        if table.endswith('6') and not path.exists():
+            continue
+        for line in path.read_text().splitlines()[1:]:
+            fields = line.split()
+            if fields[3] == ('0A' if table.startswith('tcp') else '07'):
+                result.append((table, fields[1], fields[9]))
+    return result
+
+
+def console_status(status):
+    expected = dict(serviceMode='console', state='disconnected', connectionPending=False,
+                    tunAllowed=False, mode='proxy', engineState='stopped', reconnectAttempts=0)
+    for key, value in expected.items():
+        require(type(status.get(key)) is type(value) and status[key] == value,
+                'unexpected local daemon ' + key)
+
+
+def bundled_daemons(daemon):
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if (proc / 'exe').samefile(daemon):
+                yield proc
+        except FileNotFoundError:
+            continue
+
+
+def local_child(app, daemon):
+    sockets = listeners()
+    if not sockets:
+        return None
+    require(len(sockets) == 1 and sockets[0][:2] == API_SOCKET,
+            'expected only the loopback API listener')
+    for proc in bundled_daemons(daemon):
+        try:
+            args = (proc / 'cmdline').read_bytes().split(b'\0')
+            stdin = proc / 'fd/0'
+            require(b'--gui-stdin' in args and (stdin.is_fifo() or stdin.is_socket())
+                    and f'PPid:\t{app.pid}' in (proc / 'status').read_text().splitlines(),
+                    'expected GUI-owned console daemon')
+            if any(fd.readlink() == Path('socket:[' + sockets[0][2] + ']')
+                   for fd in (proc / 'fd').iterdir()):
+                return int(proc.name)
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def first_launch(desktop, GLib, binary, diagnostic, get):
+    require(not Path('/dev/net/tun').exists(), 'desktop UI test requires a masked TUN device')
+    daemon = binary.parent / 'bin/velumd'
+    with tempfile.TemporaryDirectory(dir='/tmp') as home:
+        config = Path(home) / 'config'
+        config.mkdir()
+        env = dict(os.environ, HOME=home, VELUM_CONFIG_DIR=str(config), TMPDIR=home)
+        require(not listeners() and not any(bundled_daemons(daemon)), 'expected no initial daemon')
+        with window(desktop, GLib, binary, diagnostic, env=env) as (app, refresh, see, press):
+            wait(app, LOCAL_START, lambda: find(refresh(), LOCAL_START, True))
+            require(not listeners() and not any(bundled_daemons(daemon))
+                    and not list(Path(home).glob('velum-core-*')),
+                    'daemon started before consent')
+            press(LOCAL_START)
+            pid = wait(app, 'GUI daemon listener', lambda: local_child(app, daemon))
+            see(LOCAL_READY)
+            console_status(get('status'))
+            dirs = list(Path(home).glob('velum-core-*'))
+            require(len(dirs) == 1 and dirs[0].is_dir() and dirs[0].stat().st_mode & 0o077 == 0,
+                    'expected private daemon runtime')
+        # The namespace init adopts the daemon when window() terminates the GUI.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+            if not Path(f'/proc/{pid}').exists() and not listeners() and not dirs[0].exists():
+                print('Verified offline local startup and cleanup, VPN off', flush=True)
+                return
+            time.sleep(.15)
+        raise Failure('GUI daemon did not release process, API and runtime')
+
+
 def subscription(desktop, GLib, binary, diagnostic, catalog):
     """Run the actual console daemon and release GUI without enabling TUN."""
     lab = runpy.run_path(str(LIBRARY.with_name('linux-desktop-https.py')))
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
     matches = lab['LAB']['matches']
     url = lab['URL']
+    first_launch(desktop, GLib, binary, diagnostic, lab['get'])
     require(not Path('/dev/net/tun').exists(), 'desktop UI test requires a masked TUN device')
     with open(PROBE, 'xb') as file:
         file.write(Path('/usr/bin/true').read_bytes())
