@@ -111,7 +111,6 @@ def files_for(target, bundle, binaries):
 
     for name in GUI[target]:
         add(bundle, name)
-    for name in GUI[target]:
         if name == GUI[target][0] or name.endswith('.dll'):
             check_executable(files[name], target)
     add(bundle, 'data/icudtl.dat')

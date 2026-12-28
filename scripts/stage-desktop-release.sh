@@ -87,11 +87,17 @@ def check_engine(stream, name, size):
     return digest.hexdigest()
 
 
+def check_directories(paths, files):
+    require(not any(parent in files for path in paths for parent in path.parents),
+            'Archive file also used as directory')
+
+
 def verify_linux():
     package = root / 'desktop-linux' / linux
     require(package.stat().st_size <= MAX_ARCHIVE, 'Linux archive exceeds size limit')
     required = {'bundle/velum', 'bundle/bin/velumd', 'bundle/bin/sing-box', 'bundle/bin/xray'}
     seen = set()
+    files = set()
     with tarfile.open(package, 'r|gz') as bundle:
         for member in bundle:
             path = PurePosixPath(member.name)
@@ -99,6 +105,8 @@ def verify_linux():
                     and member.name == path.as_posix() and path not in seen
                     and (member.isdir() or member.isfile()), 'Unsafe or duplicate Linux archive entry')
             seen.add(path)
+            if member.isfile():
+                files.add(path)
             if member.name in required:
                 require(member.isfile() and member.mode == 0o755 and member.size > 0,
                         'Invalid Linux executable ' + member.name)
@@ -106,6 +114,7 @@ def verify_linux():
             if member.name == 'bundle/bin/velumd':
                 with bundle.extractfile(member) as stream:
                     check_engine(stream, 'velumd', member.size)
+    check_directories(seen, files)
     require(not required, f'Missing Linux executables: {sorted(required)}')
 
 
@@ -124,8 +133,7 @@ def engine_hashes():
             seen.add(path)
             if not member.is_dir():
                 files.add(path)
-        require(not any(parent in files for path in seen for parent in path.parents),
-                'Windows ZIP file also used as directory')
+        check_directories(seen, files)
         for name in ('velumd.exe', 'sing-box.exe', 'xray.exe'):
             path = 'bin/' + name
             require(path in package.namelist(), 'Missing Windows executable ' + name)

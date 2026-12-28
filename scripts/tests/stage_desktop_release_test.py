@@ -18,8 +18,6 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'stage-desktop-release.sh'
 COMMIT = 'a' * 40
 STAMP = f'\nbuild\tvcs.revision={COMMIT}\n'.encode()
 BINARIES = {'bin/velumd.exe': b'daemon' + STAMP, 'bin/sing-box.exe': b'core', 'bin/xray.exe': b'xray'}
-
-
 LINUX_EXECUTABLES = ('bundle/velum', 'bundle/bin/sing-box', 'bundle/bin/xray')
 
 
@@ -179,12 +177,14 @@ class ReleaseTest(unittest.TestCase):
         self.stage()
         self.write_tar([daemon, ('outside', b'x')])
         self.stage()
+        self.write_tar([daemon, ('bundle/bin', b'file')])
+        self.stage()
 
     def test_linux_daemon_revision_even_with_updated_checksum(self):
         daemon = 'bundle/bin/velumd'
         other = STAMP.replace(b'a' * 40, b'b' * 40)
         for entries in ([(daemon, other)], [(daemon, STAMP + other)], [(daemon, b'no revision')],
-                        [('bundle/bin/sing-box', STAMP)], [(daemon, STAMP), (daemon, STAMP)]):
+                        [('bundle/bin/other', STAMP)], [(daemon, STAMP), (daemon, STAMP)]):
             with self.subTest(entries=entries):
                 self.write_tar(entries)
                 self.stage()
