@@ -120,12 +120,19 @@ def kill_fixture(ndk):
         return boot, probe.read_bytes()
 
 
-def sigkill(fixture, original, pid):
+def sigkill(fixture, original, pid, *, hosted=False):
     boot, data = fixture
     uid = original[1]
     require(boot == original[0] and 10000 <= uid <= 19999 and 1 < int(pid) <= 4194304,
             'Guest changed or unexpected SIGKILL target')
-    PREP['local_avd'](Path(os.environ['TMPDIR']))
+    if hosted:
+        # The hosted AVD lives outside TMPDIR. Recheck the dispatch and
+        # namespace guards here, since the guest now contains Velum.
+        require(all(os.environ.get(key) == value for key, value in PREP['HOSTED'].items()),
+                'Requires the hosted Velum Android dispatch job')
+        PREP['PEER']['isolation']()
+    else:
+        PREP['local_avd'](Path(os.environ['TMPDIR']))
     require(shell(f'pm list packages -U --uid {uid} --user 0').splitlines() ==
             [f'package:app.velum uid:{uid}'.encode()], 'Unexpected package for UID')
     # One ADB session, fixed command and private random file. Recheck the
@@ -367,7 +374,7 @@ def recover(policy, previous, seconds=90, *, confirmation=None):
         time.sleep(1)
 
 
-def exercise(server, policy, code, interval, *, fixture=None, acknowledge=False, reopen=False):
+def exercise(server, policy, code, interval, *, fixture=None, hosted=False, acknowledge=False, reopen=False):
     mode = 'SIGKILL' if fixture else 'crash'
     original = guest(policy, code)
     uid = original[1]
@@ -382,7 +389,7 @@ def exercise(server, policy, code, interval, *, fixture=None, acknowledge=False,
         require(guest(policy, code) == original, 'Guest or UID changed before crash')
         require(owner(uid) == previous[0], 'Process changed before crash')
         if fixture:
-            sigkill(fixture, original, previous[0])
+            sigkill(fixture, original, previous[0], hosted=hosted)
         else:
             shell('am crash --user 0 app.velum')
         try:
@@ -409,7 +416,9 @@ def run(args):
     require(args.sigkill == bool(args.ndk), 'Supply --sigkill and --ndk together')
     require(not (args.sigkill and args.acknowledge_crash_dialog), 'Close app requires am crash')
     require(not args.probe_reopen or args.acknowledge_crash_dialog, 'Reopen requires Close app mode')
-    PREP['guard'](disposable_local=True)
+    hosted = getattr(args, 'hosted', False)
+    require(not hosted or (args.official and args.sigkill), '--hosted requires --official and --sigkill')
+    PREP['guard'](disposable_local=not hosted)
     apk, code = SIGNED['candidate'](args)
     fixture = kill_fixture(args.ndk) if args.sigkill else None
     require(peer.isolated(), 'Expected private loopback')
@@ -422,15 +431,17 @@ def run(args):
             configure(args.policy)
             print(f'OBSERVED signed versionCode={code} policy={args.policy} interval={args.interval}s',
                   flush=True)
-            exercise(server, args.policy, code, args.interval, fixture=fixture,
+            exercise(server, args.policy, code, args.interval, fixture=fixture, hosted=hosted,
                      acknowledge=args.acknowledge_crash_dialog, reopen=args.probe_reopen)
         finally:
             server.shutdown()
             thread.join()
 
 
-if __name__ == '__main__':
-    parser = SIGNED['SIGNED']['signed_parser'](__doc__)
+def recovery_parser():
+    parser = SIGNED['SIGNED']['signed_parser'](__doc__, allow_official=True)
+    parser.add_argument('--hosted', action='store_true',
+                        help='Require hosted dispatch, --official and --sigkill with --ndk')
     parser.add_argument('--sigkill', action='store_true', help='Use guest su and pidfd SIGKILL (requires --ndk)')
     parser.add_argument('--acknowledge-crash-dialog', action='store_true',
                         help='Require one system Close app confirmation on crash 2 (not autonomous)')
@@ -439,6 +450,11 @@ if __name__ == '__main__':
     parser.add_argument('--ndk', type=Path, help='Trusted local NDK root for --sigkill')
     parser.add_argument('--policy', choices=POLICIES, required=True)
     parser.add_argument('--interval', type=int, default=65, help='Seconds after first recovery (0..300)')
+    return parser
+
+
+if __name__ == '__main__':
+    parser = recovery_parser()
     try:
         run(parser.parse_args())
     except LAB_ERRORS as error:

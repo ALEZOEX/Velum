@@ -341,6 +341,47 @@ class Recovery(unittest.TestCase):
                 self.assertIn(f'PASS {self.kind} SIGKILL 2', self.log.getvalue())
         self.assertEqual(self.local_avd.call_count, 6)
 
+    def test_hosted_requires_official_sigkill_and_dispatch_before_candidate(self):
+        flags = ['--disposable', '--hosted', '--previous', 'old.apk', '--apk', 'new.apk',
+                 '--preview', '8', '--policy', 'lockdown']
+        parser = lab.recovery_parser()
+        with patch.dict(lab.SIGNED, candidate=Mock(side_effect=Failure('signer'))) as signed:
+            for extra in (['--official'], ['--sigkill', '--ndk', 'ndk']):
+                with self.assertRaisesRegex(Failure, '--hosted requires'):
+                    lab.run(parser.parse_args(flags + extra))
+            args = parser.parse_args(flags + ['--official', '--sigkill', '--ndk', 'ndk'])
+            with patch.dict(lab.os.environ, RUNNER_ENVIRONMENT='self-hosted'), \
+                    self.assertRaisesRegex(lab.PREP['LAB']['Failure'], 'hosted'):
+                lab.run(args)
+            signed['candidate'].assert_not_called()
+            with patch.dict(lab.PREP, guard=Mock()) as prep, self.assertRaisesRegex(Failure, 'signer'):
+                lab.run(args)
+                prep['guard'].assert_called_once_with(disposable_local=False)
+            signed['candidate'].assert_called_once_with(args)
+
+    def test_hosted_signals_both_replacements_under_lockdown(self):
+        self.kind = "lockdown"
+        with patch.dict(lab.os.environ, lab.PREP["HOSTED"]):
+            lab.exercise(self.server, self.kind, 19007, 65, fixture=FIXTURE, hosted=True)
+        self.assertEqual(self.signals, [123, 124])
+        self.local_avd.assert_not_called()
+
+    def test_hosted_refuses_lost_isolation_before_signal(self):
+        with patch.dict(lab.os.environ, lab.PREP["HOSTED"]), patch.dict(
+                lab.PREP["PEER"], isolation=Mock(side_effect=Failure("isolation"))), \
+                self.assertRaisesRegex(Failure, "isolation"):
+            lab.sigkill(FIXTURE, (BOOT_ID, self.uid), self.pid, hosted=True)
+        self.assertFalse(self.signals)
+
+    def test_hosted_rechecks_dispatch_before_second_signal(self):
+        self.kind = 'lockdown'
+        with patch.dict(lab.os.environ, lab.PREP['HOSTED']), \
+                patch.object(lab.time, 'sleep', side_effect=lambda _: lab.os.environ.update(
+                    GITHUB_EVENT_NAME='push')), self.assertRaisesRegex(Failure, 'hosted'):
+            lab.exercise(self.server, self.kind, 19007, 65, fixture=FIXTURE, hosted=True)
+        self.assertEqual(self.signals, [123])
+        self.local_avd.assert_not_called()
+
     def test_sigkill_requires_paired_flags_and_userdebug_before_build(self):
         for enabled, ndk in ((False, Path('ndk')), (True, None)):
             with self.assertRaisesRegex(Failure, 'Supply'):
