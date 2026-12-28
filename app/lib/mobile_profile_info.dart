@@ -9,21 +9,62 @@ import 'wireguard.dart';
 /// Describe the supplied settings, not the result of a network handshake.
 String mobileTransport(Profile profile, {bool details = false}) {
   if (profile.wireGuard) return 'WireGuard · UDP';
-  final uri = Uri.parse(profile.uri);
-  final parts = [profile.protocol];
-  if (uri.scheme == 'trojan' && !details) return profile.protocol;
+  final raw = profile.uri;
+  final uri = Uri.parse(raw);
+  return _mobileTransport(uri, _vmessFields(raw, uri), details: details);
+}
+
+Map<String, dynamic>? _vmessFields(String raw, Uri uri) {
+  if (!isVmessJson(uri)) return null;
+  try {
+    return decodeVmessJson(raw);
+  } on FormatException {
+    return null;
+  }
+}
+
+// Only the displayed text goes into the search index. Keep decoded settings
+// local to this call, including when a legacy VMess link fails validation.
+String mobileSearchLabel(Profile profile) {
+  final raw = profile.uri;
+  final uri = Uri.parse(raw);
+  final data = _vmessFields(raw, uri);
+  final vmess = isVmessJson(uri);
+  final address = data?['add'];
+  final server = vmess ? (address is String ? address : '') : uri.host;
+  final host = server.contains(':') ? '[$server]' : server;
+  final port = vmess
+      ? int.tryParse('${data?['port']}') ?? 0
+      : hasProfilePort(raw, uri)
+      ? uri.port
+      : 0;
+  final sni = Profile.explicitSni(uri, data);
+  return [
+    profile.name,
+    '$host:$port',
+    if (sni.isNotEmpty) 'SNI $sni',
+    raw.startsWith('wireguard://')
+        ? 'WireGuard · UDP'
+        : _mobileTransport(uri, data),
+  ].join(' ').toLowerCase();
+}
+
+String _mobileTransport(
+  Uri uri,
+  Map<String, dynamic>? data, {
+  bool details = false,
+}) {
+  final protocol = Profile.protocolLabel(uri.scheme);
+  final parts = [protocol];
+  if (uri.scheme == 'trojan' && !details) return protocol;
   if (const {'vless', 'vmess', 'trojan'}.contains(uri.scheme)) {
     final fields = uri.queryParameters;
     Object? type = fields['type'];
     Object? security = fields['security'];
     if (isVmessJson(uri)) {
-      try {
-        final data = decodeVmessJson(profile.uri);
-        type = data['net'];
-        security = data['tls'];
-      } on FormatException {
-        return profile.protocol;
-      }
+      if (data == null) return protocol;
+      type = data['net'];
+      security = data['tls'];
     }
     switch (type) {
       case 'xhttp' || 'splithttp':
