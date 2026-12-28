@@ -6,9 +6,7 @@ import (
 	"context"
 	"net/netip"
 	"os"
-	"runtime"
 
-	"github.com/sagernet/sing/common/winiphlpapi"
 	"golang.org/x/sys/windows"
 )
 
@@ -61,67 +59,43 @@ func findSocketProcess(ctx context.Context, network string, source, destination 
 }
 
 func findSocketPID(ctx context.Context, network string, source, destination netip.AddrPort) (uint32, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	var rows []socketRow
-	ipv4 := source.Addr().Unmap().Is4()
 	switch network {
 	case "tcp":
-		if ipv4 {
-			table, err := readSocketTable(winiphlpapi.GetExtendedTcpTable)
-			if err != nil {
-				return 0, err
-			}
-			rows = socketRows(table, tcp4SocketRow)
-		} else {
-			table, err := readSocketTable(winiphlpapi.GetExtendedTcp6Table)
-			if err != nil {
-				return 0, err
-			}
-			rows = socketRows(table, tcp6SocketRow)
-		}
+		return lookupSocketPID(ctx, network, source, destination, tcpOwnerTable.read, tcp4SocketRow, tcp6SocketRow)
 	case "udp":
-		if ipv4 {
-			table, err := readSocketTable(winiphlpapi.GetExtendedUdpTable)
-			if err != nil {
-				return 0, err
-			}
-			rows = socketRows(table, udp4SocketRow)
-		}
-		// IPv6 wildcard binds can also send IPv4 on dual-stack sockets.
-		table, err := readSocketTable(winiphlpapi.GetExtendedUdp6Table)
-		if err != nil {
-			return 0, err
-		}
-		rows = append(rows, socketRows(table, udp6SocketRow)...)
+		return lookupSocketPID(ctx, network, source, destination, udpOwnerTable.read, udp4SocketRow, udp6SocketRow)
 	default:
 		return 0, os.ErrInvalid
 	}
+}
+
+func lookupSocketPID[V4, V6 socketOwnerRow](ctx context.Context, network string, source, destination netip.AddrPort, read socketTableReader, convert4 func(V4) socketRow, convert6 func(V6) socketRow) (uint32, error) {
+	var rows []socketRow
+	if source.Addr().Unmap().Is4() {
+		table, err := readSocketTable[V4](ctx, read, windows.AF_INET)
+		if err != nil {
+			return 0, err
+		}
+		rows = appendSocketRows(rows, table, source.Port(), convert4)
+	}
+	// Both protocols can have IPv4-mapped endpoints in AF_INET6.
+	// An unreadable family cannot establish unique ownership.
+	table, err := readSocketTable[V6](ctx, read, windows.AF_INET6)
+	if err != nil {
+		return 0, err
+	}
+	rows = appendSocketRows(rows, table, source.Port(), convert6)
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	return matchSocketPID(network, source, destination, rows)
 }
 
-func socketRows[T any](table []T, convert func(T) socketRow) []socketRow {
-	rows := make([]socketRow, len(table))
+func appendSocketRows[T socketOwnerRow](rows []socketRow, table []T, port uint16, convert func(T) socketRow) []socketRow {
 	for i := range table {
-		rows[i] = convert(table[i])
+		if row := convert(table[i]); row.local.Port() == port {
+			rows = append(rows, row)
+		}
 	}
 	return rows
-}
-
-// The pinned helper indexes table[4] even for a count-only empty table.
-// A missing family cannot establish unique ownership on a dual-stack port.
-func readSocketTable[T any](read func() ([]T, error)) (table []T, err error) {
-	defer func() {
-		if failure := recover(); failure != nil {
-			if _, ok := failure.(runtime.Error); !ok {
-				panic(failure)
-			}
-			table, err = nil, ErrNotFound
-		}
-	}()
-	return read()
 }
