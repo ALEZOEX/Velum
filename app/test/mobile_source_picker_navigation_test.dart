@@ -25,7 +25,7 @@ class _DelayedChoice extends VelumClient {
   }
 }
 
-Future<_DelayedChoice> startChoice(WidgetTester tester) async {
+Future<_DelayedChoice> _startChoice(WidgetTester tester) async {
   tester.view.physicalSize = const Size(450, 1050);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -68,7 +68,7 @@ void main() {
   testWidgets('a delayed source selection cannot pop the protocol filter', (
     tester,
   ) async {
-    final client = await startChoice(tester);
+    final client = await _startChoice(tester);
     final filter = find.byWidgetPredicate(
       (widget) => widget is IconButton && widget.tooltip == 'Протокол и транспорт',
     );
@@ -92,7 +92,7 @@ void main() {
   testWidgets('back from the server picker discards late navigation', (
     tester,
   ) async {
-    final client = await startChoice(tester);
+    final client = await _startChoice(tester);
     await tester.pageBack();
     await tester.pumpAndSettle();
     client.finish.complete();
@@ -104,7 +104,7 @@ void main() {
   testWidgets('a replacement endpoint with the same ID keeps the picker open', (
     tester,
   ) async {
-    final client = await startChoice(tester);
+    final client = await _startChoice(tester);
     client.profiles[1] = Profile(
       'trojan://fake@replacement.invalid:443',
       'Replacement',

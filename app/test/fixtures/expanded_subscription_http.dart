@@ -25,7 +25,7 @@ class ExpandedSubscriptionHttp extends SubscriptionHttp {
   @override
   Map<String, String> get responseHeaders => {
     if (title) 'profile-title': 'Primary',
-    if (originalRouting case final value?) 'routing': value,
+    'routing': ?originalRouting,
   };
 
   @override
@@ -44,6 +44,6 @@ class _FullReply extends SubscriptionHttp {
   final String? routing;
   @override
   Map<String, String> get responseHeaders => {
-    if (routing case final value?) 'routing': value,
+    'routing': ?routing,
   };
 }

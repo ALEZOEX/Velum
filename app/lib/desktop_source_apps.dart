@@ -97,7 +97,7 @@ class DesktopSourceApps extends StatelessWidget {
             'Обход · по одобренным правилам',
           if (local && client.settings['mode'] != 'tun')
             'С этим выбором подключение возможно только в TUN.',
-          if (blocked != null) blocked,
+          ?blocked,
         ].join('\n'),
       ),
       trailing: const Icon(Icons.chevron_right),

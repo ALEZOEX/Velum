@@ -459,7 +459,7 @@ class _ArenaImportState extends State<ArenaImport> {
                   else
                     // Expose the result and its reason as one announcement.
                     Text([
-                      if (safeImportCounts(sub) case final counts?) counts,
+                      ?safeImportCounts(sub),
                       discovery,
                     ].join('\n')),
                   if (discovery != null && !sub.fullXray)

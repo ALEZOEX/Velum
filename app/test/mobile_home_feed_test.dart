@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -201,6 +202,10 @@ void main() {
       expect(client.choices, isEmpty);
       await tap(t, find.byKey(ObjectKey(client.profiles.last)));
       expect(client.choices, [189]);
+      // Jumping back to the top must suppress accidental taps until the
+      // original double-tap window closes, even if the new header is ready.
+      expect(find.byTooltip('Свернуть · №2 Север'), findsOneWidget);
+      await t.pump(kDoubleTapTimeout);
       expect(
         find.byTooltip('Свернуть · №2 Север').hitTestable(),
         findsOneWidget,
