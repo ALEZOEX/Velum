@@ -1088,8 +1088,52 @@ class VelumClient extends ChangeNotifier {
     return _initialization ??= _initialize();
   }
 
+  Future<void> _backupBeforeMigration(List<int> bytes) async {
+    final backup = File('${directory.path}/profiles.v1.backup.json');
+    Future<FileSystemEntityType> type() =>
+        FileSystemEntity.type(backup.path, followLinks: false);
+
+    final initial = await type();
+    List<int>? partial;
+    if (initial == FileSystemEntityType.file) {
+      // Older versions could leave an empty or truncated file. Only repair
+      // an exact prefix of this source. Preserve other migrations' backups.
+      if (await backup.length() >= bytes.length) return;
+      final previous = await backup.readAsBytes();
+      if (previous.length >= bytes.length ||
+          !listEquals(previous, bytes.sublist(0, previous.length))) {
+        return;
+      }
+      // The source is already validated JSON. If the remaining bytes are
+      // all whitespace, the earlier copy contains the entire document.
+      if (bytes.skip(previous.length).every((byte) => byte <= 32)) return;
+      partial = previous;
+    } else if (initial != FileSystemEntityType.notFound) {
+      throw const FileSystemException('Недопустимый файл резервной копии.');
+    }
+
+    final staging = await directory.createTemp('.velum-v1-');
+    final tmp = File('${staging.path}/backup');
+    try {
+      await _privateWrite(tmp, bytes);
+      if (await type() != initial ||
+          (partial != null &&
+              !listEquals(await backup.readAsBytes(), partial))) {
+        throw const FileSystemException('Резервная копия изменилась.');
+      }
+      await tmp.rename(backup.path);
+    } finally {
+      if (await tmp.exists()) await tmp.delete();
+      await staging.delete();
+    }
+  }
+
   Future<void> _loadProfiles() async {
     try {
+      if (await FileSystemEntity.isLink(directory.path) ||
+          await FileSystemEntity.isLink(_file.path)) {
+        throw const FileSystemException('Недопустимый путь к профилям.');
+      }
       await _prepareDirectory();
       if (await _file.exists()) {
         final bytes = await _file.readAsBytes();
@@ -1099,10 +1143,7 @@ class VelumClient extends ChangeNotifier {
         final document = _validatedDocument(jsonDecode(utf8.decode(bytes)));
         _applyDocument(document);
         if (document['migrated'] == true) {
-          final original = File('${directory.path}/profiles.v1.backup.json');
-          if (!await original.exists()) {
-            await _privateWrite(original, bytes);
-          }
+          await _backupBeforeMigration(bytes);
           await _save();
         }
       }
