@@ -2354,20 +2354,45 @@ class VelumClient extends ChangeNotifier {
     });
   }
 
-  Future<void> removeSubscription(String id) => _mutate(() {
-    if (isActiveSubscription(id) ||
-        _pendingSession ||
-        (!androidVpn &&
-            (_pendingProfileFingerprint != null ||
-                _subscription(id)?.approvedRouting != null &&
-                    (!canChangeSourcePolicy || busy)))) {
-      throw const FormatException('Сначала отключите VPN.');
-    }
-    subscriptions.removeWhere((s) => s.id == id);
-    final chosen = profiles.elementAtOrNull(selected);
-    profiles.removeWhere((p) => p.subscriptionId == id);
-    _keepSelection(chosen);
-  }, changesSourcePolicy: () => _subscription(id)?.approvedRouting != null);
+  Future<void> removeSubscription(String id) {
+    // A previous edit or refresh can still be queued when the user confirms
+    // deletion. The same source ID may already identify a different list by
+    // the time the write lock and any status request have completed.
+    final source = _subscription(id);
+    final notice = autoConnectRemovalNotice(id);
+    List<Profile> rows() =>
+        profiles.where((p) => p.subscriptionId == id).toList();
+    final before = rows();
+    return _mutate(
+      () {
+        subscriptions.removeWhere((s) => s.id == id);
+        final chosen = profiles.elementAtOrNull(selected);
+        profiles.removeWhere((p) => p.subscriptionId == id);
+        _keepSelection(chosen);
+      },
+      changesSourcePolicy: () => source?.approvedRouting != null,
+      validate: () {
+        if (isActiveSubscription(id) ||
+            _pendingSession ||
+            (!androidVpn &&
+                (_pendingProfileFingerprint != null ||
+                    source?.approvedRouting != null &&
+                        (!canChangeSourcePolicy || busy)))) {
+          throw const FormatException('Сначала отключите VPN.');
+        }
+        // A startup command can be queued by ID before profiles are loaded.
+        // Only a request against an existing feed has a revision to compare.
+        if (source != null &&
+            (!identical(_subscription(id), source) ||
+                !listEquals(before, rows()) ||
+                autoConnectRemovalNotice(id) != notice)) {
+          throw const FormatException(
+            'Подписка изменилась. Проверьте выбор перед удалением.',
+          );
+        }
+      },
+    );
+  }
 
   int _existingProfile(String id) {
     final index = profiles.indexWhere((profile) => profile.id == id);

@@ -129,6 +129,24 @@ void main() {
 
   Map<String, dynamic> saved() => jsonDecode(file.readAsStringSync());
 
+  test('queued deletion does not apply to a changed subscription', () async {
+    state = 'disconnected';
+    await start(approved: false);
+    final oldProfiles = saved()['profiles'];
+    // Both operations observe the same feed before the first write runs.
+    final edit = client.configureSubscription('B', title: 'Edited source');
+    final remove = client.removeSubscription('B');
+    await Future.wait([edit, expectLater(remove, throwsFormatException)]);
+    expect(saved()['profiles'], oldProfiles);
+    expect(saved()['subscriptions'].last['title'], 'Edited source');
+    expect(client.subscriptions.last.title, 'Edited source');
+    // A new decision targets the updated feed and preserves source A,
+    // even though its URI is identical to B's.
+    await client.removeSubscription('B');
+    expect(saved()['profiles'].single['subscriptionId'], 'A');
+    expect(client.subscriptions.single.id, 'A');
+  });
+
   void expectOwner(String id) {
     expect(client.running, isTrue);
     expect(client.activeProfileMismatch, isFalse);
