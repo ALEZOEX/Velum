@@ -59,6 +59,19 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
   final rows = <(_Group, int)>[];
   Map<Profile, int> duplicates = const {};
 
+  List<Subscription> subscriptions = const [];
+  Map<String, String> names = const {};
+  Map<String, Subscription> sources = const {};
+
+  void _updateSources() {
+    // The client replaces immutable subscriptions in place. Status updates
+    // can reuse the sanitized titles and their order-dependent ordinals.
+    if (listEquals(subscriptions, widget.client.subscriptions)) return;
+    subscriptions = List.of(widget.client.subscriptions, growable: false);
+    names = mobileSourceLabels(subscriptions);
+    sources = {for (final source in subscriptions) source.id: source};
+  }
+
   void _updateGroups() {
     final client = widget.client;
     // Profile is immutable. A status sample does not change order, stars
@@ -103,13 +116,12 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
   @override
   Widget build(BuildContext context) {
     _updateGroups();
-    final names = mobileSourceLabels(widget.client.subscriptions);
+    _updateSources();
     final colors = Theme.of(context).colorScheme;
     final theme = Theme.of(context).textTheme;
     final surface = colors.surfaceContainerLow.withValues(alpha: .96);
     final current = profiles[selected].subscriptionId;
 
-    final sources = {for (final s in widget.client.subscriptions) s.id: s};
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
     final sideLatency = !largeText && MediaQuery.sizeOf(context).width >= 360;
     final allClosed = rows.length == groups.length - 1;
