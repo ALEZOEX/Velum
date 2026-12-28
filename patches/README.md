@@ -86,7 +86,13 @@ The Linux desktop build also verifies and privately replaces
 The [cache patch](sing-0.7.13-udp-lease.patch) enables ownership checks only
 when the [TUN handler](sing-box-1.12.12-udp-lease.patch) supplies a lookup.
 For Velum this happens with process rules. The unguarded path keeps its
-source-only grouping. The Windows and Android builds omit both patches.
+source-only grouping. The Android and packaged Windows builds omit both
+patches. The [Windows owner lab](../docs/windows-owner-lab.md) can opt into
+the same cache checks with `--windows-owner-lab --windows-udp-lease`.
+Its [separate lookup](udp_lease_windows.go) compares the owner PID and
+process creation time across two table reads. These identify a process
+instance, not a particular socket. The lab uses no Linux FD adapter.
+The desktop packager rejects the experiment even if a lab binary is renamed.
 
 Guarded entries distinguish destinations. This can increase cache pressure
 and create separate outbound mappings for a socket talking to several peers.

@@ -71,6 +71,8 @@ def check_backend(path, target, name):
             raise ValueError(f'Expected Go package {BACKENDS[name].decode()} in {path}')
         if name != 'sing-box':
             return
+        if data.find(b'=>\t./velum-win-udp') != -1:
+            raise ValueError(f'Cannot package a Windows UDP lab core: {path}')
         if data.find(b'=>\t./velum-wfp-lab-tun\t') != -1:
             raise ValueError(f'Cannot package a WFP lab core: {path}')
         tags = b'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'

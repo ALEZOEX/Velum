@@ -232,6 +232,8 @@ class PackageTest(unittest.TestCase):
             ('linux', 'sing-box', ELF + CORE + TAGS + b'\n', 'FD adapter'),
             ('linux', 'sing-box', ELF + CORE + TAGS + b'\n' + FD, 'socket owner'),
             ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\nvelum: ambiguous socket owner', 'socket owner'),
+            ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n=>\t./velum-win-udp2\t(devel)\t\n',
+             'Windows UDP lab'),
             ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n' + FD, 'FD adapter'),
             ('windows', 'sing-box.exe', PE + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n', 'tags'),
             ('windows', 'velumd.exe', ELF + DAEMON, 'windows x64'),

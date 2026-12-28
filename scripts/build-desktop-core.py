@@ -51,6 +51,17 @@ def verified_copy(parent, name, module, version, checksum):
     return target
 
 
+def apply_udp_patch(module, patch):
+    if os.name == 'nt':
+        # Git for Windows is already required by the disposable lab. Its
+        # checkout can have CRLF, whereas module archive members use LF.
+        subprocess.run(['git', '-c', 'core.autocrlf=false', 'apply', '--unidiff-zero', '-p1', '-'],
+                       input=patch.read_bytes().replace(b'\r\n', b'\n'), cwd=module, check=True,
+                       env=dict(ENV, GIT_CEILING_DIRECTORIES=str(module.parent)))
+    else:
+        subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=module, check=True)
+
+
 def patch_udp_cache(module):
     hashes = {
         'conn.go': 'e9bf3cce46822af56efcc86581920e8569fc7fbc71910ec9a72a5ac0a436ffbc',
@@ -61,7 +72,7 @@ def patch_udp_cache(module):
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise SystemExit(f'Review UDP lease against pinned {name}')
     patch = ROOT / 'patches/sing-0.7.13-udp-lease.patch'
-    subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=module, check=True)
+    apply_udp_patch(module, patch)
 
 
 SING = dict(MODULE='github.com/sagernet/sing', VERSION='v0.7.13',
@@ -101,6 +112,14 @@ def windows_owner_adapter(box, *, tests=False):
             shutil.copyfile(ROOT / 'patches' / filename, process / filename)
 
 
+def windows_udp_adapter(box, env):
+    """Share the cache with Linux, never its /proc lookup or TUN FD adapter."""
+    apply_udp_patch(box, ROOT / 'patches/sing-box-1.12.12-udp-lease.patch')
+    patched_module(box, env, SING, 'velum-win-udp2', 'patch_udp_cache')
+    for name in ('udp_lease_windows.go', 'udp_lease_windows_test.go'):
+        shutil.copyfile(ROOT / 'patches' / name, box / 'common/process' / name)
+
+
 def patched_module(box, env, source, name, apply):
     # Keep a version-specific, relative replacement in Go build info, without
     # leaking temporary paths. A different selected version must fail the build.
@@ -124,11 +143,15 @@ def main():
                      help='Build the isolated Windows socket owner fixture')
     lab.add_argument('--wfp-lab', action='store_true',
                      help='Build the isolated Windows gVisor fixture without automatic firewall changes')
+    parser.add_argument('--windows-udp-lease', action='store_true',
+                        help='Recheck UDP ownership per packet in the Windows owner lab only')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--output', type=Path)
     action.add_argument('--test', action='store_true', help='Run socket owner, WireGuard and UDP DNS regressions')
     args = parser.parse_args()
     windows = args.target == 'windows'
+    if args.windows_udp_lease and not args.windows_owner_lab:
+        parser.error('--windows-udp-lease requires --windows-owner-lab')
     if args.wfp_lab and (not windows or not args.output or args.output.name != 'sing-box-wfp-lab.exe'):
         parser.error('--wfp-lab requires --target windows and an explicit sing-box-wfp-lab.exe output')
     if args.windows_owner_lab and (not windows or not args.output or args.output.name != 'sing-box-owner-lab.exe'):
@@ -144,6 +167,8 @@ def main():
         wg = patched_module(box, env, WG, 'velum-wireguard-go', 'patch_wireguard')
         if args.windows_owner_lab:
             windows_owner_adapter(box)
+            if args.windows_udp_lease:
+                windows_udp_adapter(box, env)
         if args.wfp_lab or args.windows_owner_lab:
             tun = runpy.run_path(str(ROOT / 'scripts/windows_tun_compat.py'))
             patched_module(box, env, tun, 'velum-wfp-lab-tun', 'patch_windows_tun')
@@ -181,6 +206,12 @@ def main():
         # A module archive has no checkout. Do not stamp a repository
         # enclosing TMPDIR into a third-party binary.
         tags = TAGS + ',velum_owner_lab' if args.windows_owner_lab else TAGS
+        if args.windows_udp_lease:
+            tags += ',velum_udp_lab'
+            if os.name == 'nt':
+                subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
+                                '^TestVelumWindowsOwnerUDP', './common/process'],
+                               cwd=box, env=env, check=True)
         subprocess.run(['go', 'build', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags', ldflags,
                         '-tags', tags, '-o', str(output), './cmd/sing-box'],
                        cwd=box, env=env, check=True)

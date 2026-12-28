@@ -1,17 +1,3 @@
---- a/common/process/searcher_linux.go
-+++ b/common/process/searcher_linux.go
-@@ -27 +27 @@
--	processPath, err := resolveProcessNameByProcSearch(inode, uid)
-+	processPath, err := resolveProcessNameByProcSearch(inode, uid, nil)
---- a/common/process/searcher_linux_shared.go
-+++ b/common/process/searcher_linux_shared.go
-@@ -153 +153 @@
--func resolveProcessNameByProcSearch(inode, uid uint32) (string, error) {
-+func resolveProcessNameByProcSearch(inode, uid uint32, lease *udpLease) (string, error) {
-@@ -200,0 +201,3 @@
-+					if lease != nil {
-+						*lease = udpLease{path.Join(fdPath, fd.Name()), string(socket), path.Join(processPath, "exe"), exe}
-+					}
 --- a/route/router.go
 +++ b/route/router.go
 @@ -63,0 +64,4 @@
@@ -23,15 +9,19 @@
 +++ b/protocol/tun/inbound.go
 @@ -14,0 +15 @@
 +	"github.com/sagernet/sing-box/common/process"
-@@ -482,0 +484,9 @@
-+func (t *Inbound) VelumUDPLease() (func(netip.AddrPort, netip.AddrPort) uint64, func(context.Context, uint64) (context.Context, func() bool)) {
+@@ -482 +483,10 @@
+-func (t *Inbound) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, source M.Socksaddr, destination M.Socksaddr, onClose N.CloseHandlerFunc) {
++func (t *Inbound) VelumUDPLease() (func(netip.AddrPort, netip.AddrPort) [2]uint64, func(context.Context, [2]uint64) (context.Context, func() bool)) {
 +	if rules, ok := t.router.(interface{ VelumProcessRules() bool }); ok && rules.VelumProcessRules() {
-+		return func(src, dst netip.AddrPort) uint64 {
++		return func(src, dst netip.AddrPort) [2]uint64 {
 +			return process.UDPSocketID(t.ctx, src, dst)
 +		}, process.LeaseUDP
 +	}
 +	return nil, nil
 +}
 +
-@@ -493,0 +504 @@
++func (t *Inbound) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, source M.Socksaddr, destination M.Socksaddr, onClose N.CloseHandlerFunc) {
+@@ -493 +503,2 @@
+-	t.router.RoutePacketConnectionEx(ctx, conn, metadata, onClose)
 +	metadata.ProcessInfo = process.UDPProcessInfo(ctx)
++	t.router.RoutePacketConnectionEx(ctx, conn, metadata, onClose)

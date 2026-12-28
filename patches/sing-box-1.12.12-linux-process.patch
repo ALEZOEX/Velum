@@ -3,14 +3,20 @@
 @@ -23 +23 @@
 -	inode, uid, err := resolveSocketByNetlink(network, source, destination)
 +	inode, uid, err := findSocketOwner(ctx, network, source, destination)
+@@ -27 +27 @@
+-	processPath, err := resolveProcessNameByProcSearch(inode, uid)
++	processPath, err := resolveProcessNameByProcSearch(inode, uid, nil)
 --- a/common/process/searcher_linux_shared.go
 +++ b/common/process/searcher_linux_shared.go
+@@ -153 +153 @@
+-func resolveProcessNameByProcSearch(inode, uid uint32) (string, error) {
++func resolveProcessNameByProcSearch(inode, uid uint32, lease *udpLease) (string, error) {
 @@ -168,0 +169,4 @@
 +			// A different process may have exited since ReadDir.
 +			if os.IsNotExist(err) || err == syscall.ESRCH {
 +				continue
 +			}
-@@ -190 +194,9 @@
+@@ -190 +194,12 @@
 -				return os.Readlink(path.Join(processPath, "exe"))
 +				exe, err := os.Readlink(path.Join(processPath, "exe"))
 +				if err != nil {
@@ -19,5 +25,8 @@
 +				// Do not accept a descriptor that changed during the lookup.
 +				n, err = syscall.Readlink(path.Join(fdPath, fd.Name()), buffer)
 +				if err == nil && bytes.Equal(buffer[:n], socket) {
++					if lease != nil {
++						*lease = udpLease{path.Join(fdPath, fd.Name()), string(socket), path.Join(processPath, "exe"), exe}
++					}
 +					return exe, nil
 +				}

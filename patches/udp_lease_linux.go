@@ -29,21 +29,21 @@ type udpOwnerKey struct{}
 // UDPSocketID is sampled once per guarded datagram. The original socket may
 // still exist alongside a second socket using SO_REUSEADDR or SO_REUSEPORT.
 // The pair is an opaque cache key. Inode zero is never a valid owner.
-func UDPSocketID(ctx context.Context, src, dst netip.AddrPort) uint64 {
+func UDPSocketID(ctx context.Context, src, dst netip.AddrPort) [2]uint64 {
 	inode, uid, err := findSocketOwner(ctx, "udp", src, dst)
 	if err != nil || inode == 0 {
-		return 0
+		return [2]uint64{}
 	}
-	return uint64(inode)<<32 | uint64(uid)
+	return [2]uint64{uint64(inode), uint64(uid)}
 }
 
 // Walk /proc only for a new session. An unknown owner has an
 // explicit empty path so matchRule cannot retry against a later port owner.
 // The existing Linux TUN rules decide whether that packet must be rejected.
-func LeaseUDP(ctx context.Context, owner uint64) (context.Context, func() bool) {
+func LeaseUDP(ctx context.Context, owner [2]uint64) (context.Context, func() bool) {
 	info := &Info{UserId: -1}
 	var valid func() bool
-	inode, uid := uint32(owner>>32), uint32(owner)
+	inode, uid := uint32(owner[0]), uint32(owner[1])
 	if inode != 0 {
 		info.UserId = int32(uid)
 		var lease udpLease
