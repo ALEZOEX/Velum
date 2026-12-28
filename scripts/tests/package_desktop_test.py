@@ -20,6 +20,8 @@ DAEMON = b'path\tvelum/daemon\nmod\tvelum/daemon\t(devel)\n'
 XRAY = b'path\tgithub.com/xtls/xray-core/main\nmod\tgithub.com/xtls/xray-core\t(devel)\n'
 WIREGUARD = (b'dep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\n'
              b'=>\t./velum-wireguard-go\t(devel)\t\n\n')
+UDP_LEASE = (b'dep\tgithub.com/sagernet/sing\tv0.7.13\n'
+             b'=>\t./velum-sing\t(devel)\t\n\n')
 CORE = (b'path\tgithub.com/sagernet/sing-box/cmd/sing-box\n'
         b'mod\tgithub.com/sagernet/sing-box\t(devel)\n' + WIREGUARD)
 CORE_SUPPORT = ('scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
@@ -30,6 +32,9 @@ CORE_SUPPORT = ('scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
                 'patches/README.md', 'bin/LICENSE.wireguard-go')
 LINUX_CORE_SUPPORT = ('scripts/build-linux-core.py', 'patches/sing-box-1.12.12-tun-fd.patch',
                       'patches/sing-box-1.12.12-linux-process.patch', 'patches/socket_owner_linux.go',
+                      'patches/sing-0.7.13-udp-lease.patch', 'patches/sing-box-1.12.12-udp-lease.patch',
+                      'patches/udp_lease_linux.go', 'patches/udp_lease_linux_test.go',
+                      'patches/udp_cache_linux_test.go',
                       'scripts/testdata/socket_owner_linux_test.go')
 TAGS = b'build\t-tags=with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
 FD = b'json:"file_descriptor,omitempty"'
@@ -64,7 +69,8 @@ class PackageTest(unittest.TestCase):
         for name, info in (('velumd', DAEMON), ('xray', XRAY)):
             (self.bin / name).write_bytes(ELF + info)
             (self.bin / (name + '.exe')).write_bytes(PE + info)
-        (self.bin / 'sing-box').write_bytes(ELF + CORE + TAGS + b'\n' + FD + b'velum: ambiguous socket owner')
+        (self.bin / 'sing-box').write_bytes(ELF + CORE + UDP_LEASE + TAGS + b'\n' + FD +
+                                            b'velum: ambiguous socket owner')
         (self.bin / 'sing-box.exe').write_bytes(PE + CORE + TAGS + b'\n')
         for name in ('LICENSE.sing-box', 'LICENSE.xray', 'LICENSE.xray.exe', 'LICENSE.wintun',
                      'daemon.log', 'token'):
@@ -207,6 +213,11 @@ class PackageTest(unittest.TestCase):
 
     def test_incompatible_core_or_executable_is_rejected(self):
         for target, name, data, error in (
+            ('linux', 'sing-box', ELF + CORE + TAGS + b'\n' + FD + b'velum: ambiguous socket owner',
+             'UDP session ownership'),
+            ('linux', 'sing-box', ELF + CORE + UDP_LEASE.replace(b'v0.7.13', b'v0.7.12') +
+             TAGS + b'\n' + FD + b'velum: ambiguous socket owner', 'UDP session ownership'),
+            ('windows', 'sing-box.exe', PE + CORE + UDP_LEASE + TAGS + b'\n', 'UDP session ownership'),
             ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n=>\t./velum-wfp-lab-tun\t(devel)\t\n', 'WFP lab core'),
             ('linux', 'sing-box', ELF + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n' + FD, 'with_wireguard'),
             ('linux', 'sing-box', ELF + CORE + TAGS + b'\n', 'FD adapter'),

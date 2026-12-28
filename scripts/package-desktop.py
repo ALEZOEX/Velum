@@ -40,6 +40,9 @@ SUPPORT = {
               'patches/sing-box-1.12.12-tun-fd.patch',
               'patches/sing-box-1.12.12-linux-process.patch',
               'patches/socket_owner_linux.go', 'scripts/testdata/socket_owner_linux_test.go',
+              'patches/sing-0.7.13-udp-lease.patch', 'patches/sing-box-1.12.12-udp-lease.patch',
+              'patches/udp_lease_linux.go', 'patches/udp_lease_linux_test.go',
+              'patches/udp_cache_linux_test.go',
               'scripts/build-linux-core.py', 'scripts/linux-guard/velum_guard.py'),
     'windows': ('scripts/install-windows-service.ps1',),
 }
@@ -84,6 +87,13 @@ def check_backend(path, target, name):
             raise ValueError(f'Wrong TUN FD adapter for {target}: {path}')
         if (data.find(b'velum: ambiguous socket owner') != -1) != (target == 'linux'):
             raise ValueError(f'Wrong socket owner lookup for {target}: {path}')
+        # A previous FD-capable Linux core has the same upstream version and
+        # tags, but it can reuse an unrelated process's direct UDP session.
+        local_sing = b'=>\t./velum-sing\t'
+        guarded = b'\ndep\tgithub.com/sagernet/sing\tv0.7.13\n' + local_sing + b'(devel)\t\n'
+        if (target == 'linux' and data.find(guarded) == -1 or
+                target == 'windows' and data.find(local_sing) != -1):
+            raise ValueError(f'Wrong UDP session ownership adapter for {target}: {path}')
 
 
 def check_windows_asset(relative, seen):

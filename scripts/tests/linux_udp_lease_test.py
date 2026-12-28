@@ -1,8 +1,8 @@
 """Offline regression checks for the Linux-only private sing replacement."""
 from pathlib import Path
-import os
 import runpy
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -13,10 +13,9 @@ BUILD = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'build-desktop-
 class LinuxUDPLeaseTest(unittest.TestCase):
     def test_pinned_cache_sources_before_patch(self):
         sing = BUILD['SING']
-        cache = Path(os.environ.get('GOMODCACHE') or Path.home() / 'go/pkg/mod')
+        cache = Path(subprocess.check_output(['go', 'env', 'GOMODCACHE'], text=True).strip())
         original = cache / (sing['MODULE'] + '@' + sing['VERSION']) / 'common/udpnat2'
-        if not original.is_dir():
-            self.skipTest('Pinned sing unavailable offline')
+        self.assertTrue(original.is_dir(), 'Build the pinned Linux core before this offline test')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             target = root / 'common/udpnat2'
@@ -47,3 +46,7 @@ class LinuxUDPLeaseTest(unittest.TestCase):
                 source = dict(sing, patch_udp_cache=mock.Mock())
                 with self.assertRaisesRegex(SystemExit, 'replacement not selected'):
                     BUILD['patched_module'](root, {}, source, 'velum-sing', 'patch_udp_cache')
+
+
+if __name__ == '__main__':
+    unittest.main()

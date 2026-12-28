@@ -80,6 +80,8 @@ jobs:
         run: make core xray daemon
       - name: Check Linux socket owners, WireGuard address reuse and DNS transport
         run: python3 -IB scripts/build-desktop-core.py --target linux --test
+      - name: Verify the Linux UDP cache patch against pinned sources
+        run: python3 -IB scripts/tests/linux_udp_lease_test.py
       - name: Check real core configs and Go tests
         run: cd daemon && go test ./...
       - name: Ownership, crashes and foreign VPN resources
