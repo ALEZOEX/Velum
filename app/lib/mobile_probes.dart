@@ -15,6 +15,22 @@ typedef _ProfileKey = (String, String?, String);
 
 _ProfileKey _key(Profile p) => (p.id, p.subscriptionId, p.uri);
 
+class MobileTcpMeasurement {
+  const MobileTcpMeasurement(this.milliseconds);
+
+  // Null indicates a failed attempt. Missing history has no measurement.
+  final int? milliseconds;
+
+  String get compact => switch (milliseconds) {
+    null => 'н/д',
+    0 => '<1 мс',
+    final ms => '$ms мс',
+  };
+
+  String get label => milliseconds == null ? 'TCP · нет соединения' : 'TCP · $compact';
+  String get lastLabel => 'Последний замер $label';
+}
+
 /// Android has no daemon probe endpoint. Only the server address and port
 /// reach the dialer. Never send the profile URI, credentials or test payloads.
 class MobileProbes extends ChangeNotifier {
@@ -116,24 +132,22 @@ class MobileProbes extends ChangeNotifier {
     if (_pending.contains(address)) {
       return _active.containsValue(address) ? 'Проверка TCP…' : 'В очереди TCP';
     }
-    return _resultLabel(_results, address);
+    return lastMeasurement(client, profile)?.label;
   }
 
   // Read only the session history. Opening the picker must never dial a server.
   static String? lastLabel(VelumClient client, Profile profile) {
     final address = _address(profile);
     if (address == null) return 'UDP · TCP не проверяется';
-    final results = _history[client];
-    if (results == null) return null;
-    final label = _resultLabel(results, address);
-    return label == null ? null : 'Последний замер $label';
+    return lastMeasurement(client, profile)?.lastLabel;
   }
 
-  static String? _resultLabel(Map<_Address, int?> results, _Address address) {
-    if (!results.containsKey(address)) return null;
-    final ms = results[address];
-    if (ms == null) return 'TCP · нет соединения';
-    return 'TCP · ${ms == 0 ? '<1' : ms} мс';
+  static MobileTcpMeasurement? lastMeasurement(VelumClient client, Profile profile) {
+    final results = _history[client];
+    if (results == null || results.isEmpty) return null;
+    final address = _address(profile);
+    if (address == null || !results.containsKey(address)) return null;
+    return MobileTcpMeasurement(results[address]);
   }
 
   void sort(List<Profile> profiles) {
