@@ -10,9 +10,10 @@ import (
 )
 
 func main() {
-	// Mirror effectiveSourceRouting(SourceAppMode.only) with one provider block.
+	// Provider subscriptions accept literal IP blocks, not port rules.
 	settings := profile.ConnectionSettings{Mode: "tun", RouteMode: "rules", Rules: []profile.RouteRule{
-		{Type: "port", Value: "18081", Action: "block"},
+		{Type: "ip", Value: "192.0.2.2", Action: "block"},
+		{Type: "ip", Value: "2001:db8:19::2", Action: "block"},
 		{Type: "process", Value: "python.exe", Action: "proxy"},
 		{Type: "protocol", Value: "tcp", Action: "direct"},
 		{Type: "protocol", Value: "udp", Action: "direct"},

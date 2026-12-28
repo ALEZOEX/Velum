@@ -41,7 +41,8 @@ def selected_policy():
         text=True, timeout=90)
     policy = json.loads(raw)
     expected = [{'action': 'sniff'}, {'action': 'hijack-dns', 'protocol': 'dns'},
-                {'action': 'reject', 'port': [BLOCKED_PORT]},
+                {'action': 'reject', 'ip_cidr': [f'{runtime.PEER}/32']},
+                {'action': 'reject', 'ip_cidr': [f'{runtime.PEER6}/128']},
                 {'action': 'route', 'process_name': ['python.exe'], 'outbound': 'proxy'}]
     for proto in ('tcp', 'udp'):
         expected.extend([
@@ -66,8 +67,10 @@ def config(relay, keys, ports, *, owner_lab=False, selected=False):
         # Keep the original guard inbound tag. Omit sniff/DNS in the isolated
         # IP-only lab. Every route is narrowed to the two on-link test ports.
         inbound['tag'] = 'tun'
-        _, _, block, proxy, tcp_guard, tcp_direct, udp_guard, udp_direct = selected_policy()
-        rules.append(block)
+        _, _, block4, block6, proxy, tcp_guard, tcp_direct, udp_guard, udp_direct = selected_policy()
+        # Restrict the provider IP blocks to the negative probe, keeping a
+        # positive control through the same address and the same executable.
+        rules.extend(dict(block, port=[BLOCKED_PORT]) for block in (block4, block6))
         guarded = {'tcp': [tcp_guard], 'udp': [udp_guard]}
         direct = {'tcp': tcp_direct, 'udp': udp_direct}
     for (source, target), (peer, _, witness, bits), pair in zip(LINKS, wg.HOSTS, ports, strict=True):

@@ -28,12 +28,15 @@ class WindowsSelectedTest(unittest.TestCase):
         self.assertNotIn('dns', settings)
         self.assertNotIn('pythonw.exe', json.dumps(settings))
         rules = settings['route']['rules']
-        self.assertEqual(len(rules), 12)
-        self.assertEqual(rules[0], {'action': 'reject', 'port': [18081]})
+        self.assertEqual(len(rules), 13)
+        self.assertEqual(rules[:2], [
+            {'action': 'reject', 'ip_cidr': [cidr], 'port': [18081]}
+            for cidr in ('192.0.2.2/32', '2001:db8:19::2/128')
+        ])
         self.assertEqual(rules[-1], {'action': 'reject'})
         for i, proto in enumerate(('tcp', 'udp')):
-            guard, direct4, direct6 = rules[5 + 3*i:8 + 3*i]
-            self.assertEqual(guard, self.policy[4 + 2*i])
+            guard, direct4, direct6 = rules[6 + 3*i:9 + 3*i]
+            self.assertEqual(guard, self.policy[5 + 2*i])
             source, unknown, network = guard['rules']
             self.assertEqual(source, {'inbound': inbound['tag']})
             self.assertEqual(network, {'network': proto})
@@ -43,7 +46,7 @@ class WindowsSelectedTest(unittest.TestCase):
                 self.assertIsNone(known.search(path))
             self.assertTrue(known.search(r'C:\Apps\pythonw.exe'))
             for j, direct in enumerate((direct4, direct6)):
-                proxy = rules[1 + i + 2*j]
+                proxy = rules[2 + i + 2*j]
                 local, target = probe.LINKS[j]
                 peer, _, witness, bits = probe.wg.HOSTS[j]
                 scope = dict(inbound='tun', network=proto, port=[18080, 18081],
@@ -55,8 +58,8 @@ class WindowsSelectedTest(unittest.TestCase):
 
     def test_policy_drift_and_release_path_refused(self):
         rules = self.policy
-        for bad in (rules[:2] + [rules[3], rules[2]] + rules[4:],
-                    rules[:4] + rules[5:], rules[:6] + rules[7:],
+        for bad in (rules[:2] + [rules[4], rules[2], rules[3]] + rules[5:],
+                    rules[:5] + rules[6:], rules[:7] + rules[8:],
                     rules[:-1] + [dict(rules[-1], process_name=['pythonw.exe'])]):
             with patch.object(probe.subprocess, 'check_output', return_value=json.dumps(bad)):
                 with self.assertRaisesRegex(RuntimeError, 'Unexpected Windows'):
