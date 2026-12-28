@@ -31,6 +31,10 @@ test "$$" = 1
 test "$HOST_NET" != "$(readlink /proc/self/ns/net)"
 test "$HOST_MNT" != "$(readlink /proc/self/ns/mnt)"
 mount --make-rprivate /
+if test -d /dev/net; then
+    mount -t tmpfs -o size=32k,mode=0700 tmpfs /dev/net
+fi
+test ! -e /dev/net/tun
 mount -t tmpfs -o size=32m,mode=0700 tmpfs /run
 mount -t tmpfs -o size=768m,mode=1777 tmpfs /tmp
 umask 077
