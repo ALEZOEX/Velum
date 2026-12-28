@@ -127,6 +127,10 @@ class RetryTests(unittest.TestCase):
                [node('Ссылка подписки'), node('Серверы · 4'), node(lab.HTTPS['TITLE'])],
                card] if after_notice else []),
             [node('Проверить ответ'), node(lab.REASON)],
+            *([[node('Подписки'), node('North001'), node('Подключить VPN')],
+               [node('Ссылка подписки'), node('Серверы · 4'), node(lab.HTTPS['TITLE'])],
+               [review if fault == 'lost comparison' else node(compare)],
+               [node('Проверить ответ')]] if after_notice else []),
             [node('Полный список Xray')],
             [node('Проверить')],
             [node('Ранее — 4 · Получено — 193\nК импорту — 193 · Дубликаты — 0\n'
@@ -167,16 +171,17 @@ class RetryTests(unittest.TestCase):
             auto = members[:191]
             if fault == 'wrong member':
                 auto[-1] = members[-1]
-            lost = fault == 'lost restart' and restart.called
+            lost = fault == 'lost restart' and restart.call_count > int(after_notice)
             return rows, dict(id='source', lastUpdated='new', fullXray=not lost, autoTransports=auto)
 
         restart = Mock()
-        with (patch.object(lab, 'shell'), patch.object(lab, 'tap', side_effect=tap),
+        with (patch.object(lab, 'shell', return_value=b''), patch.object(lab, 'tap', side_effect=tap),
               patch.dict(lab.X, app_screens=lambda **kw: screens),
               patch.dict(lab.HTTPS, submit_url=initial, snapshot=snapshot),
               patch.dict(lab.UPGRADE, guard=lambda **kw: None, launch=restart)):
             lab.exercise(server, self.short, self.full, after_notice=after_notice)
-            restart.assert_called_once_with('North001')
+            self.assertEqual(restart.call_count, 1 + int(after_notice))
+            restart.assert_called_with('North001')
         return taps
 
     def test_explicit_retry_then_save(self):
@@ -185,9 +190,10 @@ class RetryTests(unittest.TestCase):
 
     def test_expired_notice_leaves_a_manual_action_on_the_source(self):
         self.assertEqual(self.simulate(after_notice=True),
-                         ['Подписки', 'Сравнить с полным списком Xray', 'Проверить',
-                          'Сохранить', 'VPN', 'Серверы'])
-        for fault in ('silent', 'automatic', 'lost restart', 'wrong home'):
+                         ['Подписки', 'Сравнить с полным списком Xray',
+                          'Подписки', 'Сравнить с полным списком Xray',
+                          'Проверить', 'Сохранить', 'VPN', 'Серверы'])
+        for fault in ('silent', 'automatic', 'lost restart', 'wrong home', 'lost comparison'):
             with self.subTest(fault=fault), self.assertRaises(Failure):
                 self.simulate(fault, after_notice=True)
 

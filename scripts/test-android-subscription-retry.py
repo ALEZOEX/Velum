@@ -109,6 +109,21 @@ def exercise(server, short, full, *, after_notice=False):
     tap(retry)
     screen('Проверить ответ', REASON)
     before = compact(short)
+    if after_notice:
+        # A cold start loses the transient HTTP error. The manual review
+        # must still be discoverable without another provider request.
+        consumed(server)
+        UPGRADE['guard'](installed=True)
+        shell('am force-stop app.velum')
+        require(not shell('pidof app.velum || true').strip(), 'Old process still running')
+        UPGRADE['launch'](HTTPS['FIRST'])
+        require(compact(short) == before, 'Restart changed the four saved servers')
+        tap(screen('Подписки', HTTPS['FIRST'], 'Подключить VPN', absent=(RETRY, REASON)))
+        reveal(screen('Ссылка подписки', HTTPS['TITLE'], 'Серверы · 4'))
+        tap(screen(COMPARE, absent=(REASON, RETRY)))
+        screen('Проверить ответ', absent=(REASON, RETRY))
+        consumed(server)
+        print('PASS manual Xray comparison survived restart without a new request', flush=True)
     reveal(screen('Полный список Xray'))
     check = screen('Проверить', absent=('Сохранить',))
     consumed(server)
