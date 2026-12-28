@@ -308,8 +308,8 @@ class AndroidUpdates extends ChangeNotifier {
     await _execute(UpdateStep.opening, () async {
       await _platform.suppress(release!.version);
       _suppressed = release!.version;
-      await UpdateCache(installed).discard();
       ready = false;
+      await UpdateCache(installed).discard();
       release = newer ?? release;
       newer = null;
       note = 'Скачанный APK удалён';

@@ -416,6 +416,20 @@ void main() {
     },
   );
 
+  test('partial discard clears install readiness', () async {
+    os.allowed = true;
+    await manual();
+    await updates.download();
+    expect(updates.ready, isTrue);
+    Directory(file('candidate.tmp').path).createSync();
+    await updates.discard();
+    expect(file('candidate.apk').existsSync(), isFalse);
+    expect(updates.error, isNotNull);
+    expect(updates.ready, isFalse);
+    await updates.install(disconnected: () => true);
+    expect(os.installations, 0);
+  });
+
   test('cache never follows an APK symlink', () async {
     await manual();
     final unrelated = file('unrelated')..writeAsStringSync('unchanged');
