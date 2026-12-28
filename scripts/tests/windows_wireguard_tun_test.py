@@ -147,6 +147,32 @@ class WireGuardTunTest(unittest.TestCase):
                     owners.assert_called_once_with(*args[:3], 'udp', source, origin, direct=True)
                     origin.sendto.assert_called_once_with(b'reply', source)
 
+    def test_direct_tcp_reads_fragmented_challenge_and_stops_stalled_child(self):
+        for timeout in (False, True):
+            with self.subTest(timeout=timeout), patch.object(probe.subprocess, 'Popen') as launch, \
+                    patch.object(probe, 'check_sender') as check_sender, patch.object(probe, 'check_owners') as owners, \
+                    patch.object(probe.secrets, 'token_bytes', side_effect=[b'new', b'reply']):
+                origin, source, conn = Mock(), (wg.LOCAL, 30100), MagicMock()
+                origin.accept.return_value = conn, source
+                conn.recv.side_effect = [struct.pack('!H', 30002), b'n', b'ew']
+                sender = launch.return_value.__enter__.return_value
+                sender.wait.return_value = 0
+                sender.poll.return_value = None if timeout else 0
+                args = (Path('sing-box.exe'), Mock(), Mock(), 17, 'tcp', origin, 30001)
+                if timeout:
+                    origin.accept.side_effect = TimeoutError()
+                    with self.assertRaisesRegex(RuntimeError, 'No direct tcp'):
+                        probe.direct_exchange(*args)
+                    sender.kill.assert_called_once_with()
+                    sender.wait.assert_called_once_with(timeout=10)
+                    owners.assert_not_called()
+                else:
+                    probe.direct_exchange(*args)
+                    check_sender.assert_called_once_with('tcp', 30002, Path(sys.executable).with_name('pythonw.exe'), sender)
+                    owners.assert_called_once_with(*args[:3], 'tcp', source, origin, direct=True)
+                    conn.sendall.assert_called_once_with(b'reply')
+                    sender.kill.assert_not_called()
+
     def test_udp_pinned_interface_and_fresh_bidirectional_data_required(self):
         for i, link in enumerate(probe.LINKS):
             for missing in (None, 'initiation', 'response', 'data_sent', 'data_received', 'nonce'):
