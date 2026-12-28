@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare a USB phone's installed Velum APK to a trusted ARM64 upgrade pair."""
+"""Verify a trusted ARM64 upgrade pair or compare it to a USB phone's installed APK."""
 import argparse
 import hashlib
 import os
@@ -98,8 +98,11 @@ def verify(args):
             'Local APK changed during verification')
     if args.phase == 'before':
         installed(old, old_hash)
-    else:
+    elif args.phase == 'after':
         installed(new, args.sha256.lower())
+    else:
+        require(args.phase == 'files', 'Unknown verification phase')
+        print('Local APKs only. Device installation and traffic UNVERIFIED.')
     print(f'{args.phase} OK arm64-v8a preview.{args.preview} {old} -> {new} signer=match')
     print(f'previous_sha256={old_hash} candidate_sha256={args.sha256.lower()}')
 
@@ -111,7 +114,8 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     parser = Parser(description=__doc__, allow_abbrev=False, prog='verify-android-device.py')
-    parser.add_argument('phase', choices=('before', 'after'))
+    parser.add_argument('phase', choices=('files', 'before', 'after'),
+                        help='files checks local APKs without invoking ADB')
     parser.add_argument('--previous', type=Path, required=True, help='trusted previous signed ARM64 APK')
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--sha256', required=True, help='trusted candidate APK SHA-256')

@@ -88,6 +88,18 @@ class DeviceTest(unittest.TestCase):
         self.assertIn('after OK arm64-v8a preview.9 17007 -> 17008', self.execute())
         self.assertEqual(len(self.commands), 10)
 
+    def test_artifacts_only_does_not_read_phone_or_claim_installation(self):
+        self.official_pair()
+        self.argv[1] = 'files'
+        output = self.execute()
+        self.assertIn('files OK arm64-v8a preview.9 17007 -> 17008', output)
+        self.assertIn('Device installation and traffic UNVERIFIED', output)
+        self.assertNotIn('after OK', output)
+        self.previous_signer = self.signer = SIGNER
+        with self.assertRaisesRegex(SystemExit, 'Unexpected Velum signing certificate'):
+            self.execute()
+        self.assertFalse(self.commands)
+
     def test_official_rejections_before_adb(self):
         self.official_pair()
         self.previous_signer = self.signer = SIGNER

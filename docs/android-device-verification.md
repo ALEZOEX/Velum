@@ -37,6 +37,15 @@ preview.9. Для другого выпуска замените значени�
 ```bash
 pair=(--previous previous-arm64.apk --apk candidate-arm64.apk
       --sha256 "${APK_SHA256:?}" --preview 9 --code 17008 --official)
+python3 -IB scripts/verify-android-device.py files "${pair[@]}"
+```
+
+Для проверки файлов достаточно Android SDK Build Tools и двух APK.
+Режим `files` не обращается к ADB. Он проверяет подпись и содержимое
+файлов, но не подтверждает установку и работу VPN. Для проверки с телефоном
+подключите его и выполните в той же оболочке
+
+```bash
 python3 -IB scripts/verify-android-device.py before "${pair[@]}"
 ```
 
