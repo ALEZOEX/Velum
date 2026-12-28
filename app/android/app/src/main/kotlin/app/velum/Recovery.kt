@@ -1,7 +1,6 @@
 package app.velum
 
 import java.io.DataInputStream
-import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.CharacterCodingException
 import java.util.UUID
@@ -359,7 +358,10 @@ internal fun readSessionBody(input: InputStream, size: Long): String? {
 internal interface SessionStorage {
     // Missing or malformed data is replaceable. I/O failures must propagate.
     fun read(): String?
-    fun save(body: String)
+    // Only publish may replace the restore request. Stage returns the draft read back from disk.
+    fun stage(body: String): String?
+    fun publish()
+    fun discard()
     fun clear()
 }
 
@@ -428,56 +430,24 @@ internal class SessionRequest(val body: String, uri: String, profileSource: Any?
         forget: () -> Boolean = { false }, current: () -> Boolean
     ): Boolean {
         if (!current() || forget()) return false
-        // Even a retry of the accepted request must inspect the file. A
-        // failed rollback may have removed it to discard a rejected request.
-        // An I/O error must abort replacement before the first write.
         val before = disk.read()
         if (!current() || forget()) return false
         if (before == body) return true
-        var written = false
         var committed = false
         try {
-            disk.save(body)
-            written = true
-            check(disk.read() == body)
-            committed = current() && !forget()
-            return committed
+            check(disk.stage(body) == body)
+            if (!current() || forget()) return false
+            // A successful atomic rename is the commit point. Never write the
+            // previous request back over an intervening disconnect or revoke.
+            disk.publish()
+            committed = true
         } finally {
-            if (!committed) rollback(disk, before, written, forget)
+            if (forget()) {
+                disk.clear()
+                committed = false
+            } else if (!committed) disk.discard()
         }
-    }
-
-    private fun rollback(disk: SessionStorage, before: String?, written: Boolean, forget: () -> Boolean) {
-        // A late write error may still leave the candidate on disk. A
-        // transient verification failure after restoring the old request
-        // must not cause us to erase it. Retry only the read, never the write.
-        fun matches(expected: String): Boolean? = try {
-            disk.read() == expected
-        } catch (_: IOException) {
-            try { disk.read() == expected } catch (_: Exception) { null }
-        } catch (_: Exception) {
-            null
-        }
-        // An atomic save can silently leave the original in place. Never
-        // overwrite an intervening clear or a different request.
-        val candidate = matches(body)
-        if (forget()) {
-            disk.clear()
-            return
-        }
-        if (candidate == false) return
-        if (before != null) {
-            try {
-                disk.save(before)
-            } catch (_: Exception) {
-                // The write may have taken effect. Verify before deleting anything.
-            }
-            // If save threw and neither read could confirm replacement, the
-            // original may still be intact. Never erase it on that evidence.
-            val keep = if (!written && candidate == null) matches(body) != true else matches(before) == true
-            if (keep && !forget()) return
-        }
-        disk.clear()
+        return committed
     }
 }
 

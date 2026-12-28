@@ -9,13 +9,26 @@ private val candidate = SessionRequest("new request", "new")
 
 private class MemorySession(var value: String?) : SessionStorage {
     var beforeRead: () -> Unit = {}
-    var write: (String) -> Unit = { value = it }
+    var draft: String? = null
+    var write: (String) -> Unit = { draft = it }
+    var beforePublish: () -> Unit = {}
     var erase: () -> Unit = { value = null }
     var saves = 0
     var clears = 0
     override fun read(): String? { beforeRead(); return value }
-    override fun save(body: String) { saves++; write(body) }
-    override fun clear() { clears++; erase() }
+    override fun stage(body: String): String? {
+        saves++
+        write(body)
+        beforeRead()
+        return draft
+    }
+    override fun publish() {
+        beforePublish()
+        value = checkNotNull(draft)
+        draft = null
+    }
+    override fun discard() { draft = null }
+    override fun clear() { clears++; erase(); discard() }
 }
 
 // Run with scripts/test-android-recovery.sh. No real files or Android services.
@@ -23,12 +36,12 @@ fun main() {
     boundedRead()
     failedReplacement()
     sameUriReplacement()
-    transientRollbackReadFailure()
+    publishFailureAndRevocation()
     uncertainWriteFailure()
-    retryAfterFailedRollback()
+    retryAfterFailedVerification()
     interveningClear()
     val empty = MemorySession(null)
-    check(!candidate.persist(empty) { empty.value != candidate.body })
+    check(!candidate.persist(empty) { empty.draft != candidate.body })
     check(empty.value == null)
     check(candidate.persist(empty) { true })
     check(empty.value == candidate.body)
@@ -104,7 +117,7 @@ private fun sameUriReplacement() {
     val previous = request("0123456789abcdef")
     val replacement = request("local")
     val disk = MemorySession(previous.body)
-    check(!replacement.persist(disk) { disk.value != replacement.body })
+    check(!replacement.persist(disk) { disk.draft != replacement.body })
     check(disk.read() == previous.body)
     check(replacement.persist(disk) { true })
     check(disk.read() == replacement.body)
@@ -118,42 +131,30 @@ private fun failedReplacement() {
     disk.beforeRead = {}
     disk.write = { throw IOException() }
     check(runCatching { candidate.persist(disk) { true } }.isFailure)
-    disk.write = {} // AtomicFile.finishWrite() can silently retain the original.
+    disk.write = {} // A silently dropped write must not be published.
     check(runCatching { candidate.persist(disk) { true } }.isFailure)
     check(disk.clears == 0 && disk.value == accepted.body)
-    // Both the attempted commit and the rollback may report a late error.
-    disk.write = { disk.value = it; throw IOException() }
+    disk.write = { disk.draft = it; throw IOException() }
     check(runCatching { candidate.persist(disk) { true } }.isFailure)
-    check(disk.clears == 0 && disk.value == accepted.body)
-    disk.write = { disk.value = it }
-    check(!candidate.persist(disk) { disk.value != candidate.body })
-    check(disk.value == accepted.body)
-    // If even rollback fails, never leave the cancelled candidate as a restore.
-    disk.write = { if (it == candidate.body) disk.value = it }
-    check(!candidate.persist(disk) { disk.value != candidate.body })
-    check(disk.value == null)
+    check(disk.clears == 0 && disk.value == accepted.body && disk.draft == null)
+    disk.write = { disk.draft = it }
+    check(!candidate.persist(disk) { disk.draft != candidate.body })
+    check(disk.value == accepted.body && disk.draft == null)
 }
 
-private fun retryAfterFailedRollback() {
+private fun retryAfterFailedVerification() {
     val disk = MemorySession(accepted.body)
-    // The candidate was written, verification failed, and the old file
-    // could not be restored. Recovery will retry the accepted profile.
-    var failedRead = false
-    disk.beforeRead = {
-        if (disk.value == candidate.body && !failedRead) {
-            failedRead = true
-            throw IOException()
-        }
-    }
-    disk.write = { if (it == candidate.body) disk.value = it }
+    disk.beforeRead = { if (disk.draft != null) throw IOException() }
     check(runCatching { candidate.persist(disk) { true } }.exceptionOrNull() is IOException)
-    check(disk.value == null)
-    check(runCatching { accepted.persist(disk) { true } }.isFailure)
-    disk.write = { disk.value = it }
+    check(disk.value == accepted.body && disk.draft == null)
+    val saves = disk.saves
+    repeat(2) { check(accepted.persist(disk) { true }) }
+    check(disk.saves == saves)
+    disk.clear()
     check(!accepted.persist(disk, { true }) { true })
     check(!accepted.persist(disk) { false })
     check(disk.value == null)
-    val saves = disk.saves
+    disk.beforeRead = {}
     repeat(2) { check(accepted.persist(disk) { true }) }
     check(disk.value == accepted.body && disk.saves == saves + 1)
 }
@@ -161,7 +162,7 @@ private fun retryAfterFailedRollback() {
 private fun interveningClear() {
     val disk = MemorySession(accepted.body)
     check(!candidate.persist(disk) {
-        if (disk.value == candidate.body) disk.clear()
+        if (disk.draft == candidate.body) disk.clear()
         disk.value != null
     })
     check(disk.value == null && disk.saves == 1)
@@ -171,7 +172,7 @@ private fun revokeDuringSave() {
     val disk = MemorySession(accepted.body)
     var revoked = false
     // The binder can report revocation before the main thread advances the token.
-    disk.write = { disk.value = it; revoked = true }
+    disk.write = { disk.draft = it; revoked = true }
     check(!candidate.persist(disk, { revoked }) { true })
     check(disk.value == null && disk.saves == 1)
 }
@@ -201,7 +202,7 @@ private fun disconnectBeforeNewStart() {
     var tunnel = true
     var stopped = false
     disk.write = {
-        disk.value = it
+        disk.draft = it
         generation.forget(worker, { disk }, { tunnel = false }) { id, cleared ->
             check(cleared)
             generation.finishStop(id)
@@ -221,7 +222,7 @@ private fun disconnectBeforeNewStart() {
     }
     while (pending.isNotEmpty()) pending.removeFirst().run()
     check(!tunnel && !stopped && generation.current == next)
-    disk.write = { disk.value = it }
+    disk.write = { disk.draft = it }
     val valid = generation.advance()
     check(candidate.persist(disk, { generation.forgotten(valid) }) { generation.current == valid })
     check(disk.value == candidate.body)
@@ -299,60 +300,31 @@ private fun disconnectWithoutService() {
     }
 }
 
-private fun transientRollbackReadFailure() {
-    for (lateWriteFailure in listOf(true, false)) {
-        val disk = MemorySession(accepted.body)
-        var transientFailure = false
-        disk.write = {
-            disk.value = it
-            if (lateWriteFailure && it == candidate.body) {
-                transientFailure = true
-                throw IOException()
-            }
-            if (!lateWriteFailure && it == accepted.body) transientFailure = true
-        }
-        disk.beforeRead = {
-            if (transientFailure) {
-                transientFailure = false
-                throw IOException()
-            }
-        }
-        val result = runCatching { candidate.persist(disk) { disk.value != candidate.body } }
-        if (lateWriteFailure) check(result.exceptionOrNull() is IOException)
-        else check(!result.getOrThrow())
-        check(disk.read() == accepted.body && disk.clears == 0)
-    }
+private fun publishFailureAndRevocation() {
+    val disk = MemorySession(accepted.body)
+    disk.beforePublish = { throw IOException() }
+    check(runCatching { candidate.persist(disk) { true } }.exceptionOrNull() is IOException)
+    check(disk.read() == accepted.body && disk.draft == null)
+    var revoked = false
+    disk.beforePublish = { revoked = true }
+    check(!candidate.persist(disk, { revoked }) { true })
+    check(disk.read() == null && disk.draft == null)
+    disk.clearVerified()
+    disk.clearVerified()
 }
 
 private fun uncertainWriteFailure() {
-    for (lateFailure in listOf(false, true)) {
-        val disk = MemorySession(accepted.body)
-        disk.write = {
-            if (lateFailure) disk.value = it
-            disk.beforeRead = { throw IOException() }
-            throw IOException()
+    for (before in listOf(null, accepted.body)) {
+        for (lateFailure in listOf(false, true)) {
+            val disk = MemorySession(before)
+            disk.write = {
+                if (lateFailure) disk.draft = it
+                disk.beforeRead = { throw IOException() }
+                throw IOException()
+            }
+            check(runCatching { candidate.persist(disk) { true } }.exceptionOrNull() is IOException)
+            disk.beforeRead = {}
+            check(disk.read() == before && disk.clears == 0 && disk.draft == null)
         }
-        check(runCatching { candidate.persist(disk) { true } }.exceptionOrNull() is IOException)
-        disk.beforeRead = {}
-        check(disk.read() == accepted.body && disk.clears == 0)
     }
-    // If reads recover and rollback left the rejected request, discard it.
-    val retained = MemorySession(accepted.body)
-    retained.write = {
-        if (it == candidate.body) {
-            retained.value = it
-            retained.beforeRead = { throw IOException() }
-        } else retained.beforeRead = {}
-        throw IOException()
-    }
-    check(runCatching { candidate.persist(retained) { true } }.exceptionOrNull() is IOException)
-    check(retained.value == null)
-    val empty = MemorySession(null)
-    empty.write = {
-        empty.value = it
-        empty.beforeRead = { throw IOException() }
-        throw IOException()
-    }
-    check(runCatching { candidate.persist(empty) { true } }.exceptionOrNull() is IOException)
-    check(empty.value == null)
 }

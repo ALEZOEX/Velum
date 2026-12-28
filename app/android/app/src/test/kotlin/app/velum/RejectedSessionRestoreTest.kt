@@ -9,28 +9,32 @@ fun main() {
     val disk = object : SessionStorage {
         var unavailable = false
         private var value: String? = accepted.body
+        var draft: String? = null
 
         override fun read(): String? {
             if (unavailable) throw IOException()
             return value
         }
 
-        override fun save(body: String) {
-            // The first save fails after replacement. The rollback fails
-            // before replacement. Reads recover only after the operation.
-            if (body == rejected.body) value = body
+        override fun stage(body: String): String? {
+            // The candidate write fails late. Any attempted rollback write
+            // would fail early. Reads recover only after the operation.
+            if (body == rejected.body) draft = body
             unavailable = true
             throw IOException()
         }
 
-        override fun clear() { value = null }
+        override fun publish() = error("failed draft was published")
+        override fun discard() { draft = null }
+        override fun clear() { value = null; discard() }
     }
 
     val result = runCatching { rejected.persist(disk) { true } }
     check(result.exceptionOrNull() is IOException)
+    check(disk.unavailable && disk.draft == null)
     disk.unavailable = false
     val restored = readRestoreRequest(disk::read, { true }, {})
-    check(restored == null || restored == accepted.body) {
+    check(restored == accepted.body) {
         "A failed replacement became the next automatic restore request"
     }
 }
