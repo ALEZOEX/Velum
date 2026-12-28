@@ -306,6 +306,52 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  for (final cover in ['keyboard', 'dialog', 'background']) {
+    testWidgets('Import retry stays available after $cover hides it', (
+      t,
+    ) async {
+      final client = _AddingClient(true);
+      await mount(t, client, size: const Size(360, 640));
+      await tap(t, find.byTooltip('Добавить сервер или подписку'));
+      await t.enterText(
+        find.byKey(const ValueKey('arena-import-input')),
+        'https://feed.invalid/list',
+      );
+      await t.pumpAndSettle();
+      await tap(t, find.text('Добавить провайдера'));
+      expect(receipt, findsOneWidget);
+      final navigator = t.state<NavigatorState>(find.byType(Navigator).first);
+      switch (cover) {
+        case 'keyboard':
+          t.view.viewInsets = const FakeViewPadding(bottom: 260);
+        case 'dialog':
+          showDialog<void>(
+            context: t.element(receipt),
+            builder: (_) => const AlertDialog(title: Text('Подтверждение')),
+          );
+        case 'background':
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      }
+      await t.pumpAndSettle();
+      if (cover == 'keyboard') expect(receipt, findsNothing);
+      await t.pump(const Duration(seconds: 30));
+      switch (cover) {
+        case 'keyboard':
+          t.view.resetViewInsets();
+        case 'dialog':
+          navigator.pop();
+        case 'background':
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+      await t.pumpAndSettle();
+      expect(receipt, findsOneWidget);
+      await tap(t, find.text('Проверить полный список'));
+      expect(find.text('Проверить ответ'), findsOneWidget);
+      expect(receipt, findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('A result can be dismissed early at large font size', (t) async {
     final client = _AddingClient(true);
     await mount(t, client, size: const Size(320, 568), scale: 1.6);

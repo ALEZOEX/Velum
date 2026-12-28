@@ -185,8 +185,7 @@ class _HomeState extends State<_Home> {
   ];
 
   int page = 0;
-  Widget? _receipt;
-  Timer? _receiptTimer;
+  _ImportReceipt? _receipt;
   final homeFeed = ScrollController(keepScrollOffset: false);
   PageStorageBucket serverView = PageStorageBucket();
   String? serverSource;
@@ -237,7 +236,6 @@ class _HomeState extends State<_Home> {
 
   @override
   void dispose() {
-    _receiptTimer?.cancel();
     homeFeed.dispose();
     updateLifecycle?.dispose();
     updates?.dispose();
@@ -248,19 +246,22 @@ class _HomeState extends State<_Home> {
   // updating the list must not detach the retry button from its explanation.
   VoidCallback showReceipt(Widget body, Duration duration) {
     if (!mounted) return () {};
-    dismissReceipt();
-    setState(() => _receipt = body);
     void close() {
-      if (mounted && identical(_receipt, body)) dismissReceipt();
+      if (mounted && identical(_receipt?.body, body)) dismissReceipt();
     }
 
-    _receiptTimer = Timer(duration, close);
+    setState(() {
+      _receipt = _ImportReceipt(
+        key: ObjectKey(body),
+        body: body,
+        duration: duration,
+        onClose: close,
+      );
+    });
     return close;
   }
 
   void dismissReceipt() {
-    _receiptTimer?.cancel();
-    _receiptTimer = null;
     if (_receipt != null) setState(() => _receipt = null);
   }
 
@@ -454,8 +455,7 @@ class _HomeState extends State<_Home> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (_receipt case final receipt?)
-                      _ImportReceipt(body: receipt, onClose: dismissReceipt),
+                    ?_receipt,
                     Center(heightFactor: 1, child: navigation(palette)),
                   ],
                 ),
@@ -501,11 +501,64 @@ class _HomeState extends State<_Home> {
   }
 }
 
-class _ImportReceipt extends StatelessWidget {
-  const _ImportReceipt({required this.body, required this.onClose});
+class _ImportReceipt extends StatefulWidget {
+  const _ImportReceipt({
+    super.key,
+    required this.body,
+    required this.duration,
+    required this.onClose,
+  });
 
   final Widget body;
+  final Duration duration;
   final VoidCallback onClose;
+
+  @override
+  State<_ImportReceipt> createState() => _ImportReceiptState();
+}
+
+class _ImportReceiptState extends State<_ImportReceipt>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+  bool _current = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _current = ModalRoute.isCurrentOf(context) == true;
+    _scheduleDismissal();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _scheduleDismissal();
+  }
+
+  // The keyboard removes this widget. A routing dialog or a trip to
+  // Android settings can cover it without unmounting it. Give the user
+  // the full reading time once the actions are visible again.
+  void _scheduleDismissal() {
+    if (!_current ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    _timer ??= Timer(widget.duration, widget.onClose);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -515,7 +568,7 @@ class _ImportReceipt extends StatelessWidget {
       key: const ValueKey('mobile-import-receipt'),
       container: true,
       liveRegion: true,
-      onDismiss: onClose,
+      onDismiss: widget.onClose,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: ConstrainedBox(
@@ -532,13 +585,13 @@ class _ImportReceipt extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(child: body),
+                  Expanded(child: widget.body),
                   IconButton(
                     tooltip: 'Скрыть результат импорта',
                     style: IconButton.styleFrom(
                       minimumSize: const Size.square(48),
                     ),
-                    onPressed: onClose,
+                    onPressed: widget.onClose,
                     icon: const Icon(Icons.close),
                   ),
                 ],
