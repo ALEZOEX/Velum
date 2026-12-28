@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Retry a failed automatic Xray lookup from the Android import notice.
+"""Retry a failed automatic Xray lookup from the Android notice or source card.
 
 Run python3 -IB scripts/test-android-subscription-retry.py --disposable --apk lab.apk
 in a fresh isolated AOSP 34 VelumLab with the subscription debug entry point
 from test-android-subscription-https.py. Discard the lab and build afterwards.
+Repeat with --after-notice in a fresh lab to use the persistent card action.
 Only synthetic data and the loopback HTTPS fixture are used. Leave VPN off.
 """
 import argparse
@@ -18,6 +19,8 @@ EXPANDED = runpy.run_path(str(Path(__file__).with_name('test-android-expanded-xr
 HTTPS, X, LAB, UPGRADE = (EXPANDED[key] for key in ('HTTPS', 'X', 'LAB', 'UPGRADE'))
 require, shell, tap, consumed = (EXPANDED[key] for key in ('require', 'shell', 'tap', 'consumed'))
 RETRY = 'Проверить полный список'
+COMPARE = 'Сравнить с полным списком Xray'
+COUNTS = 'Импортировано 4 из 4. Пропущено дублей 0.'
 REASON = 'Список Xray не принят. Подписка вернула HTTP 503.'
 SUMMARY = ('Ранее — 4 · Получено — 193', *EXPANDED['SUMMARY'][1:])
 CANARY = 'lab-private-503'
@@ -55,12 +58,20 @@ def compact(short):
     return rows, sub
 
 
-def exercise(server, short, full):
+def exercise(server, short, full, *, after_notice=False):
     server.RequestHandlerClass = EXPANDED['FULL']['AutomaticProvider']
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
-    HTTPS['import_url']()
-    # Tap within the import notice lifetime. Opening the dialog must not fetch.
-    tap(screen(RETRY, REASON, 'Импортировано 4 из 4. Пропущено дублей 0.'))
+    HTTPS['submit_url']()
+    # Don't consume the first home hierarchy in a separate wait. UIAutomator
+    # can take several seconds per dump, longer than the notice lifetime.
+    retry = screen(RETRY, REASON, COUNTS, HTTPS['FIRST'], 'Подключить VPN', timeout=60)
+    if after_notice:
+        tap(screen('Подписки', HTTPS['FIRST'], 'Подключить VPN',
+                   absent=(RETRY, REASON, COUNTS)))
+        reveal(screen('Ссылка подписки', HTTPS['TITLE'], 'Серверы · 4'))
+        retry = screen(COMPARE, REASON)
+    # Merely opening the comparison must not start another request.
+    tap(retry)
     screen('Проверить ответ', REASON)
     before = compact(short)
     reveal(screen('Полный список Xray'))
@@ -74,13 +85,23 @@ def exercise(server, short, full):
     consumed(server)
     require(compact(short) == before, 'Preview modified the four saved servers')
     tap(save)
+    if after_notice:
+        # A tap returns before the local save finishes. Require the old
+        # warning to clear before navigating away from the source card.
+        tap(screen('VPN', 'Проверить ответ подписки', absent=(COMPARE, REASON)))
     home = screen('Серверы', HTTPS['FIRST'], 'Подключить VPN',
                   absent=('Проверенный список серверов сохранён.',), timeout=60)
-    _, sub = EXPANDED['discovered'](short)
+    saved = EXPANDED['discovered'](short)
+    _, sub = saved
     require(sub['id'] == before[1]['id'] and sub['lastUpdated'] != before[1]['lastUpdated'],
             'Approval replaced the subscription or left a stale timestamp')
     tap(home)
     screen('Авто', 'Профилей 191 · VelumLab', 'Профилей 193  ·  TCP-адресов 1')
+    consumed(server)
+    UPGRADE['guard'](installed=True)
+    shell('am force-stop app.velum')
+    UPGRADE['launch'](HTTPS['FIRST'])
+    require(EXPANDED['discovered'](short) == saved, 'Approved profiles changed after restart')
     consumed(server)
     UPGRADE['guard'](installed=True)
 
@@ -89,14 +110,16 @@ def run(args):
     HTTPS['install_lab'](args)
     short, full, _ = EXPANDED['responses']()
     with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[short, FAULT]) as server:
-        exercise(server, short, full)
-    print('PASS HTTP 503 explained, explicit review retained 4 until save, 193 profiles and 191 Auto',
+        exercise(server, short, full, after_notice=args.after_notice)
+    action = 'card' if args.after_notice else 'notice'
+    print(f'PASS HTTP 503 from {action}, retained 4 until save, 193 profiles and 191 Auto after restart',
           flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--after-notice', action='store_true')
     parser.add_argument('--apk', type=Path, required=True)
     try:
         run(parser.parse_args())

@@ -355,6 +355,12 @@ class _ArenaImportState extends State<ArenaImport> {
                   Text(discovery),
                   if (!sub.fullXray)
                     TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Theme.of(context)
+                            .colorScheme
+                            .onInverseSurface,
+                        minimumSize: const Size.square(48),
+                      ),
                       onPressed: () {
                         if (!nav.mounted || nav.overlay == null) return;
                         messenger.hideCurrentSnackBar();

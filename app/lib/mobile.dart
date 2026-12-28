@@ -348,6 +348,15 @@ class _HomeState extends State<_Home> {
         if (!popped) goTo(0);
       },
       child: Scaffold(
+        // Keep the backdrop behind the rounded bar. Let Scaffold reserve its
+        // real height so a save notice cannot intercept taps on the tabs.
+        extendBody: true,
+        bottomNavigationBar: typing
+            ? null
+            : SafeArea(
+                top: false,
+                child: Center(heightFactor: 1, child: navigation(palette)),
+              ),
         body: Stack(
           children: [
             Positioned.fill(
@@ -377,7 +386,6 @@ class _HomeState extends State<_Home> {
                         key: const ValueKey('mobile-content'),
                         child: body,
                       ),
-                      if (!typing) navigation(palette),
                     ],
                   ),
                 ),

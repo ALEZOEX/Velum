@@ -129,8 +129,7 @@ def agent_field():
     return fields[0]
 
 
-def import_url(custom_agent=False, *, full_xray=False, first=FIRST, review_rules=False,
-               second_source=False):
+def submit_url(custom_agent=False, *, full_xray=False, first=FIRST, second_source=False):
     # After the first import the selected profile replaces the empty-state CTA.
     context = (first, 'Подключить VPN') if second_source else ('Добавить сервер',)
     tap(ui('Добавить сервер или подписку', *context, unique=True, timeout=90))
@@ -156,6 +155,11 @@ def import_url(custom_agent=False, *, full_xray=False, first=FIRST, review_rules
         shell(f'input text {CUSTOM_AGENT}')
         hide_keyboard()
     tap(ui('Добавить провайдера', unique=True))
+
+
+def import_url(custom_agent=False, *, full_xray=False, first=FIRST, review_rules=False,
+               second_source=False):
+    submit_url(custom_agent, full_xray=full_xray, first=first, second_source=second_source)
     if review_rules:
         ui('Правила подписки', 'Закрыть', timeout=60)
     else:
@@ -198,7 +202,7 @@ def refresh(current, count):
 
 
 def home(current):
-    # A refresh SnackBar can temporarily cover the bottom navigation.
+    # Back must return to the connection tab even if a refresh notice is open.
     shell('input keyevent BACK')
     ui(current, 'Подключить VPN', unique=True)
 

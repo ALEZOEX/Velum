@@ -97,6 +97,29 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets('a save notice leaves the server tab usable immediately', (
+    t,
+  ) async {
+    t.view.padding = const FakeViewPadding(top: 24, bottom: 24);
+    await mount(t, size: const Size(360, 640));
+    final tab = find.byType(NavigationDestination).at(1);
+    final bar = find.byType(NavigationBar);
+    final bounds = t.getRect(bar);
+    ScaffoldMessenger.of(t.element(tab)).showSnackBar(
+      const SnackBar(content: Text('Проверенный список серверов сохранён.')),
+    );
+    await t.pumpAndSettle();
+    expect(t.getRect(bar), bounds);
+    expect(
+      t.getRect(find.byType(SnackBar)).bottom,
+      lessThanOrEqualTo(bounds.top),
+    );
+    await tap(t, tab);
+    expect(find.byTooltip('Сортировка'), findsOneWidget);
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'Quick picker keeps search across keyboard changes and uses the selected profile',
     (t) async {
