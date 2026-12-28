@@ -21,6 +21,18 @@ def node(label, **attrs):
                             'bounds': '[10,100][80,150]', **attrs})
 
 
+def import_form(*, busy=True):
+    # At 360x640 the preview heading has scrolled away, but the footer is pinned.
+    field = node('', text=lab.HTTPS['URL'], focused='true', focusable='true',
+                 bounds='[36,40][324,96]',
+                 **{'class': 'android.view.View' if busy else 'android.widget.EditText'})
+    return [field, node('Вставить'), node('Файл'), node('QR из файла'),
+            node('Название (опционально)'), node('', **{'class': 'android.widget.EditText'}),
+            node('Добавление...' if busy else 'Добавить провайдера',
+                 enabled='false' if busy else 'true', bounds='[36,464][324,512]'),
+            node('Отмена')]
+
+
 class RetryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -43,6 +55,49 @@ class RetryTests(unittest.TestCase):
                         lab.screen(lab.RETRY)
                     self.assertNotIn(value, str(failure.exception))
 
+    def test_only_the_submitted_field_is_expected_during_import(self):
+        notice = [node(lab.RETRY), node(lab.REASON), node(lab.COUNTS),
+                  node('North001'), node('Подключить VPN')]
+        for busy in (False, True):
+            form = import_form(busy=busy)
+            with self.subTest(busy=busy), patch.dict(
+                    lab.X, app_screens=lambda **kw: [form, notice]):
+                self.assertIs(lab.import_notice(), notice[0])
+            with patch.dict(lab.X, app_screens=lambda **kw: [form]):
+                with self.assertRaisesRegex(Failure, 'Missing retry'):
+                    lab.import_notice()
+                with self.assertRaisesRegex(Failure, 'Private fixture'):
+                    lab.screen(lab.RETRY)
+
+    def test_other_attributes_fields_and_partial_results_still_fail(self):
+        url = lab.HTTPS['URL']
+        for index, key, value in [(0, 'hint', lab.CANARY), (0, 'content-desc', url),
+                                  (0, 'text', url + '?extra'), (1, 'hint', 'vless://payload'),
+                                  (5, 'text', url), (6, 'hint', lab.PRIVATE[-1])]:
+            form = import_form()
+            form[index].set(key, value)
+            with self.subTest(index=index, key=key), patch.dict(
+                    lab.X, app_screens=lambda **kw: [form]):
+                with self.assertRaisesRegex(Failure, 'Private fixture') as error:
+                    lab.import_notice()
+                self.assertNotIn(value, str(error.exception))
+        for index, key, value in [(0, 'focusable', 'false'), (1, 'content-desc', ''),
+                                  (6, 'content-desc', '')]:
+            form = import_form()
+            form[index].set(key, value)
+            with self.subTest(index=index, key=key), patch.dict(
+                    lab.X, app_screens=lambda **kw: [form]):
+                with self.assertRaisesRegex(Failure, 'Private fixture'):
+                    lab.import_notice()
+        with patch.dict(lab.X, app_screens=lambda **kw: [[node('North001')], import_form()]):
+            with self.assertRaisesRegex(Failure, 'Private fixture'):
+                lab.import_notice()
+        for label in (lab.RETRY, lab.REASON, lab.COUNTS, 'North001', 'Подключить VPN'):
+            with self.subTest(label=label), patch.dict(
+                    lab.X, app_screens=lambda **kw: [import_form() + [node(label)]]):
+                with self.assertRaisesRegex(Failure, 'Private fixture'):
+                    lab.import_notice()
+
     def test_requires_unambiguous_action_and_reason_together(self):
         for screens in ([[node(lab.RETRY)], [node(lab.REASON)]],
                         [[node(lab.RETRY), node(lab.RETRY), node(lab.REASON)]]):
@@ -63,8 +118,11 @@ class RetryTests(unittest.TestCase):
             notice.pop()
         compare = 'Сравнить с полным списком Xray'
         card = [node(compare), node(lab.REASON if fault != 'silent' else 'Обновлено')]
+        saved = node('Проверенный список серверов сохранён.')
+        vpn = node('VPN', bounds='[12,508][96,580]')
+        review = node('Проверить ответ подписки')
         screens = iter([
-            notice,
+            import_form(), notice,
             *([[node('Подписки'), node('North001'), node('Подключить VPN')],
                [node('Ссылка подписки'), node('Серверы · 4'), node(lab.HTTPS['TITLE'])],
                card] if after_notice else []),
@@ -74,7 +132,7 @@ class RetryTests(unittest.TestCase):
             [node('Ранее — 4 · Получено — 193\nК импорту — 193 · Дубликаты — 0\n'
                   'С SNI — 193\nTCP — 97 · XHTTP — 96\nФормат — JSON Xray')],
             [node('Сохранить')],
-            *([[node('VPN'), node('Проверить ответ подписки')]] if after_notice else []),
+            *([[node('VPN'), review, saved], [vpn, review]] if after_notice else []),
             [node('Серверы'), node('North001'), node('Подключить VPN')],
             [node('Авто'), node('Профилей 191 · VelumLab'), node('Профилей 193  ·  TCP-адресов 1')],
         ])
@@ -87,6 +145,8 @@ class RetryTests(unittest.TestCase):
         def tap(target):
             label = target.get('content-desc')
             taps.append(label)
+            if label == 'VPN':
+                self.assertIs(target, vpn, 'Navigated before the save notice cleared')
             if label in (lab.RETRY, compare):
                 self.assertEqual(server.steps, [])
                 server.unexpected = fault == 'automatic'
@@ -112,7 +172,7 @@ class RetryTests(unittest.TestCase):
 
         restart = Mock()
         with (patch.object(lab, 'shell'), patch.object(lab, 'tap', side_effect=tap),
-              patch.dict(lab.X, app_screens=lambda **kw: [next(screens, [])]),
+              patch.dict(lab.X, app_screens=lambda **kw: screens),
               patch.dict(lab.HTTPS, submit_url=initial, snapshot=snapshot),
               patch.dict(lab.UPGRADE, guard=lambda **kw: None, launch=restart)):
             lab.exercise(server, self.short, self.full, after_notice=after_notice)

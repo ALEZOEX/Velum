@@ -26,14 +26,49 @@ SUMMARY = ('Ранее — 4 · Получено — 193', *EXPANDED['SUMMARY'][
 CANARY = 'lab-private-503'
 FAULT = (503, CANARY.encode(), None)
 PRIVATE = (CANARY, '10.0.2.2:19443/velum', 'vless://', '00000000-0000-4000-8000-000000000001')
+SAVED = 'Проверенный список серверов сохранён.'
+NOTICE = (RETRY, REASON, COUNTS, HTTPS['FIRST'], 'Подключить VPN')
 
 
-def screen(target, *context, absent=(), timeout=30):
-    # Check every attribute, including text/hint masked by a content description.
+def import_notice():
+    return screen(*NOTICE, timeout=60, submitting=True)
+
+
+def submitted_field(nodes, labels):
+    # The URL precedes the paste row. The optional name field follows it.
+    # While ArenaImport.submit awaits importText, Flutter exposes the read-only
+    # input as a View with text, rather than an editable EditText.
+    if not {'Вставить', 'Файл', 'Отмена'} <= labels:
+        return None
+    busy = 'Добавление...' in labels
+    if not busy and 'Добавить провайдера' not in labels:
+        return None
+    for node in nodes:
+        if 'Вставить' in X['label_lines'](node):
+            break
+        if node.get('class') == 'android.widget.EditText' or (
+                busy and node.get('class') == 'android.view.View'
+                and node.get('focusable') == 'true' and node.get('text')):
+            return node
+    return None
+
+
+def screen(target, *context, absent=(), timeout=30, submitting=False):
     for nodes in X['app_screens'](timeout=timeout):
-        require(not any(marker in value.lower() for node in nodes for value in node.attrib.values()
-                        for marker in PRIVATE), 'Private fixture data exposed in Android UI')
-        labels = [line for node in nodes for line in X['label_lines'](node)]
+        labels = {line for node in nodes for line in X['label_lines'](node)}
+        # Never exempt a mixed hierarchy or a later frame after any result.
+        submitting = submitting and labels.isdisjoint(NOTICE)
+        field = submitted_field(nodes, labels) if submitting else None
+        for node in nodes:
+            for attr, value in node.attrib.items():
+                if node is field and attr == 'text' and value == HTTPS['URL']:
+                    continue
+                if any(marker in value.lower() for marker in PRIVATE):
+                    # Only report fixed categories, never hierarchy values.
+                    stage = 'import' if submitting else 'result'
+                    kind = attr if attr in ('text', 'hint', 'content-desc') else 'other'
+                    raise LAB['Failure'](
+                        f'Private fixture data exposed in Android UI ({stage}, {kind})')
         if not set((target, *context)) <= set(labels) or set(absent).intersection(labels):
             continue
         matches = [node for node in nodes if target in X['label_lines'](node)]
@@ -64,7 +99,7 @@ def exercise(server, short, full, *, after_notice=False):
     HTTPS['submit_url']()
     # Don't consume the first home hierarchy in a separate wait. UIAutomator
     # can take several seconds per dump, longer than the notice lifetime.
-    retry = screen(RETRY, REASON, COUNTS, HTTPS['FIRST'], 'Подключить VPN', timeout=60)
+    retry = import_notice()
     if after_notice:
         tap(screen('Подписки', HTTPS['FIRST'], 'Подключить VPN',
                    absent=(RETRY, REASON, COUNTS)))
@@ -88,9 +123,9 @@ def exercise(server, short, full, *, after_notice=False):
     if after_notice:
         # A tap returns before the local save finishes. Require the old
         # warning to clear before navigating away from the source card.
-        tap(screen('VPN', 'Проверить ответ подписки', absent=(COMPARE, REASON)))
+        tap(screen('VPN', 'Проверить ответ подписки', absent=(COMPARE, REASON, SAVED)))
     home = screen('Серверы', HTTPS['FIRST'], 'Подключить VPN',
-                  absent=('Проверенный список серверов сохранён.',), timeout=60)
+                  absent=(SAVED,), timeout=60)
     saved = EXPANDED['discovered'](short)
     _, sub = saved
     require(sub['id'] == before[1]['id'] and sub['lastUpdated'] != before[1]['lastUpdated'],

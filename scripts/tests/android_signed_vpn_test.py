@@ -94,6 +94,37 @@ class SignedVpnTest(unittest.TestCase):
         for invocation in e.shell.call_args_list:
             self.assertNotRegex(invocation.args[0], 'run-as|pm grant|appops|settings put')
 
+    def test_subscription_routing_pushes_apps_below_settings_viewport(self):
+        def screen(*labels):
+            return '<hierarchy>' + ''.join(
+                f'<node package="app.velum" content-desc="{label}"/>' for label in labels
+            ) + '</hierarchy>'
+
+        # Exercise the actual wait_ui retry, including an intermediate home
+        # frame where the subscription tile and VPN tab are also visible.
+        home = screen('Настройки', 'VelumLab', 'Правила подписки', 'VPN', 'Серверы')
+        top = screen('Настройки', 'Подключение', 'Правила подписки', 'VPN', 'Серверы')
+        dumps = Mock(side_effect=[
+            home, home, top, top, screen('VPN', 'Приложения VPN'),
+            screen('Сервер DNS', 'VPN'), screen('Сервер DNS'),
+            screen('Сохранить', 'Отмена'), screen('Сохранить'), screen('VPN'),
+        ])
+        wait = lab.LAB['wait_ui']
+        clock = Mock()
+        clock.monotonic.return_value = 0
+        swipe_frames = []
+
+        def capture(command):
+            if command.startswith('input swipe'):
+                swipe_frames.append(dumps.call_count)
+
+        self.e.shell.side_effect = capture
+        with patch.object(lab, 'ui', wait), patch.dict(wait.__globals__, shell=dumps, time=clock):
+            lab.configure_dns()
+        self.assertEqual(swipe_frames, [3])
+        self.e.shell.assert_any_call('input swipe 90 450 90 200 500')
+        self.e.control.assert_called_with('Сервер DNS', '192.0.2.53')
+
     def test_unverified_dns_stops_before_consent(self):
         self.e.control.side_effect = [{'focused': 'true'}, {'text': 'other'}]
         with self.assertRaisesRegex(Failure, 'DNS input'):

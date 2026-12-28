@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
+import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -103,6 +104,25 @@ class SignedRefreshTests(unittest.TestCase):
                 lab.run(self.args)
             self.events.install.assert_not_called()
 
+    def test_favorite_waits_for_unobstructed_servers_tab(self):
+        def node(label):
+            return ET.Element('node', {'content-desc': label})
+
+        home = [node(lab.LAST), node('Подключить VPN')]
+        covered, clear = node('Серверы'), node('Серверы')
+        summary = node('Импортировано 5 из 5. Пропущено дублей 0.')
+        menu = node('Действия с сервером')
+        screens = Mock(return_value=iter([
+            home + [covered, summary], home + [clear],
+            [node('Extra5\nSNI · extra5.invalid'), node('Профилей 1 из 193  ·  TCP-адресов 1'), menu],
+        ]))
+        e = self.events
+        with patch.dict(lab.MANAGEMENT['X'], app_screens=screens), patch.dict(lab.SIGNED, control=e.control):
+            lab.add_favorite()
+        self.assertEqual(e.tap.call_args_list, [
+            call(clear), call(e.control.return_value), call(menu), call(e.ui.return_value)])
+        e.control.assert_called_with('Extra5', 'SNI · extra5.invalid', 'В избранном')
+
     def test_migration_only_seeds_the_old_release(self):
         self.check_migration(8, SEVENTH, EIGHTH, 19006)
 
@@ -147,7 +167,11 @@ class SignedRefreshTests(unittest.TestCase):
                          ['block', 'direct'])
         timeline = iter(e.mock_calls)
         for expected in [call.ui('Профилей 1 из 188'), call.import_file(**e.import_file.call_args.kwargs),
+                         call.screen('Серверы', 'Подключить VPN', lab.LAST,
+                                     absent=('Импортировано 5 из 5. Пропущено дублей 0.',)),
+                         call.control(), call.shell('input text extra5.invalid && input keyevent ENTER'),
                          call.ui('В избранное', 'Параметры сервера', unique=True),
+                         call.control('Extra5', 'SNI · extra5.invalid', 'В избранном'),
                          call.editor(1, home=lab.LAST), call.profile(e.profile.call_args.args[0]),
                          call.editor(2, home=lab.LAST),
                          call.install(args.apk, code + 1, replace=True), call.launch(lab.LAST),
