@@ -36,19 +36,15 @@ def import_notice():
 
 def submitted_field(nodes, labels):
     # The URL precedes the paste row. The optional name field follows it.
-    # While ArenaImport.submit awaits importText, Flutter exposes the read-only
-    # input as a View with text, rather than an editable EditText.
-    if not {'Вставить', 'Файл', 'Отмена'} <= labels:
-        return None
-    busy = 'Добавление...' in labels
-    if not busy and 'Добавить провайдера' not in labels:
+    if 'Добавление...' in labels or not {
+            'Вставить', 'Файл', 'Отмена', 'Добавить провайдера'} <= labels:
         return None
     for node in nodes:
         if 'Вставить' in X['label_lines'](node):
             break
-        if node.get('class') == 'android.widget.EditText' or (
-                busy and node.get('class') == 'android.view.View'
-                and node.get('focusable') == 'true' and node.get('text')):
+        if node.get('class') == 'android.widget.EditText':
+            if node.get('focusable') != 'true' or node.get('enabled') != 'true':
+                return None
             return node
     return None
 
@@ -58,18 +54,21 @@ def screen(target, *context, absent=(), timeout=30, submitting=False):
     for nodes in X['app_screens'](timeout=timeout):
         labels = {line for node in nodes for line in X['label_lines'](node)}
         # Never exempt a mixed hierarchy or a later frame after any result.
-        submitting = submitting and labels.isdisjoint(NOTICE)
+        submitting = submitting and labels.isdisjoint((*NOTICE, 'Добавление...'))
         field = submitted_field(nodes, labels) if submitting else None
         for node in nodes:
             for attr, value in node.attrib.items():
                 if node is field and attr == 'text' and value == HTTPS['URL']:
                     continue
-                if any(marker in value.lower() for marker in PRIVATE):
+                normalized = value.lower()
+                for marker, category in zip(PRIVATE, ('canary', 'URL', 'payload', 'UUID'), strict=True):
+                    if marker not in normalized:
+                        continue
                     # Only report fixed categories, never hierarchy values.
                     stage = 'import' if submitting else 'result'
                     kind = attr if attr in ('text', 'hint', 'content-desc') else 'other'
                     raise LAB['Failure'](
-                        f'Private fixture data exposed in Android UI ({stage}, {kind})')
+                        f'Private fixture data exposed in Android UI ({stage}, {kind}, {category})')
         if target == RETRY:
             # Report only which of the five fixed markers were visible in
             # the same frame. Never persist UI text, even on a failed runner.
