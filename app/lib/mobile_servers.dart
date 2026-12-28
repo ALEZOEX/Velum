@@ -365,19 +365,7 @@ class _MobileServersState extends State<MobileServers> {
     if (mounted && result != null) changeView(() => filter = result);
   }
 
-  String searchLabel(Profile profile) {
-    // Index only the fields displayed in the list or server details. A URI
-    // can include credentials, private keys or arbitrary provider parameters.
-    final server = profile.server;
-    final host = server.contains(':') ? '[$server]' : server;
-    final sni = profile.sni;
-    return [
-      profile.name,
-      '$host:${profile.port}',
-      if (sni.isNotEmpty) 'SNI $sni',
-      mobileTransport(profile),
-    ].join(' ').toLowerCase();
-  }
+  String searchLabel(Profile profile) => mobileSearchLabel(profile);
 
   @override
   void dispose() {

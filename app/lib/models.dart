@@ -166,16 +166,27 @@ class Profile {
     }
   }
 
-  String get protocol {
-    final scheme = Uri.parse(uri).scheme;
-    return (scheme == 'hy2' ? 'hysteria2' : scheme).toUpperCase();
-  }
+  String get protocol => protocolLabel(Uri.parse(uri).scheme);
+
+  static String protocolLabel(String scheme) =>
+      (scheme == 'hy2' ? 'hysteria2' : scheme).toUpperCase();
 
   // Show only an explicit TLS name. The endpoint and HTTP Host need not
   // match it. Preserve the original URI for the core's protocol checks.
   String get sni {
     try {
       final parsed = Uri.parse(uri);
+      return explicitSni(
+        parsed,
+        isVmessJson(parsed) ? decodeVmessJson(uri) : null,
+      );
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static String explicitSni(Uri parsed, Map<String, dynamic>? vmessFields) {
+    try {
       if (!const {
         'vless',
         'vmess',
@@ -188,7 +199,7 @@ class Profile {
       }
       final vmess = isVmessJson(parsed);
       final Map<String, dynamic> fields = vmess
-          ? decodeVmessJson(uri)
+          ? vmessFields ?? const {}
           : parsed.queryParametersAll;
       final explicit = <String, String>{};
       final peers = <String, String>{};
