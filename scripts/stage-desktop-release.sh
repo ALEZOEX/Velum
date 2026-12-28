@@ -86,20 +86,23 @@ def check_engine(stream, name, size):
 def verify_linux():
     package = root / 'desktop-linux' / linux
     require(package.stat().st_size <= MAX_ARCHIVE, 'Linux archive exceeds size limit')
-    found = False
+    required = {'bundle/velum', 'bundle/bin/velumd', 'bundle/bin/sing-box', 'bundle/bin/xray'}
+    seen = set()
     with tarfile.open(package, 'r|gz') as bundle:
         for member in bundle:
             path = PurePosixPath(member.name)
-            require(not path.is_absolute() and '..' not in path.parts and (member.isdir() or member.isfile()),
-                    'Unsafe Linux archive path or type')
-            if path.as_posix() != 'bundle/bin/velumd':
-                continue
-            require(not found and member.name == 'bundle/bin/velumd' and member.isfile(),
-                    'Invalid or duplicate Linux daemon')
-            with bundle.extractfile(member) as stream:
-                check_engine(stream, 'velumd', member.size)
-            found = True
-    require(found, 'Missing Linux daemon')
+            require(path.parts and path.parts[0] == 'bundle' and '..' not in path.parts
+                    and member.name == path.as_posix() and path not in seen
+                    and (member.isdir() or member.isfile()), 'Unsafe or duplicate Linux archive entry')
+            seen.add(path)
+            if member.name in required:
+                require(member.isfile() and member.mode == 0o755 and member.size > 0,
+                        'Invalid Linux executable ' + member.name)
+                required.remove(member.name)
+            if member.name == 'bundle/bin/velumd':
+                with bundle.extractfile(member) as stream:
+                    check_engine(stream, 'velumd', member.size)
+    require(not required, f'Missing Linux executables: {sorted(required)}')
 
 
 def engine_hashes():
