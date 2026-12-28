@@ -85,7 +85,11 @@ void main() {
       final favorite = find.byKey(ObjectKey(client.profiles.last));
       final second = find.byKey(ObjectKey(client.profiles[2]));
       expect(find.byKey(const ValueKey('home-feed')), findsOneWidget);
-      for (final name in ['Пинг', 'Проверить HTTPS', 'Обновить']) {
+      final refresh = find.byKey(const ValueKey('home-refresh-a'));
+      expect(refresh.hitTestable(), findsOneWidget);
+      expect(t.getSize(refresh).shortestSide, greaterThanOrEqualTo(48));
+      expect(t.widget<IconButton>(refresh).onPressed, isNotNull);
+      for (final name in ['Пинг', 'Проверить HTTPS']) {
         final button = find.widgetWithText(TextButton, name);
         expect(button.hitTestable(), findsOneWidget);
         expect(t.getSize(button).shortestSide, greaterThanOrEqualTo(48));

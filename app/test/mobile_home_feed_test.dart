@@ -48,6 +48,10 @@ class _Client extends VelumClient {
   }
 
   final choices = <int>[];
+  final updates = <String>[];
+  @override
+  Future<void> updateSubscription(String id) async => updates.add(id);
+
   @override
   final RouteCatalog routeCatalog = {
     'geoip': {'ru'},
@@ -205,6 +209,46 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Collapse all keeps selection and actions scoped to each provider',
+    (t) async {
+      final client = _Client(first: 188, second: 2);
+      await mount(t, client);
+      await tap(t, find.text('Свернуть все'));
+      expect(selected.hitTestable(), findsOneWidget);
+      expect(find.byKey(ObjectKey(client.profiles[1])), findsNothing);
+      expect(find.byKey(ObjectKey(client.profiles.last)), findsNothing);
+      final otherPing = find.byKey(const ValueKey('home-ping-two'));
+      expect(t.widget<IconButton>(otherPing).onPressed, isNotNull);
+      expect(t.getSize(otherPing).shortestSide, greaterThanOrEqualTo(48));
+      await tap(t, find.byKey(const ValueKey('home-refresh-two')));
+      expect(client.updates, ['two']);
+      expect(client.selected, 0);
+      await tap(t, find.text('Развернуть все'));
+      expect(find.byKey(ObjectKey(client.profiles[1])), findsOneWidget);
+      expect(find.byKey(ObjectKey(client.profiles.last)), findsNothing);
+      expect(client.choices, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Home opens VPN settings and returns to the selected provider', (
+    t,
+  ) async {
+    final client = _Client(first: 4);
+    await mount(t, client);
+    await tap(t, find.byTooltip('Открыть настройки VPN'));
+    expect(
+      t.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      3,
+    );
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(selected.hitTestable(), findsOneWidget);
+    expect(client.choices, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('Selected source can be managed at 320 dp and 200 percent text', (
     t,
   ) async {
@@ -251,6 +295,18 @@ void main() {
         );
       }
       expect(find.text('Туннель запущен').hitTestable(), findsOneWidget);
+      expect(
+        t
+            .widget<IconButton>(find.byKey(const ValueKey('home-ping-one')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        t
+            .widget<IconButton>(find.byKey(const ValueKey('home-refresh-one')))
+            .onPressed,
+        isNotNull,
+      );
       expect(
         find.text('Доступ в интернет не проверен').hitTestable(),
         findsOneWidget,

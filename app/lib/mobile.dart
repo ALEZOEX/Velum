@@ -902,10 +902,18 @@ class _ConnectionState extends State<_Connection> {
           final split =
               box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
           final compact =
-              !split && (feed || box.maxHeight < 500) && box.maxWidth >= 300;
+              !split &&
+              box.maxWidth >= 300 &&
+              (box.maxHeight < 500 ||
+                  (feed &&
+                      alternatives &&
+                      (box.maxHeight < (active ? 740 : 570) ||
+                          MediaQuery.textScalerOf(context).scale(14) > 18)));
           final orb = SizedBox.square(
             dimension: compact
-                ? (box.maxHeight * .18).clamp(84.0, 144.0)
+                ? (box.maxHeight * .16).clamp(84.0, 136.0)
+                : feed && alternatives && !split
+                ? (box.maxHeight * .24).clamp(128.0, 186.0)
                 : (box.maxHeight * (split ? .54 : .30)).clamp(112.0, 192.0),
             child: FittedBox(child: power),
           );
@@ -921,8 +929,8 @@ class _ConnectionState extends State<_Connection> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     orb,
-                    const SizedBox(height: 12),
-                    status(compact: false),
+                    SizedBox(height: feed ? 4 : 12),
+                    status(compact: feed && alternatives),
                   ],
                 );
           final top = ConstrainedBox(
