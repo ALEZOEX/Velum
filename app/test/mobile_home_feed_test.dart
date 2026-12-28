@@ -218,49 +218,50 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('Active home keeps real controls above two alternative servers', (
-    t,
-  ) async {
-    final client = _Client();
-    client.subscriptions[0] = client.subscriptions.first.copyWith(
-      replaceApproval: true,
-      approvedRouting: const RouteProfile('Xray', 'rules', [
-        {'type': 'geosite', 'value': 'epicgames', 'action': 'proxy'},
-        {'type': 'geoip', 'value': 'ru', 'action': 'direct'},
-      ]),
-    );
-    client.state = 'running';
-    client.status = {
-      'activeProfile': client.profiles.first.fingerprint,
-      'uptimeSeconds': 3182,
-      'traffic': {
-        'source': 'tun',
-        'bytes': 1558000,
-        'uploadRate': 297,
-        'downloadRate': 16500,
-      },
-    };
-    await mount(t, client);
-    if (Platform.isLinux) {
-      await expectLater(
-        surface,
-        matchesGoldenFile('goldens/mobile-active-feed.png'),
+  testWidgets(
+    'Active home keeps real controls above three alternative servers',
+    (t) async {
+      final client = _Client();
+      client.subscriptions[0] = client.subscriptions.first.copyWith(
+        replaceApproval: true,
+        approvedRouting: const RouteProfile('Xray', 'rules', [
+          {'type': 'geosite', 'value': 'epicgames', 'action': 'proxy'},
+          {'type': 'geoip', 'value': 'ru', 'action': 'direct'},
+        ]),
       );
-    }
-    expect(find.text('Туннель запущен').hitTestable(), findsOneWidget);
-    expect(
-      find.text('Доступ в интернет не проверен').hitTestable(),
-      findsOneWidget,
-    );
-    expect(find.text('Правила подписки').hitTestable(), findsOneWidget);
-    expect(find.textContaining('2 из 2'), findsOneWidget);
-    expect(find.text('Управлять').hitTestable(), findsOneWidget);
-    expect(
-      find.byKey(ObjectKey(client.profiles[2])).hitTestable(),
-      findsOneWidget,
-    );
-    expect(t.takeException(), isNull);
-  });
+      client.state = 'running';
+      client.status = {
+        'activeProfile': client.profiles.first.fingerprint,
+        'uptimeSeconds': 3182,
+        'traffic': {
+          'source': 'tun',
+          'bytes': 1558000,
+          'uploadRate': 297,
+          'downloadRate': 16500,
+        },
+      };
+      await mount(t, client);
+      if (Platform.isLinux) {
+        await expectLater(
+          surface,
+          matchesGoldenFile('goldens/mobile-active-feed.png'),
+        );
+      }
+      expect(find.text('Туннель запущен').hitTestable(), findsOneWidget);
+      expect(
+        find.text('Доступ в интернет не проверен').hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.text('Правила подписки').hitTestable(), findsOneWidget);
+      expect(find.textContaining('2 из 2'), findsOneWidget);
+      expect(find.text('Управлять').hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(ObjectKey(client.profiles[3])).hitTestable(),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets('Info on Home shows SNI without switching the tunnel', (t) async {
     final client = _Client(first: 4);
@@ -330,6 +331,35 @@ void main() {
     verifyLabels();
     expect(client.profiles.map((row) => row.name), secrets);
   });
+
+  for (final (label, initial) in [
+    ('password=private-marker', ''),
+    ('Север · TCP', 'Север · TCP'),
+  ]) {
+    testWidgets(
+      'Rename sends only a safe initial value to the keyboard (${initial.isEmpty ? "masked" : "plain"})',
+      (t) async {
+        final client = _Client(first: 1);
+        client.profiles[0] = client.profiles.single.copyWith(name: label);
+        await mount(t, client);
+        await t.tap(find.byType(NavigationDestination).at(1));
+        await t.pumpAndSettle();
+        await tap(t, find.byTooltip('Действия с сервером'));
+        await tap(t, find.text('Переименовать'));
+        final input = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(EditableText),
+        );
+        expect(t.widget<EditableText>(input).controller.text, initial);
+        if (initial.isEmpty) {
+          expect(find.textContaining('private-marker'), findsNothing);
+        }
+        await t.tap(find.text('Отмена'));
+        await t.pumpAndSettle();
+        expect(client.profiles.single.name, label);
+      },
+    );
+  }
 
   testWidgets('Home returns to the power control on VPN tab retap', (t) async {
     final client = _Client();
