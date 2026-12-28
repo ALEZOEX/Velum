@@ -139,13 +139,17 @@ class SubscriptionGeoQueue {
         final needed = pinned.values.where(shouldInstall);
         // A provider cannot turn automatic discovery into unbounded downloads.
         // Users may explicitly request larger sets through the same review.
-        if (automatic &&
-            (needed.length > 8 ||
-                needed.fold<int>(0, (n, e) => n + e.size) > 8 * 1024 * 1024)) {
-          throw const FormatException(
-            'Для большого набора подтвердите загрузку.',
-          );
+        void checkLimit(int count, int bytes) {
+          if (automatic && (count > 8 || bytes > 8 * 1024 * 1024)) {
+            throw const FormatException(
+              'Для большого набора подтвердите загрузку.',
+            );
+          }
         }
+
+        checkLimit(needed.length, needed.fold<int>(0, (n, e) => n + e.size));
+        var attempts = 0;
+        var bytes = 0;
         var failed = false;
         for (final id in ids) {
           if (stale()) return;
@@ -159,6 +163,11 @@ class SubscriptionGeoQueue {
             continue;
           }
           if (shouldInstall(actual)) {
+            // Each install refreshes the inventory. A previously valid file
+            // may now be missing. Count failed attempts against both limits.
+            attempts++;
+            bytes += actual.size;
+            checkLimit(attempts, bytes);
             try {
               await load(install: id);
             } on FormatException {
