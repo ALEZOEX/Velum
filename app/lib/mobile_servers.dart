@@ -99,6 +99,7 @@ class MobileServers extends StatefulWidget {
     required this.client,
     required this.onSelected,
     required this.onImport,
+    this.emptyActions,
     this.initialSubscriptionId,
     this.initialTabSourceId,
     this.connect,
@@ -110,6 +111,7 @@ class MobileServers extends StatefulWidget {
   final VelumClient client;
   final VoidCallback onSelected;
   final VoidCallback onImport;
+  final Widget? emptyActions;
   final String? initialSubscriptionId;
   // A fresh tab opened from Home can start filtered but remains a tab.
   // The separate subscription picker has its own search and back stack.
@@ -989,6 +991,7 @@ class _MobileServersState extends State<MobileServers> {
         title: 'Нет серверов',
         action: 'Добавить сервер',
         onImport: widget.onImport,
+        shortcuts: widget.emptyActions,
       );
     }
     final colors = Theme.of(context).colorScheme;
@@ -1424,12 +1427,14 @@ class MobileSubscriptions extends StatefulWidget {
     super.key,
     required this.client,
     required this.onImport,
+    this.emptyActions,
     this.onSelected,
     this.sourceId,
   });
   final VelumClient client;
   final VoidCallback onImport;
   final VoidCallback? onSelected;
+  final Widget? emptyActions;
   final String? sourceId;
 
   @override
@@ -1894,6 +1899,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         title: 'Нет подписок',
         action: 'Добавить подписку',
         onImport: widget.onImport,
+        shortcuts: widget.emptyActions,
       );
     }
     final colors = Theme.of(context).colorScheme;
@@ -2377,10 +2383,12 @@ class _EmptyList extends StatelessWidget {
     required this.title,
     required this.action,
     required this.onImport,
+    this.shortcuts,
   });
   final String title;
   final String action;
   final VoidCallback onImport;
+  final Widget? shortcuts;
 
   @override
   Widget build(BuildContext context) => Center(
@@ -2388,9 +2396,27 @@ class _EmptyList extends StatelessWidget {
       padding: const EdgeInsets.all(20),
       child: Column(
         children: [
+          if (shortcuts != null) ...[
+            Icon(
+              Icons.folder_open_rounded,
+              size: 60,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 12),
+          ],
           Text(title, style: Theme.of(context).textTheme.titleLarge),
+          if (shortcuts != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Вставьте ссылку, откройте файл или отсканируйте QR-код.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
-          FilledButton(onPressed: onImport, child: Text(action)),
+          shortcuts ?? FilledButton(onPressed: onImport, child: Text(action)),
         ],
       ),
     ),
