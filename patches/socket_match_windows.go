@@ -42,12 +42,15 @@ func matchSocketPID(network string, source, destination netip.AddrPort, rows []s
 		if row.local.Port() != source.Port() {
 			continue
 		}
+		if network == "tcp" && (row.remote.Port() != destination.Port() || row.remote.Addr().Unmap() != destination.Addr()) {
+			continue
+		}
 		local := row.local.Addr().Unmap()
 		if local != source.Addr() && local.WithZone("") == source.Addr().WithZone("") {
 			return 0, os.ErrInvalid
 		}
 		if network == "tcp" {
-			if local != source.Addr() || row.remote.Port() != destination.Port() || row.remote.Addr().Unmap() != destination.Addr() {
+			if local != source.Addr() {
 				continue
 			}
 		} else {

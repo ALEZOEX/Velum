@@ -48,8 +48,17 @@ func TestVelumWindowsOwnerScope(t *testing.T) {
 	parse := netip.MustParseAddrPort
 	src, dst := parse("[fe80::1%7]:50000"), parse("[fe80::2%7]:443")
 	row := socketRow{local: src, remote: dst, pid: 101}
-	if pid, err := matchSocketPID("tcp", src, dst, []socketRow{row}); err != nil || pid != 101 {
-		t.Fatalf("scoped connection got PID %d, error %v", pid, err)
+	other := socketRow{local: parse("[fe80::1%8]:50000"), remote: parse("[fe80::3%8]:8443"), pid: 102}
+	for _, rows := range [][]socketRow{{row}, {row, other}, {other, row}} {
+		if pid, err := matchSocketPID("tcp", src, dst, rows); err != nil || pid != 101 {
+			t.Errorf("scoped connection with rows %v got PID %d, error %v", rows, pid, err)
+		}
+	}
+	other.remote = dst
+	for _, rows := range [][]socketRow{{row, other}, {other, row}} {
+		if pid, err := matchSocketPID("tcp", src, dst, rows); err == nil || pid != 0 {
+			t.Errorf("conflicting local scopes for the same peer returned PID %d, error %v", pid, err)
+		}
 	}
 	for _, pair := range [][2]netip.AddrPort{
 		{parse("[fe80::1]:50000"), dst},
