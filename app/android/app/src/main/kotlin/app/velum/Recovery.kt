@@ -160,6 +160,12 @@ internal class ActiveSession<N : Any, S : Any>(
 internal enum class NetworkEvent {
     AVAILABLE, LOST, UPDATED;
 
+    companion object {
+        // A suspended link or captive portal can still match the network
+        // request, so Android need not deliver onLost.
+        fun capabilities(usable: Boolean) = if (usable) UPDATED else LOST
+    }
+
     fun sessionId(observed: Long, reader: Long?, generation: SessionGeneration): Long {
         // A queued manual request supersedes old retries, but a reader it
         // inherited must still be detached on loss, even if the request fails.

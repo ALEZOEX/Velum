@@ -458,7 +458,7 @@ class VelumVpnService : VpnService() {
         override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) =
             changed(network, NetworkEvent.UPDATED)
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
-            changed(network, NetworkEvent.UPDATED)
+            changed(network, NetworkEvent.capabilities(caps.usableUplink()))
 
         private fun changed(network: Network, event: NetworkEvent) {
             val observedId = generation.current
@@ -474,7 +474,10 @@ class VelumVpnService : VpnService() {
                 // While a manual replacement is queued, a lost reader still
                 // needs detaching. Only the new command may start its retry.
                 val canRetry = retry.pending(id)
-                val delay = event.retrySeconds(active?.network == network, snapshot.state == "reconnecting") {
+                // A recovered Network may already have a new reader under
+                // the same generation by the time the worker sees the loss.
+                val selected = active?.network == network && active?.snapshot?.proof === proof
+                val delay = event.retrySeconds(selected, snapshot.state == "reconnecting") {
                     snapshot = Snapshot("reconnecting", identity = accepted.identity)
                     notifyState("Повторное подключение")
                     stopEngine()
