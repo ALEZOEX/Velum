@@ -2147,7 +2147,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                   ],
                   OutlinedButton(
                     style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(48, 48),
+                      minimumSize: const Size.square(48),
                     ),
                     onPressed: updating
                         ? null

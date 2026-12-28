@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_import.dart';
+import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_servers.dart';
 import 'package:velum/subscription_review.dart';
@@ -70,12 +71,16 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> paste(WidgetTester tester, {bool fail = false}) async {
+  Future<void> paste(
+    WidgetTester tester, {
+    bool fail = false,
+    ThemeData? theme,
+  }) async {
     client = _Client()..failImport = fail;
     addTearDown(client.dispose);
     await tester.binding.setSurfaceSize(const Size(320, 568));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    await tester.pumpWidget(MaterialApp(theme: theme, home: const Scaffold()));
     showArenaImport(tester.element(find.byType(Scaffold)), client);
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -86,60 +91,96 @@ void main() {
     await tap(tester, 'Добавить провайдера');
   }
 
-  testWidgets('compact source keeps a manual comparison after the notice expires', (
-    tester,
-  ) async {
-    client = _Client()..state = 'disconnected';
-    addTearDown(client.dispose);
-    await client.importText(_url);
-    final sub = client.subscriptions.single.copyWith(
-      lastUpdated: DateTime.utc(2026, 12, 1),
-    );
-    client.subscriptions[0] = sub;
-    await tester.binding.setSurfaceSize(const Size(320, 568));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ListenableBuilder(
-            listenable: client,
-            builder: (_, _) => MobileSubscriptions(
-              client: client,
-              onImport: () => fail('Unexpected import'),
+  testWidgets(
+    'compact source keeps a manual comparison after the notice expires',
+    (tester) async {
+      client = _Client()..state = 'disconnected';
+      addTearDown(client.dispose);
+      await client.importText(_url);
+      final sub = client.subscriptions.single.copyWith(
+        lastUpdated: DateTime.utc(2026, 12, 1),
+      );
+      client.subscriptions[0] = sub;
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: client,
+              builder: (_, _) => MobileSubscriptions(
+                client: client,
+                onImport: () => fail('Unexpected import'),
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.pump(const Duration(seconds: 15));
-    const compare = 'Сравнить с полным списком Xray';
-    expect(find.text(_reason), findsOneWidget);
-    expect(find.textContaining('private-token'), findsNothing);
-    await tap(tester, compare);
-    expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value, isTrue);
-    expect(client.checks, isEmpty);
-    expect(client.subscriptions.single.fullXray, isFalse);
-    await tap(tester, 'Проверить');
-    expect(client.checks, [true]);
-    expect(find.textContaining('HTTP 403'), findsOneWidget);
-    expect(find.textContaining('private-token'), findsNothing);
-    await tap(tester, 'Отмена');
-    for (final next in [
-      sub.copyWith(fullXray: true),
-      sub.copyWith(originalOnly: true),
-      sub.copyWith(error: 'Подписка вернула HTTP 502.'),
-    ]) {
-      client.subscriptions[0] = next;
-      client.notifyListeners();
+      );
       await tester.pumpAndSettle();
-      expect(find.text(_reason), findsNothing);
-      expect(find.text(compare), findsNothing);
-      expect(find.text('Проверить ответ подписки'), findsOneWidget);
-    }
-    expect(client.checks, [true]);
-    expect(tester.takeException(), isNull);
-  });
+      await tester.pump(const Duration(seconds: 15));
+      const compare = 'Сравнить с полным списком Xray';
+      expect(find.text(_reason), findsOneWidget);
+      expect(find.textContaining('private-token'), findsNothing);
+      await tap(tester, compare);
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isTrue,
+      );
+      expect(client.checks, isEmpty);
+      expect(client.subscriptions.single.fullXray, isFalse);
+      await tap(tester, 'Проверить');
+      expect(client.checks, [true]);
+      expect(find.textContaining('HTTP 403'), findsOneWidget);
+      expect(find.textContaining('private-token'), findsNothing);
+      await tap(tester, 'Отмена');
+      for (final next in [
+        sub.copyWith(fullXray: true),
+        sub.copyWith(originalOnly: true),
+        sub.copyWith(error: 'Подписка вернула HTTP 502.'),
+      ]) {
+        client.subscriptions[0] = next;
+        client.notifyListeners();
+        await tester.pumpAndSettle();
+        expect(find.text(_reason), findsNothing);
+        expect(find.text(compare), findsNothing);
+        expect(find.text('Проверить ответ подписки'), findsOneWidget);
+      }
+      expect(client.checks, [true]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'retry is legible and tappable on the $brightness import notice',
+      (t) async {
+        final theme = arenaTheme(brightness);
+        await paste(t, theme: theme);
+        final retry = find.text('Проверить полный список');
+        final ink = DefaultTextStyle.of(t.element(retry)).style.color!
+            .computeLuminance();
+        final surface = theme.colorScheme.inverseSurface.computeLuminance();
+        final ratio = (ink + .05) / (surface + .05);
+        expect(
+          ratio >= 4.5 || 1 / ratio >= 4.5,
+          isTrue,
+          reason: 'Retry contrast $ratio',
+        );
+        expect(
+          t
+              .getSize(
+                find.ancestor(of: retry, matching: find.byType(TextButton)),
+              )
+              .height,
+          greaterThanOrEqualTo(48),
+        );
+        await tap(t, 'Проверить полный список');
+        expect(find.text('Проверить ответ'), findsOneWidget);
+        expect(client.checks, isEmpty);
+        await tap(t, 'Отмена');
+      },
+    );
+  }
 
   testWidgets('short paste offers an explicit full check without auto-retry', (
     tester,
