@@ -33,6 +33,7 @@ SUB, LAB, UPGRADE = SIGNED['SUB'], SIGNED['LAB'], SIGNED['UPGRADE']
 require, shell, tap = LAB['require'], LAB['shell'], LAB['tap']
 USER, PASSWORD, NAME = 'camUser', 'camKey73', 'CamLab'
 PAYLOAD = f'socks5://{USER}:{PASSWORD}@192.0.2.37:31001#{NAME}'
+HOME_QR = 'Сканировать QR-код'
 SCAN, FILE = 'Сканировать камерой', 'QR из файла'
 ERROR = 'Камера недоступна. Проверьте разрешение или выберите QR из файла.'
 PREVIEW = 'Обнаружен профиль SOCKS5. Данные доступа скрыты. Сервер будет добавлен без подключения.'
@@ -144,6 +145,13 @@ def run(args):
     permission(True)
     screen(SCAN, FILE)
     shell('input keyevent BACK')
+    shortcut = screen(HOME_QR, 'Добавить сервер', 'Вставить ссылку', 'Добавить сервер или подписку')
+    permission(True)
+    tap(shortcut)
+    tap(screen('Отмена', 'Добавить сервер?', PREVIEW, 'Добавить', timeout=90))
+    permission(True)
+    screen(SCAN, FILE)
+    shell('input keyevent BACK')
     tap(screen('Добавить сервер или подписку', 'Добавить сервер'))
     tap(screen(SCAN, FILE))
     tap(screen('Добавить', 'Добавить сервер?', PREVIEW, 'Отмена', timeout=90))
@@ -156,7 +164,7 @@ def run(args):
     screen(NAME, 'Подключить VPN', timeout=90)
     logs()
     UPGRADE['guard'](installed=True)
-    print(f'PASS signed versionCode={code} camera deny, allow, cancel, rescan, '
+    print(f'PASS signed versionCode={code} camera deny, allow, cancel, home QR, rescan, '
           'SOCKS5 selected after restart, no credential markers in sampled UI or UID logs')
 
 

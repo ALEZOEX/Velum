@@ -124,10 +124,16 @@ class CameraTests(unittest.TestCase):
         for expected in [
             call.guard(disposable_local=True), call.cameras(self.tmp, Path('/dev')),
             call.candidate(args), call.install(args.apk, 19007, replace=False),
+            call.tap('Добавить сервер или подписку'), call.screen(lab.SCAN, lab.FILE),
             call.permission(False), call.tap(lab.SCAN), call.consent(False),
             call.screen(lab.SCAN, lab.FILE, lab.ERROR), call.permission(False),
             call.tap(lab.SCAN), call.consent(True), call.tap('Отмена'), call.permission(True),
-            call.shell('input keyevent BACK'), call.tap(lab.SCAN),
+            call.shell('input keyevent BACK'),
+            call.screen('Сканировать QR-код', 'Добавить сервер', 'Вставить ссылку', 'Добавить сервер или подписку'),
+            call.permission(True), call.tap('Сканировать QR-код'),
+            call.screen('Отмена', 'Добавить сервер?', lab.PREVIEW, 'Добавить', timeout=90),
+            call.tap('Отмена'), call.permission(True), call.screen(lab.SCAN, lab.FILE),
+            call.shell('input keyevent BACK'), call.tap('Добавить сервер или подписку'), call.tap(lab.SCAN),
             call.screen('Добавить', 'Добавить сервер?', lab.PREVIEW, 'Отмена', timeout=90),
             call.tap('Добавить'), call.screen(lab.NAME, 'Подключить VPN', timeout=60),
             call.check(installed=True), call.logs(), call.shell('am force-stop app.velum'),
@@ -136,6 +142,11 @@ class CameraTests(unittest.TestCase):
         ]:
             self.assertIn(expected, timeline)
         self.assertEqual(events.consent.call_count, 2)
+        taps = [item.args[0] for item in events.tap.call_args_list]
+        self.assertEqual(taps, [
+            'Добавить сервер или подписку', lab.SCAN, lab.SCAN, 'Отмена',
+            'Сканировать QR-код', 'Отмена', 'Добавить сервер или подписку', lab.SCAN, 'Добавить',
+        ])
 
 
 if __name__ == '__main__':
