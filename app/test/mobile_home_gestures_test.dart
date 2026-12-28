@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
@@ -81,6 +82,81 @@ void main() {
     await t.pumpWidget(MobileApp(client: client));
     await t.pumpAndSettle();
   }
+
+  testWidgets('The connection prompt and the power button share a tap guard', (
+    t,
+  ) async {
+    final client = _Client();
+    await mount(t, client);
+    final power = find.byKey(const ValueKey('arena-power'));
+    expect(t.getSemantics(power).label, 'Подключить VPN');
+    final prompt = find.widgetWithText(TextButton, 'Нажмите для подключения');
+    expect(t.getSize(prompt).shortestSide, greaterThanOrEqualTo(48));
+    expect(
+      t.getSemantics(prompt).getSemanticsData().hasAction(SemanticsAction.tap),
+      isTrue,
+    );
+    await t.tap(prompt);
+    await t.pump();
+    expect(client.toggles, 1);
+    await t.tap(power);
+    await t.pump(kDoubleTapTimeout);
+    expect(client.toggles, 1);
+    expect(client.choices, isEmpty);
+    await t.tap(power);
+    await t.pumpAndSettle();
+    expect(client.toggles, 2);
+  });
+
+  testWidgets('An explicit stop prompt cancels a connection only once', (
+    t,
+  ) async {
+    final client = _Client()..state = 'connecting';
+    await mount(t, client);
+    final stop = find.text('Нажмите, чтобы остановить подключение');
+    await t.tap(stop);
+    await t.tap(stop);
+    await t.pumpAndSettle();
+    expect(client.toggles, 1);
+    expect(client.choices, isEmpty);
+  });
+
+  testWidgets('The unverified status and timer cannot disconnect a tunnel', (
+    t,
+  ) async {
+    final client = _SwitchedWithWarning();
+    client.status['uptimeSeconds'] = 3182;
+    await mount(t, client);
+    await t.tapAt(t.getCenter(find.text('Доступ в интернет не проверен')));
+    await t.pump(kDoubleTapTimeout);
+    await t.tapAt(t.getCenter(find.text('00:53:02')));
+    await t.pumpAndSettle();
+    expect(client.toggles, 0);
+    expect(client.choices, isEmpty);
+  });
+
+  testWidgets(
+    'Assistive navigation separates the server switch from its info button',
+    (t) async {
+      final client = _Client();
+      await mount(t, client);
+      final row = find.byKey(ObjectKey(client.profiles[1]));
+      final info = find.byTooltip('Параметры сервера №2');
+      final server = t.getSemantics(row);
+      final button = t.getSemantics(info);
+      expect(server.id, isNot(button.id));
+      expect(server.label.split('\n').first, '№2 · Node1');
+      expect(server.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+      expect(button.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+      await t.tap(row);
+      await t.pumpAndSettle();
+      expect(client.choices, [1]);
+      final lines = t.getSemantics(chosen).label.split('\n');
+      expect(lines.first, 'Node1');
+      expect(lines, contains('SNI · front1.invalid'));
+      expect(client.toggles, 0);
+    },
+  );
 
   Future<Finder> reveal(WidgetTester t, _Client client, int index) async {
     final target = find.byKey(ObjectKey(client.profiles[index]));

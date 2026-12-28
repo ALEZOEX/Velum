@@ -621,6 +621,28 @@ class _ConnectionState extends State<_Connection> {
       _ => needsProfile ? 'Добавьте сервер' : 'VPN выключен',
     };
 
+    // Both the orb and the explicit prompt issue one command. Android can
+    // answer and repaint between the two taps of a double tap.
+    void usePower() {
+      if (pending ||
+          client.busy ||
+          client.disconnecting ||
+          client.selectingProfile ||
+          client.state != state ||
+          client.profiles.elementAtOrNull(client.selected) != profile ||
+          _doubleTap != null) {
+        return;
+      }
+      guardDoubleTap();
+      if (offline) {
+        client.refresh();
+      } else if (needsProfile) {
+        widget.onImport();
+      } else {
+        runMobileAction(context, client.toggle, command: client);
+      }
+    }
+
     final power = Semantics(
       container: true,
       button: true,
@@ -638,24 +660,7 @@ class _ConnectionState extends State<_Connection> {
         running: active,
         verified: active && client.verified,
         busy: pending,
-        onPressed: () {
-          // Android can answer and repaint between the two taps. A second
-          // tap must not reverse the first command.
-          if (client.busy ||
-              selecting ||
-              client.state != state ||
-              _doubleTap != null) {
-            return;
-          }
-          guardDoubleTap();
-          if (offline) {
-            client.refresh();
-          } else if (needsProfile) {
-            widget.onImport();
-          } else {
-            runMobileAction(context, client.toggle, command: client);
-          }
-        },
+        onPressed: usePower,
       ),
     );
     final theme = Theme.of(context).textTheme;
@@ -680,26 +685,38 @@ class _ConnectionState extends State<_Connection> {
                 ),
           ),
         ),
-        if (!pending) ...[
+        if (!pending &&
+            !offline &&
+            (active && !client.verified || needsProfile)) ...[
           const SizedBox(height: 4),
           Text(
-            offline
-                ? 'Нажмите, чтобы повторить проверку'
-                : client.connecting
-                ? 'Нажмите, чтобы остановить подключение'
-                : active && !client.verified
-                ? 'Доступ в интернет не проверен'
-                : needsProfile
+            needsProfile
                 ? 'Вставьте ссылку на сервер или подписку либо откройте файл с профилями.'
-                : active
-                ? 'Нажмите для отключения'
-                : 'Нажмите для подключения',
+                : 'Доступ в интернет не проверен',
             textAlign: TextAlign.center,
             style: compact
                 ? theme.bodySmall?.copyWith(color: colors.onSurfaceVariant)
                 : TextStyle(color: colors.onSurfaceVariant),
           ),
-        ],
+        ] else if (!pending)
+          TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size.square(48),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              textStyle: compact ? theme.labelMedium : theme.labelLarge,
+            ),
+            onPressed: usePower,
+            child: Text(
+              offline
+                  ? 'Нажмите, чтобы повторить проверку'
+                  : client.connecting
+                  ? 'Нажмите, чтобы остановить подключение'
+                  : active
+                  ? 'Нажмите для отключения'
+                  : 'Нажмите для подключения',
+              textAlign: TextAlign.center,
+            ),
+          ),
         if (client.message.isNotEmpty) ...[
           const SizedBox(height: 12),
           Text(
