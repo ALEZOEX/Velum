@@ -124,9 +124,8 @@ void main() {
     probes.dispose();
     client.notifyListeners();
     await t.pumpAndSettle();
-    final history = find.byTooltip(
-      RegExp(r'^Последний замер TCP · <?[0-9]+ мс'),
-    );
+    final success = RegExp(r'^Последний замер TCP · <?[0-9]+ мс');
+    final history = find.byTooltip(success);
     final selectedHistory = find.descendant(
       of: find.byKey(const ValueKey('quick-server')),
       matching: history,
@@ -158,7 +157,10 @@ void main() {
     await t.tap(sort);
     await t.pumpAndSettle();
     expect(order().take(2), [original.first, original.last]);
-    expect(find.descendant(of: alternative, matching: history), findsOneWidget);
+    expect(
+      find.descendant(of: alternative, matching: find.textContaining(success)),
+      findsOneWidget,
+    );
     await t.tap(sort);
     await t.pumpAndSettle();
     expect(order(), original);
