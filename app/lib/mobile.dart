@@ -901,12 +901,12 @@ class _ConnectionState extends State<_Connection> {
         builder: (context, box) {
           final split =
               box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
-          // A tall source header can push the current server below the
-          // navigation bar. Keep the picker beside the power control on a
-          // tablet and immediately below it on narrow, large-text phones.
+          // A tall source header or an import notice can cover the current
+          // server. Keep the picker near the power control when space is tight.
           final liftSelection =
               feed &&
               (split ||
+                  box.maxHeight < 460 ||
                   box.maxWidth < 360 ||
                   MediaQuery.textScalerOf(context).scale(14) > 18);
           // On phones, keep route details with the feed. A long policy
