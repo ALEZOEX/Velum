@@ -89,14 +89,17 @@ func compareGuard(ctx context.Context, snapshot func() (string, *guardRecord), r
 		return state, "unconfirmed"
 	}
 	digest, err := read(ctx)
-	if err != nil || ctx.Err() != nil {
-		return state, "unavailable"
+	if ctx.Err() != nil {
+		return "unconfirmed", "unavailable"
 	}
-	// The CLI can replace the policy, and a TUN can change session, while
-	// nft is running. Do not compare across those generations.
+	// Even a failed nft read can race with a policy change or TUN loss.
+	// Revalidate the route state before reporting it alongside any result.
 	now, after := snapshot()
 	if after == nil || state != now || before.Checksum != after.Checksum || ctx.Err() != nil {
 		return "unconfirmed", "unconfirmed"
+	}
+	if err != nil {
+		return state, "unavailable"
 	}
 	if digest != before.Active.Receipt {
 		return state, "mismatch"

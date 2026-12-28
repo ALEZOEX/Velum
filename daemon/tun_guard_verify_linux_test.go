@@ -138,7 +138,10 @@ func TestGuardVerificationRequiresStableSnapshots(t *testing.T) {
 		{"active", "selected", "selected", "a", "saved", "selected", "match"},
 		{"link gone", "stale", "stale", "a", "saved", "stale", "match"},
 		{"different rules", "pinned", "pinned", "a", "different", "pinned", "mismatch"},
-		{"reader unavailable", "selected", "", "", "", "selected", "unavailable"},
+		{"reader unavailable with stable routes", "selected", "selected", "a", "", "selected", "unavailable"},
+		{"reader unavailable during TUN loss", "selected", "stale", "a", "", "unconfirmed", "unconfirmed"},
+		{"reader unavailable during policy change", "selected", "selected", "b", "", "unconfirmed", "unconfirmed"},
+		{"reader unavailable with missing routes", "selected", "unconfirmed", "", "", "unconfirmed", "unconfirmed"},
 		{"replaced", "selected", "selected", "b", "saved", "unconfirmed", "unconfirmed"},
 		{"deleted", "pinned", "absent", "", "saved", "unconfirmed", "unconfirmed"},
 		{"new session", "selected", "stale", "a", "saved", "unconfirmed", "unconfirmed"},
@@ -174,6 +177,24 @@ func TestGuardVerificationRequiresStableSnapshots(t *testing.T) {
 				t.Fatalf("got (%s, %s)", state, filter)
 			}
 		})
+	}
+}
+
+func TestGuardCancellationDuringReadDiscardsSelectedRoutes(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	snapshot := func() (string, *guardRecord) {
+		if ctx.Err() != nil {
+			t.Fatal("started a second route dump after cancellation")
+		}
+		return "selected", &guardRecord{Checksum: "a"}
+	}
+	state, filter := compareGuard(ctx, snapshot, func(context.Context) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	})
+	if state != "unconfirmed" || filter != "unavailable" {
+		t.Fatalf("cancel published %s/%s", state, filter)
 	}
 }
 
