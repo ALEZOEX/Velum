@@ -13,6 +13,7 @@ import 'desktop_subscription_refresh.dart';
 import 'mobile.dart';
 import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
+import 'profile_title.dart';
 import 'arena_style.dart';
 import 'arena_connection.dart';
 import 'arena_settings.dart';
@@ -249,18 +250,31 @@ class _HomeState extends State<Home> {
   }
 
   void inspectServer(int index) {
-    final identity = client.profiles[index].id;
+    if (index < 0) return;
+    final profile = client.profiles.elementAtOrNull(index);
+    if (profile == null) return;
     showDialog<void>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: .75),
-      builder: (_) => ArenaInspector(
-        client: client,
-        index: index,
-        onAction: (value) {
-          final current = client.profiles.indexWhere((p) => p.id == identity);
-          if (current >= 0) unawaited(profileAction(value, current));
-        },
-      ),
+      builder: (context) {
+        final current = client.indexOf(profile);
+        if (current < 0) {
+          return AlertDialog(
+            content: const Text('Профиль изменился. Выберите заново.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Закрыть'),
+              ),
+            ],
+          );
+        }
+        return ArenaInspector(
+          client: client,
+          index: current,
+          onAction: (value) => unawaited(profileAction(value, profile)),
+        );
+      },
     );
   }
 
@@ -755,7 +769,9 @@ class _HomeState extends State<Home> {
           ),
           leading: const Icon(Icons.dns_outlined),
           title: Text(
-            selectedProfile?.name ?? 'Сервер не выбран',
+            selectedProfile == null
+                ? 'Сервер не выбран'
+                : safeProfileTitle(selectedProfile!),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
@@ -812,8 +828,8 @@ class _HomeState extends State<Home> {
               selectedProfile == null
                   ? 'не выбран'
                   : client.latencyMs != null
-                  ? '${selectedProfile!.name} · ${client.latencyMs} мс'
-                  : selectedProfile!.name,
+                  ? '${safeProfileTitle(selectedProfile!)} · ${client.latencyMs} мс'
+                  : safeProfileTitle(selectedProfile!),
             ),
           ],
         ),
@@ -1139,7 +1155,7 @@ class _HomeState extends State<Home> {
             children: [
               Expanded(
                 child: Text(
-                  p.name,
+                  safeProfileTitle(p),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w500),
@@ -1170,7 +1186,7 @@ class _HomeState extends State<Home> {
               : () => action(() => client.activateProfile(index)),
           trailing: PopupMenuButton<String>(
             tooltip: 'Действия с сервером',
-            onSelected: (value) => profileAction(value, index),
+            onSelected: (value) => profileAction(value, p),
             itemBuilder: (_) => [
               PopupMenuItem(
                 value: 'favorite',
@@ -1211,8 +1227,17 @@ class _HomeState extends State<Home> {
     );
   }
 
-  Future<void> profileAction(String value, int index) async {
-    final p = client.profiles[index];
+  Future<void> profileAction(String value, Profile p) async {
+    if (!mounted) return;
+    final int index;
+    try {
+      index = value == 'edit'
+          ? client.requireEditableProfile(p)
+          : client.requireCurrentProfile(p);
+    } on FormatException catch (error) {
+      setState(() => noticeError = error.message);
+      return;
+    }
     switch (value) {
       case 'favorite':
         await action(() => client.toggleFavorite(index));
@@ -1226,37 +1251,39 @@ class _HomeState extends State<Home> {
           success: 'Ссылка скопирована. Она содержит данные доступа.',
         );
       case 'rename':
-        final name = await textDialog('Название сервера', 'Название', p.name);
-        if (name != null) await action(() => client.rename(index, name));
-      case 'edit':
-        if (p.wireGuard) return;
-        if (running && index == client.selected) {
-          setState(
-            () => noticeError =
-                'Отключите текущий сервер перед изменением его данных.',
+        final name = await textDialog(
+          'Название сервера',
+          'Название',
+          safeProfileTitle(p),
+        );
+        if (mounted && name != null) {
+          await action(
+            () => client.rename(client.requireCurrentProfile(p), name),
           );
-          return;
         }
+      case 'edit':
         final uri = await textDialog(
           'Изменить профиль',
           'Ссылка сервера',
           p.uri,
           multiline: true,
         );
-        if (uri != null) await action(() => client.edit(index, uri, p.name));
+        if (mounted && uri != null) {
+          await action(
+            () => client.edit(
+              client.requireEditableProfile(p),
+              uri,
+              safeProfileTitle(p),
+            ),
+          );
+        }
       case 'delete':
         if (await confirm(
           'Удалить сервер?',
-          'Сервер «${p.name}» будет удалён с этого устройства.'
+          'Сервер «${safeProfileTitle(p)}» будет удалён с этого устройства.'
           '${client.autoConnectRemovalNotice(p.subscriptionId, server: p)}',
-        )) {
-          await action(() {
-            final current = client.indexOf(p);
-            if (current < 0 || client.profiles[current].uri != p.uri) {
-              throw const FormatException('Профиль изменился. Выберите заново.');
-            }
-            return client.remove(current);
-          });
+        ) && mounted) {
+          await action(() => client.remove(client.requireCurrentProfile(p)));
         }
     }
   }

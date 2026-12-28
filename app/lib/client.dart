@@ -2431,21 +2431,32 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
+  // Dialogs and queued writes may outlive a subscription refresh. A row can
+  // move or receive a new probe/favorite without changing the user’s target.
+  int requireCurrentProfile(Profile expected) {
+    final index = indexOf(expected);
+    final current = index < 0 ? null : profiles[index];
+    if (current == null ||
+        current.uri != expected.uri ||
+        current.providerSuffix != expected.providerSuffix ||
+        current.name != expected.name ||
+        current.customName != expected.customName) {
+      throw const FormatException('Профиль изменился. Выберите заново.');
+    }
+    return index;
+  }
+
   Future<void> remove(int index) async {
     RangeError.checkValidIndex(index, profiles);
     final target = profiles[index];
     await _mutate(
       () {
         final chosen = profiles[selected];
-        profiles.removeAt(_existingProfile(target.id));
+        profiles.removeAt(requireCurrentProfile(target));
         _keepSelection(chosen);
       },
-      removing: () {
-        if (profiles[_existingProfile(target.id)].uri != target.uri) {
-          throw const FormatException('Профиль изменился. Выберите заново.');
-        }
-        return [target];
-      },
+      validate: () => requireCurrentProfile(target),
+      removing: () => [target],
     );
   }
 
@@ -2534,15 +2545,33 @@ class VelumClient extends ChangeNotifier {
 
   Future<void> rename(int index, String name) async {
     RangeError.checkValidIndex(index, profiles);
-    final id = profiles[index].id;
+    final target = profiles[index];
     final clean = _cleanTitle(name);
-    await _mutate(() {
-      final current = _existingProfile(id);
-      profiles[current] = profiles[current].copyWith(
-        name: clean,
-        customName: true,
+    late final int current;
+    await _mutate(
+      () {
+        profiles[current] = profiles[current].copyWith(
+          name: clean,
+          customName: true,
+        );
+      },
+      validate: () => current = requireCurrentProfile(target),
+    );
+  }
+
+  int requireEditableProfile(Profile expected) {
+    final current = requireCurrentProfile(expected);
+    if (expected.wireGuard) throw const FormatException(wireGuardSecret);
+    if (connecting ||
+        disconnecting ||
+        expected.fingerprint == _pendingProfileFingerprint ||
+        (running &&
+            (current == selected || expected.fingerprint == activeProfile))) {
+      throw const FormatException(
+        'Отключите текущий сервер перед изменением его данных.',
       );
-    });
+    }
+    return current;
   }
 
   Future<void> edit(int index, String uri, String name) async {
@@ -2551,15 +2580,18 @@ class VelumClient extends ChangeNotifier {
     if (old.wireGuard) throw const FormatException(wireGuardSecret);
     final parsed = parseProfile(uri, subscriptionId: old.subscriptionId);
     final clean = _cleanTitle(name);
-    await _mutate(() {
-      final current = _existingProfile(old.id);
-      profiles[current] = parsed.copyWith(
-        id: old.id,
-        name: clean,
-        customName: true,
-        favorite: profiles[current].favorite,
-      );
-    });
+    late final int current;
+    await _mutate(
+      () {
+        profiles[current] = parsed.copyWith(
+          id: old.id,
+          name: clean,
+          customName: true,
+          favorite: profiles[current].favorite,
+        );
+      },
+      validate: () => current = requireEditableProfile(old),
+    );
   }
 
   String exportProfile(int index) {
