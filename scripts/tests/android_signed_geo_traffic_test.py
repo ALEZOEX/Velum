@@ -27,6 +27,7 @@ class SignedGeoTrafficTest(unittest.TestCase):
                               catalog=Path('catalog'), bundle=Path('bundle.json'))
         self.hits = Counter()
         self.marker = b'direct:'
+        self.real_guard = lab.PREP['guard']
         self.enterContext(patch.dict(lab.PREP, guard=e.guard, system_ui=e.system, confirm=e.confirm))
         self.enterContext(patch.dict(lab.PREP['PEER'], isolation=e.isolation))
         self.enterContext(patch.dict(lab.SIGNED, candidate=e.candidate, verified_bundle=e.bundle))
@@ -98,7 +99,38 @@ class SignedGeoTrafficTest(unittest.TestCase):
                      'cdn.xbox.com', 'cdn.playstation.com'):
             self.assertEqual(self.hits['TCP', name, 18080], 1)
             self.assertEqual(self.hits['A', name], 1)
+            self.assertEqual(self.hits['AAAA', name], 1)
         e.tunnels.assert_called_once_with(0)
+
+    def hosted_args(self, *options):
+        return lab.geo_parser().parse_args([
+            '--disposable', '--previous', 'previous.apk', '--apk', 'candidate.apk',
+            '--ndk', 'ndk', '--catalog', 'catalog', '--bundle', 'bundle.json',
+            '--hosted', '--preview', '2', *options])
+
+    def test_hosted_forwards_official_pair_after_ci_guard(self):
+        args = self.hosted_args('--official')
+        lab.run(args)
+        self.e.guard.assert_called_once_with(disposable_local=False)
+        self.e.candidate.assert_called_once_with(args)
+        self.assertTrue(args.official)
+        self.assertEqual(args.preview, 2)
+        self.e.bundle.assert_called_once_with(args.bundle, args.catalog)
+        self.e.tunnels.assert_called_once_with(0)
+
+    def test_hosted_requires_official_before_guard(self):
+        with self.assertRaisesRegex(Failure, '--hosted requires --official'):
+            lab.run(self.hosted_args())
+        self.e.guard.assert_not_called()
+        self.e.candidate.assert_not_called()
+
+    def test_hosted_rejects_unregistered_job_before_apk_checks(self):
+        self.e.guard.side_effect = self.real_guard
+        with patch.dict('os.environ', {}, clear=True), self.assertRaisesRegex(
+                lab.PREP['LAB']['Failure'], 'hosted Velum Android dispatch'):
+            lab.run(self.hosted_args('--official'))
+        self.e.candidate.assert_not_called()
+        self.e.sink.assert_not_called()
 
     def test_rejects_bundle_before_starting_any_server(self):
         self.e.bundle.side_effect = lab.SIGNED['LAB']['Failure']('unverified')

@@ -11,6 +11,8 @@ python3 -IB scripts/test-android-signed-geo-traffic.py --disposable
 --previous alpha5.apk --apk candidate.apk --ndk "$NDK" --catalog DIR
 --bundle FILE [--preview [2]]. Supply trusted APKs, all public catalog
 files and the matching geoexport bundle as in test-android-signed-geo.py.
+For adjacent published previews in the hosted CI lab, supply --official
+--hosted --preview N and use preview N-1 as --previous.
 """
 from contextlib import contextmanager
 import json
@@ -106,10 +108,11 @@ def traffic(snapshot, marker):
         http(snapshot, RU, CONTROL, marker)
     http(snapshot, OUTSIDE, OUTSIDE)
     for name in GAMES:
-        query = ROUTES['dns_query'](name, 1)
-        ROUTES['witness'](snapshot, {('A', name)}, False, lambda: ROUTES['check_dns'](
-            query, ROUTES['exchange']('UDP', '172.28.0.2', 53, query), RU))
-        print('PASS DNS A', name, 'proxy', flush=True)
+        for kind, qtype, expected in zip(('A', 'AAAA'), (1, 28), PEER['DOMAINS'][name], strict=True):
+            query = ROUTES['dns_query'](name, qtype)
+            ROUTES['witness'](snapshot, {(kind, name)}, False, lambda: ROUTES['check_dns'](
+                query, ROUTES['exchange']('UDP', '172.28.0.2', 53, query), expected))
+            print('PASS DNS', kind, name, 'proxy', flush=True)
     current, after = ROUTES['connection']()
     require(current == identity and all(a > b for a, b in zip(after, before, strict=True)),
             'VPN changed or TUN counters did not advance in both directions')
@@ -176,7 +179,9 @@ def guest_probe(ndk):
 
 def run(args):
     require(args.disposable, 'Requires --disposable')
-    PREP['guard'](disposable_local=True)
+    hosted = getattr(args, 'hosted', False)
+    require(not hosted or getattr(args, 'official', False), '--hosted requires --official')
+    PREP['guard'](disposable_local=not hosted)
     apk, code = SIGNED['candidate'](args)
     profile = SIGNED['verified_profile'](PROFILE)
     require(len(json.loads(profile)['rules']) == 6, 'Expected the five-game example')
@@ -194,10 +199,17 @@ def run(args):
           'RU direct, proxy DNS, disconnected', flush=True)
 
 
-if __name__ == '__main__':
-    parser = SIGNED['SIGNED']['signed_parser'](__doc__)
+def geo_parser():
+    parser = SIGNED['SIGNED']['signed_parser'](__doc__, allow_official=True)
+    parser.add_argument('--hosted', action='store_true',
+                        help='Require the hosted CI lab guard and --official.')
     for option in ('--ndk', '--catalog', '--bundle'):
         parser.add_argument(option, type=Path, required=True)
+    return parser
+
+
+if __name__ == '__main__':
+    parser = geo_parser()
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], ROUTES['LAB']['Failure'],
