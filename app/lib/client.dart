@@ -10,11 +10,13 @@ import 'geo_file_match.dart';
 import 'imports.dart';
 import 'linux_service.dart';
 import 'models.dart';
+import 'process_picker.dart';
 import 'route_dataset.dart';
 import 'route_exchange.dart';
 import 'route_feeds.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
+import 'source_app_policy.dart';
 import 'subscription_agent.dart';
 import 'subscription_discovery.dart';
 import 'subscription_parse.dart';
@@ -310,6 +312,77 @@ class VelumClient extends ChangeNotifier {
           subscriptions[subscriptions.indexOf(source)] = source.copyWith(
             approvedRouting: enabled ? policy : null,
             replaceApproval: true,
+          );
+        },
+        validate: validate,
+        changesSourcePolicy: () => true,
+      );
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  bool get supportsProcessRouteGuard =>
+      !androidVpn && status['processRouteGuard'] == true;
+
+  void _requireSourceAppSupport(SourceAppPolicy apps) {
+    if (androidVpn ||
+        !(Platform.isWindows || Platform.isLinux) ||
+        settings['mode'] != 'tun') {
+      throw const FormatException(
+        'Для правил приложений подписки включите режим TUN на ПК.',
+      );
+    }
+    if (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard) {
+      throw const FormatException(
+        'Режим «Выбранные» недоступен. Служба не подтвердила блокировку соединений неизвестных процессов.',
+      );
+    }
+    if (!supportsSubscriptionRouting) {
+      throw const FormatException(
+        'Обновите службу Velum для правил приложений подписки.',
+      );
+    }
+  }
+
+  /// A local choice belongs to the exact approval shown by the editor.
+  /// It never mutates the downloaded rules or reconnects the service.
+  Future<void> setSourceApps(Subscription source, SourceAppPolicy apps) async {
+    void validate() {
+      if (_closing ||
+          _disposed ||
+          !canChangeSourcePolicy ||
+          updatingSubscriptions.contains(source.id) ||
+          source.approvedRouting == null ||
+          !identical(_subscription(source.id), source)) {
+        throw const FormatException(
+          'Отключите VPN и откройте актуальную версию правил.',
+        );
+      }
+      _requireSourceAppSupport(apps);
+    }
+
+    if (busy) throw const FormatException('Дождитесь завершения операции.');
+    validate();
+    busy = true;
+    notifyListeners();
+    try {
+      // Revalidate against this OS even for a policy built by another caller.
+      final checked = SourceAppPolicy(apps.mode, apps.processes);
+      effectiveSourceRouting(source.approvedRouting!, checked);
+      if (Platform.isLinux) {
+        for (final path in checked.processes) {
+          if (await linuxProcessPath(path) != path) {
+            throw const FormatException('Выберите исполняемый файл заново.');
+          }
+          validate();
+        }
+      }
+      await _mutate(
+        () {
+          subscriptions[subscriptions.indexOf(source)] = source.copyWith(
+            sourceApps: checked,
           );
         },
         validate: validate,
@@ -826,6 +899,7 @@ class VelumClient extends ChangeNotifier {
   bool? _vpnRequested;
   String? _pendingProfileFingerprint;
   RouteProfile? _digestPolicy;
+  SourceAppPolicy? _digestApps;
   GeoRevision? _digestRevision;
   String _expectedRuleDigest = '';
   // Two providers may use the same URI under different policies. Keep the
@@ -908,16 +982,29 @@ class VelumClient extends ChangeNotifier {
   bool _matchesActive(Profile profile) {
     if (!_matchesActiveSource(profile)) return false;
     if (androidVpn || profile.subscriptionId == null) return true;
-    final approved = _subscription(profile.subscriptionId)?.approvedRouting;
-    if (approved == null) return true;
+    final source = _subscription(profile.subscriptionId);
+    final approved = source?.approvedRouting;
+    if (source == null || approved == null) return true;
+    final apps = source.sourceApps;
+    if (apps.mode != SourceAppMode.provider &&
+        (mode != 'tun' ||
+            (apps.mode == SourceAppMode.only && !supportsProcessRouteGuard))) {
+      return false;
+    }
     if (!supportsSubscriptionRouting ||
         status['activeSource'] != _sourceMarker(profile.subscriptionId)) {
       return false;
     }
     // Approved lists are immutable. Reuse the digest across traffic polls.
     final revision = geoRevision;
-    if (!identical(approved, _digestPolicy) || revision != _digestRevision) {
-      _expectedRuleDigest = subscriptionRuleDigest(approved, revision);
+    if (!identical(approved, _digestPolicy) ||
+        !identical(apps, _digestApps) ||
+        revision != _digestRevision) {
+      _expectedRuleDigest = subscriptionRuleDigest(
+        effectiveSourceRouting(approved, apps),
+        revision,
+      );
+      _digestApps = apps;
       _digestPolicy = approved;
       _digestRevision = revision;
     }
@@ -1338,6 +1425,7 @@ class VelumClient extends ChangeNotifier {
       before?.fullXray == current?.fullXray &&
       before?.originalOnly == current?.originalOnly &&
       before?.approvedRouting == current?.approvedRouting &&
+      before?.sourceApps == current?.sourceApps &&
       before?.lastUpdated == current?.lastUpdated &&
       setEquals(before?.hiddenServers, current?.hiddenServers);
 
@@ -2600,7 +2688,7 @@ class VelumClient extends ChangeNotifier {
     }
     final document = {
       'format': 'velum-backup',
-      ..._document(),
+      ..._document(local: false),
       'settings': {...settings}..remove('geoRevision'),
     };
     final pretty = const JsonEncoder.withIndent('  ').convert(document);
@@ -2692,10 +2780,10 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  Map<String, dynamic> _document() => {
+  Map<String, dynamic> _document({bool local = true}) => {
     'version': 2,
     'profiles': profiles.map((p) => p.toJson()).toList(),
-    'subscriptions': subscriptions.map((s) => s.toJson()).toList(),
+    'subscriptions': subscriptions.map((s) => s.toJson(local: local)).toList(),
     'selected': selected,
     'exclusions': exclusions,
     'settings': settings,
@@ -2974,6 +3062,14 @@ class VelumClient extends ChangeNotifier {
         return DateTime.parse(v);
       }
 
+      // Portable imports never grant consent to a direct route.
+      final approved = retainLegacy
+          ? storedSubscriptionRouting(row['approvedRouting'])
+          : null;
+      final apps = approved != null && !androidVpn
+          ? SourceAppPolicy.fromJson(row['sourceApps'])
+          : const SourceAppPolicy.provider();
+      if (approved != null) effectiveSourceRouting(approved, apps);
       subs.add(
         Subscription(
           id: row['id'] as String,
@@ -2985,10 +3081,8 @@ class VelumClient extends ChangeNotifier {
           hiddenServers: _readServerHashes(row, 'hiddenServers'),
           autoTransports: _readServerHashes(row, 'autoTransports'),
           suggestedRouting: storedSubscriptionRouting(row['suggestedRouting']),
-          // A portable backup does not grant consent to a direct route.
-          approvedRouting: retainLegacy
-              ? storedSubscriptionRouting(row['approvedRouting'])
-              : null,
+          approvedRouting: approved,
+          sourceApps: apps,
           unsupportedRouting: row['unsupportedRouting'] == true,
           autoUpdate: row['autoUpdate'] as bool? ?? false,
           intervalMinutes: minutes,
@@ -3787,7 +3881,19 @@ class VelumClient extends ChangeNotifier {
         if (connect && target == null) {
           throw const FormatException('Выберите сервер.');
         }
-        final provider = _subscription(target?.subscriptionId)?.approvedRouting;
+        final source = _subscription(target?.subscriptionId);
+        final approved = source?.approvedRouting;
+        final apps = source?.sourceApps ?? const SourceAppPolicy.provider();
+        final customApps = apps.mode != SourceAppMode.provider;
+        if (customApps) {
+          if (approved == null) {
+            throw const FormatException('Проверьте правила подписки.');
+          }
+          _requireSourceAppSupport(apps);
+        }
+        final provider = approved == null
+            ? null
+            : effectiveSourceRouting(approved, apps);
         if (provider != null && !supportsSubscriptionRouting) {
           throw const FormatException(
             'Для этих правил подписки обновите службу Velum. Общие правила не применены.',
@@ -3816,12 +3922,13 @@ class VelumClient extends ChangeNotifier {
             );
           }
         }
-        if (policy != null && !androidVpn) {
+        if ((policy != null || customApps) && !androidVpn) {
           // The desktop service can outlive the GUI. A matching server URI
           // alone doesn't distinguish a system tunnel from a local proxy.
           final status = await _request('status');
           if (_closing || revision != _connectionRevision) return;
           _apply(status);
+          if (customApps) _requireSourceAppSupport(apps);
         }
         if (policy != null &&
             (!running ||
@@ -3842,7 +3949,10 @@ class VelumClient extends ChangeNotifier {
               profiles[indexOf(target)].uri != target.uri ||
               (candidate == null && indexOf(target) != selected) ||
               _subscription(target.subscriptionId)?.approvedRouting !=
-                  provider ||
+                  approved ||
+              _subscription(target.subscriptionId)?.sourceApps !=
+                  source?.sourceApps ||
+              (customApps && !_sameNetworkSettings(original, settings)) ||
               (provider != null &&
                   (geoRevision != GeoRevision.read(network) ||
                       !supportsSubscriptionRouting))) {
