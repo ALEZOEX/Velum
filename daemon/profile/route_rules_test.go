@@ -74,22 +74,30 @@ func TestDestinationRules(t *testing.T) {
 		map[string]any{"action": "route", "outbound": "direct", "network": "udp"},
 		map[string]any{"action": "route", "outbound": "proxy", "process_name": []string{"EpicGamesLauncher.exe"}},
 		map[string]any{"action": "reject", "process_path": []string{"/opt/Launcher"}},
-		unknownTUNProcess(),
 	}
+	linuxExtra := len(want)
 	for _, k := range []string{"http", "tls", "quic", "bittorrent", "stun"} {
 		settings.Rules = append(settings.Rules, profile.RouteRule{Type: "protocol", Action: "block", Value: k})
 		want = append(want, map[string]any{"action": "reject", "protocol": k})
 	}
-	cfg, err := profile.BuildConfigForOS(map[string]any{"tag": "proxy"}, true, "", settings, "linux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg["route"].(map[string]any)["rules"]; !reflect.DeepEqual(got, want) {
-		t.Fatalf("route precedence or selectors changed: %#v", got)
-	}
-	dns := cfg["dns"].(map[string]any)
-	if dns["final"] != "remote" || len(dns["rules"].([]any)) != 0 {
-		t.Fatalf("non-domain rules affected DNS: %v", dns)
+	for _, platform := range []string{"linux", "windows", "android"} {
+		t.Run(platform, func(t *testing.T) {
+			cfg, err := profile.BuildConfigForOS(map[string]any{"tag": "proxy"}, true, "", settings, platform)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := want
+			if platform == "linux" {
+				expected = append(append(want[:linuxExtra:linuxExtra], unknownTUNProcess()), want[linuxExtra:]...)
+			}
+			if got := cfg["route"].(map[string]any)["rules"]; !reflect.DeepEqual(got, expected) {
+				t.Fatalf("route precedence or selectors changed: %#v", got)
+			}
+			dns := cfg["dns"].(map[string]any)
+			if dns["final"] != "remote" || len(dns["rules"].([]any)) != 0 {
+				t.Fatalf("non-domain rules affected DNS: %v", dns)
+			}
+		})
 	}
 }
 

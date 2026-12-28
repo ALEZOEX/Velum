@@ -1012,6 +1012,31 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 ('port', '8080', 'block')):
         check_shared_tcp_port(launcher, target, other, direct)
 
+    # Neither wildcard socket has a peer, so INET_DIAG cannot attribute
+    # these packets to a unique inode. An unknown owner must not bypass
+    # application routing via the following direct rule.
+    with policy('ambiguous UDP owner cannot use a direct fallback',
+                ('process', launcher.name, 'proxy'), ('port', '8080', 'direct')):
+        udp(direct)
+        with socket.socket(type=socket.SOCK_DGRAM) as sender, socket.socket(type=socket.SOCK_DGRAM) as other_socket:
+            for sock in (sender, other_socket):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(('', 19092))
+            packet = b'ambiguous:' + secrets.token_bytes(12)
+            blocked.append(packet.hex())
+            sent = sender.sendto(packet, (target, 8080))
+            assert sent == len(packet)
+            # A reply might land on either socket. Check the peer's receipt
+            # log too, including after a later, positively routed datagram.
+            for sock in (sender, other_socket):
+                sock.settimeout(0.5)
+                try:
+                    sock.recv(256)
+                except (TimeoutError, ConnectionRefusedError):
+                    continue
+                raise AssertionError('Ambiguous UDP flow received a reply')
+        udp(direct)
+
     received = (folder / 'udp.log').read_text().splitlines()
     assert not set(blocked).intersection(received), 'Rejected UDP reached the server'
     received_http = (folder / 'route-http.log').read_text().splitlines()
