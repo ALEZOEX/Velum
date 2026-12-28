@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -79,6 +80,7 @@ type ConnectRequest struct {
 	Exclusions               []string                `json:"exclusions,omitempty"`
 	Settings                 ConnectionSettings      `json:"settings,omitempty"`
 	RequireProcessRouteGuard processGuardRequirement `json:"requireProcessRouteGuard,omitempty"`
+	RequireLinuxTunUDPLease  processGuardRequirement `json:"requireLinuxTunUdpLease,omitempty"`
 }
 
 // ruleDigest identifies the ordered client rules for status reconciliation.
@@ -125,6 +127,7 @@ type service struct {
 	state, lastError, core, interfaceName, dir, token    string
 	tun                                                  bool
 	windowsProcessOwner                                  bool
+	linuxTunUDPLease                                     bool
 	tunActive                                            bool
 	tunManaged                                           bool
 	tunLife                                              io.Closer
@@ -254,9 +257,44 @@ func (s *service) processRouteGuard(goos string) bool {
 	return s.tun && (goos == "linux" || goos == "windows" && s.windowsProcessOwner)
 }
 
+// Build metadata distinguishes the patched core from older builds of the
+// same version. The executable must already be trusted by the installer.
+func hasLinuxTunUDPLease(info *buildinfo.BuildInfo) bool {
+	if info == nil || info.Path != "github.com/sagernet/sing-box/cmd/sing-box" {
+		return false
+	}
+	for _, dep := range info.Deps {
+		if dep.Path == "github.com/sagernet/sing" {
+			return dep.Version == "v0.7.13" && dep.Replace != nil &&
+				dep.Replace.Path == "./velum-sing" && dep.Replace.Version == "(devel)"
+		}
+	}
+	return false
+}
+
+func (s *service) supportsLinuxTunUDPLease() bool {
+	return runtime.GOOS == "linux" && s.tun && s.linuxTunUDPLease
+}
+
+func (s *service) validateProcessRouteGuard(req ConnectRequest) error {
+	if err := s.validateSelectedProcessGuard(req); err != nil {
+		return err
+	}
+	linuxTun := managedEndpoint(s.tun, req)
+	if linuxTun && s.supportsLinuxTunUDPLease() {
+		return nil
+	}
+	// Older clients omit the requirement even when routing by process.
+	if bool(req.RequireLinuxTunUDPLease) || (linuxTun && req.Settings.RouteMode == "rules" &&
+		slices.ContainsFunc(req.Settings.Rules, func(r RouteRule) bool { return r.Type == "process" })) {
+		return errors.New("Для правил процессов в Linux TUN нужна защита UDP. Обновите службу Velum и ядро sing-box")
+	}
+	return nil
+}
+
 // Match effectiveSourceRouting's selected-app scope before admitting a
 // replacement. The profile compiler still validates all individual rules.
-func (s *service) validateProcessRouteGuard(req ConnectRequest) error {
+func (s *service) validateSelectedProcessGuard(req ConnectRequest) error {
 	if !req.RequireProcessRouteGuard {
 		return nil
 	}
@@ -1094,6 +1132,7 @@ func (s *service) statusView() map[string]any {
 	return map[string]any{
 		// Capabilities apply to a future TUN session, even while stopped.
 		"processRouteGuard":      s.processRouteGuard(runtime.GOOS),
+		"linuxTunUdpLease":       s.supportsLinuxTunUDPLease(),
 		"profileSourceSupported": true, "activeSource": s.activeSource,
 		"activeRuleDigest": ruleDigest, "connectionPending": pending,
 		"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode,
@@ -1396,6 +1435,10 @@ func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 	}
 	s := &service{geoDir: geoDirectory(managedBy, dir), xray: cfg.xray, core: cfg.core, interfaceName: cfg.interfaceName, tun: cfg.tunAllowed, dir: dir, token: token, state: "disconnected", serviceMode: managedBy}
 	s.windowsProcessOwner = runtime.GOOS == "windows" && hasWindowsProcessOwner(string(version))
+	if cfg.tunAllowed && runtime.GOOS == "linux" {
+		info, err := buildinfo.ReadFile(cfg.core)
+		s.linuxTunUDPLease = err == nil && hasLinuxTunUDPLease(info)
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:27841")
 	if err != nil {
 		_ = os.RemoveAll(dir)

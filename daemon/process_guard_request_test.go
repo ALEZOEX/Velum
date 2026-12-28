@@ -29,7 +29,7 @@ func selectedRequest() ConnectRequest {
 }
 
 func TestSelectedRequestValidation(t *testing.T) {
-	s := &service{tun: true, windowsProcessOwner: true}
+	s := &service{tun: true, windowsProcessOwner: true, linuxTunUDPLease: runtime.GOOS == "linux"}
 	req := selectedRequest()
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		if s.validateProcessRouteGuard(req) == nil {
@@ -88,19 +88,33 @@ func TestSelectedRequestJSON(t *testing.T) {
 
 func TestSelectedRequestRejectedBeforeControl(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		tun, owner bool
+		name        string
+		tun, owner  bool
+		udp, legacy bool
 	}{
-		{"no TUN", false, true},
-		{"invalid fallback", true, true},
-		{"no Windows owner", true, false},
+		{name: "no TUN", owner: true},
+		{name: "invalid fallback", tun: true, owner: true},
+		{name: "no Windows owner", tun: true},
+		{name: "old Linux core", tun: true, owner: true, udp: true},
+		{name: "old Linux core and client", tun: true, owner: true, udp: true, legacy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.tun && !tc.owner && runtime.GOOS != "windows" {
 				t.Skip("Windows owner capability")
 			}
 			req := selectedRequest()
-			if !tc.tun {
+			want := "Выбранные"
+			if tc.udp {
+				if runtime.GOOS != "linux" {
+					t.Skip("Linux TUN only")
+				}
+				want = "Обновите службу Velum и ядро sing-box"
+				req.RequireLinuxTunUDPLease = processGuardRequirement(!tc.legacy)
+				if tc.legacy {
+					req.RequireProcessRouteGuard = false
+					req.Settings.Mode = ""
+				}
+			} else if !tc.tun {
 				req.Settings.Mode = ""
 			} else if tc.owner {
 				req.Settings.Rules[3].Value = "tcp"
@@ -124,7 +138,7 @@ func TestSelectedRequestRejectedBeforeControl(t *testing.T) {
 				r.Header.Set("Authorization", "Bearer test")
 				w := httptest.NewRecorder()
 				s.handler(w, r)
-				if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Выбранные") || strings.Contains(w.Body.String(), "private-") {
+				if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "private-") {
 					t.Fatalf("unexpected guard response, status %d", w.Code)
 				}
 				if ctx.Err() != nil || s.controlGeneration != 7 || s.starting || s.state != "running" || s.activeProfile != "old" ||
@@ -135,10 +149,10 @@ func TestSelectedRequestRejectedBeforeControl(t *testing.T) {
 			s.controlCancel = nil
 			s.state = "error"
 			s.automaticReconnect(context.Background(), 7, *s.desired, 1)
-			if s.controlGeneration != 7 || !s.reconnectAt.IsZero() || s.desired != &req || !strings.Contains(s.lastError, "Выбранные") || strings.Contains(s.lastError, "private-") || len(s.logs.entries()) != 0 {
+			if s.controlGeneration != 7 || !s.reconnectAt.IsZero() || s.desired != &req || !strings.Contains(s.lastError, want) || strings.Contains(s.lastError, "private-") || len(s.logs.entries()) != 0 {
 				t.Fatal("automatic retry bypassed guard")
 			}
-			if err := s.connectRequest(req); err == nil || !strings.Contains(err.Error(), "Выбранные") {
+			if err := s.connectRequest(req); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatal("direct start bypassed guard")
 			}
 		})
