@@ -111,6 +111,7 @@ class PackageTest(unittest.TestCase):
                 self.assertIn('docs/help/geo-quickstart-ru.md', docs)
                 self.assertIn('docs/help/desktop-games-ru.md', docs)
                 self.assertIn('docs/help/arch-start-ru.md', docs)
+                self.assertEqual(docs['docs/linux.md'], (ROOT / 'docs/linux.md').read_bytes())
                 self.assertIn('docs/windows-owner-lab.md', docs)
                 self.assertIn('docs/sip008.md', docs)
                 self.assertIn('docs/adr/0007-offline-geo.md', docs)

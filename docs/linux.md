@@ -1,18 +1,20 @@
-# Velum на Arch Linux x86_64
+# Velum на Linux x86_64
 
 Нужны графический сеанс, GTK 3, X11, Xi, EGL, OpenGL ES 2 и Python 3.
 Сборка из исходников не требуется. Запускайте Velum от обычного пользователя.
 
 ## Где скачать
 
-- В [GitHub Actions](https://github.com/ALEZOEX/Velum/actions/workflows/build.yml) откройте успешную сборку нужной ревизии. В разделе Artifacts выберите `velum-linux-arch-x64` или `desktop-linux`. Распакуйте внешний ZIP в пустую папку. Только у второго из этих артефактов есть файл суммы.
+- Войдите в [GitHub Actions](https://github.com/ALEZOEX/Velum/actions/workflows/build.yml) и откройте успешную сборку нужной ревизии. В разделе Artifacts выберите вариант для своего дистрибутива, например `velum-linux-arch-x64`, или общий `desktop-linux`. Распакуйте ZIP в пустую папку.
 - В [Releases](https://github.com/ALEZOEX/Velum/releases) скачайте из одного выпуска `velum-linux-x64.tar.gz` и `SHA256SUMS` в пустую папку.
 
-Откройте терминал в папке с архивом. Для `desktop-linux` выполните
+Откройте терминал в папке с архивом. Для сборки Actions выполните
 
 ```bash
 sha256sum --strict -c velum-linux-x64.tar.gz.sha256
 ```
+
+Ранние сборки для дистрибутивов не включали файл суммы. Если он отсутствует, скачайте проверенную сборку с суммой. Подставлять сумму от другого архива нельзя.
 
 Для выпуска выполните
 

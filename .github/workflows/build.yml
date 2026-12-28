@@ -347,13 +347,18 @@ jobs:
           name: backend-linux
           path: bin
       - name: Package and verify
-        run: python3 scripts/package-desktop.py linux
+        run: |
+          mkdir -p dist
+          python3 scripts/package-desktop.py linux > dist/velum-linux-x64.tar.gz.sha256
+          (cd dist && sha256sum --strict -c velum-linux-x64.tar.gz.sha256)
       - uses: actions/upload-artifact@v4
         with:
           name: velum-linux-${{ matrix.distro }}-x64
           if-no-files-found: error
           compression-level: 0
-          path: dist/velum-linux-x64.tar.gz
+          path: |
+            dist/velum-linux-x64.tar.gz
+            dist/velum-linux-x64.tar.gz.sha256
 
   release:
     name: Publish desktop alpha
