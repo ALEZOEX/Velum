@@ -433,6 +433,56 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('an old queue cannot resume after opening and closing a source', (
+    t,
+  ) async {
+    client.subscriptions.addAll([
+      north.copyWith(error: ''),
+      south.copyWith(error: ''),
+      const Subscription(id: 'c', title: 'Восток', url: 'https://east.invalid'),
+    ]);
+    final scope = ValueNotifier<String?>(null);
+    addTearDown(scope.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: Listenable.merge([client, scope]),
+            builder: (_, _) => MobileSubscriptions(
+              client: client,
+              sourceId: scope.value,
+              onImport: () => fail('Unexpected import'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Обновить все (3)'));
+    await t.pumpAndSettle();
+    expect(client.requests, ['a']);
+    scope.value = 'b';
+    await t.pumpAndSettle();
+    expect(find.text('Остановить после текущей'), findsNothing);
+    scope.value = null;
+    await t.pumpAndSettle();
+    await t.tap(find.text('Обновить (2)'));
+    await t.pumpAndSettle();
+    expect(client.requests, ['a', 'b']);
+    client.responses.first.complete(true);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a', 'b']);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text('Остановить после текущей'), findsOneWidget);
+    client.responses[1].complete(true);
+    await t.pumpAndSettle();
+    expect(client.requests, ['a', 'b', 'c']);
+    client.responses[2].complete(true);
+    await t.pumpAndSettle();
+    expect(find.text('Обновлено подписок · 2 из 2'), findsOneWidget);
+    expect(client.subscriptions.every((s) => s.lastUpdated != null), isTrue);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('leaving the page stops pending retries', (t) async {
     await mount(t, [north, south]);
     await t.tap(find.text('Повторить обновление (2)'));
