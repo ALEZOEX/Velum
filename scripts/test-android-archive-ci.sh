@@ -74,7 +74,20 @@ ip -6 addr add 2001:db8:aaaa::1/128 dev lo
 python3 -IB -c 'import socket as s; assert s.getaddrinfo("::1", 0, s.AF_INET6, s.SOCK_STREAM, 0, s.AI_ADDRCONFIG)'
 python3 -IB -c 'import runpy; runpy.run_path("scripts/test-android-wireguard-peer.py")["isolation"]()'
 if [[ "$SCENARIO" == subscription-* || "$SCENARIO" == signed-upgrade ]]; then
-    graphics=(-gpu swiftshader)
+    # Match the tested software-rendered Flutter lab. The display, its
+    # sockets, and the renderer live only in this offline PID/mount namespace.
+    mount -t tmpfs -o size=128m,mode=1777 tmpfs /tmp
+    export DISPLAY=:77 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe EGL_PLATFORM=x11
+    Xvfb "$DISPLAY" -screen 0 1280x1440x24 -nolisten tcp -noreset >"$LAB/xvfb.log" 2>&1 &
+    display_pid=$!
+    for ((attempt=0;attempt<80;attempt++)); do
+        kill -0 "$display_pid"
+        [[ -S /tmp/.X11-unix/X77 ]] && break
+        sleep .1
+    done
+    glxinfo -B >"$LAB/glx.log" 2>&1
+    grep 'OpenGL renderer string: llvmpipe' "$LAB/glx.log"
+    graphics=(-gpu host)
     if [[ "$SCENARIO" == subscription-geo ]]; then
         # A local route, never an additional interface address. The isolation
         # check still requires the original, exact set of loopback addresses.

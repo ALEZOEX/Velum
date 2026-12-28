@@ -46,6 +46,17 @@ class SubscriptionDispatchTests(unittest.TestCase):
             self.assertIn('subscription-' + scenario, guest)
             self.assertIn('subscription-' + scenario, script)
 
+    def test_guest_display_is_software_only_and_created_after_isolation(self):
+        body = ARCHIVE.read_text(encoding='utf-8')
+        namespace, display = body.split('Xvfb "$DISPLAY"', 1)
+        self.assertIn('test "$HOST_NET" !=', namespace)
+        self.assertIn('mount --make-rprivate /', namespace)
+        self.assertIn('tmpfs /tmp', namespace)
+        self.assertIn('LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe', namespace)
+        self.assertIn('-nolisten tcp', display)
+        self.assertIn("grep 'OpenGL renderer string: llvmpipe'", display)
+        self.assertLess(display.index('glxinfo -B'), display.index('adb start-server'))
+
 
 if __name__ == '__main__':
     unittest.main()

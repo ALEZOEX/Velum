@@ -65,9 +65,11 @@ def add_favorite():
 
 
 def prepare_migration():
+    print('STEP add five profiles and mark a favorite', flush=True)
     tap(ui('Добавить сервер или подписку', LAST, unique=True))
     SUB['import_file'](data=extra_profiles(), first=LAST, preview='JSON Xray · новых профилей — 5 из 5')
     add_favorite()
+    print('STEP save two routing rules', flush=True)
     ROUTING['restart_editor'](1, home=LAST)
     profile = {'format': 'velum-routing', 'name': PROFILE, 'routeMode': 'rules',
                'rules': [{'type': 'domain', 'value': 'blocked.invalid', 'action': 'block'},
@@ -78,6 +80,7 @@ def prepare_migration():
 
 
 def verify_migration():
+    print('STEP check preserved favorite, selection, SNI and counts', flush=True)
     tap(ui('Избранное', LAST, unique=True))
     tap(SIGNED['control']('Extra5'))
     ui('Extra5', 'Подключить VPN', unique=True)
@@ -85,6 +88,7 @@ def verify_migration():
                      'VLESS · TCP · REALITY', check_count=False)
     SIGNED['choose'](FIRST, 'Group094%sxhttp.invalid', LAST, 'xhttp.invalid',
                      'VLESS · XHTTP · TLS', check_count=True, total=193)
+    print('STEP check preserved routing rules', flush=True)
     tap(ROUTING['restart_editor'](2, home=LAST))
     ui('Выбор профиля', 'Основной', PROFILE)
     PROBE['GEO']['exercise_selection'](PROFILE, 2, home=LAST)
@@ -104,15 +108,21 @@ def run(args):
     require(signer == next_signer, 'Signing certificate mismatch')
     require(not args.official or signer == VELUM_SIGNER, 'Unexpected Velum signing certificate')
 
+    print('STEP install previous version', flush=True)
     UPGRADE['install'](previous, old, replace=False)
+    print('STEP start previous version', flush=True)
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
+    print('STEP open import screen', flush=True)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
+    print('STEP import initial 188 profiles', flush=True)
     SUB['import_file'](data=PROBE['GROUPS']['fixture'](), first=FIRST)
     select_last()
 
     if args.migration:
         prepare_migration()
+    print('STEP upgrade without clearing data', flush=True)
     UPGRADE['install'](current, new, replace=True)
+    print('STEP start new version', flush=True)
     UPGRADE['launch'](LAST)
     if args.migration:
         verify_migration()
@@ -150,6 +160,9 @@ if __name__ == '__main__':
         run(parser.parse_args())
     except LAB['Failure'] as error:
         parser.exit(1, f'FAIL {error}\n')
+    except subprocess.TimeoutExpired as error:
+        # Never echo the timed-out command, input or UI hierarchy.
+        parser.exit(1, f'FAIL command timeout ({error.timeout}s) in the preceding step\n')
     except (OSError, EOFError, ValueError, TypeError, KeyError, RuntimeError,
             subprocess.SubprocessError, zipfile.BadZipFile, zlib.error) as error:
         parser.exit(1, f'FAIL {type(error).__name__}. Check lab and APK inputs.\n')

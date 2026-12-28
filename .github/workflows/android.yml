@@ -315,7 +315,11 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test -c /dev/kvm
           sudo apt-get -qy update
-          sudo apt-get -qy install --no-install-recommends acl
+          packages=(acl)
+          if [[ "$SCENARIO" == signed-upgrade || "$SCENARIO" == subscription-* ]]; then
+            packages+=(xvfb mesa-utils libgl1-mesa-dri)
+          fi
+          sudo apt-get -qy install --no-install-recommends "${packages[@]}"
           sudo setfacl -m "u:$(id -u):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
           if test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
