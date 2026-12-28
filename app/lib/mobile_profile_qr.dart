@@ -19,6 +19,8 @@ class MobileProfileQr extends StatefulWidget {
 
 class _MobileProfileQrState extends State<MobileProfileQr> {
   bool invalid = false;
+  late final AppLifecycleListener lifecycle;
+  Key consentKey = UniqueKey();
 
   int get currentIndex {
     final index = widget.client.indexOf(widget.profile);
@@ -33,6 +35,11 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
   @override
   void initState() {
     super.initState();
+    // Discard a press begun before focus was lost, even if the app resumes
+    // before Flutter paints the hidden dialog.
+    lifecycle = AppLifecycleListener(
+      onInactive: () => setState(() => consentKey = UniqueKey()),
+    );
     widget.client.addListener(checkProfile);
     checkProfile();
   }
@@ -54,6 +61,7 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
   @override
   void dispose() {
     widget.client.removeListener(checkProfile);
+    lifecycle.dispose();
     super.dispose();
   }
 
@@ -87,6 +95,7 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
 
   Widget prompt(BuildContext context, VoidCallback? reveal, String? error) {
     final confirm = reveal != null;
+    final key = consentKey;
     final close = TextButton(
       style: TextButton.styleFrom(minimumSize: const Size.square(48)),
       onPressed: () {
@@ -115,7 +124,13 @@ class _MobileProfileQrState extends State<MobileProfileQr> {
               ),
               const SizedBox(height: 16),
               if (confirm)
-                FilledButton(onPressed: reveal, child: const Text('Показать')),
+                FilledButton(
+                  key: key,
+                  onPressed: () {
+                    if (mounted && key == consentKey) reveal();
+                  },
+                  child: const Text('Показать'),
+                ),
               close,
             ],
           ),
