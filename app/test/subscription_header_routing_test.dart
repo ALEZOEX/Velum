@@ -7,14 +7,15 @@ import 'package:velum/subscription_routing.dart';
 
 String _header({
   String scheme = 'happ',
+  bool duplicate = false,
   Map<String, Object> changes = const {},
 }) {
   final payload = jsonEncode({
     'Name': 'PrivateMarker',
     'GlobalProxy': 'true',
     'DomainStrategy': 'AsIs',
-    'DirectSites': ['domain:direct.example.org'],
-    'DirectIp': [],
+    'DirectSites': [],
+    'DirectIp': ['198.51.100.10'],
     'BlockSites': [],
     'BlockIp': [],
     'ProxySites': [],
@@ -25,7 +26,10 @@ String _header({
     },
     ...changes,
   });
-  return '$scheme://routing/add/${base64.encode(utf8.encode(payload))}';
+  final json = duplicate
+      ? payload.replaceFirst('{', '{"GlobalProxy":"false",')
+      : payload;
+  return '$scheme://routing/add/${base64.encode(utf8.encode(json))}';
 }
 
 const _fallback = [
@@ -71,10 +75,14 @@ void main() {
     expect(result.notice, isNotNull);
   });
 
-  for (final scheme in ['happ', 'incy']) {
-    test('$scheme rules are stored before both proxy defaults', () {
+  for (final (scheme, method) in [
+    ('happ', 'add'),
+    ('happ', 'onadd'),
+    ('incy', 'add'),
+  ]) {
+    test('$scheme $method rules are stored before both proxy defaults', () {
       final result = resolveSubscriptionRouting(
-        header: _header(scheme: scheme),
+        header: _header(scheme: scheme).replaceFirst('/add/', '/$method/'),
         embedded: null,
         embeddedUnsupported: false,
       );
@@ -84,7 +92,7 @@ void main() {
       final policy = result.routing!;
       expect(policy.name, 'Xray');
       expect(policy.rules, [
-        {'action': 'direct', 'type': 'domain', 'value': 'direct.example.org'},
+        {'action': 'direct', 'type': 'ip', 'value': '198.51.100.10'},
         ..._fallback,
       ]);
       expect(
@@ -100,6 +108,8 @@ void main() {
       'PrivateMarker',
       'routing: ${_header()}',
       _header(scheme: 'unknown'),
+      _header(duplicate: true),
+      _header(changes: {'UnknownField': true}),
       _header().replaceFirst('happ:', 'incy:'),
       _header().split('/add/').last,
       _header(changes: {'GlobalProxy': 'false'}),
@@ -121,9 +131,11 @@ void main() {
 
   test('Two slots must remain for the proxy defaults', () {
     for (final count in [498, 499]) {
-      final sites = List.generate(count, (i) => 'domain:site$i.example.org');
+      final sites = List.generate(count, (i) => 'domain:a$i.test');
+      final header = _header(changes: {'DirectSites': sites, 'DirectIp': []});
+      expect(header.length, lessThanOrEqualTo(16 * 1024));
       final result = resolveSubscriptionRouting(
-        header: _header(changes: {'DirectSites': sites}),
+        header: header,
         embedded: null,
         embeddedUnsupported: false,
       );
