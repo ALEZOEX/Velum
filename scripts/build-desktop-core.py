@@ -51,11 +51,15 @@ def verified_copy(parent, name, module, version, checksum):
     return target
 
 
-def linux_fd_adapter(box):
+def linux_adapters(box):
     # The complete module was checked before applying these zero-context hunks.
-    patch = ROOT / 'patches/sing-box-1.12.12-tun-fd.patch'
-    subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=box, check=True)
-    subprocess.run(['gofmt', '-w', 'option/tun.go', 'protocol/tun/inbound.go'], cwd=box, check=True)
+    for name in ('tun-fd', 'linux-process'):
+        patch = ROOT / 'patches' / f'sing-box-1.12.12-{name}.patch'
+        subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=box, check=True)
+    shutil.copyfile(ROOT / 'patches/socket_owner_linux.go', box / 'common/process/socket_owner_linux.go')
+    subprocess.run(['gofmt', '-w', 'option/tun.go', 'protocol/tun/inbound.go',
+                    'common/process/searcher_linux.go', 'common/process/searcher_linux_shared.go'],
+                   cwd=box, check=True)
 
 
 def patched_module(box, env, source, name, apply):
@@ -91,12 +95,17 @@ def main():
         box = verified_copy(Path(tmp), 'sing-box', BOX, VERSION, CHECKSUM)
         DNS['patch_dns_transport'](box)
         if not windows:
-            linux_fd_adapter(box)
+            linux_adapters(box)
         wg = patched_module(box, env, WG, 'velum-wireguard-go', 'patch_wireguard')
         if args.wfp_lab:
             tun = runpy.run_path(str(ROOT / 'scripts/windows_tun_compat.py'))
             patched_module(box, env, tun, 'velum-wfp-lab-tun', 'patch_windows_tun')
         if args.test:
+            if not windows:
+                shutil.copyfile(ROOT / 'scripts/testdata/socket_owner_linux_test.go',
+                                box / 'common/process/socket_owner_linux_test.go')
+                subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
+                                '^TestVelumSocketOwner', './common/process'], cwd=box, env=env, check=True)
             shutil.copyfile(ROOT / 'scripts/testdata/wireguard_addr_test.go',
                             wg / 'conn/velum_addr_test.go')
             subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',

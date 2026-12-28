@@ -78,7 +78,7 @@ jobs:
           fi
       - name: Build pinned real cores and daemon
         run: make core xray daemon
-      - name: Check both directions of address reuse in the pinned WireGuard module
+      - name: Check Linux socket owners, WireGuard address reuse and DNS transport
         run: python3 -IB scripts/build-desktop-core.py --target linux --test
       - name: Check real core configs and Go tests
         run: cd daemon && go test ./...

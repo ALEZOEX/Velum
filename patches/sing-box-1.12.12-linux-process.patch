@@ -1,0 +1,23 @@
+--- a/common/process/searcher_linux.go
++++ b/common/process/searcher_linux.go
+@@ -23 +23 @@
+-	inode, uid, err := resolveSocketByNetlink(network, source, destination)
++	inode, uid, err := findSocketOwner(ctx, network, source, destination)
+--- a/common/process/searcher_linux_shared.go
++++ b/common/process/searcher_linux_shared.go
+@@ -168,0 +169,4 @@
++			// A different process may have exited since ReadDir.
++			if os.IsNotExist(err) || err == syscall.ESRCH {
++				continue
++			}
+@@ -190 +194,9 @@
+-				return os.Readlink(path.Join(processPath, "exe"))
++				exe, err := os.Readlink(path.Join(processPath, "exe"))
++				if err != nil {
++					continue
++				}
++				// Do not accept a descriptor that changed during the lookup.
++				n, err = syscall.Readlink(path.Join(fdPath, fd.Name()), buffer)
++				if err == nil && bytes.Equal(buffer[:n], socket) {
++					return exe, nil
++				}

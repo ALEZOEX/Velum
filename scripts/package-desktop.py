@@ -38,6 +38,8 @@ LINUX_SCRIPTS = (
 SUPPORT = {
     'linux': (*LINUX_SCRIPTS, 'packaging/linux/app.velum.service.policy',
               'patches/sing-box-1.12.12-tun-fd.patch',
+              'patches/sing-box-1.12.12-linux-process.patch',
+              'patches/socket_owner_linux.go', 'scripts/testdata/socket_owner_linux_test.go',
               'scripts/build-linux-core.py', 'scripts/linux-guard/velum_guard.py'),
     'windows': ('scripts/install-windows-service.ps1',),
 }
@@ -80,6 +82,8 @@ def check_backend(path, target, name):
         has_fd = data.find(b'json:"file_descriptor,omitempty"') != -1
         if has_fd != (target == 'linux'):
             raise ValueError(f'Wrong TUN FD adapter for {target}: {path}')
+        if (data.find(b'velum: ambiguous socket owner') != -1) != (target == 'linux'):
+            raise ValueError(f'Wrong socket owner lookup for {target}: {path}')
 
 
 def check_windows_asset(relative, seen):
@@ -158,7 +162,7 @@ def files_for(target, bundle, binaries):
                  'docs/adr/0003-android-xray.md', 'docs/android-licenses.md',
                  'docs/adr/0004-dns-policy.md', 'docs/adr/0005-route-policy.md',
                  'docs/adr/0007-offline-geo.md', 'docs/adr/0008-android-updates.md',
-                 'docs/adr/0009-subscription-policy.md',
+                 'docs/adr/0009-subscription-policy.md', 'docs/adr/0010-linux-process-routing.md',
                  'docs/examples/routing/README.md',
                  'docs/examples/routing/ru-direct.json',
                  'docs/examples/routing/games-proxy-ru-direct.json',
