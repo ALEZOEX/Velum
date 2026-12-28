@@ -455,8 +455,14 @@ void main() {
     tray.destroyError = true;
     await service.hideWindow();
     expect(window.visible, isTrue);
+    expect(window.hideCalls, 0);
+    expect(tray.registered, isFalse);
+    expect(clock.active, 0);
     tray.destroyError = false;
     await service.hideWindow();
+    expect(tray.destroyCalls, 1);
+    expect(tray.registered, isTrue);
+    expect(tray.currentMenu, isNotNull);
     expect(window.visible, isFalse);
     expect(clock.active, 1);
   });
