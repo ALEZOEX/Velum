@@ -825,6 +825,57 @@ def check_tun_routes(target, direct):
             assert 'dev velum0' in route, route
 
 
+def check_udp_reuse(launcher, target, direct, *, selected):
+    if os.environ.get('VELUM_TEST_UDP_REUSE') != '1':
+        return
+    require_isolation(is_peer=False)
+    # Resolve the TUN source without sending anything. Bind explicitly even
+    # for sendto so the unconnected socket has a concrete local address.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+        route.connect((target, 8080))
+        source = route.getsockname()[0]
+
+    probe = """
+import socket
+import sys
+
+source, port, address, mode, nonce = sys.argv[1:]
+destination = (address, 8080)
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(4)
+    sock.bind((source, int(port)))
+    if mode == 'connected':
+        sock.connect(destination)
+        sock.send(nonce.encode())
+    else:
+        sock.sendto(nonce.encode(), destination)
+    reply, sender = sock.recvfrom(256)
+    if sender != destination or sock.getsockname() != (source, int(port)):
+        sys.exit(1)
+    sys.stdout.buffer.write(reply)
+"""
+    # Distinct tuples across policies and socket modes. Each completed child
+    # releases its socket before the next executable takes the same tuple.
+    policy = 'only' if selected else 'direct'
+    launcher_peer, python_peer = (target, direct) if selected else (direct, target)
+    for port, mode in enumerate(('connected', 'sendto'), start=19095 if selected else 19093):
+        for step, (exe, peer) in enumerate(((launcher, launcher_peer), (sys.executable, python_peer),
+                                            (launcher, launcher_peer)), 1):
+            nonce = 'game:' + secrets.token_hex(12)
+            label = f'UDP reuse {policy} {mode} step {step}'
+            try:
+                result = subprocess.run(
+                    [str(exe), '-I', '-S', '-c', probe, source, str(port), target, mode, nonce],
+                    timeout=PROCESS_PROBE_TIMEOUT, capture_output=True)
+            except subprocess.TimeoutExpired:
+                raise AssertionError(f'{label} timed out') from None
+            if result.returncode:
+                raise AssertionError(f'{label} failed (exit {result.returncode})')
+            if result.stdout != (nonce + peer).encode():
+                raise AssertionError(f'{label} received stale payload or unexpected peer')
+    print(f'PASS XHTTP UDP source reuse {policy} connected and sendto', flush=True)
+
+
 def check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http):
     require_isolation(is_peer=False)
     # Both executables run identical requests. Only /proc/<pid>/exe differs.
@@ -886,6 +937,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     flows(sys.executable, target)
     flows(launcher, direct, deny, deny_http=True)
 
+    check_udp_reuse(launcher, target, direct, selected=False)
+
     # Flip only the selected action while the default stays proxied.
     switch(block, ('process', launcher.name, 'proxy'), *proxy)
     flows(launcher, target)
@@ -896,6 +949,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     selected, current = switch(block, ('process', str(launcher.resolve()), 'proxy'), *fallback, selected=True)
     flows(launcher, target)
     flows(sys.executable, direct)
+
+    check_udp_reuse(launcher, target, direct, selected=True)
 
     # Valid ordinary rules, but a process ahead of the provider block could
     # bypass it. A guarded replacement must fail without restarting the TUN.
@@ -1786,6 +1841,8 @@ def main(argv):
     if not args.sni_only:
         # Five XHTTP updates and one rejection with status, capabilities, disconnect and TUN removal.
         timeout += 14 * API_TIMEOUT + 8 + 13 * PROCESS_PROBE_TIMEOUT
+        if env.get('VELUM_TEST_UDP_REUSE') == '1':
+            timeout += 12 * PROCESS_PROBE_TIMEOUT
     if args.dns_overlap:
         command.append('--dns-overlap')
         timeout += 2 * API_TIMEOUT + 25  # Connect, overlapping DNS deadlines, disconnect and cleanup
