@@ -249,7 +249,20 @@ class _HomeState extends State<_Home> {
   }
 
   Future<void> openImport() async {
-    final ready = await showArenaImport(context, client);
+    final ready = await showArenaImport(
+      context,
+      client,
+      onOpenSource: (id) {
+        if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+        if (!client.subscriptions.any((s) => s.id == id)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Подписка уже удалена.')),
+          );
+          return;
+        }
+        openServers(id);
+      },
+    );
     if (mounted && ready == true) goTo(0);
   }
 
@@ -335,6 +348,9 @@ class _HomeState extends State<_Home> {
       listenable: client,
       builder: (_, _) => switch (page) {
         1 => PageStorage(
+          // A shortcut can be used from an already filtered Servers tab.
+          // Recreate its state only when opening a specific list explicitly.
+          key: ObjectKey(serverView),
           bucket: serverView,
           child: MobileServers(
             client: client,

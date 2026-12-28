@@ -39,6 +39,31 @@ class _Client extends VelumClient {
   }
   final choices = <int>[];
   @override
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+    bool? fullXray,
+    bool resetSourceFormat = false,
+  }) async {
+    final id = 'sub-${stableId(text)}';
+    lastImportSummary = 'Импортировано 184 из 184. Пропущено дублей 0.';
+    subscriptions.add(
+      Subscription(
+        id: id,
+        title: 'Север',
+        url: text,
+        importSummary: lastImportSummary,
+      ),
+    );
+    profiles.addAll([
+      for (var i = 1; i <= 184; i++)
+        parseProfile('socks5://192.0.2.$i:1081#Новый$i', subscriptionId: id),
+    ]);
+    notifyListeners();
+  }
+
+  @override
   Future<void> activateProfile(int index) async {
     choices.add(index);
     selected = index;
@@ -96,6 +121,61 @@ void main() {
     await t.tap(finder);
     await t.pumpAndSettle();
   }
+
+  testWidgets(
+    'second source opens from an already filtered tab without choosing a server',
+    (t) async {
+      client.selected = 1;
+      final selected = client.profiles[client.selected];
+      await mount(t, size: const Size(360, 640));
+      final tabs = find.byType(NavigationDestination);
+      await tap(t, tabs.at(1));
+      final source = find.byType(DropdownButton<String>);
+      await tap(t, source);
+      await tap(t, find.text('Север').last);
+      await t.enterText(find.byType(TextField), 'Бер');
+      await t.pumpAndSettle();
+      await tap(t, find.byTooltip('Добавить сервер или подписку'));
+      await t.enterText(
+        find.byKey(const ValueKey('arena-import-input')),
+        'https://example.invalid/private-source-key',
+      );
+      await t.pumpAndSettle();
+      await tap(t, find.text('Добавить провайдера'));
+      expect(t.widget<DropdownButton<String>>(source).value, 'n');
+      expect(find.textContaining('private-source-key'), findsNothing);
+      final feedback = find.byType(SnackBar);
+      expect(
+        find.descendant(of: feedback, matching: find.text('№2 Север')),
+        findsOneWidget,
+      );
+      final open = find.widgetWithText(TextButton, 'Открыть серверы подписки');
+      expect(t.getSize(open).height, greaterThanOrEqualTo(48));
+      await tap(t, open);
+      expect(
+        t.widget<DropdownButton<String>>(source).value,
+        client.subscriptions.last.id,
+      );
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      expect(find.text('Новый1'), findsOneWidget);
+      expect(find.text('Берлин'), findsNothing);
+      await tap(t, tabs.first);
+      final current = find.ancestor(
+        of: find.text('Серверов в подписке · 2'),
+        matching: find.bySubtype<TextButton>(),
+      );
+      expect(
+        find.descendant(of: current, matching: find.text('№1 Север')),
+        findsOneWidget,
+      );
+      expect(client.profiles[client.selected], same(selected));
+      expect(client.choices, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'home counts open the promised list while tabs preserve filters',

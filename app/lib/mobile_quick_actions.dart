@@ -82,7 +82,20 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       },
       iconAlignment: IconAlignment.end,
       icon: const Icon(Icons.chevron_right, size: 20),
-      label: Text(label, textAlign: TextAlign.center),
+      label: client.subscriptions.length > 1
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  mobileSourceLabels(client.subscriptions)[sub.id]!,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(label, textAlign: TextAlign.center),
+              ],
+            )
+          : Text(label, textAlign: TextAlign.center),
     );
   }
 

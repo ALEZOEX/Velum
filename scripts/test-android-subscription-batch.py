@@ -75,6 +75,15 @@ def updated(before, after):
             and source['lastUpdated'] != sub['lastUpdated'], 'Missing committed refresh')
 
 
+def open_second_source():
+    # Both providers use the same display name. The result must refer to the
+    # second source while North001 from the first stays selected on Home.
+    label = f'№2 {HTTPS["TITLE"]}'
+    tap(screen('Открыть серверы подписки', label, HTTPS['FIRST'], 'Подключить VPN'))
+    tap(screen('Подписки', 'Профилей 2 из 4  ·  TCP-адресов 1', 'North003',
+               absent=(HTTPS['FIRST'], HTTPS['SECOND'])))
+
+
 def exercise(server):
     first, second = PATHS
     server.RequestHandlerClass = BatchProvider
@@ -82,9 +91,9 @@ def exercise(server):
     HTTPS['import_url']()
     consumed(server)
     server.steps[second] = response(3, 4)
-    HTTPS['import_url'](second_source=True)
+    HTTPS['submit_url'](second_source=True)
+    open_second_source()
     consumed(server)
-    tap(ui('Подписки', HTTPS['FIRST'], 'Подключить VPN', unique=True))
     button = screen(ALL, 'Подписок 2', 'Серверов 4', absent=(RETRY,))
     original, other = saved(2, 2)
     # Keep profiles in source order so check_store validates every SNI,

@@ -13,6 +13,7 @@ import 'import_preview.dart';
 import 'imports.dart' show XrayServerFile, unwrapImport;
 import 'mobile_private_screen.dart';
 import 'mobile_qr_import.dart';
+import 'mobile_source_labels.dart';
 import 'mobile_subscription_routing.dart';
 import 'profile_file.dart';
 import 'subscription_agent.dart';
@@ -23,19 +24,30 @@ Future<bool?> showArenaImport(
   BuildContext context,
   VelumClient client, {
   bool scan = false,
+  ValueChanged<String>? onOpenSource,
 }) => showDialog<bool>(
   context: context,
   barrierColor: Colors.black.withValues(alpha: .75),
   builder: (_) {
-    final dialog = ArenaImport(client: client, scan: scan);
+    final dialog = ArenaImport(
+      client: client,
+      scan: scan,
+      onOpenSource: onOpenSource,
+    );
     return client.androidVpn ? mobilePrivateScreen(dialog) : dialog;
   },
 );
 
 class ArenaImport extends StatefulWidget {
-  const ArenaImport({super.key, required this.client, this.scan = false});
+  const ArenaImport({
+    super.key,
+    required this.client,
+    this.scan = false,
+    this.onOpenSource,
+  });
   final VelumClient client;
   final bool scan;
+  final ValueChanged<String>? onOpenSource;
   @override
   State<ArenaImport> createState() => _ArenaImportState();
 }
@@ -340,8 +352,22 @@ class _ArenaImportState extends State<ArenaImport> {
             ? client.discoveryMessage(sub)
             : null;
         final messenger = ScaffoldMessenger.of(context);
+        final open =
+            mobile &&
+                sub != null &&
+                (client.subscriptions.length > 1 ||
+                    client.profiles
+                            .elementAtOrNull(client.selected)
+                            ?.subscriptionId !=
+                        sub.id)
+            ? widget.onOpenSource
+            : null;
         Widget feedback = Text(summary);
-        if (discovery != null && sub != null) {
+        if (sub != null && (discovery != null || open != null)) {
+          final button = TextButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.onInverseSurface,
+            minimumSize: const Size.square(48),
+          );
           feedback = ConstrainedBox(
             constraints: BoxConstraints(
               maxHeight: MediaQuery.sizeOf(context).height * .65,
@@ -351,16 +377,21 @@ class _ArenaImportState extends State<ArenaImport> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (safeImportCounts(sub) case final counts?) Text(counts),
-                  Text(discovery),
-                  if (!sub.fullXray)
+                  if (open != null)
+                    Text(
+                      mobileSourceLabels(client.subscriptions)[sub.id]!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  if (discovery == null)
+                    Text(summary)
+                  else ...[
+                    if (safeImportCounts(sub) case final counts?) Text(counts),
+                    Text(discovery),
+                  ],
+                  if (discovery != null && !sub.fullXray)
                     TextButton(
-                      style: TextButton.styleFrom(
-                        foregroundColor: Theme.of(context)
-                            .colorScheme
-                            .onInverseSurface,
-                        minimumSize: const Size.square(48),
-                      ),
+                      style: button,
                       onPressed: () {
                         if (!nav.mounted || nav.overlay == null) return;
                         if (!messenger.mounted) return;
@@ -392,6 +423,16 @@ class _ArenaImportState extends State<ArenaImport> {
                       },
                       child: const Text('Проверить полный список'),
                     ),
+                  if (open != null)
+                    TextButton(
+                      style: button,
+                      onPressed: () {
+                        if (!messenger.mounted) return;
+                        messenger.hideCurrentSnackBar();
+                        open(sub.id);
+                      },
+                      child: const Text('Открыть серверы подписки'),
+                    ),
                 ],
               ),
             ),
@@ -402,13 +443,17 @@ class _ArenaImportState extends State<ArenaImport> {
           ..showSnackBar(
             SnackBar(
               content: feedback,
-              duration: Duration(seconds: discovery == null ? 4 : 10),
+              duration: Duration(
+                seconds: discovery == null && open == null ? 4 : 10,
+              ),
             ),
           );
       }
       nav.pop();
-      if (sub != null && sub.suggestedRouting != null &&
-          sub.approvedRouting == null && nav.overlay != null) {
+      if (sub != null &&
+          sub.suggestedRouting != null &&
+          sub.approvedRouting == null &&
+          nav.overlay != null) {
         unawaited(showSubscriptionRouting(nav.overlay!.context, client, sub));
       }
     } catch (e) {
@@ -814,10 +859,7 @@ class _ArenaImportState extends State<ArenaImport> {
                       ? null
                       : (value) => setState(() => fullXray = value == true),
                 ),
-              if (isSub &&
-                  !fromFile &&
-                  fullXray != true &&
-                  userAgent == null)
+              if (isSub && !fromFile && fullXray != true && userAgent == null)
                 TextButton(
                   onPressed: busy
                       ? null
@@ -825,9 +867,11 @@ class _ArenaImportState extends State<ArenaImport> {
                           resetSourceFormat = fullXray == false;
                           fullXray = resetSourceFormat ? null : false;
                         }),
-                  child: Text(fullXray == null
-                      ? 'Запрашивать только исходную ссылку'
-                      : 'Включить поиск расширенного списка'),
+                  child: Text(
+                    fullXray == null
+                        ? 'Запрашивать только исходную ссылку'
+                        : 'Включить поиск расширенного списка',
+                  ),
                 ),
               if (isSub) ...[
                 const SizedBox(height: 8),
