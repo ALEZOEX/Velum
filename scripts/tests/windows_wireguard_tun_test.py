@@ -300,6 +300,111 @@ class WireGuardTunTest(unittest.TestCase):
                         exec(probe.DIRECT_CLIENT, {})
                     self.assertEqual(result.exception.code, 3)
 
+    def test_reuse_client_requires_fresh_reply_and_both_endpoints(self):
+        for link, mode in product(probe.LINKS, ('connected', 'sendto')):
+            source, peer = (link[0], 19100), (link[1], runtime.TEST_PORT)
+            argv = ['-c', '17', *link, '19100', mode, 'aa', 'bb']
+            for data, remote, bound, code in ((b'\xbb', peer, source, 0), (b'old', peer, source, 3),
+                                               (b'\xbb', source, source, 3), (b'\xbb', peer, peer, 3)):
+                with self.subTest(link=link, mode=mode, code=code), patch.object(sys, 'argv', argv), \
+                        patch.object(probe.socket, 'socket') as create:
+                    client = create.return_value.__enter__.return_value
+                    client.getsockname.return_value = bound
+                    client.send.return_value = client.sendto.return_value = 1
+                    client.recvfrom.return_value = (data, remote)
+                    with self.assertRaises(SystemExit) as result:
+                        exec(probe.REUSE_CLIENT, {})
+                    self.assertEqual(result.exception.code, code)
+                    client.bind.assert_called_once_with(source)
+                    ipv6 = ':' in link[0]
+                    client.setsockopt.assert_called_once_with(
+                        probe.socket.IPPROTO_IPV6 if ipv6 else probe.socket.IPPROTO_IP, 31,
+                        struct.pack('=I' if ipv6 else '!I', 17))
+                    if mode == 'connected':
+                        client.connect.assert_called_once_with(peer)
+                        client.send.assert_called_once_with(b'\xaa')
+                    else:
+                        client.connect.assert_not_called()
+                        client.sendto.assert_called_once_with(b'\xaa', peer)
+
+    def test_reuse_requires_both_manual_opt_in_and_owner_lab(self):
+        for owner_lab, flag in product((False, True), ('false', 'true')):
+            with self.subTest(owner_lab=owner_lab, flag=flag), \
+                    patch.dict(os.environ, VELUM_OWNER_UDP_REUSE=flag), \
+                    patch.object(wg, 'fixture') as fixture, patch.object(runtime, 'wait_wireguard_peer'), \
+                    patch.object(runtime, 'process') as process, patch.object(probe, 'config'), \
+                    patch.object(runtime, 'wait_for_adapter', return_value=17), \
+                    patch.object(runtime, 'snapshot', return_value={'dns': ['17|2|']}), \
+                    patch.object(runtime, 'check_active', return_value=17), \
+                    patch.object(probe, 'exchange', side_effect=[dict(flow=f) for f in ('tcp4', 'udp4', 'tcp6', 'udp6')]), \
+                    patch.object(probe, 'reuse_series', return_value=['checked']) as series:
+                lab = fixture.return_value.__enter__.return_value
+                lab.origins = [(MagicMock(), MagicMock()) for _ in probe.LINKS]
+                lab.failed = False
+                lab.server.poll.return_value = None
+                child = process.return_value.__enter__.return_value
+                child.poll.return_value = None
+                child.returncode = 0
+                result = probe.exercise(Path(probe.LAB_IMAGE if owner_lab else 'sing-box.exe'), Path('.'),
+                                        {'dns': ['17|2|']}, owner_lab=owner_lab)
+                enabled = owner_lab and flag == 'true'
+                self.assertEqual(series.call_count, 2 if enabled else 0)
+                self.assertEqual([r['flow'] for r in result if 'udp_reuse' in r], ['udp4', 'udp6'] if enabled else [])
+
+    def test_reuse_matrix_and_wrong_or_missing_path(self):
+        flows, ports = [], set()
+        for selected, link in product((False, True), probe.LINKS):
+            order = ['pythonw.exe', 'python.exe'] if not selected else ['python.exe', 'pythonw.exe']
+            images = (order + order[:1]) * 2
+            paths = ['direct' if image == 'pythonw.exe' else 'wireguard' for image in images]
+            with patch.object(probe, 'reuse_step', side_effect=paths) as step, patch('builtins.print'):
+                rows = probe.reuse_series(Path(probe.LAB_IMAGE), Mock(), Mock(), 17, link, Mock(), selected)
+            calls = [call.args for call in step.call_args_list]
+            self.assertEqual([args[-3].name for args in calls], images)
+            self.assertEqual([args[-1] for args in calls], ['connected'] * 3 + ['sendto'] * 3)
+            for group in (calls[:3], calls[3:]):
+                port, = {args[-2] for args in group}
+                self.assertNotIn(port, ports)
+                ports.add(port)
+            flows.append(dict(flow='udp6' if ':' in link[0] else 'udp4', udp_reuse=rows))
+        probe.validate_reuse(flows)
+        with self.assertRaisesRegex(RuntimeError, 'Incomplete'):
+            probe.validate_reuse(flows[:-1])
+        flows[0]['udp_reuse'][1]['observed'] = 'direct'
+        with self.assertRaisesRegex(RuntimeError, 'wrong application'):
+            probe.validate_reuse(flows)
+        with self.assertRaisesRegex(RuntimeError, 'owner lab'):
+            probe.reuse_series(Path('sing-box.exe'), Mock(), Mock(), 17, link, Mock(), False)
+
+    def test_reuse_rejects_missing_support_stale_request_failed_child_and_idle_tunnel(self):
+        for failure in ('unsupported', 'stale', 'reply', 'idle', None):
+            lab = Mock(data_sent=1, data_received=1, initiation=True, response=True)
+            origin = Mock()
+            origin.recvfrom.return_value = (b'old' if failure == 'stale' else b'new', (wg.LOCAL, 30300))
+            if failure == 'unsupported':
+                origin.recvfrom.side_effect = TimeoutError
+            origin.sendto.return_value = 5
+            with self.subTest(failure=failure), patch.object(probe.subprocess, 'Popen') as launch, \
+                    patch.object(probe.secrets, 'token_bytes', side_effect=[b'new', b'reply']), \
+                    patch.object(probe, 'check_sender') as check, \
+                    patch.object(probe, 'observed_path', return_value='wireguard' if failure == 'idle' else 'direct'):
+                sender = launch.return_value.__enter__.return_value
+                sender.poll.return_value = 4 if failure == 'unsupported' else None
+                sender.wait.return_value = 3 if failure == 'reply' else 0
+                args = (Path(probe.LAB_IMAGE), Mock(), lab, 17, probe.LINKS[0], origin,
+                        Path('pythonw.exe'), 19100, 'sendto')
+                if failure:
+                    with self.assertRaisesRegex(RuntimeError, {'unsupported': 'Cannot pin', 'stale': 'Stale',
+                                                               'reply': 'rejected', 'idle': 'bidirectional'}[failure]):
+                        probe.reuse_step(*args)
+                    if failure == 'stale':
+                        sender.kill.assert_called_once()
+                        origin.sendto.assert_not_called()
+                else:
+                    self.assertEqual(probe.reuse_step(*args), 'direct')
+                    check.assert_called_once_with('udp', args[4], 19100, args[6], sender)
+                    origin.sendto.assert_called_once_with(b'reply', (wg.LOCAL, 30300))
+
     def test_udp_pinned_interface_and_fresh_bidirectional_data_required(self):
         for i, owner_lab in ((0, False), (1, False), (0, True), (1, True)):
             link = probe.LINKS[i]

@@ -2,6 +2,11 @@ name: Windows owner lab
 
 on:
   workflow_dispatch:
+    inputs:
+      udp_reuse:
+        description: Check UDP port reuse across applications (experimental, may fail)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -70,6 +75,8 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant()
           "VELUM_OWNER_SHA256=$hash" >> $env:GITHUB_ENV
       - name: Verify dual-stack application routing and WireGuard on Wintun
+        env:
+          VELUM_OWNER_UDP_REUSE: ${{ toJSON(inputs.udp_reuse) }}
         run: python -IB scripts/tests/windows_wireguard_tun.py --disposable-ci --windows-owner-lab
       - uses: actions/upload-artifact@v4
         with:
