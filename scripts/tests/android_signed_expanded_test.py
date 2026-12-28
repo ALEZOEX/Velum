@@ -28,7 +28,7 @@ def home(selected=None, *rows):
     nodes = [node('VPN'), node('Все серверы · 193'),
              node('', scrollable='true', bounds='[0,100][600,1100]'), *rows]
     if selected:
-        nodes.extend([node('VPN выключен'), node('Подключить VPN'),
+        nodes.extend([node('VPN выключен'), node('Подключить VPN', clickable='true'),
                       node(f'North{selected:03}\nVLESS · TCP · REALITY\nSNI · front{selected}.invalid')])
     return nodes
 
@@ -116,6 +116,15 @@ class SignedExpandedTests(unittest.TestCase):
         lab.run(self.args)
         self.events.screens.assert_not_called()
 
+    def test_same_center_with_changing_bounds_requires_another_dump(self):
+        moving = row()
+        moving.set('bounds', '[20,490][580,590]')
+        stable = row()
+        self.events.screens.return_value = iter([home(193), home(None, moving), home(None, row()),
+                                                home(None, stable), home(7), home(7)])
+        lab.home_selection()
+        self.events.tap.assert_called_once_with(stable)
+
     def test_tall_screen_selects_a_previously_hidden_row(self):
         self.events.screens.return_value = iter([home(193, row()), home(None, row(13)),
                                                 home(None, row(13)), home(13), home(13)])
@@ -146,7 +155,12 @@ class SignedExpandedTests(unittest.TestCase):
         wrong.append(node('№7 · North007\nSNI · front7.invalid'))
         missing_status = [n for n in home(7) if lab.LAB['label'](n) != 'VPN выключен']
         missing_button = [n for n in home(7) if lab.LAB['label'](n) != 'Подключить VPN']
-        for after in [[wrong], [missing_button], [home(7), missing_status], [home(7), home(193)]]:
+        disabled = home(7)
+        disabled[-2].set('enabled', 'false')
+        inert = home(7)
+        inert[-2].set('clickable', 'false')
+        for after in [[wrong], [missing_button], [disabled], [inert],
+                      [home(7), missing_status], [home(7), home(193)]]:
             self.events.tap.reset_mock()
             self.events.screens.return_value = iter([home(193), home(None, row()), home(None, row()), *after])
             with self.assertRaises(Failure):

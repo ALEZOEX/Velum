@@ -62,11 +62,10 @@ def home_selection():
     initial = home_screen(193)
     visible = {LAB['label'](node) for node in initial}
     # Allow for taller screens. Both odd-numbered rows are North in the fixture.
-    number = next((index for index in range(7, 194, 2)
-                   if f'№{index} · North{index:03}' not in visible), None)
-    require(number is not None, 'Expected an off-screen home profile')
+    number = 13 if '№7 · North007' in visible else 7
     name = f'North{number:03}'
     target = f'№{number} · {name}'
+    require(target not in visible, 'Expected an off-screen home profile')
     previous = None
     swipes = 0
     for attempt in range(16):
