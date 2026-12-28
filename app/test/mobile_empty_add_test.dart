@@ -32,7 +32,9 @@ void main() {
         skipOffstage: false,
       );
       expect(input, findsOneWidget);
-      await tester.tap(find.byTooltip('Закрыть импорт'));
+      final close = find.bySemanticsLabel('Закрыть импорт');
+      expect(close, findsOneWidget);
+      await tester.tap(close);
       await tester.pumpAndSettle();
       expect(input, findsNothing);
       expect(add.hitTestable(), findsOneWidget);

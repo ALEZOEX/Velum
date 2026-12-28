@@ -638,10 +638,16 @@ class _ArenaImportState extends State<ArenaImport> {
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Закрыть импорт',
-                    onPressed: busy ? null : () => Navigator.pop(context),
-                    icon: const ArenaGlyph('X'),
+                  Tooltip(
+                    message: 'Закрыть импорт',
+                    excludeFromSemantics: true,
+                    child: IconButton(
+                      onPressed: busy ? null : () => Navigator.pop(context),
+                      icon: Semantics(
+                        label: 'Закрыть импорт',
+                        child: const ArenaGlyph('X'),
+                      ),
+                    ),
                   ),
                 ],
               ),

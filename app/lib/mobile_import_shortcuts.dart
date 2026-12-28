@@ -40,16 +40,22 @@ class MobileImportShortcuts extends StatelessWidget {
       icon: const Icon(Icons.content_paste_rounded, size: 18),
       label: const Text('Вставить ссылку', textAlign: TextAlign.center),
     );
-    final camera = IconButton.filledTonal(
-      key: const ValueKey('empty-qr'),
-      tooltip: 'Сканировать QR-код',
-      style: IconButton.styleFrom(
-        foregroundColor: colors.primary,
-        backgroundColor: colors.primary.withValues(alpha: .13),
-        minimumSize: const Size.square(52),
+    final camera = Tooltip(
+      message: 'Сканировать QR-код',
+      excludeFromSemantics: true,
+      child: IconButton.filledTonal(
+        key: const ValueKey('empty-qr'),
+        style: IconButton.styleFrom(
+          foregroundColor: colors.primary,
+          backgroundColor: colors.primary.withValues(alpha: .13),
+          minimumSize: const Size.square(52),
+        ),
+        onPressed: onCamera,
+        icon: const Icon(
+          Icons.qr_code_scanner_rounded,
+          semanticLabel: 'Сканировать QR-код',
+        ),
       ),
-      onPressed: onCamera,
-      icon: const Icon(Icons.qr_code_scanner_rounded),
     );
     return Center(
       child: ConstrainedBox(
