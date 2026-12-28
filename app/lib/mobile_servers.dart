@@ -16,6 +16,7 @@ import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
 import 'server_transport.dart';
 import 'subscription_agent.dart';
+import 'subscription_privacy.dart' show profileFileTooLargeMessage;
 import 'subscription_review_dialog.dart';
 import 'xray_subscription.dart' show safeXrayFailure;
 
@@ -1482,9 +1483,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
   }
 
   String _failureReason(String error) {
-    if (error == VelumClient.profileFileTooLargeMessage) {
-      return VelumClient.profileFileTooLargeMessage;
-    }
+    if (error == profileFileTooLargeMessage) return profileFileTooLargeMessage;
     final shorter = DeclinedReply.change(error);
     if (shorter != null) {
       return 'Серверов в новом ответе меньше (${shorter.after} вместо ${shorter.before}). Проверьте ответ подписки.';

@@ -7,6 +7,7 @@ void main() {
     for (final safe in [
       'Сервер вернул неполный ответ подписки.',
       'Подписка вернула HTTP 302. Перенаправления отключены.',
+      profileFileTooLargeMessage,
       'Обновление получило меньше серверов (2 вместо 5). Проверьте ответ подписки.',
       'Провайдер не вернул JSON Xray. Проверьте поддержку полного списка.',
     ]) {
@@ -14,6 +15,7 @@ void main() {
     }
     for (final unsafe in [
       secret,
+      '$profileFileTooLargeMessage $secret',
       'Сервер вернул неполный ответ подписки. $secret',
       'Обновление получило меньше серверов (2 вместо 5). Проверьте ответ подписки. $secret',
       'Authorization: Bearer private',

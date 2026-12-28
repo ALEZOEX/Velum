@@ -1,10 +1,14 @@
 import 'models.dart';
 import 'xray_subscription.dart' show safeXrayFailure;
 
+const profileFileTooLargeMessage =
+    'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.';
+
 // Backups and even FormatException.message can contain URLs or credentials.
 // Keep local diagnostics verbatim and reconstruct only known numeric details.
 String? safeSubscriptionReviewMessage(String message) {
   const known = {
+    profileFileTooLargeMessage,
     'Нет серверов',
     'Подписка изменилась.',
     'Подписка или её настройки изменились. Откройте проверку заново.',

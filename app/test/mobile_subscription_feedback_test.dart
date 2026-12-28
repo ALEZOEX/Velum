@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_servers.dart';
+import 'package:velum/subscription_privacy.dart'
+    show profileFileTooLargeMessage;
 
 class _Client extends VelumClient {
   _Client()
@@ -219,12 +221,9 @@ void main() {
       ),
     );
     for (final (error, reason) in [
+      (profileFileTooLargeMessage, profileFileTooLargeMessage),
       (
-        VelumClient.profileFileTooLargeMessage,
-        VelumClient.profileFileTooLargeMessage,
-      ),
-      (
-        '${VelumClient.profileFileTooLargeMessage} https://private-host.invalid/private-key',
+        '$profileFileTooLargeMessage https://private-host.invalid/private-key',
         'Проверьте подключение и формат ответа.',
       ),
       ('Сервер вернул пустой ответ подписки.', 'пустой ответ'),

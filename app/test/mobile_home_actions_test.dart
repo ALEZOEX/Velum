@@ -772,11 +772,22 @@ void main() {
         find.textContaining('Ответ отклонён · 1 вместо 2'),
         findsOneWidget,
       );
-      client.failure = 'https://feed.invalid/private-a';
+      const limit =
+          'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.';
+      client.failure = limit;
       await t.tap(find.text('Обновить'));
       await t.pumpAndSettle();
-      expect(find.textContaining('private-a'), findsNothing);
-      expect(find.text('Не удалось обновить подписку'), findsOneWidget);
+      expect(find.text(limit), findsOneWidget);
+      for (final failure in [
+        'https://feed.invalid/private-a',
+        '$limit https://feed.invalid/private-a',
+      ]) {
+        client.failure = failure;
+        await t.tap(find.text('Обновить'));
+        await t.pumpAndSettle();
+        expect(find.textContaining('private-a'), findsNothing);
+        expect(find.text('Не удалось обновить подписку'), findsOneWidget);
+      }
     },
   );
 }

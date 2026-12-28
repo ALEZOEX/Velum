@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
+import 'package:velum/subscription_privacy.dart'
+    show profileFileTooLargeMessage;
 
 import 'fixtures/subscription_http.dart';
 
@@ -38,16 +40,13 @@ void main() {
             isA<FormatException>().having(
               (e) => e.message,
               'message',
-              VelumClient.profileFileTooLargeMessage,
+              profileFileTooLargeMessage,
             ),
           ),
         );
         expect(client.profiles.single.uri, server);
         expect(client.subscriptions.single.lastUpdated, original.lastUpdated);
-        expect(
-          client.subscriptions.single.error,
-          VelumClient.profileFileTooLargeMessage,
-        );
+        expect(client.subscriptions.single.error, profileFileTooLargeMessage);
         expect(await file.length(), lessThanOrEqualTo(4 * 1024 * 1024));
       }, createHttpClient: (_) => SubscriptionHttp(body));
     },

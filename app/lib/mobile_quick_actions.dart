@@ -10,6 +10,7 @@ import 'mobile_auto_check.dart';
 import 'mobile_probes.dart';
 import 'mobile_source_labels.dart';
 import 'subscription_agent.dart';
+import 'subscription_privacy.dart' show profileFileTooLargeMessage;
 import 'subscription_review_dialog.dart';
 
 /// The home card only measures on demand. A run belongs to one selection,
@@ -397,6 +398,8 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     if (shrink != null) {
       message =
           'Ответ отклонён · ${shrink.after} вместо ${shrink.before}. Прежний список сохранён.';
+    } else if (latest.error == profileFileTooLargeMessage) {
+      message = profileFileTooLargeMessage;
     } else if (failed || latest.error.isNotEmpty) {
       message = 'Не удалось обновить подписку';
     } else if (latest.lastUpdated == null ||

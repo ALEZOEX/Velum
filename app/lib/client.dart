@@ -131,9 +131,6 @@ class SubscriptionCheck {
 }
 
 class VelumClient extends ChangeNotifier {
-  static const profileFileTooLargeMessage =
-      'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.';
-
   VelumClient({
     Directory? directory,
     Uri? apiBase,
