@@ -27,7 +27,7 @@ func TestVelumWindowsOwnerUDP(t *testing.T) {
 		{"mapped row", v4, []socketRow{{local: mapped, pid: 103}}, 103},
 		{"IPv4 wildcard", v4, []socketRow{{local: any4, pid: 104}}, 104},
 		{"IPv6 wildcard", v6, []socketRow{{local: any6, pid: 105}}, 105},
-		{"dual stack", v4, []socketRow{{local: any6, pid: 106}}, 106},
+		{"unknown IPV6_V6ONLY", v4, []socketRow{{local: any6, pid: 106}}, 0},
 		{"same owner", v4, []socketRow{exact, {local: any6, pid: 101}}, 101},
 		{"other owners on unrelated endpoints", v4, []socketRow{
 			{local: addr("192.0.2.2:50000"), pid: 107},
@@ -50,7 +50,7 @@ func TestVelumWindowsOwnerUDP(t *testing.T) {
 			}
 			got, err := matchSocketPID("udp", tc.source, dst, tc.rows)
 			if tc.want == 0 {
-				if err == nil {
+				if err == nil || got != 0 {
 					t.Fatalf("expected lookup error, got PID %d", got)
 				}
 				return

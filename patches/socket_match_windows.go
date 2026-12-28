@@ -37,6 +37,7 @@ func matchSocketPID(network string, source, destination netip.AddrPort, rows []s
 	}
 
 	var owner uint32
+	var confirmed bool
 	for _, row := range rows {
 		if row.local.Port() != source.Port() {
 			continue
@@ -60,8 +61,13 @@ func matchSocketPID(network string, source, destination netip.AddrPort, rows []s
 			return 0, os.ErrInvalid
 		}
 		owner = row.pid
+		// The UDP table omits IPV6_V6ONLY. A wildcard IPv6 binding can
+		// contradict an IPv4 owner, but cannot prove one by itself.
+		if local.BitLen() == source.Addr().BitLen() {
+			confirmed = true
+		}
 	}
-	if owner == 0 {
+	if !confirmed {
 		return 0, os.ErrNotExist
 	}
 	return owner, nil
