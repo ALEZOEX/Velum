@@ -129,6 +129,14 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
 
   bool get current => mounted && ModalRoute.isCurrentOf(context) == true;
 
+  void cancelOrClose() {
+    if (editing) {
+      mask();
+    } else {
+      Navigator.pop(context);
+    }
+  }
+
   Future<void> check() async {
     if (!current ||
         !editing ||
@@ -220,8 +228,9 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
+    canPop: saving || (!editing && !revealed),
     onPopInvokedWithResult: (popped, _) {
-      if (popped) request?.cancel();
+      if (popped || editing || revealed) mask();
     },
     child: _dialog(context),
   );
@@ -338,7 +347,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
       ),
       actions: [
         TextButton(
-          onPressed: saving ? null : () => Navigator.pop(context),
+          onPressed: saving ? null : cancelOrClose,
           child: Text(editing ? 'Отмена' : 'Закрыть'),
         ),
       ],
