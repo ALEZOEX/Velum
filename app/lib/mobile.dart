@@ -14,6 +14,7 @@ import 'client.dart';
 import 'mobile_actions.dart';
 import 'mobile_favorites.dart';
 import 'mobile_home_servers.dart';
+import 'mobile_import_shortcuts.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_quick_actions.dart';
 import 'mobile_servers.dart';
@@ -255,10 +256,24 @@ class _HomeState extends State<_Home> {
     goTo(1);
   }
 
-  Future<void> openImport() async {
+  bool _importOpen = false;
+
+  Future<void> openImport({bool paste = false, bool camera = false}) async {
+    if (_importOpen || ModalRoute.isCurrentOf(context) != true) return;
+    _importOpen = true;
+    try {
+      await _showImport(paste: paste, camera: camera);
+    } finally {
+      _importOpen = false;
+    }
+  }
+
+  Future<void> _showImport({required bool paste, required bool camera}) async {
     final ready = await showArenaImport(
       context,
       client,
+      paste: paste,
+      camera: camera,
       onOpenSource: (id) {
         if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
         if (!client.subscriptions.any((s) => s.id == id)) {
@@ -272,6 +287,12 @@ class _HomeState extends State<_Home> {
     );
     if (mounted && ready == true) goTo(0);
   }
+
+  Widget importShortcuts() => MobileImportShortcuts(
+    onAdd: openImport,
+    onPaste: () => openImport(paste: true),
+    onCamera: () => openImport(camera: true),
+  );
 
   Widget header(ColorScheme palette) => Padding(
     padding: const EdgeInsets.fromLTRB(20, 6, 12, 8),
@@ -361,6 +382,7 @@ class _HomeState extends State<_Home> {
           bucket: serverView,
           child: MobileServers(
             client: client,
+            emptyActions: importShortcuts(),
             initialTabSourceId: serverSource,
             onSelected: () => goTo(0),
             onImport: openImport,
@@ -368,12 +390,14 @@ class _HomeState extends State<_Home> {
         ),
         2 => MobileSubscriptions(
           client: client,
+          emptyActions: importShortcuts(),
           onImport: openImport,
           onSelected: () => goTo(0),
         ),
         3 => MobileSettings(client: client, updates: updates),
         _ => _Connection(
           client: client,
+          emptyActions: importShortcuts(),
           feed: homeFeed,
           onServers: openServers,
           onImport: openImport,
@@ -439,12 +463,14 @@ class _HomeState extends State<_Home> {
 class _Connection extends StatefulWidget {
   const _Connection({
     required this.client,
+    required this.emptyActions,
     required this.feed,
     required this.onServers,
     required this.onImport,
   });
 
   final VelumClient client;
+  final Widget emptyActions;
   final ScrollController feed;
   final void Function([String? sourceId]) onServers;
   final VoidCallback onImport;
@@ -782,10 +808,7 @@ class _ConnectionState extends State<_Connection> {
               child: const Text('Выбрать другой сервер'),
             )
           else if (profile == null)
-            FilledButton(
-              onPressed: widget.onImport,
-              child: const Text('Добавить профиль'),
-            )
+            widget.emptyActions
           else
             MobileCard(
               child: Column(

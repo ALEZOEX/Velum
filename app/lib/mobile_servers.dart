@@ -99,6 +99,7 @@ class MobileServers extends StatefulWidget {
     required this.client,
     required this.onSelected,
     required this.onImport,
+    this.emptyActions,
     this.initialSubscriptionId,
     this.initialTabSourceId,
     this.connect,
@@ -110,6 +111,7 @@ class MobileServers extends StatefulWidget {
   final VelumClient client;
   final VoidCallback onSelected;
   final VoidCallback onImport;
+  final Widget? emptyActions;
   final String? initialSubscriptionId;
   // A fresh tab opened from Home can start filtered but remains a tab.
   // The separate subscription picker has its own search and back stack.
@@ -121,7 +123,9 @@ class MobileServers extends StatefulWidget {
   State<MobileServers> createState() => _MobileServersState();
 }
 
-class _MobileServersState extends State<MobileServers> {
+class _MobileServersState extends State<MobileServers>
+    with _SubscriptionActions<MobileServers> {
+  @override
   VelumClient get client => widget.client;
   late MobileProbes probes;
   late final AppLifecycleListener lifecycle;
@@ -382,6 +386,48 @@ class _MobileServersState extends State<MobileServers> {
     lifecycle.dispose();
     probes.dispose();
     super.dispose();
+  }
+
+  Widget _sourceLabel(String title, String count, {String? semanticsLabel}) {
+    final total = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Text(
+        count,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        semanticsLabel: semanticsLabel,
+        style: Theme.of(context).textTheme.labelMedium,
+      ),
+    );
+    return Row(
+      children: [
+        Expanded(
+          child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
+        semanticsLabel == null ? Flexible(child: total) : total,
+      ],
+    );
+  }
+
+  Widget _refreshButton(Subscription source) {
+    final updating = client.updatingSubscriptions.contains(source.id);
+    return Builder(
+      // Dismiss feedback for an old filter if the user switches sources.
+      key: ValueKey(source.id),
+      builder: (context) => IconButton(
+        style: IconButton.styleFrom(minimumSize: const Size.square(48)),
+        tooltip: updating ? 'Обновление…' : 'Обновить подписку',
+        icon: Icon(updating ? Icons.hourglass_top : Icons.refresh),
+        onPressed:
+            updating ||
+                client.profileSelectionLocked ||
+                probes.running ||
+                autoRequest != null ||
+                choosing
+            ? null
+            : () => _refresh(context, source),
+      ),
+    );
   }
 
   Widget probeControls(List<Profile> profiles, {required bool filtered}) {
@@ -989,12 +1035,17 @@ class _MobileServersState extends State<MobileServers> {
         title: 'Нет серверов',
         action: 'Добавить сервер',
         onImport: widget.onImport,
+        shortcuts: widget.emptyActions,
       );
     }
     final colors = Theme.of(context).colorScheme;
     final source = client.subscriptions
         .where((sub) => sub.id == subscriptionId)
         .firstOrNull;
+    // A removed filter must never redirect a refresh to another provider.
+    final refreshTarget = subscriptionId == null
+        ? client.subscriptions.singleOrNull
+        : source;
     final needle = query.trim().toLowerCase();
     // Leave room for the first match above the keyboard. Always show an
     // active source so the scope of the search remains visible.
@@ -1076,7 +1127,8 @@ class _MobileServersState extends State<MobileServers> {
                               )
                             : null,
                         hintText:
-                            MediaQuery.sizeOf(context).width <
+                            MediaQuery.sizeOf(context).width -
+                                    (navigation ? 48 : 0) <
                                 MediaQuery.textScalerOf(context).scale(16) * 21
                             ? 'Поиск'
                             : 'Поиск серверов',
@@ -1156,43 +1208,45 @@ class _MobileServersState extends State<MobileServers> {
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Semantics(
-                label: 'Фильтр по подписке',
-                child: DropdownButton<String>(
-                  isExpanded: true,
-                  value: source?.id,
-                  icon: const ArenaGlyph('ChevronDown', size: 20),
-                  items: [
-                    const DropdownMenuItem(child: Text('Все источники')),
-                    for (final sub in client.subscriptions)
-                      DropdownMenuItem(
-                        value: sub.id,
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      label: 'Фильтр по подписке',
+                      child: DropdownButton<String>(
+                        isExpanded: true,
+                        value: source?.id,
+                        icon: const ArenaGlyph('ChevronDown', size: 20),
+                        items: [
+                          DropdownMenuItem(
+                            child: widget.quickPick
+                                ? const Text('Все источники')
+                                : _sourceLabel(
+                                    'Все источники',
+                                    'Подписок ${client.subscriptions.length}',
+                                  ),
+                          ),
+                          for (final sub in client.subscriptions)
+                            DropdownMenuItem(
+                              value: sub.id,
+                              child: _sourceLabel(
                                 names[sub.id]!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                              child: Text(
                                 '${counts[sub.id]!}',
                                 semanticsLabel:
                                     'Всего серверов ${counts[sub.id]!}',
-                                style: Theme.of(context).textTheme.labelMedium,
                               ),
                             ),
-                          ],
-                        ),
+                        ],
+                        onChanged: (id) =>
+                            changeView(() => subscriptionId = id),
                       ),
-                  ],
-                  onChanged: (id) => changeView(() => subscriptionId = id),
-                ),
+                    ),
+                  ),
+                  if (!widget.quickPick &&
+                      refreshTarget != null &&
+                      hasSubscriptionLink(refreshTarget))
+                    _refreshButton(refreshTarget),
+                ],
               ),
             ),
           ),
@@ -1424,12 +1478,14 @@ class MobileSubscriptions extends StatefulWidget {
     super.key,
     required this.client,
     required this.onImport,
+    this.emptyActions,
     this.onSelected,
     this.sourceId,
   });
   final VelumClient client;
   final VoidCallback onImport;
   final VoidCallback? onSelected;
+  final Widget? emptyActions;
   final String? sourceId;
 
   @override
@@ -1443,54 +1499,8 @@ class _SubscriptionBatch {
   bool stopping = false;
 }
 
-class _MobileSubscriptionsState extends State<MobileSubscriptions> {
-  VelumClient get client => widget.client;
-  final _search = TextEditingController();
-  final _scroll = ScrollController();
-  _SubscriptionBatch? _batch;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.sourceId == null && client.subscriptions.isNotEmpty) {
-      final saved = PageStorage.maybeOf(context)
-          ?.readState(context, identifier: (client, MobileSubscriptions));
-      if (saved is String) _search.text = saved;
-    }
-  }
-
-  @override
-  void didUpdateWidget(MobileSubscriptions oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (client != oldWidget.client || client.subscriptions.isEmpty) {
-      _search.clear();
-    }
-    if (client != oldWidget.client || widget.sourceId != oldWidget.sourceId) {
-      _batch = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _search.dispose();
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  void _filter({bool clear = false}) {
-    setState(() {
-      if (clear) _search.clear();
-      // Changing scope must not send requests to now-hidden subscriptions.
-      final batch = _batch;
-      if (batch != null && batch.current < batch.total) batch.stopping = true;
-    });
-    PageStorage.maybeOf(context)?.writeState(
-      context,
-      _search.text,
-      identifier: (client, MobileSubscriptions),
-    );
-    if (_scroll.hasClients && _scroll.offset != 0) _scroll.jumpTo(0);
-  }
+mixin _SubscriptionActions<T extends StatefulWidget> on State<T> {
+  VelumClient get client;
 
   static final _summary = RegExp(
     r'^Импортировано (\d{1,3}) из (\d{1,3})\. Пропущено дублей (\d{1,3})\.(?: Скрыто (\d{1,3})\.)?$',
@@ -1645,6 +1655,58 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         ),
       );
     return confirmed;
+  }
+}
+
+class _MobileSubscriptionsState extends State<MobileSubscriptions>
+    with _SubscriptionActions<MobileSubscriptions> {
+  @override
+  VelumClient get client => widget.client;
+  final _search = TextEditingController();
+  final _scroll = ScrollController();
+  _SubscriptionBatch? _batch;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.sourceId == null && client.subscriptions.isNotEmpty) {
+      final saved = PageStorage.maybeOf(context)
+          ?.readState(context, identifier: (client, MobileSubscriptions));
+      if (saved is String) _search.text = saved;
+    }
+  }
+
+  @override
+  void didUpdateWidget(MobileSubscriptions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (client != oldWidget.client || client.subscriptions.isEmpty) {
+      _search.clear();
+    }
+    if (client != oldWidget.client || widget.sourceId != oldWidget.sourceId) {
+      _batch = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _filter({bool clear = false}) {
+    setState(() {
+      if (clear) _search.clear();
+      // Changing scope must not send requests to now-hidden subscriptions.
+      final batch = _batch;
+      if (batch != null && batch.current < batch.total) batch.stopping = true;
+    });
+    PageStorage.maybeOf(context)?.writeState(
+      context,
+      _search.text,
+      identifier: (client, MobileSubscriptions),
+    );
+    if (_scroll.hasClients && _scroll.offset != 0) _scroll.jumpTo(0);
   }
 
   Future<void> _refreshBatch(List<Subscription> targets) async {
@@ -1894,6 +1956,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
         title: 'Нет подписок',
         action: 'Добавить подписку',
         onImport: widget.onImport,
+        shortcuts: widget.emptyActions,
       );
     }
     final colors = Theme.of(context).colorScheme;
@@ -2377,10 +2440,12 @@ class _EmptyList extends StatelessWidget {
     required this.title,
     required this.action,
     required this.onImport,
+    this.shortcuts,
   });
   final String title;
   final String action;
   final VoidCallback onImport;
+  final Widget? shortcuts;
 
   @override
   Widget build(BuildContext context) => Center(
@@ -2388,9 +2453,27 @@ class _EmptyList extends StatelessWidget {
       padding: const EdgeInsets.all(20),
       child: Column(
         children: [
+          if (shortcuts != null) ...[
+            Icon(
+              Icons.folder_open_rounded,
+              size: 60,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 12),
+          ],
           Text(title, style: Theme.of(context).textTheme.titleLarge),
+          if (shortcuts != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Вставьте ссылку, откройте файл или отсканируйте QR-код.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
-          FilledButton(onPressed: onImport, child: Text(action)),
+          shortcuts ?? FilledButton(onPressed: onImport, child: Text(action)),
         ],
       ),
     ),
