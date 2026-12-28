@@ -51,6 +51,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WireGuard Wintun offline tests failed' }
           python -IB scripts/tests/windows_owner_test.py
           if ($LASTEXITCODE -ne 0) { throw 'Owner lab isolation tests failed' }
+      - name: Verify the selected-app policy from the daemon profile
+        working-directory: daemon
+        env:
+          GOMAXPROCS: '1'
+        run: |
+          go test -mod=readonly ./profile -run '^TestOnlySelectedProcessTUN$'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows process guard tests failed' }
+          python -IB ../scripts/tests/windows_selected_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Selected-app policy tests failed' }
       - name: Build only the isolated owner lab
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'velum-owner-lab'

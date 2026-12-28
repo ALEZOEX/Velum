@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import socket
 import struct
 import subprocess
@@ -21,6 +22,7 @@ from windows_runtime import require
 import wireguard_runtime as wg
 
 
+BLOCKED_PORT = 18081
 LAB_IMAGE = 'sing-box-owner-lab.exe'
 LINKS = ((runtime.LOCAL, runtime.PEER), (runtime.LOCAL6, runtime.PEER6))
 
@@ -29,14 +31,45 @@ def split_processes(link, owner_lab):
     return owner_lab or link[0] == runtime.LOCAL
 
 
-def config(relay, keys, ports, *, owner_lab=False):
+def selected_policy():
+    # BuildConfigForOS constructs a full client. Only accept this exact rule
+    # sequence, never import its listeners, DNS, auto-routes or outbounds.
+    daemon = Path(__file__).resolve().parents[2] / 'daemon'
+    raw = subprocess.check_output(
+        ['go', 'run', '-mod=readonly', '../scripts/tests/windows_selected.go'], cwd=daemon,
+        env=dict(os.environ, GOPROXY='off', GOTOOLCHAIN='local', GOMAXPROCS='1'),
+        text=True, timeout=90)
+    policy = json.loads(raw)
+    expected = [{'action': 'sniff'}, {'action': 'hijack-dns', 'protocol': 'dns'},
+                {'action': 'reject', 'port': [BLOCKED_PORT]},
+                {'action': 'route', 'process_name': ['python.exe'], 'outbound': 'proxy'}]
+    for proto in ('tcp', 'udp'):
+        expected.extend([
+            {'type': 'logical', 'mode': 'and', 'action': 'reject', 'rules': [
+                {'inbound': 'tun'}, {'process_path_regex': ['^[^:]'], 'invert': True}, {'network': proto}]},
+            {'network': proto, 'action': 'route', 'outbound': 'direct'},
+        ])
+    require(policy == expected, 'Unexpected Windows selected-app policy')
+    return policy
+
+
+def config(relay, keys, ports, *, owner_lab=False, selected=False):
     host, port = relay
     require(host == wg.LOCAL and 1024 <= port <= 65535, 'Unexpected WireGuard relay')
     private, public = keys
     # Explicit gVisor avoids the system stack's Windows Firewall exception.
     inbound = runtime.tun_config(runtime.TEST_PORT)['inbounds'][0]
     inbound.update(stack='gvisor', address=[f'{runtime.LOCAL}/30', f'{runtime.LOCAL6}/126'])
+    require(not selected or owner_lab, 'Selected-app policy requires the owner lab')
     rules = []
+    if selected:
+        # Keep the original guard inbound tag. Omit sniff/DNS in the isolated
+        # IP-only lab. Every route is narrowed to the two on-link test ports.
+        inbound['tag'] = 'tun'
+        _, _, block, proxy, tcp_guard, tcp_direct, udp_guard, udp_direct = selected_policy()
+        rules.append(block)
+        guarded = {'tcp': [tcp_guard], 'udp': [udp_guard]}
+        direct = {'tcp': tcp_direct, 'udp': udp_direct}
     for (source, target), (peer, _, witness, bits), pair in zip(LINKS, wg.HOSTS, ports, strict=True):
         for proto, origin in zip(('tcp', 'udp'), pair, strict=True):
             require(1024 <= origin <= 65535, 'Unexpected origin port')
@@ -44,12 +77,20 @@ def config(relay, keys, ports, *, owner_lab=False):
                     'ip_cidr': [f'{target}/{bits}'], 'port': runtime.TEST_PORT,
                     'action': 'route', 'outbound': 'wg', 'override_address': peer,
                     'override_port': origin, 'udp_connect': proto == 'udp'}
+            if selected:
+                rule.update(inbound='tun', port=[runtime.TEST_PORT, BLOCKED_PORT])
+                rules.append(rule | proxy | {'outbound': 'wg'})
+                guarded[proto].append(rule | direct[proto] | {'override_address': witness})
+                continue
             # Same on-link destination and loopback witness for both images.
             # Missing process attribution must hit reject, never a fallback.
             if split_processes((source, target), owner_lab):
                 rules.append(dict(rule, process_name=['pythonw.exe'], outbound='direct', override_address=witness))
                 rule['process_name'] = ['python.exe']
             rules.append(rule)
+    if selected:
+        rules.extend(guarded['tcp'])
+        rules.extend(guarded['udp'])
     return {
         'log': {'disabled': True},
         'inbounds': [inbound],
@@ -272,18 +313,40 @@ def check_host(*, owner_lab=False):
             and not sibling.samefile(image), 'Process split requires distinct python.exe and pythonw.exe')
 
 
-def exercise(core, directory, before, *, owner_lab=False):
+def blocked_tcp(index, link, origin):
+    # The same selected image and witness must work on TEST_PORT immediately
+    # afterwards. A timeout, routing failure or unexpected accept is not proof.
+    local, target = link
+    ipv6 = ':' in local
+    with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_STREAM) as client:
+        client.settimeout(wg.TIMEOUT)
+        client.setsockopt(socket.IPPROTO_IPV6 if ipv6 else socket.IPPROTO_IP, 31,
+                          struct.pack('=I' if ipv6 else '!I', index))
+        client.bind((local, 0))
+        try:
+            client.connect((target, BLOCKED_PORT))
+        except (ConnectionRefusedError, ConnectionResetError):
+            require(not select.select([origin], [], [], 0)[0], 'Blocked TCP reached the origin')
+            return
+        raise RuntimeError('Selected application bypassed the port block')
+
+
+def exercise(core, directory, before, *, owner_lab=False, selected=False):
     with wg.fixture(core, directory, wg.LOCAL, loopback=True) as lab:
         runtime.wait_wireguard_peer(lab)
         require(runtime.snapshot() == before, 'Userspace peer changed the network')
         ports = [[s.getsockname()[1] for s in pair] for pair in lab.origins]
-        settings = config(lab.front.getsockname(), lab.keys, ports, owner_lab=owner_lab)
+        settings = config(lab.front.getsockname(), lab.keys, ports, owner_lab=owner_lab, selected=selected)
         with runtime.process([core, 'run', '-c', 'stdin'], directory, quiet=True, config=settings) as child:
             index = runtime.wait_for_adapter(child, before, dual=True)
             receipts = []
             for link, pair in zip(LINKS, lab.origins, strict=True):
                 for proto, origin in zip(('tcp', 'udp'), pair, strict=True):
+                    if selected and proto == 'tcp':
+                        blocked_tcp(index, link, origin)
                     receipts.append(exchange(core, child, lab, index, link, proto, origin, owner_lab=owner_lab))
+                    if selected and proto == 'tcp':
+                        receipts[-1]['rejected_port'] = BLOCKED_PORT
                     active = runtime.snapshot()
                     require(runtime.check_active(before, active, dual=True) == index and f'{index}|2|' in active['dns']
                             and child.poll() is None and lab.server.poll() is None and not lab.failed,
@@ -321,6 +384,11 @@ def run(*, owner_lab=False):
     try:
         with tempfile.TemporaryDirectory(dir=temp) as private:
             receipts = exercise(core, Path(private), before, owner_lab=owner_lab)
+            if owner_lab:
+                runtime.wait_for_baseline(before)
+                check_host(owner_lab=True)
+                require(hashlib.sha256(core.read_bytes()).hexdigest() == digest, 'Core changed between runs')
+                selected = exercise(core, Path(private), before, owner_lab=True, selected=True)
     finally:
         try:
             runtime.wait_for_baseline(before)
@@ -330,6 +398,8 @@ def run(*, owner_lab=False):
               'attempt': os.environ['GITHUB_RUN_ATTEMPT'], 'core_sha256': digest,
               'scope': f'{scope}, gVisor Wintun on-link only, loopback WireGuard relay, no velumd',
               'flows': receipts, 'baseline_restored': True}
+    if owner_lab:
+        result['selected_flows'] = selected
     with (temp / f'{folder}.json').open('x', encoding='utf-8') as output:
         json.dump(result, output, indent=2)
     print(json.dumps(result))
