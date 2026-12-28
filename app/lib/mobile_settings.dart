@@ -62,6 +62,20 @@ class MobileSettings extends StatelessWidget {
     }
   }
 
+  Widget badge(BuildContext context, String icon, {bool enabled = true}) {
+    final colors = Theme.of(context).colorScheme;
+    final tint = enabled ? colors.primary : Theme.of(context).disabledColor;
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: tint.withValues(alpha: .12),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ArenaGlyph(icon, size: 20, color: tint),
+    );
+  }
+
   Widget appearance(
     BuildContext context,
     String title,
@@ -69,9 +83,16 @@ class MobileSettings extends StatelessWidget {
     List<(String, String)> options,
   ) {
     final selected = client.settings[key];
+    final icon = switch (key) {
+      'theme' => 'Monitor',
+      'themeId' => 'Palette',
+      _ => 'Grid',
+    };
+    final value = options.firstWhere((item) => item.$1 == selected).$2;
     return ListTile(
+      leading: badge(context, icon),
       title: Text(title),
-      subtitle: Text(options.firstWhere((item) => item.$1 == selected).$2),
+      subtitle: Text(value, textAlign: TextAlign.end),
       trailing: const ArenaGlyph('ChevronRight', size: 20),
       onTap: () async {
         final next = await showDialog<String>(
@@ -102,27 +123,20 @@ class MobileSettings extends StatelessWidget {
         .split(RegExp(r'[,\n]'))
         .where((entry) => entry.trim().isNotEmpty)
         .length;
-    Widget section(String icon, String title, List<Widget> items) => Column(
+    Widget section(String title, List<Widget> items) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(6, 8, 6, 10),
-          child: Row(
-            children: [
-              ArenaGlyph(icon, size: 19, color: theme.colorScheme.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Semantics(
-                  header: true,
-                  child: Text(
-                    title,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+          child: Semantics(
+            header: true,
+            child: Text(
+              title,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: theme.colorScheme.primary,
+                fontWeight: FontWeight.bold,
               ),
-            ],
+            ),
           ),
         ),
         MobileCard(
@@ -140,23 +154,15 @@ class MobileSettings extends StatelessWidget {
     );
     final connection = Column(
       children: [
-        section('Power', 'Подключение', [
-          SwitchListTile(
-            title: const Text('Подключаться при запуске'),
-            subtitle: client.androidVpn
-                ? const Text(
-                    'При запуске Velum попробует подключиться к выбранному '
-                    'серверу, если VPN выключен. При возврате из фона '
-                    'приложение только обновит статус VPN. '
-                    'Блокировку без VPN включает Android.',
-                  )
-                : null,
-            value: client.settings['autoConnect'] == true,
-            onChanged: (value) => save(context, 'autoConnect', value),
-          ),
+        section('Маршрутизация VPN', [
           MobileRouting(client: client),
           if (client.androidVpn)
             ListTile(
+              leading: badge(
+                context,
+                'AppWindow',
+                enabled: !client.running && !client.profileSelectionLocked,
+              ),
               title: const Text('Приложения VPN'),
               enabled: !client.running && !client.profileSelectionLocked,
               subtitle: Text(
@@ -181,8 +187,25 @@ class MobileSettings extends StatelessWidget {
                 }
               },
             ),
+        ]),
+        section('Подключение', [
+          SwitchListTile(
+            secondary: badge(context, 'Power'),
+            title: const Text('Подключаться при запуске'),
+            subtitle: client.androidVpn
+                ? const Text(
+                    'Если VPN выключен, Velum попробует подключиться '
+                    'к выбранному серверу. '
+                    'При возврате из фона обновится только статус. '
+                    'Блокировку без VPN включает Android.',
+                  )
+                : null,
+            value: client.settings['autoConnect'] == true,
+            onChanged: (value) => save(context, 'autoConnect', value),
+          ),
           if (client.androidVpn)
             ListTile(
+              leading: badge(context, 'Activity'),
               title: const Text('Диагностика соединения'),
               subtitle: const Text('Состояние VPN и счётчики трафика'),
               trailing: const ArenaGlyph('ChevronRight', size: 20),
@@ -199,18 +222,20 @@ class MobileSettings extends StatelessWidget {
     );
     final other = Column(
       children: [
-        section('Network', 'Сеть', [
+        section('Сеть', [
           SwitchListTile(
+            secondary: badge(context, 'Globe'),
             title: const Text('IPv6'),
             value: client.settings['ipv6'] == true,
             onChanged: (value) => save(context, 'ipv6', value),
           ),
-          for (final (key, title) in [
-            ('dns', 'Сервер DNS'),
-            ('mtu', 'MTU'),
-            ('exclusions', 'Напрямую без VPN'),
+          for (final (key, title, icon) in [
+            ('dns', 'Сервер DNS', 'Server'),
+            ('mtu', 'MTU', 'ArrowDownUp'),
+            ('exclusions', 'Напрямую без VPN', 'GitBranch'),
           ])
             ListTile(
+              leading: badge(context, icon),
               title: Text(title),
               subtitle: Text(
                 key == 'exclusions'
@@ -234,7 +259,7 @@ class MobileSettings extends StatelessWidget {
             ),
           ),
         ),
-        section('Palette', 'Оформление', [
+        section('Оформление', [
           appearance(context, 'Режим темы', 'theme', const [
             ('system', 'Системная'),
             ('dark', 'Тёмная'),
