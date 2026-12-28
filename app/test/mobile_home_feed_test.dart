@@ -9,6 +9,7 @@ import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
 import 'package:velum/route_profiles.dart';
 import 'package:velum/route_rules.dart';
+import 'package:velum/xray_subscription.dart' show subscriptionTransportDigest;
 
 class _Client extends VelumClient {
   _Client({int first = 193, int second = 0})
@@ -67,6 +68,57 @@ class _Client extends VelumClient {
   }
 }
 
+// The list becomes visible underneath the import result on compact Android
+// devices. Exercise the real home scaffold, including its bottom navigation.
+class _AddingClient extends _Client {
+  _AddingClient(this.partial) : super(first: 0);
+  final bool partial;
+  @override
+  String discoveryMessage(Subscription source) => partial
+      ? 'Список Xray не принят. Подписка вернула HTTP 503.'
+      : 'Найден и сохранён расширенный список Xray.';
+
+  @override
+  Future<void> importText(
+    String text, {
+    String? title,
+    String? userAgent,
+    bool? fullXray,
+    bool resetSourceFormat = false,
+  }) async {
+    final id = 'sub-${stableId(text)}';
+    final count = partial ? 4 : 193;
+    lastImportSummary = 'Импортировано $count из $count. Пропущено дублей 0.';
+    for (var i = 0; i < count; i++) {
+      profiles.add(
+        parseProfile(
+          'vless://11111111-1111-4111-8111-111111111111@192.0.2.1:443?security=tls&type=tcp&sni=front$i.invalid#Node$i',
+          subscriptionId: id,
+        ),
+      );
+    }
+    subscriptions.add(
+      Subscription(
+        id: id,
+        title: 'VelumLab',
+        url: text,
+        fullXray: !partial,
+        lastUpdated: DateTime.utc(2026, 1, 1),
+        importFormat: partial
+            ? SubscriptionFormat.encodedLinks
+            : SubscriptionFormat.xray,
+        importSummary: lastImportSummary,
+        autoTransports: {
+          if (!partial)
+            for (final p in profiles.take(191))
+              subscriptionTransportDigest(p.providerUri),
+        },
+      ),
+    );
+    notifyListeners();
+  }
+}
+
 void main() {
   setUpAll(() async {
     for (final (family, fonts) in [
@@ -118,6 +170,51 @@ void main() {
     expect(target.hitTestable(), findsOneWidget);
     await t.tap(target);
     await t.pumpAndSettle();
+  }
+
+  for (final partial in [true, false]) {
+    testWidgets(
+      'Android import shows ${partial ? "a retry" : "the server picker"} above navigation',
+      (t) async {
+        final client = _AddingClient(partial);
+        await mount(t, client, size: const Size(360, 640));
+        t.view.padding = const FakeViewPadding(top: 24, bottom: 48);
+        await t.pumpAndSettle();
+        await tap(t, find.byTooltip('Добавить сервер или подписку'));
+        await t.enterText(
+          find.byKey(const ValueKey('arena-import-input')),
+          'https://feed.invalid/list',
+        );
+        await t.pumpAndSettle();
+        await tap(t, find.text('Добавить провайдера'));
+        final message = client.discoveryMessage(client.subscriptions.single);
+        expect(find.textContaining(message), findsOneWidget);
+        expect(
+          find.bySemanticsLabel(RegExp(RegExp.escape(message))),
+          findsOneWidget,
+        );
+        expect(power, findsOneWidget);
+        expect(selected, findsOneWidget);
+        expect(selected.hitTestable(), findsOneWidget);
+        expect(
+          t.getRect(selected).bottom,
+          lessThanOrEqualTo(t.getRect(find.byType(SnackBar)).top),
+        );
+        if (partial) {
+          expect(
+            find.text('Проверить полный список').hitTestable(),
+            findsOneWidget,
+          );
+          await t.tap(find.text('Проверить полный список'));
+          await t.pumpAndSettle();
+          expect(find.text('Проверить ответ'), findsOneWidget);
+        } else {
+          await t.tap(selected);
+          await t.pumpAndSettle();
+          expect(find.text('Выбор сервера'), findsOneWidget);
+        }
+      },
+    );
   }
 
   testWidgets('Home renders just the visible start of a full 193-server feed', (
