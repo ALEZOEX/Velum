@@ -143,6 +143,79 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets(
+    'Android routes are requested only on tap and stay out of copies',
+    (t) async {
+      final calls = <String>[];
+      final android = VelumClient.android(
+        directory: Directory('unused'),
+        request: (method, body) async {
+          calls.add(method);
+          return {
+            'entries': [
+              {'count': 2, 'host': 'private.invalid'},
+            ],
+          };
+        },
+      )..state = 'running';
+      addTearDown(android.dispose);
+      await t.pumpWidget(MaterialApp(home: MobileDiagnostics(client: android)));
+      expect(calls, isEmpty);
+      await tap(t, 'Активные маршруты');
+      expect(calls, ['routes']);
+      expect(find.text('Путь не определён · 2'), findsOneWidget);
+      expect(find.textContaining('private.invalid'), findsNothing);
+      expect(copies, isEmpty);
+      await tap(t, 'Закрыть');
+      await tap(t, 'Скопировать сводку');
+      expect(copies, [
+        'Туннель запущен\nДоступ в интернет не проверен\nСчётчик · нет данных',
+      ]);
+      android
+        ..state = 'reconnecting'
+        ..notifyListeners();
+      await t.pumpAndSettle();
+      expect(find.text('Активные маршруты'), findsNothing);
+      expect(calls, ['routes']);
+    },
+  );
+
+  testWidgets('A retained tunnel still explains rejected Android settings', (
+    t,
+  ) async {
+    client
+      ..state = 'running'
+      ..message = 'Для WireGuard выберите «Все приложения» в настройках VPN.';
+    await t.pumpWidget(MaterialApp(home: MobileDiagnostics(client: client)));
+    expect(find.text('Туннель запущен'), findsOneWidget);
+    expect(
+      find.textContaining('Чтобы сохранить выбор приложений'),
+      findsOneWidget,
+    );
+    client
+      ..message =
+          'Не удалось подключить WireGuard. Проверьте профиль и настройки VPN.'
+      ..notifyListeners();
+    await t.pump();
+    expect(
+      find.textContaining('Чтобы сохранить выбор приложений'),
+      findsNothing,
+    );
+    client
+      ..message =
+          'Для изменения MTU, IPv6 или приложений сначала отключите VPN.'
+      ..notifyListeners();
+    await t.pump();
+    expect(
+      find.textContaining('Настройки туннеля не применены'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('отключите VPN и подключитесь снова'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('Network and app policy recovery need different next steps', (
     t,
   ) async {
