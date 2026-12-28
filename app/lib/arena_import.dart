@@ -20,6 +20,13 @@ import 'subscription_agent.dart';
 import 'subscription_review_dialog.dart';
 import 'wireguard.dart';
 
+/// Return a closer scoped to this result, so a stale action cannot dismiss
+/// another import that arrived later.
+typedef ShowImportReceipt = VoidCallback Function(
+  Widget body,
+  Duration duration,
+);
+
 Future<bool?> showArenaImport(
   BuildContext context,
   VelumClient client, {
@@ -27,6 +34,7 @@ Future<bool?> showArenaImport(
   bool paste = false,
   bool camera = false,
   ValueChanged<String>? onOpenSource,
+  ShowImportReceipt? onReceipt,
 }) => showDialog<bool>(
   context: context,
   barrierColor: Colors.black.withValues(alpha: .75),
@@ -37,6 +45,7 @@ Future<bool?> showArenaImport(
       paste: paste,
       camera: camera,
       onOpenSource: onOpenSource,
+      onReceipt: onReceipt,
     );
     return client.androidVpn ? mobilePrivateScreen(dialog) : dialog;
   },
@@ -50,12 +59,14 @@ class ArenaImport extends StatefulWidget {
     this.paste = false,
     this.camera = false,
     this.onOpenSource,
+    this.onReceipt,
   }) : assert(!paste || !camera);
   final VelumClient client;
   final bool scan;
   final bool paste;
   final bool camera;
   final ValueChanged<String>? onOpenSource;
+  final ShowImportReceipt? onReceipt;
   @override
   State<ArenaImport> createState() => _ArenaImportState();
 }
@@ -414,8 +425,7 @@ class _ArenaImportState extends State<ArenaImport> {
       final summary = widget.client.lastImportSummary;
       final client = widget.client;
       final nav = Navigator.of(context);
-      final subId =
-          client.supportsSubscriptionRouting && remote
+      final subId = client.supportsSubscriptionRouting && remote
           ? 'sub-${stableId(unwrapImport(submitted))}'
           : null;
       final sub = subId == null
@@ -423,7 +433,12 @@ class _ArenaImportState extends State<ArenaImport> {
           : client.subscriptions.where((s) => s.id == subId).firstOrNull;
       final closing = mobile ? ModalRoute.of(context) : null;
       final messenger = ScaffoldMessenger.of(context);
-      SnackBar? notice;
+      final receipt = mobile ? widget.onReceipt : null;
+      VoidCallback dismiss = () => messenger.hideCurrentSnackBar();
+      Widget? notice;
+      var timeout = const Duration(seconds: 4);
+      var detailed = false;
+      var partial = false;
       if ((mobile || remote) && summary.isNotEmpty) {
         final discovery = mobile && sub != null
             ? client.discoveryMessage(sub)
@@ -440,8 +455,14 @@ class _ArenaImportState extends State<ArenaImport> {
             : null;
         Widget feedback = Text(summary);
         if (sub != null && (discovery != null || open != null)) {
+          detailed = true;
+          partial = discovery != null && !sub.fullXray;
+          timeout = Duration(seconds: partial ? 18 : 10);
+          final colors = Theme.of(context).colorScheme;
           final button = TextButton.styleFrom(
-            foregroundColor: Theme.of(context).colorScheme.onInverseSurface,
+            foregroundColor: receipt == null
+                ? colors.onInverseSurface
+                : colors.primary,
             minimumSize: const Size.square(48),
           );
           feedback = ConstrainedBox(
@@ -464,17 +485,14 @@ class _ArenaImportState extends State<ArenaImport> {
                     Text(summary)
                   else
                     // Expose the result and its reason as one announcement.
-                    Text([
-                      ?safeImportCounts(sub),
-                      discovery,
-                    ].join('\n')),
+                    Text([?safeImportCounts(sub), discovery].join('\n')),
                   if (discovery != null && !sub.fullXray)
                     TextButton(
                       style: button,
                       onPressed: () {
                         if (!nav.mounted || nav.overlay == null) return;
                         if (!messenger.mounted) return;
-                        messenger.hideCurrentSnackBar();
+                        dismiss();
                         final updating = client.updatingSubscriptions.contains(
                           sub.id,
                         );
@@ -507,7 +525,7 @@ class _ArenaImportState extends State<ArenaImport> {
                       style: button,
                       onPressed: () {
                         if (!messenger.mounted) return;
-                        messenger.hideCurrentSnackBar();
+                        dismiss();
                         open(sub.id);
                       },
                       child: const Text('Открыть серверы подписки'),
@@ -517,16 +535,7 @@ class _ArenaImportState extends State<ArenaImport> {
             ),
           );
         }
-        // A partial import requires reading both the counts and the reason
-        // before deciding whether to compare. Let the user dismiss it early.
-        final partial = discovery != null && sub != null && !sub.fullXray;
-        notice = SnackBar(
-          content: feedback,
-          showCloseIcon: partial,
-          duration: Duration(
-            seconds: partial ? 18 : (discovery == null && open == null ? 4 : 10),
-          ),
-        );
+        notice = feedback;
       }
       nav.pop();
       // Announce the result only once Android can see the underlying screen.
@@ -534,9 +543,18 @@ class _ArenaImportState extends State<ArenaImport> {
       if (closing != null) await closing.completed;
       if (!nav.mounted || !messenger.mounted) return;
       if (notice != null) {
-        messenger
-          ..hideCurrentSnackBar()
-          ..showSnackBar(notice);
+        messenger.hideCurrentSnackBar();
+        if (detailed && receipt != null) {
+          dismiss = receipt(notice, timeout);
+        } else {
+          messenger.showSnackBar(
+            SnackBar(
+              content: notice,
+              showCloseIcon: partial,
+              duration: timeout,
+            ),
+          );
+        }
       }
       if (sub != null &&
           sub.suggestedRouting != null &&

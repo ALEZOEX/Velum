@@ -185,6 +185,8 @@ class _HomeState extends State<_Home> {
   ];
 
   int page = 0;
+  Widget? _receipt;
+  Timer? _receiptTimer;
   final homeFeed = ScrollController(keepScrollOffset: false);
   PageStorageBucket serverView = PageStorageBucket();
   String? serverSource;
@@ -235,13 +237,35 @@ class _HomeState extends State<_Home> {
 
   @override
   void dispose() {
+    _receiptTimer?.cancel();
     homeFeed.dispose();
     updateLifecycle?.dispose();
     updates?.dispose();
     super.dispose();
   }
 
+  // Keep the result in the page layout. Reading the accessibility tree or
+  // updating the list must not detach the retry button from its explanation.
+  VoidCallback showReceipt(Widget body, Duration duration) {
+    if (!mounted) return () {};
+    dismissReceipt();
+    setState(() => _receipt = body);
+    void close() {
+      if (mounted && identical(_receipt, body)) dismissReceipt();
+    }
+
+    _receiptTimer = Timer(duration, close);
+    return close;
+  }
+
+  void dismissReceipt() {
+    _receiptTimer?.cancel();
+    _receiptTimer = null;
+    if (_receipt != null) setState(() => _receipt = null);
+  }
+
   void goTo(int index) {
+    dismissReceipt();
     FocusScope.of(context).unfocus();
     if (page == 0 && index == 0 && homeFeed.hasClients) {
       homeFeed.jumpTo(0);
@@ -262,6 +286,7 @@ class _HomeState extends State<_Home> {
 
   Future<void> openImport({bool paste = false, bool camera = false}) async {
     if (_importOpen || ModalRoute.isCurrentOf(context) != true) return;
+    dismissReceipt();
     _importOpen = true;
     try {
       await _showImport(paste: paste, camera: camera);
@@ -276,6 +301,7 @@ class _HomeState extends State<_Home> {
       client,
       paste: paste,
       camera: camera,
+      onReceipt: showReceipt,
       onOpenSource: (id) {
         if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
         if (!client.subscriptions.any((s) => s.id == id)) {
@@ -425,7 +451,14 @@ class _HomeState extends State<_Home> {
             ? null
             : SafeArea(
                 top: false,
-                child: Center(heightFactor: 1, child: navigation(palette)),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_receipt case final receipt?)
+                      _ImportReceipt(body: receipt, onClose: dismissReceipt),
+                    Center(heightFactor: 1, child: navigation(palette)),
+                  ],
+                ),
               ),
         body: Stack(
           children: [
@@ -462,6 +495,56 @@ class _HomeState extends State<_Home> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ImportReceipt extends StatelessWidget {
+  const _ImportReceipt({required this.body, required this.onClose});
+
+  final Widget body;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final height = MediaQuery.sizeOf(context).height;
+    return Semantics(
+      key: const ValueKey('mobile-import-receipt'),
+      container: true,
+      liveRegion: true,
+      onDismiss: onClose,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: 480, maxHeight: height * .35),
+          child: Material(
+            color: theme.colorScheme.surfaceContainerHigh,
+            textStyle: theme.textTheme.bodyMedium,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: body),
+                  IconButton(
+                    tooltip: 'Скрыть результат импорта',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                    ),
+                    onPressed: onClose,
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -1002,9 +1085,7 @@ class _ConnectionState extends State<_Connection> {
                   selectedTile: liftSelection ? null : selectedTile,
                   toolbar: actions,
                   commands: commands,
-                  footer: Column(
-                    children: [if (!split) routing, ...telemetry],
-                  ),
+                  footer: Column(children: [if (!split) routing, ...telemetry]),
                   onChoose: busy || client.profileSelectionLocked
                       ? null
                       : choose,

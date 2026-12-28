@@ -144,7 +144,8 @@ void main() {
       await tap(t, find.text('Добавить провайдера'));
       expect(t.widget<DropdownButton<String>>(source).value, 'n');
       expect(find.textContaining('private-source-key'), findsNothing);
-      final feedback = find.byType(SnackBar);
+      final feedback = find.byKey(const ValueKey('mobile-import-receipt'));
+      expect(feedback, findsOneWidget);
       expect(
         find.descendant(of: feedback, matching: find.text('№2 Север')),
         findsOneWidget,
@@ -152,6 +153,7 @@ void main() {
       final open = find.widgetWithText(TextButton, 'Открыть серверы подписки');
       expect(t.getSize(open).height, greaterThanOrEqualTo(48));
       await tap(t, open);
+      expect(feedback, findsNothing);
       expect(
         t.widget<DropdownButton<String>>(source).value,
         client.subscriptions.last.id,
