@@ -48,6 +48,9 @@ def home_screen(selected=None):
             name = f'North{selected:03}'
             if any(labels.count(label) != 1 for label in (name, 'VPN выключен', 'Подключить VPN')):
                 continue
+            power = nodes[labels.index('Подключить VPN')]
+            if power.get('enabled') != 'true' or power.get('clickable') != 'true':
+                continue
             card = nodes[labels.index(name)]
             if f'SNI · front{selected}.invalid' not in SUB['label_lines'](card):
                 continue
@@ -59,10 +62,11 @@ def home_selection():
     initial = home_screen(193)
     visible = {LAB['label'](node) for node in initial}
     # Allow for taller screens. Both odd-numbered rows are North in the fixture.
-    number = 13 if '№7 · North007' in visible else 7
+    number = next((index for index in range(7, 194, 2)
+                   if f'№{index} · North{index:03}' not in visible), None)
+    require(number is not None, 'Expected an off-screen home profile')
     name = f'North{number:03}'
     target = f'№{number} · {name}'
-    require(target not in visible, 'Expected an off-screen home profile')
     previous = None
     swipes = 0
     for attempt in range(16):
@@ -85,10 +89,11 @@ def home_selection():
             if y < bottom - pad:
                 # A fling can still be settling. Confirm the same position in
                 # a fresh dump and never retry the tap, even on timeout.
-                if previous == (x, y):
+                position = (views[0].get('bounds'), row.get('bounds'))
+                if previous == position:
                     tap(row)
                     break
-                previous = (x, y)
+                previous = position
                 continue
         previous = None
         require(swipes < 6, 'Home profile did not scroll into view')
