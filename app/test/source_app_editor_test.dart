@@ -127,7 +127,7 @@ void main() {
           final chip = find.widgetWithText(ChoiceChip, mode);
           expect(tester.widget<ChoiceChip>(chip).onSelected, isNull);
         }
-        client.status['linuxTunUdpLease'] = true;
+        client.status['linuxTunUdpLeaseVersion'] = 2;
         client.update();
         await tester.pumpAndSettle();
         for (final mode in ['Напрямую', 'Выбранные']) {

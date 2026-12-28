@@ -333,8 +333,13 @@ class VelumClient extends ChangeNotifier {
   bool get _linuxDesktop =>
       Platform.isLinux && !androidVpn && !usesWindowsService;
 
+  static bool _supportsLinuxTunUdpLease(Map<String, dynamic> data) {
+    final version = data['linuxTunUdpLeaseVersion'];
+    return version is int && version == 2;
+  }
+
   bool get needsLinuxTunUdpUpdate =>
-      _linuxDesktop && status['linuxTunUdpLease'] != true;
+      _linuxDesktop && !_supportsLinuxTunUdpLease(status);
 
   void _requireSourceAppSupport(SourceAppPolicy apps) {
     if (androidVpn ||
@@ -3551,7 +3556,7 @@ class VelumClient extends ChangeNotifier {
         }
         if (path == 'connect' &&
             body?['requireLinuxTunUdpLease'] == true &&
-            data['linuxTunUdpLease'] != true &&
+            !_supportsLinuxTunUdpLease(data) &&
             data['state'] is String) {
           throw const FormatException(linuxTunUdpLeaseNotice);
         }
@@ -4152,7 +4157,7 @@ class VelumClient extends ChangeNotifier {
               : {},
         );
         if (revision != _connectionRevision) return;
-        if (requireLease && data['linuxTunUdpLease'] != true) {
+        if (requireLease && !_supportsLinuxTunUdpLease(data)) {
           throw const FormatException(linuxTunUdpLeaseNotice);
         }
         // A request can start while the replacement command is in flight.
@@ -4286,7 +4291,12 @@ class VelumClient extends ChangeNotifier {
     return {
       'uri': profile.uri,
       // The service answering /connect may have restarted after /status.
-      if (requireLinuxTunUdpLease) 'requireLinuxTunUdpLease': true,
+      // Older strict decoders reject the version field even after a stale
+      // successful status check.
+      if (requireLinuxTunUdpLease) ...{
+        'requireLinuxTunUdpLease': true,
+        'requireLinuxTunUdpLeaseVersion': 2,
+      },
       if (requireProcessRouteGuard) 'requireProcessRouteGuard': true,
       if (supportsSubscriptionRouting && (!androidVpn || !profile.wireGuard))
         'profileSource': _sourceMarker(profile.subscriptionId),

@@ -14,14 +14,14 @@ void main() {
   late VelumClient client;
   final calls = <String>[];
   final connects = <Map<String, dynamic>>[];
-  bool? lease;
+  Object? lease;
   late bool downgrade;
 
   setUp(() async {
     final dir = await Directory.systemTemp.createTemp('velum-udp-lease');
     calls.clear();
     connects.clear();
-    lease = true;
+    lease = 2;
     downgrade = false;
     client = VelumClient(
       directory: dir,
@@ -41,7 +41,8 @@ void main() {
           'state': 'running',
           'mode': 'tun',
           'activeProfile': _current.fingerprint,
-          'linuxTunUdpLease': ?lease,
+          'linuxTunUdpLease': true,
+          'linuxTunUdpLeaseVersion': ?lease,
           if (downgrade && method == 'connect')
             'error': 'Некорректное тело запроса',
         };
@@ -82,9 +83,23 @@ void main() {
       expect(await client.switchRoutingProfile(_policy.name), isTrue);
       expect(calls, ['status', 'connect']);
       expect(connects.single['requireLinuxTunUdpLease'], isTrue);
+      expect(connects.single['requireLinuxTunUdpLeaseVersion'], 2);
       expect(connects.single['settings']['rules'], [_process]);
     },
   );
+
+  for (final invalid in <Object?>[null, true, '2', 2.0, 0, 3]) {
+    test('rejects lease ${invalid.runtimeType} $invalid', () async {
+      client.settings.addAll({
+        'routeMode': 'rules',
+        'rules': [_process],
+      });
+      lease = invalid;
+      await client.activateProfile(1);
+      expect(calls, ['status']);
+      expectPreserved();
+    });
+  }
 
   for (final stale in [false, true]) {
     test(
@@ -94,12 +109,16 @@ void main() {
           'routeMode': 'rules',
           'rules': [_process],
         });
-        lease = stale;
+        lease = stale ? 2 : 1;
         downgrade = stale;
         await client.activateProfile(1);
         expect(calls, ['status', if (stale) 'connect']);
         if (stale) {
           expect(connects.single['requireLinuxTunUdpLease'], isTrue);
+          expect(
+            connects.single['requireLinuxTunUdpLeaseVersion'],
+            2,
+          );
           expect(connects.single, isNot(contains('requireProcessRouteGuard')));
         }
         expectPreserved();
@@ -125,6 +144,7 @@ void main() {
     expect(calls, ['connect', 'connect', 'connect']);
     for (final body in connects) {
       expect(body, isNot(contains('requireLinuxTunUdpLease')));
+      expect(body, isNot(contains('requireLinuxTunUdpLeaseVersion')));
     }
   });
 }

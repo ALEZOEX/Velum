@@ -70,6 +70,20 @@ func (required *processGuardRequirement) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// A distinct field also makes older strict JSON decoders reject a v2
+// connect if the daemon changed after the client's status check.
+type udpLeaseVersion uint8
+
+const linuxTunUDPLeaseVersion udpLeaseVersion = 2
+
+func (version *udpLeaseVersion) UnmarshalJSON(data []byte) error {
+	if *version != 0 || string(data) != "2" {
+		return errors.New("Некорректная версия защиты UDP")
+	}
+	*version = linuxTunUDPLeaseVersion
+	return nil
+}
+
 type ConnectRequest struct {
 	resolvedServer           netip.Addr
 	endpoint                 *endpointPin
@@ -81,6 +95,8 @@ type ConnectRequest struct {
 	Settings                 ConnectionSettings      `json:"settings,omitempty"`
 	RequireProcessRouteGuard processGuardRequirement `json:"requireProcessRouteGuard,omitempty"`
 	RequireLinuxTunUDPLease  processGuardRequirement `json:"requireLinuxTunUdpLease,omitempty"`
+
+	RequireLinuxTunUDPLeaseVersion udpLeaseVersion `json:"requireLinuxTunUdpLeaseVersion,omitempty"`
 }
 
 // ruleDigest identifies the ordered client rules for status reconciliation.
@@ -266,7 +282,7 @@ func hasLinuxTunUDPLease(info *buildinfo.BuildInfo) bool {
 	for _, dep := range info.Deps {
 		if dep.Path == "github.com/sagernet/sing" {
 			return dep.Version == "v0.7.13" && dep.Replace != nil &&
-				dep.Replace.Path == "./velum-sing" && dep.Replace.Version == "(devel)"
+				dep.Replace.Path == "./velum-sing-udp2" && dep.Replace.Version == "(devel)"
 		}
 	}
 	return false
@@ -285,7 +301,7 @@ func (s *service) validateProcessRouteGuard(req ConnectRequest) error {
 		return nil
 	}
 	// Older clients omit the requirement even when routing by process.
-	if bool(req.RequireLinuxTunUDPLease) || (linuxTun && req.Settings.RouteMode == "rules" &&
+	if bool(req.RequireLinuxTunUDPLease) || req.RequireLinuxTunUDPLeaseVersion != 0 || (linuxTun && req.Settings.RouteMode == "rules" &&
 		slices.ContainsFunc(req.Settings.Rules, func(r RouteRule) bool { return r.Type == "process" })) {
 		return errors.New("Для правил процессов в Linux TUN нужна защита UDP. Обновите службу Velum и ядро sing-box")
 	}
@@ -1129,11 +1145,16 @@ func (s *service) statusView() map[string]any {
 	// A stopped core may still have a target for /v1/reconnect, even
 	// when automatic retries are disabled. An explicit stop forgets it.
 	pending := s.starting || state != "running" && s.desired != nil
+	var leaseVersion udpLeaseVersion
+	if s.supportsLinuxTunUDPLease() {
+		leaseVersion = linuxTunUDPLeaseVersion
+	}
 	return map[string]any{
 		// Capabilities apply to a future TUN session, even while stopped.
-		"processRouteGuard":      s.processRouteGuard(runtime.GOOS),
-		"linuxTunUdpLease":       s.supportsLinuxTunUDPLease(),
-		"profileSourceSupported": true, "activeSource": s.activeSource,
+		"processRouteGuard":       s.processRouteGuard(runtime.GOOS),
+		"linuxTunUdpLease":        leaseVersion != 0,
+		"linuxTunUdpLeaseVersion": leaseVersion,
+		"profileSourceSupported":  true, "activeSource": s.activeSource,
 		"activeRuleDigest": ruleDigest, "connectionPending": pending,
 		"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode,
 		"proxy": fmt.Sprintf("127.0.0.1:%d", port), "connectedAt": at, "uptimeSeconds": uptime,

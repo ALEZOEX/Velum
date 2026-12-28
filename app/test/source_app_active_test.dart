@@ -74,7 +74,7 @@ void main() {
         'profileSourceSupported': true,
         'connectionPending': false,
         'processRouteGuard': true,
-        'linuxTunUdpLease': true,
+        'linuxTunUdpLeaseVersion': 2,
         'activeProfile': _server.fingerprint,
         'activeSource': 'ca978112ca1bbdca',
         'activeRuleDigest': subscriptionRuleDigest(
