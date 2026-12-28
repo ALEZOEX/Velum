@@ -9,6 +9,7 @@ import 'package:tray_manager/src/tray_listener.dart' as tm;
 import 'package:tray_manager/src/tray_manager.dart' as tm;
 
 import 'client.dart';
+import 'profile_title.dart';
 
 /// Abstract interface for Tray Manager operations to enable deterministic unit testing.
 abstract class TrayManagerAdapter {
@@ -245,7 +246,7 @@ class VelumTrayService with tm.TrayListener {
       id: p.id,
       subscriptionId: p.subscriptionId,
       uri: p.uri,
-      name: p.name,
+      name: safeProfileTitle(p),
     );
   }
 
@@ -275,18 +276,26 @@ class VelumTrayService with tm.TrayListener {
 
   /// Initializes the tray icon, listeners, and window close-interception settings.
   Future<void> initialize() async {
-    if (_disposed || _initialized) return;
-    _initialized = true;
-    windowAdapter.setCloseRequestHandler(handleWindowClose);
-    client.addListener(_onClientChanged);
+    if (_disposed || _closed || _exiting) return;
+    if (_initialized && _trayRegistered) return updateTray();
+    if (!_initialized) {
+      windowAdapter.setCloseRequestHandler(handleWindowClose);
+      client.addListener(_onClientChanged);
+      _initialized = true;
+    }
     try {
       _traySupported = trayAdapter.isSupported;
     } catch (_) {
       _traySupported = false;
     }
     if (!_traySupported) return;
-    trayAdapter.addListener(this);
-    _trayRegistered = true;
+    try {
+      trayAdapter.addListener(this);
+      _trayRegistered = true;
+    } catch (_) {
+      _traySupported = false;
+      return;
+    }
     await updateTray(force: true);
   }
 
@@ -309,12 +318,13 @@ class VelumTrayService with tm.TrayListener {
     if (!force && _menuCurrent) return;
 
     final currentState = client.state;
-    _cachedState = _state;
-    _cachedFavorites = _favorites;
+    final state = _state;
+    final favorites = _favorites;
+    _cachedState = null;
     // Invalidate clicks from a previous native menu before any async work.
     _favoriteActions.clear();
     _toggleAction = null;
-    final menu = _buildMenu(_cachedFavorites);
+    final menu = _buildMenu(favorites);
 
     // 1. Set Status Icon
     final iconPath = _iconForState(currentState);
@@ -322,8 +332,7 @@ class VelumTrayService with tm.TrayListener {
       await trayAdapter.setIcon(iconPath);
       await trayAdapter.setToolTip('Velum — ${_statusLabel(currentState)}');
     } catch (_) {
-      // A transient Linux panel/bus failure must not disable future retries.
-      if (!watchTray) _traySupported = false;
+      if (_hiddenForTray) await _showBestEffort();
       return;
     }
     if (_exiting || _closed || _disposed) return;
@@ -331,14 +340,19 @@ class VelumTrayService with tm.TrayListener {
     // 2. Bind only the exact menu items passed to the native adapter.
     try {
       await trayAdapter.setContextMenu(menu);
+      if (_exiting || _closed || _disposed) return;
       _toggleAction = menu.getMenuItem('toggle');
-      for (final (slot, profile) in _cachedFavorites.indexed) {
+      for (final (slot, profile) in favorites.indexed) {
         final item = menu.getMenuItem('favorite-$slot');
         if (item != null && !item.disabled) {
           _favoriteActions[item] = profile.index;
         }
       }
-    } catch (_) {}
+      _cachedFavorites = favorites;
+      _cachedState = state;
+    } catch (_) {
+      if (_hiddenForTray) await _showBestEffort();
+    }
   }
 
   String _iconForState(String state) {
@@ -422,7 +436,9 @@ class VelumTrayService with tm.TrayListener {
         ? _profileLabel(shown)
         : active.isEmpty
         ? 'Не выбран'
-        : _safeLabel(active, 'Другой профиль');
+        : client.profiles.isEmpty
+        ? _safeLabel(active, 'Другой профиль')
+        : 'Другой профиль';
     final names = favorites.map(_profileLabel).toList();
     final action = running ? 'Переключиться на' : 'Выбрать';
     String favoriteLabel(int slot) {
@@ -434,7 +450,7 @@ class VelumTrayService with tm.TrayListener {
       return '$verb $name$suffix';
     }
 
-    final toggleLabel = running
+    final toggleLabel = running || client.connecting
         ? 'Отключиться'
         : client.pendingDesktopConnection
         ? 'Отменить подключение'
@@ -447,7 +463,11 @@ class VelumTrayService with tm.TrayListener {
           key: 'toggle',
           label: toggleLabel,
           disabled:
-              (!running && !hasProfiles && !client.pendingDesktopConnection) ||
+              (!running &&
+                  !client.connecting &&
+                  !hasProfiles &&
+                  !client.pendingDesktopConnection) ||
+              client.state == 'offline' ||
               client.busy,
         ),
         tm.MenuItem.separator(),
@@ -481,7 +501,7 @@ class VelumTrayService with tm.TrayListener {
 
   @override
   void onTrayIconMouseDown() {
-    unawaited(showWindow());
+    unawaited(_showBestEffort());
   }
 
   @override
@@ -501,7 +521,7 @@ class VelumTrayService with tm.TrayListener {
     }
     switch (menuItem.key) {
       case 'open':
-        unawaited(showWindow());
+        unawaited(_showBestEffort());
         break;
       case 'toggle':
         // A delayed press on “Cancel” must never start a connection after
@@ -667,6 +687,9 @@ class VelumTrayService with tm.TrayListener {
       return false;
     }
     try {
+      await _trayWork;
+      if (_cachedState == null) await updateTray();
+      if (_cachedState == null) return false;
       if (await trayAdapter.isAvailable()) return true;
       if (!watchTray) return false;
       // cnativeapi registers once at creation, not when a watcher reappears.
@@ -680,7 +703,8 @@ class VelumTrayService with tm.TrayListener {
       });
       _trayWork = work.catchError((Object _) {});
       await work;
-      return !_disposed &&
+      return _cachedState != null &&
+          !_disposed &&
           !_exiting &&
           !_closed &&
           _trayDestruction == null &&
@@ -761,7 +785,13 @@ class VelumTrayService with tm.TrayListener {
 
   Future<void> _destroyTrayOnce() => _trayDestruction ??= () async {
     await _trayWork;
-    if (_trayRegistered) await trayAdapter.destroy();
+    if (!_trayRegistered) return;
+    try {
+      await trayAdapter.destroy();
+    } catch (_) {
+      _trayDestruction = null;
+      rethrow;
+    }
   }();
 
   void dispose() {
@@ -773,7 +803,7 @@ class VelumTrayService with tm.TrayListener {
     if (_hiddenForTray) unawaited(_showBestEffort());
     windowAdapter.setCloseRequestHandler(null);
     client.removeListener(_onClientChanged);
-    trayAdapter.removeListener(this);
+    if (_trayRegistered) trayAdapter.removeListener(this);
     unawaited(_destroyTrayOnce().catchError((Object _) {}));
   }
 }
