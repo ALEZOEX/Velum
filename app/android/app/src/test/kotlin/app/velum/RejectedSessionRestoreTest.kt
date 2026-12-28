@@ -2,39 +2,59 @@ package app.velum
 
 import java.io.IOException
 
-// Compile alongside Recovery.kt in the same way as SessionStorageTest.kt.
+// Run with scripts/test-android-recovery.sh.
 fun main() {
-    val accepted = SessionRequest("old request", "old")
+    for (previous in listOf(null, "old request")) {
+        failedReplacementNeverRestoresDraft(previous, cleanupFails = false)
+        failedReplacementNeverRestoresDraft(previous, cleanupFails = true)
+    }
+}
+
+private fun failedReplacementNeverRestoresDraft(previous: String?, cleanupFails: Boolean) {
     val rejected = SessionRequest("new request", "new")
     val disk = object : SessionStorage {
         var unavailable = false
-        private var value: String? = accepted.body
+        var writes = 0
         var draft: String? = null
+        private var value = previous
 
         override fun read(): String? {
+            // Like LastSession, remove a stale draft before opening the accepted file.
+            discard()
             if (unavailable) throw IOException()
             return value
         }
 
         override fun stage(body: String): String? {
-            // The candidate write fails late. Any attempted rollback write
-            // would fail early. Reads recover only after the operation.
-            if (body == rejected.body) draft = body
+            writes++
+            // The first write fails after storing the bytes, the next fails
+            // before storing anything. Neither failure permits a rollback write.
+            if (writes == 1) draft = body
             unavailable = true
             throw IOException()
         }
 
         override fun publish() = error("failed draft was published")
-        override fun discard() { draft = null }
+        override fun discard() {
+            if (cleanupFails && unavailable && draft != null) throw IOException()
+            draft = null
+        }
         override fun clear() { value = null; discard() }
     }
 
-    val result = runCatching { rejected.persist(disk) { true } }
-    check(result.exceptionOrNull() is IOException)
-    check(disk.unavailable && disk.draft == null)
-    disk.unavailable = false
-    val restored = readRestoreRequest(disk::read, { true }, {})
-    check(restored == accepted.body) {
-        "A failed replacement became the next automatic restore request"
+    repeat(2) { attempt ->
+        val result = runCatching { rejected.persist(disk) { true } }
+        check(result.exceptionOrNull() is IOException)
+        check(disk.unavailable && disk.writes == attempt + 1)
+        val retainedDraft = cleanupFails && attempt == 0
+        check(disk.draft == if (retainedDraft) rejected.body else null)
+
+        val failures = mutableListOf<String>()
+        fun restore() = readRestoreRequest(disk::read, { true }, { failures.add(it) })
+        check(restore() == null && failures.size == 1)
+        disk.unavailable = false
+        failures.clear()
+        check(restore() == previous) { "A failed replacement changed the automatic restore request" }
+        check(disk.draft == null && failures.size == if (previous == null) 1 else 0)
     }
 }
