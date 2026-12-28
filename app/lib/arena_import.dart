@@ -24,6 +24,8 @@ Future<bool?> showArenaImport(
   BuildContext context,
   VelumClient client, {
   bool scan = false,
+  bool paste = false,
+  bool camera = false,
   ValueChanged<String>? onOpenSource,
 }) => showDialog<bool>(
   context: context,
@@ -32,6 +34,8 @@ Future<bool?> showArenaImport(
     final dialog = ArenaImport(
       client: client,
       scan: scan,
+      paste: paste,
+      camera: camera,
       onOpenSource: onOpenSource,
     );
     return client.androidVpn ? mobilePrivateScreen(dialog) : dialog;
@@ -43,10 +47,14 @@ class ArenaImport extends StatefulWidget {
     super.key,
     required this.client,
     this.scan = false,
+    this.paste = false,
+    this.camera = false,
     this.onOpenSource,
-  });
+  }) : assert(!paste || !camera);
   final VelumClient client;
   final bool scan;
+  final bool paste;
+  final bool camera;
   final ValueChanged<String>? onOpenSource;
   @override
   State<ArenaImport> createState() => _ArenaImportState();
@@ -150,11 +158,17 @@ class _ArenaImportState extends State<ArenaImport> {
 
   bool busy = false;
   bool picking = false;
+  bool _readingClipboard = false;
   bool get mobile => widget.client.androidVpn;
   @override
   void initState() {
     super.initState();
-    if (widget.scan && !mobile) {
+    if (mobile && widget.paste != widget.camera) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || revision != 0) return;
+        unawaited(widget.camera ? pickProtected(camera: true) : _paste());
+      });
+    } else if (widget.scan && !mobile) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) pickProtected();
       });
@@ -167,6 +181,37 @@ class _ArenaImportState extends State<ArenaImport> {
     input.dispose();
     name.dispose();
     super.dispose();
+  }
+
+  Future<void> _paste() async {
+    final route = ModalRoute.of(context);
+    final ticket = revision;
+    bool current() =>
+        mounted &&
+        !busy &&
+        !picking &&
+        ticket == revision &&
+        route?.isCurrent == true;
+    if (_readingClipboard || !current()) return;
+    _readingClipboard = true;
+    String? value;
+    try {
+      value = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+    } catch (_) {
+      // Platform errors may contain the clipboard payload.
+    } finally {
+      _readingClipboard = false;
+    }
+    if (!current()) return;
+    if (value == null || (mobile && value.trim().isEmpty)) {
+      setState(() {
+        error = value == null
+            ? 'Не удалось прочитать буфер обмена.'
+            : 'В буфере обмена нет текста.';
+      });
+      return;
+    }
+    capture(value);
   }
 
   Future<bool> pickWireGuard() async {
@@ -757,10 +802,7 @@ class _ArenaImportState extends State<ArenaImport> {
                               ? null
                               : () async {
                                   if (item.$1 == 'ClipboardPaste') {
-                                    final data = await Clipboard.getData(
-                                      'text/plain',
-                                    );
-                                    if (mounted) capture(data?.text ?? '');
+                                    await _paste();
                                   } else if (item.$1 == 'ScanLine') {
                                     await pickProtected();
                                   } else {
