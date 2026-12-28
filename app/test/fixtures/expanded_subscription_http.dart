@@ -12,23 +12,38 @@ class ExpandedSubscriptionHttp extends SubscriptionHttp {
     this.calls, {
     this.title = true,
     this.url = subscriptionTestUrl,
+    this.originalRouting,
+    this.expandedRouting,
   }) : super(original);
 
   final String original, expanded, url;
   final List<String> calls;
   final bool title;
+  final String? originalRouting;
+  final String? expandedRouting;
 
   @override
-  Map<String, String> get responseHeaders =>
-      title ? {'profile-title': 'Primary'} : {};
+  Map<String, String> get responseHeaders => {
+    if (title) 'profile-title': 'Primary',
+    if (originalRouting case final value?) 'routing': value,
+  };
 
   @override
   Future<HttpClientRequest> getUrl(Uri target) {
     final extra = target.toString() == '$url?format=xray';
     if (!extra) expect(target.toString(), url);
     calls.add(extra ? 'full' : 'compact');
-    final fixture = extra ? SubscriptionHttp(expanded) : null;
+    final fixture = extra ? _FullReply(expanded, expandedRouting) : null;
     final source = Uri.parse(subscriptionTestUrl);
     return fixture == null ? super.getUrl(source) : fixture.getUrl(source);
   }
+}
+
+class _FullReply extends SubscriptionHttp {
+  _FullReply(super.body, this.routing);
+  final String? routing;
+  @override
+  Map<String, String> get responseHeaders => {
+    if (routing case final value?) 'routing': value,
+  };
 }

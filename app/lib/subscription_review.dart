@@ -15,6 +15,7 @@ class SubscriptionReview {
     this.autoGroups = 0,
     this.hidden = 0,
     this.removalNotice = '',
+    this.routingNotice,
     required Future<void> Function() this._onApply,
   });
 
@@ -29,6 +30,7 @@ class SubscriptionReview {
   final int autoGroups;
   final int hidden;
   final String removalNotice;
+  final String? routingNotice;
 
   int get duplicates => received - imported - hidden;
   bool get shrinks => imported < current;

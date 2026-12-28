@@ -355,6 +355,7 @@ class _ReviewState extends State<_Review> {
                 style: Theme.of(context).textTheme.titleSmall,
               ),
               if (saved == null) Text(status.selected.label),
+              if (source.routingNotice case final notice?) Text(notice),
               if (source.unsupportedRouting)
                 const Text(
                   'Velum не поддерживает часть новых правил. Применить их нельзя.',

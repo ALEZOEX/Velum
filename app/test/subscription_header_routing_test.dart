@@ -1,9 +1,14 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
 import 'package:velum/route_profiles.dart';
 import 'package:velum/subscription_header_routing.dart';
 import 'package:velum/subscription_routing.dart';
+
+import 'fixtures/expanded_subscription_http.dart';
+import 'fixtures/subscription_http.dart';
 
 String _header({
   String scheme = 'happ',
@@ -38,6 +43,81 @@ const _fallback = [
 ];
 
 void main() {
+  for (final (label, accepted, original, expanded, expected) in [
+    ('Full reply has its own routes', true, 'bad', _header(), 'proposal'),
+    ('Full reply omits routing', true, _header(), null, 'none'),
+    (
+      'Rejected reply cannot replace routes',
+      false,
+      _header(),
+      'bad',
+      'proposal',
+    ),
+    ('Rejected reply cannot add routes', false, null, _header(), 'none'),
+    (
+      'Malformed full header preserves servers only',
+      true,
+      _header(),
+      'bad',
+      'unsupported',
+    ),
+  ]) {
+    test(label, () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'velum-routing-header-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final client = VelumClient.android(
+        directory: directory,
+        request: (_, _) => fail('Unexpected service request'),
+      );
+      addTearDown(() async {
+        await client.shutdown();
+        client.dispose();
+      });
+      const id = '11111111-1111-4111-8111-111111111111';
+      final compact = base64.encode(
+        utf8.encode(
+          'vless://$id@edge-0.invalid:443?security=tls&sni=front.invalid&type=tcp#Zero',
+        ),
+      );
+      final full = jsonEncode([
+        for (final i in [if (accepted) 0, 1, 2])
+          {
+            'remarks': i == 0 ? 'Zero' : 'Extra-$i',
+            'protocol': 'vless',
+            'settings': {'address': 'edge-$i.invalid', 'port': 443, 'id': id},
+            'streamSettings': {
+              'network': 'tcp',
+              'security': 'tls',
+              'tlsSettings': {'serverName': 'front.invalid'},
+            },
+          },
+      ]);
+      final reads = <String>[];
+      await HttpOverrides.runZoned(
+        () => client.importText(subscriptionTestUrl),
+        createHttpClient: (_) => ExpandedSubscriptionHttp(
+          compact,
+          full,
+          reads,
+          originalRouting: original,
+          expandedRouting: expanded,
+        ),
+      );
+      expect(reads, ['compact', 'full']);
+      final source = client.subscriptions.single;
+      expect(source.fullXray, accepted);
+      expect(client.profiles, hasLength(accepted ? 3 : 1));
+      expect(source.suggestedRouting != null, expected == 'proposal');
+      expect(source.unsupportedRouting, expected == 'unsupported');
+      expect(source.routingNotice != null, expected != 'none');
+      expect(source.approvedRouting, isNull);
+      expect(jsonEncode(source.toJson()), isNot(contains('happ://')));
+      expect(jsonEncode(source.toJson()), isNot(contains('PrivateMarker')));
+    });
+  }
+
   test('Without routing data there is no suggestion or warning', () {
     final result = resolveSubscriptionRouting(
       header: null,

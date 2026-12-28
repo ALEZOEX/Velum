@@ -442,6 +442,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                     liveRegion: true,
                     child: Text(_counters(review)),
                   ),
+                  if (review.routingNotice case final notice?) Text(notice),
                   if (review.autoGroups > 0)
                     const Text(
                       'Серверы из групп «Авто» учтены без повторов. '

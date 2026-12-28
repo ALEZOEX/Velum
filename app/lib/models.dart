@@ -366,6 +366,7 @@ class Subscription {
     this.originalOnly = false,
     this.autoTransports = const {},
     this.suggestedRouting,
+    this.routingNotice,
     this.approvedRouting,
     this.sourceApps = const SourceAppPolicy.provider(),
     this.unsupportedRouting = false,
@@ -393,6 +394,9 @@ class Subscription {
   final bool originalOnly;
   final Set<String> autoTransports;
   final RouteProfile? suggestedRouting;
+  // A fixed explanation from the last import. Do not persist header content
+  // or show an old message after a later response without routing.
+  final String? routingNotice;
   final RouteProfile? approvedRouting;
   final SourceAppPolicy sourceApps;
   final bool unsupportedRouting;
@@ -432,6 +436,7 @@ class Subscription {
     bool? originalOnly,
     Set<String>? autoTransports,
     RouteProfile? suggestedRouting,
+    String? routingNotice,
     bool replaceSuggestion = false,
     bool? unsupportedRouting,
     RouteProfile? approvedRouting,
@@ -464,6 +469,7 @@ class Subscription {
         ? this.autoTransports
         : Set.unmodifiable(autoTransports),
     suggestedRouting: replaceSuggestion ? suggestedRouting : this.suggestedRouting,
+    routingNotice: replaceSuggestion ? routingNotice : this.routingNotice,
     unsupportedRouting: unsupportedRouting ?? this.unsupportedRouting,
     approvedRouting: replaceApproval ? approvedRouting : this.approvedRouting,
     sourceApps: replaceApproval || this.approvedRouting == null

@@ -21,6 +21,7 @@ import 'subscription_agent.dart';
 import 'subscription_discovery.dart';
 import 'subscription_parse.dart';
 import 'subscription_privacy.dart';
+import 'subscription_header_routing.dart';
 import 'subscription_response.dart';
 import 'subscription_routing.dart';
 import 'subscription_source.dart';
@@ -1512,6 +1513,7 @@ class VelumClient extends ChangeNotifier {
         fullXray: subscription.fullXray,
       );
       var discovered = false;
+      var routingHeader = response.headers['routing'];
       var feed = await parseFetchedSubscription(
         response.body,
         subscription.id,
@@ -1545,6 +1547,9 @@ class VelumClient extends ChangeNotifier {
             // Optional discovery must not replace the original title, usage
             // or support links with malformed or contradictory values.
             feed = candidate;
+            // Routing belongs to the accepted server list, even when only
+            // the compact response supplied account metadata.
+            routingHeader = expanded.headers['routing'];
             discovered = true;
             subscription = subscription.copyWith(fullXray: true);
             discoveryMessage = 'Найден и сохранён расширенный список Xray.';
@@ -1571,6 +1576,11 @@ class VelumClient extends ChangeNotifier {
         );
       }
       final (:parsed, :counts, :hidden) = feed;
+      final policy = resolveSubscriptionRouting(
+        header: routingHeader,
+        embedded: parsed.routing,
+        embeddedUnsupported: parsed.unsupportedRouting,
+      );
       String? header(String name) => response.headers[name];
       final info = <String, int>{};
       for (final part in (header('subscription-userinfo') ?? '').split(';')) {
@@ -1622,8 +1632,9 @@ class VelumClient extends ChangeNotifier {
           importFormat: parsed.format,
           autoTransports: parsed.autoTransports,
           replaceSuggestion: true,
-          suggestedRouting: parsed.routing,
-          unsupportedRouting: parsed.unsupportedRouting,
+          suggestedRouting: policy.routing,
+          unsupportedRouting: policy.unsupportedRouting,
+          routingNotice: policy.notice,
           supportUrl: _safeWebUrl(header('support-url')),
           webpageUrl: _safeWebUrl(header('profile-web-page-url')),
           announceText: (header('announce') ?? '').substring(
@@ -2112,6 +2123,7 @@ class VelumClient extends ChangeNotifier {
       final removalNotice = notice();
       return SubscriptionReview(
         removalNotice: removalNotice,
+        routingNotice: result.subscription.routingNotice,
         current: before.length,
         received: result.received,
         hidden: result.hidden,
