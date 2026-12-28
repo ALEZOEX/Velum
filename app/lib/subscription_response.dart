@@ -130,6 +130,23 @@ Uint8List _verifyGzip(Uint8List data, int limit) {
   }
 }
 
+// Keep absent (null) distinct from present but unusable (''). The allowed
+// alphabet covers Base64 and routing links, excluding comma-joined fields.
+String? _routingHeader(HttpHeaders headers) {
+  try {
+    final value = headers.value('routing');
+    if (value == null) return null;
+    if (value.length > 16 * 1024 ||
+        value.contains(RegExp(r'[^A-Za-z0-9+/_=:-]'))) {
+      return '';
+    }
+    return value;
+  } on HttpException {
+    // Even identical repeats are ambiguous for a routing instruction.
+    return '';
+  }
+}
+
 /// The caller owns [client] and closes it on completion or shutdown.
 Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
   HttpClient client,
@@ -225,6 +242,8 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
         }
       }
     }
+    final routing = _routingHeader(response.headers);
+    if (routing != null) headers['routing'] = routing;
     return (body: body, headers: headers);
   } on _InvalidResponse {
     rethrow;
