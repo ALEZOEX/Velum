@@ -26,7 +26,105 @@ def owner_metadata(v2):
     return dependency + '\n' + tags + '\n'
 
 
+def candidate_metadata():
+    return ('\tdep\tgithub.com/sagernet/sing\tv0.7.13\n'
+            '\t=>\t./velum-win-owner2\t(devel)\t\n\n'
+            '\tdep\tgithub.com/sagernet/sing-tun\tv0.7.3\th1:MFnAir+l24ElEyxdfwtY8mqvUUL9nPnL9TDYLkOmVes=\n'
+            '\tbuild\t-tags=with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard,velum_process_owner_v2\n')
+
+
 class WireGuardTunTest(unittest.TestCase):
+    def setUp(self):
+        # Offline checks run inside every manual mode, including the candidate.
+        self.enterContext(patch.dict(os.environ, VELUM_OWNER_RELEASE_CANDIDATE='false'))
+
+    def test_candidate_requires_explicit_v2_and_unmodified_tun(self):
+        metadata = candidate_metadata()
+        for reuse, legacy, candidate in product(('false', 'true'), ('false', 'true'), ('true', '1')):
+            with self.subTest(inputs=(reuse, legacy, candidate)), patch.dict(
+                    os.environ, VELUM_OWNER_UDP_REUSE=reuse, VELUM_OWNER_LEGACY_CACHE=legacy,
+                    VELUM_OWNER_RELEASE_CANDIDATE=candidate):
+                if (reuse, legacy, candidate) != ('true', 'false', 'true'):
+                    with self.assertRaisesRegex(RuntimeError, 'inputs'):
+                        probe.verify_owner_build(metadata)
+                    continue
+                self.assertEqual(probe.verify_owner_build(metadata), 'release_candidate')
+                for bad in (owner_metadata(True), owner_metadata(False), metadata + metadata,
+                            metadata.replace('v0.7.13', 'v0.7.130'), metadata.replace('(devel)', 'v1'),
+                            metadata.replace('velum-win-owner2', 'velum-win-udp2'),
+                            metadata.replace('velum_process_owner_v2', 'velum_process_owner_v2_fake'),
+                            metadata.replace('with_gvisor,', ''), metadata.replace('h1:', 'h2:'),
+                            metadata.replace('sing-tun', 'other'), metadata.replace('v0.7.3', 'v0.7.4'),
+                            metadata.replace('\tbuild', '\t=>\t./other\t(devel)\n\tbuild'),
+                            metadata + '\t=>\t./velum-wfp-lab-tun\t(devel)\n',
+                            metadata + '\t=>\t./velum-win-owner2\t(devel)\n',
+                            *(metadata.rstrip() + ',' + tag for tag in
+                              ('velum_owner_lab', 'velum_udp_lab', 'velum_process_owner_v2'))):
+                    with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                        probe.verify_owner_build(bad)
+                with self.assertRaisesRegex(RuntimeError, 'owner lab candidate'):
+                    probe.reuse_series(Path('velum-wg-runtime/sing-box.exe'), None, None, 1, probe.LINKS[0], None, False)
+        with patch.dict(os.environ, VELUM_OWNER_UDP_REUSE='true', VELUM_OWNER_LEGACY_CACHE='false'):
+            with self.assertRaises(RuntimeError):
+                probe.verify_owner_build(metadata)
+
+    def test_candidate_runs_both_policies_with_reuse_and_rechecks_image(self):
+        digest = hashlib.sha256(b'candidate').hexdigest()
+        state = dict(routes=['3|0.0.0.0/0|10.0.0.1|20|10'], dns=['3|2|'], source=[], source6=[], adapter=[])
+        with tempfile.TemporaryDirectory() as temp, patch.dict(
+                os.environ, RUNNER_TEMP=temp, VELUM_OWNER_SHA256=digest, VELUM_OWNER_UDP_REUSE='true',
+                VELUM_OWNER_LEGACY_CACHE='false', VELUM_OWNER_RELEASE_CANDIDATE='true',
+                GITHUB_SHA='commit', GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='2'), \
+                patch.object(probe, 'check_host') as host, patch.object(probe.subprocess, 'check_output') as version, \
+                patch.object(runtime, 'snapshot', return_value=state), patch.object(runtime, 'wait_for_baseline'), \
+                patch.object(probe, 'exercise') as exercise, patch('builtins.print'):
+            core = Path(temp).resolve() / 'velum-owner-lab/sing-box.exe'
+            core.parent.mkdir()
+            core.write_bytes(b'candidate')
+            report = Path(temp) / 'velum-owner-lab.json'
+            version.return_value = owner_metadata(True)
+            with self.assertRaisesRegex(RuntimeError, 'build tags'):
+                probe.run(owner_lab=True)
+            version.assert_called_once_with(['go', 'version', '-m', core], text=True, timeout=10)
+            exercise.assert_not_called()
+            version.side_effect = [candidate_metadata(), '1.12.12']
+            exercise.side_effect = lambda *a, **kw: core.write_bytes(b'changed')
+            with self.assertRaisesRegex(RuntimeError, 'changed between'):
+                probe.run(owner_lab=True)
+            core.write_bytes(b'candidate')
+            exercise.side_effect = None
+            version.side_effect = [candidate_metadata(), '1.12.12', owner_metadata(True)]
+            with self.assertRaisesRegex(RuntimeError, 'build tags'):
+                probe.run(owner_lab=True)
+            version.side_effect = [candidate_metadata(), '1.12.12', candidate_metadata()] * 2
+            exercise.return_value = []
+            with self.assertRaisesRegex(RuntimeError, 'Incomplete'):
+                probe.run(owner_lab=True)
+            self.assertFalse(report.exists())
+
+            def flows(image, directory, before, *, owner_lab, selected=False):
+                self.assertTrue(owner_lab)
+                self.assertEqual(image, core)
+                rows = []
+                for link, family in zip(probe.LINKS, ('4', '6'), strict=True):
+                    with patch.object(probe, 'reuse_step', side_effect=lambda *a:
+                                      'direct' if a[-3].name == 'pythonw.exe' else 'wireguard'):
+                        series = probe.reuse_series(image, None, None, 1, link, None, selected)
+                    rows.extend([dict(flow='tcp' + family), dict(flow='udp' + family, udp_reuse=series)])
+                return rows
+
+            exercise.side_effect = flows
+            host.reset_mock()
+            probe.run(owner_lab=True)
+            self.assertEqual(host.call_count, 3)
+            evidence = json.loads(report.read_text())
+            self.assertEqual(evidence['owner_mode'], 'release_candidate')
+            self.assertEqual(evidence['core_sha256'], digest)
+            self.assertIn('release candidate', evidence['scope'])
+            for key, first in [('flows', 'pythonw.exe'), ('selected_flows', 'python.exe')]:
+                self.assertEqual(evidence[key][1]['udp_reuse'][0]['image'], first)
+                self.assertEqual(len(evidence[key][3]['udp_reuse']), 6)
+
     def test_outer_transport_counts_exclude_keepalives_and_invalid_handshakes(self):
         front = Mock(getsockname=lambda: (wg.LOCAL, 30100))
         back = Mock(getpeername=lambda: (wg.LOCAL, 30101))
