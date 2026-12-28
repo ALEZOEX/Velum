@@ -22,9 +22,10 @@ void main() {
       final add = find.byKey(const ValueKey('empty-add'));
       await tester.ensureVisible(add);
       await tester.pumpAndSettle();
-      // Both taps reach the button before the dialog barrier is painted.
+      // The first tap may install a modal barrier before the next pointer down.
+      final point = tester.getCenter(add);
       await tester.tap(add);
-      await tester.tap(add);
+      await tester.tapAt(point);
       await tester.pumpAndSettle();
 
       final input = find.byKey(
