@@ -92,8 +92,7 @@ def probe_result(peer, saved, selected, prefix):
 def restart_screen():
     for nodes in X['app_screens']():
         lines = [line for node in nodes for line in X['label_lines'](node)]
-        if selected_card(nodes, SECOND) and {OFF, POWER, 'Пинг', 'Автоподбор',
-                                             'Проверить HTTPS', 'Обновить'} <= set(lines):
+        if selected_card(nodes, SECOND) and {OFF, POWER, 'Пинг', 'Автоподбор', 'Обновить'} <= set(lines):
             require(not any(line.startswith(('Последний замер TCP', 'Пинг TCP', 'Выбран лучший'))
                             for line in lines), 'Stale TCP result after restart')
             return

@@ -116,7 +116,7 @@ class HomeTests(unittest.TestCase):
 
     def restart_nodes(self):
         return screen(lab.SECOND, 'Пинг') + [
-            {'text': 'Автоподбор'}, {'text': 'Обновить'}, {'text': 'Проверить HTTPS'}]
+            {'text': 'Автоподбор'}, {'text': 'Обновить'}]
 
     def test_rejects_stale_session_measurement_after_restart(self):
         nodes = self.restart_nodes() + [{'text': 'Последний замер TCP · 1 мс'}]
