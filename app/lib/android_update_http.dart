@@ -191,7 +191,7 @@ class _Transfer {
     }
     final target = Uri.parse(location);
     if (target.authority != host || target.hasFragment) _fail();
-    await response.listen(null).cancel();
+    await _wait(response.listen(null).cancel());
     return get(target);
   }
 
