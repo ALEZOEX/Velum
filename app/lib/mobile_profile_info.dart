@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'subscription_agent.dart';
 import 'wireguard.dart';
 
 /// Describe the supplied settings, not the result of a network handshake.
@@ -25,7 +26,7 @@ String mobileSearchLabel(Profile profile) {
   final port = Profile.portNumber(raw, uri, data);
   final sni = Profile.explicitSni(uri, data);
   return [
-    profile.name,
+    _displayTitle(uri, profile.name),
     '$host:$port',
     if (sni.isNotEmpty) 'SNI $sni',
     raw.startsWith('wireguard://')
@@ -91,6 +92,15 @@ bool _containsCredential(Uri uri, String value) {
     (key) => key.isNotEmpty && value.contains(key),
   );
 }
+
+String mobileProfileTitle(Profile profile) =>
+    _displayTitle(Uri.parse(profile.uri), profile.name);
+
+// Search and details already have a parsed URI. Keep it local to each call.
+String _displayTitle(Uri uri, String title) =>
+    sensitiveSubscriptionText(title) || _sensitiveTitle(uri, title)
+    ? Profile.protocolLabel(uri.scheme)
+    : title;
 
 // A share link's fragment can repeat credentials without their field names.
 bool _sensitiveTitle(Uri uri, String title) {
@@ -296,7 +306,6 @@ Future<bool?> showProfileInfo(
   final xhttp =
       uri.scheme == 'vless' &&
       const {'xhttp', 'splithttp'}.contains(uri.queryParameters['type']);
-  final hideTitle = _sensitiveTitle(uri, profile.name);
   return showModalBottomSheet<bool>(
     context: context,
     useSafeArea: true,
@@ -310,7 +319,7 @@ Future<bool?> showProfileInfo(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              hideTitle ? profile.protocol : profile.name,
+              _displayTitle(uri, profile.name),
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 12),

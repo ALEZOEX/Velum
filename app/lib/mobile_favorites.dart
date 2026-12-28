@@ -82,7 +82,7 @@ Future<Profile?> showFavoriteServers(BuildContext context, VelumClient client) {
                         )
                       : const Icon(Icons.star),
                   title: Text(
-                    profile.name,
+                    mobileProfileTitle(profile),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),

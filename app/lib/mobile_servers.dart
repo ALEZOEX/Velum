@@ -397,8 +397,10 @@ class _MobileServersState extends State<MobileServers> {
     }
     final stats = probes.summary(profiles);
     final best = widget.quickPick ? null : probes.best(profiles);
+    final bestTitle = best == null ? '' : mobileProfileTitle(best);
     final duplicateName =
-        best != null && profiles.any((p) => p != best && p.name == best.name);
+        best != null &&
+        profiles.any((p) => p != best && mobileProfileTitle(p) == bestTitle);
     final running = probes.running;
     final results = stats.answered + stats.failed;
     final compact =
@@ -539,7 +541,7 @@ class _MobileServersState extends State<MobileServers> {
                       textAlign: TextAlign.center,
                     ),
                     Text(
-                      best.name,
+                      bestTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -801,7 +803,7 @@ class _MobileServersState extends State<MobileServers> {
   }
 
   Future<_Removal?> _chooseRemoval(Profile profile) async {
-    final title = 'Удалить сервер «${profile.name}»?';
+    final title = 'Удалить сервер «${mobileProfileTitle(profile)}»?';
     final warning = client.autoConnectRemovalNotice(
       profile.subscriptionId,
       server: profile,
@@ -1299,7 +1301,7 @@ class _MobileServersState extends State<MobileServers> {
                       enabled: !choosing && !client.profileSelectionLocked,
                       onTap: () => choose(profile),
                       title: Text(
-                        profile.name,
+                        mobileProfileTitle(profile),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
