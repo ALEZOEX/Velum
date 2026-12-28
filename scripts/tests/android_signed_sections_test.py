@@ -16,6 +16,34 @@ class SignedSectionsTests(unittest.TestCase):
         self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Offline only')))
         self.enterContext(patch('socket.socket', side_effect=AssertionError('No network')))
 
+    def check_empty(self, **options):
+        events = Mock()
+        events.ui.side_effect = lambda label, *args, **kwargs: label
+        self.enterContext(patch.dict(probe['SUB'], ui=events.ui, tap=events.tap))
+        camera = dict(permission=events.permission, consent=events.consent,
+                      screen=events.screen, SCAN='scan', FILE='file', ERROR='error')
+        with patch('runpy.run_path', return_value=camera):
+            lab['empty_imports'](**options)
+        return events
+
+    def test_default_only_opens_manual_controls(self):
+        events = self.check_empty()
+        pair = [call('Добавить сервер или подписку'), call('Закрыть импорт'),
+                call('Добавить'), call('Закрыть импорт')]
+        self.assertEqual(events.tap.call_args_list, pair + [call('Серверы')] + pair +
+                         [call('Подписки')] + pair + [call('VPN')])
+        events.permission.assert_not_called()
+
+    def test_isolated_guest_paste_and_deny(self):
+        events = self.check_empty(isolated_clipboard=True, deny_camera=True)
+        self.assertEqual(events.tap.call_args_list.count(call('Вставить ссылку')), 3)
+        self.assertEqual(sum(item.args[0] == 'В буфере обмена нет текста.'
+                             for item in events.ui.call_args_list), 3)
+        events.assert_has_calls([call.permission(False), call.tap('Сканировать QR-код'),
+                                 call.consent(False), call.screen('scan', 'file', 'error'),
+                                 call.permission(False)])
+        self.assertEqual(events.tap.call_args_list[-1], call('VPN'))
+
     def test_independent_padding_and_all_groups(self):
         first, rest = lab['fixture']().split(b'\r\n\r\n')
         for data, start, count in [(first, 1, 1), (rest, 2, 93)]:
