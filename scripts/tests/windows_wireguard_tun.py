@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise the release core on a disposable hosted VM, without Velum's full routes."""
+"""Exercise the release core or the isolated Windows owner lab on a disposable hosted VM, without Velum's full routes."""
 import argparse
 from contextlib import ExitStack
+import ctypes
 import hashlib
 import ipaddress
 import json
@@ -20,6 +21,7 @@ from windows_runtime import require
 import wireguard_runtime as wg
 
 
+LAB_IMAGE = 'sing-box-owner-lab.exe'
 LINKS = ((runtime.LOCAL, runtime.PEER), (runtime.LOCAL6, runtime.PEER6))
 
 
@@ -67,8 +69,9 @@ def check_owners(core, child, lab, proto, source, origin, *, direct=False):
     require(host == wg.LOCAL and source[0] == origin.getsockname()[0], 'Nonlocal WireGuard flow')
     witness = 'Get-NetUDPEndpoint' if proto == 'udp' else (
         f'Get-NetTCPConnection -State Established -RemotePort {origin.getsockname()[1]}')
+    require(core.name in ('sing-box.exe', LAB_IMAGE), 'Unexpected core name')
     state = runtime.powershell(f"""
-        $engines = @(Get-CimInstance Win32_Process -Filter "Name='sing-box.exe'")
+        $engines = @(Get-CimInstance Win32_Process -Filter "Name='{core.name}'")
         $udp = @(Get-NetUDPEndpoint)
         @{{
           processes = @($engines | ForEach-Object {{
@@ -211,18 +214,48 @@ def exchange(core, child, lab, index, link, proto, origin):
         return receipt
 
 
-def check_host():
-    require(os.getenv('GITHUB_JOB') == 'wireguard-tun' and os.getenv('VELUM_WG_VM') == 'disposable-hosted',
-            'Requires the disposable Windows WireGuard job')
-    runtime.check_vm()
-    clean = runtime.powershell(r"""
+def check_owner_vm():
+    # runtime.check_vm deliberately accepts only push workflows. Keep its
+    # release gate intact and require the dedicated manual job here.
+    expected = {
+        'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
+        'RUNNER_OS': 'Windows', 'RUNNER_ARCH': 'X64', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+        'GITHUB_REF': 'refs/heads/main', 'GITHUB_WORKFLOW': 'Windows owner lab',
+        'GITHUB_JOB': 'owner-lab', 'VELUM_OWNER_VM': 'disposable-hosted',
+    }
+    require(sys.platform == 'win32' and all(os.getenv(k) == v for k, v in expected.items()),
+            'Requires the manual hosted Windows owner lab on main')
+    require(ctypes.windll.shell32.IsUserAnAdmin(), 'This disposable VM must be elevated')
+    clean = runtime.powershell("""
+        $model = (Get-CimInstance Win32_ComputerSystem).Model
+        $service = Get-Service Velum -ErrorAction SilentlyContinue
+        $existing = Get-Process velumd,sing-box,sing-box-owner-lab,sing-box-wfp-lab,xray -ErrorAction SilentlyContinue
+        $adapters = Get-NetAdapter -IncludeHidden | Where-Object {
+          $_.Name -in @('Velum', 'Velum-CI') -or $_.InterfaceDescription -match 'Wintun'
+        }
+        ($model -match 'Virtual Machine|VMware|VirtualBox|KVM|QEMU|Virtual Platform|HVM domU' -and
+          !$service -and !$existing -and !$adapters) | ConvertTo-Json
+    """)
+    require(clean is True, 'Refusing an unrecognized VM or pre-existing service, engine or adapter')
+
+
+def check_host(*, owner_lab=False):
+    if owner_lab:
+        check_owner_vm()
+    else:
+        require(os.getenv('GITHUB_JOB') == 'wireguard-tun' and os.getenv('VELUM_WG_VM') == 'disposable-hosted',
+                'Requires the disposable Windows WireGuard job')
+        runtime.check_vm()
+    pattern = 'sing-box*.exe' if owner_lab else 'sing-box.exe'
+    firewall = r"""
         $os = Get-CimInstance Win32_OperatingSystem
         $rules = foreach ($store in @('PersistentStore', 'ActiveStore')) {
           Get-NetFirewallApplicationFilter -PolicyStore $store |
-            Where-Object { $_.Program -like '*\sing-box.exe' }
+            Where-Object { $_.Program -like '*\__IMAGE__' }
         }
         ($os.Caption -match 'Windows Server 2025' -and !$rules) | ConvertTo-Json
-    """)
+    """
+    clean = runtime.powershell(firewall.replace('__IMAGE__', pattern))
     require(clean is True, 'Expected Windows Server 2025 without sing-box firewall exceptions')
     image = Path(sys.executable)
     sibling = image.with_name('pythonw.exe')
@@ -252,13 +285,22 @@ def exercise(core, directory, before):
     return receipts
 
 
-def run():
-    check_host()
+def run(*, owner_lab=False):
+    check_host(owner_lab=owner_lab)
     temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
-    core = temp / 'velum-wg-runtime' / 'sing-box.exe'
-    require(core.resolve(strict=True) == core and core.is_file(), 'Unexpected release core path')
+    if owner_lab:
+        folder, image, hash_key, scope = 'velum-owner-lab', LAB_IMAGE, 'VELUM_OWNER_SHA256', 'owner lab core'
+    else:
+        folder, image, hash_key, scope = 'velum-wg-runtime', 'sing-box.exe', 'VELUM_WG_SHA256', 'release core'
+    core = temp / folder / image
+    require(core.resolve(strict=True) == core and core.is_file(), 'Unexpected core path')
     digest = hashlib.sha256(core.read_bytes()).hexdigest()
-    require(digest == os.environ['VELUM_WG_SHA256'], 'Release core changed after build')
+    require(digest == os.environ[hash_key], 'Core changed after build')
+    if owner_lab:
+        metadata = subprocess.check_output(['go', 'version', '-m', core], text=True, timeout=10)
+        tags = [line.split('=', 1)[1].split(',') for line in metadata.splitlines()
+                if line.startswith('\tbuild\t-tags=')]
+        require(len(tags) == 1 and 'velum_owner_lab' in tags[0], 'Missing Windows owner lab build tag')
     version = subprocess.check_output([core, 'version', '--name'], text=True, timeout=10)
     require(version.strip() == '1.12.12', 'Unexpected sing-box version')
     before = runtime.snapshot()
@@ -274,18 +316,18 @@ def run():
         try:
             runtime.wait_for_baseline(before)
         finally:
-            check_host()
+            check_host(owner_lab=owner_lab)
     result = {'commit': os.environ['GITHUB_SHA'], 'run': os.environ['GITHUB_RUN_ID'],
               'attempt': os.environ['GITHUB_RUN_ATTEMPT'], 'core_sha256': digest,
-              'scope': 'release core, gVisor Wintun on-link only, loopback WireGuard relay, no velumd',
+              'scope': f'{scope}, gVisor Wintun on-link only, loopback WireGuard relay, no velumd',
               'flows': receipts, 'baseline_restored': True}
-    with (temp / 'velum-wg-runtime.json').open('x', encoding='utf-8') as output:
+    with (temp / f'{folder}.json').open('x', encoding='utf-8') as output:
         json.dump(result, output, indent=2)
     print(json.dumps(result))
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable-ci', required=True, action='store_true')
-    parser.parse_args()
-    run()
+    parser.add_argument('--windows-owner-lab', action='store_true')
+    run(owner_lab=parser.parse_args().windows_owner_lab)
