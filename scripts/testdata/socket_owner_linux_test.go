@@ -71,7 +71,7 @@ func TestVelumSocketOwnerUDPDump(t *testing.T) {
 	read := func(msgs ...syscall.NetlinkMessage) (bool, error) {
 		return owner.consume(msgs, unix.IPPROTO_UDP, a, b)
 	}
-	other := diagEntry(src, "[2001:db8:1::2]:53", 1, 50)
+	other := diagEntry("[2001:db8::2]:35004", dst, 1, 50)
 	match := diagEntry("[::]:35004", "[::]:0", 7, 81)
 	nativeEndian.PutUint32(match.Data[64:], 1002)
 	end := syscall.NetlinkMessage{Header: syscall.NlMsghdr{Type: unix.NLMSG_DONE}}
@@ -86,6 +86,7 @@ func TestVelumSocketOwnerUDPDump(t *testing.T) {
 		msg  syscall.NetlinkMessage
 	}{
 		{"conflicting owner", diagEntry(src, dst, 1, 82)},
+		{"connected sender with overridden destination", diagEntry(src, "[2001:db8:1::2]:53", 1, 50)},
 		{"short", syscall.NetlinkMessage{Header: match.Header, Data: match.Data[:71]}},
 		{"interrupted", syscall.NetlinkMessage{Header: syscall.NlMsghdr{Flags: unix.NLM_F_DUMP_INTR, Type: unix.NLMSG_DONE}}},
 		{"kernel error", syscall.NetlinkMessage{Header: syscall.NlMsghdr{Type: unix.NLMSG_ERROR}}},

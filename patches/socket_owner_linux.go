@@ -155,8 +155,7 @@ func (o *socketOwner) consume(msgs []syscall.NetlinkMessage, proto byte, src, ds
 		wildcard := proto == unix.IPPROTO_UDP && local.IsUnspecified()
 		inode, uid := unpackSocketDiagResponse(m)
 		if inode == 0 || sport != src.Port() || (!wildcard && local != src.Addr()) ||
-			(proto == unix.IPPROTO_TCP && (d[1] == unix.BPF_TCP_TIME_WAIT || d[1] == unix.BPF_TCP_LISTEN)) ||
-			(!unconnected && (peer != dst.Addr() || dport != dst.Port())) {
+			(proto == unix.IPPROTO_TCP && (d[1] == unix.BPF_TCP_TIME_WAIT || d[1] == unix.BPF_TCP_LISTEN)) {
 			continue
 		}
 		if wildcard && local.Is6() && src.Addr().Is4() {
@@ -167,6 +166,14 @@ func (o *socketOwner) consume(msgs []syscall.NetlinkMessage, proto byte, src, ds
 			if !dual {
 				continue
 			}
+		}
+		if !unconnected && (peer != dst.Addr() || dport != dst.Port()) {
+			// A connected UDP socket can still use sendto with a different
+			// destination. Never assign its packet to another wildcard owner.
+			if proto == unix.IPPROTO_UDP {
+				return false, errors.New("undetermined UDP peer")
+			}
+			continue
 		}
 		candidate := socketOwner{inode, uid}
 		if o.inode != 0 && *o != candidate {
