@@ -1,0 +1,112 @@
+--- a/common/udpnat2/conn.go
++++ b/common/udpnat2/conn.go
+@@ -6 +5,0 @@
+-	"net/netip"
+@@ -29 +28,3 @@
+-	cache           freelru.Cache[netip.AddrPort, *natConn]
++	cache           freelru.Cache[flowKey, *natConn]
++	key             flowKey
++	valid           func() bool
+@@ -56,0 +58,6 @@
++	// A late response can target a reused port even when its new owner
++	// has only contacted a different destination.
++	if c.valid != nil && !c.valid() {
++		buffer.Release()
++		return io.ErrClosedPipe
++	}
+@@ -100 +107 @@
+-	rawConn, lifetime, loaded := c.cache.PeekWithLifetime(c.localAddr.AddrPort())
++	rawConn, lifetime, loaded := c.cache.PeekWithLifetime(c.key)
+@@ -108 +115 @@
+-	return c.cache.UpdateLifetime(c.localAddr.AddrPort(), c, timeout)
++	return c.cache.UpdateLifetime(c.key, c, timeout)
+@@ -114 +121,4 @@
+-		common.Close(c.handler)
++		c.handlerAccess.RLock()
++		handler := c.handler
++		c.handlerAccess.RUnlock()
++		common.Close(handler)
+--- a/common/udpnat2/service.go
++++ b/common/udpnat2/service.go
+@@ -5,0 +6 @@
++	"sync"
+@@ -15,0 +17,11 @@
++type flowKey struct {
++	source, destination netip.AddrPort
++}
++
++type leaseFunc = func(context.Context, netip.AddrPort, netip.AddrPort) (context.Context, func() bool)
++
++type ownerGuard struct {
++	lease leaseFunc
++	locks [64]sync.Mutex
++}
++
+@@ -17 +29,2 @@
+-	cache   freelru.Cache[netip.AddrPort, *natConn]
++	guard   *ownerGuard
++	cache   freelru.Cache[flowKey, *natConn]
+@@ -28 +41 @@
+-	var cache freelru.Cache[netip.AddrPort, *natConn]
++	var cache freelru.Cache[flowKey, *natConn]
+@@ -30 +43 @@
+-		cache = common.Must1(freelru.NewSynced[netip.AddrPort, *natConn](1024, maphash.NewHasher[netip.AddrPort]().Hash32))
++		cache = common.Must1(freelru.NewSynced[flowKey, *natConn](1024, maphash.NewHasher[flowKey]().Hash32))
+@@ -32 +45 @@
+-		cache = common.Must1(freelru.NewSharded[netip.AddrPort, *natConn](1024, maphash.NewHasher[netip.AddrPort]().Hash32))
++		cache = common.Must1(freelru.NewSharded[flowKey, *natConn](1024, maphash.NewHasher[flowKey]().Hash32))
+@@ -35 +48 @@
+-	cache.SetHealthCheck(func(port netip.AddrPort, conn *natConn) bool {
++	cache.SetHealthCheck(func(port flowKey, conn *natConn) bool {
+@@ -43 +56 @@
+-	cache.SetOnEvict(func(_ netip.AddrPort, conn *natConn) {
++	cache.SetOnEvict(func(_ flowKey, conn *natConn) {
+@@ -45,0 +59,6 @@
++	var guard *ownerGuard
++	if provider, ok := handler.(interface{ VelumUDPLease() leaseFunc }); ok {
++		if lease := provider.VelumUDPLease(); lease != nil {
++			guard = &ownerGuard{lease: lease}
++		}
++	}
+@@ -46,0 +66 @@
++		guard:   guard,
+@@ -54 +74,5 @@
+-	conn, _, ok := s.cache.GetAndRefreshOrAdd(source.AddrPort(), func() (*natConn, bool) {
++	key := flowKey{source: source.AddrPort()}
++	if s.guard != nil {
++		key.destination = destination.AddrPort()
++	}
++	create := func() (*natConn, bool) {
+@@ -60,0 +85 @@
++			key:          key,
+@@ -66,0 +92,4 @@
++		if s.guard != nil {
++			ctx, newConn.valid = s.guard.lease(ctx, key.source, key.destination)
++			s.cache.Add(key, newConn)
++		}
+@@ -69 +98,8 @@
+-	})
++	}
++	var conn *natConn
++	var ok bool
++	if s.guard == nil {
++		conn, _, ok = s.cache.GetAndRefreshOrAdd(key, create)
++	} else {
++		conn, ok = s.guardedConn(key, create)
++	}
+@@ -95,0 +132,15 @@
++}
++
++// Serialize replacement of one flow without holding a cache shard across
++// prepare, the socket diagnostic query, or the process walk.
++func (s *Service) guardedConn(key flowKey, create func() (*natConn, bool)) (*natConn, bool) {
++	lock := &s.guard.locks[key.source.Port()%uint16(len(s.guard.locks))]
++	lock.Lock()
++	defer lock.Unlock()
++	if conn, ok := s.cache.GetAndRefresh(key); ok {
++		if conn.valid != nil && conn.valid() {
++			return conn, true
++		}
++		s.cache.Remove(key) // OnEvict closes the previous session.
++	}
++	return create()
