@@ -816,7 +816,8 @@ class VelumVpnService : VpnService() {
             }
             record(message, true)
             when (Recovery.decide(checkingApps, tunnel != null, active != null,
-                    desired != null, reply == null, retryable)) {
+                    desired != null, reply == null, retryable,
+                    reconnecting = snapshot.visible.state == "reconnecting")) {
                 Recovery.HOLD_SCOPE -> {
                     // Android still owns the same package selection. No fallback to all apps.
                     desired = null

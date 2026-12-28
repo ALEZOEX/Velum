@@ -70,10 +70,14 @@ internal enum class Recovery {
 
         fun decide(
             scopeInvalid: Boolean, hasTunnel: Boolean, hasEngine: Boolean,
-            hasAccepted: Boolean, automatic: Boolean, retryable: Boolean
+            hasAccepted: Boolean, automatic: Boolean, retryable: Boolean,
+            reconnecting: Boolean = false
         ): Recovery = when {
             scopeInvalid -> if (hasTunnel) HOLD_SCOPE else STOP
-            // A failed manual candidate can leave an FD without an engine.
+            // A failed switch cannot certify a reader left alive after a DNS
+            // failure, or cancel an Always-on restore still waiting for a TUN.
+            !automatic && hasAccepted && (reconnecting || !hasEngine) -> RETRY_ACCEPTED
+            // A failed native handoff can leave an FD without an engine.
             // Only the last accepted body may be restarted on that descriptor.
             hasAccepted && hasTunnel && !hasEngine -> RETRY_ACCEPTED
             automatic && hasAccepted && (retryable || hasEngine) -> RETRY_ACCEPTED

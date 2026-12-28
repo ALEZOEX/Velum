@@ -9,6 +9,7 @@ fun main() {
     availableBeforeLinkReady()
     queuedLossDuringProfileChange()
     failedSwitchKeepsReader()
+    failedSwitchDuringRecovery()
     retryAfterSleep()
     publishAfterNativeStart()
     lostLinkDuringRecovery()
@@ -223,6 +224,29 @@ private fun failedSwitchKeepsReader() {
     generation.advance()
     check(!generation.canConnect(active.generation, false))
     check(!generation.canConnect(NetworkEvent.LOST.sessionId(observed, active.readerGeneration, generation), false))
+}
+
+private fun failedSwitchDuringRecovery() {
+    // An automatic DNS failure leaves the reader alive. A cold Always-on
+    // restore has neither a reader nor a TUN yet. Both have a saved profile.
+    for (live in listOf(true, false)) {
+        val generation = SessionGeneration()
+        val retry = RetrySchedule()
+        val initial = generation.advance()
+        check(Recovery.decide(false, live, live, true, true, true) == Recovery.RETRY_ACCEPTED)
+        check(retry.reserve(initial, 0, retry.nextSeconds() * 1000) == 5_000L)
+        repeat(2) {
+            val manual = generation.advance()
+            check(!retry.pending(manual))
+            val action = Recovery.decide(false, live, live, true, automatic = false,
+                retryable = false, reconnecting = true)
+            check(action == Recovery.RETRY_ACCEPTED) { "Rejected switch changed recovery to $action" }
+            check(retry.reserve(manual, 100, retry.nextSeconds() * 1000) != null)
+        }
+        check(retry.reserve(generation.current, 200, 0) == 0L)
+    }
+    // A non-retryable failure of the saved request itself still stops a cold restore.
+    check(Recovery.decide(false, false, false, true, true, false, reconnecting = true) == Recovery.STOP)
 }
 
 private fun queuedLossDuringProfileChange() {
