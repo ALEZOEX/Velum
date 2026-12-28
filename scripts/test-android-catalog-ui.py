@@ -79,7 +79,8 @@ def open_catalog(*, pending_subscription_home=None):
         # The pending card can push the next tile below the fold. It also
         # appears on Home, so wait for the Settings section before scrolling.
         labels = [LAB['label'](node) for node in nodes]
-        if not {'Подключение', 'Правила подписки', 'VPN'} <= set(labels):
+        if (not {'Правила подписки', 'VPN'} <= set(labels)
+                or not {'Подключение', 'Маршрутизация VPN'}.intersection(labels)):
             return False
         require(labels.count('VPN') == 1, 'Ambiguous settings navigation')
         x, y = LAB['control_center'](nodes[labels.index('VPN')])

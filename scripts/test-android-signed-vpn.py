@@ -45,7 +45,7 @@ def configure_dns():
         # app picker below the fold. The home tab also shows this card.
         labels = [LAB['label'](node) for node in nodes]
         if ('VPN' not in labels or 'Правила подписки' not in labels
-                or not {'Подключение', 'Профили маршрутизации'}.intersection(labels)):
+                or not {'Подключение', 'Маршрутизация VPN', 'Профили маршрутизации'}.intersection(labels)):
             return False
         require(labels.count('VPN') == 1, 'Ambiguous settings navigation')
         scroll(*LAB['control_center'](nodes[labels.index('VPN')]))

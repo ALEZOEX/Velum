@@ -95,6 +95,12 @@ class SignedVpnTest(unittest.TestCase):
             self.assertNotRegex(invocation.args[0], 'run-as|pm grant|appops|settings put')
 
     def test_subscription_routing_pushes_apps_below_settings_viewport(self):
+        self.check_settings_scroll('Подключение')
+
+    def test_routing_section_above_fold(self):
+        self.check_settings_scroll('Маршрутизация VPN')
+
+    def check_settings_scroll(self, heading):
         def screen(*labels):
             return '<hierarchy>' + ''.join(
                 f'<node package="app.velum" content-desc="{label}"/>' for label in labels
@@ -103,7 +109,7 @@ class SignedVpnTest(unittest.TestCase):
         # Exercise the actual wait_ui retry, including an intermediate home
         # frame where the subscription tile and VPN tab are also visible.
         home = screen('Настройки', 'VelumLab', 'Правила подписки', 'VPN', 'Серверы')
-        top = screen('Настройки', 'Подключение', 'Правила подписки', 'VPN', 'Серверы')
+        top = screen('Настройки', heading, 'Правила подписки', 'VPN', 'Серверы')
         blocked = screen('Настройки', 'VelumLab', 'Импортировано 1 из 1. Пропущено дублей 0.')
         dumps = Mock(side_effect=[
             blocked, screen('VelumLab'), home, home, top, top, screen('VPN', 'Приложения VPN'),

@@ -66,6 +66,12 @@ class GeoRetryTest(unittest.TestCase):
                 self.assertEqual(ui.call_args_list[-1].args, ('Наборы GeoIP и GeoSite', 'Фильтр по состоянию'))
 
     def test_pending_rules_push_profiles_below_settings_viewport(self):
+        self.check_settings_scroll('Подключение')
+
+    def test_routing_section_above_fold(self):
+        self.check_settings_scroll('Маршрутизация VPN')
+
+    def check_settings_scroll(self, heading):
         def screen(*labels):
             return '<hierarchy>' + ''.join(
                 f'<node package="app.velum" content-desc="{label}" '
@@ -75,7 +81,7 @@ class GeoRetryTest(unittest.TestCase):
         open_catalog = lab.GEO['CATALOG']['open_catalog']
         wait = open_catalog.__globals__['ui']
         home = screen('First', 'Настройки', 'VPN', 'Правила подписки')
-        top = screen('Серверы', 'VPN', 'Настройки', 'Подключение', 'Правила подписки')
+        top = screen('Серверы', 'VPN', 'Настройки', heading, 'Правила подписки')
         dumps = Mock(side_effect=[
             home, home, top, top, screen('Профили маршрутизации'),
             screen('Профили маршрутизации', 'Правила подписки'),
