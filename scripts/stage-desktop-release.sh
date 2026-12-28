@@ -3,7 +3,7 @@
 # Consume report data as JSON. Never run or source anything from an artifact.
 set -euo pipefail
 
-src=${1:?expected a directory with the six Build artifacts}
+src=${1:?expected a directory with the seven Build artifacts}
 out=${2:?expected an unused output path}
 sha=${3:?expected the tagged commit}
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
@@ -161,10 +161,12 @@ for probe in ('proxy', 'wintun', 'xhttp', 'wireguard', 'vision'):
                 and wireguard_session(sessions[0], 'disconnect') and wireguard_session(sessions[1], 'kill'), error)
 PY
 
+# Use the same directory for mkdir, cp and cd even when CDPATH is set.
+[[ "$out" = /* ]] || out="$PWD/$out"
 mkdir "$out"
-cp "$src/desktop-linux/$linux" "$src/desktop-windows/$windows" "$out/"
+cp -- "$src/desktop-linux/$linux" "$src/desktop-windows/$windows" "$out/"
 (
-  cd "$out"
+  cd -P "$out"
   printf '%s  %s\n' "$linux_sha" "$linux" "$windows_sha" "$windows" > SHA256SUMS
   sha256sum -c SHA256SUMS
 )

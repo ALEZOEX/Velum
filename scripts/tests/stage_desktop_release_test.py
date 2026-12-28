@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import struct
@@ -100,6 +101,18 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual((self.out / 'SHA256SUMS').read_text(),
                          f'{hashlib.sha256(self.linux.read_bytes()).hexdigest()}  {self.linux.name}\n'
                          f'{self.zip_digest}  {self.windows.name}\n')
+
+    def test_relative_output_ignores_cdpath(self):
+        other = self.root / 'other'
+        shadow = other / 'dist'
+        shadow.mkdir(parents=True)
+        existing = shadow / 'SHA256SUMS'
+        existing.write_bytes(b'previous release')
+        result = subprocess.run(['bash', SCRIPT, '.', 'dist', COMMIT], cwd=self.root,
+                                env={**os.environ, 'CDPATH': str(other)}, capture_output=True, timeout=10)
+        self.assertEqual(existing.read_bytes(), b'previous release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'dist/SHA256SUMS').is_file())
 
     def replace_windows_daemon_and_hashes(self, body):
         self.write_zip({**BINARIES, 'bin/velumd.exe': body}.items())
