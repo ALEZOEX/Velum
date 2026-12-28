@@ -19,6 +19,9 @@ STAMP = f'\nbuild\tvcs.revision={COMMIT}\n'.encode()
 BINARIES = {'bin/velumd.exe': b'daemon' + STAMP, 'bin/sing-box.exe': b'core', 'bin/xray.exe': b'xray'}
 
 
+LINUX_EXECUTABLES = ('bundle/velum', 'bundle/bin/sing-box', 'bundle/bin/xray')
+
+
 class ReleaseTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -69,10 +72,17 @@ class ReleaseTest(unittest.TestCase):
                 package.writestr(path, data)
         self.refresh_zip_hash()
 
-    def write_tar(self, entries):
+    def write_tar(self, entries, *, omit=None, mode=0o755):
         with tarfile.open(self.linux, 'w:gz') as package:
+            for name in LINUX_EXECUTABLES:
+                if name != omit:
+                    member = tarfile.TarInfo(name)
+                    member.mode = 0o755
+                    member.size = 1
+                    package.addfile(member, io.BytesIO(b'x'))
             for name, body in entries:
                 member = tarfile.TarInfo(name)
+                member.mode = mode
                 member.size = len(body)
                 package.addfile(member, io.BytesIO(body))
         self.checksum(self.linux)
@@ -145,6 +155,17 @@ class ReleaseTest(unittest.TestCase):
                     checksum.write_bytes(original[:10] + injected + original[10:])
                     self.stage()
             checksum.write_bytes(original)
+
+    def test_linux_requires_runnable_bundle(self):
+        daemon = ('bundle/bin/velumd', STAMP)
+        for options in ({'omit': 'bundle/bin/xray'}, {'mode': 0o644}, {'mode': 0o4755}):
+            with self.subTest(options=options):
+                self.write_tar([daemon], **options)
+                self.stage()
+        self.write_tar([daemon, ('bundle/bin/xray', b'replacement')])
+        self.stage()
+        self.write_tar([daemon, ('outside', b'x')])
+        self.stage()
 
     def test_linux_daemon_revision_even_with_updated_checksum(self):
         daemon = 'bundle/bin/velumd'
