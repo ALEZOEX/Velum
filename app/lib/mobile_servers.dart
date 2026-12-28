@@ -1811,19 +1811,30 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
 
   bool isActive(Subscription sub) => client.isActiveSubscription(sub.id);
 
-  Future<void> remove(BuildContext context, Subscription sub) async {
+  Future<void> remove(
+    BuildContext context,
+    Subscription sub,
+    String label,
+  ) async {
+    final notice = client.autoConnectRemovalNotice(sub.id);
     final confirmed = await confirmRemoval(
       context,
-      'Удалить подписку «${mobileSourceTitle(sub)}» и все её серверы?'
-      '${client.autoConnectRemovalNotice(sub.id)}',
+      'Удалить подписку «$label» и все её серверы?$notice',
     );
-    if (!context.mounted ||
-        !confirmed ||
-        !client.subscriptions.contains(sub) ||
-        client.profileSelectionLocked ||
-        isActive(sub)) {
+    if (!context.mounted || !confirmed) return;
+    if (!client.subscriptions.contains(sub) ||
+        mobileSourceLabels(client.subscriptions)[sub.id] != label ||
+        client.autoConnectRemovalNotice(sub.id) != notice) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Подписки изменились. Проверьте выбор перед удалением.',
+          ),
+        ),
+      );
       return;
     }
+    if (client.profileSelectionLocked || isActive(sub)) return;
     await runMobileAction(context, () => client.removeSubscription(sub.id));
   }
 
@@ -2199,7 +2210,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions> {
                             client.profileSelectionLocked ||
                             isActive(sub)
                         ? null
-                        : () => remove(context, sub),
+                        : () => remove(context, sub, names[sub.id]!),
                   ),
                 ),
                 if (isActive(sub))
