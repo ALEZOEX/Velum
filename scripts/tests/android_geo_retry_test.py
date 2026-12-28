@@ -65,6 +65,38 @@ class GeoRetryTest(unittest.TestCase):
                 self.assertEqual(ui.call_args_list[1].args, ('Профили маршрутизации', neighbor))
                 self.assertEqual(ui.call_args_list[-1].args, ('Наборы GeoIP и GeoSite', 'Фильтр по состоянию'))
 
+    def test_pending_rules_push_profiles_below_settings_viewport(self):
+        def screen(*labels):
+            return '<hierarchy>' + ''.join(
+                f'<node package="app.velum" content-desc="{label}" '
+                'bounds="[50,550][150,650]" enabled="true"/>' for label in labels
+            ) + '</hierarchy>'
+
+        open_catalog = lab.GEO['CATALOG']['open_catalog']
+        wait = open_catalog.__globals__['ui']
+        home = screen('First', 'Настройки', 'VPN', 'Правила подписки')
+        top = screen('Серверы', 'VPN', 'Настройки', 'Подключение', 'Правила подписки')
+        dumps = Mock(side_effect=[
+            home, home, top, top, screen('Профили маршрутизации'),
+            screen('Профили маршрутизации', 'Правила подписки'),
+            screen('Готовые режимы'), screen('Геобазы'),
+            screen('Наборы GeoIP и GeoSite', 'Фильтр по состоянию'),
+        ])
+        actions = []
+
+        def capture(command, **kwargs):
+            if command.startswith('input swipe'):
+                actions.append((dumps.call_count, 'swipe'))
+
+        def tap(node):
+            actions.append((dumps.call_count, node.get('content-desc')))
+
+        with patch.dict(wait.__globals__, shell=dumps, time=Mock(monotonic=lambda: 0)), \
+                patch.dict(open_catalog.__globals__, shell=capture, tap=tap):
+            open_catalog(pending_subscription_home='First')
+        self.assertEqual(actions, [(1, 'Настройки'), (3, 'swipe'), (6, 'Профили маршрутизации'),
+                                   (7, 'swipe'), (8, 'Геобазы')])
+
     def test_error_and_retry_require_unavailable_acceptance_and_empty_cache(self):
         hello = threading.Event()
         hello.set()

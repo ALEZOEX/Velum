@@ -74,9 +74,21 @@ def fixtures(directory, all_catalog=False):
 def open_catalog(*, pending_subscription_home=None):
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     tap(ui('Настройки', pending_subscription_home or 'Добавить сервер', unique=True, timeout=90))
-    # A pending subscription moves the app picker below the fold on a phone.
+
+    def reveal_profiles(nodes):
+        # The pending card can push the next tile below the fold. It also
+        # appears on Home, so wait for the Settings section before scrolling.
+        labels = [LAB['label'](node) for node in nodes]
+        if not {'Подключение', 'Правила подписки', 'VPN'} <= set(labels):
+            return False
+        require(labels.count('VPN') == 1, 'Ambiguous settings navigation')
+        x, y = LAB['control_center'](nodes[labels.index('VPN')])
+        shell(f'input swipe {x} {3*y//4} {x} {y//3} 500')
+        return True
+
     neighbor = 'Правила подписки' if pending_subscription_home else 'Приложения VPN'
-    tap(ui('Профили маршрутизации', neighbor, unique=True))
+    tap(ui('Профили маршрутизации', neighbor, unique=True,
+           on_missing=reveal_profiles if pending_subscription_home else None))
     # On a compact display the profile editor extends below the fold.
     x, y = LAB['control_center'](ui('Готовые режимы', unique=True))
     shell(f'input swipe {x} {y} {x} {y // 2} 400')
