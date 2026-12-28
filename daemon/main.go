@@ -1017,6 +1017,10 @@ func (s *service) statusView() map[string]any {
 	// when automatic retries are disabled. An explicit stop forgets it.
 	pending := s.starting || state != "running" && s.desired != nil
 	return map[string]any{
+		// Capabilities apply to a future TUN session, even while stopped.
+		// Windows guards missing paths but its core can still pick the first
+		// of several matching sockets. Do not offer strict selection there.
+		"processRouteGuard":      s.tun && runtime.GOOS == "linux",
 		"profileSourceSupported": true, "activeSource": s.activeSource,
 		"activeRuleDigest": ruleDigest, "connectionPending": pending,
 		"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode,

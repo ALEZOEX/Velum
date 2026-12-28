@@ -531,8 +531,9 @@ func ApplyExclusions(cfg map[string]any, values []string) error {
 		inbounds, _ := cfg["inbounds"].([]any)
 		for _, raw := range inbounds {
 			inbound, _ := raw.(map[string]any)
-			if inbound["type"] == "tun" && inbound["iproute2_table_index"] == LinuxTUNTable {
-				rules = protectLinuxProcessRoutes(rules, start)
+			windows := inbound["interface_name"] == windowsTUNName
+			if inbound["type"] == "tun" && (windows || inbound["iproute2_table_index"] == LinuxTUNTable) {
+				rules = protectProcessRoutes(rules, start, windows)
 				break
 			}
 		}

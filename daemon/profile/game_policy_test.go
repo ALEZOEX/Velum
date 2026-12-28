@@ -2,6 +2,7 @@ package profile
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -94,7 +95,26 @@ func TestWindowsGamePolicyWithLauncherAndMixedNames(t *testing.T) {
 				t.Fatal("expected only GeoSite DNS rules and remote DNS over the XHTTP bridge")
 			}
 			route := cfg["route"].(map[string]any)
-			if route["final"] != "proxy" || !reflect.DeepEqual(route["rules"], wantRoute) {
+			expected := wantRoute
+			if mode == "tun" {
+				// Only the original TUN tail gains guards. The mixed replay
+				// still uses the unmodified IP block and domain rules.
+				expected = slices.Clone(wantRoute[:len(wantRoute)-3])
+				for _, direct := range tail[2:] {
+					selector := maps.Clone(direct.(map[string]any))
+					delete(selector, "action")
+					delete(selector, "outbound")
+					expected = append(expected, map[string]any{
+						"type": "logical", "mode": "and", "action": "reject",
+						"rules": []any{
+							map[string]any{"inbound": "tun"},
+							map[string]any{"process_path_regex": []string{"^[^:]"}, "invert": true},
+							selector,
+						},
+					}, direct)
+				}
+			}
+			if route["final"] != "proxy" || !reflect.DeepEqual(route["rules"], expected) {
 				t.Fatalf("unexpected traffic priorities: %#v", route["rules"])
 			}
 			if mode == "tun" {
