@@ -78,11 +78,13 @@ class SubscriptionRoutingTile extends StatelessWidget {
     required this.client,
     required this.source,
     this.compact = false,
+    this.onOpen,
   });
 
   final VelumClient client;
   final Subscription source;
   final bool compact;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -131,7 +133,7 @@ class SubscriptionRoutingTile extends StatelessWidget {
             semanticsLabel: description,
           ),
           trailing: const Icon(Icons.chevron_right),
-          onTap: () => showSubscriptionRouting(context, client, source),
+          onTap: onOpen ?? () => showSubscriptionRouting(context, client, source),
         );
       },
     );

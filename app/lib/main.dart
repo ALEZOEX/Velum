@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'app_version.dart';
 import 'backup_file.dart';
 import 'client.dart';
+import 'desktop_subscription_delete.dart';
 import 'desktop_subscription_refresh.dart';
 import 'mobile.dart';
 import 'mobile_subscription_link.dart';
@@ -1442,13 +1443,7 @@ class _HomeState extends State<Home> {
                       case 'settings':
                         await subscriptionSettings(s.id);
                       case 'delete':
-                        if (await confirm(
-                          'Удалить подписку?',
-                          'Подписка и её серверы будут удалены с этого устройства.'
-                          '${client.autoConnectRemovalNotice(s.id)}',
-                        )) {
-                          await action(() => client.removeSubscription(s.id));
-                        }
+                        await deleteDesktopSource(context, client, s);
                     }
                   },
                   itemBuilder: (_) => [
@@ -1459,9 +1454,7 @@ class _HomeState extends State<Home> {
                     const PopupMenuDivider(),
                     PopupMenuItem(
                       value: 'delete',
-                      enabled:
-                          !locked &&
-                          !(running && selectedProfile?.subscriptionId == s.id),
+                      enabled: canDeleteDesktopSource(client, s),
                       child: const Text('Удалить'),
                     ),
                   ],
