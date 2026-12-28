@@ -25,7 +25,11 @@ LAB_IMAGE = 'sing-box-owner-lab.exe'
 LINKS = ((runtime.LOCAL, runtime.PEER), (runtime.LOCAL6, runtime.PEER6))
 
 
-def config(relay, keys, ports):
+def split_processes(link, owner_lab):
+    return owner_lab or link[0] == runtime.LOCAL
+
+
+def config(relay, keys, ports, *, owner_lab=False):
     host, port = relay
     require(host == wg.LOCAL and 1024 <= port <= 65535, 'Unexpected WireGuard relay')
     private, public = keys
@@ -33,7 +37,7 @@ def config(relay, keys, ports):
     inbound = runtime.tun_config(runtime.TEST_PORT)['inbounds'][0]
     inbound.update(stack='gvisor', address=[f'{runtime.LOCAL}/30', f'{runtime.LOCAL6}/126'])
     rules = []
-    for (source, target), (peer, _, _, bits), pair in zip(LINKS, wg.HOSTS, ports, strict=True):
+    for (source, target), (peer, _, witness, bits), pair in zip(LINKS, wg.HOSTS, ports, strict=True):
         for proto, origin in zip(('tcp', 'udp'), pair, strict=True):
             require(1024 <= origin <= 65535, 'Unexpected origin port')
             rule = {'inbound': 'probe', 'network': proto, 'source_ip_cidr': [f'{source}/{bits}'],
@@ -42,8 +46,8 @@ def config(relay, keys, ports):
                     'override_port': origin, 'udp_connect': proto == 'udp'}
             # Same on-link destination and loopback witness for both images.
             # Missing process attribution must hit reject, never a fallback.
-            if source == runtime.LOCAL:
-                rules.append(dict(rule, process_name=['pythonw.exe'], outbound='direct', override_address=wg.LOCAL))
+            if split_processes((source, target), owner_lab):
+                rules.append(dict(rule, process_name=['pythonw.exe'], outbound='direct', override_address=witness))
                 rule['process_name'] = ['python.exe']
             rules.append(rule)
     return {
@@ -96,17 +100,18 @@ def check_owners(core, child, lab, proto, source, origin, *, direct=False):
             f'Unexpected listener or socket owner on {"direct" if direct else "WireGuard"} {proto} path')
 
 
-def check_sender(proto, port, image, sender=None):
+def check_sender(proto, link, port, image, sender=None):
+    local, target = link
     pid = sender.pid if sender else os.getpid()
     require(1024 <= port <= 65535 and (not sender or sender.poll() is None), 'Invalid application socket')
     query = ('Get-NetUDPEndpoint' if proto == 'udp' else
-             f'Get-NetTCPConnection -State Established -RemoteAddress {runtime.PEER} -RemotePort {runtime.TEST_PORT}')
+             f'Get-NetTCPConnection -State Established -RemoteAddress {target} -RemotePort {runtime.TEST_PORT}')
     state = runtime.powershell(f"""
         $app = Get-CimInstance Win32_Process -Filter "ProcessId={pid}"
         @{{
           path = $app.ExecutablePath
           parent = [int]$app.ParentProcessId
-          owners = @({query} -LocalAddress {runtime.LOCAL} -LocalPort {port} |
+          owners = @({query} -LocalAddress {local} -LocalPort {port} |
             ForEach-Object {{ [int]$_.OwningProcess }})
         }} | ConvertTo-Json -Compress
     """)
@@ -119,13 +124,15 @@ def check_sender(proto, port, image, sender=None):
 # signal successful receipt of the independent reply via the exit status.
 DIRECT_CLIENT = f"""
 import socket, struct, sys
-proto, index, request, reply = sys.argv[1:]
+proto, index, local, target, request, reply = sys.argv[1:]
+ipv6 = ':' in local
 tcp = proto == 'tcp'
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as client:
+with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as client:
     client.settimeout(75)
-    client.setsockopt(socket.IPPROTO_IP, 31, struct.pack('!I', int(index)))
-    client.bind(('{runtime.LOCAL}', 0))
-    client.connect(('{runtime.PEER}', {runtime.TEST_PORT}))
+    client.setsockopt(socket.IPPROTO_IPV6 if ipv6 else socket.IPPROTO_IP, 31,
+                      struct.pack('=I' if ipv6 else '!I', int(index)))
+    client.bind((local, 0))
+    client.connect((target, {runtime.TEST_PORT}))
     payload = struct.pack('!H', client.getsockname()[1]) + bytes.fromhex(request)
     if tcp:
         client.sendall(payload)
@@ -139,10 +146,10 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM if tcp else socket.SOCK_DG
 """
 
 
-def direct_exchange(core, child, lab, index, proto, origin, proxy_port):
+def direct_exchange(core, child, lab, index, link, proto, origin, proxy_port):
     image = Path(sys.executable).with_name('pythonw.exe')
     request, reply = secrets.token_bytes(64), secrets.token_bytes(64)
-    args = [image, '-IB', '-c', DIRECT_CLIENT, proto, str(index), request.hex(), reply.hex()]
+    args = [image, '-IB', '-c', DIRECT_CLIENT, proto, str(index), *link, request.hex(), reply.hex()]
     with subprocess.Popen(args, cwd=core.parent) as sender:
         try:
             with ExitStack() as stack:
@@ -156,7 +163,7 @@ def direct_exchange(core, child, lab, index, proto, origin, proxy_port):
                 require(data[2:] == request, f'Direct {proto} origin mismatch')
                 port, = struct.unpack('!H', data[:2])
                 require(port != proxy_port, 'Application source port reused')
-                check_sender(proto, port, image, sender)
+                check_sender(proto, link, port, image, sender)
                 check_owners(core, child, lab, proto, source, origin, direct=True)
                 if proto == 'tcp':
                     conn.sendall(reply)
@@ -171,9 +178,10 @@ def direct_exchange(core, child, lab, index, proto, origin, proxy_port):
                 sender.wait(timeout=10)
 
 
-def exchange(core, child, lab, index, link, proto, origin):
+def exchange(core, child, lab, index, link, proto, origin, *, owner_lab=False):
     local, target = link
     ipv6 = ':' in local
+    split = split_processes(link, owner_lab)
     case = proto + ('6' if ipv6 else '4')
     sent, received = lab.data_sent, lab.data_received
     request, reply = secrets.token_bytes(64), secrets.token_bytes(64)
@@ -185,9 +193,9 @@ def exchange(core, child, lab, index, link, proto, origin):
                           struct.pack('=I' if ipv6 else '!I', index))
         client.bind((local, 0))
         client.connect((target, runtime.TEST_PORT))
-        if not ipv6:
+        if split:
             proxy_port = client.getsockname()[1]
-            check_sender(proto, proxy_port, Path(sys.executable))
+            check_sender(proto, link, proxy_port, Path(sys.executable))
         if proto == 'tcp':
             client.sendall(request)
             conn, source = origin.accept()
@@ -207,10 +215,11 @@ def exchange(core, child, lab, index, link, proto, origin):
         require(lab.initiation and lab.response and lab.data_sent > sent and lab.data_received > received,
                 f'Missing WireGuard handshake or bidirectional transport data for {case}')
         receipt = {'flow': case, 'sent': lab.data_sent - sent, 'received': lab.data_received - received}
-        if not ipv6:
+        if split:
             # Keep the first socket bound so the second cannot reuse a UDP mapping.
-            direct_exchange(core, child, lab, index, proto, origin, proxy_port)
-            receipt.update(destination=f'{target}:{runtime.TEST_PORT}', direct='pythonw.exe', wireguard='python.exe')
+            direct_exchange(core, child, lab, index, link, proto, origin, proxy_port)
+            address = f'[{target}]' if ipv6 else target
+            receipt.update(destination=f'{address}:{runtime.TEST_PORT}', direct='pythonw.exe', wireguard='python.exe')
         return receipt
 
 
@@ -263,18 +272,18 @@ def check_host(*, owner_lab=False):
             and not sibling.samefile(image), 'Process split requires distinct python.exe and pythonw.exe')
 
 
-def exercise(core, directory, before):
+def exercise(core, directory, before, *, owner_lab=False):
     with wg.fixture(core, directory, wg.LOCAL, loopback=True) as lab:
         runtime.wait_wireguard_peer(lab)
         require(runtime.snapshot() == before, 'Userspace peer changed the network')
         ports = [[s.getsockname()[1] for s in pair] for pair in lab.origins]
-        settings = config(lab.front.getsockname(), lab.keys, ports)
+        settings = config(lab.front.getsockname(), lab.keys, ports, owner_lab=owner_lab)
         with runtime.process([core, 'run', '-c', 'stdin'], directory, quiet=True, config=settings) as child:
             index = runtime.wait_for_adapter(child, before, dual=True)
             receipts = []
             for link, pair in zip(LINKS, lab.origins, strict=True):
                 for proto, origin in zip(('tcp', 'udp'), pair, strict=True):
-                    receipts.append(exchange(core, child, lab, index, link, proto, origin))
+                    receipts.append(exchange(core, child, lab, index, link, proto, origin, owner_lab=owner_lab))
                     active = runtime.snapshot()
                     require(runtime.check_active(before, active, dual=True) == index and f'{index}|2|' in active['dns']
                             and child.poll() is None and lab.server.poll() is None and not lab.failed,
@@ -311,7 +320,7 @@ def run(*, owner_lab=False):
         'Existing IPv6 test address or route')
     try:
         with tempfile.TemporaryDirectory(dir=temp) as private:
-            receipts = exercise(core, Path(private), before)
+            receipts = exercise(core, Path(private), before, owner_lab=owner_lab)
     finally:
         try:
             runtime.wait_for_baseline(before)
