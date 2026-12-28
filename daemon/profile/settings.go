@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -291,6 +292,52 @@ func BuildConfigWithOutbound(out map[string]any, tun bool, interfaceName string,
 	return BuildConfigForOS(out, tun, interfaceName, s, runtime.GOOS)
 }
 
+// A Linux socket lookup can return just a UID. Both process_name and
+// process_path then miss. Keep sniff and DNS first (PreMatch stops at sniff)
+// and only reject unknown TUN owners where the normal match could leak.
+// ApplyExclusions calls this again for just the newly appended rules.
+func protectLinuxProcessRoutes(rules []any, start int) []any {
+	rejectUnknown := func(selector map[string]any) map[string]any {
+		conditions := []any{
+			map[string]any{"inbound": "tun"},
+			map[string]any{"process_path_regex": []string{".+"}, "invert": true},
+		}
+		if selector != nil {
+			match := maps.Clone(selector)
+			delete(match, "action")
+			delete(match, "outbound")
+			conditions = append(conditions, match)
+		}
+		return map[string]any{"type": "logical", "mode": "and", "rules": conditions, "action": "reject"}
+	}
+
+	guarded := make([]any, 0, len(rules))
+	proxySeen := false
+	for i, raw := range rules {
+		r := raw.(map[string]any)
+		if r["process_name"] != nil || r["process_path"] != nil {
+			guarded = append(guarded, r)
+			if r["action"] == "reject" {
+				// Even final=proxy would bypass a process block. After this
+				// guard every remaining TUN flow has a known executable.
+				if i >= start {
+					guarded = append(guarded, rejectUnknown(nil))
+				}
+				return append(guarded, rules[i+1:]...)
+			}
+			proxySeen = proxySeen || r["outbound"] == "proxy"
+			continue
+		}
+		if i >= start && proxySeen && r["outbound"] == "direct" {
+			// Preserve intervening decisions and unrelated destinations.
+			// Keep the direct rule intact for the Linux return-route planner.
+			guarded = append(guarded, rejectUnknown(r))
+		}
+		guarded = append(guarded, r)
+	}
+	return guarded
+}
+
 func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s ConnectionSettings, goos string) (map[string]any, error) {
 	if s.MTU == 0 {
 		s.MTU = 1400
@@ -400,6 +447,9 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 				dnsRules = append(dnsRules, dnsRule)
 			}
 		}
+	}
+	if tun && goos == "linux" && s.RouteMode == "rules" {
+		rules = protectLinuxProcessRoutes(rules, 0)
 	}
 	route := map[string]any{"auto_detect_interface": true, "final": "proxy", "rules": rules}
 	if len(sets) > 0 {

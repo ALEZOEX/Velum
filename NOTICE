@@ -7,7 +7,9 @@ sing-box v1.12.12
 https://github.com/SagerNet/sing-box/tree/v1.12.12
 See bin/LICENSE.sing-box for the upstream license and the additional
 condition governing names and association. Linux builds include Velum's
-TUN descriptor change in patches/sing-box-1.12.12-tun-fd.patch. Windows
+TUN descriptor change in patches/sing-box-1.12.12-tun-fd.patch and the
+socket lookup changes in patches/sing-box-1.12.12-linux-process.patch
+and patches/socket_owner_linux.go. Windows
 builds keep the upstream TUN implementation. See docs/packaging.md for builds.
 
 Both desktop builds apply scripts/dns_transport_compat.py to sing-box

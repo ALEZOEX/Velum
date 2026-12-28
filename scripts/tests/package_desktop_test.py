@@ -28,7 +28,9 @@ CORE_SUPPORT = ('scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
                 'mobile/dns_transport_reset_test.go', 'mobile/dns_transport_edns_test.go',
                 'mobile/dns_transport_dial_test.go',
                 'patches/README.md', 'bin/LICENSE.wireguard-go')
-LINUX_CORE_SUPPORT = ('scripts/build-linux-core.py', 'patches/sing-box-1.12.12-tun-fd.patch')
+LINUX_CORE_SUPPORT = ('scripts/build-linux-core.py', 'patches/sing-box-1.12.12-tun-fd.patch',
+                      'patches/sing-box-1.12.12-linux-process.patch', 'patches/socket_owner_linux.go',
+                      'scripts/testdata/socket_owner_linux_test.go')
 TAGS = b'build\t-tags=with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
 FD = b'json:"file_descriptor,omitempty"'
 
@@ -62,7 +64,7 @@ class PackageTest(unittest.TestCase):
         for name, info in (('velumd', DAEMON), ('xray', XRAY)):
             (self.bin / name).write_bytes(ELF + info)
             (self.bin / (name + '.exe')).write_bytes(PE + info)
-        (self.bin / 'sing-box').write_bytes(ELF + CORE + TAGS + b'\n' + FD)
+        (self.bin / 'sing-box').write_bytes(ELF + CORE + TAGS + b'\n' + FD + b'velum: ambiguous socket owner')
         (self.bin / 'sing-box.exe').write_bytes(PE + CORE + TAGS + b'\n')
         for name in ('LICENSE.sing-box', 'LICENSE.xray', 'LICENSE.xray.exe', 'LICENSE.wintun',
                      'daemon.log', 'token'):
@@ -104,6 +106,7 @@ class PackageTest(unittest.TestCase):
                 self.assertIn('docs/sip008.md', docs)
                 self.assertIn('docs/adr/0007-offline-geo.md', docs)
                 self.assertIn('docs/adr/0008-android-updates.md', docs)
+                self.assertIn('docs/adr/0010-linux-process-routing.md', docs)
                 self.assertEqual({name for name in docs if name.startswith('docs/examples/')},
                                  examples | {'docs/examples/routing/README.md'})
                 for name in examples:
@@ -195,6 +198,8 @@ class PackageTest(unittest.TestCase):
             ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n=>\t./velum-wfp-lab-tun\t(devel)\t\n', 'WFP lab core'),
             ('linux', 'sing-box', ELF + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n' + FD, 'with_wireguard'),
             ('linux', 'sing-box', ELF + CORE + TAGS + b'\n', 'FD adapter'),
+            ('linux', 'sing-box', ELF + CORE + TAGS + b'\n' + FD, 'socket owner'),
+            ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\nvelum: ambiguous socket owner', 'socket owner'),
             ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n' + FD, 'FD adapter'),
             ('windows', 'sing-box.exe', PE + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n', 'tags'),
             ('windows', 'velumd.exe', ELF + DAEMON, 'windows x64'),

@@ -763,6 +763,52 @@ def check_profile_sources(api, baseline, tcp, udp):
     print('PASS same URI, different sources: TCP/UDP IPv4/IPv6 rules and rejected replacements', flush=True)
 
 
+def check_shared_tcp_port(launcher, target, other, direct):
+    require_isolation(is_peer=False)
+    # Both processes own a socket with the same local IP and port. Looking up
+    # only the source tuple can therefore assign the launcher's flow to Python.
+    probe = """
+import http.client
+import json
+import socket
+import sys
+
+address, source, port = sys.argv[1:]
+with socket.socket() as sock:
+    sock.settimeout(4)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((source, int(port)))
+    sock.connect((address, 8080))
+    conn = http.client.HTTPConnection(address, 8080)
+    conn.sock = sock
+    conn.request('GET', '/route/shared-launcher')
+    print(json.dumps([sock.getsockname(), json.load(conn.getresponse())]))
+"""
+    with socket.socket() as held:
+        held.settimeout(4)
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.bind(('', 19091))
+        held.connect((other, 8080))
+        source, port = held.getsockname()
+        conn = http.client.HTTPConnection(other, 8080)
+        conn.sock = held
+        conn.auto_open = False
+
+        def verify_direct(path):
+            conn.request('GET', path)
+            proof = json.load(conn.getresponse())
+            assert proof == {'peer': direct, 'path': path}, proof
+            assert conn.sock is held, 'Direct TCP connection closed during source port collision'
+
+        verify_direct('/route/shared-before')
+        output = subprocess.check_output([str(launcher), '-I', '-S', '-c', probe, target, source, str(port)],
+                                         timeout=12, text=True)
+        local, proof = json.loads(output)
+        assert local == [source, port], (local, source, port)
+        assert proof == {'peer': target, 'path': '/route/shared-launcher'}, proof
+        verify_direct('/route/shared-after')
+
+
 def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *,
                             example_profiles=False, geo_snapshots=None):
     target, direct = '198.19.0.2', '198.18.0.1'
@@ -959,6 +1005,37 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             assert seen == [expected, 'launcher' + expected], seen
             tcp(direct if fallback == 'direct' else target)
             udp(direct if fallback == 'direct' else target)
+
+    with policy('distinct processes sharing a TCP source port',
+                ('process', launcher.name, 'proxy'),
+                ('process', Path('/proc/self/exe').resolve().name, 'direct'),
+                ('port', '8080', 'block')):
+        check_shared_tcp_port(launcher, target, other, direct)
+
+    # Neither wildcard socket has a peer, so INET_DIAG cannot attribute
+    # these packets to a unique inode. An unknown owner must not bypass
+    # application routing via the following direct rule.
+    with policy('ambiguous UDP owner cannot use a direct fallback',
+                ('process', launcher.name, 'proxy'), ('port', '8080', 'direct')):
+        udp(direct)
+        with socket.socket(type=socket.SOCK_DGRAM) as sender, socket.socket(type=socket.SOCK_DGRAM) as other_socket:
+            for sock in (sender, other_socket):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(('', 19092))
+            packet = b'ambiguous:' + secrets.token_bytes(12)
+            blocked.append(packet.hex())
+            sent = sender.sendto(packet, (target, 8080))
+            assert sent == len(packet)
+            # A reply might land on either socket. Check the peer's receipt
+            # log too, including after a later, positively routed datagram.
+            for sock in (sender, other_socket):
+                sock.settimeout(0.5)
+                try:
+                    sock.recv(256)
+                except (TimeoutError, ConnectionRefusedError):
+                    continue
+                raise AssertionError('Ambiguous UDP flow received a reply')
+        udp(direct)
 
     received = (folder / 'udp.log').read_text().splitlines()
     assert not set(blocked).intersection(received), 'Rejected UDP reached the server'

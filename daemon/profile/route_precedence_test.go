@@ -49,6 +49,7 @@ func TestDirectExclusionsFollowTrafficRulesWithoutChangingDNSOrTUN(t *testing.T)
 		map[string]any{"action": "hijack-dns", "protocol": "dns"},
 		map[string]any{"action": "route", "domain": []string{"2.1.example.org"}, "outbound": "proxy"},
 		map[string]any{"action": "reject", "process_name": []string{"Launcher"}},
+		unknownTUNProcess(),
 		map[string]any{"action": "route", "port": []uint16{443}, "outbound": "proxy"},
 		map[string]any{"action": "reject", "protocol": "quic"},
 		map[string]any{"action": "route", "domain_suffix": []string{"example.org"}, "outbound": "direct"},

@@ -56,3 +56,25 @@ and Go module checksum. The original GPL license remains applicable; upstream
 source and this patch are available to reproduce the binary. The Windows
 target omits the FD adapter. Review FD ownership and cleanup again on every
 dependency update before carrying forward the adapter.
+
+## Linux process routing
+
+The [pinned Linux searcher](https://github.com/SagerNet/sing-box/blob/v1.12.12/common/process/searcher_linux_shared.go)
+reads the first socket in a dump filtered by source port. A process using
+the same port to reach another server can therefore take precedence.
+The [Linux-only patch](sing-box-1.12.12-linux-process.patch) selects the
+[socket lookup](socket_owner_linux.go) in Velum's private build. TCP requests
+the exact local and remote addresses and ports. UDP checks an entire port
+dump because an unconnected socket can serve several destinations. A truncated
+reply or competing owners cannot supply an executable path. The process walk
+skips unrelated PIDs that exited and rechecks the descriptor after reading
+the executable. See the [Linux socket diagnostic interface](https://man7.org/linux/man-pages/man7/sock_diag.7.html)
+and the kernel's [TCP](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/inet_diag.c)
+and [UDP](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/udp_diag.c) handlers.
+
+Use the Linux desktop `--test` command for socket reply fixtures. Run
+`scripts/test-linux-network.py` in the isolated CI VM to exercise two
+different programs sharing a source port. Recheck both before retiring this
+patch. The Android and Windows builds do not apply it. Socket lookup cannot
+authenticate an executable, especially if a process shares descriptors,
+changes its name or exits during inspection.

@@ -80,8 +80,8 @@ CGO_ENABLED=0 make core xray daemon
 python3 scripts/package-desktop.py linux
 ```
 
-Цель `make core` в Linux проверяет хеш модуля, применяет
-`patches/sing-box-1.12.12-tun-fd.patch` в отдельной копии и собирает
+Цель `make core` в Linux проверяет хеш модуля, в отдельной копии подключает
+FD-адаптер и [поиск владельца сокета](../patches/README.md#linux-process-routing), затем собирает
 sing-box с `with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard`. Установка
 обычной версии из Go module cache без патча для Linux TUN не подходит.
 
