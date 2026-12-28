@@ -567,6 +567,7 @@ class _ConnectionState extends State<_Connection> {
                       onSelected: () {
                         if (ModalRoute.isCurrentOf(context) == true) {
                           Navigator.pop(context);
+                          if (mounted) showSelection();
                         }
                       },
                       onImport: () {
@@ -774,7 +775,8 @@ class _ConnectionState extends State<_Connection> {
                 children: [
                   ListTile(
                     key: const ValueKey('quick-server'),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                    contentPadding: const EdgeInsets.only(left: 16, right: 6),
+                    horizontalTitleGap: 10,
                     // Prioritize the SNI over the decorative icon on small phones.
                     leading: MediaQuery.sizeOf(context).width < 360
                         ? null
@@ -787,7 +789,7 @@ class _ConnectionState extends State<_Connection> {
                           ?.copyWith(fontWeight: FontWeight.bold),
                     ),
                     subtitle: MobileProfileInfo(profile: profile),
-                    trailing: const ArenaGlyph('ChevronRight', size: 20),
+                    trailing: HomeProfileInfoButton(profile: profile),
                     onTap: pickServer,
                   ),
                   actions,

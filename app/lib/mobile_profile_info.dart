@@ -288,6 +288,29 @@ class MobileProfileInfo extends StatelessWidget {
   }
 }
 
+/// A separate tap target on Home. Reading SNI or XHTTP Host should never
+/// implicitly select a server or restart an active VPN.
+class HomeProfileInfoButton extends StatelessWidget {
+  const HomeProfileInfoButton({super.key, required this.profile, this.number});
+
+  final Profile profile;
+  final int? number;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: number == null
+        ? 'Параметры выбранного сервера'
+        : 'Параметры сервера №$number',
+    style: IconButton.styleFrom(minimumSize: const Size.square(48)),
+    icon: Icon(
+      Icons.info_outline_rounded,
+      size: 20,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    ),
+    onPressed: () => showProfileInfo(context, profile),
+  );
+}
+
 Future<bool?> showProfileInfo(
   BuildContext context,
   Profile profile, {

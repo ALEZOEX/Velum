@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
+import 'package:velum/route_profiles.dart';
+import 'package:velum/route_rules.dart';
 
 class _Client extends VelumClient {
   _Client({int first = 193, int second = 0})
@@ -46,6 +48,11 @@ class _Client extends VelumClient {
   }
 
   final choices = <int>[];
+  @override
+  final RouteCatalog routeCatalog = {
+    'geoip': {'ru'},
+    'geosite': {'epicgames'},
+  };
 
   @override
   Future<void> select(int index) async {
@@ -209,6 +216,76 @@ void main() {
     expect(find.text('Удалить подписку'), findsOneWidget);
     expect(client.choices, isEmpty);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Active home keeps real controls above two alternative servers', (
+    t,
+  ) async {
+    final client = _Client();
+    client.subscriptions[0] = client.subscriptions.first.copyWith(
+      replaceApproval: true,
+      approvedRouting: const RouteProfile('Xray', 'rules', [
+        {'type': 'geosite', 'value': 'epicgames', 'action': 'proxy'},
+        {'type': 'geoip', 'value': 'ru', 'action': 'direct'},
+      ]),
+    );
+    client.state = 'running';
+    client.status = {
+      'activeProfile': client.profiles.first.fingerprint,
+      'uptimeSeconds': 3182,
+      'traffic': {
+        'source': 'tun',
+        'bytes': 1558000,
+        'uploadRate': 297,
+        'downloadRate': 16500,
+      },
+    };
+    await mount(t, client);
+    if (Platform.isLinux) {
+      await expectLater(
+        surface,
+        matchesGoldenFile('goldens/mobile-active-feed.png'),
+      );
+    }
+    expect(find.text('Туннель запущен').hitTestable(), findsOneWidget);
+    expect(
+      find.text('Доступ в интернет не проверен').hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.text('Правила подписки').hitTestable(), findsOneWidget);
+    expect(find.textContaining('2 из 2'), findsOneWidget);
+    expect(find.text('Управлять').hitTestable(), findsOneWidget);
+    expect(
+      find.byKey(ObjectKey(client.profiles[2])).hitTestable(),
+      findsOneWidget,
+    );
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Info on Home shows SNI without switching the tunnel', (t) async {
+    final client = _Client(first: 4);
+    final current = client.profiles.first;
+    client.state = 'running';
+    client.status = {'activeProfile': current.fingerprint};
+    await mount(t, client);
+    for (final (label, index) in [
+      ('Параметры выбранного сервера', 0),
+      ('Параметры сервера №3', 2),
+    ]) {
+      final info = find.byTooltip(label);
+      expect(t.getSize(info).shortestSide, greaterThanOrEqualTo(48));
+      await tap(t, info);
+      expect(find.text('SNI из профиля'), findsOneWidget);
+      expect(find.text('front-$index.invalid'), findsOneWidget);
+      expect(find.text('Host / :authority'), findsOneWidget);
+      expect(find.textContaining('11111111'), findsNothing);
+      expect(find.text('Выбрать сервер'), findsNothing);
+      await tap(t, find.text('Готово'));
+      expect(client.activeProfile, current.fingerprint);
+      expect(client.selected, 0);
+      expect(client.choices, isEmpty);
+      expect(t.takeException(), isNull);
+    }
   });
 
   testWidgets('Sensitive titles are hidden before and after switching', (

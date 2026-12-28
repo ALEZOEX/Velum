@@ -81,7 +81,11 @@ void main() {
       of: find.widgetWithText(ListTile, client.profiles.last.name),
       matching: find.byTooltip('Параметры сервера'),
     );
-    await scrollTo(t, details, find.byType(CustomScrollView));
+    final list = find.descendant(
+      of: find.byKey(const ValueKey('quick-picker-content')),
+      matching: find.byType(CustomScrollView),
+    );
+    await scrollTo(t, details, list);
     expect(t.getSize(details).shortestSide, greaterThanOrEqualTo(48));
     await tap(t, details);
     expect(client.choices, isEmpty);
@@ -103,6 +107,10 @@ void main() {
     expect(client.choices, [187]);
     expect(find.text('Выбор сервера'), findsNothing);
     expect(find.text(client.profiles.last.name), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('arena-power')).hitTestable(),
+      findsOneWidget,
+    );
     expect(t.takeException(), isNull);
   });
 

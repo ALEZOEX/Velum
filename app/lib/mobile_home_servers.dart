@@ -206,13 +206,14 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
             : null,
         child: ListTile(
           key: ObjectKey(row),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14),
-          horizontalTitleGap: 12,
+          contentPadding: const EdgeInsets.only(left: 14, right: 6),
+          horizontalTitleGap: 10,
           minLeadingWidth: 20,
           minTileHeight: 54,
           dense: true,
           enabled: widget.onChoose != null,
           onTap: () => widget.onChoose?.call(row),
+          trailing: HomeProfileInfoButton(profile: row, number: index + 1),
           leading: Icon(
             row.favorite ? Icons.star_rounded : Icons.dns_outlined,
             size: 20,
