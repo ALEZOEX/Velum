@@ -759,7 +759,8 @@ class VelumVpnService : VpnService() {
                 route, current = { canConnect(id) },
                 verifyLink = {
                     message = "Сеть изменилась во время подключения."
-                    check(!proof.lost && connectivity.getLinkProperties(network)?.interfaceName == name &&
+                    check(!proof.lost && connectivity.getNetworkCapabilities(network)?.usableUplink() == true &&
+                        connectivity.getLinkProperties(network)?.interfaceName == name &&
                         NetworkInterface.getByName(name)?.index == index)
                     message = "Не удалось запустить VPN."
                 },
@@ -847,11 +848,10 @@ class VelumVpnService : VpnService() {
     }
 
     private fun notifyState(message: String) {
-        try {
+        val posted = updateVpnNotification {
             getSystemService(NotificationManager::class.java).notify(ID, notification(message))
-        } catch (_: SecurityException) {
-            record("Android ограничил показ уведомлений.", true)
         }
+        if (!posted) record("Не удалось обновить уведомление VPN.", true)
     }
 
     private fun stopEngine(retainTunnel: Boolean = true) {

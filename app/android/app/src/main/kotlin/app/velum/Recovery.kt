@@ -244,6 +244,15 @@ internal class SocketRoute<T : Any>(private val permitted: (T) -> Boolean = { tr
     }
 }
 
+// Refreshing an existing notification must not abort a handoff or teardown.
+// The initial startForeground call still has to succeed.
+internal fun updateVpnNotification(post: () -> Unit): Boolean = try {
+    post()
+    true
+} catch (_: RuntimeException) {
+    false
+}
+
 // Network loss and binder revocation can precede delivery without advancing
 // the generation. Read both consent and status on the main looper.
 internal fun <S : Any> connectReply(

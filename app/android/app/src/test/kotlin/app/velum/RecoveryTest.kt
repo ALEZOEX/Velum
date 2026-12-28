@@ -258,6 +258,8 @@ private fun lostNetworkAndReturn() {
     var engine = true
     val detach = {
         check(engine)
+        // A failed notification refresh must not abort reader teardown or the next retry.
+        check(!updateVpnNotification { throw IllegalStateException("notification service unavailable") })
         engine = false
     }
     check(retry.reserve(1, 0, 60_000) == 60_000L)
