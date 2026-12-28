@@ -284,7 +284,7 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
               // Keep the connection, toolbar and first subscription in
               // one scrollable section. With large fonts the connection
               // alone can be taller than the viewport.
-              if (widget.connection case final connection?) connection,
+              ?widget.connection,
               toolbar(),
               header(groups.first),
               Material(
