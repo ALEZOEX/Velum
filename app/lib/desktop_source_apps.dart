@@ -119,7 +119,9 @@ class DesktopSourceApps extends StatelessWidget {
 
 String directAppNotice(List<RouteRule> rules, List<String> processes) {
   final last = rules.lastIndexWhere((rule) => rule['action'] == 'block');
-  if (last < 0) return 'Правило приложений сработает первым.';
+  if (last < 0) {
+    return 'Выбранные приложения будут выходить напрямую. Их правило сработает первым.';
+  }
 
   final selected = processes.toSet();
   final overlaps = <String>[];
@@ -143,9 +145,9 @@ String directAppNotice(List<RouteRule> rules, List<String> processes) {
     if (overlaps.length == 3) break;
   }
   return [
-    '«Напрямую» действует после последней блокировки (№ ${last + 1}). Первое совпавшее правило определяет маршрут.',
+    'Прямой выход для приложений стоит после последней блокировки (№ ${last + 1}). Маршрут определяет первое совпадение.',
     if (overlaps.isNotEmpty)
-      'Проверьте более ранние правила подписки для выбранных приложений: ${overlaps.join(', ')}.',
+      'Сначала проверьте правила ${overlaps.join(', ')}.',
   ].join(' ');
 }
 
