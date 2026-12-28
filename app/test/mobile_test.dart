@@ -894,6 +894,13 @@ void main() {
     tester.view.padding = const FakeViewPadding(top: 24, bottom: 48);
     addTearDown(tester.view.resetPadding);
     await mount(tester, const Size(360, 640));
+    // Keep the picker reachable even when feedback covers the bottom of the feed.
+    final selected = find.text('Хельсинки');
+    expect(selected.hitTestable(), findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.text('SNI · front.example.org')).dy,
+      lessThan(tester.getTopLeft(find.widgetWithText(TextButton, 'Пинг')).dy),
+    );
     final refresh = find.byKey(const ValueKey('home-refresh-north'));
     expect(refresh.hitTestable(), findsOneWidget);
     expect(tester.getSize(refresh).shortestSide, greaterThanOrEqualTo(48));
