@@ -317,6 +317,7 @@ def wintun_http(core, directory, before, checks):
                 request_probe(client, '/wintun', nonce)
             checks.append('HTTP nonce through Wintun and sing-box to loopback')
             require(child.poll() is None, 'Wintun core stopped before teardown')
+        require(child.returncode == 0, 'Wintun core did not exit cleanly')
         checks.append('clean Wintun core shutdown')
 
 
@@ -401,6 +402,7 @@ def wintun_datagrams(core, directory, before, checks):
             active = snapshot()
             require(check_active(before, active, dual=True) == index and f'{index}|2|' in active['dns']
                     and child.poll() is None, 'Wintun changed during datagram probes')
+        require(child.returncode == 0, 'dual-stack Wintun core did not exit cleanly')
         checks.append('clean dual-stack Wintun core shutdown')
 
 
