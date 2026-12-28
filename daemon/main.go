@@ -34,7 +34,7 @@ import (
 	"time"
 )
 
-// profileSource is opaque client metadata. It never selects routing or guard policy.
+// profileSource is client metadata, not proof of provider approval.
 type profileSource string
 
 func (src profileSource) validate() error {
@@ -57,15 +57,28 @@ func (src *profileSource) UnmarshalJSON(data []byte) error {
 	return src.validate()
 }
 
+type processGuardRequirement bool
+
+func (required *processGuardRequirement) UnmarshalJSON(data []byte) error {
+	// A repeated field must never downgrade a requirement. A plain bool
+	// would also silently accept null as an omitted capability check.
+	if *required || (string(data) != "true" && string(data) != "false") {
+		return errors.New("Некорректное требование защиты процессов")
+	}
+	*required = string(data) == "true"
+	return nil
+}
+
 type ConnectRequest struct {
-	resolvedServer   netip.Addr
-	endpoint         *endpointPin
-	operationContext context.Context
-	operationEpoch   uint64
-	URI              string             `json:"uri"`
-	ProfileSource    profileSource      `json:"profileSource,omitempty"`
-	Exclusions       []string           `json:"exclusions,omitempty"`
-	Settings         ConnectionSettings `json:"settings,omitempty"`
+	resolvedServer           netip.Addr
+	endpoint                 *endpointPin
+	operationContext         context.Context
+	operationEpoch           uint64
+	URI                      string                  `json:"uri"`
+	ProfileSource            profileSource           `json:"profileSource,omitempty"`
+	Exclusions               []string                `json:"exclusions,omitempty"`
+	Settings                 ConnectionSettings      `json:"settings,omitempty"`
+	RequireProcessRouteGuard processGuardRequirement `json:"requireProcessRouteGuard,omitempty"`
 }
 
 // ruleDigest identifies the ordered client rules for status reconciliation.
@@ -236,7 +249,63 @@ func (s *service) stop() error {
 func (s *service) connect(uri string, exclusions ...string) error {
 	return s.connectRequest(ConnectRequest{URI: uri, Exclusions: exclusions})
 }
+
+func (s *service) processRouteGuard(goos string) bool {
+	return s.tun && (goos == "linux" || goos == "windows" && s.windowsProcessOwner)
+}
+
+// Match effectiveSourceRouting's selected-app scope before admitting a
+// replacement. The profile compiler still validates all individual rules.
+func (s *service) validateProcessRouteGuard(req ConnectRequest) error {
+	if !req.RequireProcessRouteGuard {
+		return nil
+	}
+	if !s.processRouteGuard(runtime.GOOS) || (req.Settings.Mode != "" && req.Settings.Mode != "tun") {
+		return errors.New("Для режима «Выбранные» нужен TUN с защитой от неизвестных процессов")
+	}
+	invalid := errors.New("Проверьте правила подписки для режима «Выбранные»")
+	rules := req.Settings.Rules
+	n := len(rules)
+	if req.ProfileSource == "" || req.ProfileSource == "local" || req.ProfileSource.validate() != nil ||
+		req.Settings.RouteMode != "rules" || len(req.Exclusions) != 0 || n < 3 ||
+		rules[n-2] != (RouteRule{Type: "protocol", Value: "tcp", Action: "direct"}) ||
+		rules[n-1] != (RouteRule{Type: "protocol", Value: "udp", Action: "direct"}) {
+		return invalid
+	}
+	selected := false
+	for _, rule := range rules[:n-2] {
+		if !selected && rule.Action == "block" && strings.TrimSpace(rule.Value) != "" {
+			switch rule.Type {
+			case "domain", "domainExact", "ip", "cidr", "geoip", "geosite":
+				continue
+			}
+		}
+		if rule.Type != "process" || rule.Action != "proxy" || !selectedProcess(rule.Value, runtime.GOOS) {
+			return invalid
+		}
+		selected = true
+	}
+	if !selected {
+		return invalid
+	}
+	return nil
+}
+
+func selectedProcess(value, goos string) bool {
+	if strings.TrimSpace(value) != value || strings.ContainsAny(value, "\x00\r\n") {
+		return false
+	}
+	if goos == "windows" {
+		return len(value) > 4 && strings.EqualFold(filepath.Ext(value), ".exe") &&
+			!strings.ContainsAny(value, `/\:*?"<>|`)
+	}
+	return filepath.IsAbs(value) && value != "/" && filepath.Clean(value) == value && !strings.Contains(value, `\`)
+}
+
 func (s *service) connectRequest(req ConnectRequest) (result error) {
+	if err := s.validateProcessRouteGuard(req); err != nil {
+		return err
+	}
 	if err := req.ProfileSource.validate(); err != nil {
 		return err
 	}
@@ -1024,7 +1093,7 @@ func (s *service) statusView() map[string]any {
 	pending := s.starting || state != "running" && s.desired != nil
 	return map[string]any{
 		// Capabilities apply to a future TUN session, even while stopped.
-		"processRouteGuard":      s.tun && (runtime.GOOS == "linux" || runtime.GOOS == "windows" && s.windowsProcessOwner),
+		"processRouteGuard":      s.processRouteGuard(runtime.GOOS),
 		"profileSourceSupported": true, "activeSource": s.activeSource,
 		"activeRuleDigest": ruleDigest, "connectionPending": pending,
 		"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode,
