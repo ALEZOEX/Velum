@@ -43,6 +43,10 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   bool revealed = false;
   Object? copyRequest;
   bool expired = false;
+  // Invalidate gestures started before the dialog was masked, even if
+  // Android resumes before Flutter receives another frame.
+  Key consentKey = UniqueKey();
+  bool foreground = true;
   String? feedback;
 
   // A refresh or reimport can reuse the same ID and URL. Only the source
@@ -81,7 +85,8 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
     widget.client.addListener(checkSource);
     lifecycle = AppLifecycleListener(
       onStateChange: (state) {
-        if (state != AppLifecycleState.resumed) mask();
+        foreground = state == AppLifecycleState.resumed;
+        if (!foreground) mask();
       },
     );
   }
@@ -110,6 +115,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   }
 
   void mask() => setState(() {
+    consentKey = UniqueKey();
     invalidate();
     copyRequest = null;
     editing = false;
@@ -128,6 +134,15 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
   }
 
   bool get current => mounted && ModalRoute.isCurrentOf(context) == true;
+
+  void cancelOrClose() {
+    if (!current) return;
+    if (editing) {
+      mask();
+    } else {
+      Navigator.pop(context);
+    }
+  }
 
   Future<void> check() async {
     if (!current ||
@@ -188,8 +203,11 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
     if (mounted && current) Navigator.pop(context);
   }
 
-  Future<void> copy() async {
-    if (copyRequest != null || !available || !current) {
+  bool validPress(Key key) =>
+      foreground && key == consentKey && current && available;
+
+  Future<void> copy(Key key) async {
+    if (copyRequest != null || !validPress(key)) {
       return;
     }
     final token = Object();
@@ -220,15 +238,22 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
+    canPop: saving || !editing,
     onPopInvokedWithResult: (popped, _) {
-      if (popped) request?.cancel();
+      if (popped || editing || revealed) mask();
     },
     child: _dialog(context),
   );
 
   Widget _dialog(BuildContext context) {
     final visible = available && current;
+    final key = consentKey;
+    void toggle() {
+      if (validPress(key)) setState(() => revealed = !revealed);
+    }
+
     final dialog = AlertDialog(
+      key: key,
       insetPadding: const EdgeInsets.all(16),
       scrollable: true,
       title: const Text('Ссылка подписки'),
@@ -259,7 +284,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
                 errorMaxLines: 3,
                 suffixIcon: IconButton(
                   tooltip: revealed ? 'Скрыть' : 'Показать',
-                  onPressed: () => setState(() => revealed = !revealed),
+                  onPressed: toggle,
                   icon: Icon(
                     revealed ? Icons.visibility_off : Icons.visibility,
                   ),
@@ -310,20 +335,23 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
             else
               const Text('Ссылка скрыта'),
             TextButton(
-              onPressed: () => setState(() => revealed = !revealed),
+              onPressed: toggle,
               child: Text(revealed ? 'Скрыть' : 'Показать'),
             ),
             FilledButton(
-              onPressed: copyRequest == null ? copy : null,
+              onPressed: copyRequest == null ? () => copy(key) : null,
               child: const Text('Копировать ссылку'),
             ),
             TextButton(
               onPressed: canEdit && copyRequest == null
-                  ? () => setState(() {
-                      revealed = false;
-                      feedback = null;
-                      editing = true;
-                    })
+                  ? () {
+                      if (!validPress(key) || !canEdit) return;
+                      setState(() {
+                        revealed = false;
+                        feedback = null;
+                        editing = true;
+                      });
+                    }
                   : null,
               child: const Text('Изменить ссылку'),
             ),
@@ -338,7 +366,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
       ),
       actions: [
         TextButton(
-          onPressed: saving ? null : () => Navigator.pop(context),
+          onPressed: saving ? null : cancelOrClose,
           child: Text(editing ? 'Отмена' : 'Закрыть'),
         ),
       ],

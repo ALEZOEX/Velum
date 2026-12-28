@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'mobile_private_screen.dart';
 import 'mobile_profile_info.dart';
 import 'vless_copy.dart';
 
@@ -20,10 +21,10 @@ Future<void> showMobileServerCopy(
 
   final copy = await showDialog<Profile>(
     context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, update) {
+    builder: (context) => _CopyDialog(
+      form: (context, update, visible) {
         void confirm() {
-          if (ModalRoute.isCurrentOf(context) != true) return;
+          if (!visible()) return;
           try {
             final profile = draft.build(address: address, port: port, sni: sni);
             final identity = profileIdentity(profile.uri);
@@ -128,4 +129,84 @@ Future<void> showMobileServerCopy(
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message)));
+}
+
+class _CopyDialog extends StatefulWidget {
+  const _CopyDialog({required this.form});
+
+  final Widget Function(BuildContext, StateSetter, bool Function()) form;
+
+  @override
+  State<_CopyDialog> createState() => _CopyDialogState();
+}
+
+class _CopyDialogState extends State<_CopyDialog> {
+  late final AppLifecycleListener lifecycle;
+  late bool hidden;
+  int revision = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    hidden =
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+    lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        if (state != AppLifecycleState.resumed && !hidden) {
+          setState(() => hidden = true);
+        }
+      },
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) != true) hidden = true;
+  }
+
+  @override
+  void dispose() {
+    lifecycle.dispose();
+    super.dispose();
+  }
+
+  bool active() =>
+      mounted &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      ModalRoute.isCurrentOf(context) == true;
+
+  @override
+  Widget build(BuildContext context) {
+    if (ModalRoute.isActiveOf(context) == false) return const SizedBox.shrink();
+    if (hidden) {
+      return AlertDialog(
+        content: const Text('Личная копия скрыта.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Закрыть'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (!hidden || !active()) return;
+              setState(() {
+                revision++;
+                hidden = false;
+              });
+            },
+            child: const Text('Показать'),
+          ),
+        ],
+      );
+    }
+    final current = revision;
+    return mobilePrivateScreen(
+      widget.form(
+        context,
+        setState,
+        () => !hidden && current == revision && active(),
+      ),
+    );
+  }
 }
