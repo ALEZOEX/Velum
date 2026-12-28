@@ -86,7 +86,7 @@ func TestRouteKindsFromCore(t *testing.T) {
 }
 
 func TestRouteActionRequiresOneKnownChainTag(t *testing.T) {
-	items := []trackedRoute{
+	items := []*trackedRoute{
 		{Rule: "final"},
 		{Rule: "domain=private.example => route(proxy)"},
 		{Rule: "domain=private.example => route(direct)", Chains: []string{"direct", "proxy"}},
@@ -94,9 +94,38 @@ func TestRouteActionRequiresOneKnownChainTag(t *testing.T) {
 		{Rule: "domain=private.example => route(direct)", Chains: []string{"direct "}},
 		{Rule: "private=secret => route(proxy)", Chains: []string{"proxy"}},
 	}
-	got, err := json.Marshal(summarizeRoutes(items))
+	groups, ok := summarizeRoutes(items)
+	if !ok {
+		t.Fatal("valid routes rejected")
+	}
+	got, err := json.Marshal(groups)
 	const want = `[{"kind":"domainExact","action":"unknown","count":4},{"kind":"final","action":"unknown","count":1},{"kind":"unknown","action":"proxy","count":1}]`
 	if err != nil || string(got) != want {
 		t.Errorf("unexpected summary: %s (%v)", got, err)
+	}
+}
+
+func TestLiveRoutesConnectionList(t *testing.T) {
+	for _, list := range []string{`[]`, `null`, `[null]`, `[{"rule":"private=secret","chains":["direct"]},null]`} {
+		t.Run(list, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"connections":%s}`, list)
+			}))
+			defer server.Close()
+			s := service{token: "test", apiSecret: "private-token", state: "running", apiAddress: strings.TrimPrefix(server.URL, "http://")}
+			r := httptest.NewRequest(http.MethodGet, "/v1/routes", nil)
+			r.Header.Set("Authorization", "Bearer test")
+			w := httptest.NewRecorder()
+			s.handler(w, r)
+			wantStatus := http.StatusServiceUnavailable
+			wantBody := `{"error":"Список соединений недоступен. Проверьте состояние VPN."}`
+			if list == "[]" {
+				wantStatus = http.StatusOK
+				wantBody = `{"entries":[]}`
+			}
+			if w.Code != wantStatus || strings.TrimSpace(w.Body.String()) != wantBody {
+				t.Errorf("unexpected route response: %d %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
