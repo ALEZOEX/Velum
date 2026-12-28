@@ -13,10 +13,19 @@ func private(info os.FileInfo) bool {
 }
 
 func openCacheFile(name string) (*os.File, error) {
-	file, err := os.Open(name)
+	// The last component may have changed since Lstat. Inspect the reparse
+	// point itself so a substituted symlink cannot redirect the open.
+	path, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, ErrCache
+	}
+	handle, err := syscall.CreateFile(path, syscall.GENERIC_READ,
+		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE, nil,
+		syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, err
 	}
+	file := os.NewFile(uintptr(handle), name)
 	var info syscall.ByHandleFileInformation
 	if syscall.GetFileInformationByHandle(syscall.Handle(file.Fd()), &info) != nil ||
 		info.NumberOfLinks != 1 || info.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
