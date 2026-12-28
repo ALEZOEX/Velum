@@ -248,7 +248,7 @@ void main() {
     },
   );
 
-  test('cancel interrupts a stalled redirect cleanup and allows retry', () async {
+  test('cancel interrupts stalled redirect cleanup and allows retry', () async {
     final cancelling = Completer<void>();
     final cleanup = Completer<void>();
     final body = StreamController<List<int>>(
