@@ -4,7 +4,8 @@ python3 -IB scripts/test-android-package-installer.py --disposable --preview 9
 --previous preview8.apk --apk preview9.apk (use --preview 8 for 7 -> 8).
 
 Use trusted x86_64 splits in a fresh unlocked English AOSP 34 VelumLab in the
-private local namespaces of test-android-prepare-ci.py. Only the previous APK
+private local namespaces of test-android-prepare-ci.py or use --hosted --official
+in the hosted Velum Android dispatch job. Only the previous APK
 is installed by adb. Files may be allowed to install apps via Settings. Discard
 the entire AVD on any exit. No network, VPN, private storage or updater cache.
 """
@@ -27,20 +28,13 @@ FIRST, LAST = REFRESH['FIRST'], REFRESH['LAST']
 FILES = 'com.android.documentsui'
 INSTALLER = 'com.android.packageinstaller'
 PROMPT = 'Do you want to update this app?'
-PREVIEWS = {**SIGNED['CANDIDATES'], 9: ('0.1.0-alpha.6-preview.9', 19008)}
 
 
-def verified_pair(previous, current, preview):
+def verified_pair(previous, current, preview, *, official):
     require(preview in (8, 9), 'Expected target preview 8 or 9')
     for path in (previous, current):
         REFRESH['CHECK']['check_apk'](path, release=True, abi='x86_64')
-    old_name, old_code = PREVIEWS[preview - 1]
-    new_name, new_code = PREVIEWS[preview]
-    old, signer = SIGNED['release'](previous, old_name)
-    new, next_signer = SIGNED['release'](current, new_name)
-    require(old < new and (old, new) == (old_code, new_code), 'Unexpected preview version codes')
-    require(signer == next_signer, 'Signing certificate mismatch')
-    return old, new
+    return SIGNED['verify_adjacent'](previous, current, preview, official=official)
 
 
 def installed(code):
@@ -143,12 +137,13 @@ def exercise(name, old, new, previous_digest, digest):
 
 def run(args):
     require(args.disposable, 'Requires --disposable')
+    require(not args.hosted or args.official, '--hosted requires --official')
     previous, current = args.previous.resolve(strict=True), args.apk.resolve(strict=True)
-    old, new = verified_pair(previous, current, args.preview)
+    old, new = verified_pair(previous, current, args.preview, official=args.official)
     previous_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
     apk = current.read_bytes()
     digest = hashlib.sha256(apk).hexdigest()
-    PREP['guard'](disposable_local=True)
+    PREP['guard'](disposable_local=not args.hosted)
     UPGRADE['install'](previous, old, replace=False)
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
@@ -172,12 +167,21 @@ def run(args):
           '188 profiles and selection retained', flush=True)
 
 
-if __name__ == '__main__':
+def installer_parser():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--previous', type=Path, required=True)
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--preview', type=int, choices=(8, 9), required=True)
+    parser.add_argument('--official', action='store_true',
+                        help='Require the published Velum certificate on both APKs')
+    parser.add_argument('--hosted', action='store_true',
+                        help='Require the hosted Velum Android dispatch job and --official')
+    return parser
+
+
+if __name__ == '__main__':
+    parser = installer_parser()
     try:
         run(parser.parse_args())
     except (LAB['Failure'], PREP['LAB']['Failure'], PREP['PEER']['Failure']) as error:

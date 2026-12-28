@@ -17,14 +17,16 @@ class PackageInstallerTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Offline only')))
         self.enterContext(patch('builtins.print'))
-        self.args = Namespace(disposable=True, previous=Mock(), apk=Mock(), preview=9)
+        self.args = Namespace(disposable=True, previous=Mock(), apk=Mock(), preview=9,
+                              hosted=False, official=False)
         self.old = self.args.previous.resolve.return_value
         self.new = self.args.apk.resolve.return_value
         self.old.read_bytes.return_value = b'old'
         self.new.read_bytes.return_value = b'new'
         e = self.e = Mock()
         self.enterContext(patch.dict(lab.REFRESH['CHECK'], check_apk=e.check))
-        self.enterContext(patch.dict(lab.SIGNED, release=e.release, choose=e.choose))
+        self.enterContext(patch.dict(lab.SIGNED, choose=e.choose))
+        self.enterContext(patch.dict(lab.SIGNED['verify_adjacent'].__globals__, release=e.release))
         self.enterContext(patch.dict(lab.PREP, guard=e.guard, system_ui=e.system, confirm=e.confirm))
         self.enterContext(patch.dict(lab.PREP['LOCK'], wait_until=self.wait))
         self.enterContext(patch.dict(lab.UPGRADE, install=e.install, guard=e.guest, launch=e.launch))
@@ -181,6 +183,35 @@ class PackageInstallerTests(unittest.TestCase):
             lab.run(self.args)
         self.e.install.assert_not_called()
         self.e.shell.assert_not_called()
+
+    def test_hosted_requires_official_before_guest_access(self):
+        self.args.hosted = True
+        with self.assertRaisesRegex(Failure, '--hosted requires --official'):
+            lab.run(self.args)
+        self.assertFalse(self.e.mock_calls)
+
+    def test_official_rejects_matching_unpublished_signers(self):
+        self.args.official = True
+        with self.assertRaisesRegex(Failure, 'Unexpected Velum signing certificate'):
+            lab.run(self.args)
+        self.e.guard.assert_not_called()
+
+    def test_official_local_and_hosted(self):
+        for preview, hosted in [(8, False), (8, True), (9, True)]:
+            with self.subTest(preview=preview, hosted=hosted):
+                flags = ['--hosted'] if hosted else []
+                args = lab.installer_parser().parse_args([
+                    '--disposable', '--preview', str(preview), '--previous', 'old.apk',
+                    '--apk', 'new.apk', '--official', *flags])
+                self.args.official, self.args.hosted = args.official, args.hosted
+                self.set_pair(args.preview)
+                self.e.reset_mock()
+                self.e.release.side_effect = [(code, lab.SIGNED['VELUM_SIGNER'])
+                                              for code in (self.version, self.target)]
+                lab.run(self.args)
+                self.e.guard.assert_called_once_with(disposable_local=not hosted)
+                self.assertEqual(self.version, self.target)
+                self.assertEqual([c.args[1] for c in self.e.confirm.call_args_list], ['Cancel', 'Update'])
 
     def test_bad_pair_before_guest_access(self):
         for old, new, signer in [(19007, 19008, b'b'), (19007, 19007, b'a'), (19006, 19008, b'a')]:
