@@ -139,6 +139,7 @@ void main() {
       digest = hash(expected);
       await client.reconnect();
       expect(connects.single['settings']['rules'], expected);
+      expect(connects.single, isNot(contains('requireProcessRouteGuard')));
       expect(connects.single['exclusions'], isEmpty);
       expect(client.activeProfileMismatch, isFalse);
       expect(client.usingSubscriptionRouting, isTrue);
@@ -161,6 +162,7 @@ void main() {
     ];
     digest = hash(expected);
     await client.reconnect();
+    expect(connects.single['requireProcessRouteGuard'], isTrue);
     expect(connects.single['settings']['rules'], expected);
     expect(connects.single['exclusions'], isEmpty);
     expect(client.activeProfileMismatch, isFalse);
@@ -188,6 +190,7 @@ void main() {
     digest = hash(_provider.rules);
     await client.reconnect();
     expect(connects.single['settings']['rules'], _provider.rules);
+    expect(connects.single, isNot(contains('requireProcessRouteGuard')));
     expect(client.activeProfileMismatch, isFalse);
   });
 

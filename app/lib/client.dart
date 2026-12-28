@@ -4076,7 +4076,12 @@ class VelumClient extends ChangeNotifier {
         final data = await _request(
           connect ? 'connect' : 'disconnect',
           connect
-              ? _connectBody(target!, network, providerRules: provider != null)
+              ? _connectBody(
+                  target!,
+                  network,
+                  providerRules: provider != null,
+                  requireProcessRouteGuard: apps.mode == SourceAppMode.only,
+                )
               : {},
         );
         if (revision != _connectionRevision) return;
@@ -4183,6 +4188,7 @@ class VelumClient extends ChangeNotifier {
     Profile profile,
     Map<String, dynamic> network, {
     required bool providerRules,
+    bool requireProcessRouteGuard = false,
   }) {
     final rules = network['routeMode'] == 'rules'
         ? routeRules(
@@ -4214,6 +4220,9 @@ class VelumClient extends ChangeNotifier {
     }
     return {
       'uri': profile.uri,
+      // The service answering /connect may have restarted after /status.
+      // Never send a direct fallback for Selected without this precondition.
+      if (requireProcessRouteGuard) 'requireProcessRouteGuard': true,
       if (supportsSubscriptionRouting && (!androidVpn || !profile.wireGuard))
         'profileSource': _sourceMarker(profile.subscriptionId),
       'exclusions': direct,
