@@ -74,12 +74,13 @@ func TestDestinationRules(t *testing.T) {
 		map[string]any{"action": "route", "outbound": "direct", "network": "udp"},
 		map[string]any{"action": "route", "outbound": "proxy", "process_name": []string{"EpicGamesLauncher.exe"}},
 		map[string]any{"action": "reject", "process_path": []string{"/opt/Launcher"}},
+		unknownTUNProcess(),
 	}
 	for _, k := range []string{"http", "tls", "quic", "bittorrent", "stun"} {
 		settings.Rules = append(settings.Rules, profile.RouteRule{Type: "protocol", Action: "block", Value: k})
 		want = append(want, map[string]any{"action": "reject", "protocol": k})
 	}
-	cfg, err := profile.BuildConfigWithOutbound(map[string]any{"tag": "proxy"}, true, "", settings)
+	cfg, err := profile.BuildConfigForOS(map[string]any{"tag": "proxy"}, true, "", settings, "linux")
 	if err != nil {
 		t.Fatal(err)
 	}

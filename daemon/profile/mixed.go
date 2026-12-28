@@ -50,6 +50,13 @@ func ProtectMixedNames(cfg map[string]any) {
 	}
 	for _, raw := range rules[first:] {
 		r := raw.(map[string]any)
+		// A TUN-only process guard cannot match the local inbound.
+		if conditions, ok := r["rules"].([]any); ok && len(conditions) > 0 {
+			firstCondition, _ := conditions[0].(map[string]any)
+			if firstCondition["inbound"] == "tun" && r["mode"] == "and" && r["invert"] != true {
+				continue
+			}
+		}
 		address := addressSelector(r)
 		// sing-box tests whether ANY returned address matches. A direct IP
 		// rule must never authorize the other addresses in a mixed answer.

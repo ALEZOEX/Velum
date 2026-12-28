@@ -512,6 +512,7 @@ func ApplyExclusions(cfg map[string]any, values []string) error {
 	}
 	route := cfg["route"].(map[string]any)
 	rules := route["rules"].([]any)
+	start := len(rules)
 	for _, v := range values {
 		if strings.TrimSpace(v) == "" {
 			continue
@@ -525,6 +526,16 @@ func ApplyExclusions(cfg map[string]any, values []string) error {
 			return err
 		}
 		rules = append(rules, r)
+	}
+	if len(rules) > start {
+		inbounds, _ := cfg["inbounds"].([]any)
+		for _, raw := range inbounds {
+			inbound, _ := raw.(map[string]any)
+			if inbound["type"] == "tun" && inbound["iproute2_table_index"] == LinuxTUNTable {
+				rules = protectLinuxProcessRoutes(rules, start)
+				break
+			}
+		}
 	}
 	route["rules"] = rules
 	outs := cfg["outbounds"].([]any)
