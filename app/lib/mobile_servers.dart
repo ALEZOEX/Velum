@@ -86,6 +86,13 @@ Future<bool?> _openSourcePage(
   );
 }
 
+/// Open the exact source, including when several providers use the same name.
+Future<bool?> openMobileSubscription(
+  BuildContext context,
+  VelumClient client,
+  String id,
+) => _openSourcePage(context, client, id, _SourcePage.subscription);
+
 class MobileServers extends StatefulWidget {
   const MobileServers({
     super.key,
@@ -845,12 +852,7 @@ class _MobileServersState extends State<MobileServers> {
 
   Future<void> openSource(String id) async {
     final owner = client;
-    final selected = await _openSourcePage(
-      context,
-      owner,
-      id,
-      _SourcePage.subscription,
-    );
+    final selected = await openMobileSubscription(context, owner, id);
     if (!mounted || owner != client || selected == null) return;
     if (selected) {
       widget.onSelected();

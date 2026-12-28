@@ -72,7 +72,7 @@ void main() {
     await t.pumpWidget(MobileApp(client: client));
     await t.pumpAndSettle();
     final open = find.byKey(const ValueKey('quick-server'));
-    await scrollTo(t, open, find.byType(SingleChildScrollView));
+    await scrollTo(t, open, find.byKey(const ValueKey('home-feed')));
     await tap(t, open);
     await t.enterText(find.byType(TextField), 'XHTTP group93.');
     await t.pumpAndSettle();

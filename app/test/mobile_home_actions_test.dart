@@ -497,8 +497,19 @@ void main() {
       ]);
       await t.pumpWidget(MobileApp(client: client));
       await t.pumpAndSettle();
-      expect(find.byType(SingleChildScrollView), findsOneWidget);
-      expect(find.textContaining('Очень длинное'), findsNWidgets(3));
+      final feed = find.byKey(const ValueKey('home-feed'));
+      expect(feed, findsOneWidget);
+      // Large accessibility text may leave the entire list below the fold.
+      // The sixth option must still be reachable without mounting all 188.
+      final sixth = find.byKey(ObjectKey(client.profiles[8]));
+      expect(find.byKey(ObjectKey(client.profiles.last)), findsNothing);
+      await t.dragUntilVisible(sixth, feed, const Offset(0, -180));
+      await t.pumpAndSettle();
+      expect(sixth.hitTestable(), findsOneWidget);
+      expect(
+        find.textContaining('Очень длинное').evaluate().length,
+        inInclusiveRange(1, 16),
+      );
       final source = find.ancestor(
         of: find.text('Серверов в подписке · 186'),
         matching: find.bySubtype<TextButton>(),

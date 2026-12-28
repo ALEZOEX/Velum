@@ -11,15 +11,23 @@ import 'route_rules.dart';
 /// Both entry points open the same editor. Only the saved settings are known
 /// here, since an Android tunnel can outlive the UI.
 class MobileRouting extends StatelessWidget {
-  const MobileRouting({super.key, required this.client, this.compact = false});
+  const MobileRouting({
+    super.key,
+    required this.client,
+    this.compact = false,
+    this.inline = false,
+  });
   final VelumClient client;
   final bool compact;
+  final bool inline;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: client,
     builder: (context, _) {
-      final id = client.profiles.elementAtOrNull(client.selected)?.subscriptionId;
+      final id = client.profiles
+          .elementAtOrNull(client.selected)
+          ?.subscriptionId;
       final source = id == null
           ? null
           : client.subscriptions.where((s) => s.id == id).firstOrNull;
@@ -100,17 +108,44 @@ class MobileRouting extends StatelessWidget {
         'По умолчанию — через прокси.',
       if (exceptions > 0) 'Прямые исключения · $exceptions',
     ];
+    // Keep exception and direct-route warnings expanded. Ordinary global
+    // mode needs just one line above the server list on a phone.
+    final short =
+        inline &&
+        compact &&
+        !byRules &&
+        rules == 0 &&
+        exceptions == 0 &&
+        client.routeSaveWarning.isEmpty &&
+        MediaQuery.textScalerOf(context).scale(14) <= 17;
     final tile = ListTile(
+      minTileHeight: short ? 48 : null,
+      dense: short,
       leading: compact
           ? Icon(
               Icons.alt_route_rounded,
               color: Theme.of(context).colorScheme.primary,
             )
           : null,
-      title: Text(compact ? 'Маршрутизация' : 'Профили маршрутизации'),
+      title: short
+          ? Semantics(
+              label: saved.join('\n'),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  const Text('Маршрутизация'),
+                  Text('$name', style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ),
+            )
+          : Text(compact ? 'Маршрутизация' : 'Профили маршрутизации'),
       // An active name can be 64 characters. Both parents scroll, so let
       // the mode wrap instead of losing it to an ellipsis at large text sizes.
-      subtitle: compact
+      subtitle: short
+          ? null
+          : compact
           ? Text(summary.join('\n'), semanticsLabel: saved.join('\n'))
           : Text(saved.join('\n')),
       trailing: const ArenaGlyph('ChevronRight', size: 20),

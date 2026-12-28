@@ -13,6 +13,7 @@ import 'arena_style.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
 import 'mobile_favorites.dart';
+import 'mobile_home_servers.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_quick_actions.dart';
 import 'mobile_servers.dart';
@@ -181,6 +182,7 @@ class _HomeState extends State<_Home> {
   ];
 
   int page = 0;
+  final homeFeed = ScrollController(keepScrollOffset: false);
   PageStorageBucket serverView = PageStorageBucket();
   String? serverSource;
   VelumClient get client => widget.client;
@@ -230,6 +232,7 @@ class _HomeState extends State<_Home> {
 
   @override
   void dispose() {
+    homeFeed.dispose();
     updateLifecycle?.dispose();
     updates?.dispose();
     super.dispose();
@@ -237,6 +240,10 @@ class _HomeState extends State<_Home> {
 
   void goTo(int index) {
     FocusScope.of(context).unfocus();
+    if (page == 0 && index == 0 && homeFeed.hasClients) {
+      homeFeed.jumpTo(0);
+      return;
+    }
     setState(() => page = index);
   }
 
@@ -367,6 +374,7 @@ class _HomeState extends State<_Home> {
         3 => MobileSettings(client: client, updates: updates),
         _ => _Connection(
           client: client,
+          feed: homeFeed,
           onServers: openServers,
           onImport: openImport,
         ),
@@ -431,11 +439,13 @@ class _HomeState extends State<_Home> {
 class _Connection extends StatefulWidget {
   const _Connection({
     required this.client,
+    required this.feed,
     required this.onServers,
     required this.onImport,
   });
 
   final VelumClient client;
+  final ScrollController feed;
   final void Function([String? sourceId]) onServers;
   final VoidCallback onImport;
 
@@ -446,6 +456,21 @@ class _Connection extends StatefulWidget {
 class _ConnectionState extends State<_Connection> {
   VelumClient get client => widget.client;
   Timer? _doubleTap;
+
+  Future<void> manageSource(String id) async {
+    if (!client.subscriptions.any((s) => s.id == id)) return;
+    final result = await openMobileSubscription(context, client, id);
+    if (!mounted || result == null) return;
+    if (result) {
+      showSelection();
+    } else {
+      widget.onImport();
+    }
+  }
+
+  void showSelection() {
+    if (widget.feed.hasClients && widget.feed.offset > 0) widget.feed.jumpTo(0);
+  }
 
   void guardDoubleTap() {
     _doubleTap?.cancel();
@@ -470,11 +495,14 @@ class _ConnectionState extends State<_Connection> {
         index == client.selected && !client.activeProfileMismatch) {
       return;
     }
-    await runMobileAction(
+    final applied = await runMobileAction(
       context,
       () => client.activateProfile(index),
       command: client.running ? client : null,
     );
+    if (applied && mounted && client.indexOf(profile) == client.selected) {
+      showSelection();
+    }
   }
 
   Future<void> pickServer() async {
@@ -684,130 +712,141 @@ class _ConnectionState extends State<_Connection> {
         ],
       ],
     );
-    final alternatives = client.profiles.length > 1;
-    final details = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (client.status['scopeInvalid'] == true)
-          const Text(
-            'Проверьте выбор приложений в настройках после отключения VPN.',
-            textAlign: TextAlign.center,
-          )
-        else if (client.connecting && client.activeProfile.isEmpty)
-          const Text('Ждём данные о сервере', textAlign: TextAlign.center)
-        else if (client.connecting &&
-            (profile == null || client.activeProfileMismatch))
-          const Text('Сервер отсутствует в списке', textAlign: TextAlign.center)
-        else if (client.activeProfileMismatch)
-          OutlinedButton(
-            onPressed: widget.onServers,
-            child: const Text('Выбрать другой сервер'),
-          )
-        else if (profile == null)
-          FilledButton(
-            onPressed: widget.onImport,
-            child: const Text('Добавить профиль'),
-          )
-        else
-          MobileCard(
-            child: Column(
-              children: [
-                ListTile(
-                  key: const ValueKey('quick-server'),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 4,
+    final ready =
+        profile != null &&
+        !client.activeProfileMismatch &&
+        client.status['scopeInvalid'] != true &&
+        !(client.connecting && client.activeProfile.isEmpty);
+    final alternatives = ready && client.profiles.length > 1;
+    final feed = alternatives || ready && profile.subscriptionId != null;
+
+    Widget home(Widget actions, bool busy) {
+      final details = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (client.status['scopeInvalid'] == true)
+            const Text(
+              'Проверьте выбор приложений в настройках после отключения VPN.',
+              textAlign: TextAlign.center,
+            )
+          else if (client.connecting && client.activeProfile.isEmpty)
+            const Text('Ждём данные о сервере', textAlign: TextAlign.center)
+          else if (client.connecting &&
+              (profile == null || client.activeProfileMismatch))
+            const Text(
+              'Сервер отсутствует в списке',
+              textAlign: TextAlign.center,
+            )
+          else if (client.activeProfileMismatch)
+            OutlinedButton(
+              onPressed: widget.onServers,
+              child: const Text('Выбрать другой сервер'),
+            )
+          else if (profile == null)
+            FilledButton(
+              onPressed: widget.onImport,
+              child: const Text('Добавить профиль'),
+            )
+          else
+            MobileCard(
+              child: Column(
+                children: [
+                  ListTile(
+                    key: const ValueKey('quick-server'),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 4,
+                    ),
+                    // Prioritize the SNI over the decorative icon on small phones.
+                    leading: MediaQuery.sizeOf(context).width < 360
+                        ? null
+                        : ArenaGlyph('Server', size: 22, color: colors.primary),
+                    title: Text(
+                      profile.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                    subtitle: MobileProfileInfo(profile: profile),
+                    trailing: const ArenaGlyph('ChevronDown', size: 20),
+                    onTap: pickServer,
                   ),
-                  // Prioritize the SNI over the decorative icon on small phones.
-                  leading: MediaQuery.sizeOf(context).width < 360
-                      ? null
-                      : ArenaGlyph('Server', size: 22, color: colors.primary),
-                  title: Text(
-                    profile.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
+                  actions,
+                  const Divider(height: 1, indent: 16, endIndent: 16),
+                  MobileRouting(
+                    client: client,
+                    compact: true,
+                    inline: alternatives,
                   ),
-                  subtitle: MobileProfileInfo(profile: profile),
-                  trailing: const ArenaGlyph('ChevronDown', size: 20),
-                  onTap: pickServer,
-                ),
-                MobileQuickActions(
-                  client: client,
-                  onChoose: choose,
-                  onServers: widget.onServers,
-                  onSource: widget.onServers,
-                ),
-                const Divider(indent: 16, endIndent: 16),
-                MobileRouting(client: client, compact: true),
-              ],
+                ],
+              ),
             ),
-          ),
-        if (profile != null &&
-            (client.activeProfileMismatch ||
-                client.status['scopeInvalid'] == true ||
-                client.connecting && client.activeProfile.isEmpty)) ...[
-          const SizedBox(height: 10),
-          MobileCard(child: MobileRouting(client: client, compact: true)),
+          if (profile != null &&
+              (client.activeProfileMismatch ||
+                  client.status['scopeInvalid'] == true ||
+                  client.connecting && client.activeProfile.isEmpty)) ...[
+            const SizedBox(height: 10),
+            MobileCard(child: MobileRouting(client: client, compact: true)),
+          ],
+          // The first sample can arrive mid-tap. Keep telemetry below actions
+          // so the connection controls stay in reach when rates appear.
+          if (traffic
+              case {'source': final String source, 'bytes': final int bytes}
+              when active &&
+                  client.uptimeSeconds >= 0 &&
+                  bytes > 0 &&
+                  (source == 'tun' || source == 'uid'))
+            MobileTraffic(
+              key: ValueKey((client.liveRouteSession, source)),
+              uptime: client.status['uptimeSeconds'] as int?,
+              appOnly: source == 'uid',
+              bytes: bytes,
+              downloadRate: traffic['downloadRate'],
+              uploadRate: traffic['uploadRate'],
+            ),
         ],
-        // The first sample can arrive mid-tap. Keep telemetry below actions
-        // so the connection controls stay in reach when rates appear.
-        if (traffic
-            case {'source': final String source, 'bytes': final int bytes}
-            when active &&
-                client.uptimeSeconds >= 0 &&
-                bytes > 0 &&
-                (source == 'tun' || source == 'uid'))
-          MobileTraffic(
-            key: ValueKey((client.liveRouteSession, source)),
-            uptime: client.status['uptimeSeconds'] as int?,
-            appOnly: source == 'uid',
-            bytes: bytes,
-            downloadRate: traffic['downloadRate'],
-            uploadRate: traffic['uploadRate'],
-          ),
-      ],
-    );
-    final connection = LayoutBuilder(
-      builder: (context, box) {
-        final split =
-            box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
-        final compact =
-            !split &&
-            (alternatives || box.maxHeight < 500) &&
-            box.maxWidth >= 300;
-        final orb = SizedBox.square(
-          dimension: compact
-              ? 96.0
-              : (box.maxHeight * (split ? .54 : .30)).clamp(112.0, 192.0),
-          child: FittedBox(child: power),
-        );
-        final control = compact
-            ? Row(
-                children: [
-                  orb,
-                  const SizedBox(width: 12),
-                  Expanded(child: status(compact: true)),
-                ],
-              )
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  orb,
-                  const SizedBox(height: 12),
-                  status(compact: false),
-                ],
-              );
-        return SingleChildScrollView(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: box.maxHeight),
+      );
+      final connection = LayoutBuilder(
+        builder: (context, box) {
+          final split =
+              box.maxWidth >= 680 || box.maxWidth >= 560 && box.maxHeight < 450;
+          final compact =
+              !split && (feed || box.maxHeight < 500) && box.maxWidth >= 300;
+          final orb = SizedBox.square(
+            dimension: compact
+                ? alternatives
+                      ? 84.0
+                      : 96.0
+                : (box.maxHeight * (split ? .54 : .30)).clamp(112.0, 192.0),
+            child: FittedBox(child: power),
+          );
+          final control = compact
+              ? Row(
+                  children: [
+                    orb,
+                    const SizedBox(width: 12),
+                    Expanded(child: status(compact: true)),
+                  ],
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    orb,
+                    const SizedBox(height: 12),
+                    status(compact: false),
+                  ],
+                );
+          final top = ConstrainedBox(
+            constraints: BoxConstraints(minHeight: feed ? 0 : box.maxHeight),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: feed
+                  ? const EdgeInsets.fromLTRB(12, 4, 12, 0)
+                  : const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: split
                   ? Row(
-                      crossAxisAlignment: alternatives
+                      crossAxisAlignment: feed
                           ? CrossAxisAlignment.start
                           : CrossAxisAlignment.center,
                       children: [
@@ -822,29 +861,80 @@ class _ConnectionState extends State<_Connection> {
                           : MainAxisAlignment.center,
                       children: [
                         control,
-                        SizedBox(height: compact ? 12 : 24),
+                        SizedBox(
+                          height: feed
+                              ? 8
+                              : compact
+                              ? 12
+                              : 24,
+                        ),
                         details,
                       ],
                     ),
             ),
-          ),
-        );
-      },
-    );
-    return Column(
-      children: [
-        Expanded(child: connection),
-        if (client.profiles.any((p) => p.favorite))
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              minimumSize: const Size(160, 48),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          );
+          if (!feed) return SingleChildScrollView(child: top);
+          return CustomScrollView(
+            key: const ValueKey('home-feed'),
+            controller: widget.feed,
+            slivers: [
+              SliverToBoxAdapter(child: top),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                sliver: MobileHomeServers(
+                  client: client,
+                  onChoose: busy || client.profileSelectionLocked
+                      ? null
+                      : choose,
+                  onSource: widget.onServers,
+                  onManage: manageSource,
+                ),
+              ),
+            ],
+          );
+        },
+      );
+      final favorites = client.profiles.any((p) => p.favorite);
+      return Column(
+        children: [
+          Expanded(child: connection),
+          if (alternatives || favorites)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                if (alternatives)
+                  Flexible(
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size.square(48),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: widget.onServers,
+                      icon: const Icon(Icons.search, size: 20),
+                      label: Text('Все серверы · ${client.profiles.length}'),
+                    ),
+                  ),
+                if (favorites)
+                  Flexible(
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size.square(48),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: client.profileSelectionLocked
+                          ? null
+                          : pickFavorite,
+                      icon: const Icon(Icons.star, size: 20),
+                      label: const Text('Избранное'),
+                    ),
+                  ),
+              ],
             ),
-            onPressed: client.profileSelectionLocked ? null : pickFavorite,
-            icon: const Icon(Icons.star, size: 20),
-            label: const Text('Избранное'),
-          ),
-      ],
-    );
+        ],
+      );
+    }
+
+    if (!ready) return home(const SizedBox.shrink(), true);
+    return MobileQuickActions(client: client, home: home);
   }
 }

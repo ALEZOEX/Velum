@@ -136,7 +136,8 @@ void main() {
       expect(find.textContaining('в группе Auto провайдера'), findsOneWidget);
       expect(find.text('Серверов в подписке · 193'), findsOneWidget);
       expect(find.text('Все серверы · 194'), findsOneWidget);
-      expect(find.text('Ниже только часть списка'), findsOneWidget);
+      expect(find.text('Ниже только часть списка'), findsNothing);
+      expect(find.byKey(const ValueKey('home-feed')), findsOneWidget);
       expect(find.text('Видны не все серверы?'), findsNothing);
       expect(client.candidateLookups, 0);
       client.profiles.removeAt(1);

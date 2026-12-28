@@ -9,26 +9,21 @@ import 'client.dart';
 import 'mobile_auto_check.dart';
 import 'mobile_probes.dart';
 import 'mobile_source_labels.dart';
-import 'subscription_agent.dart';
 import 'subscription_privacy.dart' show profileFileTooLargeMessage;
 import 'subscription_review_dialog.dart';
 
 /// The home card only measures on demand. A run belongs to one selection,
 /// one immutable set of candidates and one visible route.
 class MobileQuickActions extends StatefulWidget {
-  MobileQuickActions({
-    required this.client,
-    this.connect,
-    this.onChoose,
-    this.onServers,
-    this.onSource,
-  }) : super(key: ObjectKey(client));
+  MobileQuickActions({required this.client, this.connect, this.home})
+    : super(key: ObjectKey(client));
 
   final VelumClient client;
   final MobileTcpConnect? connect;
-  final ValueChanged<Profile>? onChoose;
-  final VoidCallback? onServers;
-  final ValueChanged<String>? onSource;
+
+  /// Keep probe ownership here even when the lazy server rows scroll off
+  /// screen. The surrounding home and the buttons share the same busy state.
+  final Widget Function(Widget actions, bool busy)? home;
 
   @override
   State<MobileQuickActions> createState() => _MobileQuickActionsState();
@@ -64,40 +59,6 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       _sourceSummary = (count: count, hasVless: hasVless);
     }
     return _sourceSummary;
-  }
-
-  Widget sourceCount(Subscription sub) {
-    final label = 'Серверов в подписке · ${sourceSummary(sub).count}';
-    final onSource = widget.onSource;
-    if (onSource == null) {
-      return Text(
-        label,
-        textAlign: TextAlign.center,
-        style: Theme.of(context).textTheme.bodySmall,
-      );
-    }
-    return TextButton.icon(
-      style: TextButton.styleFrom(minimumSize: const Size.square(48)),
-      onPressed: () {
-        if (identical(sub, source)) onSource(sub.id);
-      },
-      iconAlignment: IconAlignment.end,
-      icon: const Icon(Icons.chevron_right, size: 20),
-      label: client.subscriptions.length > 1
-          ? Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  mobileSourceLabels(client.subscriptions)[sub.id]!,
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(label, textAlign: TextAlign.center),
-              ],
-            )
-          : Text(label, textAlign: TextAlign.center),
-    );
   }
 
   List<Profile> autoTargets(Profile profile) {
@@ -458,7 +419,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
 
     final subscription = source;
     final providerAuto = subscription?.autoTransports.isNotEmpty == true;
-    final showServers = client.profiles.length > 1 && widget.onServers != null;
+    final showServers = client.profiles.length > 1 && widget.home != null;
     final offerXray =
         subscription != null &&
         offerMobileXrayReview(
@@ -492,7 +453,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       ),
     );
 
-    return Padding(
+    final actions = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       child: Column(
         children: [
@@ -575,19 +536,14 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-          if (showServers) ...[
-            const Divider(),
-            _HomeServers(
-              client: client,
-              onChoose: busy || client.profileSelectionLocked
-                  ? null
-                  : widget.onChoose,
-              onServers: widget.onServers!,
-            ),
-          ],
-          if (subscription != null &&
+          if (widget.home == null &&
+              subscription != null &&
               (client.profiles.length > 1 || subscription.importFormat != null))
-            sourceCount(subscription),
+            Text(
+              'Серверов в подписке · ${sourceSummary(subscription).count}',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           if (subscription case final sub?
               when !busy &&
                   (offerXray ||
@@ -609,119 +565,6 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
         ],
       ),
     );
-  }
-}
-
-class _HomeServers extends StatelessWidget {
-  const _HomeServers({
-    required this.client,
-    required this.onChoose,
-    required this.onServers,
-  });
-
-  final VelumClient client;
-  final ValueChanged<Profile>? onChoose;
-  final VoidCallback onServers;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    const previewLimit = 4;
-    final rows = client.profiles;
-    final source = rows[client.selected].subscriptionId;
-    // Stable feed order within each group. Stop once the preview is full.
-    Iterable<(int, Profile)> alternatives() sync* {
-      for (final (index, row) in rows.indexed) {
-        if (index != client.selected && row.favorite) yield (index, row);
-      }
-      for (final sameSource in [true, false]) {
-        for (final (index, row) in rows.indexed) {
-          if (index != client.selected &&
-              !row.favorite &&
-              (row.subscriptionId == source) == sameSource) {
-            yield (index, row);
-          }
-        }
-      }
-    }
-
-    String subtitle(Profile row) {
-      final id = row.subscriptionId;
-      final title = id == null
-          ? 'Вручную'
-          : client.subscriptions.where((s) => s.id == id).firstOrNull?.title;
-      return [
-        row.protocol,
-        ?MobileProbes.lastLabel(client, row),
-        if (title != null &&
-            title.isNotEmpty &&
-            !sensitiveSubscriptionText(title))
-          title,
-      ].join(' · ');
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextButton(
-          onPressed: onServers,
-          style: TextButton.styleFrom(
-            minimumSize: const Size(48, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('Все серверы · ${rows.length}'),
-                    if (rows.length - 1 > previewLimit)
-                      Text(
-                        'Ниже только часть списка',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const ArenaGlyph('ChevronRight', size: 18),
-            ],
-          ),
-        ),
-        for (final (index, row) in alternatives().take(previewLimit))
-          ListTile(
-            key: ObjectKey(row),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-            horizontalTitleGap: 10,
-            minLeadingWidth: 20,
-            minTileHeight: 52,
-            dense: true,
-            enabled: onChoose != null,
-            onTap: () => onChoose?.call(row),
-            leading: Icon(
-              row.favorite ? Icons.star : Icons.radio_button_unchecked,
-              size: 20,
-              color: row.favorite && onChoose != null
-                  ? theme.colorScheme.primary
-                  : null,
-              semanticLabel: row.favorite ? 'В избранном' : null,
-            ),
-            title: Text(
-              '№${index + 1} · ${sensitiveSubscriptionText(row.name) ? row.protocol : row.name}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall,
-            ),
-            subtitle: Text(
-              subtitle(row),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-      ],
-    );
+    return widget.home?.call(actions, busy) ?? actions;
   }
 }

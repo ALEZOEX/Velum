@@ -1,0 +1,219 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
+import 'package:velum/imports.dart';
+import 'package:velum/mobile.dart';
+
+class _Client extends VelumClient {
+  _Client({int first = 193, int second = 0})
+    : super.android(
+        directory: Directory('unused'),
+        request: (_, _) => fail('Unexpected service request'),
+      ) {
+    state = 'disconnected';
+    for (final (id, count) in [('one', first), ('two', second)]) {
+      if (count == 0) continue;
+      subscriptions.add(
+        Subscription(
+          id: id,
+          title: 'Север',
+          url: 'https://feed.invalid/private-$id',
+          fullXray: true,
+          importFormat: SubscriptionFormat.xray,
+        ),
+      );
+      for (var i = 0; i < count; i++) {
+        final city = [
+          'Хельсинки',
+          'Амстердам',
+          'Лиссабон',
+          'Вена',
+          'Прага',
+        ][i % 5];
+        final transport = i.isEven ? 'xhttp' : 'tcp';
+        final host = '$id-$i.invalid';
+        profiles.add(
+          parseProfile(
+            'vless://11111111-1111-4111-8111-111111111111@$host:443?security=tls&type=$transport&sni=front-$i.invalid#$city ${i + 1}',
+            subscriptionId: id,
+          ),
+        );
+      }
+    }
+  }
+
+  final choices = <int>[];
+
+  @override
+  Future<void> select(int index) async {
+    choices.add(index);
+    selected = index;
+    notifyListeners();
+  }
+}
+
+void main() {
+  setUpAll(() async {
+    for (final (family, fonts) in [
+      (
+        'ArenaSans',
+        ['assets/fonts/NotoSans-Regular.ttf', 'assets/fonts/NotoSans-Bold.ttf'],
+      ),
+      ('ArenaMono', ['assets/fonts/NotoSansMono-Regular.ttf']),
+      ('MaterialIcons', ['fonts/MaterialIcons-Regular.otf']),
+    ]) {
+      final loader = FontLoader(family);
+      for (final font in fonts) {
+        loader.addFont(rootBundle.load(font));
+      }
+      await loader.load();
+    }
+  });
+
+  final feed = find.byKey(const ValueKey('home-feed'));
+  final surface = find.byKey(const ValueKey('home-capture'));
+  final power = find.byKey(const ValueKey('arena-power'));
+  final selected = find.byKey(const ValueKey('quick-server'));
+
+  Future<void> mount(
+    WidgetTester t,
+    _Client client, {
+    Size size = const Size(390, 844),
+    double scale = 1,
+  }) async {
+    addTearDown(client.dispose);
+    t.view.physicalSize = size;
+    t.view.devicePixelRatio = 1;
+    t.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+    t.platformDispatcher.textScaleFactorTestValue = scale;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: const ValueKey('home-capture'),
+        child: MobileApp(client: client),
+      ),
+    );
+    await t.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester t, Finder target) async {
+    await t.ensureVisible(target);
+    await t.pumpAndSettle();
+    expect(target.hitTestable(), findsOneWidget);
+    await t.tap(target);
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('Home renders just the visible start of a full 193-server feed', (
+    t,
+  ) async {
+    final client = _Client();
+    await mount(t, client);
+    expect(find.text('Все серверы · 193').hitTestable(), findsOneWidget);
+    expect(
+      find.text('Серверов в подписке · 193').hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(ObjectKey(client.profiles[2])).hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.byKey(ObjectKey(client.profiles.last)), findsNothing);
+    expect(find.byType(ListTile).evaluate().length, lessThan(20));
+    expect(find.textContaining('private-'), findsNothing);
+    expect(find.textContaining('11111111'), findsNothing);
+    if (Platform.isLinux) {
+      await expectLater(
+        surface,
+        matchesGoldenFile('goldens/mobile-home-feed.png'),
+      );
+    }
+    final row = find.byKey(ObjectKey(client.profiles[189]));
+    await t.dragUntilVisible(
+      row,
+      feed,
+      const Offset(0, -430),
+      maxIteration: 40,
+    );
+    await t.pumpAndSettle();
+    expect(power.hitTestable(), findsNothing);
+    expect(find.text('Все серверы · 193').hitTestable(), findsOneWidget);
+    final point = t.getCenter(row);
+    await t.tapAt(point);
+    await t.tapAt(point);
+    await t.pumpAndSettle();
+    expect(client.choices, [189]);
+    expect(client.running, isFalse);
+    expect(power.hitTestable(), findsOneWidget);
+    expect(
+      find
+          .descendant(
+            of: selected,
+            matching: find.text('SNI · front-189.invalid'),
+          )
+          .hitTestable(),
+      findsOneWidget,
+    );
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Collapse and manage the second matching source, keeping the active selection',
+    (t) async {
+      final client = _Client(first: 188, second: 2);
+      await mount(t, client);
+      final collapse = find.byTooltip('Свернуть · №1 Север');
+      expect(t.getSize(collapse).shortestSide, greaterThanOrEqualTo(48));
+      await tap(t, collapse);
+      client.notifyListeners();
+      await t.pump();
+      expect(find.byKey(ObjectKey(client.profiles[1])), findsNothing);
+      final manage = find.byTooltip('Управление подпиской · №2 Север');
+      expect(t.getSize(manage).shortestSide, greaterThanOrEqualTo(48));
+      await tap(t, manage);
+      expect(find.text('№2 Север'), findsOneWidget);
+      expect(find.text('Ссылка подписки'), findsOneWidget);
+      expect(find.text('Удалить подписку'), findsOneWidget);
+      expect(find.text('Серверы · 2'), findsOneWidget);
+      expect(find.textContaining('private-'), findsNothing);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(client.choices, isEmpty);
+      await tap(t, find.byKey(ObjectKey(client.profiles.last)));
+      expect(client.choices, [189]);
+      expect(
+        find.byTooltip('Свернуть · №2 Север').hitTestable(),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Selected source can be managed at 320 dp and 200 percent text', (
+    t,
+  ) async {
+    final client = _Client(first: 1);
+    await mount(t, client, size: const Size(320, 568), scale: 2);
+    await tap(t, find.byTooltip('Управление подпиской · Север'));
+    expect(find.text('Ссылка подписки'), findsOneWidget);
+    expect(find.text('Удалить подписку'), findsOneWidget);
+    expect(client.choices, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Home returns to the power control on VPN tab retap', (t) async {
+    final client = _Client();
+    await mount(t, client);
+    await t.drag(feed, const Offset(0, -700));
+    await t.pumpAndSettle();
+    expect(power.hitTestable(), findsNothing);
+    await t.tap(find.byType(NavigationDestination).first);
+    await t.pumpAndSettle();
+    expect(power.hitTestable(), findsOneWidget);
+    expect(client.choices, isEmpty);
+  });
+}

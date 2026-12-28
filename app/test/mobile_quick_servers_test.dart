@@ -85,10 +85,14 @@ void main() {
       final favorite = find.byKey(ObjectKey(client.profiles.last));
       final second = find.byKey(ObjectKey(client.profiles[2]));
       expect(t.getTopLeft(favorite).dy, lessThan(t.getTopLeft(second).dy));
-      expect(find.byKey(ObjectKey(client.profiles[1])), findsNothing);
+      // A manual profile belongs to its own section after this provider.
+      expect(
+        find.byKey(ObjectKey(client.profiles[1])).hitTestable(),
+        findsNothing,
+      );
       expect(find.bySemanticsLabel('Прага'), findsNothing);
       expect(find.bySemanticsLabel(RegExp('№7 · Прага')), findsOneWidget);
-      expect(find.byType(SingleChildScrollView), findsOneWidget);
+      expect(find.byKey(const ValueKey('home-feed')), findsOneWidget);
       expect(t.getSize(favorite).height, greaterThanOrEqualTo(48));
       for (final name in ['Пинг', 'Проверить HTTPS', 'Обновить']) {
         final button = find.widgetWithText(TextButton, name);
