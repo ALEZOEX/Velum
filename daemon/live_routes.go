@@ -38,12 +38,15 @@ func routeKind(rule string) string {
 	return routediag.Kind(selector)
 }
 
-func summarizeRoutes(items []trackedRoute) []routediag.Group {
+func summarizeRoutes(items []*trackedRoute) ([]routediag.Group, bool) {
 	counts := make(routediag.Counts)
 	for _, c := range items {
+		if c == nil {
+			return nil, false
+		}
 		counts.Add(routeKind(c.Rule), c.Chains)
 	}
-	return counts.Entries()
+	return counts.Entries(), true
 }
 
 // On-demand only. Reject responses from a replaced session, including
@@ -53,7 +56,7 @@ func (s *service) liveRoutes(w http.ResponseWriter, r *http.Request) {
 	address, secret, active := s.apiAddress, s.apiSecret, s.state == "running" && s.deadCoreLocked() == ""
 	s.mu.Unlock()
 	var data struct {
-		Connections *[]trackedRoute `json:"connections"`
+		Connections []*trackedRoute `json:"connections"`
 	}
 	if !active || address == "" || secret == "" {
 		writeRouteFailure(w, http.StatusConflict)
@@ -63,7 +66,11 @@ func (s *service) liveRoutes(w http.ResponseWriter, r *http.Request) {
 		writeRouteFailure(w, http.StatusServiceUnavailable)
 		return
 	}
-	groups := summarizeRoutes(*data.Connections)
+	groups, ok := summarizeRoutes(data.Connections)
+	if !ok {
+		writeRouteFailure(w, http.StatusServiceUnavailable)
+		return
+	}
 	s.mu.Lock()
 	current := s.state == "running" && s.apiSecret == secret && s.apiAddress == address && s.deadCoreLocked() == ""
 	s.mu.Unlock()
