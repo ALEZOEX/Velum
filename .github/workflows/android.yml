@@ -16,7 +16,7 @@ on:
       scenario:
         description: 'Offline guest test to run when avd is enabled'
         type: choice
-        options: [all, wireguard, xhttp, vision, scope, subscriptions, signed-upgrade, signed-suite]
+        options: [all, wireguard, xhttp, vision, scope, subscriptions, signed-suite, signed-reliability, signed-upgrade, signed-xhttp, signed-expanded, signed-geo, signed-lockdown]
         default: all
       upgrade:
         description: 'Signed scenarios only. Target preview number, x86_64 asset ID and SHA-256 separated by colons.'
@@ -286,6 +286,7 @@ jobs:
         scenario: >-
           ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-retry","subscription-card","subscription-batch","subscription-live","subscription-geo"]'
               || inputs.scenario == 'signed-suite' && '["signed-upgrade","signed-expanded","signed-xhttp"]'
+              || inputs.scenario == 'signed-reliability' && '["signed-geo","signed-lockdown"]'
               || inputs.scenario == 'all' && '["wireguard","xhttp","vision"]'
               || format('[{0}]', toJSON(inputs.scenario))) }}
     runs-on: ubuntu-24.04
@@ -327,7 +328,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - uses: actions/setup-go@v5
-        if: contains(fromJSON('["wireguard","vision","xhttp","subscription-live","signed-xhttp"]'), matrix.scenario)
+        if: contains(fromJSON('["wireguard","vision","xhttp","subscription-live","signed-xhttp","signed-geo"]'), matrix.scenario)
         with:
           go-version: '1.27.3'
           cache-dependency-path: daemon/go.sum
@@ -338,7 +339,7 @@ jobs:
         if: matrix.scenario == 'xhttp' || matrix.scenario == 'subscription-live' || matrix.scenario == 'signed-xhttp'
         run: make xray
       - name: Select only pinned Geo files for the offline recovery test
-        if: matrix.scenario == 'subscription-geo'
+        if: matrix.scenario == 'subscription-geo' || matrix.scenario == 'signed-geo'
         id: catalog
         run: |
           python3 -IB - <<'PY' >> "$GITHUB_OUTPUT"
@@ -351,7 +352,7 @@ jobs:
           print('END')
           PY
       - uses: actions/checkout@v4
-        if: matrix.scenario == 'subscription-geo'
+        if: matrix.scenario == 'subscription-geo' || matrix.scenario == 'signed-geo'
         with:
           repository: MetaCubeX/meta-rules-dat
           ref: ${{ steps.catalog.outputs.revision }}
@@ -360,17 +361,32 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: ${{ steps.catalog.outputs.files }}
       - name: Verify the full Geo snapshot before isolating the guest
-        if: matrix.scenario == 'subscription-geo'
+        if: matrix.scenario == 'subscription-geo' || matrix.scenario == 'signed-geo'
         env:
           GEO_REVISION: ${{ steps.catalog.outputs.revision }}
+          SCENARIO: ${{ matrix.scenario }}
         run: |
+          set -euo pipefail
+          umask 077
           test "$(git -C .velum-geo-source rev-parse HEAD)" = "$GEO_REVISION"
           python3 -IB - <<'PY'
+          import os
           import runpy
           from pathlib import Path
-          runpy.run_path('scripts/test-android-catalog-ui.py')['fixtures'](
+          files = runpy.run_path('scripts/test-android-catalog-ui.py')['fixtures'](
               Path('.velum-geo-source/geo'), all_catalog=True)
+          if os.environ['SCENARIO'] == 'signed-geo':
+              cache = Path(os.environ['RUNNER_TEMP']) / 'geo-cache'
+              cache.mkdir(mode=0o700)
+              for digest, data in files.items():
+                  with (cache / (digest + '.json')).open('xb') as out:
+                      out.write(data)
           PY
+          if [[ "$SCENARIO" == signed-geo ]]; then
+            mkdir -m700 "$RUNNER_TEMP/geo-export"
+            cd daemon
+            go run -mod=readonly ./internal/geoexport --bundle --all "$RUNNER_TEMP/geo-cache" "$RUNNER_TEMP/geo-export"
+          fi
       - uses: actions/setup-java@v4
         if: matrix.scenario == 'scope' || startsWith(matrix.scenario, 'signed-') || startsWith(matrix.scenario, 'subscription-')
         with:
@@ -427,7 +443,7 @@ jobs:
           # or emulator exit state left by an earlier scenario.
           scenario="$VELUM_AVD_SCENARIO"
           case "$scenario" in
-            wireguard|xhttp|vision|scope|signed-upgrade|signed-expanded|signed-xhttp) ;;
+            wireguard|xhttp|vision|scope|signed-upgrade|signed-expanded|signed-xhttp|signed-geo|signed-lockdown) ;;
             subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo) ;;
             *) exit 2 ;;
           esac

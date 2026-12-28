@@ -1,5 +1,6 @@
 """Offline guard and UI checks for the disposable AOSP fixture. No ADB."""
 import importlib.util
+from contextlib import contextmanager
 from io import BytesIO
 from itertools import count
 import json
@@ -33,6 +34,36 @@ class PrepareTests(unittest.TestCase):
                 with self.subTest(key=key), patch.dict(os.environ, {**ci.HOSTED, key: 'other'},
                                                        clear=True), self.assertRaises(Failure):
                     ci.guard()
+
+    def test_signed_handoff_provisions_a_guarded_socks_witness_only_during_preparation(self):
+        events = []
+
+        @contextmanager
+        def witness():
+            events.append('listening')
+            try:
+                yield
+            finally:
+                events.append('closed')
+
+        def prepare():
+            self.assertEqual(events, ['guard', 'listening'])
+            events.append('probe')
+
+        with patch.object(ci, 'guard', side_effect=lambda: events.append('guard')), \
+                patch.object(ci.runpy, 'run_path', return_value={'route_peer': witness}), \
+                patch.object(ci, 'prepare_uplinks', side_effect=prepare) as preflight:
+            ci.prepare_hosted_handoff()
+            self.assertEqual(events, ['guard', 'listening', 'probe', 'closed'])
+            events.clear()
+            preflight.side_effect = Failure('no network')
+            with self.assertRaisesRegex(Failure, 'no network'):
+                ci.prepare_hosted_handoff()
+            self.assertEqual(events, ['guard', 'listening', 'closed'])
+
+        with patch.object(ci, 'guard', side_effect=Failure('not isolated')), \
+                patch.object(ci.runpy, 'run_path', side_effect=self.fail), self.assertRaises(Failure):
+            ci.prepare_hosted_handoff()
 
     def test_no_adb_before_strict_namespace_guard(self):
         with patch.dict(os.environ, ci.HOSTED, clear=True), patch.dict(ci.LAB, adb=self.fail), \

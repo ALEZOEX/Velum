@@ -35,7 +35,8 @@ case "$scenario" in
     wireguard|vision) test -x bin/sing-box ;;
     xhttp) test -x bin/sing-box; test -x bin/xray ;;
     scope) test -x "${JAVA_HOME:?}/bin/javac" ;;
-    signed-upgrade|signed-expanded) ;;
+    signed-upgrade|signed-expanded|signed-lockdown) ;;
+    signed-geo) test -s "$RUNNER_TEMP/geo-export/velum-geo-bundle.json" ;;
     signed-xhttp) test -x bin/sing-box; test -x bin/xray ;;
     subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo)
         test -f "$RUNNER_TEMP/subscription-lab.apk"
@@ -58,6 +59,7 @@ timeout --kill-after=15s 18m unshare --user --map-root-user --mount --net --pid 
     ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$scenario" ANDROID_EMULATOR_HOME="$lab/home" \
     SUBSCRIPTION_APK="$RUNNER_TEMP/subscription-lab.apk" \
     UPGRADE_DIR="$RUNNER_TEMP/upgrade" \
+    GEO_BUNDLE="$RUNNER_TEMP/geo-export/velum-geo-bundle.json" \
     ANDROID_USER_HOME="$lab/home" LP_NUM_THREADS=2 \
     HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
     PATH="$ANDROID_HOME/platform-tools:/usr/bin:/bin:/usr/sbin:/sbin" bash -seu <<'NAMESPACE'
@@ -99,6 +101,9 @@ if [[ "$SCENARIO" == subscription-* || "$SCENARIO" == signed-* ]]; then
         # check still requires the original, exact set of loopback addresses.
         ip -4 route add local 198.51.100.27/32 dev lo
         graphics+=(-dns-server 127.0.0.1)
+    elif [[ "$SCENARIO" == signed-geo ]]; then
+        # A controlled direct sink. No external link exists in this namespace.
+        ip -4 route add local 2.16.21.17/32 dev lo table local
     fi
 elif [[ "$SCENARIO" == scope ]]; then
     # The scope runner owns port 19080 so it can observe each SOCKS request.
@@ -186,8 +191,16 @@ if [[ "$SCENARIO" == signed-* ]]; then
             python3 -uIB scripts/test-android-signed-expanded.py --disposable --official "${args[@]}"
             ;;
         signed-xhttp)
-            python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_uplinks"]()'
+            python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_hosted_handoff"]()'
             run_xhttp_probe scripts/test-android-signed-xhttp.py --disposable --official --handoff "${args[@]}"
+            ;;
+        signed-geo)
+            python3 -uIB scripts/test-android-signed-geo-traffic.py --disposable --official --hosted "${args[@]}" \
+                --ndk "$ANDROID_HOME/ndk/28.2.13676358" --catalog .velum-geo-source/geo --bundle "$GEO_BUNDLE"
+            ;;
+        signed-lockdown)
+            python3 -uIB scripts/test-android-signed-recovery.py --disposable --official --hosted "${args[@]}" \
+                --sigkill --ndk "$ANDROID_HOME/ndk/28.2.13676358" --policy lockdown --interval 65
             ;;
         *) exit 2 ;;
     esac

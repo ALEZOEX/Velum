@@ -366,6 +366,16 @@ def verify_mobile(network, disposable_local=False):
         print('OBSERVED mobile SOCKS path pending', reason, flush=True)
 
 
+def prepare_hosted_handoff():
+    # Unlike the debug suite, the signed runner starts without a SOCKS
+    # server. verify_mobile() needs its greeting before we can install the
+    # APK. Close this listener before any traffic is attributed to XHTTP.
+    guard()
+    routes = runpy.run_path(str(HERE / 'test-android-route-peer.py'))
+    with routes['route_peer']():
+        prepare_uplinks()
+
+
 def prepare_uplinks(disposable_local=False):
     try:
         prepare_empty_guest(disposable_local)

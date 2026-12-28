@@ -75,7 +75,24 @@ class UpgradeAssetTests(unittest.TestCase):
         self.assertNotIn('debug.apk', signed)
         self.assertIn('test-android-signed-expanded.py --disposable --official', signed)
         self.assertIn('test-android-signed-xhttp.py --disposable --official --handoff', signed)
-        self.assertIn('["prepare_uplinks"]()', signed)
+        self.assertLess(signed.index('["prepare_hosted_handoff"]()'),
+                        signed.index('run_xhttp_probe scripts/test-android-signed-xhttp.py'))
+
+    def test_signed_reliability_uses_distinct_guests_and_isolates_the_direct_sink(self):
+        workflow = (ROOT / '.github/workflows/android.yml').read_text()
+        matrix = workflow.split("inputs.scenario == 'signed-reliability' && '", 1)[1].split("'", 1)[0]
+        self.assertCountEqual(json.loads(matrix), ['signed-geo', 'signed-lockdown'])
+        self.assertIn("go run -mod=readonly ./internal/geoexport --bundle --all", workflow)
+        source = (ROOT / 'scripts/test-android-archive-ci.sh').read_text()
+        setup, isolated = source.split("bash -seu <<'NAMESPACE'", 1)
+        self.assertNotIn('route add', setup)
+        self.assertLess(isolated.index('test "$HOST_NET" !='),
+                        isolated.index('ip -4 route add local 2.16.21.17/32 dev lo'))
+        signed = isolated.split('if [[ "$SCENARIO" == signed-* ]]; then', 1)[1].split('exit 0', 1)[0]
+        self.assertIn('test-android-signed-geo-traffic.py --disposable --official --hosted', signed)
+        self.assertIn('test-android-signed-recovery.py --disposable --official --hosted', signed)
+        self.assertIn('--policy lockdown --interval 65', signed)
+        self.assertIn('--bundle "$GEO_BUNDLE"', signed)
 
 
 if __name__ == '__main__':
