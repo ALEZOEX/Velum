@@ -37,6 +37,7 @@ void main() {
             'activeRuleDigest': '',
             'connectionPending': false,
             'processRouteGuard': true,
+            'linuxTunUdpLease': true,
           };
         addTearDown(client.dispose);
         await tester.pumpWidget(

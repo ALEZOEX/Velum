@@ -34,6 +34,7 @@ class _Client extends VelumClient {
     state = 'disconnected';
     status = {
       'profileSourceSupported': true,
+      'linuxTunUdpLease': true,
       'activeRuleDigest': '',
       'connectionPending': false,
     };

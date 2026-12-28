@@ -80,11 +80,13 @@ extension AndroidProxyCheck on VelumClient {
         'id': job.id,
         if (candidate != null)
           'request': jsonEncode(
-            _connectBody(candidate, {
-              ...settings,
-              'routeMode': 'global',
-              'rules': const [],
-            }, providerRules: true),
+            _connectBody(
+              candidate,
+              {...settings, 'routeMode': 'global', 'rules': const []},
+              rules: const [],
+              providerRules: true,
+              requireLinuxTunUdpLease: false,
+            ),
           )
         else ...{
           'activeProfile': active,
