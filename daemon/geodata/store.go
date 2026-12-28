@@ -361,6 +361,10 @@ func (s *Store) fetch(ctx context.Context, src source) ([]byte, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	// A reader can return excess bytes and a transport error together.
+	if len(data) > src.Size {
+		return nil, ErrIntegrity
+	}
 	if err != nil {
 		return nil, downloadFailure(err)
 	}
