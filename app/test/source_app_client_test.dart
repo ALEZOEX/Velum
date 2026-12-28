@@ -37,6 +37,7 @@ void main() {
   late bool guard;
   late bool pending;
   late bool running;
+  void Function()? beforeStatus;
   final connects = <Map<String, dynamic>>[];
 
   String hash(List<Map<String, String>> rules) => subscriptionRuleDigest(
@@ -56,6 +57,7 @@ void main() {
         ? 'browser.exe'
         : await File(Platform.resolvedExecutable).resolveSymbolicLinks();
     connects.clear();
+    beforeStatus = null;
     guard = true;
     pending = false;
     running = false;
@@ -73,6 +75,7 @@ void main() {
                   connects.add(body!);
                   running = true;
                 case 'status':
+                  beforeStatus?.call();
                   break;
                 default:
                   throw StateError(method);
@@ -220,6 +223,77 @@ void main() {
       expect(connects, isEmpty);
       expect(client.running, isFalse);
       expect(getSource().sourceApps.mode, SourceAppMode.only);
+    },
+  );
+
+  test(
+    'local restart keeps the choice, portable restore cannot authorize it',
+    () async {
+      await client.setSourceApps(getSource(), choice(SourceAppMode.only));
+      final data = jsonDecode(store.readAsStringSync()) as Map<String, dynamic>;
+      final restored = VelumClient(
+        directory: store.parent,
+        daemonRequest: client.daemonRequest,
+        proxyManager: UnsupportedSystemProxyManager(
+          configDirectory: store.parent,
+          reason: 'Isolated test',
+        ),
+      );
+      addTearDown(() async {
+        await restored.shutdown();
+        restored.dispose();
+      });
+      await restored.initialize();
+      expect(restored.subscriptions.single.sourceApps.mode, SourceAppMode.only);
+      expect(restored.subscriptions.single.sourceApps.processes, [app]);
+      await restored.restoreBackup(
+        jsonEncode({...data, 'format': 'velum-backup'}),
+      );
+      expect(restored.subscriptions.single.approvedRouting, isNull);
+      expect(
+        restored.subscriptions.single.sourceApps.mode,
+        SourceAppMode.provider,
+      );
+      expect(connects, isEmpty);
+    },
+  );
+
+  test(
+    'replacing approval during the final status read cancels the write',
+    () async {
+      final old = getSource();
+      beforeStatus = () {
+        client.subscriptions[0] = old.copyWith(replaceApproval: true);
+      };
+      await expectLater(
+        client.setSourceApps(old, choice(SourceAppMode.only)),
+        throwsFormatException,
+      );
+      expect(getSource().approvedRouting, isNull);
+      expect(getSource().sourceApps.mode, SourceAppMode.provider);
+      expect(store.existsSync(), isFalse);
+    },
+  );
+
+  test('revocation while connecting cannot send a stale direct rule', () async {
+    await client.setSourceApps(getSource(), choice(SourceAppMode.direct));
+    beforeStatus = () {
+      client.subscriptions[0] = getSource().copyWith(replaceApproval: true);
+    };
+    await client.reconnect();
+    expect(connects, isEmpty);
+    expect(getSource().approvedRouting, isNull);
+  });
+
+  test(
+    'switching to proxy cannot silently drop or reuse an app policy',
+    () async {
+      await client.setSourceApps(getSource(), choice(SourceAppMode.direct));
+      await client.saveSettings({'mode': 'proxy'});
+      await client.reconnect();
+      expect(connects, isEmpty);
+      expect(client.message, contains('TUN'));
+      expect(getSource().sourceApps.mode, SourceAppMode.direct);
     },
   );
 }
