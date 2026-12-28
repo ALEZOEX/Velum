@@ -22,7 +22,8 @@ INFO = (b"package: name='app.velum' versionCode='17007' versionName='0.1.0-alpha
 class DeviceTest(unittest.TestCase):
     def setUp(self):
         self.commands = []
-        self.signer = SIGNER
+        self.previous_signer = self.signer = SIGNER
+        self.previous_info = INFO.replace(b'17007', b'17006').replace(b'preview.8', b'preview.7')
         self.info = INFO
         self.answers = {
             'getprop ro.product.cpu.abi': 'arm64-v8a',
@@ -48,9 +49,9 @@ class DeviceTest(unittest.TestCase):
         old = argv[-1].name == 'old.apk'
         if argv[0].name == 'apksigner':
             self.assertEqual(argv[1:3], ('verify', '--print-certs'))
-            return SIGNER if old else self.signer
+            return self.previous_signer if old else self.signer
         self.assertEqual(argv[0].name, 'aapt')
-        return INFO.replace(b'17007', b'17006').replace(b'preview.8', b'preview.7') if old else self.info
+        return self.previous_info if old else self.info
 
     def execute(self, failure=None):
         def digest(apk):
@@ -74,6 +75,34 @@ class DeviceTest(unittest.TestCase):
         self.answers[VERSION] = 'package:app.velum versionCode:17006'
         self.answers['sha256sum ' + BASE] = OLD + '  ' + BASE
         self.assertEqual(self.execute(), after.replace('after', 'before'))
+
+    def official_pair(self):
+        self.argv[9:] = ['9', '--code', '17008', '--official']
+        self.previous_info = INFO
+        self.info = INFO.replace(b'17007', b'17008').replace(b'preview.8', b'preview.9')
+        self.previous_signer = self.signer = SIGNER.replace(b'c' * 64, DEVICE['PREVIEWS']['VELUM_SIGNER'])
+        self.answers[VERSION] = 'package:app.velum versionCode:17008'
+
+    def test_official_upgrade(self):
+        self.official_pair()
+        self.assertIn('after OK arm64-v8a preview.9 17007 -> 17008', self.execute())
+        self.assertEqual(len(self.commands), 10)
+
+    def test_official_rejections_before_adb(self):
+        self.official_pair()
+        self.previous_signer = self.signer = SIGNER
+        with self.assertRaisesRegex(SystemExit, 'Unexpected Velum signing certificate'):
+            self.execute()
+        self.official_pair()
+        self.previous_info = INFO.replace(b'17007', b'17006')
+        with self.assertRaisesRegex(SystemExit, 'registered ARM64'):
+            self.execute()
+        self.official_pair()
+        self.argv[-2] = '17009'
+        self.info = self.info.replace(b'17008', b'17009')
+        with self.assertRaisesRegex(SystemExit, 'registered ARM64'):
+            self.execute()
+        self.assertFalse(self.commands)
 
     def test_local_rejections_before_adb(self):
         for self.signer in (b'', SIGNER.replace(b'c' * 64, b'd' * 64),

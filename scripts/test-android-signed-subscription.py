@@ -23,11 +23,9 @@ require, shell = LAB['require'], LAB['shell']
 ui, tap, control = SUB['ui'], SUB['tap'], SUB['control']
 FIRST, LAST, SNI = SUB['FIRST'], SUB['LAST'], SUB['SNI']
 PREVIOUS_SELECTION = 'North187'
-CANDIDATES = runpy.run_path(str(Path(__file__).with_name('android-preview-version.py')))['CANDIDATES']
-
-
-# Public fingerprint from both published preview.7 and preview.8 x86_64 APKs.
-VELUM_SIGNER = b'e28cb6cd9c340531054bf448d7b60dc70228ff995283c3494a5d600bab9d5a8d'
+PREVIEWS = runpy.run_path(str(Path(__file__).with_name('android-preview-version.py')))
+CANDIDATES = PREVIEWS['CANDIDATES']
+VELUM_SIGNER = PREVIEWS['VELUM_SIGNER']
 PAIRS = {
     n: (CANDIDATES[n - 1], current)
     for n, current in CANDIDATES.items() if n >= 2
