@@ -4,7 +4,7 @@ import importlib.util
 from io import StringIO
 from pathlib import Path
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 spec = importlib.util.spec_from_file_location(
     'revoke', Path(__file__).resolve().parents[1] / 'test-android-signed-revoke.py')
@@ -23,7 +23,7 @@ class Revoke(unittest.TestCase):
         self.enterContext(patch('sys.stdout', new_callable=StringIO))
         self.events = []
         self.probes = []
-        self.server = Namespace()
+        self.server = Mock()
         self.network, self.pid, self.mode = '101', b'123', b'allow'
         self.replacement = '102'
         self.forget_mode = b'ignore'
@@ -69,7 +69,12 @@ class Revoke(unittest.TestCase):
     def system_ui(self, package, *labels, resource=None):
         if package == 'com.android.settings':
             self.assertIn('Velum', labels)
-            if labels[0] == 'FORGET':
+            if resource == ':id/settings_button':
+                self.assertEqual(labels, ('Velum', 'Connected'))
+            elif labels[0] == 'Forget VPN':
+                self.assertIn('Always-on VPN', labels)
+                self.assertIn('Block connections without VPN', labels)
+            elif labels[0] == 'FORGET':
                 self.assertEqual(resource, 'android:id/button2')
             return {'text': labels[0]}
         self.assertEqual(package, 'com.android.vpndialogs')
@@ -88,7 +93,7 @@ class Revoke(unittest.TestCase):
             self.network = None
 
     def exercise(self):
-        lab.exercise(self.server, GUEST)
+        lab.exercise(self.server, GUEST, 19007)
 
     def test_explicit_regrant_after_cold_start_and_cancel(self):
         self.exercise()
@@ -101,11 +106,11 @@ class Revoke(unittest.TestCase):
         self.guest.assert_called_with('normal', 19007)
 
     def test_disposable_lab_and_signed_preview_required_before_install(self):
-        args = Namespace(disposable=True, preview=8)
+        args = Namespace(disposable=True, preview=8, hosted=False, official=False)
         with patch.dict(lab.PREP, guard=Mock(side_effect=Failure('guard'))) as prep, \
                 patch.dict(lab.SIGNED, candidate=Mock(side_effect=Failure('signer'))) as signed, \
                 patch.dict(lab.REC['UPGRADE'], install=Mock()) as upgrade:
-            for disposable, preview in [(False, 8), (True, 7), (True, 0)]:
+            for disposable, preview in [(False, 8), (True, 7), (True, 0), (True, 99)]:
                 with self.assertRaises(Failure):
                     lab.run(Namespace(disposable=disposable, preview=preview))
             prep['guard'].assert_not_called()
@@ -118,9 +123,59 @@ class Revoke(unittest.TestCase):
             prep['guard'].assert_called_with(disposable_local=True)
             signed['candidate'].side_effect = None
             signed['candidate'].return_value = ('apk', 19006)
-            with self.assertRaisesRegex(Failure, 'preview.8'):
+            with self.assertRaisesRegex(Failure, 'Unexpected preview code'):
                 lab.run(args)
             upgrade['install'].assert_not_called()
+
+    def hosted_args(self, *options):
+        return lab.revoke_parser().parse_args([
+            '--disposable', '--hosted', '--previous', 'preview8.apk',
+            '--apk', 'preview9.apk', '--preview', '9', *options])
+
+    def test_hosted_requires_official_and_dispatch_before_apk_checks(self):
+        with patch.dict(lab.SIGNED, candidate=Mock()) as signed, patch.dict('os.environ', {}, clear=True):
+            with self.assertRaisesRegex(Failure, '--hosted requires --official'):
+                lab.run(self.hosted_args())
+            with self.assertRaisesRegex(lab.PREP['LAB']['Failure'], 'hosted Velum Android dispatch'):
+                lab.run(self.hosted_args('--official'))
+            signed['candidate'].assert_not_called()
+
+    def test_hosted_uses_official_pair_and_checks_installed_code_through_disconnect(self):
+        args = self.hosted_args('--official')
+        # Existing paths for strict resolution. APK inspection is mocked.
+        args.previous, args.apk = Path(__file__), Path(lab.__file__)
+        old, new = args.previous.resolve(), args.apk.resolve()
+        signed = lab.SIGNED['SIGNED']
+        server = MagicMock()
+        server.__enter__.return_value = self.server
+        with patch.dict(lab.PREP, guard=Mock()) as prep, \
+                patch.dict(lab.SIGNED['CHECK'], check_apk=Mock()) as check, \
+                patch.dict(signed, verify_adjacent=Mock(return_value=(19007, 19008))) as pair, \
+                patch.dict(lab.REC['UPGRADE'], install=Mock()) as upgrade, \
+                patch.dict(lab.REC, configure=Mock()), patch.object(lab.threading, 'Thread'), \
+                patch.object(lab.peer, 'isolated', return_value=True), \
+                patch.object(lab.peer, 'Server', return_value=server):
+            lab.run(args)
+            prep['guard'].assert_called_once_with(disposable_local=False)
+            self.assertEqual(check['check_apk'].call_args_list,
+                             [call(path, release=True, abi='x86_64') for path in (old, new)])
+            pair['verify_adjacent'].assert_called_once_with(old, new, 9, official=True)
+            upgrade['install'].assert_called_once_with(new, 19008, replace=False)
+            self.assertGreater(self.guest.call_count, 4)
+            self.assertEqual(set(item.args for item in self.guest.call_args_list), {('normal', 19008)})
+            self.assertEqual(len(self.probes), 4)
+
+    def test_changed_version_after_ok_blocks_new_traffic(self):
+        def guest(policy, code):
+            if 'OK' in self.events:
+                raise Failure('Unexpected guest or package')
+            return GUEST
+
+        self.guest.side_effect = guest
+        with self.assertRaisesRegex(Failure, 'Unexpected guest'):
+            self.exercise()
+        self.assertEqual(len(self.probes), 2)
+        self.assertNotIn('Отключить VPN', self.events)
 
     def test_changed_guest_or_owner_blocks_forget(self):
         for changed in [(b'other', 10123), (GUEST[0], 10124)]:
