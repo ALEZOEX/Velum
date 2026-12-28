@@ -4,6 +4,7 @@ import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.CharacterCodingException
+import java.util.UUID
 import java.util.concurrent.Executor
 
 /** One non-creating registration per TUN, owned by the service worker. */
@@ -37,15 +38,23 @@ internal enum class NotificationStop {
     END_SESSION, KEEP_STICKY, STOP_IDLE;
 
     companion object {
+        fun idle(state: String, hasPending: Boolean) =
+            !hasPending && (state == "disconnected" || state == "error")
+
+        fun readPolicy(alwaysOn: () -> Boolean?): Boolean? =
+            try { alwaysOn() } catch (_: RuntimeException) { null }
+
         fun decide(
-            state: String, hasPending: Boolean, hasTunnel: Boolean, alwaysOn: () -> Boolean?
+            state: String, hasPending: Boolean, hasTunnel: Boolean,
+            generation: SessionGeneration, uri: String?,
+            alwaysOn: () -> Boolean?
         ): NotificationStop {
+            if (idle(state, hasPending)) return STOP_IDLE
             if (hasPending) return KEEP_STICKY
-            if (state == "disconnected" || state == "error") return STOP_IDLE
             // Android can report false before establish(), including for Always-on.
-            if (!hasTunnel || (state != "running" && state != "reconnecting")) return KEEP_STICKY
-            val enabled = try { alwaysOn() } catch (_: RuntimeException) { null }
-            return if (enabled == false) END_SESSION else KEEP_STICKY
+            if (uri != generation.stopUri() || !hasTunnel) return KEEP_STICKY
+            if (state != "running" && state != "reconnecting") return KEEP_STICKY
+            return if (readPolicy(alwaysOn) == false) END_SESSION else KEEP_STICKY
         }
     }
 }
@@ -77,6 +86,10 @@ internal enum class Recovery {
 
 /** Only the main looper advances the generation. The worker reads it during retries and handoffs. */
 internal class SessionGeneration {
+    // Android may retain a PendingIntent after process death. The sequence alone can repeat.
+    private val process = UUID.randomUUID()
+    fun stopUri(id: Long = current) = "velum://stop/$process/$id"
+
     private var sequence = 0L
     @Volatile private var forgottenThrough = -1L
     @Volatile private var stoppingId = -1L
@@ -111,6 +124,13 @@ internal class SessionGeneration {
     }
 
     val stopping get() = stoppingId == current
+
+    // A queued stop owns teardown and its completion must still publish any storage failure.
+    fun destroyOwner(): Boolean {
+        if (stopping) return false
+        advance()
+        return true
+    }
 
     fun canConnect(id: Long, revoked: Boolean) = !revoked && current == id && !forgotten(id)
 

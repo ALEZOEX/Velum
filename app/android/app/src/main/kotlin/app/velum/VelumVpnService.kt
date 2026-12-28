@@ -17,6 +17,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.TrafficStats
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -343,9 +344,14 @@ class VelumVpnService : VpnService() {
 
         fun disconnect(context: Context, reply: MethodChannel.Result) {
             val service = owner
-            if (service != null && Build.VERSION.SDK_INT >= 29 && service.isAlwaysOn) {
-                reply.error("vpn_error", "Сначала отключите постоянный VPN в настройках Android.", null)
-                return
+            if (service != null && Build.VERSION.SDK_INT >= 29) {
+                val restricted = NotificationStop.readPolicy { service.isAlwaysOn || service.isLockdownEnabled }
+                if (restricted != false) {
+                    val message = if (restricted == true) "Сначала отключите постоянный VPN в настройках Android."
+                        else "Не удалось проверить настройки постоянного VPN в Android."
+                    reply.error("vpn_error", message, null)
+                    return
+                }
             }
             pending?.reply?.error("vpn_error", "Подключение отменено.", null)
             pending = null
@@ -514,20 +520,22 @@ class VelumVpnService : VpnService() {
         }
     }
 
-    private fun notificationStop(hasPending: Boolean) =
-        NotificationStop.decide(visibleSession().state, hasPending, tunnel != null) {
-            if (Build.VERSION.SDK_INT >= 29) isAlwaysOn else null
+    private fun notificationStop(uri: String?) =
+        NotificationStop.decide(visibleSession().state, pending != null, tunnel != null, generation, uri) {
+            if (Build.VERSION.SDK_INT >= 29) isAlwaysOn || isLockdownEnabled else null
         }
 
-    private fun notification(message: String): Notification {
+    private fun notification(message: String, id: Long? = generation.current): Notification {
+        val uri = id?.let { generation.stopUri(it) }
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_velum)
             .setContentTitle("Velum").setContentText(message).setOngoing(true)
             .setContentIntent(open).apply {
-                if (notificationStop(hasPending = false) == NotificationStop.END_SESSION) {
+                if (uri != null && notificationStop(uri) == NotificationStop.END_SESSION) {
                     val stop = PendingIntent.getService(this@VelumVpnService, 1,
-                        Intent(this@VelumVpnService, VelumVpnService::class.java).setAction(STOP), flags)
+                        Intent(this@VelumVpnService, VelumVpnService::class.java)
+                            .setAction(STOP).setData(Uri.parse(uri)), PendingIntent.FLAG_IMMUTABLE)
                     addAction(Notification.Action.Builder(null, "Отключить", stop).build())
                 }
             }.build()
@@ -538,7 +546,7 @@ class VelumVpnService : VpnService() {
         if (intent?.action == STOP) {
             // Recheck on delivery. A rejected STOP must not change Android's
             // restart policy, and a cold stale STOP must not clear LastSession.
-            when (notificationStop(hasPending = pending != null)) {
+            when (notificationStop(intent.dataString)) {
                 NotificationStop.KEEP_STICKY -> return START_STICKY
                 NotificationStop.STOP_IDLE -> stopSelfResult(startId)
                 NotificationStop.END_SESSION -> finishSession(this, null, false)
@@ -551,15 +559,14 @@ class VelumVpnService : VpnService() {
             // Destruction can invalidate a dispatched command before delivery.
             if (next == null || !canConnect(next.generation)) {
                 next?.reply?.error("vpn_error", "Подключение отменено.", null)
-                if (pending == null && (snapshot.state == "disconnected" || snapshot.state == "error")) {
-                    stopSelfResult(startId)
-                }
+                if (!NotificationStop.idle(visibleSession().state, pending != null)) return START_STICKY
+                stopSelfResult(startId)
                 return START_NOT_STICKY
             }
             next
         } else null
         try {
-            startForeground(ID, notification("Подготовка VPN"))
+            startForeground(ID, notification("Подготовка VPN", id = null))
         } catch (_: Exception) {
             val message = "Не удалось запустить службу VPN с уведомлением."
             record(message, true)
@@ -888,13 +895,15 @@ class VelumVpnService : VpnService() {
         // Android can notify us off the main thread just before onDestroy.
         revokePending = true
         if (owner === this) checks.cancel()
-        main.post {
-            if (owner !== this) return@post
-            pending?.reply?.error("permission_denied", "Разрешение VPN отозвано.", null)
-            pending = null
-            finishSession(this, null, true)
-            revokePending = false
-        }
+        main.post { finishRevoke() }
+    }
+
+    private fun finishRevoke() {
+        if (owner !== this || !revokePending) return
+        pending?.reply?.error("permission_denied", "Разрешение VPN отозвано.", null)
+        pending = null
+        finishSession(this, null, true)
+        revokePending = false
     }
 
     override fun onDestroy() {
@@ -902,8 +911,13 @@ class VelumVpnService : VpnService() {
         if (registered) connectivity.unregisterNetworkCallback(observer)
         if (owner === this) {
             checks.cancel()
+            finishRevoke()
             owner = null
-            generation.advance()
+            if (!generation.destroyOwner()) {
+                // finishSession has already queued release on the same worker.
+                super.onDestroy()
+                return
+            }
             if (snapshot.state != "error") snapshot = Snapshot()
         }
         worker.execute {
