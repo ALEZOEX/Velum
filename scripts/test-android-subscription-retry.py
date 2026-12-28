@@ -52,6 +52,7 @@ def submitted_field(nodes, labels):
 
 def screen(target, *context, absent=(), timeout=30, submitting=False):
     observed = set()
+    details = set()
     start = time.monotonic()
     frames = 0
     home_at = None
@@ -80,9 +81,14 @@ def screen(target, *context, absent=(), timeout=30, submitting=False):
             if home_at is None and set(NOTICE[-2:]) <= labels:
                 home_at = time.monotonic() - start
                 print(f'First selected server and power together after {home_at:.1f}s', flush=True)
-            # Report only which of the five fixed markers were visible in
-            # the same frame. Never persist UI text, even on a failed runner.
-            observed.add(''.join('1' if label in labels else '0' for label in NOTICE))
+            exact = ''.join('1' if label in labels else '0' for label in NOTICE)
+            observed.add(exact)
+            # Fragments diagnose merged or shortened labels, never authorize a tap.
+            probes = ('Скрыть результат импорта', RETRY, 'Список Xray не принят',
+                      'HTTP 503', 'Импортировано', '4 из 4', 'Пропущено дублей')
+            partial = ''.join('1' if any(key in line for line in labels) else '0'
+                              for key in probes)
+            details.add(f'{exact}/{partial}')
         if not set((target, *context)) <= set(labels) or set(absent).intersection(labels):
             continue
         matches = [node for node in nodes if target in X['label_lines'](node)]
@@ -90,6 +96,9 @@ def screen(target, *context, absent=(), timeout=30, submitting=False):
         return matches[0]
     if target == RETRY:
         print(f'Readable import frames: {frames}', flush=True)
+        print('Import frames exact(action/reason/count/selected/power) / '
+              'contains(close/action/rejected/http503/imported/ratio/duplicates): '
+              + (','.join(sorted(details)) or 'no frames'), flush=True)
         raise LAB['Failure']('Missing retry notice (action/reason/count/selected/power): '
                              + (','.join(sorted(observed)) or 'no frames'))
     raise LAB['Failure']('Missing retry control or context for ' + target)

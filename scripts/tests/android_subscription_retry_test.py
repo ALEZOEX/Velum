@@ -120,6 +120,15 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(str(failure.exception),
                          'Missing retry notice (action/reason/count/selected/power): 01100,10000')
 
+    def test_merged_notice_is_diagnostic_only(self):
+        frames = [[node('Скрыть результат импорта'), node(lab.REASON + ' ' + lab.COUNTS),
+                   node('private-marker ' + lab.RETRY), *map(node, lab.NOTICE[-2:])]]
+        with patch.dict(lab.X, app_screens=lambda **kw: frames), patch('builtins.print') as output, \
+                self.assertRaisesRegex(Failure, '00011$'):
+            lab.import_notice()
+        self.assertIn('00011/1111111', str(output.call_args_list))
+        self.assertNotIn('private-marker', str(output.call_args_list))
+
     def test_counts_only_home_cannot_be_combined_with_a_later_action(self):
         home = [node(lab.HTTPS['FIRST']), node('Подключить VPN')]
         frames = [import_form(), home, [node(lab.COUNTS), *home]]

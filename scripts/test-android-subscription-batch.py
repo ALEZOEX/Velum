@@ -116,11 +116,36 @@ def second_source_tab(label):
                          + (','.join(sorted(observed)) or 'no frames'))
 
 
+def second_import_button(label):
+    action = 'Открыть серверы подписки'
+    expected = (action, label, HTTPS['FIRST'], 'Подключить VPN')
+    probes = ('Скрыть результат импорта', action, '№2', HTTPS['TITLE'], 'Импортировано')
+    observed = set()
+    details = set()
+    for nodes in X['app_screens']():
+        require(not any(url in value for node in nodes for value in node.attrib.values()
+                        for url in URLS), 'Subscription URL exposed in accessibility tree')
+        lines = {line for node in nodes for line in X['label_lines'](node)}
+        if set(expected) <= lines:
+            matches = [node for node in nodes if action in X['label_lines'](node)]
+            require(len(matches) == 1, 'Ambiguous management control')
+            return matches[0]
+        exact = ''.join('1' if key in lines else '0' for key in expected)
+        observed.add(exact)
+        partial = ''.join('1' if any(key in line for line in lines) else '0'
+                          for key in probes)
+        details.add(f'{exact}/{partial}')
+    raise LAB['Failure']('Missing second import exact(open/title2/selected/power): '
+                         + (','.join(sorted(observed)) or 'no frames')
+                         + ' exact/contains(close/open/number2/title/imported): '
+                         + (','.join(sorted(details)) or 'no frames'))
+
+
 def open_second_source():
     # Both providers use the same display name. The result must refer to the
     # second source while North001 from the first stays selected on Home.
     label = f'№2 {HTTPS["TITLE"]}'
-    button = screen('Открыть серверы подписки', label, HTTPS['FIRST'], 'Подключить VPN')
+    button = second_import_button(label)
     require(button.get('clickable') == 'true', 'Import result action is not clickable')
     tap(button)
     tab = second_source_tab(label)

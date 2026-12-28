@@ -55,6 +55,17 @@ class BatchTest(unittest.TestCase):
         self.assertNotIn('private-marker', str(error.exception))
         self.assertNotIn('North001', str(error.exception))
 
+    def test_merged_second_source_is_diagnostic_only(self):
+        frame = [ET.Element('node', text=text) for text in (
+            'Скрыть результат импорта', 'private-marker №2 VelumLab Открыть серверы подписки',
+            'Импортировано 2', 'North001', 'Подключить VPN')]
+        with patch.dict(lab.X, app_screens=lambda: [frame]), patch.object(lab, 'tap') as tap, \
+                self.assertRaisesRegex(lab.LAB['Failure'], '0011/11111') as error:
+            lab.open_second_source()
+        tap.assert_not_called()
+        self.assertNotIn('private-marker', str(error.exception))
+        self.assertNotIn('VelumLab', str(error.exception))
+
     def test_open_duplicate_source_reveals_only_its_filtered_rows(self):
         title = '№2 VelumLab'
         button = ET.Element('node', text='Открыть серверы подписки', clickable='true')
