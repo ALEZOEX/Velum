@@ -2,8 +2,10 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'desktop_source_apps.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
+import 'source_app_policy.dart';
 import 'subscription_agent.dart';
 
 typedef _Geo = (String, String);
@@ -357,8 +359,23 @@ class _ReviewState extends State<_Review> {
                   ),
                 if (saved != null && proposal != null)
                   const Text('Новая версия требует вашего согласия.'),
-                if (saved != null)
+                if (saved != null) ...[
                   summary(saved, 'Принятая версия', status.selected),
+                  DesktopSourceApps(
+                    client: client,
+                    source: source,
+                    onSaved: () {
+                      if (mounted && ModalRoute.isCurrentOf(this.context) == true) {
+                        Navigator.pop(this.context);
+                      }
+                    },
+                  ),
+                  if (!client.androidVpn &&
+                      source.sourceApps.mode != SourceAppMode.provider)
+                    const Text(
+                      'При замене правил или возврате к общему профилю локальный выбор приложений сбросится.',
+                    ),
+                ],
                 if (proposal != null)
                   summary(
                     source.suggestedRouting!,

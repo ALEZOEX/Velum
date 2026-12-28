@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'desktop_source_apps.dart';
 import 'geo_file_picker.dart';
 import 'live_routes.dart';
 import 'mobile_subscription_routing.dart';
@@ -971,13 +972,17 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     );
   }
 
+  Subscription? get approvedSource {
+    final id = client.profiles.elementAtOrNull(client.selected)?.subscriptionId;
+    return client.subscriptions
+        .where((s) => s.id == id && s.approvedRouting != null)
+        .firstOrNull;
+  }
+
   Widget sessionCard() {
     final mismatch = client.activeProfileMismatch;
     final unconfirmed = client.subscriptionRoutingUnconfirmed;
-    final id = client.profiles.elementAtOrNull(client.selected)?.subscriptionId;
-    final source = client.subscriptions
-        .where((s) => s.id == id && s.approvedRouting != null)
-        .firstOrNull;
+    final source = approvedSource;
     return Card(
       margin: EdgeInsets.zero,
       child: ListTile(
@@ -1029,6 +1034,8 @@ class _ArenaRoutingState extends State<ArenaRouting> {
         if (sessionOnly)
           sessionCard()
         else ...[
+          if (approvedSource case final subscription?)
+            DesktopSourceApps(client: client, source: subscription),
           profileCard(),
           if (client.routeSaveWarning.isNotEmpty)
             Text(client.routeSaveWarning, style: TextStyle(color: colors.error)),
