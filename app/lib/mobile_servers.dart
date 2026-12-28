@@ -366,8 +366,6 @@ class _MobileServersState extends State<MobileServers> {
     if (mounted && result != null) changeView(() => filter = result);
   }
 
-  String searchLabel(Profile profile) => mobileSearchLabel(profile);
-
   @override
   void dispose() {
     probes.removeListener(update);
@@ -1008,7 +1006,7 @@ class _MobileServersState extends State<MobileServers> {
     if (needle.isNotEmpty) {
       final terms = needle.split(RegExp(r'\s+'));
       profiles.removeWhere((profile) {
-        final label = searchIndex[profile] ??= searchLabel(profile);
+        final label = searchIndex[profile] ??= mobileSearchLabel(profile);
         return !terms.every(
           (term) =>
               label.contains(term) ||

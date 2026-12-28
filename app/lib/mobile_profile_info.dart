@@ -11,16 +11,7 @@ String mobileTransport(Profile profile, {bool details = false}) {
   if (profile.wireGuard) return 'WireGuard · UDP';
   final raw = profile.uri;
   final uri = Uri.parse(raw);
-  return _mobileTransport(uri, _vmessFields(raw, uri), details: details);
-}
-
-Map<String, dynamic>? _vmessFields(String raw, Uri uri) {
-  if (!isVmessJson(uri)) return null;
-  try {
-    return decodeVmessJson(raw);
-  } on FormatException {
-    return null;
-  }
+  return _mobileTransport(uri, displayVmessFields(raw, uri), details: details);
 }
 
 // Only the displayed text goes into the search index. Keep decoded settings
@@ -28,16 +19,10 @@ Map<String, dynamic>? _vmessFields(String raw, Uri uri) {
 String mobileSearchLabel(Profile profile) {
   final raw = profile.uri;
   final uri = Uri.parse(raw);
-  final data = _vmessFields(raw, uri);
-  final vmess = isVmessJson(uri);
-  final address = data?['add'];
-  final server = vmess ? (address is String ? address : '') : uri.host;
+  final data = displayVmessFields(raw, uri);
+  final server = Profile.serverLabel(uri, data);
   final host = server.contains(':') ? '[$server]' : server;
-  final port = vmess
-      ? int.tryParse('${data?['port']}') ?? 0
-      : hasProfilePort(raw, uri)
-      ? uri.port
-      : 0;
+  final port = Profile.portNumber(raw, uri, data);
   final sni = Profile.explicitSni(uri, data);
   return [
     profile.name,

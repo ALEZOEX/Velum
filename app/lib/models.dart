@@ -36,6 +36,17 @@ import 'route_profiles.dart';
 bool isVmessJson(Uri parsed) =>
     parsed.scheme == 'vmess' && parsed.userInfo.isEmpty;
 
+// For displaying a legacy profile only. Import and export must still reject
+// invalid or ambiguous fields via decodeVmessJson.
+Map<String, dynamic>? displayVmessFields(String raw, Uri parsed) {
+  if (!isVmessJson(parsed)) return null;
+  try {
+    return decodeVmessJson(raw);
+  } on FormatException {
+    return null;
+  }
+}
+
 // Base64 is case-sensitive, so never read this payload through Uri.host.
 // The core treats a trailing fragment as a separate display label.
 Map<String, dynamic> decodeVmessJson(String raw, {bool retainLegacy = false}) {
@@ -176,10 +187,7 @@ class Profile {
   String get sni {
     try {
       final parsed = Uri.parse(uri);
-      return explicitSni(
-        parsed,
-        isVmessJson(parsed) ? decodeVmessJson(uri) : null,
-      );
+      return explicitSni(parsed, displayVmessFields(uri, parsed));
     } catch (_) {
       return '';
     }
@@ -239,30 +247,25 @@ class Profile {
     return host.length <= 253 && host.split('.').every(label.hasMatch);
   }
 
+  static String serverLabel(Uri parsed, Map<String, dynamic>? vmess) {
+    if (!isVmessJson(parsed)) return parsed.host;
+    final address = vmess?['add'];
+    return address is String ? address : '';
+  }
+
+  static int portNumber(String raw, Uri parsed, Map<String, dynamic>? vmess) {
+    if (isVmessJson(parsed)) return int.tryParse('${vmess?['port']}') ?? 0;
+    return hasProfilePort(raw, parsed) ? parsed.port : 0;
+  }
+
   String get server {
     final parsed = Uri.parse(uri);
-    if (isVmessJson(parsed)) {
-      try {
-        final value = decodeVmessJson(uri);
-        return value['add'] as String? ?? '';
-      } catch (_) {
-        return '';
-      }
-    }
-    return parsed.host;
+    return serverLabel(parsed, displayVmessFields(uri, parsed));
   }
 
   int get port {
     final parsed = Uri.parse(uri);
-    if (isVmessJson(parsed)) {
-      try {
-        final value = decodeVmessJson(uri);
-        return int.tryParse('${value['port']}') ?? 0;
-      } catch (_) {
-        return 0;
-      }
-    }
-    return hasProfilePort(uri, parsed) ? parsed.port : 0;
+    return portNumber(uri, parsed, displayVmessFields(uri, parsed));
   }
 
   Profile copyWith({

@@ -31,6 +31,29 @@ String _legacyLabel(Profile profile) {
 String _vmess(String json) => 'vmess://${base64Encode(utf8.encode(json))}';
 
 void main() {
+  test('large mixed sources touch each link once during initial indexing', () {
+    for (final size in [193, 500]) {
+      final rows = [
+        for (var i = 0; i < size; i++)
+          _CountedProfile(
+            i.isEven
+                ? 'vless://hidden@host.invalid:443?type=xhttp&sni=front$i.invalid'
+                : _vmess(
+                    '{"add":"host.invalid","port":443,"sni":"front$i.invalid","id":"hidden"}',
+                  ),
+          ),
+      ];
+      final labels = rows.map(mobileSearchLabel).toList();
+      expect(rows.fold<int>(0, (n, row) => n + row.reads), size);
+      expect(labels.toSet(), hasLength(size));
+      expect(labels.where((s) => s.contains('hidden')), isEmpty);
+      expect(labels.last, contains('sni front${size - 1}.invalid'));
+      for (var i = 0; i < size; i++) {
+        expect(labels[i], _legacyLabel(rows[i]));
+      }
+    }
+  });
+
   test('search reads the link once and indexes only visible fields', () {
     final cases = {
       'vless://hidden@[2001:db8::1]:443?type=xhttp&security=reality'
