@@ -70,6 +70,29 @@ def check_executable(path, target):
     raise ValueError(f'Expected {target} x64 executable: {path}')
 
 
+def core_build_information(data, path):
+    # Go's cmd/go/internal/modload/build.go frames the embedded module info
+    # with these two sentinels. Both the runtime and the external reader may
+    # get a copy. Compare whole records before checking tags within one copy.
+    prefix = bytes.fromhex('3077af0c9274080241e1c107e6d618e6')
+    suffix = bytes.fromhex('f932433186182072008242104116d8f2')
+    record = None
+    begin = data.find(prefix)
+    while begin != -1:
+        begin += len(prefix)
+        end = data.find(suffix, begin)
+        if end == -1 or data.find(prefix, begin, end) != -1:
+            raise ValueError(f'Incomplete Go build information in {path}')
+        if record is None:
+            record = data[begin:end]
+        elif record != data[begin:end]:
+            raise ValueError(f'Conflicting Go build information in {path}')
+        begin = data.find(prefix, end + len(suffix))
+    if not record or not record.startswith(b'path\t' + BACKENDS['sing-box'] + b'\nmod\t'):
+        raise ValueError(f'Missing Go build information in {path}')
+    return record
+
+
 def check_backend(path, target, name):
     # Detect mixed-up builds without requiring Go or launching a payload.
     check_executable(path, target)
@@ -82,20 +105,17 @@ def check_backend(path, target, name):
             raise ValueError(f'Cannot package a Windows UDP lab core: {path}')
         if data.find(b'=>\t./velum-wfp-lab-tun') != -1:
             raise ValueError(f'Cannot package a WFP lab core: {path}')
+        info = core_build_information(data, path)
         tags = b'with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
-        tag_key = b'build\t-tags='
-        tag_pos = data.find(tag_key)
-        v2_tags = tag_key + tags + b',velum_process_owner_v2\n'
-        record = data[tag_pos:tag_pos + len(v2_tags)]
-        owner_v2 = target == 'windows' and record == v2_tags
-        if (tag_pos == -1 or data.find(tag_key, tag_pos + 1) != -1
-                or not (owner_v2 or record.startswith(tag_key + tags + b'\n'))):
+        tag_key = b'\nbuild\t-tags='
+        owner_v2 = target == 'windows' and tag_key + tags + b',velum_process_owner_v2\n' in info
+        if info.count(tag_key) != 1 or not (owner_v2 or tag_key + tags + b'\n' in info):
             raise ValueError(f'Expected sing-box build tags {tags.decode()} in {path}')
         replacement = (
             f"\ndep\t{WG['MODULE']}\t{WG['VERSION']}\n"
             '=>\t./velum-wireguard-go\t(devel)\t\n'
         )
-        if data.find(replacement.encode()) == -1:
+        if replacement.encode() not in info:
             raise ValueError(f'Expected local wireguard-go replacement in {path}')
         has_fd = data.find(b'json:"file_descriptor,omitempty"') != -1
         if has_fd != (target == 'linux'):
@@ -108,21 +128,18 @@ def check_backend(path, target, name):
         sing_dep = b'\ndep\tgithub.com/sagernet/sing\t'
         pinned_sing = sing_dep + b'v0.7.13\n'
         guarded = pinned_sing + local_sing + b'-udp2\t(devel)\t\n'
-        if (target == 'linux' and data.find(guarded) == -1 or
+        if (target == 'linux' and guarded not in info or
                 target == 'windows' and data.find(local_sing) != -1):
             raise ValueError(f'Wrong UDP session ownership adapter for {target}: {path}')
         # A release tag and the version-specific replacement must occur together.
         # Reject a second (even identical) record and near-miss replacement names.
         win_prefix = b'=>\t./velum-win-'
-        win_pos = data.find(win_prefix)
         if owner_v2:
             win_guard = pinned_sing + win_prefix + b'owner2\t(devel)\t\n'
-            dep_pos = data.find(sing_dep)
-            if (dep_pos == -1 or data[dep_pos:dep_pos + len(win_guard)] != win_guard
-                    or data.find(win_prefix, win_pos + 1) != -1 or data.find(sing_dep, dep_pos + 1) != -1):
+            if win_guard not in info or info.count(win_prefix) != 1 or info.count(sing_dep) != 1:
                 raise ValueError(f'Expected Windows process owner v2 replacement in {path}')
             return WINDOWS_OWNER_SOURCES
-        if win_pos != -1:
+        if data.find(win_prefix) != -1:
             raise ValueError(f'Unexpected Windows process owner replacement in {path}')
         return ()
 

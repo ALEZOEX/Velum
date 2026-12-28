@@ -22,7 +22,9 @@ WIREGUARD = (b'dep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\n'
              b'=>\t./velum-wireguard-go\t(devel)\t\n\n')
 UDP_LEASE = (b'dep\tgithub.com/sagernet/sing\tv0.7.13\n'
              b'=>\t./velum-sing-udp2\t(devel)\t\n\n')
-CORE = (b'path\tgithub.com/sagernet/sing-box/cmd/sing-box\n'
+INFO_START = bytes.fromhex("3077af0c9274080241e1c107e6d618e6")
+INFO_END = bytes.fromhex("f932433186182072008242104116d8f2")
+CORE = (INFO_START + b'path\tgithub.com/sagernet/sing-box/cmd/sing-box\n'
         b'mod\tgithub.com/sagernet/sing-box\t(devel)\n' + WIREGUARD)
 CORE_SUPPORT = ('scripts/build-desktop-core.py', 'scripts/wireguard_compat.py',
                 'scripts/dns_transport_compat.py', 'scripts/testdata/wireguard_addr_test.go',
@@ -78,9 +80,9 @@ class PackageTest(unittest.TestCase):
         for name, info in (('velumd', DAEMON), ('xray', XRAY)):
             (self.bin / name).write_bytes(ELF + info)
             (self.bin / (name + '.exe')).write_bytes(PE + info)
-        (self.bin / 'sing-box').write_bytes(ELF + CORE + UDP_LEASE + TAGS + b'\n' + FD +
+        (self.bin / 'sing-box').write_bytes(ELF + CORE + UDP_LEASE + TAGS + b'\n' + INFO_END + FD +
                                             b'velum: ambiguous socket owner')
-        (self.bin / 'sing-box.exe').write_bytes(PE + CORE + TAGS + b'\n')
+        (self.bin / 'sing-box.exe').write_bytes(PE + CORE + TAGS + b'\n' + INFO_END)
         for name in ('LICENSE.sing-box', 'LICENSE.xray', 'LICENSE.xray.exe', 'LICENSE.wintun',
                      'daemon.log', 'token'):
             (self.bin / name).write_text(name)
@@ -195,7 +197,7 @@ class PackageTest(unittest.TestCase):
                 self.assertNotIn(name, package.namelist())
 
     def test_windows_v2_includes_rebuild_sources(self):
-        core = PE + CORE + WINDOWS_V2 + V2_TAGS + b'\n'
+        core = PE + CORE + WINDOWS_V2 + V2_TAGS + b'\n' + INFO_END
         (self.bin / 'sing-box.exe').write_bytes(core)
         with zipfile.ZipFile(self.build('windows')) as package:
             self.assertEqual(package.read('bin/sing-box.exe'), core)
@@ -203,6 +205,21 @@ class PackageTest(unittest.TestCase):
                 self.assertEqual(package.read(name), (ROOT / name).read_bytes())
             for name in (set(LINUX_CORE_SUPPORT) - set(WINDOWS_V2_SUPPORT)) | {'scripts/windows_tun_compat.py'}:
                 self.assertNotIn(name, package.namelist())
+
+    def test_go_linker_copies_must_be_identical_complete_records(self):
+        # The linker can emit the same module info in both rodata and buildinfo.
+        # An extra tag inside one record still fails the separate mixed-marker test.
+        v2 = CORE + WINDOWS_V2 + V2_TAGS + b'\n' + INFO_END
+        path = self.bin / 'sing-box.exe'
+        path.write_bytes(PE + v2 + b'\x00' * 19 + v2)
+        self.build('windows')
+        for other in (v2[:-1], v2.replace(b'owner2', b'owner1'), CORE + TAGS + b'\n' + INFO_END):
+            with self.subTest(other=other[-48:]):
+                path.write_bytes(PE + v2 + b'\0' * 19 + other)
+                self.build('windows', 'Go build information')
+        linux = self.bin / 'sing-box'
+        linux.write_bytes(linux.read_bytes() + CORE + UDP_LEASE + TAGS + b'\n' + INFO_END)
+        self.build('linux')
 
     def test_windows_v2_rejects_mixed_and_partial_markers(self):
         for deps, tags, error in (
@@ -218,10 +235,10 @@ class PackageTest(unittest.TestCase):
             (WINDOWS_V2, V2_TAGS + b',velum_owner_lab', 'tags'),
             (WINDOWS_V2, V2_TAGS + b'\n' + TAGS + b',velum_udp_lab', 'tags'),
             (WINDOWS_V2, V2_TAGS + b'0', 'tags'),
-            (WINDOWS_V2 + FD, V2_TAGS, 'FD adapter'),
+            (WINDOWS_V2 + FD + b'\n', V2_TAGS, 'FD adapter'),
         ):
             with self.subTest(deps=deps, tags=tags):
-                (self.bin / 'sing-box.exe').write_bytes(PE + CORE + deps + tags + b'\n')
+                (self.bin / 'sing-box.exe').write_bytes(PE + CORE + deps + tags + b'\n' + INFO_END)
                 self.build('windows', error)
         linux = self.bin / 'sing-box'
         linux.write_bytes(linux.read_bytes() + b'\n' + WINDOWS_V2)
@@ -266,24 +283,24 @@ class PackageTest(unittest.TestCase):
 
     def test_incompatible_core_or_executable_is_rejected(self):
         for target, name, data, error in (
-            ('linux', 'sing-box', ELF + CORE + TAGS + b'\n' + FD + b'velum: ambiguous socket owner',
+            ('linux', 'sing-box', ELF + CORE + TAGS + b'\n' + INFO_END + FD + b'velum: ambiguous socket owner',
              'UDP session ownership'),
             ('linux', 'sing-box', ELF + CORE + UDP_LEASE.replace(b'v0.7.13', b'v0.7.12') +
-             TAGS + b'\n' + FD + b'velum: ambiguous socket owner', 'UDP session ownership'),
-            ('windows', 'sing-box.exe', PE + CORE + UDP_LEASE + TAGS + b'\n', 'UDP session ownership'),
+             TAGS + b'\n' + INFO_END + FD + b'velum: ambiguous socket owner', 'UDP session ownership'),
+            ('windows', 'sing-box.exe', PE + CORE + UDP_LEASE + TAGS + b'\n' + INFO_END, 'UDP session ownership'),
             ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n=>\t./velum-wfp-lab-tun\t(devel)\t\n', 'WFP lab core'),
-            ('linux', 'sing-box', ELF + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n' + FD, 'with_wireguard'),
-            ('linux', 'sing-box', ELF + CORE + TAGS + b'\n', 'FD adapter'),
-            ('linux', 'sing-box', ELF + CORE + TAGS + b'\n' + FD, 'socket owner'),
-            ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\nvelum: ambiguous socket owner', 'socket owner'),
+            ('linux', 'sing-box', ELF + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n' + INFO_END + FD, 'with_wireguard'),
+            ('linux', 'sing-box', ELF + CORE + TAGS + b'\n' + INFO_END, 'FD adapter'),
+            ('linux', 'sing-box', ELF + CORE + TAGS + b'\n' + INFO_END + FD, 'socket owner'),
+            ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n' + INFO_END + b'velum: ambiguous socket owner', 'socket owner'),
             ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n=>\t./velum-win-udp2\t(devel)\t\n',
              'Windows UDP lab'),
-            ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n' + FD, 'FD adapter'),
-            ('windows', 'sing-box.exe', PE + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n', 'tags'),
+            ('windows', 'sing-box.exe', PE + CORE + TAGS + b'\n' + INFO_END + FD, 'FD adapter'),
+            ('windows', 'sing-box.exe', PE + CORE + TAGS.removesuffix(b',with_wireguard') + b'\n' + INFO_END, 'tags'),
             ('windows', 'velumd.exe', ELF + DAEMON, 'windows x64'),
             ('linux', 'velumd', ELF + XRAY, 'Go package velum/daemon'),
             ('windows', 'xray.exe', PE + DAEMON, 'Go package github.com/xtls/xray-core/main'),
-            ('windows', 'sing-box.exe', PE + XRAY + TAGS + b'\n', 'Go package github.com/sagernet/sing-box'),
+            ('windows', 'sing-box.exe', PE + XRAY + TAGS + b'\n' + INFO_END, 'Go package github.com/sagernet/sing-box'),
         ):
             with self.subTest(target=target, file=name, error=error):
                 path = self.bin / name
