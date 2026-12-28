@@ -11,6 +11,7 @@ Requires Xvfb, GTK 3, dbus-daemon, AT-SPI and PyGObject.
 import argparse
 from contextlib import contextmanager
 import fcntl
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -32,7 +33,14 @@ INSPECTOR = 'Профиль JSON'
 DELETE = 'Удалить сервер'
 PROMPT = 'Удалить сервер?'
 CONFIRM = 'Продолжить'
-LABELS = (ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, DELETE, PROMPT, CONFIRM, NAME,
+LIBRARY = Path(__file__).resolve().parent / 'testdata' / 'linux-desktop-library.py'
+IDLE = 'Нажмите для подключения'
+SOURCE = 'Atlas 001'
+PROVIDER = 'Boreal'
+FIRST = 'Boreal 001'
+SECOND = 'Boreal 002'
+LABELS = (IDLE, SOURCE, PROVIDER, FIRST, SECOND,
+          ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, DELETE, PROMPT, CONFIRM, NAME,
           'Отмена', 'Закрыть импорт', PASTE, 'Серверы', 'Подключить', 'Мои серверы', 'VLESS', 'TCP', 'TLS',
           'Ожидание ссылки', 'Не удалось распознать данные')
 
@@ -202,6 +210,34 @@ def find(rows, label, action=False):
     return matches[0] if matches else None
 
 
+def load_library():
+    spec = importlib.util.spec_from_file_location('desktop_library', LIBRARY)
+    library = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(library)
+    return library
+
+
+def launcher_path():
+    for directory in ('/usr/libexec', '/usr/lib/at-spi2-core', '/usr/lib'):
+        launcher = Path(directory) / 'at-spi-bus-launcher'
+        if launcher.is_file() and os.access(launcher, os.X_OK):
+            return launcher
+    raise Failure('missing executable at-spi-bus-launcher')
+
+
+def profile_action(rows, target, selected):
+    # InkWell merges the name with protocol and transport on separate lines.
+    # Restrict the relaxed match to synthetic profile rows on the idle screen.
+    if not find(rows, IDLE) or find(rows, SOURCE):
+        return None
+    profiles = [(node, name.split('\n', 1)[0], actions)
+                for node, name, actions in rows]
+    if selected and (not any(selected in name.splitlines() for _, name, _ in rows)
+                     or find(profiles, selected, True)):
+        return None
+    return find(profiles, target, True)
+
+
 def isolated_clipboard():
     import gi
     gi.require_version('Gtk', '3.0')
@@ -212,7 +248,11 @@ def isolated_clipboard():
 
 def exercise(desktop, GLib, binary, diagnostic):
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
-    for reopening in (False, True):
+    for stage in ('import', 'delete', 'choose', 'reopen'):
+        if stage == 'choose':
+            library = load_library()
+            library.seed(config)
+            require(library.matches(config, SOURCE), 'invalid library seed')
         with process(binary) as app:
             rows = []
 
@@ -234,7 +274,7 @@ def exercise(desktop, GLib, binary, diagnostic):
                 require(node.do_action(index), 'failed action ' + label)
 
             try:
-                if not reopening:
+                if stage == 'import':
                     see(ADD)
                     if diagnostic:
                         diagnose(rows)
@@ -255,7 +295,7 @@ def exercise(desktop, GLib, binary, diagnostic):
                     wait(app, 'profile save', lambda: stored(config, True))
                     see(NAME)
                     print('Imported one local profile', flush=True)
-                else:
+                elif stage == 'delete':
                     see(NAME)
                     if diagnostic:
                         diagnose(rows)
@@ -271,6 +311,23 @@ def exercise(desktop, GLib, binary, diagnostic):
                     wait(app, 'empty home', lambda: find(refresh(), SAVE)
                          and not find(rows, NAME))
                     print('Reopened and removed the profile', flush=True)
+                else:
+                    see(SOURCE)
+                    press(PROVIDER)
+                    # The selected row has no tap action. After restart the other
+                    # row must still be actionable, ruling out a disabled screen.
+                    if stage == 'choose':
+                        previous, target, other = SOURCE, FIRST, SECOND
+                    else:
+                        previous, target, other = FIRST, SECOND, FIRST
+                    require(library.matches(config, previous), 'unexpected library on launch')
+                    node, index = wait(app, 'select ' + target, lambda: profile_action(
+                        refresh(), target, previous if stage == 'reopen' else None))
+                    require(node.do_action(index), 'failed selection ' + target)
+                    wait(app, 'save ' + target, lambda: library.matches(config, target))
+                    wait(app, 'selected ' + target,
+                         lambda: profile_action(refresh(), other, target))
+                    print('Selected ' + target + ' among 194 profiles', flush=True)
             except Exception:
                 if diagnostic:
                     diagnose(rows)
@@ -291,12 +348,12 @@ def main():
     os.environ.update(env)
     os.umask(0o077)
     os.chdir(env['HOME'])
-    with process('Xvfb', ':77', '-screen', '0', '1440x1024x24', '-nolisten', 'tcp') as x, \
+    with process('Xvfb', ':77', '-noreset', '-screen', '0', '1440x1024x24', '-nolisten', 'tcp') as x, \
             process('dbus-daemon', '--session', '--nofork',
                     '--address=' + env['DBUS_SESSION_BUS_ADDRESS']) as bus:
         wait(x, 'Xvfb', Path('/tmp/.X11-unix/X77').is_socket)
         wait(bus, 'D-Bus', (Path(env['XDG_RUNTIME_DIR']) / 'ui-bus').is_socket)
-        with process('/usr/lib/at-spi-bus-launcher', '--launch-immediately') as launcher:
+        with process(launcher_path(), '--launch-immediately') as launcher:
             subprocess.run(['gdbus', 'wait', '--session', '--timeout', '5', 'org.a11y.Bus'],
                            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             require(launcher.poll() is None, 'AT-SPI launcher exited')

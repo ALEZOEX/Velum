@@ -127,11 +127,55 @@ class DesktopUITest(unittest.TestCase):
         self.assertIsNone(ui.find(rows, ui.DELETE, True))
         self.assertIsNone(ui.find(rows, ui.DETAILS, True))
 
-    def test_round_trip_requires_two_processes_and_confirmation(self):
+    @patch.object(ui.os, 'access')
+    @patch.object(Path, 'is_file', return_value=True)
+    def test_launcher_uses_only_known_executable_paths(self, is_file, access):
+        for directory in ('/usr/libexec', '/usr/lib/at-spi2-core', '/usr/lib'):
+            expected = Path(directory) / 'at-spi-bus-launcher'
+            access.side_effect = lambda path, mode: path == expected and mode == ui.os.X_OK
+            self.assertEqual(ui.launcher_path(), expected)
+        access.side_effect = None
+        access.return_value = False
+        with self.assertRaisesRegex(ui.Failure, 'at-spi-bus-launcher'):
+            ui.launcher_path()
+
+    def test_profile_selection_needs_idle_screen_and_exact_unique_row(self):
+        target = Mock()
+        action = (target, ui.SECOND + '\nVLESS\n· TCP', ['focus', 'tap'])
+        idle = (Mock(), ui.IDLE, [])
+        selected = (Mock(), ui.FIRST + '\nVLESS', [])
+        rows = [idle, selected, action]
+        self.assertEqual(ui.profile_action(rows, ui.SECOND, ui.FIRST), (target, 1))
+        for bad in ([selected, action], [idle, action],
+                    rows + [(Mock(), ui.SOURCE, [])],
+                    [idle, selected, (target, ui.SECOND + '0', ['tap'])],
+                    [idle, (Mock(), ui.FIRST, ['tap']), action]):
+            self.assertIsNone(ui.profile_action(bad, ui.SECOND, ui.FIRST))
+        with self.assertRaisesRegex(ui.Failure, 'ambiguous'):
+            ui.profile_action(rows + [action], ui.SECOND, ui.FIRST)
+        target.do_action.assert_not_called()
+
+    def test_round_trip_then_library_selection_across_restarts(self):
         config = Path(self.env['VELUM_CONFIG_DIR'])
         config.mkdir()
         state = ['home']
         events = []
+        selected = []
+        store = config / 'profiles.json'
+
+        def seed(path):
+            self.assertEqual(path, store)
+            self.assertTrue(ui.stored(path, False))
+            events.append('seed')
+            selected.append(ui.SOURCE)
+
+        checks = []
+
+        def matches(path, name):
+            checks.append(name)
+            return path == store and selected == [name]
+
+        library = Mock(seed=seed, matches=matches)
         profile = dict(uri=ui.URI, name=ui.NAME, subscriptionId=None)
 
         def save(rows):
@@ -144,11 +188,15 @@ class DesktopUITest(unittest.TestCase):
             if events.count('launch') == 2:
                 self.assertEqual(state[0], 'saved')
                 state[0] = 'reopened'
+            if events.count('launch') >= 3:
+                state[0] = 'atlas'
             yield Mock(pid=len(events), poll=lambda: None)
 
         def transition(label, new):
             events.append(label)
             state[0] = new
+            if label in (ui.FIRST, ui.SECOND):
+                selected[:] = [label]
             if new == 'saved':
                 save([profile])
             if new == 'empty':
@@ -159,6 +207,12 @@ class DesktopUITest(unittest.TestCase):
             return Mock(do_action=lambda i: transition(label, new)), label, ['tap']
 
         def screen(desktop, pid):
+            if state[0] == 'atlas':
+                return [(Mock(), ui.SOURCE, []), button(ui.PROVIDER, 'boreal')]
+            if state[0] == 'boreal':
+                return [(Mock(), ui.IDLE, [])] + [
+                    (button(label, 'boreal')[0], label + '\nVLESS', [] if label in selected else ['tap'])
+                    for label in (ui.FIRST, ui.SECOND)]
             field = Mock()
             name = (Mock(), ui.NAME, [])
             return {
@@ -176,6 +230,7 @@ class DesktopUITest(unittest.TestCase):
         glib = Mock()
         glib.MainContext.default.return_value.iteration.return_value = False
         with (
+            patch.object(ui, 'load_library', return_value=library),
             patch.object(ui, 'isolated_clipboard', return_value=clipboard),
             patch.dict(ui.os.environ, self.env),
             patch.object(ui, 'process', fake_process),
@@ -186,7 +241,11 @@ class DesktopUITest(unittest.TestCase):
             ui.exercise(Mock(), glib, 'velum', False)
         clipboard.clear.assert_called_once_with()
         self.assertEqual(events, ['launch', ui.ADD, ui.URI, ui.PASTE, ui.SAVE,
-                                  'launch', ui.DETAILS, ui.DELETE, ui.CONFIRM])
+                                  'launch', ui.DETAILS, ui.DELETE, ui.CONFIRM,
+                                  'seed', 'launch', ui.PROVIDER, ui.FIRST,
+                                  'launch', ui.PROVIDER, ui.SECOND])
+        self.assertEqual(selected, [ui.SECOND])
+        self.assertEqual(checks, [ui.SOURCE, ui.SOURCE, ui.FIRST, ui.FIRST, ui.SECOND])
 
 
 if __name__ == '__main__':
