@@ -48,7 +48,10 @@ def candidate(args):
     for path in (previous, current):
         CHECK['check_apk'](path, release=True, abi='x86_64')
     try:
-        _, code = SIGNED['verify_pair'](previous, current, args.preview)
+        if getattr(args, 'official', False):
+            _, code = SIGNED['verify_adjacent'](previous, current, args.preview, official=True)
+        else:
+            _, code = SIGNED['verify_pair'](previous, current, args.preview)
     except SIGNED['LAB']['Failure'] as error:
         raise LAB['Failure'](str(error)) from error
     return current, code

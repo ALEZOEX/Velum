@@ -220,7 +220,9 @@ def run(args):
     require(args.disposable, 'Requires --disposable')
     handoff = getattr(args, 'handoff', False)
     require(handoff == bool(getattr(args, 'ndk', None)), 'Supply --handoff and --ndk together')
-    links = PREP['guard'](disposable_local=True)
+    hosted = getattr(args, 'hosted', False)
+    require(not hosted or getattr(args, 'official', False), '--hosted requires --official')
+    links = PREP['guard'](disposable_local=not hosted)
     if handoff:
         require({'MOBILE', 'WIFI'} <= links.keys(), 'Prepare both uplinks before the signed handoff')
         LAB['require_hspa']()
@@ -240,12 +242,19 @@ def run(args):
           'dual-stack HTTP and disconnect', flush=True)
 
 
-if __name__ == '__main__':
-    parser = SIGNED['SIGNED']['signed_parser'](__doc__)
+def xhttp_parser():
+    parser = SIGNED['SIGNED']['signed_parser'](__doc__, allow_official=True)
+    parser.add_argument('--hosted', action='store_true',
+                        help='Require the hosted CI lab guard and --official.')
     parser.add_argument('--xhttp', required=True, type=Path)
     parser.add_argument('--handoff', action='store_true',
                         help='Require prepared HSPA, Wi-Fi, --observe-routes and --ndk')
     parser.add_argument('--ndk', type=Path)
+    return parser
+
+
+if __name__ == '__main__':
+    parser = xhttp_parser()
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], VPN['ROUTES']['LAB']['Failure'],

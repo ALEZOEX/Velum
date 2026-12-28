@@ -161,6 +161,32 @@ class SignedGeoTests(unittest.TestCase):
             lab.run(self.args)
         self.tools.assert_not_called()
 
+    def test_official_requires_adjacent_previews_and_pinned_signer_before_install(self):
+        self.args.official = True
+        pinned = CERT.replace(b'ab' * 32, lab.SIGNED['VELUM_SIGNER'])
+        seventh = PREVIEW.replace(b'preview.1', b'preview.7').replace(b'19000', b'19006')
+        eighth = PREVIEW.replace(b'preview.1', b'preview.8').replace(b'19000', b'19007')
+        ninth = PREVIEW.replace(b'preview.1', b'preview.9').replace(b'19000', b'19008')
+        with patch.dict(lab.UPGRADE, install=self.events.install, guard=self.events.guard):
+            for target, reports, message in [
+                (0, [], 'preview 2'), (1, [], 'preview 2'),
+                (9, [seventh], 'preview.8'), (8, [OLD], 'preview.7'),
+                (8, [seventh, pinned, eighth, CERT], 'certificate mismatch'),
+                (8, [seventh, CERT, eighth, CERT], 'Velum signing certificate'),
+                (8, [seventh, pinned, eighth.replace(b'19007', b'19008'), pinned], 'version codes'),
+            ]:
+                self.args.preview = target
+                self.tools.side_effect = reports
+                with self.subTest(target=target, message=message), self.assertRaisesRegex(Failure, message):
+                    lab.run(self.args)
+                self.events.install.assert_not_called()
+            for target, before, after in [(8, seventh, eighth), (9, eighth, ninth)]:
+                self.args.preview = target
+                self.tools.side_effect = [before, pinned, after, pinned]
+                lab.run(self.args)
+                self.events.install.assert_called_once_with(self.args.apk, 18999 + target, replace=False)
+                self.events.install.reset_mock()
+
     def test_preview_two_installs_only_the_requested_candidate(self):
         self.args.preview = 2
         self.tools.side_effect = [OLD, CERT, PREVIEW2, CERT]
