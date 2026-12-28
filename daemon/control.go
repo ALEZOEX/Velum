@@ -297,6 +297,11 @@ func (s *service) handleControl(w http.ResponseWriter, r *http.Request) bool {
 		}
 		req = *s.desired
 	}
+	if e = s.validateProcessRouteGuard(req); e != nil {
+		s.mu.Unlock()
+		s.writeControlError(w, e)
+		return true
+	}
 	parent := r.Context()
 	if r.URL.Path == "/v1/disconnect" {
 		// Once admitted, a queued stop belongs to the daemon. A newer
@@ -365,6 +370,14 @@ func (s *service) writeControlError(w http.ResponseWriter, e error) {
 func (s *service) automaticReconnect(ctx context.Context, epoch uint64, req ConnectRequest, attempt int) {
 	s.mu.Lock()
 	if !s.controlCurrentLocked(epoch) || s.controlCancel != nil || s.reconnectAt.IsZero() {
+		s.mu.Unlock()
+		return
+	}
+	if err := s.validateProcessRouteGuard(req); err != nil {
+		// Retrying the same unsupported request cannot repair the policy.
+		s.reconnectAt = time.Time{}
+		s.lastError = err.Error()
+		s.publishStatusLocked()
 		s.mu.Unlock()
 		return
 	}
