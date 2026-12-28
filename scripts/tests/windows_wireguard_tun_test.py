@@ -103,17 +103,31 @@ class WireGuardTunTest(unittest.TestCase):
             version.assert_called_once_with(['go', 'version', '-m', core], text=True, timeout=10)
             exercise.assert_not_called()
             report = Path(temp) / 'velum-owner-lab.json'
-            version.side_effect = ['\tbuild\t-tags=with_gvisor,velum_owner_lab\n', '1.12.12'] * 2
+            version.side_effect = ['\tbuild\t-tags=with_gvisor,velum_owner_lab\n', '1.12.12'] * 3
             cleanup.side_effect = [RuntimeError('dirty'), None]
             with self.assertRaisesRegex(RuntimeError, 'dirty'):
                 probe.run(owner_lab=True)
             self.assertFalse(report.exists())
+            exercise.assert_called_once()
+            cleanup.side_effect = None
+            cleanup.reset_mock()
+            exercise.side_effect = [['original'], RuntimeError('selected failed')]
+            with self.assertRaisesRegex(RuntimeError, 'selected failed'):
+                probe.run(owner_lab=True)
+            self.assertEqual(cleanup.call_count, 2)
+            self.assertFalse(report.exists())
             host.reset_mock()
+            exercise.reset_mock()
+            exercise.side_effect = [['original'], ['selected']]
             probe.run(owner_lab=True)
-            self.assertEqual(host.call_count, 2)
+            self.assertEqual(host.call_count, 3)
             self.assertTrue(all(call.kwargs == {'owner_lab': True} for call in host.call_args_list))
             self.assertEqual(exercise.call_args.args[0], core)
-            self.assertEqual(exercise.call_args.kwargs, dict(owner_lab=True))
+            self.assertEqual([c.kwargs for c in exercise.call_args_list],
+                             [dict(owner_lab=True), dict(owner_lab=True, selected=True)])
+            evidence = json.loads(report.read_text())
+            self.assertEqual(evidence['flows'], ['original'])
+            self.assertEqual(evidence['selected_flows'], ['selected'])
             self.assertIn('owner lab core', json.loads(report.read_text())['scope'])
             self.assertFalse((Path(temp) / 'velum-wg-runtime.json').exists())
 
