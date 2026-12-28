@@ -2,6 +2,7 @@ package profile_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"velum/daemon/profile"
@@ -25,6 +26,7 @@ func TestConnectionRuleJSON(t *testing.T) {
 		{"ordered rules", `{"rules":[` + rule + `,{"action":"direct","value":"example.net","type":"domainExact"}]}`, true},
 		{"duplicate rules", `{"rules":[` + rule + `],"rules":[]}`, false},
 		{"case rules", `{"Rules":[]}`, false},
+		{"over limit", `{"rules":[` + strings.Repeat(rule+",", 500) + rule + `]}`, false},
 		{"null rules", `{"rules":null}`, false},
 		{"null element", `{"rules":[` + rule + `,null]}`, false},
 	} {

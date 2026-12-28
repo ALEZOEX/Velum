@@ -24,6 +24,8 @@ const (
 	LinuxTUNRuleEnd   = LinuxTUNRuleStart + 10
 )
 
+const maxRouteRules = 500
+
 type RouteRule struct {
 	Action string `json:"action"`
 	Type   string `json:"type"`
@@ -74,26 +76,35 @@ func ValidGeoSelection(body []byte) bool {
 	if start, err := d.Token(); err != nil || start != json.Delim('[') {
 		return false
 	}
-	for d.More() {
-		var rule json.RawMessage
-		if d.Decode(&rule) != nil {
+	// Walk the array with one decoder, without copying and reparsing each rule.
+	for count := 0; d.More(); count++ {
+		if count >= maxRouteRules {
 			return false
 		}
-		fields := selectionFields(rule)
-		if len(fields) != 3 {
+		if start, err := d.Token(); err != nil || start != json.Delim('{') {
 			return false
 		}
-		for _, name := range []string{"type", "value", "action"} {
-			if value := fields[name]; value == nil || value[0] != '"' {
+		required := map[string]bool{"type": true, "value": true, "action": true}
+		for d.More() {
+			key, err := d.Token()
+			name, ok := key.(string)
+			if err != nil || !ok || !required[name] {
 				return false
 			}
+			delete(required, name)
+			value, err := d.Token()
+			if _, ok := value.(string); err != nil || !ok {
+				return false
+			}
+		}
+		if end, err := d.Token(); err != nil || end != json.Delim('}') || len(required) != 0 {
+			return false
 		}
 	}
 	return true
 }
 
-// Read each selected field exactly as spelled, at most once. With no names,
-// collect all fields so the caller can check the complete rule schema.
+// Read each selected field exactly as spelled, at most once.
 func selectionFields(body []byte, names ...string) map[string]json.RawMessage {
 	d := json.NewDecoder(bytes.NewReader(body))
 	if start, err := d.Token(); err != nil || start != json.Delim('{') {
@@ -107,21 +118,15 @@ func selectionFields(body []byte, names ...string) map[string]json.RawMessage {
 		if err != nil || !ok || d.Decode(&value) != nil {
 			return nil
 		}
-		selected := len(names) == 0
 		for _, name := range names {
-			if strings.EqualFold(key, name) {
-				if key != name {
-					return nil
-				}
-				selected = true
-				break
+			if !strings.EqualFold(key, name) {
+				continue
 			}
-		}
-		if selected {
-			if fields[key] != nil {
+			if key != name || fields[key] != nil {
 				return nil
 			}
 			fields[key] = value
+			break
 		}
 	}
 	return fields
@@ -146,7 +151,7 @@ func (s ConnectionSettings) Validate(tunAllowed bool) error {
 	if !geodata.ValidRevision(s.GeoRevision) {
 		return errors.New("Неизвестная версия геобаз")
 	}
-	if len(s.Rules) > 500 {
+	if len(s.Rules) > maxRouteRules {
 		return errors.New("Не более 500 правил")
 	}
 	if s.Interface != "" {
