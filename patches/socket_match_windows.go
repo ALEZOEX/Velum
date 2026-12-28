@@ -12,23 +12,32 @@ type socketRow struct {
 	pid           uint32
 }
 
-func validSocketEndpoint(endpoint netip.AddrPort) bool {
-	addr := endpoint.Addr()
-	if !endpoint.IsValid() || endpoint.Port() == 0 || addr.IsUnspecified() {
-		return false
+// Unmap drops the zone of mapped IPv4 addresses, and IsUnspecified
+// compares the zone too. Neither kind of address can prove a scoped owner.
+func invalidSocketScope(addr netip.Addr) bool {
+	return addr.Zone() != "" && (addr.Is4In6() || addr.WithZone("").IsUnspecified())
+}
+
+func normalizeSocketEndpoint(endpoint netip.AddrPort) netip.AddrPort {
+	addr := endpoint.Addr().Unmap()
+	if !endpoint.IsValid() || endpoint.Port() == 0 || invalidSocketScope(endpoint.Addr()) || addr.IsUnspecified() {
+		return netip.AddrPort{}
 	}
-	return !addr.Is6() || !addr.IsLinkLocalUnicast() || addr.Zone() != ""
+	if addr.Is6() && addr.IsLinkLocalUnicast() && addr.Zone() == "" {
+		return netip.AddrPort{}
+	}
+	return netip.AddrPortFrom(addr, endpoint.Port())
 }
 
 func matchSocketPID(network string, source, destination netip.AddrPort, rows []socketRow) (uint32, error) {
-	source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
-	if !validSocketEndpoint(source) {
+	source = normalizeSocketEndpoint(source)
+	if !source.IsValid() {
 		return 0, os.ErrInvalid
 	}
 	switch network {
 	case "tcp":
-		destination = netip.AddrPortFrom(destination.Addr().Unmap(), destination.Port())
-		if !validSocketEndpoint(destination) || source.Addr().BitLen() != destination.Addr().BitLen() {
+		destination = normalizeSocketEndpoint(destination)
+		if !destination.IsValid() || source.Addr().BitLen() != destination.Addr().BitLen() {
 			return 0, os.ErrInvalid
 		}
 	case "udp":
@@ -53,12 +62,20 @@ func matchSocketPID(network string, source, destination netip.AddrPort, rows []s
 			if local != source.Addr() {
 				continue
 			}
+			if invalidSocketScope(row.remote.Addr()) {
+				return 0, os.ErrInvalid
+			}
 		} else {
 			// A dual-stack IPv6 wildcard may also own IPv4 traffic.
-			wildcard := local.IsUnspecified() && (local.Is6() || source.Addr().Is4())
+			wildcard := local.WithZone("").IsUnspecified() && (local.Is6() || source.Addr().Is4())
 			if local != source.Addr() && !wildcard {
 				continue
 			}
+		}
+		// A scoped wildcard may conflict with an exact owner but cannot
+		// prove ownership. Reject it even if its PID matches.
+		if invalidSocketScope(row.local.Addr()) {
+			return 0, os.ErrInvalid
 		}
 		if row.pid == 0 || row.pid == 4 || (owner != 0 && owner != row.pid) {
 			return 0, os.ErrInvalid
