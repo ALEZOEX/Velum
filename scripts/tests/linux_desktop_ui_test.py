@@ -72,12 +72,23 @@ class DesktopUITest(unittest.TestCase):
                 (b'unknown crash', 'unclassified')):
             self.assertEqual(ui.startup_diagnostic(private + error + private), kind)
 
+    def test_diagnostics_do_not_query_stale_nodes_after_a_failure(self):
+        stale = Mock()
+        stale.get_role.side_effect = RuntimeError('window already closed')
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            ui.diagnose([(stale, 'Параметры сервера private', ['tap', 'secret'])])
+        self.assertIn('Параметры сервера', output.getvalue())
+        self.assertNotIn('private', output.getvalue())
+        self.assertNotIn('secret', output.getvalue())
+        self.assertFalse(stale.method_calls)
+
     @patch.object(Path, 'exists', return_value=False)
     def test_discard_inherited_bus_display_and_loader(self, exists):
         env = ui.private_env(dict(self.env, WAYLAND_DISPLAY='host', DISPLAY='host',
                                   DBUS_SESSION_BUS_ADDRESS='host', LD_PRELOAD='host'))
         self.assertNotIn('host', env.values())
         self.assertEqual(env['DISPLAY'], ':77')
+        self.assertEqual(env['LP_NUM_THREADS'], '2')
         self.assertEqual(env['DBUS_SESSION_BUS_ADDRESS'], f'unix:path={self.root}/ui-bus')
 
     def test_refuse_reused_config_or_external_path(self):

@@ -14,6 +14,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import socket
 import subprocess
@@ -44,7 +45,9 @@ SECOND = 'Boreal 002'
 LABELS = (XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST, SECOND,
           ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, DELETE, PROMPT, CONFIRM, NAME,
           'Отмена', 'Закрыть импорт', PASTE, 'Серверы', 'Подключить', 'Мои серверы', 'VLESS', 'TCP', 'TLS',
-          'Ожидание ссылки', 'Не удалось распознать данные')
+          'Ожидание ссылки', 'Не удалось распознать данные', 'Добавить провайдера',
+          'HTTPS-подписка', 'Правила подписки', 'Принять правила', 'Геобаз готово',
+          'Загрузка геобаз', 'Повторить загрузку', 'VelumLab', 'North001', 'Подписки')
 
 
 class Failure(Exception):
@@ -122,7 +125,8 @@ def private_env(source):
     require(not bus.exists() and not Path('/tmp/.X11-unix/X77').exists(),
             'expected unused display and bus')
     return dict(env, PATH='/usr/bin:/bin', LANG='C.UTF-8', DISPLAY=':77',
-                GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1', GTK_MODULES='atk-bridge',
+                GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1', LP_NUM_THREADS='2',
+                GTK_MODULES='atk-bridge',
                 ATSPI_DBUS_IMPLEMENTATION='dbus-daemon',
                 GSETTINGS_BACKEND='memory', DBUS_SESSION_BUS_ADDRESS='unix:path=' + str(bus),
                 DBUS_SYSTEM_BUS_ADDRESS='unix:path=/run/no-system-bus')
@@ -220,10 +224,12 @@ def snapshot(desktop, pid):
 def diagnose(rows):
     # Only emit fixed UI labels, never arbitrary accessible text, links or logs.
     print('AT-SPI nodes:', len(rows), flush=True)
-    for node, name, actions in rows:
+    for _, name, actions in rows:
         known = [label for label in LABELS if label in name]
         safe = [a for a in actions if a in ('click', 'tap', 'activate', 'press')]
-        print(node.get_role().value_nick, known, safe, len(actions), bool(name), flush=True)
+        # A stale accessibility object may throw while reporting the failure.
+        # Render the captured fields only and preserve the original exception.
+        print(known, safe, len(actions), bool(name), flush=True)
 
 
 def find(rows, label, action=False):
@@ -276,6 +282,36 @@ def isolated_clipboard():
     return Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
 
 
+@contextmanager
+def window(desktop, GLib, binary, diagnostic):
+    with process(binary) as app:
+        rows = []
+
+        def refresh():
+            nonlocal rows
+            while GLib.MainContext.default().iteration(False):
+                pass
+            try:
+                rows = snapshot(desktop, app.pid)
+            except GLib.Error:
+                rows = []
+            return rows
+
+        def see(label, timeout=15):
+            return wait(app, label, lambda: find(refresh(), label), timeout=timeout)
+
+        def press(label):
+            node, index = wait(app, label, lambda: find(refresh(), label, True))
+            require(node.do_action(index), 'failed action ' + label)
+
+        try:
+            yield app, refresh, see, press
+        except Exception:
+            if diagnostic:
+                diagnose(rows)
+            raise
+
+
 def exercise(desktop, GLib, binary, diagnostic):
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
     library = load_library()
@@ -283,97 +319,129 @@ def exercise(desktop, GLib, binary, diagnostic):
         if stage == 'choose':
             library.seed(config)
             require(library.matches(config, SOURCE), 'invalid library seed')
-        with process(binary) as app:
-            rows = []
-
-            def refresh():
-                nonlocal rows
-                while GLib.MainContext.default().iteration(False):
-                    pass
-                try:
-                    rows = snapshot(desktop, app.pid)
-                except GLib.Error:
-                    rows = []
-                return rows
-
-            def see(label):
-                return wait(app, label, lambda: find(refresh(), label))
-
-            def press(label):
-                node, index = wait(app, label, lambda: find(refresh(), label, True))
-                require(node.do_action(index), 'failed action ' + label)
-
-            try:
-                if stage == 'import':
-                    see(ADD)
-                    if diagnostic:
-                        diagnose(rows)
-                    press(ADD)
-                    see(FIELD)
-                    if diagnostic:
-                        diagnose(rows)
-                    # Flutter may acknowledge EditableText without running its input formatter.
-                    # GTK serves the synthetic clipboard via refresh() on this private X server.
-                    clipboard = isolated_clipboard()
-                    # Preview a raw Xray array, then replace the draft. Only the
-                    # single URI may reach storage when the user confirms.
-                    for payload, expected in ((library.xray_feed(), XRAY_PREVIEW), (URI, PREVIEW)):
-                        clipboard.set_text(payload, -1)
-                        try:
-                            press(PASTE)
-                            see(expected)
-                        finally:
-                            clipboard.clear()
-                    print('Previewed 194 JSON Xray records and replaced the draft', flush=True)
-                    press(SAVE)
-                    wait(app, 'profile save', lambda: stored(config, True))
-                    see(NAME)
-                    print('Imported one local profile', flush=True)
-                elif stage == 'delete':
-                    see(NAME)
-                    if diagnostic:
-                        diagnose(rows)
-                    press(DETAILS)
-                    see(INSPECTOR)
-                    if diagnostic:
-                        diagnose(rows)
-                    press(DELETE)
-                    see(PROMPT)
-                    see(NAME)
-                    press(CONFIRM)
-                    wait(app, 'profile deletion', lambda: stored(config, False))
-                    wait(app, 'empty home', lambda: find(refresh(), SAVE)
-                         and not find(rows, NAME))
-                    print('Reopened and removed the profile', flush=True)
-                else:
-                    see(SOURCE)
-                    press(PROVIDER)
-                    # The selected row has no tap action. After restart the other
-                    # row must still be actionable, ruling out a disabled screen.
-                    if stage == 'choose':
-                        previous, target, other = SOURCE, FIRST, SECOND
-                    else:
-                        previous, target, other = FIRST, SECOND, FIRST
-                    require(library.matches(config, previous), 'unexpected library on launch')
-                    node, index = wait(app, 'select ' + target, lambda: profile_action(
-                        refresh(), target, previous if stage == 'reopen' else None))
-                    require(node.do_action(index), 'failed selection ' + target)
-                    wait(app, 'save ' + target, lambda: library.matches(config, target))
-                    wait(app, 'selected ' + target,
-                         lambda: profile_action(refresh(), other, target))
-                    print('Selected ' + target + ' among 194 profiles', flush=True)
-            except Exception:
+        with window(desktop, GLib, binary, diagnostic) as (app, refresh, see, press):
+            if stage == 'import':
+                see(ADD)
                 if diagnostic:
-                    diagnose(rows)
-                raise
+                    diagnose(refresh())
+                press(ADD)
+                see(FIELD)
+                if diagnostic:
+                    diagnose(refresh())
+                # Flutter may acknowledge EditableText without running its input formatter.
+                # GTK serves the synthetic clipboard via refresh() on this private X server.
+                clipboard = isolated_clipboard()
+                # Preview a raw Xray array, then replace the draft. Only the
+                # single URI may reach storage when the user confirms.
+                for payload, expected in ((library.xray_feed(), XRAY_PREVIEW), (URI, PREVIEW)):
+                    clipboard.set_text(payload, -1)
+                    try:
+                        press(PASTE)
+                        see(expected)
+                    finally:
+                        clipboard.clear()
+                print('Previewed 194 JSON Xray records and replaced the draft', flush=True)
+                press(SAVE)
+                wait(app, 'profile save', lambda: stored(config, True))
+                see(NAME)
+                print('Imported one local profile', flush=True)
+            elif stage == 'delete':
+                see(NAME)
+                if diagnostic:
+                    diagnose(refresh())
+                press(DETAILS)
+                see(INSPECTOR)
+                if diagnostic:
+                    diagnose(refresh())
+                press(DELETE)
+                see(PROMPT)
+                see(NAME)
+                press(CONFIRM)
+                wait(app, 'profile deletion', lambda: stored(config, False))
+                wait(app, 'empty home', lambda: find(visible := refresh(), SAVE)
+                     and not find(visible, NAME))
+                print('Reopened and removed the profile', flush=True)
+            else:
+                see(SOURCE)
+                press(PROVIDER)
+                # The selected row has no tap action. After restart the other
+                # row must still be actionable, ruling out a disabled screen.
+                if stage == 'choose':
+                    previous, target, other = SOURCE, FIRST, SECOND
+                else:
+                    previous, target, other = FIRST, SECOND, FIRST
+                require(library.matches(config, previous), 'unexpected library on launch')
+                node, index = wait(app, 'select ' + target, lambda: profile_action(
+                    refresh(), target, previous if stage == 'reopen' else None))
+                require(node.do_action(index), 'failed selection ' + target)
+                wait(app, 'save ' + target, lambda: library.matches(config, target))
+                wait(app, 'selected ' + target,
+                     lambda: profile_action(refresh(), other, target))
+                print('Selected ' + target + ' among 194 profiles', flush=True)
+
+
+def subscription(desktop, GLib, binary, diagnostic, catalog):
+    """Run the actual console daemon and release GUI without enabling TUN."""
+    lab = runpy.run_path(str(LIBRARY.with_name('linux-desktop-https.py')))
+    config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
+    matches = lab['LAB']['matches']
+    url = lab['URL']
+    with lab['peers'](catalog) as geo, process(binary.parent / 'bin' / 'velumd',
+                                       '--token-file', os.environ['VELUM_TOKEN_FILE']) as daemon:
+        wait(daemon, 'console daemon', lab['idle'])
+        require(lab['inventory'](False), 'unexpected preinstalled Geo data')
+        print('Fresh Geo catalog, console daemon idle', flush=True)
+        with window(desktop, GLib, binary, diagnostic) as (app, refresh, see, press):
+            press(ADD)
+            see(FIELD)
+            clipboard = isolated_clipboard()
+            clipboard.set_text(url, -1)
+            try:
+                press(PASTE)
+                see('HTTPS-подписка')
+            finally:
+                clipboard.clear()
+            press('Добавить провайдера')
+            # Hold the response only until we can verify the persisted state.
+            # Waiting for the first large GTK accessibility tree here can
+            # consume the daemon HTTP deadline under software rendering.
+            wait(app, 'automatic Geo request', geo.started.is_set, timeout=35)
+            require(not geo.provider.steps and not geo.provider.unexpected,
+                    'unexpected provider request')
+            require(matches(config, url), 'wrong subscription or premature approval')
+            print(f'Observed four links, {len(lab["LAB"]["LINKS"])} Xray servers, Auto and unapproved routing',
+                  flush=True)
+            geo.release.set()
+            wait(app, 'two Geo responses', geo.finished.is_set)
+            print('Observed both pinned Geo requests', flush=True)
+            see('Правила подписки', timeout=35)
+            see('Геобаз готово · 2 из 2')
+            require(matches(config, url) and lab['inventory'](True) and lab['idle'](),
+                    'unexpected Geo cache, approval or VPN state')
+            print('Geo verified by the daemon before approval', flush=True)
+            press('Принять правила')
+            wait(app, 'save approval', lambda: matches(config, url, approved=True))
+            print('Recorded explicit approval', flush=True)
+            see('North001')
+        with window(desktop, GLib, binary, diagnostic) as (app, refresh, see, press):
+            see('North001')
+            require(matches(config, url, approved=True) and lab['inventory'](True)
+                    and lab['idle'](), 'unexpected state after restart')
+        print('Verified RU, Epic Games, explicit approval and GUI restart, VPN off', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', required=True, type=Path)
     parser.add_argument('--diagnostic', action='store_true', help='show allowlisted AT-SPI metadata')
+    parser.add_argument('--subscription-catalog', type=Path,
+                        help='exercise isolated HTTPS with a pinned local Geo snapshot')
     args = parser.parse_args()
     check_isolation()
+    catalog = args.subscription_catalog
+    if catalog is not None:
+        require(os.getpid() == 1, 'subscription test must be the namespace init')
+        catalog = catalog.resolve(strict=True)
     binary = args.bundle / 'velum'
     require(binary.is_absolute() and binary.is_file() and os.access(binary, os.X_OK),
             'expected absolute path to unpacked bundle')
@@ -396,7 +464,10 @@ def main():
             from gi.repository import Atspi, GLib
             Atspi.init()
             try:
-                exercise(Atspi.get_desktop(0), GLib, binary, args.diagnostic)
+                if catalog is None:
+                    exercise(Atspi.get_desktop(0), GLib, binary, args.diagnostic)
+                else:
+                    subscription(Atspi.get_desktop(0), GLib, binary, args.diagnostic, catalog)
             finally:
                 Atspi.exit()
 

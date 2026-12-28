@@ -19,12 +19,14 @@ archive=velum-linux-x64.tar.gz
 # Pin the filename too. A valid checksum for a different file is not proof.
 (cd dist && sha256sum "$archive" | cmp - "$archive.sha256")
 if [[ $mode == desktop-ui ]]; then
-    # The namespace owns all GUI descendants. No host X11, D-Bus or token.
-    timeout --kill-after=10s 180s unshare --user --map-root-user --mount --net --pid \
-        --fork --mount-proc --kill-child=KILL env -i PATH=/usr/bin:/bin \
-        HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
-        HOME=/tmp/home XDG_RUNTIME_DIR=/run/ui VELUM_CONFIG_DIR=/tmp/config \
-        VELUM_TOKEN_FILE=/run/ui/token bash -seu -- "$archive" <<'DESKTOP'
+    # Each pass owns its descendants, display, config, network and mounts.
+    # The second pass serves the pinned files on isolated loopback only.
+    for scenario in local subscription; do
+        timeout --kill-after=10s 180s unshare --user --map-root-user --mount --net --pid \
+            --fork --mount-proc --kill-child=KILL env -i PATH=/usr/bin:/bin \
+            HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
+            HOME=/tmp/home XDG_RUNTIME_DIR=/run/ui VELUM_CONFIG_DIR=/tmp/config \
+            VELUM_TOKEN_FILE=/run/ui/token bash -seu -- "$archive" "$scenario" <<'DESKTOP'
 test "$$" = 1
 test "$HOST_NET" != "$(readlink /proc/self/ns/net)"
 test "$HOST_MNT" != "$(readlink /proc/self/ns/mnt)"
@@ -35,8 +37,14 @@ umask 077
 mkdir "$HOME" "$XDG_RUNTIME_DIR" "$VELUM_CONFIG_DIR"
 printf '%064d\n' 0 > "$VELUM_TOKEN_FILE"
 tar --no-same-owner -xzf "dist/$1" -C /tmp
-exec /usr/bin/python3 -IB scripts/test-linux-desktop-ui.py --bundle /tmp/bundle --diagnostic
+case "$2" in
+    local) set -- ;;
+    subscription) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" ;;
+    *) exit 2 ;;
+esac
+exec /usr/bin/python3 -IB scripts/test-linux-desktop-ui.py --bundle /tmp/bundle --diagnostic "$@"
 DESKTOP
+    done
     exit 0
 fi
 [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || {

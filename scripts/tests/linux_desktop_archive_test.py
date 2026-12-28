@@ -26,6 +26,12 @@ class DesktopArchiveTest(unittest.TestCase):
         self.assertIn('path: dist', job)
         self.assertIn('persist-credentials: false', job)
         self.assertIn(' libgles2', job)
+        self.assertIn('repository: MetaCubeX/meta-rules-dat', job)
+        self.assertIn('ref: ${{ steps.catalog.outputs.revision }}', job)
+        self.assertIn('sparse-checkout-cone-mode: false', job)
+        self.assertIn('/geo/geoip/ru.json', job)
+        self.assertIn('/geo/geosite/epicgames.json', job)
+        self.assertIn('scripts/tests/linux_desktop_https_test.py', job)
         self.assertLess(job.index('CDLL("libGLESv2.so.2")'),
                         job.index('bash scripts/test-linux-archive-ci.sh desktop-ui'))
         self.assertIn('bash scripts/test-linux-archive-ci.sh desktop-ui', job)
@@ -40,11 +46,17 @@ class DesktopArchiveTest(unittest.TestCase):
         self.assertLess(prefix.index('sha256sum "$archive"'), prefix.index('unshare --user'))
         self.assertIn('--map-root-user --mount --net --pid', prefix)
         self.assertIn('--fork --mount-proc --kill-child=KILL env -i', prefix)
+        self.assertLess(prefix.index('for scenario in local subscription; do'),
+                        prefix.index('unshare --user'))
+        self.assertIn('bash -seu -- "$archive" "$scenario"', prefix)
         setup, launch = body.split('tar --no-same-owner -xzf "dist/$1" -C /tmp')
         for guard in ('test "$$" = 1', 'test "$HOST_NET" !=', 'test "$HOST_MNT" !=',
                       'mount --make-rprivate /', 'tmpfs /run', 'tmpfs /tmp'):
             self.assertIn(guard, setup)
         self.assertIn('test-linux-desktop-ui.py --bundle /tmp/bundle', launch)
+        self.assertIn('subscription) set -- --subscription-catalog "$PWD/.velum-geo-source/geo"', launch)
+        self.assertIn('local) set -- ;;', launch)
+        self.assertIn('--diagnostic "$@"', launch)
         self.assertNotIn('sudo', body)
         self.assertNotIn('curl', body)
         self.assertIn('exit 0\nfi\n[[ -c /dev/kvm', rest)
