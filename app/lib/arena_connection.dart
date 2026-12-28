@@ -105,8 +105,8 @@ class _ArenaConnectionState extends State<ArenaConnection> {
   }) => SizedBox(
     width: 32,
     height: 32,
-    child: IconButton(
-      tooltip: tooltip,
+    child: arenaLabeledIconButton(
+      label: tooltip,
       padding: EdgeInsets.zero,
       onPressed: callback,
       style: IconButton.styleFrom(
