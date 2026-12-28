@@ -233,7 +233,7 @@ def profile_action(rows, target, selected):
         return None
     profiles = [(node, name.split('\n', 1)[0], actions)
                 for node, name, actions in rows]
-    if selected and (not any(selected in name.splitlines() for _, name, _ in rows)
+    if selected and (sum(name == selected for _, name, _ in profiles) != 1
                      or find(profiles, selected, True)):
         return None
     return find(profiles, target, True)
