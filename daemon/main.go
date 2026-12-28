@@ -1580,8 +1580,19 @@ func main() {
 	xray := flag.String("xray", "", "Absolute path to trusted optional Xray executable for XHTTP")
 	serviceAction := flag.String("service", "", "Windows service action: install, uninstall or run")
 	serviceAccount := flag.String("service-account", "", "Optional Windows service account (default: LocalSystem)")
+	var guiStdin bool
+	if runtime.GOOS == "linux" {
+		flag.BoolVar(&guiStdin, "gui-stdin", false, "Run a console proxy while the GUI keeps stdin open and silent")
+	}
 	flag.Parse()
 	cfg := daemonConfig{core: *core, xray: *xray, tokenFile: *tokenFile, interfaceName: *interfaceName, tunAllowed: *tun}
+	if guiStdin {
+		if err := runGUIProxy(cfg); err != nil {
+			// GUI startup uses only the ready marker and exit status.
+			os.Exit(1)
+		}
+		return
+	}
 	if *serviceAction != "" {
 		if err := runServiceAction(*serviceAction, cfg, *serviceAccount); err != nil {
 			log.Fatal(err)
