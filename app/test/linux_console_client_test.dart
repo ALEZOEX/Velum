@@ -1,0 +1,253 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
+import 'package:velum/linux_console.dart';
+import 'package:velum/network_mode_control.dart';
+
+const _idle = <String, dynamic>{
+  'state': 'disconnected',
+  'serviceMode': 'console',
+  'tunAllowed': false,
+  'connectionPending': false,
+};
+
+class _Console implements LinuxConsole {
+  @override
+  bool active = false;
+  final starting = Completer<void>();
+  Completer<void>? release;
+  int starts = 0;
+  int stops = 0;
+  bool stopFails = false;
+  @override
+  Future<void> start({required String tokenFile}) async {
+    starts++;
+    active = true;
+    if (!starting.isCompleted) starting.complete();
+    await release?.future;
+  }
+
+  @override
+  Future<void> stop() async {
+    if (!active) fail('duplicate stop');
+    stops++;
+    if (stopFails) throw const FormatException('stop failed');
+    active = false;
+  }
+}
+
+class _Windows extends VelumClient {
+  _Windows(_Console console)
+    : super(linuxConsole: console, daemonRequest: (_, _) async => _idle);
+  @override
+  bool get usesWindowsService => true;
+}
+
+class _Service extends VelumClient {
+  _Service(_Console console)
+    : super(linuxConsole: console, daemonRequest: (_, _) async => _idle);
+  final checking = Completer<bool>();
+  @override
+  Future<bool> hasLinuxSystemd() => checking.future;
+}
+
+void main() {
+  test('no bundled console on Windows or Android', () {
+    final console = _Console();
+    final windows = _Windows(console);
+    final android = VelumClient.android(
+      directory: Directory.systemTemp,
+      request: (_, _) async => _idle,
+    );
+    addTearDown(windows.dispose);
+    addTearDown(android.dispose);
+    expect(windows.canStartLinuxConsole, isFalse);
+    expect(android.canStartLinuxConsole, isFalse);
+  });
+
+  group('explicit Linux proxy', () {
+    late _Console console;
+    late VelumClient client;
+    late Map<String, dynamic> response;
+    late List<String> requests;
+    setUp(() {
+      response = _idle;
+      requests = [];
+      console = _Console();
+      client = VelumClient(
+        directory: Directory.systemTemp,
+        linuxConsole: console,
+        daemonRequest: (path, _) async {
+          requests.add(path);
+          return response;
+        },
+      );
+      addTearDown(client.dispose);
+    });
+
+    testWidgets('button starts a local process only and stops it explicitly', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListView(children: [NetworkModeControl(client: client)]),
+          ),
+        ),
+      );
+      expect(console.starts, 0);
+      final start = find.text('Запустить без службы');
+      await tester.tap(start);
+      await tester.pumpAndSettle();
+      expect(find.text('Локальный режим'), findsOneWidget);
+      expect(client.running, isFalse);
+      expect(client.tunAllowed, isFalse);
+      expect(client.state, 'disconnected');
+      expect(console.starts, 1);
+      expect(requests, ['status']);
+      await tester.tap(find.text('Остановить локальный режим'));
+      await tester.pumpAndSettle();
+      expect(start, findsOneWidget);
+      expect(console.stops, 1);
+      expect(client.state, 'offline');
+      expect(requests, ['status', 'status']);
+    });
+
+    test(
+      'coalesces starts and blocks service changes while launching',
+      () async {
+        console.release = Completer<void>();
+        final first = client.changeLinuxConsole(start: true);
+        await console.starting.future;
+        final second = client.changeLinuxConsole(start: true);
+        await client.refresh();
+        expect(requests, isEmpty);
+        await expectLater(client.startLinuxService(), throwsFormatException);
+        await expectLater(client.installLinuxService(), throwsFormatException);
+        console.release!.complete();
+        await Future.wait([first, second]);
+        expect(console.starts, 1);
+        expect(requests, ['status']);
+        expect(client.canStopLinuxConsole, isTrue);
+        await client.changeLinuxConsole(start: false);
+      },
+    );
+
+    test('service check blocks a competing local start', () async {
+      final service = _Service(console);
+      addTearDown(service.dispose);
+      final result = expectLater(
+        service.startLinuxService(),
+        throwsFormatException,
+      );
+      await service.changeLinuxConsole(start: true);
+      service.checking.complete(false);
+      await result;
+      expect(console.starts, 0);
+      expect(service.canStartLinuxConsole, isTrue);
+    });
+
+    test('no fallback while protected, managed, configured for TUN or at another API', () async {
+      client.settings['mode'] = 'tun';
+      await client.changeLinuxConsole(start: true);
+      client.settings['mode'] = 'proxy';
+      for (final status in [
+        {'serviceMode': 'systemd'},
+        {'serviceMode': 'windows-service'},
+        {'connectionPending': true},
+      ]) {
+        client.status = status;
+        await client.changeLinuxConsole(start: true);
+      }
+      client.status = {};
+      client.systemProxyStatus = SystemProxyStatus.enabled;
+      await client.changeLinuxConsole(start: true);
+      final other = VelumClient(
+        linuxConsole: console,
+        apiBase: Uri.parse('http://127.0.0.1:1111/v1/'),
+        daemonRequest: (_, _) async => _idle,
+      );
+      addTearDown(other.dispose);
+      await other.changeLinuxConsole(start: true);
+      expect(console.starts, 0);
+      expect(requests, isEmpty);
+    });
+
+    test('unconfirmed startup releases only the owned child', () async {
+      for (final bad in [
+        {'serviceMode': 'systemd'},
+        {'state': 'running'},
+        {'tunAllowed': true},
+        {'connectionPending': true},
+        {'connectionPending': null},
+      ]) {
+        response = {..._idle, ...bad};
+        await client.changeLinuxConsole(start: true);
+        expect(client.message, contains('не подтверждён'));
+        expect(client.ownsLinuxConsole, isFalse);
+        expect(client.state, 'offline');
+      }
+      expect(console.stops, 5);
+      expect(requests, everyElement('status'));
+    });
+
+    test('a server starting a connection during stop stays online', () async {
+      await client.changeLinuxConsole(start: true);
+      response = {..._idle, 'connectionPending': true};
+      await client.changeLinuxConsole(start: false);
+      expect(client.canStopLinuxConsole, isFalse);
+      expect(console.stops, 0);
+      expect(client.message, contains('Сначала отключите'));
+      await client.prepareForExit();
+      await client.finishExit();
+      expect(console.stops, 1);
+      expect(requests, ['status', 'status']);
+    });
+
+    test(
+      'cancel exit keeps idle child and final exit closes it once',
+      () async {
+        await client.changeLinuxConsole(start: true);
+        await client.prepareForExit();
+        expect(console.active, isTrue);
+        await client.cancelExit();
+        expect(console.active, isTrue);
+        await client.prepareForExit();
+        await client.finishExit();
+        await client.finishExit();
+        expect(console.stops, 1);
+        expect(requests, ['status', 'status']);
+      },
+    );
+
+    test('a failed stop is retryable without posting disconnect', () async {
+      await client.changeLinuxConsole(start: true);
+      response = {..._idle, 'state': 'running', 'mode': 'proxy'};
+      await client.refresh();
+      await client.prepareForExit();
+      console.stopFails = true;
+      await expectLater(client.finishExit(), throwsFormatException);
+      expect(console.active, isTrue);
+      console.stopFails = false;
+      await client.finishExit();
+      expect(console.active, isFalse);
+      expect(requests, ['status', 'status']);
+    });
+
+    test('shutdown during spawn joins the child before exit', () async {
+      console.release = Completer<void>();
+      final task = client.changeLinuxConsole(start: true);
+      await console.starting.future;
+      final shutdown = client.prepareForExit();
+      console.release!.complete();
+      await Future.wait([task, shutdown]);
+      expect(console.active, isFalse);
+      expect(requests, isEmpty);
+      await client.finishExit();
+      expect(console.stops, 1);
+    });
+  }, skip: !Platform.isLinux);
+}
