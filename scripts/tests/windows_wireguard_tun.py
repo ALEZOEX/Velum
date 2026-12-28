@@ -334,7 +334,12 @@ def reuse_step(core, child, lab, index, link, origin, image, port, mode):
 
 
 def reuse_series(core, child, lab, index, link, origin, selected):
-    require(core.name == LAB_IMAGE and link in LINKS, 'UDP reuse requires the owner lab')
+    if os.getenv('VELUM_OWNER_RELEASE_CANDIDATE') == 'true':
+        require(owner_mode() == 'release_candidate' and core.name == 'sing-box.exe'
+                and core.parent.name == 'velum-owner-lab', 'UDP reuse requires the owner lab candidate')
+    else:
+        require(core.name == LAB_IMAGE, 'UDP reuse requires the owner lab')
+    require(link in LINKS, 'Unexpected UDP reuse link')
     # Separate tuples between modes, policies and families. Wait for exit
     # before rebinding. Never request SO_REUSEADDR or retry with a new port.
     base = 19100 + 4 * LINKS.index(link) + 2 * int(selected)
@@ -458,25 +463,44 @@ def exercise(core, directory, before, *, owner_lab=False, selected=False):
     return receipts
 
 
+def owner_mode():
+    inputs = (os.getenv('VELUM_OWNER_UDP_REUSE'), os.getenv('VELUM_OWNER_LEGACY_CACHE'),
+              os.getenv('VELUM_OWNER_RELEASE_CANDIDATE', 'false'))
+    modes = {('false', 'false', 'false'): 'baseline', ('true', 'false', 'false'): 'v2',
+             ('true', 'true', 'false'): 'legacy_cache', ('true', 'false', 'true'): 'release_candidate'}
+    require(inputs in modes, 'Invalid owner lab inputs')
+    return modes[inputs]
+
+
 def verify_owner_build(metadata):
-    reuse = os.getenv('VELUM_OWNER_UDP_REUSE')
-    legacy = os.getenv('VELUM_OWNER_LEGACY_CACHE')
-    modes = {('false', 'false'): 'baseline', ('true', 'false'): 'v2', ('true', 'true'): 'legacy_cache'}
-    require((reuse, legacy) in modes, 'Invalid owner lab inputs')
-    mode = modes[reuse, legacy]
+    mode = owner_mode()
     lines = metadata.splitlines()
     tags = [line.split('=', 1)[1].split(',') for line in lines if line.startswith('\tbuild\t-tags=')]
-    require(len(tags) == 1 and tags[0].count('velum_owner_lab') == 1, 'Missing Windows owner lab build tag')
-    require(tags[0].count('velum_udp_lab') == int(mode == 'v2'), 'Unexpected UDP build tag')
     rows = [line.split() for line in lines]
+    if mode == 'release_candidate':
+        expected_tags = ['with_utls', 'with_quic', 'with_clash_api', 'with_gvisor', 'with_wireguard',
+                         'velum_process_owner_v2']
+        require(len(tags) == 1 and sorted(tags[0]) == sorted(expected_tags), 'Unexpected candidate build tags')
+        tun = ['dep', 'github.com/sagernet/sing-tun', 'v0.7.3', 'h1:MFnAir+l24ElEyxdfwtY8mqvUUL9nPnL9TDYLkOmVes=']
+        indices = [i for i, row in enumerate(rows) if row[:2] == tun[:2]]
+        require(len(indices) == 1 and rows[indices[0]] == tun and indices[0] + 1 < len(rows)
+                and rows[indices[0] + 1][:1] != ['=>']
+                and './velum-wfp-lab-tun' not in metadata and './velum-win-udp2' not in metadata,
+                'Expected original sing-tun and no lab replacements')
+    else:
+        require(len(tags) == 1 and tags[0].count('velum_owner_lab') == 1 and
+                'velum_process_owner_v2' not in tags[0] and './velum-win-owner2' not in metadata,
+                'Missing or conflicting Windows owner lab build tag')
+        require(tags[0].count('velum_udp_lab') == int(mode == 'v2'), 'Unexpected UDP build tag')
     sing = [i for i, row in enumerate(rows) if row[:2] == ['dep', 'github.com/sagernet/sing']]
     require(len(sing) == 1, 'Expected one sing dependency')
     index, = sing
     expected = ['dep', 'github.com/sagernet/sing', 'v0.7.13']
-    replacements = [i for i, row in enumerate(rows) if row[:2] == ['=>', './velum-win-udp2']]
-    if mode == 'v2':
+    path = './velum-win-owner2' if mode == 'release_candidate' else './velum-win-udp2'
+    replacements = [i for i, row in enumerate(rows) if row[:2] == ['=>', path]]
+    if mode in ('v2', 'release_candidate'):
         require(rows[index] == expected and replacements == [index + 1] and
-                rows[index + 1] == ['=>', './velum-win-udp2', '(devel)'], 'Unexpected UDP replacement')
+                rows[index + 1] == ['=>', path, '(devel)'], 'Unexpected UDP replacement')
     else:
         expected.append('h1:XNYgd8e3cxMULs/LLJspdn/deHrnPWyrrglNHeCUAYM=')
         require(rows[index] == expected and not replacements and
@@ -484,11 +508,21 @@ def verify_owner_build(metadata):
     return mode
 
 
+def check_owner_image(core, mode):
+    metadata = subprocess.check_output(['go', 'version', '-m', core], text=True, timeout=10)
+    require(verify_owner_build(metadata) == mode, 'Owner mode changed')
+
+
 def run(*, owner_lab=False):
     check_host(owner_lab=owner_lab)
     temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
     if owner_lab:
-        folder, image, hash_key, scope = 'velum-owner-lab', LAB_IMAGE, 'VELUM_OWNER_SHA256', 'owner lab core'
+        mode = owner_mode()
+        folder, hash_key = 'velum-owner-lab', 'VELUM_OWNER_SHA256'
+        if mode == 'release_candidate':
+            image, scope = 'sing-box.exe', 'process owner v2 release candidate'
+        else:
+            image, scope = LAB_IMAGE, 'owner lab core'
     else:
         folder, image, hash_key, scope = 'velum-wg-runtime', 'sing-box.exe', 'VELUM_WG_SHA256', 'release core'
     core = temp / folder / image
@@ -496,8 +530,7 @@ def run(*, owner_lab=False):
     digest = hashlib.sha256(core.read_bytes()).hexdigest()
     require(digest == os.environ[hash_key], 'Core changed after build')
     if owner_lab:
-        metadata = subprocess.check_output(['go', 'version', '-m', core], text=True, timeout=10)
-        mode = verify_owner_build(metadata)
+        check_owner_image(core, mode)
     version = subprocess.check_output([core, 'version', '--name'], text=True, timeout=10)
     require(version.strip() == '1.12.12', 'Unexpected sing-box version')
     before = runtime.snapshot()
@@ -513,13 +546,15 @@ def run(*, owner_lab=False):
                 runtime.wait_for_baseline(before)
                 check_host(owner_lab=True)
                 require(hashlib.sha256(core.read_bytes()).hexdigest() == digest, 'Core changed between runs')
+                if mode == 'release_candidate':
+                    check_owner_image(core, mode)
                 selected = exercise(core, Path(private), before, owner_lab=True, selected=True)
     finally:
         try:
             runtime.wait_for_baseline(before)
         finally:
             check_host(owner_lab=owner_lab)
-    if owner_lab and os.getenv('VELUM_OWNER_UDP_REUSE') == 'true':
+    if owner_lab and mode != 'baseline':
         validate_reuse(receipts + selected)
     result = {'commit': os.environ['GITHUB_SHA'], 'run': os.environ['GITHUB_RUN_ID'],
               'attempt': os.environ['GITHUB_RUN_ATTEMPT'], 'core_sha256': digest,

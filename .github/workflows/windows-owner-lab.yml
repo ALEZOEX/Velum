@@ -11,6 +11,10 @@ on:
         description: Use the legacy cache for comparison (requires udp_reuse)
         type: boolean
         default: false
+      release_candidate:
+        description: Test the Windows process owner v2 release candidate (requires udp_reuse and no legacy_cache)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +30,7 @@ jobs:
       GOMAXPROCS: '2'
       VELUM_OWNER_UDP_REUSE: ${{ toJSON(inputs.udp_reuse) }}
       VELUM_OWNER_LEGACY_CACHE: ${{ toJSON(inputs.legacy_cache) }}
+      VELUM_OWNER_RELEASE_CANDIDATE: ${{ toJSON(inputs.release_candidate) }}
       VELUM_OWNER_VM: disposable-hosted
     defaults:
       run:
@@ -37,6 +42,10 @@ jobs:
         run: |
           if ($env:VELUM_OWNER_LEGACY_CACHE -ceq 'true' -and $env:VELUM_OWNER_UDP_REUSE -cne 'true') {
             throw 'legacy_cache requires udp_reuse'
+          }
+          if ($env:VELUM_OWNER_RELEASE_CANDIDATE -ceq 'true' -and
+              ($env:VELUM_OWNER_UDP_REUSE -cne 'true' -or $env:VELUM_OWNER_LEGACY_CACHE -cne 'false')) {
+            throw 'release_candidate requires udp_reuse without legacy_cache'
           }
           $user = [System.Security.Principal.WindowsIdentity]::GetCurrent()
           $admin = [System.Security.Principal.WindowsPrincipal]::new($user)
@@ -74,14 +83,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows process guard tests failed' }
           python -IB ../scripts/tests/windows_selected_test.py
           if ($LASTEXITCODE -ne 0) { throw 'Selected-app policy tests failed' }
-      - name: Build only the isolated owner lab
+      - name: Build the selected core in the disposable VM
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'velum-owner-lab'
           New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
-          $core = Join-Path $dir 'sing-box-owner-lab.exe'
-          $flags = @('--target', 'windows', '--windows-owner-lab', '--output', $core)
-          if ($env:VELUM_OWNER_UDP_REUSE -ceq 'true' -and $env:VELUM_OWNER_LEGACY_CACHE -ceq 'false') {
-            $flags += '--windows-udp-lease'
+          if ($env:VELUM_OWNER_RELEASE_CANDIDATE -ceq 'true') {
+            $core = Join-Path $dir 'sing-box.exe'
+            $flags = @('--target', 'windows', '--windows-process-owner-v2', '--output', $core)
+          } else {
+            $core = Join-Path $dir 'sing-box-owner-lab.exe'
+            $flags = @('--target', 'windows', '--windows-owner-lab', '--output', $core)
+            if ($env:VELUM_OWNER_UDP_REUSE -ceq 'true' -and $env:VELUM_OWNER_LEGACY_CACHE -ceq 'false') {
+              $flags += '--windows-udp-lease'
+            }
           }
           python -IB scripts/build-desktop-core.py @flags
           if ($LASTEXITCODE -ne 0) { throw 'Windows owner lab build failed' }
