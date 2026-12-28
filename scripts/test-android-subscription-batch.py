@@ -77,13 +77,56 @@ def updated(before, after):
             and source['lastUpdated'] != sub['lastUpdated'], 'Missing committed refresh')
 
 
+def second_source_tab(label):
+    # The filtered Servers tab has a pinned search field. On short screens
+    # the count can be visible before the first profile enters the viewport.
+    observed = set()
+    scrolled = False
+    for nodes in X['app_screens']():
+        require(not any(URLS[0] in value for node in nodes for value in node.attrib.values()),
+                'Subscription URL exposed in accessibility tree')
+        lines = [line for node in nodes for line in X['label_lines'](node)]
+        tabs = [node for node in nodes if 'Подписки' in X['label_lines'](node)]
+        count = any(' '.join(line.split()) == 'Профилей 2 из 4 · TCP-адресов 1' for line in lines)
+        wrong = any(name in lines for name in (HTTPS['FIRST'], HTTPS['SECOND'], f'№1 {HTTPS["TITLE"]}'))
+        on_home = 'Подключить VPN' in lines or 'Открыть серверы подписки' in lines
+        flags = (on_home, bool(tabs), label in lines, count, 'North003' in lines, wrong)
+        observed.add(''.join('1' if flag else '0' for flag in flags))
+        if on_home or not tabs or not count:
+            continue
+        require(not wrong, 'First provider visible in the second source filter')
+        require(len(tabs) == 1, 'Ambiguous Subscriptions tab')
+        if 'North003' in lines:
+            return tabs[0]
+        if scrolled or label not in lines:
+            continue
+        views = [node for node in nodes if node.get('scrollable') == 'true'
+                 and node.get('class') != 'android.widget.EditText']
+        if len(views) != 1:
+            continue
+        bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', views[0].get('bounds', ''))
+        require(bounds, 'Invalid Servers scroll area')
+        left, top, right, bottom = map(int, bounds.groups())
+        require(right > left and bottom - top >= 300, 'Empty or small Servers scroll area')
+        # A short drag keeps the count and the first result in the same dump.
+        x, pad = (left + right) // 2, (bottom - top) // 5
+        shell(f'input swipe {x} {bottom - pad} {x} {bottom - 2 * pad} 600')
+        scrolled = True
+    raise LAB['Failure']('Missing second-source screen (home/tab/source/count/row/foreign): '
+                         + (','.join(sorted(observed)) or 'no frames'))
+
+
 def open_second_source():
     # Both providers use the same display name. The result must refer to the
     # second source while North001 from the first stays selected on Home.
     label = f'№2 {HTTPS["TITLE"]}'
-    tap(screen('Открыть серверы подписки', label, HTTPS['FIRST'], 'Подключить VPN'))
-    tap(screen('Подписки', 'Профилей 2 из 4  ·  TCP-адресов 1', 'North003',
-               absent=(HTTPS['FIRST'], HTTPS['SECOND'])))
+    button = screen('Открыть серверы подписки', label, HTTPS['FIRST'], 'Подключить VPN')
+    require(button.get('clickable') == 'true', 'Import result action is not clickable')
+    tap(button)
+    tab = second_source_tab(label)
+    initial = saved(2, 2)
+    tap(tab)
+    return initial
 
 
 def home_button(label):
@@ -157,10 +200,10 @@ def exercise(server):
     consumed(server)
     server.steps[second] = response(3, 4)
     HTTPS['submit_url'](second_source=True)
-    open_second_source()
+    original, other = open_second_source()
     consumed(server)
     button = screen(ALL, 'Подписок 2', 'Серверов 4', absent=(RETRY,))
-    original, other = saved(2, 2)
+    require(saved(2, 2) == [original, other], 'Switching tabs changed the imported providers or selection')
     # Keep profiles in source order so check_store validates every SNI,
     # transport and ID across both sources, including the last XHTTP entry.
     server.steps.update({first: (503, b'', None), second: response(*range(3, COUNT + 1))})
