@@ -161,3 +161,75 @@ func TestVelumUDPParallel(t *testing.T) {
 		s.Purge()
 	}
 }
+
+func TestVelumUDPExpired(t *testing.T) {
+	for _, name := range []string{"same-flow", "different-flow"} {
+		t.Run(name, func(t *testing.T) {
+			h := &leaseProbe{created: make(chan *natConn, 1)}
+			h.lease = func(ctx context.Context, _, _ netip.AddrPort) (context.Context, func() bool) {
+				return context.WithValue(ctx, snapshotKey{}, 1), func() bool { return true }
+			}
+			s := New(h, func(_, _ M.Socksaddr, _ any) (bool, context.Context, N.PacketWriter, N.CloseHandlerFunc) {
+				return true, context.Background(), nil, nil
+			}, time.Minute, true)
+			defer s.Purge()
+			src := M.SocksaddrFromNetIP(netip.MustParseAddrPort("192.0.2.1:1234"))
+			dst := M.SocksaddrFromNetIP(netip.MustParseAddrPort("192.0.2.2:8080"))
+			key := flowKey{src.AddrPort(), dst.AddrPort()}
+			stale := &natConn{key: key, doneChan: make(chan struct{}), valid: func() bool { return true }}
+			s.cache.AddWithLifetime(key, stale, -time.Second)
+			if name == "different-flow" {
+				dst.Port++
+			}
+			s.NewPacket([][]byte{[]byte("fresh")}, src, dst, nil)
+			select {
+			case <-stale.doneChan:
+			default:
+				t.Fatal("expired session left open")
+			}
+			readProbe(t, h.next(t), "fresh")
+		})
+	}
+}
+
+type replyProbe struct{ writes int }
+
+func (w *replyProbe) WritePacket(b *buf.Buffer, _ M.Socksaddr) error {
+	w.writes++
+	b.Release()
+	return nil
+}
+
+func TestVelumUDPClosedUnknown(t *testing.T) {
+	for _, guarded := range []bool{false, true} {
+		h := &leaseProbe{created: make(chan *natConn, 2)}
+		if guarded {
+			h.lease = func(ctx context.Context, _, _ netip.AddrPort) (context.Context, func() bool) {
+				return context.WithValue(ctx, snapshotKey{}, 1), nil
+			}
+		}
+		var writer replyProbe
+		s := New(h, func(_, _ M.Socksaddr, _ any) (bool, context.Context, N.PacketWriter, N.CloseHandlerFunc) {
+			return true, context.Background(), &writer, nil
+		}, time.Minute, true)
+		src := M.SocksaddrFromNetIP(netip.MustParseAddrPort("192.0.2.1:1234"))
+		dst := M.SocksaddrFromNetIP(netip.MustParseAddrPort("192.0.2.2:53"))
+		s.NewPacket([][]byte{[]byte("first")}, src, dst, nil)
+		first := h.next(t)
+		readProbe(t, first, "first")
+		if guarded {
+			s.NewPacket([][]byte{[]byte("second")}, src, dst, nil)
+			readProbe(t, h.next(t), "second")
+		} else {
+			first.Close()
+		}
+		err := first.WritePacket(buf.New(), dst)
+		if guarded && (err != io.ErrClosedPipe || writer.writes != 0) {
+			t.Fatal("closed unknown session forwarded a late reply")
+		}
+		if !guarded && (err != nil || writer.writes != 1) {
+			t.Fatal("changed the unguarded writer")
+		}
+		s.Purge()
+	}
+}
