@@ -284,11 +284,11 @@ jobs:
       fail-fast: false
       matrix:
         scenario: >-
-          ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-ui","subscription-network"]'
+          ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-retry","subscription-card","subscription-batch","subscription-live","subscription-geo"]'
               || inputs.scenario == 'all' && '["wireguard","xhttp","vision"]'
               || format('[{0}]', toJSON(inputs.scenario))) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ startsWith(matrix.scenario, 'subscription-') && 55 || 33 }}
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@v4
         with:
@@ -326,18 +326,18 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - uses: actions/setup-go@v5
-        if: matrix.scenario != 'scope' && matrix.scenario != 'subscription-ui' && matrix.scenario != 'signed-upgrade'
+        if: contains(fromJSON('["wireguard","vision","xhttp","subscription-live"]'), matrix.scenario)
         with:
           go-version: '1.27.3'
           cache-dependency-path: daemon/go.sum
       - name: Build the pinned gateway for the offline guest
-        if: matrix.scenario != 'scope' && matrix.scenario != 'subscription-ui' && matrix.scenario != 'signed-upgrade'
+        if: contains(fromJSON('["wireguard","vision","xhttp","subscription-live"]'), matrix.scenario)
         run: make core
       - name: Fetch and verify the pinned Xray bridge
-        if: matrix.scenario == 'xhttp' || matrix.scenario == 'subscription-network'
+        if: matrix.scenario == 'xhttp' || matrix.scenario == 'subscription-live'
         run: make xray
       - name: Select only pinned Geo files for the offline recovery test
-        if: matrix.scenario == 'subscription-network'
+        if: matrix.scenario == 'subscription-geo'
         id: catalog
         run: |
           python3 -IB - <<'PY' >> "$GITHUB_OUTPUT"
@@ -350,7 +350,7 @@ jobs:
           print('END')
           PY
       - uses: actions/checkout@v4
-        if: matrix.scenario == 'subscription-network'
+        if: matrix.scenario == 'subscription-geo'
         with:
           repository: MetaCubeX/meta-rules-dat
           ref: ${{ steps.catalog.outputs.revision }}
@@ -359,7 +359,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: ${{ steps.catalog.outputs.files }}
       - name: Verify the full Geo snapshot before isolating the guest
-        if: matrix.scenario == 'subscription-network'
+        if: matrix.scenario == 'subscription-geo'
         env:
           GEO_REVISION: ${{ steps.catalog.outputs.revision }}
         run: |
@@ -414,34 +414,27 @@ jobs:
           cp ../scripts/tests/android-subscription-lab/main.dart.txt lib/lab_subscription.dart
           flutter build apk --debug --no-pub --target-platform android-arm64,android-x64 -t lib/lab_subscription.dart
           mv build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/subscription-lab.apk"
-      - name: Verify each scenario on its own isolated Android 14 guest
+      - name: Verify one scenario on a fresh isolated Android 14 guest
         env:
-          SUITE: ${{ matrix.scenario }}
+          VELUM_AVD_SCENARIO: ${{ matrix.scenario }}
         run: |
           set -euo pipefail
-          case "$SUITE" in
-            subscription-ui) cases=(subscription-retry subscription-card subscription-batch) ;;
-            subscription-network) cases=(subscription-live subscription-geo) ;;
-            wireguard|xhttp|vision|scope|signed-upgrade) cases=("$SUITE") ;;
+          # A new runner per scenario. No second boot depends on device ACLs
+          # or emulator exit state left by an earlier scenario.
+          scenario="$VELUM_AVD_SCENARIO"
+          case "$scenario" in
+            wireguard|xhttp|vision|scope|signed-upgrade) ;;
+            subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo) ;;
             *) exit 2 ;;
           esac
-          failed=0
-          for scenario in "${cases[@]}"; do
-            echo "::group::Android 14 / $scenario"
-            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$scenario"
-            mkdir -m700 "$ANDROID_AVD_HOME"
-            avdmanager create avd --package 'system-images;android-34;default;x86_64' --name VelumLab --device pixel_6 <<<no
-            # Match the 360 x 640 dp fixture with a fresh userdata image.
-            display="$ANDROID_AVD_HOME/VelumLab.avd/config.ini"
-            sed -i -E '/^[[:space:]]*hw\.lcd\.(height|width|density)[[:space:]]*=/d' "$display"
-            printf '\nhw.lcd.height=1280\nhw.lcd.width=720\nhw.lcd.density=320\n' >> "$display"
-            for setting in hw.lcd.height=1280 hw.lcd.width=720 hw.lcd.density=320; do
-              grep -Fxq "$setting" "$display"
-            done
-            if ! VELUM_AVD_SCENARIO="$scenario" bash scripts/test-android-archive-ci.sh; then
-              echo "::error::Failed isolated guest $scenario"
-              failed=1
-            fi
-            echo "::endgroup::"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$scenario"
+          mkdir -m700 "$ANDROID_AVD_HOME"
+          avdmanager create avd --package 'system-images;android-34;default;x86_64' --name VelumLab --device pixel_6 <<<no
+          # Match the 360 x 640 dp fixture with a fresh userdata image.
+          display="$ANDROID_AVD_HOME/VelumLab.avd/config.ini"
+          sed -i -E '/^[[:space:]]*hw\.lcd\.(height|width|density)[[:space:]]*=/d' "$display"
+          printf '\nhw.lcd.height=1280\nhw.lcd.width=720\nhw.lcd.density=320\n' >> "$display"
+          for setting in hw.lcd.height=1280 hw.lcd.width=720 hw.lcd.density=320; do
+            grep -Fxq "$setting" "$display"
           done
-          exit "$failed"
+          bash scripts/test-android-archive-ci.sh

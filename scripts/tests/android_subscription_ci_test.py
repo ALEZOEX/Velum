@@ -1,4 +1,5 @@
 """Keep HTTPS fixtures on disposable guests and out of downloadable packages."""
+import json
 import os
 from pathlib import Path
 import runpy
@@ -56,6 +57,18 @@ class SubscriptionDispatchTests(unittest.TestCase):
         self.assertIn('-nolisten tcp', display)
         self.assertIn("grep 'OpenGL renderer string: llvmpipe'", display)
         self.assertLess(display.index('glxinfo -B'), display.index('adb start-server'))
+
+    def test_subscription_matrix_does_not_reuse_runner_across_avds(self):
+        workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
+        guest = workflow.split('\n  guest:\n')[1]
+        selection = guest.split("inputs.scenario == 'subscriptions' && '", 1)[1].split("'", 1)[0]
+        scenarios = ['subscription-' + s for s in ('retry', 'card', 'batch', 'live', 'geo')]
+        self.assertCountEqual(json.loads(selection), scenarios)
+        self.assertIn('fail-fast: false', guest)
+        self.assertIn('VELUM_AVD_SCENARIO: ${{ matrix.scenario }}', guest)
+        self.assertNotIn('for scenario in', guest)
+        self.assertEqual(guest.count('bash scripts/test-android-archive-ci.sh'), 1)
+        self.assertNotIn('continue-on-error', guest)
 
 
 if __name__ == '__main__':

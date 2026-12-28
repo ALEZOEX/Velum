@@ -5,8 +5,12 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 &&
    ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REPOSITORY:-} == ALEZOEX/Velum &&
-   $EUID -ne 0 && -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || {
-    echo 'Requires the hosted, non-root Velum Android job with KVM.' >&2
+   $EUID -ne 0 ]] || {
+    echo 'Requires the hosted, non-root Velum Android job.' >&2
+    exit 2
+}
+[[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || {
+    echo 'Hosted runner lost read/write access to the KVM device before guest startup.' >&2
     exit 2
 }
 if compgen -e | grep -E '^(ADB|ANDROID_(SERIAL|ADB))' >/dev/null; then
