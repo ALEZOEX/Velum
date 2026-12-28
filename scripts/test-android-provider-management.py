@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
+import time
 import zipfile
 
 
@@ -24,6 +25,8 @@ TITLE, URL = HTTPS['TITLE'], HTTPS['URL']
 NEXT_URL = URL + '2'
 RESTORE = 'Вернуть все при следующем обновлении'
 HIDDEN = 'Скрыто серверов · 1'
+REFRESH_NOTICE = 'Подписка обновлена. JSON Xray'
+RESTORE_NOTICE = 'При следующем обновлении вернутся все серверы, которые ещё есть у провайдера.'
 SUMMARY = 'Импортировано 4 из 4. Пропущено дублей 0.'
 FILTERED = 'Импортировано 3 из 4. Пропущено дублей 0. Скрыто 1.'
 
@@ -144,7 +147,7 @@ def hide(server, rows, sub):
 def refresh(server, response, rows, before, *, hidden):
     count = 3 if hidden else 4
     expected = (HIDDEN, RESTORE) if hidden else ()
-    absent = () if hidden else (HIDDEN, RESTORE)
+    absent = () if hidden else (HIDDEN, RESTORE, RESTORE_NOTICE)
     button = screen('Обновить', TITLE, 'Серверы · 3', *expected, absent=absent)
     consumed(server)
     server.steps.append(response)
@@ -167,12 +170,16 @@ def refresh(server, response, rows, before, *, hidden):
     require(current == rows[:count] and sub == dict(
         before, lastUpdated=sub['lastUpdated'], importSummary=summary),
         'Refresh changed the source, selection or expected servers')
+    # _refresh shows an eight-second multiline SnackBar above the lower
+    # controls. UIAutomator can omit it while still reporting buttons behind
+    # it. Allow for both animations, then locate the next target afresh.
+    time.sleep(9)
     return sub
 
 
 def remove(server, rows, sub):
     question = f'Удалить подписку «{TITLE}» и все её серверы?'
-    screen(TITLE, 'Серверы · 4')
+    screen(TITLE, 'Серверы · 4', absent=(REFRESH_NOTICE,))
     for action in ('Отмена', 'Удалить'):
         tap(screen('Удалить подписку', 'Скопировать сводку без личных данных', scroll=True))
         button = screen(action, 'Подтвердите удаление', question)
@@ -202,11 +209,13 @@ def run(args):
         hidden = hide(server, rows, sub)
         filtered = refresh(server, response, rows, hidden, hidden=True)
         print('PASS single hidden server survived refresh', flush=True)
-        tap(screen(RESTORE, HIDDEN, 'Серверы · 3'))
+        tap(screen(RESTORE, TITLE, HIDDEN, 'Серверы · 3', absent=(REFRESH_NOTICE,)))
         screen('Обновить', TITLE, 'Серверы · 3', absent=(HIDDEN, RESTORE))
         remaining, reset = saved(3, summary=FILTERED)
         require(remaining == rows[:3] and dict(reset, hiddenServers=filtered['hiddenServers']) == filtered,
                 'Restore changed servers before refresh')
+        # _restore uses the shorter default SnackBar before the next tap.
+        time.sleep(5)
         restored = refresh(server, response, rows, reset, hidden=False)
         print('PASS restored server after explicit reset and refresh', flush=True)
         remove(server, rows, restored)

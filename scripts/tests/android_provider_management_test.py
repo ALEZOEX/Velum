@@ -133,10 +133,29 @@ class ManagementTests(unittest.TestCase):
         self.enterContext(patch.dict(lab.UPGRADE, guard=Mock()))
         self.enterContext(patch.object(lab, 'ui', return_value='Подписки'))
         self.enterContext(patch.object(lab, 'control', return_value={'focused': 'true'}))
-        self.enterContext(patch.object(lab, 'screen', side_effect=lambda *a, **k: 'Действия с сервером' if k.get('menu') else a[0]))
+        sleep = self.enterContext(patch.object(lab.time, 'sleep'))
+        screen = lab.screen
+        restore = node(lab.RESTORE)
+
+        def locate(*labels, **kwargs):
+            if labels[0] == lab.RESTORE:
+                # The first snapshot exposes a covered button. Only tap the
+                # new node after the refresh feedback has cleared.
+                sleep.assert_called_once_with(9)
+                return screen(*labels, **kwargs)
+            elif labels[0] == 'Обновить' and lab.RESTORE_NOTICE in kwargs.get('absent', ()):
+                sleep.assert_called_with(5)
+            elif labels[0] == 'Удалить подписку':
+                sleep.assert_called_with(9)
+            return 'Действия с сервером' if kwargs.get('menu') else labels[0]
+
+        self.enterContext(patch.object(lab, 'screen', side_effect=locate))
         self.shell.return_value = b'{"profiles":[],"subscriptions":[]}'
+        card = list(map(node, ('Обновить', lab.TITLE, 'Серверы · 3', lab.HIDDEN)))
         self.screens.side_effect = [
             [list(map(node, ('Обновить', 'VelumLab', 'Серверы · 3', lab.HIDDEN, lab.RESTORE)))],
+            [card + [node(lab.RESTORE), node(lab.REFRESH_NOTICE + '\nСводка')],
+             card + [restore]],
             [list(map(node, ('Обновить', 'VelumLab', 'Серверы · 4')))]]
         hidden = dict(self.source, hiddenServers=['digest'])
         filtered = dict(hidden, lastUpdated='t2', importSummary=lab.FILTERED)
@@ -161,7 +180,7 @@ class ManagementTests(unittest.TestCase):
         self.assertEqual([args[0][0] for args in self.tap.call_args_list], [
             'Подписки', 'Изменить', 'Ссылка подписки', 'Изменить ссылку', {'focused': 'true'},
             'Проверить', 'Заменить', 'Серверы · 4', {'focused': 'true'}, 'Действия с сервером',
-            'Удалить', 'Скрыть при обновлениях', 'Обновить', lab.RESTORE, 'Обновить',
+            'Удалить', 'Скрыть при обновлениях', 'Обновить', restore, 'Обновить',
             'Удалить подписку', 'Отмена', 'Удалить подписку', 'Удалить'])
 
     def fetch(self, path, count):

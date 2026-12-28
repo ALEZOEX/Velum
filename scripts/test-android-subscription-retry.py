@@ -54,6 +54,7 @@ def submitted_field(nodes, labels):
 
 
 def screen(target, *context, absent=(), timeout=30, submitting=False):
+    observed = set()
     for nodes in X['app_screens'](timeout=timeout):
         labels = {line for node in nodes for line in X['label_lines'](node)}
         # Never exempt a mixed hierarchy or a later frame after any result.
@@ -69,11 +70,18 @@ def screen(target, *context, absent=(), timeout=30, submitting=False):
                     kind = attr if attr in ('text', 'hint', 'content-desc') else 'other'
                     raise LAB['Failure'](
                         f'Private fixture data exposed in Android UI ({stage}, {kind})')
+        if target == RETRY:
+            # Report only which of the five fixed markers were visible in
+            # the same frame. Never persist UI text, even on a failed runner.
+            observed.add(''.join('1' if label in labels else '0' for label in NOTICE))
         if not set((target, *context)) <= set(labels) or set(absent).intersection(labels):
             continue
         matches = [node for node in nodes if target in X['label_lines'](node)]
         require(len(matches) == 1, 'Ambiguous retry control')
         return matches[0]
+    if target == RETRY:
+        raise LAB['Failure']('Missing retry notice (action/reason/count/selected/power): '
+                             + (','.join(sorted(observed)) or 'no frames'))
     raise LAB['Failure']('Missing retry control or context for ' + target)
 
 

@@ -2,11 +2,12 @@
 """Select local Xray profiles inside and outside the supplied Auto list.
 
 Run python3 -IB scripts/test-android-signed-expanded.py --disposable --previous
-alpha5.apk --apk candidate.apk --preview 8 in a fresh isolated English AOSP
+alpha5.apk --apk candidate.apk --preview 9 in a fresh isolated English AOSP
 34 x86_64 VelumLab as in test-android-preserve.py. Only the candidate is
 installed. No network, CA, private storage inspection or VPN. Discard the AVD.
 """
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import zipfile
@@ -36,6 +37,71 @@ def restart(selected):
     UPGRADE['launch'](selected)
 
 
+def home_screen(selected=None):
+    # Check the card and the off state in one dump. A numbered list item
+    # (or SNI from a different node) is not evidence of the selection.
+    for nodes in SUB['app_screens']():
+        labels = [LAB['label'](node) for node in nodes]
+        if any(labels.count(label) != 1 for label in ('VPN', 'Все серверы · 193')):
+            continue
+        if selected is not None:
+            name = f'North{selected:03}'
+            if any(labels.count(label) != 1 for label in (name, 'VPN выключен', 'Подключить VPN')):
+                continue
+            card = nodes[labels.index(name)]
+            if f'SNI · front{selected}.invalid' not in SUB['label_lines'](card):
+                continue
+        return nodes
+    raise LAB['Failure']('Missing home controls or selected profile details')
+
+
+def home_selection():
+    initial = home_screen(193)
+    visible = {LAB['label'](node) for node in initial}
+    # Allow for taller screens. Both odd-numbered rows are North in the fixture.
+    number = 13 if '№7 · North007' in visible else 7
+    name = f'North{number:03}'
+    target = f'№{number} · {name}'
+    require(target not in visible, 'Expected an off-screen home profile')
+    previous = None
+    swipes = 0
+    for attempt in range(16):
+        nodes = home_screen() if attempt else initial
+        views = [node for node in nodes if node.get('scrollable') == 'true']
+        require(len(views) == 1, 'Expected one home scroll area')
+        bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', views[0].get('bounds', ''))
+        require(bounds, 'Invalid home scroll area')
+        left, top, right, bottom = map(int, bounds.groups())
+        require(right > left and bottom - top >= 300, 'Empty or small home scroll area')
+        # Stay clear of the pinned header, partially visible rows and navigation.
+        pad = (bottom - top) // 5
+        rows = [node for node in nodes if LAB['label'](node) == target]
+        require(len(rows) <= 1, 'Ambiguous home profile')
+        if rows:
+            row = rows[0]
+            require(row.get('clickable') == 'true', 'Home profile is not actionable')
+            x, y = LAB['control_center'](row)
+            require(swipes and left < x < right and y > top + pad, 'Unsafe home profile position')
+            if y < bottom - pad:
+                # A fling can still be settling. Confirm the same position in
+                # a fresh dump and never retry the tap, even on timeout.
+                if previous == (x, y):
+                    tap(row)
+                    break
+                previous = (x, y)
+                continue
+        previous = None
+        require(swipes < 6, 'Home profile did not scroll into view')
+        x = (left + right) // 2
+        shell(f'input swipe {x} {bottom - pad} {x} {top + 2 * pad} 700')
+        swipes += 1
+    else:
+        raise LAB['Failure']('Home profile did not settle')
+    home_screen(number)
+    restart(name)
+    home_screen(number)
+
+
 def run(args):
     require(args.disposable, 'Requires --disposable')
     apk, code = GEO['candidate'](args)
@@ -56,6 +122,9 @@ def run(args):
     restart('South192')
     choose('South192', 'front193.invalid', 'North193', 'front193.invalid',
            'VLESS · TCP · REALITY', check_count=True, total=193)
+    if args.preview >= 9 and code >= 19008:
+        home_selection()
+        print('PASS scrolled home selection and restart, VPN off', flush=True)
     UPGRADE['guard'](installed=True)
     print(f'PASS signed versionCode={code} DocumentsUI 193 local profiles, '
           'South190 and South192 retained across restarts, North193 selected by SNI', flush=True)

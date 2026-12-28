@@ -190,6 +190,30 @@ void main() {
     );
   }
 
+  testWidgets(
+    'A partial import leaves time to read and dismiss without a request',
+    (t) async {
+      await paste(t);
+      await t.pump(const Duration(seconds: 12));
+      await t.pumpAndSettle();
+      expect(
+        find.text('Проверить полный список').hitTestable(),
+        findsOneWidget,
+      );
+      final close = find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.byType(IconButton),
+      );
+      expect(t.getSize(close).shortestSide, greaterThanOrEqualTo(48));
+      await t.tap(close);
+      await t.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      expect(client.checks, isEmpty);
+      expect(client.subscriptions.single.fullXray, isFalse);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('busy source directs the user back to its card', (tester) async {
     await paste(tester);
     final id = client.subscriptions.single.id;

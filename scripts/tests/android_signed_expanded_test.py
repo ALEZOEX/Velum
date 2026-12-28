@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, call, patch
+from xml.etree.ElementTree import Element
 
 
 spec = importlib.util.spec_from_file_location(
@@ -12,6 +13,24 @@ spec = importlib.util.spec_from_file_location(
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
 Failure = lab.LAB['Failure']
+
+
+def node(label, **attrs):
+    return Element('node', {'content-desc': label, 'enabled': 'true', **attrs})
+
+
+def row(number=7, top=500):
+    return node(f'№{number} · North{number:03}\nVLESS · TCP · REALITY',
+                clickable='true', bounds=f'[20,{top}][580,{top + 80}]')
+
+
+def home(selected=None, *rows):
+    nodes = [node('VPN'), node('Все серверы · 193'),
+             node('', scrollable='true', bounds='[0,100][600,1100]'), *rows]
+    if selected:
+        nodes.extend([node('VPN выключен'), node('Подключить VPN'),
+                      node(f'North{selected:03}\nVLESS · TCP · REALITY\nSNI · front{selected}.invalid')])
+    return nodes
 
 
 class SignedExpandedTests(unittest.TestCase):
@@ -25,7 +44,8 @@ class SignedExpandedTests(unittest.TestCase):
         e.shell.return_value = b''
         self.enterContext(patch.dict(lab.GEO, candidate=e.candidate))
         self.enterContext(patch.dict(lab.UPGRADE, install=e.install, guard=e.guard, launch=e.launch))
-        self.enterContext(patch.dict(lab.LAB, control_center=lambda node: (100, 360)))
+        e.ui.return_value = node('Файл', bounds='[50,320][150,400]')
+        self.enterContext(patch.dict(lab.SUB, app_screens=e.screens))
         # run_path returns a copy. Patch the actual UI boundaries of each helper.
         for scope in (vars(lab), lab.SUB['import_file'].__globals__, lab.SIGNED['choose'].__globals__):
             self.enterContext(patch.dict(scope, ui=e.ui, shell=e.shell, tap=e.tap,
@@ -62,6 +82,7 @@ class SignedExpandedTests(unittest.TestCase):
         self.assertEqual(data, lab.EXPANDED['responses']()[1][1])
         auto, *rows = json.loads(data)
         self.assertEqual(len(rows), 193)
+        self.assertEqual([rows[i - 1]['remarks'] for i in (7, 13)], ['North007', 'North013'])
         members = auto['outbounds']
         self.assertEqual(len(members), 191)
         for number, row in enumerate(rows, 1):
@@ -73,9 +94,69 @@ class SignedExpandedTests(unittest.TestCase):
                 tag = 'own' if number <= 4 else 'partner'
                 self.assertEqual(members[number - 1], dict(proxy, tag=f'{tag}-{number:03}'))
 
+    def test_preview_scrolls_after_picker_then_rechecks_selection_after_restart(self):
+        self.args.preview = 9
+        e = self.events
+        e.candidate.return_value = (self.args.apk, 19008)
+        stable = row()
+        e.screens.return_value = iter([home(193), home(None, row(top=940)), home(None, row(top=600)),
+                                       home(None, row()), home(None, stable), home(7), home(7)])
+        lab.run(self.args)
+        timeline = e.mock_calls[e.mock_calls.index(call.ui('North193', 'Подключить VPN', unique=True)) + 1:]
+        swipe = call.shell('input swipe 300 900 300 500 700')
+        self.assertEqual(timeline, [
+            call.screens(), swipe, call.screens(), swipe, call.screens(), call.screens(),
+            call.screens(), call.tap(stable), call.screens(), call.guard(installed=True),
+            call.shell('am force-stop app.velum'), call.shell('pidof app.velum || true'),
+            call.launch('North007'), call.screens(), call.guard(installed=True)])
+
+    def test_alpha_version_code_does_not_enable_preview_probe(self):
+        self.args.preview = 0
+        self.events.candidate.return_value = (self.args.apk, 24000)
+        lab.run(self.args)
+        self.events.screens.assert_not_called()
+
+    def test_tall_screen_selects_a_previously_hidden_row(self):
+        self.events.screens.return_value = iter([home(193, row()), home(None, row(13)),
+                                                home(None, row(13)), home(13), home(13)])
+        lab.home_selection()
+        self.events.tap.assert_called_once()
+        self.events.launch.assert_called_once_with('North013')
+
+    def test_unverified_or_ambiguous_home_never_taps(self):
+        for frame in [home(None, row(), row()), home(None, row(top=100)), home(None, row())[1:],
+                      home(None, row(), node('', scrollable='true')), home(None, node('№7 · North007')),
+                      home(None, node('№7 · North0070\nprivate-marker'))]:
+            self.events.screens.return_value = iter([home(193), frame])
+            with self.assertRaises(Failure) as raised:
+                lab.home_selection()
+            self.assertNotIn('private-marker', str(raised.exception))
+            self.events.tap.assert_not_called()
+
+    def test_scroll_is_bounded_when_the_profile_is_missing(self):
+        self.events.screens.return_value = iter([home(193)] + [home()] * 10)
+        with self.assertRaisesRegex(Failure, 'did not scroll'):
+            lab.home_selection()
+        self.assertEqual(self.events.shell.call_count, 6)
+        self.events.tap.assert_not_called()
+
+    def test_wrong_card_sni_or_missing_status_never_retries_tap(self):
+        wrong = home(7)
+        wrong[-1].set('content-desc', 'North007\nSNI · front193.invalid')
+        wrong.append(node('№7 · North007\nSNI · front7.invalid'))
+        missing_status = [n for n in home(7) if lab.LAB['label'](n) != 'VPN выключен']
+        missing_button = [n for n in home(7) if lab.LAB['label'](n) != 'Подключить VPN']
+        for after in [[wrong], [missing_button], [home(7), missing_status], [home(7), home(193)]]:
+            self.events.tap.reset_mock()
+            self.events.screens.return_value = iter([home(193), home(None, row()), home(None, row()), *after])
+            with self.assertRaises(Failure):
+                lab.home_selection()
+            self.events.tap.assert_called_once()
+
     def test_local_import_selection_and_restart(self):
         lab.run(self.args)
         e = self.events
+        e.screens.assert_not_called()
         e.install.assert_called_once_with(self.args.apk, 19007, replace=False)
         e.pick.assert_called_once()
         path = '/sdcard/Download/' + e.pick.call_args.args[0]

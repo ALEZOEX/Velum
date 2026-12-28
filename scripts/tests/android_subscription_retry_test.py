@@ -98,6 +98,14 @@ class RetryTests(unittest.TestCase):
                 with self.assertRaisesRegex(Failure, 'Private fixture'):
                     lab.import_notice()
 
+    def test_failed_notice_reports_only_presence_bits_not_ui_text(self):
+        screens = [[node(lab.RETRY), node('other user data')],
+                   [node(lab.REASON), node(lab.COUNTS), node('another name')]]
+        with patch.dict(lab.X, app_screens=lambda **kw: screens), self.assertRaises(Failure) as failure:
+            lab.import_notice()
+        self.assertEqual(str(failure.exception),
+                         'Missing retry notice (action/reason/count/selected/power): 01100,10000')
+
     def test_requires_unambiguous_action_and_reason_together(self):
         for screens in ([[node(lab.RETRY)], [node(lab.REASON)]],
                         [[node(lab.RETRY), node(lab.RETRY), node(lab.REASON)]]):
