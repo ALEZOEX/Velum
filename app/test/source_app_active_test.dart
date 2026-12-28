@@ -102,6 +102,10 @@ void main() {
         find.textContaining(RegExp('локальный прокси', caseSensitive: false)),
         findsOneWidget,
       );
+      final process = apps.processes.single;
+      expect(find.textContaining(process), findsNothing);
+      expect(find.bySemanticsLabel(RegExp(RegExp.escape(process))), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('раскрыть ваш IP')), findsOneWidget);
       final active = find.text('Действуют правила подписки');
       await tester.tap(active);
       await tester.pumpAndSettle();
