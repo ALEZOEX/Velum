@@ -363,7 +363,24 @@ class _ArenaImportState extends State<ArenaImport> {
                       ),
                       onPressed: () {
                         if (!nav.mounted || nav.overlay == null) return;
+                        if (!messenger.mounted) return;
                         messenger.hideCurrentSnackBar();
+                        final updating = client.updatingSubscriptions.contains(
+                          sub.id,
+                        );
+                        if (updating || !client.subscriptions.contains(sub)) {
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                updating
+                                    ? 'Подписка обновляется. После обновления повторите проверку в карточке подписки в разделе «Подписки».'
+                                    : 'Подписка изменилась или удалена. Если она есть в разделе «Подписки», откройте её карточку и повторите проверку.',
+                              ),
+                              duration: const Duration(seconds: 10),
+                            ),
+                          );
+                          return;
+                        }
                         unawaited(
                           reviewSubscription(
                             nav.overlay!.context,

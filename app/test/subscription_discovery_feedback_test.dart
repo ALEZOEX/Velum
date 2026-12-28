@@ -190,6 +190,54 @@ void main() {
     );
   }
 
+  testWidgets('busy source directs the user back to its card', (tester) async {
+    await paste(tester);
+    final id = client.subscriptions.single.id;
+    client.updatingSubscriptions.add(id);
+    client.notifyListeners();
+    await tap(tester, 'Проверить полный список');
+    expect(find.textContaining('Подписка обновляется'), findsOneWidget);
+    expect(find.textContaining('в карточке подписки'), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    expect(find.text('Проверить ответ'), findsNothing);
+    client.updatingSubscriptions.remove(id);
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(client.checks, isEmpty);
+  });
+
+  for (final change in ['auto-update', 'replacement', 'deletion']) {
+    testWidgets('stale notice after $change requires a fresh check', (t) async {
+      await paste(t);
+      final source = client.subscriptions.single;
+      switch (change) {
+        case 'auto-update':
+          client.subscriptions[0] = source.copyWith(
+            autoUpdate: !source.autoUpdate,
+          );
+        case 'replacement':
+          client.subscriptions[0] = Subscription(
+            id: source.id,
+            title: 'Replacement',
+            url: 'https://other.invalid/private-token',
+          );
+        case 'deletion':
+          client.subscriptions.clear();
+      }
+      client.notifyListeners();
+      await tap(t, 'Проверить полный список');
+      expect(
+        find.textContaining('Подписка изменилась или удалена'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('откройте её карточку'), findsOneWidget);
+      expect(find.textContaining('private-token'), findsNothing);
+      expect(find.text('Проверить ответ'), findsNothing);
+      expect(client.checks, isEmpty);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('short paste offers an explicit full check without auto-retry', (
     tester,
   ) async {
