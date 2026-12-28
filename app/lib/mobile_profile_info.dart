@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
-import 'subscription_agent.dart';
+import 'profile_title.dart';
 import 'wireguard.dart';
 
 /// Describe the supplied settings, not the result of a network handshake.
@@ -26,7 +26,7 @@ String mobileSearchLabel(Profile profile) {
   final port = Profile.portNumber(raw, uri, data);
   final sni = Profile.explicitSni(uri, data);
   return [
-    _displayTitle(uri, profile.name),
+    safeProfileTitle(profile, parsed: uri, vmess: data),
     '$host:$port',
     if (sni.isNotEmpty) 'SNI $sni',
     raw.startsWith('wireguard://')
@@ -74,68 +74,7 @@ String _mobileTransport(
   return parts.join(' · ');
 }
 
-// Imported labels and legacy VMess addresses may contain entire share links.
-final _sensitive = RegExp(
-  r'://|(?:private[ _-]?key|presharedkey|password|token|secret|authorization)\s*[:=]|BEGIN .*PRIVATE KEY',
-  caseSensitive: false,
-);
-
-final _uuid = RegExp(
-  r'[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}',
-  caseSensitive: false,
-);
-
-bool _containsCredential(Uri uri, String value) {
-  if (_uuid.hasMatch(value)) return true;
-  if (uri.scheme != 'vless') return false;
-  return (uri.queryParametersAll['pbk'] ?? const <String>[]).any(
-    (key) => key.isNotEmpty && value.contains(key),
-  );
-}
-
-// Profile instances are immutable. Never retain a decoded URI or a raw
-// credential in the display cache. A rename or refresh replaces the key.
-final _displayTitles = Expando<String>();
-
-String mobileProfileTitle(Profile profile) => _displayTitles[profile] ??=
-    _displayTitle(Uri.parse(profile.uri), profile.name);
-
-// Search and details already have a parsed URI. Keep it local to each call.
-String _displayTitle(Uri uri, String title) =>
-    sensitiveSubscriptionText(title) || _sensitiveTitle(uri, title)
-    ? Profile.protocolLabel(uri.scheme)
-    : title;
-
-// A share link's fragment can repeat credentials without their field names.
-bool _sensitiveTitle(Uri uri, String title) {
-  if (_sensitive.hasMatch(title) || _containsCredential(uri, title)) {
-    return true;
-  }
-  if (uri.scheme != 'vless') return false;
-  if (uri.userInfo.isNotEmpty) {
-    if (title.contains(uri.userInfo)) return true;
-    try {
-      if (title.contains(Uri.decodeComponent(uri.userInfo))) return true;
-    } on FormatException {
-      return true;
-    }
-  }
-  for (final entry in uri.queryParametersAll.entries) {
-    if (const {
-      'path',
-      'privatekey',
-      'private_key',
-      'private-key',
-    }.contains(entry.key.toLowerCase())) {
-      for (final value in entry.value) {
-        if (value.isNotEmpty && value != '/' && title.contains(value)) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
+String mobileProfileTitle(Profile profile) => safeProfileTitle(profile);
 
 // Host is a separate HTTP authority, never a source of TLS identity. Avoid
 // parsing an arbitrary URL here: only accept a DNS name and an optional port.
@@ -150,7 +89,7 @@ String _authority(Uri uri, String tlsName) {
   if (parts.length > 2 ||
       !RegExp(r'\.[a-zA-Z][a-zA-Z0-9-]*\.?$').hasMatch(parts.first) ||
       !Profile.validServerName(parts.first) ||
-      _containsCredential(uri, host)) {
+      containsProfileCredential(uri, host)) {
     return 'Host скрыт';
   }
   if (parts.length == 2) {
@@ -174,7 +113,7 @@ String _defaultTlsName(Uri uri) {
         'splithttp',
       }.contains(uri.queryParameters['type']) ||
       !Profile.validServerName(uri.host) ||
-      _containsCredential(uri, uri.host) ||
+      containsProfileCredential(uri, uri.host) ||
       uri.host == 'frommitm') {
     return '';
   }
@@ -230,7 +169,7 @@ class _CopySniState extends State<_CopySni> {
 
 String _endpoint(Profile profile, Uri uri) {
   final host = profile.server;
-  if (!Profile.validServerName(host) || _containsCredential(uri, host)) {
+  if (!Profile.validServerName(host) || containsProfileCredential(uri, host)) {
     return 'Некорректный адрес';
   }
   final address = host.contains(':') ? '[$host]' : host;
@@ -254,10 +193,10 @@ class MobileProfileInfo extends StatelessWidget {
     final subtitle = switch (name) {
       ''
           when Profile.validServerName(server) &&
-              !_containsCredential(uri, server) =>
+              !containsProfileCredential(uri, server) =>
         server,
       '' => 'Некорректный адрес',
-      _ when _containsCredential(uri, name) => 'Имя скрыто',
+      _ when containsProfileCredential(uri, name) => 'Имя скрыто',
       _ when InternetAddress.tryParse(name) != null => 'TLS · $name',
       _ => 'SNI · $name',
     };
@@ -320,7 +259,7 @@ Future<bool?> showProfileInfo(
   final name = profile.sni;
   final sni = switch (name) {
     '' => _defaultTlsName(uri),
-    _ when _containsCredential(uri, name) => '',
+    _ when containsProfileCredential(uri, name) => '',
     _ => name,
   };
   final ip = sni.isNotEmpty && InternetAddress.tryParse(sni) != null;
@@ -346,7 +285,7 @@ Future<bool?> showProfileInfo(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              _displayTitle(uri, profile.name),
+              safeProfileTitle(profile),
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 12),
