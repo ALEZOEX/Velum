@@ -32,10 +32,10 @@ mkdir "$lab/home" "$lab/run"
 test -x "$ANDROID_HOME/emulator/emulator"
 test -x "$ANDROID_HOME/platform-tools/adb"
 case "$scenario" in
-    wireguard|vision) test -x bin/sing-box ;;
+    wireguard|vision|signed-wireguard) test -x bin/sing-box ;;
     xhttp) test -x bin/sing-box; test -x bin/xray ;;
     scope) test -x "${JAVA_HOME:?}/bin/javac" ;;
-    signed-upgrade|signed-expanded|signed-lockdown) ;;
+    signed-upgrade|signed-expanded|signed-lockdown|signed-revoke) ;;
     signed-geo) test -s "$RUNNER_TEMP/geo-export/velum-geo-bundle.json" ;;
     signed-xhttp) test -x bin/sing-box; test -x bin/xray ;;
     subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo|subscription-geo-auto)
@@ -193,6 +193,14 @@ if [[ "$SCENARIO" == signed-* ]]; then
         signed-xhttp)
             python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_hosted_handoff"]()'
             run_xhttp_probe scripts/test-android-signed-xhttp.py --disposable --official --handoff "${args[@]}"
+            ;;
+        signed-wireguard)
+            python3 -uIB -c 'import runpy; runpy.run_path("scripts/test-android-prepare-ci.py")["prepare_hosted_handoff"]()'
+            python3 -uIB scripts/test-android-signed-wireguard.py --disposable --official --hosted "${args[@]}" \
+                --ndk "$ANDROID_HOME/ndk/28.2.13676358" --core "$PWD/bin/sing-box" --outage --require-first-http4
+            ;;
+        signed-revoke)
+            python3 -uIB scripts/test-android-signed-revoke.py --disposable --official --hosted "${args[@]}"
             ;;
         signed-geo)
             python3 -uIB scripts/test-android-signed-geo-traffic.py --disposable --official --hosted "${args[@]}" \

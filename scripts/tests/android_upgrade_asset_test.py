@@ -78,6 +78,19 @@ class UpgradeAssetTests(unittest.TestCase):
         self.assertLess(signed.index('["prepare_hosted_handoff"]()'),
                         signed.index('run_xhttp_probe scripts/test-android-signed-xhttp.py'))
 
+    def test_signed_device_uses_strict_outage_and_revoke_on_different_guests(self):
+        workflow = (ROOT / '.github/workflows/android.yml').read_text()
+        matrix = workflow.split("inputs.scenario == 'signed-device' && '", 1)[1].split("'", 1)[0]
+        self.assertCountEqual(json.loads(matrix), ['signed-wireguard', 'signed-revoke'])
+        source = (ROOT / 'scripts/test-android-archive-ci.sh').read_text()
+        signed = source.split('if [[ "$SCENARIO" == signed-* ]]; then', 1)[1].split('exit 0', 1)[0]
+        wg = signed.split('signed-wireguard)', 1)[1].split(';;', 1)[0]
+        self.assertIn('test-android-signed-wireguard.py --disposable --official --hosted', wg)
+        self.assertLess(wg.index('["prepare_hosted_handoff"]()'), wg.index('test-android-signed-wireguard.py'))
+        self.assertIn('--core "$PWD/bin/sing-box" --outage --require-first-http4', wg)
+        self.assertIn('test-android-signed-revoke.py --disposable --official --hosted', signed)
+        self.assertNotIn('--disposable-local', signed)
+
     def test_signed_reliability_uses_distinct_guests_and_isolates_the_direct_sink(self):
         workflow = (ROOT / '.github/workflows/android.yml').read_text()
         matrix = workflow.split("inputs.scenario == 'signed-reliability' && '", 1)[1].split("'", 1)[0]
