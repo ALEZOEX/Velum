@@ -408,7 +408,11 @@ void main() {
             ? find.byKey(const ValueKey('home-refresh-a'))
             : find.widgetWithText(TextButton, label);
         if (size.width == 320 || size.width > size.height) {
-          await t.ensureVisible(button);
+          await t.dragUntilVisible(
+            button,
+            find.byKey(const ValueKey('home-feed')),
+            const Offset(0, -100),
+          );
           await t.pumpAndSettle();
         }
         expect(button.hitTestable(), findsOneWidget);
