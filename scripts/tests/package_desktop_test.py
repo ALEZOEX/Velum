@@ -103,6 +103,7 @@ class PackageTest(unittest.TestCase):
                                 if name.endswith('.md') or name.startswith('docs/examples/')}
                 self.assertIn('docs/README.md', docs)
                 self.assertIn('docs/help/geo-quickstart-ru.md', docs)
+                self.assertIn('docs/help/desktop-games-ru.md', docs)
                 self.assertIn('docs/sip008.md', docs)
                 self.assertIn('docs/adr/0007-offline-geo.md', docs)
                 self.assertIn('docs/adr/0008-android-updates.md', docs)
