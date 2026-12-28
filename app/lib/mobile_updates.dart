@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
 import 'android_update_platform.dart';
@@ -100,7 +101,10 @@ class _UpdatesPageState extends State<_UpdatesPage> {
           ],
         ),
       );
-      if (mounted && result == true && identical(release, updates.release)) {
+      // A foreground resume can re-read the same APK while the dialog is open.
+      if (mounted &&
+          result == true &&
+          mapEquals(release.metadata, updates.release?.metadata)) {
         await updates.install(disconnected: () => mounted && disconnected);
       }
     } finally {

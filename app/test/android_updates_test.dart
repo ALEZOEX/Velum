@@ -470,6 +470,21 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(install);
     await tester.pumpAndSettle();
+    // A replacement with the same version still needs fresh consent.
+    final changed = {...updates.release!.metadata, 'sha256': 'b' * 64};
+    file('candidate.json').writeAsStringSync(jsonEncode(changed));
+    updates.pause();
+    await tester.runAsync(() => updates.resume());
+    await tester.pumpAndSettle();
+    expect(updates.release!.sha256, 'b' * 64);
+    await tester.tap(find.text('Продолжить'));
+    await tester.pumpAndSettle();
+    expect(os.installations, 0);
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    updates.pause();
+    await tester.runAsync(() => updates.resume());
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Продолжить'));
     await tester.pumpAndSettle();
     expect(os.installations, 1);
