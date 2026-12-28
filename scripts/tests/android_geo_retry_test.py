@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import struct
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -17,6 +18,14 @@ class GeoRetryTest(unittest.TestCase):
     def setUp(self):
         for target in ('socket.socket', 'subprocess.Popen'):
             self.enterContext(patch(target, side_effect=AssertionError('Offline only')))
+
+    def test_hosted_mode_must_still_pass_preparation_before_install(self):
+        for hosted in (True, False):
+            guard = Mock(side_effect=lab.PREP['LAB']['Failure']('not a fresh AVD'))
+            with self.subTest(hosted=hosted), patch.dict(lab.PREP, guard=guard):
+                with self.assertRaisesRegex(lab.PREP['LAB']['Failure'], 'fresh AVD'):
+                    lab.run(SimpleNamespace(disposable=True, hosted=hosted))
+                guard.assert_called_once_with(disposable_local=not hosted)
 
     def test_dns_replies_only_to_the_fixture_name_and_address_types(self):
         prefix = struct.pack('!6H', 23, 0x0100, 1, 0, 0, 0)

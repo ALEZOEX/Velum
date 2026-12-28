@@ -17,7 +17,6 @@ cd "${GITHUB_WORKSPACE:?}"
 (cd dist && sha256sum --strict -c velum-android-debug.apk.sha256)
 lab=$(mktemp -d "${RUNNER_TEMP:?}/velum-avd.XXXXXXXX")
 mkdir "$lab/home" "$lab/run"
-test -f "$RUNNER_TEMP/avd/VelumLab.ini"
 test -x "$ANDROID_HOME/emulator/emulator"
 test -x "$ANDROID_HOME/platform-tools/adb"
 scenario=${VELUM_AVD_SCENARIO:-wireguard}
@@ -25,8 +24,15 @@ case "$scenario" in
     wireguard|vision) test -x bin/sing-box ;;
     xhttp) test -x bin/sing-box; test -x bin/xray ;;
     scope) test -x "${JAVA_HOME:?}/bin/javac" ;;
+    subscription-retry|subscription-card|subscription-batch|subscription-live|subscription-geo)
+        test -f "$RUNNER_TEMP/subscription-lab.apk"
+        if [[ "$scenario" == subscription-live ]]; then
+            test -x bin/sing-box; test -x bin/xray
+        fi
+        ;;
     *) echo 'Unknown offline Android scenario' >&2; exit 2 ;;
 esac
+test -f "$RUNNER_TEMP/avd-$scenario/VelumLab.ini"
 # The PID namespace owns the emulator, ADB, and peers. If its init exits,
 # the kernel destroys all remaining tasks in this namespace.
 timeout --kill-after=15s 18m unshare --user --map-root-user --mount --net --pid \
@@ -36,7 +42,8 @@ timeout --kill-after=15s 18m unshare --user --map-root-user --mount --net --pid 
     RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" \
     LAB="$lab" SCENARIO="$scenario" HOME="$lab/home" TMPDIR="$lab" XDG_RUNTIME_DIR="$lab/run" \
     LANG=C.UTF-8 JAVA_HOME="${JAVA_HOME:-}" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
-    ANDROID_AVD_HOME="$RUNNER_TEMP/avd" ANDROID_EMULATOR_HOME="$lab/home" \
+    ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$scenario" ANDROID_EMULATOR_HOME="$lab/home" \
+    SUBSCRIPTION_APK="$RUNNER_TEMP/subscription-lab.apk" \
     ANDROID_USER_HOME="$lab/home" LP_NUM_THREADS=2 \
     HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
     PATH="$ANDROID_HOME/platform-tools:/usr/bin:/bin:/usr/sbin:/sbin" bash -seu <<'NAMESPACE'
@@ -58,7 +65,15 @@ ip -6 addr add 2001:db8:aaaa::1/128 dev lo
 # before booting the AVD and keep the only interface in the lab as lo.
 python3 -IB -c 'import socket as s; assert s.getaddrinfo("::1", 0, s.AF_INET6, s.SOCK_STREAM, 0, s.AI_ADDRCONFIG)'
 python3 -IB -c 'import runpy; runpy.run_path("scripts/test-android-wireguard-peer.py")["isolation"]()'
-if [[ "$SCENARIO" == scope ]]; then
+if [[ "$SCENARIO" == subscription-* ]]; then
+    graphics=(-gpu swiftshader)
+    if [[ "$SCENARIO" == subscription-geo ]]; then
+        # A local route, never an additional interface address. The isolation
+        # check still requires the original, exact set of loopback addresses.
+        ip -4 route add local 198.51.100.27/32 dev lo
+        graphics+=(-dns-server 127.0.0.1)
+    fi
+elif [[ "$SCENARIO" == scope ]]; then
     # The scope runner owns port 19080 so it can observe each SOCKS request.
     python3 -IB scripts/tests/android-scope-lab/build.py --output "$LAB/scope-lab.apk"
     graphics=(-gpu swiftshader -netsim-args "--pcap")
@@ -105,7 +120,7 @@ boot() {
     local limit=$((SECONDS + 210))
     until [[ $(device shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; do
         if ! kill -0 "$engine" || ((SECONDS > limit)) ||
-            { [[ "$SCENARIO" != scope ]] && ! kill -0 "$peer"; }; then
+            { [[ -n ${peer:-} ]] && ! kill -0 "$peer"; }; then
             echo 'Emulator boot failed or a fixture exited.'
             grep -aE '^ERROR|^FATAL' "$LAB/emu.log" | cut -c1-160 | tail -6 || true
             return 1
@@ -119,6 +134,49 @@ boot() {
 }
 boot
 echo 'Ready: fresh offline AOSP API 34'
+if [[ "$SCENARIO" == subscription-* ]]; then
+    device shell settings put system screen_off_timeout 1200000
+    python3 -uIB -c '
+import runpy, time
+prep = runpy.run_path("scripts/test-android-prepare-ci.py")
+deadline = time.monotonic() + 90
+while "WIFI" not in prep["guard"]():
+    if time.monotonic() >= deadline:
+        raise SystemExit("No Wi-Fi in the fresh AVD")
+    time.sleep(1)'
+    args=(--disposable --apk "$SUBSCRIPTION_APK")
+    case "$SCENARIO" in
+        subscription-retry|subscription-card)
+            if [[ "$SCENARIO" == subscription-card ]]; then args+=(--after-notice); fi
+            python3 -uIB scripts/test-android-subscription-retry.py "${args[@]}"
+            ;;
+        subscription-batch)
+            python3 -uIB scripts/test-android-subscription-batch.py "${args[@]}"
+            ;;
+        subscription-geo)
+            python3 -uIB scripts/test-android-geo-retry.py "${args[@]}" --hosted \
+                --catalog .velum-geo-source/geo
+            ;;
+        subscription-live)
+            python3 -uIB scripts/test-android-xhttp.py --profiles "$LAB/transport.json" \
+                --observe-sni --observe-routes >"$LAB/transport.log" 2>&1 &
+            transport=$!
+            limit=$((SECONDS + 60))
+            until test -s "$LAB/transport.json" && grep -q '^READY ' "$LAB/transport.log"; do
+                kill -0 "$transport"
+                (( SECONDS < limit )) || { echo 'XHTTP peer unavailable'; exit 1; }
+                sleep 1
+            done
+            python3 -uIB scripts/test-android-expanded-live.py "${args[@]}" --hosted \
+                --ndk "$ANDROID_HOME/ndk/28.2.13676358" --xhttp "$LAB/transport.json"
+            kill -TERM "$transport"
+            wait "$transport"
+            ;;
+        *) exit 2 ;;
+    esac
+    kill -0 "$engine"
+    exit 0
+fi
 if [[ "$SCENARIO" == scope ]]; then
     # Only the fresh guest's simulated Wi-Fi capture may be used.
     pcap="$LAB/android/netsimd/pcaps/netsim-0-VelumLab-WIFI.pcap"

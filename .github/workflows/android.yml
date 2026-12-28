@@ -16,7 +16,7 @@ on:
       scenario:
         description: 'Offline guest test to run when avd is enabled'
         type: choice
-        options: [all, wireguard, xhttp, vision, scope]
+        options: [all, wireguard, xhttp, vision, scope, subscriptions]
         default: all
 
 permissions:
@@ -76,6 +76,7 @@ jobs:
           python3 -IB scripts/tests/android_subscription_truncated_test.py
           python3 -IB scripts/tests/android_subscription_retry_test.py
           python3 -IB scripts/tests/android_subscription_batch_test.py
+          python3 -IB scripts/tests/android_subscription_ci_test.py
           python3 -IB scripts/tests/android_signed_ci_test.py
           python3 -IB scripts/tests/android_preview_version_test.py
           python3 -IB scripts/tests/android_device_test.py
@@ -273,9 +274,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.scenario == 'wireguard' && '["wireguard"]' || inputs.scenario == 'xhttp' && '["xhttp"]' || inputs.scenario == 'vision' && '["vision"]' || inputs.scenario == 'scope' && '["scope"]' || '["wireguard", "xhttp", "vision"]') }}
+        scenario: >-
+          ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-ui","subscription-network"]'
+              || inputs.scenario == 'all' && '["wireguard","xhttp","vision"]'
+              || format('[{0}]', toJSON(inputs.scenario))) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 33
+    timeout-minutes: ${{ startsWith(matrix.scenario, 'subscription-') && 55 || 33 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -298,25 +302,59 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - uses: actions/setup-go@v5
-        if: matrix.scenario != 'scope'
+        if: matrix.scenario != 'scope' && matrix.scenario != 'subscription-ui'
         with:
           go-version: '1.27.3'
           cache-dependency-path: daemon/go.sum
       - name: Build the pinned gateway for the offline guest
-        if: matrix.scenario != 'scope'
+        if: matrix.scenario != 'scope' && matrix.scenario != 'subscription-ui'
         run: make core
       - name: Fetch and verify the pinned Xray bridge
-        if: matrix.scenario == 'xhttp'
+        if: matrix.scenario == 'xhttp' || matrix.scenario == 'subscription-network'
         run: make xray
+      - name: Select only pinned Geo files for the offline recovery test
+        if: matrix.scenario == 'subscription-network'
+        id: catalog
+        run: |
+          python3 -IB - <<'PY' >> "$GITHUB_OUTPUT"
+          import runpy
+          revision, pins = runpy.run_path('scripts/package-geo-offline.py')['catalog']()
+          print(f'revision={revision}')
+          print('files<<END')
+          for name in pins:
+              print('/geo/' + name.replace(':', '/') + '.json')
+          print('END')
+          PY
+      - uses: actions/checkout@v4
+        if: matrix.scenario == 'subscription-network'
+        with:
+          repository: MetaCubeX/meta-rules-dat
+          ref: ${{ steps.catalog.outputs.revision }}
+          path: .velum-geo-source
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ steps.catalog.outputs.files }}
+      - name: Verify the full Geo snapshot before isolating the guest
+        if: matrix.scenario == 'subscription-network'
+        env:
+          GEO_REVISION: ${{ steps.catalog.outputs.revision }}
+        run: |
+          test "$(git -C .velum-geo-source rev-parse HEAD)" = "$GEO_REVISION"
+          python3 -IB - <<'PY'
+          import runpy
+          from pathlib import Path
+          runpy.run_path('scripts/test-android-catalog-ui.py')['fixtures'](
+              Path('.velum-geo-source/geo'), all_catalog=True)
+          PY
       - uses: actions/setup-java@v4
-        if: matrix.scenario == 'scope'
+        if: matrix.scenario == 'scope' || startsWith(matrix.scenario, 'subscription-')
         with:
           distribution: temurin
           java-version: '21'
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - name: Prepare stock AOSP and a fresh Pixel 6
+      - name: Prepare stock AOSP
         env:
           SCENARIO: ${{ matrix.scenario }}
         run: |
@@ -329,17 +367,57 @@ jobs:
           fi
           grep -E '^Pkg.Revision=' "$ANDROID_HOME/emulator/source.properties"
           grep -Fxq 'Pkg.Revision=2' "$ANDROID_HOME/system-images/android-34/default/x86_64/source.properties"
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
-          mkdir -m700 "$ANDROID_AVD_HOME"
-          avdmanager create avd --package "$image" --name VelumLab --device pixel_6 <<<no
-          # Match the 360 x 640 dp local fixture and reduce software rendering on hosted KVM.
-          display="$ANDROID_AVD_HOME/VelumLab.avd/config.ini"
-          sed -i -E '/^[[:space:]]*hw\.lcd\.(height|width|density)[[:space:]]*=/d' "$display"
-          printf '\nhw.lcd.height=1280\nhw.lcd.width=720\nhw.lcd.density=320\n' >> "$display"
-          for setting in hw.lcd.height=1280 hw.lcd.width=720 hw.lcd.density=320; do
-            grep -Fxq "$setting" "$display"
+      # Only the disposable guest job builds the lab entry point. This job
+      # has no artifact upload, signing step or release credentials.
+      - uses: subosito/flutter-action@v2
+        if: startsWith(matrix.scenario, 'subscription-')
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+      - name: Build a local-only subscription fixture from the same debug engines
+        if: startsWith(matrix.scenario, 'subscription-')
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0'
+          for abi in arm64-v8a x86_64; do
+            dir="app/android/app/src/main/jniLibs/$abi"
+            mkdir -p "$dir"
+            unzip -p dist/velum-android-debug.apk "lib/$abi/libvelum.so" > "$dir/libvelum.so"
           done
-      - name: Verify consent and dual-stack traffic on a fresh isolated emulator
+          cd app
+          flutter config --jdk-dir "$JAVA_HOME"
+          flutter pub get --enforce-lockfile
+          cp ../scripts/tests/android-subscription-lab/main.dart.txt lib/lab_subscription.dart
+          flutter build apk --debug --no-pub --target-platform android-arm64,android-x64 -t lib/lab_subscription.dart
+          mv build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/subscription-lab.apk"
+      - name: Verify each scenario on its own isolated Android 14 guest
         env:
-          VELUM_AVD_SCENARIO: ${{ matrix.scenario }}
-        run: bash scripts/test-android-archive-ci.sh
+          SUITE: ${{ matrix.scenario }}
+        run: |
+          set -euo pipefail
+          case "$SUITE" in
+            subscription-ui) cases=(subscription-retry subscription-card subscription-batch) ;;
+            subscription-network) cases=(subscription-live subscription-geo) ;;
+            wireguard|xhttp|vision|scope) cases=("$SUITE") ;;
+            *) exit 2 ;;
+          esac
+          failed=0
+          for scenario in "${cases[@]}"; do
+            echo "::group::Android 14 / $scenario"
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$scenario"
+            mkdir -m700 "$ANDROID_AVD_HOME"
+            avdmanager create avd --package 'system-images;android-34;default;x86_64' --name VelumLab --device pixel_6 <<<no
+            # Match the 360 x 640 dp fixture with a fresh userdata image.
+            display="$ANDROID_AVD_HOME/VelumLab.avd/config.ini"
+            sed -i -E '/^[[:space:]]*hw\.lcd\.(height|width|density)[[:space:]]*=/d' "$display"
+            printf '\nhw.lcd.height=1280\nhw.lcd.width=720\nhw.lcd.density=320\n' >> "$display"
+            for setting in hw.lcd.height=1280 hw.lcd.width=720 hw.lcd.density=320; do
+              grep -Fxq "$setting" "$display"
+            done
+            if ! VELUM_AVD_SCENARIO="$scenario" bash scripts/test-android-archive-ci.sh; then
+              echo "::error::Failed isolated guest $scenario"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"

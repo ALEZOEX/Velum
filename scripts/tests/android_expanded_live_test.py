@@ -51,7 +51,7 @@ class ExpandedLiveTest(unittest.TestCase):
                             subscriptions=[dict(self.sub, lastUpdated='new')])
 
     def test_guards_before_install_or_peer(self):
-        args = SimpleNamespace(disposable=False)
+        args = SimpleNamespace(disposable=False, hosted=False)
         with patch.dict(lab.PREP, guard=Mock(side_effect=Failure('isolated'))):
             with self.assertRaisesRegex(Failure, 'disposable'):
                 lab.run(args)
@@ -60,6 +60,11 @@ class ExpandedLiveTest(unittest.TestCase):
             with self.assertRaisesRegex(Failure, 'isolated'):
                 lab.run(args)
             lab.PREP['guard'].assert_called_once_with(disposable_local=True)
+            lab.PREP['guard'].reset_mock()
+            args.hosted = True
+            with self.assertRaisesRegex(Failure, 'isolated'):
+                lab.run(args)
+            lab.PREP['guard'].assert_called_once_with(disposable_local=False)
 
     def test_only_one_live_partner_and_exact_reversal(self):
         auto, *rows = json.loads(self.full[1])

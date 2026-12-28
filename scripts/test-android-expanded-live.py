@@ -149,7 +149,7 @@ def exercise(server, short, reordered, peer):
 
 def run(args):
     require(args.disposable, 'Requires --disposable')
-    PREP['guard'](disposable_local=True)
+    PREP['guard'](disposable_local=not args.hosted)
     data, nonce = PEER['fixture'](args.xhttp, full_xray=True)
     peer = PEER['Handoff'](args.xhttp, nonce)
     LAB['sni_count'](peer.sni)
@@ -164,12 +164,13 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--hosted', action='store_true', help='Require the hosted Velum dispatch job')
     for option in ('--apk', '--ndk', '--xhttp'):
         parser.add_argument(option, type=Path, required=True)
     try:
         run(parser.parse_args())
     except (LAB['Failure'], EXPANDED['LAB']['Failure'], ROUTES['LAB']['Failure'],
-            PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure'],
+            PREP['LAB']['Failure'], PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure'],
             GAMES['LAB']['Failure'], GAMES['ROUTES']['LAB']['Failure']) as error:
         parser.exit(1, f'FAIL {error}\n')
     except Exception as error:

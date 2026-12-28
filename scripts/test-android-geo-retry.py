@@ -106,7 +106,7 @@ def wait_failure(hello, anchor):
 
 def run(args):
     require(args.disposable, 'Requires --disposable')
-    PREP['guard'](disposable_local=True)
+    PREP['guard'](disposable_local=not args.hosted)
     site = 'epicgames'
     policy = REVIEW['expected_policy'](site)
     HTTPS['install_lab'](args)
@@ -155,6 +155,7 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--disposable', action='store_true', required=True)
+    parser.add_argument('--hosted', action='store_true', help='Require the hosted Velum dispatch job')
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--catalog', type=Path, required=True)
     try:
