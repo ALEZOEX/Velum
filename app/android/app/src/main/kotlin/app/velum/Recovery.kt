@@ -4,6 +4,7 @@ import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.CharacterCodingException
+import java.util.UUID
 import java.util.concurrent.Executor
 
 /** One non-creating registration per TUN, owned by the service worker. */
@@ -37,15 +38,23 @@ internal enum class NotificationStop {
     END_SESSION, KEEP_STICKY, STOP_IDLE;
 
     companion object {
+        fun idle(state: String, hasPending: Boolean) =
+            !hasPending && (state == "disconnected" || state == "error")
+
+        fun readPolicy(alwaysOn: () -> Boolean?): Boolean? =
+            try { alwaysOn() } catch (_: RuntimeException) { null }
+
         fun decide(
-            state: String, hasPending: Boolean, hasTunnel: Boolean, alwaysOn: () -> Boolean?
+            state: String, hasPending: Boolean, hasTunnel: Boolean,
+            generation: SessionGeneration, uri: String?,
+            alwaysOn: () -> Boolean?
         ): NotificationStop {
+            if (idle(state, hasPending)) return STOP_IDLE
             if (hasPending) return KEEP_STICKY
-            if (state == "disconnected" || state == "error") return STOP_IDLE
             // Android can report false before establish(), including for Always-on.
-            if (!hasTunnel || (state != "running" && state != "reconnecting")) return KEEP_STICKY
-            val enabled = try { alwaysOn() } catch (_: RuntimeException) { null }
-            return if (enabled == false) END_SESSION else KEEP_STICKY
+            if (uri != generation.stopUri() || !hasTunnel) return KEEP_STICKY
+            if (state != "running" && state != "reconnecting") return KEEP_STICKY
+            return if (readPolicy(alwaysOn) == false) END_SESSION else KEEP_STICKY
         }
     }
 }
@@ -55,6 +64,11 @@ internal enum class Recovery {
     HOLD_SCOPE, RETRY_ACCEPTED, KEEP_ACTIVE, STOP;
 
     companion object {
+        // A queued switch may still fail before it replaces an accepted reader.
+        // A disconnect or revoke must invalidate even an accepted one.
+        fun keepReader(id: Long, generation: SessionGeneration, accepted: Boolean, revoked: Boolean) =
+            !revoked && !generation.forgotten(id) && (accepted || generation.current == id)
+
         fun decide(
             scopeInvalid: Boolean, hasTunnel: Boolean, hasEngine: Boolean,
             hasAccepted: Boolean, automatic: Boolean, retryable: Boolean
@@ -72,6 +86,10 @@ internal enum class Recovery {
 
 /** Only the main looper advances the generation. The worker reads it during retries and handoffs. */
 internal class SessionGeneration {
+    // Android may retain a PendingIntent after process death. The sequence alone can repeat.
+    private val process = UUID.randomUUID()
+    fun stopUri(id: Long = current) = "velum://stop/$process/$id"
+
     private var sequence = 0L
     @Volatile private var forgottenThrough = -1L
     @Volatile private var stoppingId = -1L
@@ -106,6 +124,13 @@ internal class SessionGeneration {
     }
 
     val stopping get() = stoppingId == current
+
+    // A queued stop owns teardown and its completion must still publish any storage failure.
+    fun destroyOwner(): Boolean {
+        if (stopping) return false
+        advance()
+        return true
+    }
 
     fun canConnect(id: Long, revoked: Boolean) = !revoked && current == id && !forgotten(id)
 
@@ -159,6 +184,12 @@ internal class ActiveSession<N : Any, S : Any>(
 /** Decisions run on the session worker, against the link it still owns. */
 internal enum class NetworkEvent {
     AVAILABLE, LOST, UPDATED;
+
+    companion object {
+        // A suspended link or captive portal can still match the network
+        // request, so Android need not deliver onLost.
+        fun capabilities(usable: Boolean) = if (usable) UPDATED else LOST
+    }
 
     fun sessionId(observed: Long, reader: Long?, generation: SessionGeneration): Long {
         // A queued manual request supersedes old retries, but a reader it
@@ -242,6 +273,15 @@ internal class SocketRoute<T : Any>(private val permitted: (T) -> Boolean = { tr
             if (!accepted) clear()
         }
     }
+}
+
+// Refreshing an existing notification must not abort a handoff or teardown.
+// The initial startForeground call still has to succeed.
+internal fun updateVpnNotification(post: () -> Unit): Boolean = try {
+    post()
+    true
+} catch (_: RuntimeException) {
+    false
 }
 
 // Network loss and binder revocation can precede delivery without advancing
@@ -411,29 +451,31 @@ internal class SessionRequest(val body: String, uri: String, profileSource: Any?
         // A late write error may still leave the candidate on disk. A
         // transient verification failure after restoring the old request
         // must not cause us to erase it. Retry only the read, never the write.
-        fun matches(expected: String, unreadable: Boolean): Boolean = try {
+        fun matches(expected: String): Boolean? = try {
             disk.read() == expected
         } catch (_: IOException) {
-            try { disk.read() == expected } catch (_: Exception) { unreadable }
+            try { disk.read() == expected } catch (_: Exception) { null }
         } catch (_: Exception) {
-            unreadable
+            null
         }
         // An atomic save can silently leave the original in place. Never
         // overwrite an intervening clear or a different request.
-        val candidate = matches(body, unreadable = written)
+        val candidate = matches(body)
         if (forget()) {
             disk.clear()
             return
         }
-        if (!candidate) return
+        if (candidate == false) return
         if (before != null) {
             try {
                 disk.save(before)
             } catch (_: Exception) {
                 // The write may have taken effect. Verify before deleting anything.
             }
-            val restored = matches(before, unreadable = false)
-            if (restored && !forget()) return
+            // If save threw and neither read could confirm replacement, the
+            // original may still be intact. Never erase it on that evidence.
+            val keep = if (!written && candidate == null) matches(body) != true else matches(before) == true
+            if (keep && !forget()) return
         }
         disk.clear()
     }

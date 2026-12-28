@@ -5,6 +5,7 @@ fun main() {
     restoreReadStatus()
     profileSource()
     lostNetworkAndReturn()
+    unusableSelectedNetwork()
     availableBeforeLinkReady()
     queuedLossDuringProfileChange()
     failedSwitchKeepsReader()
@@ -258,6 +259,8 @@ private fun lostNetworkAndReturn() {
     var engine = true
     val detach = {
         check(engine)
+        // A failed notification refresh must not abort reader teardown or the next retry.
+        check(!updateVpnNotification { throw IllegalStateException("notification service unavailable") })
         engine = false
     }
     check(retry.reserve(1, 0, 60_000) == 60_000L)
@@ -281,6 +284,25 @@ private fun lostNetworkAndReturn() {
     }
     // Duplicate loss of the detached link must not stop another engine.
     check(NetworkEvent.LOST.retrySeconds(false, true, detach) == null)
+}
+
+private fun unusableSelectedNetwork() {
+    val generation = SessionGeneration()
+    val reader = generation.advance()
+    val session = Snapshot("running")
+    val queue = ArrayDeque<Runnable>()
+    val event = NetworkEvent.capabilities(usable = false)
+    var detached = false
+    event.enqueue({ queue.addLast(it) }, session.proof) {
+        check(event.retrySeconds(true, false) { detached = true } == 0L)
+    }
+    check(!detached && session.visible.state == "reconnecting")
+    check(!session.proof.permitsDial(generation, reader, false))
+    queue.removeFirst().run()
+    check(detached)
+    check(NetworkEvent.capabilities(usable = true).retrySeconds(true, false) {
+        error("Usable link was detached")
+    } == 2L)
 }
 
 private fun availableBeforeLinkReady() {

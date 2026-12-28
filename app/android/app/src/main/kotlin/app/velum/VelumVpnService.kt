@@ -17,6 +17,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.TrafficStats
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -343,9 +344,14 @@ class VelumVpnService : VpnService() {
 
         fun disconnect(context: Context, reply: MethodChannel.Result) {
             val service = owner
-            if (service != null && Build.VERSION.SDK_INT >= 29 && service.isAlwaysOn) {
-                reply.error("vpn_error", "Сначала отключите постоянный VPN в настройках Android.", null)
-                return
+            if (service != null && Build.VERSION.SDK_INT >= 29) {
+                val restricted = NotificationStop.readPolicy { service.isAlwaysOn || service.isLockdownEnabled }
+                if (restricted != false) {
+                    val message = if (restricted == true) "Сначала отключите постоянный VPN в настройках Android."
+                        else "Не удалось проверить настройки постоянного VPN в Android."
+                    reply.error("vpn_error", message, null)
+                    return
+                }
             }
             pending?.reply?.error("vpn_error", "Подключение отменено.", null)
             pending = null
@@ -458,7 +464,7 @@ class VelumVpnService : VpnService() {
         override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) =
             changed(network, NetworkEvent.UPDATED)
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
-            changed(network, NetworkEvent.UPDATED)
+            changed(network, NetworkEvent.capabilities(caps.usableUplink()))
 
         private fun changed(network: Network, event: NetworkEvent) {
             val observedId = generation.current
@@ -474,9 +480,12 @@ class VelumVpnService : VpnService() {
                 // While a manual replacement is queued, a lost reader still
                 // needs detaching. Only the new command may start its retry.
                 val canRetry = retry.pending(id)
-                val delay = event.retrySeconds(active?.network == network, snapshot.state == "reconnecting") {
+                // A recovered Network may already have a new reader under
+                // the same generation by the time the worker sees the loss.
+                val selected = active?.network == network && active?.snapshot?.proof === proof
+                val delay = event.retrySeconds(selected, snapshot.state == "reconnecting") {
                     snapshot = Snapshot("reconnecting", identity = accepted.identity)
-                    notifyState("Повторное подключение")
+                    if (canRetry) notifyState("Повторное подключение", id)
                     stopEngine()
                 } ?: return@enqueue
                 if (canRetry) schedule(id, delay)
@@ -511,20 +520,22 @@ class VelumVpnService : VpnService() {
         }
     }
 
-    private fun notificationStop(hasPending: Boolean) =
-        NotificationStop.decide(visibleSession().state, hasPending, tunnel != null) {
-            if (Build.VERSION.SDK_INT >= 29) isAlwaysOn else null
+    private fun notificationStop(uri: String?) =
+        NotificationStop.decide(visibleSession().state, pending != null, tunnel != null, generation, uri) {
+            if (Build.VERSION.SDK_INT >= 29) isAlwaysOn || isLockdownEnabled else null
         }
 
-    private fun notification(message: String): Notification {
+    private fun notification(message: String, id: Long?): Notification {
+        val uri = id?.let { generation.stopUri(it) }
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
         return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_velum)
             .setContentTitle("Velum").setContentText(message).setOngoing(true)
             .setContentIntent(open).apply {
-                if (notificationStop(hasPending = false) == NotificationStop.END_SESSION) {
+                if (uri != null && notificationStop(uri) == NotificationStop.END_SESSION) {
                     val stop = PendingIntent.getService(this@VelumVpnService, 1,
-                        Intent(this@VelumVpnService, VelumVpnService::class.java).setAction(STOP), flags)
+                        Intent(this@VelumVpnService, VelumVpnService::class.java)
+                            .setAction(STOP).setData(Uri.parse(uri)), PendingIntent.FLAG_IMMUTABLE)
                     addAction(Notification.Action.Builder(null, "Отключить", stop).build())
                 }
             }.build()
@@ -535,7 +546,7 @@ class VelumVpnService : VpnService() {
         if (intent?.action == STOP) {
             // Recheck on delivery. A rejected STOP must not change Android's
             // restart policy, and a cold stale STOP must not clear LastSession.
-            when (notificationStop(hasPending = pending != null)) {
+            when (notificationStop(intent.dataString)) {
                 NotificationStop.KEEP_STICKY -> return START_STICKY
                 NotificationStop.STOP_IDLE -> stopSelfResult(startId)
                 NotificationStop.END_SESSION -> finishSession(this, null, false)
@@ -548,15 +559,14 @@ class VelumVpnService : VpnService() {
             // Destruction can invalidate a dispatched command before delivery.
             if (next == null || !canConnect(next.generation)) {
                 next?.reply?.error("vpn_error", "Подключение отменено.", null)
-                if (pending == null && (snapshot.state == "disconnected" || snapshot.state == "error")) {
-                    stopSelfResult(startId)
-                }
+                if (!NotificationStop.idle(visibleSession().state, pending != null)) return START_STICKY
+                stopSelfResult(startId)
                 return START_NOT_STICKY
             }
             next
         } else null
         try {
-            startForeground(ID, notification("Подготовка VPN"))
+            startForeground(ID, notification("Подготовка VPN", id = null))
         } catch (_: Exception) {
             val message = "Не удалось запустить службу VPN с уведомлением."
             record(message, true)
@@ -573,7 +583,8 @@ class VelumVpnService : VpnService() {
         // existing session. Only the first restore should read the saved file.
         val state = visibleSession().state
         if (command == null && (pending != null || state !in setOf("disconnected", "error"))) {
-            notifyState(if (state == "running") "Туннель активен" else "Подготовка VPN")
+            notifyState(if (state == "running") "Туннель активен" else "Подготовка VPN",
+                active?.generation ?: generation.current)
             return START_STICKY
         }
         checks.cancel()
@@ -759,7 +770,8 @@ class VelumVpnService : VpnService() {
                 route, current = { canConnect(id) },
                 verifyLink = {
                     message = "Сеть изменилась во время подключения."
-                    check(!proof.lost && connectivity.getLinkProperties(network)?.interfaceName == name &&
+                    check(!proof.lost && connectivity.getNetworkCapabilities(network)?.usableUplink() == true &&
+                        connectivity.getLinkProperties(network)?.interfaceName == name &&
                         NetworkInterface.getByName(name)?.index == index)
                     message = "Не удалось запустить VPN."
                 },
@@ -792,7 +804,7 @@ class VelumVpnService : VpnService() {
             retry.resetBackoff()
             snapshot = state
             record("VPN-интерфейс запущен")
-            notifyState("Туннель активен")
+            notifyState("Туннель активен", id)
             schedule(id, 60)
             accepted = true
         } catch (_: Exception) {
@@ -810,20 +822,20 @@ class VelumVpnService : VpnService() {
                     desired = null
                     stopEngine()
                     snapshot = Snapshot("reconnecting", message, scopeInvalid = true)
-                    notifyState("Туннель приостановлен. Проверьте список приложений.")
+                    notifyState("Туннель приостановлен. Проверьте список приложений.", id)
                 }
                 Recovery.RETRY_ACCEPTED -> {
                     // Keep the original FD as a sink while the last accepted request
                     // is retried. Never let a failed candidate become the next retry.
                     snapshot = Snapshot("reconnecting", message, desired?.identity)
-                    notifyState("Повторное подключение")
+                    notifyState("Повторное подключение", id)
                     schedule(id, retry.nextSeconds())
                 }
                 Recovery.KEEP_ACTIVE -> {
                     val retained = checkNotNull(active).retainedBy(id)
                     active = retained
                     snapshot = retained.snapshot
-                    notifyState("Предыдущий туннель активен")
+                    notifyState("Предыдущий туннель активен", id)
                     schedule(id, 60)
                 }
                 Recovery.STOP -> {
@@ -835,9 +847,9 @@ class VelumVpnService : VpnService() {
             }
         } finally {
             if (VpnEngine.loaded) VpnEngine.close(false)
-            // The newer command owns teardown. Keep the TUN until that command
-            // runs, even if cancellation raced the native handoff.
-            if (replaced && !canConnect(id)) stopEngine()
+            if (replaced && (owner !== this || !Recovery.keepReader(id, generation, accepted, revokePending))) {
+                stopEngine()
+            }
             if (reply != null) {
                 main.post(connectReply(accepted, message, current = { canConnect(id) },
                     snapshot = { visibleSession() }, status = { encodeStatus(it) }, success = reply::success,
@@ -846,12 +858,12 @@ class VelumVpnService : VpnService() {
         }
     }
 
-    private fun notifyState(message: String) {
-        try {
-            getSystemService(NotificationManager::class.java).notify(ID, notification(message))
-        } catch (_: SecurityException) {
-            record("Android ограничил показ уведомлений.", true)
+    private fun notifyState(message: String, id: Long) {
+        if (!canConnect(id)) return
+        val posted = updateVpnNotification {
+            getSystemService(NotificationManager::class.java).notify(ID, notification(message, id))
         }
+        if (!posted) record("Не удалось обновить уведомление VPN.", true)
     }
 
     private fun stopEngine(retainTunnel: Boolean = true) {
@@ -885,13 +897,15 @@ class VelumVpnService : VpnService() {
         // Android can notify us off the main thread just before onDestroy.
         revokePending = true
         if (owner === this) checks.cancel()
-        main.post {
-            if (owner !== this) return@post
-            pending?.reply?.error("permission_denied", "Разрешение VPN отозвано.", null)
-            pending = null
-            finishSession(this, null, true)
-            revokePending = false
-        }
+        main.post { finishRevoke() }
+    }
+
+    private fun finishRevoke() {
+        if (owner !== this || !revokePending) return
+        pending?.reply?.error("permission_denied", "Разрешение VPN отозвано.", null)
+        pending = null
+        finishSession(this, null, true)
+        revokePending = false
     }
 
     override fun onDestroy() {
@@ -899,8 +913,13 @@ class VelumVpnService : VpnService() {
         if (registered) connectivity.unregisterNetworkCallback(observer)
         if (owner === this) {
             checks.cancel()
+            finishRevoke()
             owner = null
-            generation.advance()
+            if (!generation.destroyOwner()) {
+                // finishSession has already queued release on the same worker.
+                super.onDestroy()
+                return
+            }
             if (snapshot.state != "error") snapshot = Snapshot()
         }
         worker.execute {

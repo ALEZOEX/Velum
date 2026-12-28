@@ -24,6 +24,7 @@ fun main() {
     failedReplacement()
     sameUriReplacement()
     transientRollbackReadFailure()
+    uncertainWriteFailure()
     retryAfterFailedRollback()
     interveningClear()
     val empty = MemorySession(null)
@@ -32,6 +33,7 @@ fun main() {
     check(candidate.persist(empty) { true })
     check(empty.value == candidate.body)
     revokeDuringSave()
+    switchAfterCommit()
     disconnectBeforeNewStart()
     failedClearStillReleasesAndReplies()
     overlappingStops()
@@ -174,6 +176,22 @@ private fun revokeDuringSave() {
     check(disk.value == null && disk.saves == 1)
 }
 
+private fun switchAfterCommit() {
+    val generation = SessionGeneration()
+    val disk = MemorySession(accepted.body)
+    val id = generation.advance()
+    val committed = candidate.persist(disk) { generation.canConnect(id, false) }
+    // A second switch arrives after publication but before the worker exits.
+    generation.advance()
+    val running = Recovery.keepReader(id, generation, committed, revoked = false)
+    check(Recovery.decide(false, true, running, true, false, false) == Recovery.KEEP_ACTIVE)
+    check(!Recovery.keepReader(id, generation, accepted = false, revoked = false))
+    check(!Recovery.keepReader(id, generation, committed, revoked = true))
+    generation.forget(Executor { it.run() }, { disk }) { _, cleared -> check(cleared) }
+    generation.advance()
+    check(!Recovery.keepReader(id, generation, committed, revoked = false))
+}
+
 private fun disconnectBeforeNewStart() {
     val pending = ArrayDeque<Runnable>()
     val worker = Executor { pending.addLast(it) }
@@ -304,4 +322,37 @@ private fun transientRollbackReadFailure() {
         else check(!result.getOrThrow())
         check(disk.read() == accepted.body && disk.clears == 0)
     }
+}
+
+private fun uncertainWriteFailure() {
+    for (lateFailure in listOf(false, true)) {
+        val disk = MemorySession(accepted.body)
+        disk.write = {
+            if (lateFailure) disk.value = it
+            disk.beforeRead = { throw IOException() }
+            throw IOException()
+        }
+        check(runCatching { candidate.persist(disk) { true } }.exceptionOrNull() is IOException)
+        disk.beforeRead = {}
+        check(disk.read() == accepted.body && disk.clears == 0)
+    }
+    // If reads recover and rollback left the rejected request, discard it.
+    val retained = MemorySession(accepted.body)
+    retained.write = {
+        if (it == candidate.body) {
+            retained.value = it
+            retained.beforeRead = { throw IOException() }
+        } else retained.beforeRead = {}
+        throw IOException()
+    }
+    check(runCatching { candidate.persist(retained) { true } }.exceptionOrNull() is IOException)
+    check(retained.value == null)
+    val empty = MemorySession(null)
+    empty.write = {
+        empty.value = it
+        empty.beforeRead = { throw IOException() }
+        throw IOException()
+    }
+    check(runCatching { candidate.persist(empty) { true } }.exceptionOrNull() is IOException)
+    check(empty.value == null)
 }
