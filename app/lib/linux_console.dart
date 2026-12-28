@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-typedef _Launch = Future<Process> Function(String, List<String>);
-
 /// Owns one bundled daemon. Only its private stdin pipe controls shutdown.
 class LinuxConsole {
   LinuxConsole()
@@ -13,21 +11,16 @@ class LinuxConsole {
       );
 
   LinuxConsole.forTesting({
-    required String executable,
-    required _Launch launch,
-    bool isLinux = true,
+    required this._executable,
+    required this._launch,
+    this._isLinux = true,
     Future<int> Function(String)? mode,
-    Duration startupTimeout = const Duration(seconds: 10),
-    Duration stopTimeout = const Duration(seconds: 8),
-  }) : _executable = executable,
-       _launch = launch,
-       _isLinux = isLinux,
-       _mode = mode ?? _fileMode,
-       _startupTimeout = startupTimeout,
-       _stopTimeout = stopTimeout;
+    this._startupTimeout = const Duration(seconds: 10),
+    this._stopTimeout = const Duration(seconds: 8),
+  }) : _mode = mode ?? _fileMode;
 
   final String _executable;
-  final _Launch _launch;
+  final Future<Process> Function(String, List<String>) _launch;
   final bool _isLinux;
   final Future<int> Function(String) _mode;
   final Duration _startupTimeout;

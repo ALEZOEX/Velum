@@ -142,9 +142,8 @@ class VelumClient extends ChangeNotifier {
     this.daemonRequest,
     this.proxyListenerProbe,
     LinuxServiceController? linuxServiceController,
-    LinuxConsole? linuxConsole,
+    this._linuxConsole,
   }) : androidVpn = false,
-       _linuxConsole = linuxConsole,
        _pickWireGuard = null,
        directory =
            directory ??
