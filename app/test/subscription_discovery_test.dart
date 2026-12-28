@@ -220,6 +220,39 @@ void _discoveryTests({required bool android}) {
     );
   }
 
+  test('a missing VLESS encryption uses the same default as Xray', () async {
+    final omitted = plain.replaceAll('encryption=none&', '');
+    expect(omitted, isNot(plain));
+    original = base64.encode(utf8.encode(omitted));
+    hasTitle = false;
+    await add();
+    expect(client.profiles, hasLength(4));
+    await client.select(2);
+    await client.toggleFavorite(2);
+    final saved = client.profiles[2];
+    expect(saved.uri, isNot(contains('encryption=')));
+    hasTitle = true;
+    await update();
+    expect(calls, ['compact', 'compact', 'full']);
+    expect(client.profiles, hasLength(193));
+    final selected = client.profiles[client.selected];
+    expect(selected.favorite, isTrue);
+    expect(selected.name, saved.name);
+    expect(selected.sni, saved.sni);
+    expect(selected.uri, contains('encryption=none'));
+    expect(selected.providerDigest, isNot(saved.providerDigest));
+  });
+
+  test('a repeated VLESS encryption cannot match a single default', () async {
+    final repeated = plain.replaceFirst('encryption=none', 'encryption=none&encryption=none');
+    expect(repeated, isNot(plain));
+    original = base64.encode(utf8.encode(repeated));
+    await add();
+    expect(calls, ['compact', 'full']);
+    expect(client.profiles, hasLength(4));
+    expect(client.subscriptions.single.fullXray, isFalse);
+  });
+
   test('an opt-out survives manual refresh', () async {
     await add(xray: false);
     await update();

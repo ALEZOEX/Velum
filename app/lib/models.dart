@@ -8,7 +8,10 @@ import 'source_app_policy.dart';
 /// URI escaping and field order may change between link and JSON feeds.
 /// Preserve every unique value and the provider label, and keep an exact
 /// byte identity instead if the query could have multiple interpretations.
-(String, String)? vlessSubscriptionIdentity(String raw) {
+(String, String)? vlessSubscriptionIdentity(
+  String raw, {
+  bool compareXrayDefaults = false,
+}) {
   if (!raw.startsWith('vless://')) return null;
   try {
     final uri = Uri.parse(raw);
@@ -19,7 +22,14 @@ import 'source_app_policy.dart';
         fields.entries.any((e) => e.key.isEmpty || e.value.length != 1)) {
       return null;
     }
-    final names = fields.keys.toList()..sort();
+    // Both clients use the same Go parser. Xray JSON materializes a missing
+    // VLESS encryption as "none". Compare that one default for discovery
+    // only, without changing saved identities or the raw connection URI.
+    final names = fields.keys.toList();
+    if (compareXrayDefaults && fields['encryption']?.single == 'none') {
+      names.remove('encryption');
+    }
+    names.sort();
     final key = jsonEncode([
       raw.split('?').first,
       for (final name in names) [name, fields[name]!.single],

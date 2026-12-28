@@ -85,7 +85,10 @@ String? skippedXrayMessage(
 Map<String, Map<String, Profile>?> _aliases(Iterable<Profile> rows) {
   final groups = <String, Map<String, Profile>?>{};
   for (final p in rows) {
-    final identity = vlessSubscriptionIdentity(p.providerUri);
+    final identity = vlessSubscriptionIdentity(
+      p.providerUri,
+      compareXrayDefaults: true,
+    );
     if (identity == null) continue;
     final (key, label) = identity;
     final group = groups.putIfAbsent(key, () => {});
