@@ -35,7 +35,7 @@ void main() {
   late String app;
   late String digest;
   late bool guard;
-  bool? lease;
+  Object? lease;
   late bool pending;
   late bool running;
   void Function()? beforeStatus;
@@ -60,7 +60,7 @@ void main() {
     connects.clear();
     beforeStatus = null;
     guard = true;
-    lease = true;
+    lease = 2;
     pending = false;
     running = false;
     digest = '';
@@ -88,7 +88,8 @@ void main() {
                 'profileSourceSupported': true,
                 'connectionPending': pending,
                 'processRouteGuard': guard,
-                'linuxTunUdpLease': ?lease,
+                'linuxTunUdpLease': true,
+                'linuxTunUdpLeaseVersion': ?lease,
                 'activeRuleDigest': running ? digest : '',
                 if (running) ...{
                   'activeProfile': _server.fingerprint,
@@ -146,6 +147,10 @@ void main() {
         connects.single['requireLinuxTunUdpLease'],
         Platform.isLinux ? true : null,
       );
+      expect(
+        connects.single['requireLinuxTunUdpLeaseVersion'],
+        Platform.isLinux ? 2 : null,
+      );
       expect(connects.single, isNot(contains('requireProcessRouteGuard')));
       expect(connects.single['exclusions'], isEmpty);
       expect(client.activeProfileMismatch, isFalse);
@@ -173,6 +178,10 @@ void main() {
     expect(
       connects.single['requireLinuxTunUdpLease'],
       Platform.isLinux ? true : null,
+    );
+    expect(
+      connects.single['requireLinuxTunUdpLeaseVersion'],
+      Platform.isLinux ? 2 : null,
     );
     expect(connects.single['settings']['rules'], expected);
     expect(connects.single['exclusions'], isEmpty);
@@ -236,7 +245,7 @@ void main() {
             ),
           );
           expect(getSource().sourceApps.mode, SourceAppMode.provider);
-          lease = true;
+          lease = 2;
           await client.refresh();
           await client.setSourceApps(getSource(), choice(mode));
           lease = false;

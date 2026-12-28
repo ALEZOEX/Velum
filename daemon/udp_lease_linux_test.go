@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime/debug"
+	"strings"
 	"testing"
 )
 
@@ -12,12 +13,13 @@ func TestLinuxTunUDPLeaseStatus(t *testing.T) {
 	const core = "github.com/sagernet/sing-box/cmd/sing-box"
 	const sing = "github.com/sagernet/sing"
 	const version = "v0.7.13"
-	local := &debug.Module{Path: "./velum-sing", Version: "(devel)"}
+	local := &debug.Module{Path: "./velum-sing-udp2", Version: "(devel)"}
 	for _, tc := range []struct {
 		name, path, dep, version string
 		replace                  *debug.Module
 		tun, want                bool
 	}{
+		{"legacy", core, sing, version, &debug.Module{Path: "./velum-sing", Version: "(devel)"}, true, false},
 		{"patched", core, sing, version, local, true, true},
 		{"proxy only", core, sing, version, local, false, false},
 		{"stock", core, sing, version, nil, true, false},
@@ -25,7 +27,7 @@ func TestLinuxTunUDPLeaseStatus(t *testing.T) {
 		{"wrong dependency", core, sing + "-tun", version, local, true, false},
 		{"wrong version", core, sing, "v0.7.12", local, true, false},
 		{"wrong fork", core, sing, version, &debug.Module{Path: "./other", Version: "(devel)"}, true, false},
-		{"wrong replacement version", core, sing, version, &debug.Module{Path: "./velum-sing", Version: version}, true, false},
+		{"wrong replacement version", core, sing, version, &debug.Module{Path: "./velum-sing-udp2", Version: version}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			info := &debug.BuildInfo{Path: tc.path, Deps: []*debug.Module{{Path: tc.dep, Version: tc.version, Replace: tc.replace}}}
@@ -35,10 +37,15 @@ func TestLinuxTunUDPLeaseStatus(t *testing.T) {
 			w := httptest.NewRecorder()
 			s.handler(w, r)
 			var view map[string]any
-			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil || view["linuxTunUdpLease"] != tc.want {
+			wantVersion := float64(0)
+			if tc.want {
+				wantVersion = 2
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil || view["linuxTunUdpLease"] != tc.want || view["linuxTunUdpLeaseVersion"] != wantVersion {
 				t.Fatalf("status %d lease %v, want %v", w.Code, view["linuxTunUdpLease"], tc.want)
 			}
 			req := selectedRequest()
+			req.RequireLinuxTunUDPLeaseVersion = 2
 			req.RequireLinuxTunUDPLease = true
 			if err := s.validateProcessRouteGuard(req); (err == nil) != tc.want {
 				t.Fatalf("admission error %v, want supported=%v", err, tc.want)
@@ -94,5 +101,29 @@ func TestLinuxTunUDPLeaseJSON(t *testing.T) {
 	var req ConnectRequest
 	if err := json.Unmarshal([]byte(`{"requireLinuxTunUdpLease":true}`), &req); err != nil || !req.RequireLinuxTunUDPLease {
 		t.Fatal("missing requirement", err)
+	}
+}
+
+func TestLinuxTunUDPLeaseVersionJSON(t *testing.T) {
+	for _, raw := range []string{"null", "true", "0", "1", "3", "2.0", `"2"`, `2,"requireLinuxTunUdpLeaseVersion":2`} {
+		var req ConnectRequest
+		if json.Unmarshal([]byte(`{"requireLinuxTunUdpLeaseVersion":`+raw+"}"), &req) == nil {
+			t.Fatalf("accepted version %s", raw)
+		}
+	}
+	const body = `{"requireLinuxTunUdpLease":true,"requireLinuxTunUdpLeaseVersion":2}`
+	decode := func(target any) error {
+		r := httptest.NewRequest(http.MethodPost, "/v1/connect", strings.NewReader(body))
+		return decodeBody(httptest.NewRecorder(), r, target)
+	}
+	var legacy struct {
+		RequireLinuxTunUDPLease processGuardRequirement `json:"requireLinuxTunUdpLease"`
+	}
+	if decode(&legacy) == nil {
+		t.Fatal("strict legacy decoder accepted v2")
+	}
+	var req ConnectRequest
+	if decode(&req) != nil || !req.RequireLinuxTunUDPLease || req.RequireLinuxTunUDPLeaseVersion != 2 {
+		t.Fatal("v2 requirement lost")
 	}
 }

@@ -1002,21 +1002,26 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         assert json.loads(http) == proof, (executable, host, http, proof)
         assert udp == datagram + expected, (executable, udp, expected)
 
+    def supports_lease(status):
+        version = status.get('linuxTunUdpLeaseVersion')
+        return type(version) is int and version == 2
+
     def switch(*rows, selected=False):
         rules = [{'type': t, 'value': v, 'action': a} for t, v, a in rows]
         request = {'uri': xhttp, 'profileSource': '0123456789abcdef',
                    'settings': {'routeMode': 'rules', 'rules': rules}}
         if any(rule['type'] == 'process' for rule in rules):
             capabilities = api('status')
-            assert capabilities.get('linuxTunUdpLease') is True, 'Missing Linux UDP owner checks'
+            assert supports_lease(capabilities), 'Missing Linux UDP owner checks'
             request['requireLinuxTunUdpLease'] = True
+            request['requireLinuxTunUdpLeaseVersion'] = 2
         if selected:
             assert capabilities['processRouteGuard'] is True and capabilities['profileSourceSupported'] is True
             request.update(requireProcessRouteGuard=True, exclusions=[])
             request['settings']['mode'] = 'tun'
         reply = api('connect', request)
         if request.get('requireLinuxTunUdpLease'):
-            assert reply.get('linuxTunUdpLease') is True, 'Lost Linux UDP owner checks'
+            assert supports_lease(reply), 'Lost Linux UDP owner checks'
         verify_active_rules(api, reply, request, engine='sing-box+xray')
         check_tun_routes(target, direct)
         return request, reply

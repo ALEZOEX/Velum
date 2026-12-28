@@ -110,7 +110,9 @@ func TestSelectedRequestRejectedBeforeControl(t *testing.T) {
 				}
 				want = "Обновите службу Velum и ядро sing-box"
 				req.RequireLinuxTunUDPLease = processGuardRequirement(!tc.legacy)
-				if tc.legacy {
+				if !tc.legacy {
+					req.RequireLinuxTunUDPLeaseVersion = 2
+				} else {
 					req.RequireProcessRouteGuard = false
 					req.Settings.Mode = ""
 				}
