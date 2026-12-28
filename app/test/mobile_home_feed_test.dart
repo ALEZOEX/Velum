@@ -71,10 +71,14 @@ class _Client extends VelumClient {
 // The list becomes visible underneath the import result on compact Android
 // devices. Exercise the real home scaffold, including its bottom navigation.
 class _AddingClient extends _Client {
-  _AddingClient(this.partial) : super(first: 0);
+  _AddingClient(this.partial, {this.secondSource = false})
+    : super(first: secondSource ? 2 : 0);
   final bool partial;
+  final bool secondSource;
   @override
-  String discoveryMessage(Subscription source) => partial
+  String? discoveryMessage(Subscription source) => secondSource
+      ? null
+      : partial
       ? 'Список Xray не принят. Подписка вернула HTTP 503.'
       : 'Найден и сохранён расширенный список Xray.';
 
@@ -87,7 +91,7 @@ class _AddingClient extends _Client {
     bool resetSourceFormat = false,
   }) async {
     final id = 'sub-${stableId(text)}';
-    final count = partial ? 4 : 193;
+    final count = secondSource ? 2 : (partial ? 4 : 193);
     lastImportSummary = 'Импортировано $count из $count. Пропущено дублей 0.';
     for (var i = 0; i < count; i++) {
       profiles.add(
@@ -100,7 +104,7 @@ class _AddingClient extends _Client {
     subscriptions.add(
       Subscription(
         id: id,
-        title: 'VelumLab',
+        title: secondSource ? 'Север' : 'VelumLab',
         url: text,
         fullXray: !partial,
         lastUpdated: DateTime.utc(2026, 1, 1),
@@ -109,7 +113,7 @@ class _AddingClient extends _Client {
             : SubscriptionFormat.xray,
         importSummary: lastImportSummary,
         autoTransports: {
-          if (!partial)
+          if (!partial && !secondSource)
             for (final p in profiles.take(191))
               subscriptionTransportDigest(p.providerUri),
         },
@@ -172,6 +176,53 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets('Home opens the second imported source above navigation', (
+    t,
+  ) async {
+    final client = _AddingClient(false, secondSource: true);
+    final active = client.profiles.first;
+    await mount(t, client, size: const Size(360, 640));
+    t.view.padding = const FakeViewPadding(top: 24, bottom: 48);
+    await t.pumpAndSettle();
+    await tap(t, find.byTooltip('Добавить сервер или подписку'));
+    await t.enterText(
+      find.byKey(const ValueKey('arena-import-input')),
+      'https://feed.invalid/list2',
+    );
+    await t.pumpAndSettle();
+    final add = find.text('Добавить провайдера');
+    await t.ensureVisible(add);
+    await t.pumpAndSettle();
+    await t.tap(add);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 40));
+    // The protected import route is still on top during the reverse
+    // animation. Its modal barrier cannot expose the result to TalkBack.
+    expect(find.byType(SnackBar), findsNothing);
+    await t.pumpAndSettle();
+    final open = find.text('Открыть серверы подписки');
+    expect(open.hitTestable(), findsOneWidget);
+    expect(find.bySemanticsLabel('Открыть серверы подписки'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.text('№2 Север'),
+      ),
+      findsOneWidget,
+    );
+    expect(selected.hitTestable(), findsOneWidget);
+    expect(
+      t.getRect(selected).bottom,
+      lessThanOrEqualTo(t.getRect(find.byType(SnackBar)).top),
+    );
+    await t.tap(open);
+    await t.pumpAndSettle();
+    expect(find.text('Node0'), findsOneWidget);
+    expect(find.text(active.name), findsNothing);
+    expect(client.profiles[client.selected], same(active));
+    expect(t.takeException(), isNull);
+  });
+
   for (final partial in [true, false]) {
     testWidgets(
       'Android import shows ${partial ? "a retry" : "the server picker"} above navigation',
@@ -187,7 +238,7 @@ void main() {
         );
         await t.pumpAndSettle();
         await tap(t, find.text('Добавить провайдера'));
-        final message = client.discoveryMessage(client.subscriptions.single);
+        final message = client.discoveryMessage(client.subscriptions.single)!;
         expect(find.textContaining(message), findsOneWidget);
         expect(
           find.bySemanticsLabel(RegExp(RegExp.escape(message))),
