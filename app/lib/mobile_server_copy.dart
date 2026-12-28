@@ -21,91 +21,96 @@ Future<void> showMobileServerCopy(
 
   final copy = await showDialog<Profile>(
     context: context,
-    builder: (context) => _CopyDialog((context, update, visible) {
-      void confirm() {
-        if (!visible()) return;
-        try {
-          final profile = draft.build(address: address, port: port, sni: sni);
-          final identity = profileIdentity(profile.uri);
-          if (client.profiles.any(
-            (p) =>
-                p.subscriptionId == null && profileIdentity(p.uri) == identity,
-          )) {
-            update(() => error = 'Такой сервер уже есть в личных профилях.');
-            return;
+    builder: (context) => _CopyDialog(
+      form: (context, update, visible) {
+        void confirm() {
+          if (!visible()) return;
+          try {
+            final profile = draft.build(address: address, port: port, sni: sni);
+            final identity = profileIdentity(profile.uri);
+            if (client.profiles.any(
+              (p) =>
+                  p.subscriptionId == null &&
+                  profileIdentity(p.uri) == identity,
+            )) {
+              update(() => error = 'Такой сервер уже есть в личных профилях.');
+              return;
+            }
+            Navigator.pop(context, profile);
+          } on FormatException catch (e) {
+            update(() => error = e.message);
           }
-          Navigator.pop(context, profile);
-        } on FormatException catch (e) {
-          update(() => error = e.message);
         }
-      }
 
-      return AlertDialog(
-        insetPadding: const EdgeInsets.all(16),
-        scrollable: true,
-        title: const Text('Личная копия'),
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              mobileTransport(source),
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Копия сохранится отдельно и не будет обновляться вместе с подпиской. Текущее подключение не изменится.',
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              initialValue: address,
-              autocorrect: false,
-              enableSuggestions: false,
-              keyboardType: TextInputType.url,
-              textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(labelText: 'Адрес сервера'),
-              onChanged: (value) => address = value,
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              initialValue: port,
-              keyboardType: TextInputType.number,
-              textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(labelText: 'Порт'),
-              onChanged: (value) => port = value,
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              initialValue: sni,
-              autocorrect: false,
-              enableSuggestions: false,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(labelText: 'SNI'),
-              onChanged: (value) => sni = value,
-            ),
-            if (error != null) ...[
-              const SizedBox(height: 12),
-              Semantics(
-                liveRegion: true,
-                child: Text(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
+        return AlertDialog(
+          insetPadding: const EdgeInsets.all(16),
+          scrollable: true,
+          title: const Text('Личная копия'),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                mobileTransport(source),
+                style: Theme.of(context).textTheme.labelLarge,
               ),
+              const SizedBox(height: 8),
+              const Text(
+                'Копия сохранится отдельно и не будет обновляться вместе с подпиской. Текущее подключение не изменится.',
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                initialValue: address,
+                autocorrect: false,
+                enableSuggestions: false,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(labelText: 'Адрес сервера'),
+                onChanged: (value) => address = value,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: port,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(labelText: 'Порт'),
+                onChanged: (value) => port = value,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: sni,
+                autocorrect: false,
+                enableSuggestions: false,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(labelText: 'SNI'),
+                onChanged: (value) => sni = value,
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 12),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              ],
             ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: confirm,
+              child: const Text('Сохранить копию'),
+            ),
           ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: confirm,
-            child: const Text('Сохранить копию'),
-          ),
-        ],
-      );
-    }),
+        );
+      },
+    ),
   );
   if (copy == null || !context.mounted) return;
   final index = client.indexOf(source);
@@ -127,7 +132,7 @@ Future<void> showMobileServerCopy(
 }
 
 class _CopyDialog extends StatefulWidget {
-  const _CopyDialog(this.form);
+  const _CopyDialog({required this.form});
 
   final Widget Function(BuildContext, StateSetter, bool Function()) form;
 
@@ -137,7 +142,7 @@ class _CopyDialog extends StatefulWidget {
 
 class _CopyDialogState extends State<_CopyDialog> {
   late final AppLifecycleListener lifecycle;
-  bool hidden = false;
+  late bool hidden;
   int revision = 0;
 
   @override
@@ -173,6 +178,7 @@ class _CopyDialogState extends State<_CopyDialog> {
 
   @override
   Widget build(BuildContext context) {
+    if (ModalRoute.isActiveOf(context) == false) return const SizedBox.shrink();
     if (hidden) {
       return AlertDialog(
         content: const Text('Личная копия скрыта.'),

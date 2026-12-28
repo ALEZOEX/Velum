@@ -48,7 +48,7 @@ String? safeSubscriptionReviewMessage(String message) {
   if (known.contains(message) || DeclinedReply.change(message) != null) {
     return message;
   }
-  final status = RegExp(r'^Подписка вернула HTTP (\d{3})(?=\.|$)')
+  final status = RegExp(r'^Подписка вернула HTTP (\d{3})(?=$|\.(?:\s|$))')
       .firstMatch(message);
   if (status != null) {
     final redirect = status[1]!.startsWith('3');
