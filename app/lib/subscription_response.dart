@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart' show GZipDecoderWeb, InputMemoryStream;
 
 import 'imports.dart';
+import 'subscription_header_routing.dart';
 
 const _idleTimeout = Duration(seconds: 10);
 _InvalidResponse _tooLarge(int limit) =>
@@ -136,11 +137,7 @@ String? _routingHeader(HttpHeaders headers) {
   try {
     final value = headers.value('routing');
     if (value == null) return null;
-    if (value.length > 16 * 1024 ||
-        value.contains(RegExp(r'[^A-Za-z0-9+/_=:-]'))) {
-      return '';
-    }
-    return value;
+    return boundedRoutingHeader(value);
   } on HttpException {
     // Even identical repeats are ambiguous for a routing instruction.
     return '';
