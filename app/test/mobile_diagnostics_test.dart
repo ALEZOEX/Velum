@@ -164,6 +164,7 @@ void main() {
       await tap(t, 'Активные маршруты');
       expect(calls, ['routes']);
       expect(find.text('Путь не определён · 2'), findsOneWidget);
+      expect(find.textContaining('правила выбранного профиля'), findsOneWidget);
       expect(find.textContaining('private.invalid'), findsNothing);
       expect(copies, isEmpty);
       await tap(t, 'Закрыть');

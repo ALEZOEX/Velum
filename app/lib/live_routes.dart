@@ -185,9 +185,12 @@ class _LiveRoutesState extends State<LiveRoutes> {
                   listenable: widget.client,
                   builder: (context, _) {
                     final client = widget.client;
-                    if (!client.androidVpn &&
-                        (client.activeProfile.isEmpty ||
-                            client.activeProfileMismatch)) {
+                    final active = client.status['activeProfile'];
+                    if (active is! String ||
+                        active.isEmpty ||
+                        client.selected < 0 ||
+                        client.selected >= client.profiles.length ||
+                        client.activeProfileMismatch) {
                       return const Text(
                         'Не удалось подтвердить, что действуют правила выбранного профиля. Снимок показывает соединения текущего сеанса.',
                       );
@@ -198,7 +201,7 @@ class _LiveRoutesState extends State<LiveRoutes> {
                       );
                     }
                     return const Text(
-                      'GeoSite группирует домены, GeoIP — IP-адреса. «Симуляция» рассчитывает маршрут локально без чтения этих баз.',
+                      'Снимок показывает открытые соединения. «Симуляция» даёт прогноз по локальным правилам без чтения баз GeoSite и GeoIP.',
                     );
                   },
                 ),
