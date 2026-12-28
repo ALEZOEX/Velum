@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'arena_icons.dart';
 import 'arena_orb.dart';
 import 'client.dart';
+import 'live_routes.dart';
 import 'mobile_actions.dart';
 import 'mobile_traffic.dart';
 
@@ -34,6 +35,14 @@ enum _Issue {
     'Нужно проверить список приложений',
     'Если VPN включён, отключите его. Заново выберите приложения в разделе «Приложения VPN».',
   ),
+  allApps(
+    'Выбор приложений несовместим с профилем',
+    'Чтобы сохранить выбор приложений, используйте профиль с другим протоколом. Для WireGuard отключите VPN и выберите «Все приложения» в разделе «Приложения VPN».',
+  ),
+  layout(
+    'Настройки туннеля не применены',
+    'Чтобы изменить MTU, IPv6 или список приложений, отключите VPN и подключитесь снова.',
+  ),
   profile(
     'Профиль отклонён',
     'Проверьте параметры профиля или выберите другой сервер.',
@@ -56,6 +65,9 @@ enum _Issue {
     'Список приложений изменился. Отключите VPN и заново выберите приложения.' ||
     'Проверьте список приложений VPN. Пакет мог измениться или быть удалён.' =>
       apps,
+    'Для WireGuard выберите «Все приложения» в настройках VPN.' ||
+    'Для WireGuard выберите все приложения в настройках VPN.' => allApps,
+    'Для изменения MTU, IPv6 или приложений сначала отключите VPN.' => layout,
     'Настройки сервера отклонены ядром.' ||
     'Проверьте адрес сервера и параметры профиля.' => profile,
     _ => null,
@@ -224,6 +236,17 @@ class MobileDiagnostics extends StatelessWidget {
                 'Замер пока недоступен. Это не означает, что трафика нет.',
                 textAlign: TextAlign.center,
               ),
+            if (client.liveRouteSession != null) ...[
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => LiveRoutes(client: client),
+                ),
+                icon: const Icon(Icons.hub_outlined),
+                label: const Text('Активные маршруты'),
+              ),
+            ],
           ],
           const SizedBox(height: 20),
           FilledButton.icon(
