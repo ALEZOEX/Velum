@@ -381,6 +381,10 @@ class _ArenaImportState extends State<ArenaImport> {
     try {
       final submitted = draft;
       final remote = preview?.remote == true;
+      // Character-by-character IME input bypasses paste masking. Keep it
+      // out of the read-only editor while waiting for the provider. The
+      // private draft remains available for a retry if the request fails.
+      if (mobile && input.text.isNotEmpty) input.clear();
       final title = name.text.trim().isEmpty ? null : name.text.trim();
       final config = wireGuard;
       final servers = serverFile;

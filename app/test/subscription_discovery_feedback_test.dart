@@ -78,6 +78,7 @@ void main() {
   Future<void> paste(
     WidgetTester tester, {
     bool fail = false,
+    bool typed = false,
     ThemeData? theme,
     Completer<void>? pending,
   }) async {
@@ -90,10 +91,17 @@ void main() {
     await tester.pumpWidget(MaterialApp(theme: theme, home: const Scaffold()));
     showArenaImport(tester.element(find.byType(Scaffold)), client);
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('arena-import-input')),
-      _url,
-    );
+    final field = find.byKey(const ValueKey('arena-import-input'));
+    if (typed) {
+      await tester.showKeyboard(field);
+      for (var i = 1; i <= _url.length; i++) {
+        tester.testTextInput.enterText(_url.substring(0, i));
+      }
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.widget<TextField>(field).controller!.text, _url);
+    } else {
+      await tester.enterText(field, _url);
+    }
     await tester.pumpAndSettle();
     await tap(tester, 'Добавить провайдера');
   }
@@ -221,6 +229,24 @@ void main() {
     },
   );
 
+  testWidgets(
+    'typed subscription leaves the editor before the provider replies',
+    (tester) async {
+      final pending = Completer<void>();
+      await paste(tester, pending: pending, typed: true);
+      final field = find.byKey(const ValueKey('arena-import-input'));
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      expect(find.textContaining('private-token'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('private-token')), findsNothing);
+      expect(client.subscriptions, isEmpty);
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(client.subscriptions.single.url, _url);
+      expect(find.textContaining('private-token'), findsNothing);
+      expect(find.text('Проверить полный список'), findsOneWidget);
+    },
+  );
+
   testWidgets('late input cannot detach HTTP 503 from the submitted URL', (
     tester,
   ) async {
@@ -240,10 +266,7 @@ void main() {
     pending.complete();
     await tester.pumpAndSettle();
     expect(find.text('${client.lastImportSummary}\n$reason'), findsOneWidget);
-    expect(
-      find.text('Проверить полный список').hitTestable(),
-      findsOneWidget,
-    );
+    expect(find.text('Проверить полный список').hitTestable(), findsOneWidget);
     await tester.pump(const Duration(seconds: 19));
     await tester.pumpAndSettle();
     expect(find.byType(SnackBar), findsNothing);
