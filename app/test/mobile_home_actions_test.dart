@@ -467,7 +467,15 @@ void main() {
     await t.pumpWidget(MobileApp(client: client));
     await t.pumpAndSettle();
     final old = client.profiles[2];
-    final tap = t.widget<ListTile>(find.byKey(ObjectKey(old))).onTap!;
+    final oldRow = find.byKey(ObjectKey(old));
+    await t.dragUntilVisible(
+      oldRow,
+      find.byKey(const ValueKey('home-feed')),
+      const Offset(0, -150),
+    );
+    await t.pumpAndSettle();
+    expect(oldRow.hitTestable(), findsOneWidget);
+    final tap = t.widget<ListTile>(oldRow).onTap!;
     client.profiles[2] = old.copyWith(uri: 'socks5://new.invalid:1080');
     tap();
     await t.pump(const Duration(milliseconds: 350));
