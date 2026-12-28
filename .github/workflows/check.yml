@@ -122,6 +122,7 @@ jobs:
           python3 -IB scripts/tests/windows_f12_test.py
           python3 -IB scripts/tests/linux_guard_boot_test.py
           python3 -IB scripts/tests/linux_profile_sources_test.py
+          python3 -IB scripts/tests/linux_udp_reuse_test.py
           python3 -I scripts/tests/linux_service_boot_test.py
           python3 -I scripts/tests/linux_service_rollback_test.py
       - name: Prepare private directory and enumerate pinned Geo files

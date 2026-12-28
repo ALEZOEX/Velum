@@ -92,9 +92,12 @@ class ProfileSourcesTest(unittest.TestCase):
             return json.dumps(proof) + '\n' + packet + udp_peer + '\n'
 
         blocked = []
-        with patch.object(lab.subprocess, 'check_output', side_effect=observe):
+        with patch.object(lab.subprocess, 'check_output', side_effect=observe), \
+                patch.object(lab, 'check_udp_reuse', side_effect=lambda *a, **k: []) as reuse:
             lab.check_xhttp_process_rules(self.api, 'vless://fixture?type=xhttp', 'baseline',
                                           launcher, target, direct, blocked)
+        self.assertEqual([(c.args[1], c.kwargs['selected']) for c in reuse.call_args_list],
+                         [(dst, only) for only in (False, True) for dst in (target, 'fd00:19::2')])
         self.assertEqual(len(paths), len(expected))
         self.assertEqual(blocked, [paths[2], paths[7], paths[8]])
         requests = [c.args[1] for c in self.api.call_args_list if c.args[0] == 'connect']
