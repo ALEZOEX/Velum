@@ -125,6 +125,7 @@ jobs:
           python3 -IB scripts/tests/linux_guard_boot_test.py
           python3 -IB scripts/tests/linux_profile_sources_test.py
           python3 -IB scripts/tests/linux_udp_reuse_test.py
+          python3 -IB scripts/tests/linux_udp_share_test.py
           python3 -I scripts/tests/linux_service_boot_test.py
           python3 -I scripts/tests/linux_service_rollback_test.py
       - name: Prepare private directory and enumerate pinned Geo files
@@ -167,7 +168,7 @@ jobs:
         run: python3 -IB scripts/tests/linux_dns_overlap_test.py
       - name: Dual-stack traffic, DNS, Vision, XHTTP and cleanup after repeated switches
         run: >-
-          python3 -IB scripts/test-linux-network.py --switch-cycles 2 --soak-cycles 10 --dns-overlap
+          python3 -IB scripts/test-linux-network.py --switch-cycles 2 --soak-cycles 10 --dns-overlap --udp-share
           --geo-dir "$RUNNER_TEMP/velum-geo" --import-geo-api --example-profiles
           --game-geosite riot xbox playstation > network.log 2>&1
       - name: Check positive and negative Reality SNI with Vision and XHTTP

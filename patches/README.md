@@ -92,17 +92,22 @@ Guarded entries distinguish destinations. This can increase cache pressure
 and create separate outbound mappings for a socket talking to several peers.
 The [Linux lookup](udp_lease_linux.go) records the descriptor and executable
 used to classify a new session. The route and validator share that result.
-A hit checks two procfs links. A changed owner closes the entry before a new
-lookup. Recorded owners are also checked before writing replies. A session
+A hit requires a unique socket in a fresh diagnostic query and matching
+descriptor and executable links in procfs. This costs a query per datagram
+(two families for IPv4). The cache and a replacement route consume the
+same socket observation. The process walk is only needed on a miss.
+Recorded owners are also checked before writing replies. A session
 without a resolved executable cannot serve another outbound packet. Existing
 unknown-owner and DNS rules still govern its first packet. An idle entry for
 a different destination may remain cached until use, expiry or eviction.
 
-These checks address sequential port reuse. They cannot establish who sent
+These checks address sequential reuse and overlapping binds visible in the
+socket dump. They cannot establish who sent
 a packet queued before a close, distinguish processes sharing an open file,
 or detect every competing socket added after a successful lookup. A check
 can race a socket change. Test the same tuple with two executables in the
-isolated Linux network lab. Include an unchanged source with multiple peers.
+isolated Linux network lab with `--udp-share`. Include an unchanged source
+with multiple peers.
 Run the Linux desktop core test command above for cache and descriptor tests.
 On upgrade, review both upstream cache lifetime operations and the path from
 the TUN handler to route matching before carrying these patches forward.
