@@ -557,12 +557,15 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
     matches = lab['LAB']['matches']
     url = lab['URL']
-    first_launch(desktop, GLib, binary, diagnostic, lab['get'])
     require(not Path('/dev/net/tun').exists(), 'desktop UI test requires a masked TUN device')
     with open(PROBE, 'xb') as file:
         file.write(Path('/usr/bin/true').read_bytes())
     Path(PROBE).chmod(0o700)
-    with lab['peers'](catalog) as geo, process(
+
+    def offline_start():
+        first_launch(desktop, GLib, binary, diagnostic, lab['get'])
+
+    with lab['peers'](catalog, before_listen=offline_start) as geo, process(
             binary.parent / 'bin' / 'velumd', '--tun',
             '--token-file', os.environ['VELUM_TOKEN_FILE']) as daemon:
         wait(daemon, 'console daemon', lab['idle'])

@@ -88,9 +88,13 @@ def prepare():
 
 
 @contextmanager
-def peers(root):
+def peers(root, before_listen=None):
     paths, files = snapshot(root)
     prepare()
+    # The fresh namespace starts with lo down. A GUI-owned daemon needs
+    # loopback for its authenticated status check and no other listeners.
+    if before_listen is not None:
+        before_listen()
     serve = GEO['RETRY']['serve']
     with HTTPS['FixtureServer']((SOURCE, 19443), PROVIDER['FULL']['AutomaticProvider']) as provider, \
             GEO['CatalogServer']((ADDRESS, 443), GEO['Catalog']) as geo:

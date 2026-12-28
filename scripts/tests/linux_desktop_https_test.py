@@ -20,6 +20,20 @@ lab = load('testdata/linux-desktop-https.py')
 
 
 class DesktopSubscriptionTest(unittest.TestCase):
+    def test_gui_status_check_has_loopback_before_any_fixture_listeners(self):
+        order = []
+
+        def verify_start():
+            order.append('console')
+            raise RuntimeError('stop before constructing any servers')
+
+        with patch.object(lab, 'snapshot', return_value=({}, {})), \
+                patch.object(lab, 'prepare', side_effect=lambda: order.append('lo')), \
+                self.assertRaisesRegex(RuntimeError, 'stop before constructing'):
+            with lab.peers(Path('/unused'), before_listen=verify_start):
+                self.fail('unexpected network listener')
+        self.assertEqual(order, ['lo', 'console'])
+
     def test_isolation_precedes_gtk_and_the_provider(self):
         for isolated in (False, True):
             with self.subTest(isolated=isolated), \
