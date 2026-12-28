@@ -23,6 +23,8 @@ IPV4, IPV6 = '198.51.100.10', '2001:db8::10'
 UI_FILE = f'/data/local/tmp/vl-{secrets.token_hex(8)}.xml'
 TRANSPORT_ROWS = ('Vision', 'VelumXHTTP', 'VelumHY2')
 UI_MARKERS = ('Серверы', 'Отключить VPN', 'Сортировка', 'Пинг TCP',
+              'VPN', 'Настройки', 'Подключить VPN', 'Подключение',
+              'Профили маршрутизации', 'Приложения VPN', 'Сервер DNS',
               'Rejected', 'VelumBackup', 'VelumLab', *TRANSPORT_ROWS)
 
 
