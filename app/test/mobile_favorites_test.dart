@@ -132,9 +132,17 @@ void main() {
     );
     expect(selectedHistory, findsOneWidget);
     // The alternate profile shares the measured endpoint with the selection.
+    final other = find.byKey(ObjectKey(client.profiles.last));
+    await t.dragUntilVisible(
+      other,
+      find.byKey(const ValueKey('home-feed')),
+      const Offset(0, -160),
+    );
+    await t.pumpAndSettle();
+    expect(other.hitTestable(), findsOneWidget);
     expect(
       find.descendant(
-        of: find.byKey(ObjectKey(client.profiles.last)),
+        of: other,
         matching: history,
       ),
       findsOneWidget,
