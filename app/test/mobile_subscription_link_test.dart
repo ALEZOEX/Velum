@@ -129,7 +129,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       masked();
-      Navigator.of(context).pop();
+      // Masking replaces the original dialog, so pop from the covering route.
+      Navigator.of(tester.element(find.text('Другой экран'))).pop();
       await tester.pumpAndSettle();
       masked();
       expect(find.text('Ссылка скрыта'), findsOneWidget);
