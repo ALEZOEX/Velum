@@ -65,6 +65,8 @@ def check_engine(stream, name, size):
     total = 0
     daemon = name in ('velumd', 'velumd.exe')
     found = False
+    expected = commit.encode() + b'\n'
+    marker = b'\nbuild\tvcs.revision='
     tail = b''
     for block in iter(lambda: stream.read(1024 * 1024), b''):
         total += len(block)
@@ -74,10 +76,12 @@ def check_engine(stream, name, size):
             # Go may embed the same build settings twice. Check every stamp,
             # including a revision line spanning two consecutive blocks.
             window = tail + block
-            for stamp in re.finditer(rb'build\tvcs\.revision=([0-9a-f]{40})\n', window):
-                require(stamp[1] == commit.encode(), f'Unexpected {name} revision')
+            for stamp in re.finditer(re.escape(marker), window):
+                if stamp.end() + len(expected) > len(window) and total < size:
+                    break
+                require(window.startswith(expected, stamp.end()), f'Unexpected {name} revision')
                 found = True
-            tail = window[-64:]
+            tail = window[-(len(marker) + len(expected) - 1):]
     require(total == size, f'Truncated {name}')
     require(not daemon or found, f'Missing {name} revision')
     return digest.hexdigest()
