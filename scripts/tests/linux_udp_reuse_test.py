@@ -66,9 +66,10 @@ class UDPReuseTest(unittest.TestCase):
         def wrong(command, **kwargs):
             return lab.subprocess.CompletedProcess(command, 0, (command[-1] + '198.19.0.2').encode())
 
-        for reply in (stale, wrong):
+        for reply, message in [(stale, 'received stale payload'),
+                               (wrong, 'fresh nonce, expected direct, observed proxy')]:
             lab.subprocess.run.side_effect = reply
-            with self.assertRaisesRegex(AssertionError, 'direct connected step 1'):
+            with self.assertRaisesRegex(AssertionError, 'direct connected step 1 ' + message):
                 self.check_policy()
 
 

@@ -871,8 +871,12 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 raise AssertionError(f'{label} timed out') from None
             if result.returncode:
                 raise AssertionError(f'{label} failed (exit {result.returncode})')
-            if result.stdout != (nonce + peer).encode():
-                raise AssertionError(f'{label} received stale payload or unexpected peer')
+            if not result.stdout.startswith(nonce.encode()):
+                raise AssertionError(f'{label} received stale payload')
+            paths = {direct.encode(): 'direct', target.encode(): 'proxy'}
+            observed = paths.get(result.stdout[len(nonce):], 'unknown')
+            if observed != paths[peer.encode()]:
+                raise AssertionError(f'{label} fresh nonce, expected {paths[peer.encode()]}, observed {observed}')
     print(f'PASS XHTTP UDP source reuse {policy} connected and sendto', flush=True)
 
 
