@@ -863,12 +863,19 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         assert json.loads(http) == proof, (executable, host, http, proof)
         assert udp == datagram + expected, (executable, udp, expected)
 
-    def switch(*rows):
+    def switch(*rows, selected=False):
         rules = [{'type': t, 'value': v, 'action': a} for t, v, a in rows]
         request = {'uri': xhttp, 'profileSource': '0123456789abcdef',
                    'settings': {'routeMode': 'rules', 'rules': rules}}
-        verify_active_rules(api, api('connect', request), request, engine='sing-box+xray')
+        if selected:
+            capabilities = api('status')
+            assert capabilities['processRouteGuard'] is True and capabilities['profileSourceSupported'] is True
+            request.update(requireProcessRouteGuard=True, exclusions=[])
+            request['settings']['mode'] = 'tun'
+        reply = api('connect', request)
+        verify_active_rules(api, reply, request, engine='sing-box+xray')
         check_tun_routes(target, direct)
+        return request, reply
 
     drops = reverse_path_drops()
     deny = 'blocked.fixture.test'
@@ -885,6 +892,26 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     flows(sys.executable, target)
 
     fallback = [('protocol', proto, 'direct') for proto in ('tcp', 'udp')]
+    # Match the desktop Selected policy, including the canonical Linux path.
+    selected, current = switch(block, ('process', str(launcher.resolve()), 'proxy'), *fallback, selected=True)
+    flows(launcher, target)
+    flows(sys.executable, direct)
+
+    # Valid ordinary rules, but a process ahead of the provider block could
+    # bypass it. A guarded replacement must fail without restarting the TUN.
+    settings = selected['settings']
+    rules = settings['rules']
+    candidate = dict(selected, settings=dict(settings, rules=[rules[1], rules[0], *rules[2:]]))
+    tun = socket.if_nametoindex('velum0')
+    rejected = api('connect', candidate, 400)
+    assert rejected['error'] and rejected['connectedAt'] == current['connectedAt'], rejected
+    verify_active_rules(api, rejected, selected, engine='sing-box+xray')
+    assert socket.if_nametoindex('velum0') == tun, 'Rejected app policy replaced the TUN'
+    check_tun_routes(target, direct)
+    flows(launcher, target, deny, deny_http=True)
+    flows(sys.executable, direct, deny, deny_http=True)
+
+    # Drop the block and return to ordinary name-based process rules.
     switch(('process', launcher.name, 'proxy'), *fallback)
     flows(launcher, target, deny)
     flows(sys.executable, direct, deny)
@@ -897,7 +924,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     wait_for(lambda: 'velum0' not in run('ip', '-j', 'link'))
     assert routing_snapshot() == baseline, 'XHTTP process rules left stale routes or policy rules'
     assert reverse_path_drops() == drops, 'XHTTP process rules lost a return packet'
-    print('PASS XHTTP process direct, domain block, proxy and removal with TCP/UDP controls', flush=True)
+    print('PASS XHTTP process direct, guarded selection, rejected replacement and removal with TCP/UDP controls', flush=True)
 
 
 def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *, xhttp,
@@ -1757,8 +1784,8 @@ def main(argv):
                '--mount-proc', '--kill-child=KILL', sys.executable, str(Path(__file__).resolve()), '--isolated']
     timeout = 90
     if not args.sni_only:
-        # Four XHTTP policy updates with status, disconnect, TUN removal and nine TCP/UDP probes.
-        timeout += 9 * API_TIMEOUT + 8 + 9 * PROCESS_PROBE_TIMEOUT
+        # Five XHTTP updates and one rejection with status, capabilities, disconnect and TUN removal.
+        timeout += 14 * API_TIMEOUT + 8 + 13 * PROCESS_PROBE_TIMEOUT
     if args.dns_overlap:
         command.append('--dns-overlap')
         timeout += 2 * API_TIMEOUT + 25  # Connect, overlapping DNS deadlines, disconnect and cleanup

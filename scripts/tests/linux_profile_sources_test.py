@@ -51,7 +51,7 @@ class ProfileSourcesTest(unittest.TestCase):
                                activeRuleDigest=hashlib.sha256(packed.encode()).hexdigest(), connectionPending=False,
                                activeProfile=hashlib.sha256(body['uri'].encode()).hexdigest()[:16],
                                engine='sing-box+xray' if 'type=xhttp' in body['uri'] else 'sing-box',
-                               connectedAt='now')
+                               connectedAt='now', processRouteGuard=True, profileSourceSupported=True)
         else:
             self.assertEqual(path, 'status')
         return self.status.copy()
@@ -67,6 +67,8 @@ class ProfileSourcesTest(unittest.TestCase):
             (str(launcher), direct, 'fixture.test'), (lab.sys.executable, target, 'fixture.test'),
             (str(launcher), direct, denied),
             (str(launcher), target, 'fixture.test'), (lab.sys.executable, target, 'fixture.test'),
+            (str(launcher), target, 'fixture.test'), (lab.sys.executable, direct, 'fixture.test'),
+            (str(launcher), target, denied), (lab.sys.executable, direct, denied),
             (str(launcher), target, denied), (lab.sys.executable, direct, denied),
             (str(launcher), direct, denied), (lab.sys.executable, direct, denied),
         ]
@@ -86,7 +88,7 @@ class ProfileSourcesTest(unittest.TestCase):
             opposite = direct if peer == target else target
             http_peer = opposite if wrong_peer == (i, 'tcp') else peer
             udp_peer = opposite if wrong_peer == (i, 'udp') else peer
-            proof = None if i == 2 and wrong_peer != (i, 'tcp') else {'peer': http_peer, 'path': path}
+            proof = None if i in (2, 7, 8) and wrong_peer != (i, 'tcp') else {'peer': http_peer, 'path': path}
             return json.dumps(proof) + '\n' + packet + udp_peer + '\n'
 
         blocked = []
@@ -94,9 +96,19 @@ class ProfileSourcesTest(unittest.TestCase):
             lab.check_xhttp_process_rules(self.api, 'vless://fixture?type=xhttp', 'baseline',
                                           launcher, target, direct, blocked)
         self.assertEqual(len(paths), len(expected))
-        self.assertEqual(blocked, [paths[2]])
+        self.assertEqual(blocked, [paths[2], paths[7], paths[8]])
         requests = [c.args[1] for c in self.api.call_args_list if c.args[0] == 'connect']
         self.assertEqual(len({(r['uri'], r['profileSource']) for r in requests}), 1)
+        selected, rejected = requests[2:4]
+        self.assertIs(selected['requireProcessRouteGuard'], True)
+        self.assertEqual(selected['exclusions'], [])
+        self.assertRegex(selected['profileSource'], '^[0-9a-f]{16}$')
+        self.assertEqual(selected['settings']['mode'], 'tun')
+        self.assertEqual(selected['settings']['routeMode'], 'rules')
+        rules = selected['settings']['rules']
+        reordered = dict(selected['settings'], rules=[rules[1], rules[0], *rules[2:]])
+        self.assertEqual(rejected, dict(selected, settings=reordered))
+        self.assertIn(call('connect', rejected, 400), self.api.call_args_list)
         rows = [[(r['type'], r['value'], r['action']) for r in req['settings']['rules']] for req in requests]
         fallback = [('protocol', proto, 'direct') for proto in ('tcp', 'udp')]
         self.assertEqual(rows, [
@@ -104,6 +116,8 @@ class ProfileSourcesTest(unittest.TestCase):
              ('protocol', 'tcp', 'proxy'), ('protocol', 'udp', 'proxy')],
             [('domainExact', denied, 'block'), ('process', launcher.name, 'proxy'),
              ('protocol', 'tcp', 'proxy'), ('protocol', 'udp', 'proxy')],
+            [('domainExact', denied, 'block'), ('process', str(launcher), 'proxy'), *fallback],
+            [('process', str(launcher), 'proxy'), ('domainExact', denied, 'block'), *fallback],
             [('process', launcher.name, 'proxy'), *fallback], fallback])
 
     def test_xhttp_process_switches(self):
@@ -113,14 +127,31 @@ class ProfileSourcesTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'blocked.fixture.test'):
             self.process_switches((2, 'tcp'))
 
+    def test_xhttp_selected_requires_isolation_before_api(self):
+        self.isolation.side_effect = RuntimeError('missing namespace')
+        with self.assertRaisesRegex(RuntimeError, 'missing namespace'):
+            self.process_switches()
+        self.api.assert_not_called()
+
+    def test_xhttp_selected_must_preserve_tun_on_rejection(self):
+        with patch.object(lab.socket, 'if_nametoindex', side_effect=[7, 8]):
+            with self.assertRaisesRegex(AssertionError, 'replaced the TUN'):
+                self.process_switches()
+
+    def test_xhttp_selected_must_detect_wrong_routes_and_block_leaks(self):
+        for i in (5, 6, 7, 8):
+            for proto, evidence in [('tcp', 'fixture.test'), ('udp', 'game:')]:
+                with self.subTest(probe=i, proto=proto), self.assertRaisesRegex(AssertionError, evidence):
+                    self.process_switches((i, proto))
+
     def test_xhttp_must_detect_direct_leak_in_proxy_only_mode(self):
         for proto, evidence in [('tcp', 'blocked.fixture.test'), ('udp', 'game:')]:
             with self.subTest(proto=proto), self.assertRaisesRegex(AssertionError, evidence):
-                self.process_switches((5, proto))
+                self.process_switches((9, proto))
 
     def test_xhttp_must_detect_stale_udp_after_removal(self):
         with self.assertRaisesRegex(AssertionError, 'game:'):
-            self.process_switches((7, 'udp'))
+            self.process_switches((11, 'udp'))
 
     def test_isolation_precedes_connections(self):
         self.isolation.side_effect = RuntimeError('missing namespace')
