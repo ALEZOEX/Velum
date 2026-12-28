@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'desktop_source_apps.dart';
+import 'desktop_subscription_delete.dart';
 import 'desktop_subscription_refresh.dart';
 import 'arena_icons.dart';
 import 'arena_style.dart';
@@ -12,9 +14,11 @@ import 'profile_title.dart';
 import 'rotating_refresh.dart';
 import 'network_mode_control.dart';
 import 'mobile_subscription_link.dart';
+import 'mobile_subscription_routing.dart';
+import 'mobile_source_labels.dart';
 import 'subscription_review_dialog.dart';
 
-enum _ProviderAction { review, link }
+enum _ProviderAction { review, link, routing, delete }
 
 /// Connection screen translated from Arena's ConnectionView and PowerOrb.
 class ArenaConnection extends StatefulWidget {
@@ -1008,7 +1012,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              subscription.title,
+              mobileSourceLabels(client.subscriptions)[subscription.id] ?? 'Подписка',
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
             ),
             if (summary.isNotEmpty) ...[
@@ -1069,6 +1073,25 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                 title: const Text('Ссылка подписки'),
                 onTap: () => Navigator.pop(context, _ProviderAction.link),
               ),
+            SubscriptionRoutingTile(
+              client: client,
+              source: subscription,
+              compact: true,
+              onOpen: () => Navigator.pop(context, _ProviderAction.routing),
+            ),
+            if (subscription.approvedRouting != null)
+              ListenableBuilder(
+                listenable: client,
+                builder: (context, _) => DesktopSourceApps(
+                  client: client,
+                  source: subscription,
+                  onSaved: () {
+                    if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+                      Navigator.pop(context);
+                    }
+                  },
+                ),
+              ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.settings_outlined, size: 18),
@@ -1078,16 +1101,31 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                 widget.onSubscriptions();
               },
             ),
+            ListenableBuilder(
+              listenable: client,
+              builder: (context, _) => ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.delete_outline, size: 20),
+                title: const Text('Удалить подписку'),
+                enabled: canDeleteDesktopSource(client, subscription),
+                onTap: () => Navigator.pop(context, _ProviderAction.delete),
+              ),
+            ),
             const SizedBox(height: 12),
           ],
         ),
       ),
     );
     if (!mounted || action == null) return;
-    if (action == _ProviderAction.review) {
-      await reviewSubscription(context, client, subscription);
-    } else {
-      await showSubscriptionLink(context, client, subscription);
+    switch (action) {
+      case _ProviderAction.review:
+        await reviewSubscription(context, client, subscription);
+      case _ProviderAction.link:
+        await showSubscriptionLink(context, client, subscription);
+      case _ProviderAction.routing:
+        await showSubscriptionRouting(context, client, subscription);
+      case _ProviderAction.delete:
+        await deleteDesktopSource(context, client, subscription);
     }
   }
 

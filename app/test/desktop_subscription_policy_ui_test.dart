@@ -39,6 +39,15 @@ class _Client extends VelumClient {
   }
 
   final choices = <(String, bool)>[];
+  final removals = <String>[];
+
+  @override
+  Future<void> removeSubscription(String id) async {
+    removals.add(id);
+    subscriptions.removeWhere((value) => value.id == id);
+    profiles.removeWhere((value) => value.subscriptionId == id);
+    notifyListeners();
+  }
 
   @override
   Future<void> setSubscriptionRouting(
@@ -64,6 +73,102 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('Home opens routing and the app picker for that exact feed', (
+    tester,
+  ) async {
+    final client = _Client();
+    addTearDown(client.dispose);
+    client.settings['mode'] = 'tun';
+    await tester.pumpWidget(VelumApp(client: client, initialize: false));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.byTooltip('Настройки подписки'));
+    expect(find.text('Приложения для этой подписки'), findsNothing);
+    await _tap(tester, find.text('Правила подписки'));
+    expect(client.choices, isEmpty);
+    await _tap(tester, find.text('Принять правила'));
+    expect(client.choices, [('a', true)]);
+    await _tap(tester, find.byTooltip('Настройки подписки'));
+    await _tap(tester, find.text('Приложения для этой подписки'));
+    expect(find.text('Приложения подписки · TUN'), findsOneWidget);
+    await _tap(tester, find.text('Напрямую'));
+    expect(find.text('Выбрать файл'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Сохранить'))
+          .onPressed,
+      isNull,
+    );
+    await _tap(tester, find.text('Отмена'));
+    expect(client.choices, [('a', true)]);
+    expect(client.removals, isEmpty);
+  });
+
+  testWidgets('Home delete confirms the whole feed and refuses stale consent', (
+    tester,
+  ) async {
+    final client = _Client();
+    addTearDown(client.dispose);
+    client.profiles.add(
+      const Profile(
+        'socks5://example.invalid:444',
+        'Other',
+        id: '2',
+        subscriptionId: 'a',
+      ),
+    );
+    await tester.pumpWidget(VelumApp(client: client, initialize: false));
+    await tester.pumpAndSettle();
+    Future<void> open() async {
+      await _tap(tester, find.byTooltip('Настройки подписки'));
+      await _tap(tester, find.text('Удалить подписку'));
+      expect(find.textContaining('Серверов к удалению · 2'), findsOneWidget);
+      expect(find.textContaining('secret'), findsNothing);
+    }
+
+    await open();
+    await _tap(tester, find.text('Отмена'));
+    expect(client.removals, isEmpty);
+    await open();
+    client.subscriptions[0] = _source.copyWith(title: 'New source');
+    client.update();
+    await _tap(tester, find.text('Продолжить'));
+    expect(client.removals, isEmpty);
+    expect(client.profiles, hasLength(2));
+    await open();
+    await _tap(tester, find.text('Продолжить'));
+    expect(client.removals, ['a']);
+    expect(client.profiles, isEmpty);
+  });
+
+  testWidgets('Home protects the active subscription and a pending retry', (
+    tester,
+  ) async {
+    final client = _Client();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(VelumApp(client: client, initialize: false));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.byTooltip('Настройки подписки'));
+    final remove = find.widgetWithText(ListTile, 'Удалить подписку');
+    expect(tester.widget<ListTile>(remove).enabled, isTrue);
+    // Another client can connect while the sheet is already open.
+    client
+      ..state = 'running'
+      ..update();
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(remove).enabled, isFalse);
+    client
+      ..state = 'disconnected'
+      ..status['connectionPending'] = true
+      ..update();
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(remove).enabled, isFalse);
+    client.status['connectionPending'] = false;
+    client.update();
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(remove).enabled, isTrue);
+    expect(client.removals, isEmpty);
+  });
+
   testWidgets('a retry or legacy service cannot accept proposed rules', (
     tester,
   ) async {
