@@ -688,10 +688,10 @@ class VelumTrayService with tm.TrayListener {
     }
     try {
       await _trayWork;
-      if (_cachedState == null) await updateTray();
-      if (_cachedState == null) return false;
-      if (await trayAdapter.isAvailable()) return true;
+      if (!watchTray && _cachedState == null) await updateTray();
+      if (_cachedState != null && await trayAdapter.isAvailable()) return true;
       if (!watchTray) return false;
+      // A failed setup may leave a partially registered Linux item.
       // cnativeapi registers once at creation, not when a watcher reappears.
       // Retry only on a user hide request, serialized with menu updates/exit.
       final work = _trayWork.then((_) async {
