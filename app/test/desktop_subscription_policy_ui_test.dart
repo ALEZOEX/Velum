@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,6 +74,40 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('Desktop subscription controls have one actionable spoken name', (
+    tester,
+  ) async {
+    final client = _Client();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(VelumApp(client: client, initialize: false));
+    await tester.pumpAndSettle();
+    for (final title in [
+      'Обновить подписку',
+      'Проверить пинг (TCP)',
+      'Настройки подписки',
+    ]) {
+      final button = find.bySemanticsLabel(title);
+      expect(button, findsOneWidget, reason: title);
+      expect(find.byTooltip(title), findsOneWidget);
+      final info = tester.getSemantics(button).getSemanticsData();
+      expect(info.hasAction(SemanticsAction.tap), isTrue);
+      expect(info.tooltip, isEmpty);
+    }
+    client.updatingSubscriptions.add('a');
+    client.update();
+    await tester.pump();
+    final disabled = tester.getSemantics(
+      find.bySemanticsLabel('Обновить подписку'),
+    );
+    expect(disabled.getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
+    client.updatingSubscriptions.remove('a');
+    client.update();
+    await tester.pumpAndSettle();
+    await _tap(tester, find.bySemanticsLabel('Настройки подписки'));
+    expect(find.text('Правила подписки'), findsOneWidget);
+    expect(find.text('Удалить подписку'), findsOneWidget);
+  });
+
   testWidgets('Home opens routing and the app picker for that exact feed', (
     tester,
   ) async {

@@ -76,16 +76,22 @@ Widget arenaSmallButton(
 // Keep a single spoken label and the visual tooltip for pointer users.
 Widget arenaLabeledIconButton({
   required String label,
-  required VoidCallback onPressed,
+  required VoidCallback? onPressed,
   required Widget icon,
   EdgeInsetsGeometry? padding,
+  ButtonStyle? style,
 }) => Tooltip(
   message: label,
   excludeFromSemantics: true,
   child: MergeSemantics(
     child: Semantics(
       label: label,
-      child: IconButton(onPressed: onPressed, padding: padding, icon: icon),
+      child: IconButton(
+        onPressed: onPressed,
+        padding: padding,
+        style: style,
+        icon: icon,
+      ),
     ),
   ),
 );
