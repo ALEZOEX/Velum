@@ -37,6 +37,7 @@ void main() {
   final urls = <String>[];
   final agents = <String>[];
   final forgotten = <String>[];
+  late bool Function() onForget;
   late String body;
   late bool failTransport;
 
@@ -81,6 +82,7 @@ void main() {
     addTearDown(() => directory.delete(recursive: true));
     saved = File('${directory.path}/profiles.json');
     forgotten.clear();
+    onForget = () => true;
     client = VelumClient.android(
       directory: directory,
       request: (method, body) async {
@@ -88,7 +90,7 @@ void main() {
         final marker = sha256.convert(utf8.encode(source.id)).toString();
         expect(body, {'source': marker.substring(0, 16)});
         forgotten.add(source.id);
-        return {'forgotten': true};
+        return {'forgotten': onForget()};
       },
     )..state = 'disconnected';
     addTearDown(client.dispose);
@@ -204,6 +206,29 @@ void main() {
       expect(urls, [_next, _next]);
     },
   );
+
+  test('a failed native reset keeps the reviewed source intact', () async {
+    final review = await serve(
+      () => client.previewSubscriptionReplacement(source, _next),
+    );
+    onForget = () => false;
+    await rejected(review.apply);
+    expect(forgotten, [source.id]);
+    expect(client.subscriptions.first, same(source));
+  });
+
+  test('a VPN start during the native reset cancels replacement', () async {
+    final review = await serve(
+      () => client.previewSubscriptionReplacement(source, _next),
+    );
+    onForget = () {
+      client.state = 'running';
+      return true;
+    };
+    await rejected(review.apply);
+    expect(forgotten, [source.id]);
+    expect(client.subscriptions.first, same(source));
+  });
 
   test('approval of a different URL does not transfer auto-connect', () async {
     await client.select(0);

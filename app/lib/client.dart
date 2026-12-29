@@ -2257,10 +2257,9 @@ class VelumClient extends ChangeNotifier {
         userAgentChanged: source.userAgent != request.userAgent,
         autoGroups: result.autoGroups,
         onApply: () async {
-          late final int index;
           await _mutate(
             () {
-              subscriptions[index] = result.subscription;
+              subscriptions[currentIndex()] = result.subscription;
               if (replacement) {
                 _discovery[result.subscription] = result.discoveryMessage;
                 final chosen = profiles.elementAtOrNull(selected);
@@ -2277,7 +2276,9 @@ class VelumClient extends ChangeNotifier {
                 replacement && source.approvedRouting != null,
             forgetAndroidSource: replacement ? _sourceMarker(id) : null,
             validate: () {
-              index = currentIndex();
+              // Validation runs on both sides of the Android recovery
+              // acknowledgement. Never cache a slot across that await.
+              currentIndex();
               if (age.elapsed > const Duration(minutes: 5) ||
                   removalNotice != notice() ||
                   !listEquals(before, contents())) {
