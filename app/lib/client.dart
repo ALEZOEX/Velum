@@ -2990,6 +2990,10 @@ class VelumClient extends ChangeNotifier {
         // The choice belongs to this device. Even a backup without a
         // revision must not silently revert an approved local update.
         final restored = document['settings'] as Map<String, dynamic>;
+        // A portable backup does not carry approval of a provider's routes
+        // or this phone's app identities. Require review before a boot or
+        // restart could connect with a different set of direct exclusions.
+        if (androidVpn) restored['autoConnect'] = false;
         restored.remove('geoRevision');
         if (geoRevision.override case final version?) {
           restored['geoRevision'] = version;
@@ -3012,7 +3016,6 @@ class VelumClient extends ChangeNotifier {
         }
       },
     );
-    _storageError = '';
   }
 
   Future<void> _prepareDirectory() async {
@@ -3213,6 +3216,10 @@ class VelumClient extends ChangeNotifier {
               'Применён «$appliedRoute». Выбор не сохранён. Проверьте правила перед следующим подключением.';
         }
         rethrow;
+      }
+      if (allowRecovery && _storageError.isNotEmpty) {
+        if (message == _storageError) message = '';
+        _storageError = '';
       }
       notifyListeners();
     }
