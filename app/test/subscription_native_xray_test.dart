@@ -78,6 +78,132 @@ String _all({bool large = false}) => jsonEncode([
 ]);
 
 void main() {
+  for (final encoded in [false, true]) {
+    test(
+      'original HTTPS format change cannot drop a selected link (Base64=$encoded)',
+      () async {
+        final dir = await Directory.systemTemp.createTemp(
+          'velum-provider-switch-',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final c = VelumClient.android(
+          directory: dir,
+          request: (_, _) => fail('Unexpected service call'),
+        );
+        addTearDown(c.dispose);
+        String encode(String text) =>
+            encoded ? base64.encode(utf8.encode(text)) : text;
+        final full = jsonEncode([_profile(0), _profile(1)]);
+        final links = parseSubscription(
+          full,
+          fullXray: true,
+        ).profiles.map((p) => p.uri).join('\n');
+        var reply = encode(links);
+        final calls = <String>[];
+        await HttpOverrides.runZoned(() async {
+          await c.importText(subscriptionTestUrl);
+          final id = c.subscriptions.single.id;
+          await c.select(1);
+          await c.toggleFavorite(1);
+          await c.configureSubscription(
+            id,
+            autoUpdate: true,
+            intervalMinutes: 15,
+          );
+          final stamp = c.subscriptions.single.lastUpdated!;
+          final before = c.profiles[c.selected].id;
+          reply = encode(full.replaceFirst('name1.invalid', 'changed.invalid'));
+          await c.checkSubscriptionUpdates(
+            now: stamp.add(const Duration(hours: 1)),
+          );
+          expect(c.subscriptions.single.error, contains('сохранённые серверы'));
+          await expectLater(c.updateSubscription(id), throwsFormatException);
+          await expectLater(
+            c.importText(subscriptionTestUrl),
+            throwsFormatException,
+          );
+          expect(c.subscriptions.single.lastUpdated, stamp);
+          expect(c.profiles[c.selected].id, before);
+          expect(c.profiles[c.selected].favorite, isTrue);
+          expect(c.profiles[c.selected].sni, 'name1.invalid');
+          reply = encode(full);
+          await c.updateSubscription(id);
+          expect(c.subscriptions.single.error, isEmpty);
+          expect(c.profiles[c.selected].favorite, isTrue);
+          expect(c.profiles[c.selected].sni, 'name1.invalid');
+          expect(c.subscriptions.single.suggestedRouting, isNotNull);
+          expect(c.subscriptions.single.approvedRouting, isNull);
+          expect(calls, hasLength(5));
+        }, createHttpClient: (_) => SubscriptionHttp(reply, calls));
+      },
+    );
+  }
+
+  test(
+    'a group with only hidden members must not displace a usable Auto group',
+    () async {
+      final dir = await Directory.systemTemp.createTemp(
+        'velum-provider-hidden-',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final c = VelumClient.android(
+        directory: dir,
+        request: (_, _) => fail('Unexpected service call'),
+      );
+      addTearDown(c.dispose);
+      String group(int member) => jsonEncode([
+        {
+          ..._profile(null),
+          'outbounds': [
+            _node(member, 'member-$member'),
+            {'tag': 'direct', 'protocol': 'freedom'},
+          ],
+        },
+        _profile(0),
+        _profile(1),
+      ]);
+      var reply = group(0);
+      await HttpOverrides.runZoned(() async {
+        await c.importText(subscriptionTestUrl);
+        final id = c.subscriptions.single.id;
+        await c.hideSubscriptionProfile(c.profiles.last);
+        expect(c.profiles, hasLength(1));
+        expect(
+          c.providerAutoCandidates(c.subscriptions.single).single.sni,
+          'name0.invalid',
+        );
+        // Both payloads declare a valid group. Only the first has a visible member.
+        reply = group(1);
+        await expectLater(c.updateSubscription(id), throwsFormatException);
+        await expectLater(
+          c.importText(subscriptionTestUrl),
+          throwsFormatException,
+        );
+        expect(c.profiles.single.sni, 'name0.invalid');
+        final review = await c.previewSubscription(c.subscriptions.single);
+        expect(review.hidden, 1);
+        expect(review.shrinks, isFalse);
+        expect(review.removesAuto, isTrue);
+        expect(
+          c.providerAutoCandidates(c.subscriptions.single).single.sni,
+          'name0.invalid',
+        );
+        await review.apply();
+        expect(c.providerAutoCandidates(c.subscriptions.single), isEmpty);
+        expect(c.profiles.single.sni, 'name0.invalid');
+        await c.updateSubscription(id);
+        expect(c.subscriptions.single.error, isEmpty);
+        await c.resetHiddenServers(c.subscriptions.single);
+        await c.updateSubscription(id);
+        expect(c.profiles, hasLength(2));
+        expect(
+          c.providerAutoCandidates(c.subscriptions.single).single.sni,
+          'name1.invalid',
+        );
+      }, createHttpClient: (_) => SubscriptionHttp(reply));
+    },
+  );
+
   for (final android in [true, false]) {
     test(
       'HTTPS delivers a complete subscription at its own signed URL (android=$android)',

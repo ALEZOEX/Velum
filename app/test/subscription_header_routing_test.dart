@@ -43,23 +43,48 @@ const _fallback = [
 ];
 
 void main() {
-  for (final (label, accepted, original, expanded, expected) in [
-    ('Full reply has its own routes', true, 'bad', _header(), 'proposal'),
-    ('Full reply omits routing', true, _header(), null, 'none'),
+  for (final (label, accepted, original, expanded, expected, same) in [
+    (
+      'Full reply has its own routes',
+      true,
+      'bad',
+      _header(),
+      'proposal',
+      false,
+    ),
+    (
+      'Equal-size Xray adds reviewed header routes',
+      true,
+      null,
+      _header(),
+      'proposal',
+      true,
+    ),
+    (
+      'Equal-size Xray cannot add malformed header routes',
+      false,
+      null,
+      'bad',
+      'none',
+      true,
+    ),
+    ('Full reply omits routing', true, _header(), null, 'none', false),
     (
       'Rejected reply cannot replace routes',
       false,
       _header(),
       'bad',
       'proposal',
+      false,
     ),
-    ('Rejected reply cannot add routes', false, null, _header(), 'none'),
+    ('Rejected reply cannot add routes', false, null, _header(), 'none', false),
     (
       'Malformed full header preserves servers only',
       true,
       _header(),
       'bad',
       'unsupported',
+      false,
     ),
   ]) {
     test(label, () async {
@@ -82,7 +107,10 @@ void main() {
         ),
       );
       final full = jsonEncode([
-        for (final i in [if (accepted) 0, 1, 2])
+        for (final i in [
+          if (accepted || same) 0,
+          if (!same) ...[1, 2],
+        ])
           {
             'remarks': i == 0 ? 'Zero' : 'Extra-$i',
             'protocol': 'vless',
@@ -108,7 +136,7 @@ void main() {
       expect(reads, ['compact', 'full']);
       final source = client.subscriptions.single;
       expect(source.fullXray, accepted);
-      expect(client.profiles, hasLength(accepted ? 3 : 1));
+      expect(client.profiles, hasLength(accepted && !same ? 3 : 1));
       expect(source.suggestedRouting != null, expected == 'proposal');
       expect(source.unsupportedRouting, expected == 'unsupported');
       expect(source.routingNotice != null, expected != 'none');
