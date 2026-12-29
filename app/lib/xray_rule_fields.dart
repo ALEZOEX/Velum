@@ -51,7 +51,7 @@ bool _paired(_Rule a, _Rule b) {
 
 /// Both the provider group and the proposed routes must agree on what
 /// constitutes a terminal TCP + UDP rule. Operate on copies, never the feed.
-List<_Rule> xrayRoutingRules(List raw) {
+List<Map<String, Object?>> xrayRoutingRules(List raw) {
   if (raw.length > 500) throw const FormatException();
   final labels = <String>{};
   final rules = <_Rule>[];

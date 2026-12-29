@@ -57,7 +57,7 @@ String desktopSubscriptionSummary(
       'Источник · полный список Xray'
     else if (source.originalOnly)
       'Только исходная ссылка',
-    if (originalOnlyHint(source, profiles) case final hint?) hint,
+    ?originalOnlyHint(source, profiles),
     if (source.importFormat case final format?)
       'Формат ответа · ${format.label}',
     if (counts != null) ...[
