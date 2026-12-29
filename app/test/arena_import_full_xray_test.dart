@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_import.dart';
 import 'package:velum/client.dart';
@@ -8,6 +9,18 @@ const _other = 'https://sub.invalid/second';
 const _key = 'vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443';
 final _input = find.byKey(const ValueKey('arena-import-input'));
 const _label = 'Полный список Xray';
+
+const _automatic = 'Автоматически';
+const _original = 'Только исходная ссылка';
+
+void _expectMode(WidgetTester tester, String active) {
+  for (final label in [_automatic, _original, _label]) {
+    final chip = find.widgetWithText(ChoiceChip, label);
+    expect(chip, findsOneWidget, reason: label);
+    expect(tester.widget<ChoiceChip>(chip).selected, label == active);
+    expect(tester.getSize(chip).height, greaterThanOrEqualTo(48));
+  }
+}
 
 class _Client extends Fake implements VelumClient {
   _Client(this.androidVpn, {required this.sourceAware});
@@ -68,14 +81,53 @@ Future<_Client> _preview(
   await _tap(tester, 'Open');
   await tester.enterText(_input, _source);
   await tester.pumpAndSettle();
-  expect(
-    tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-    isFalse,
-  );
+  _expectMode(tester, _automatic);
   return client;
 }
 
 void main() {
+  for (final android in [true, false]) {
+    testWidgets(
+      'Signed links default to an unchanged address (android=$android)',
+      (tester) async {
+        final client = await _preview(tester, android: android);
+        const signed = '$_other?sig=example&until=123';
+        await tester.enterText(_input, signed);
+        await tester.pumpAndSettle();
+        _expectMode(tester, _automatic);
+        expect(find.textContaining('без изменения адреса'), findsOneWidget);
+        await _tap(tester, _label);
+        _expectMode(tester, _label);
+        expect(find.textContaining('может нарушить подпись'), findsOneWidget);
+        await _tap(tester, _automatic);
+        _expectMode(tester, _automatic);
+        expect(client.imports, isEmpty);
+        await _tap(tester, 'Добавить провайдера');
+        expect(client.imports, [(signed, null, null)]);
+      },
+    );
+  }
+
+  testWidgets('Import mode is readable on a narrow phone with large text', (
+    tester,
+  ) async {
+    final client = await _preview(tester);
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    for (final label in [_original, _label, _automatic]) {
+      await _tap(tester, label);
+      _expectMode(tester, label);
+      final text = tester.renderObject<RenderParagraph>(find.text(label));
+      expect(text.didExceedMaxLines, isFalse);
+      expect(tester.takeException(), isNull);
+    }
+    expect(client.imports, isEmpty);
+    await _tap(tester, 'Добавить провайдера');
+    expect(client.imports, [(_source, null, null)]);
+  });
+
   testWidgets('desktop exposes discovery and an explicit compact opt-out', (
     tester,
   ) async {
@@ -90,7 +142,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('с вашего согласия'), findsNothing);
-    await _tap(tester, 'Запрашивать только исходную ссылку');
+    await _tap(tester, _original);
     expect(find.text('Только исходная ссылка'), findsOneWidget);
     expect(client.imports, isEmpty);
     await _tap(tester, 'Добавить провайдера');
@@ -129,11 +181,9 @@ void main() {
     );
     await tester.enterText(_input, '  $_other  ');
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-      isTrue,
-    );
-    await _tap(tester, _label);
+    _expectMode(tester, _label);
+    await _tap(tester, _original);
+    _expectMode(tester, _original);
     await _tap(tester, 'Добавить провайдера');
     expect(client.imports.single.$3, isFalse);
   });
@@ -155,7 +205,7 @@ void main() {
   ) async {
     final client = await _preview(tester);
     expect(
-      tester.getSize(find.byType(CheckboxListTile)).height,
+      tester.getSize(find.widgetWithText(ChoiceChip, _label)).height,
       greaterThanOrEqualTo(48),
     );
     await _tap(tester, _label);
@@ -176,10 +226,7 @@ void main() {
     await _tap(tester, _label);
     await tester.enterText(_input, _other);
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-      isFalse,
-    );
+    _expectMode(tester, _automatic);
     await _tap(tester, 'Добавить провайдера');
     expect(client.imports, [(_other, null, null)]);
   });
@@ -198,9 +245,9 @@ void main() {
     );
     await tester.enterText(_input, _other);
     await tester.pumpAndSettle();
-    expect(find.text('Только исходная ссылка'), findsOneWidget);
-    await _tap(tester, 'Включить поиск расширенного списка');
-    expect(find.text('Только исходная ссылка'), findsNothing);
+    _expectMode(tester, _original);
+    await _tap(tester, _automatic);
+    _expectMode(tester, _automatic);
     await _tap(tester, 'Добавить провайдера');
     expect(client.imports, [(_other, null, null)]);
     expect(client.resetRequested, isTrue);
