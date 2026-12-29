@@ -36,6 +36,8 @@ void main() {
   late String digest;
   late bool guard;
   Object? lease;
+  Object? owner;
+  String? serviceMode;
   late bool pending;
   late bool running;
   void Function()? beforeStatus;
@@ -61,6 +63,8 @@ void main() {
     beforeStatus = null;
     guard = true;
     lease = 2;
+    owner = null;
+    serviceMode = null;
     pending = false;
     running = false;
     digest = '';
@@ -91,6 +95,8 @@ void main() {
                 if (Platform.isWindows) 'windowsTunOwnerVersion': 2,
                 'linuxTunUdpLease': true,
                 'linuxTunUdpLeaseVersion': ?lease,
+                'serviceMode': ?serviceMode,
+                'linuxServiceOwnerVersion': ?owner,
                 'activeRuleDigest': running ? digest : '',
                 if (running) ...{
                   'activeProfile': _server.fingerprint,
@@ -239,7 +245,48 @@ void main() {
   );
 
   if (Platform.isLinux) {
+    test('legacy systemd still connects without process rules', () async {
+      serviceMode = 'systemd';
+      await client.reconnect();
+      expect(connects.single, isNot(contains('requireLinuxTunUdpLease')));
+    });
+
     for (final mode in [SourceAppMode.direct, SourceAppMode.only]) {
+      test('systemd requires owner v1 for ${mode.name}', () async {
+        serviceMode = 'systemd';
+        for (final version in [null, 1.0, '1', 2]) {
+          owner = version;
+          await client.refresh();
+          await expectLater(
+            client.setSourceApps(getSource(), choice(mode)),
+            throwsA(
+              isA<FormatException>().having(
+                (e) => e.message,
+                'message',
+                VelumClient.linuxServiceOwnerNotice,
+              ),
+            ),
+          );
+          expect(getSource().sourceApps.mode, SourceAppMode.provider);
+        }
+        owner = 1;
+        await client.refresh();
+        await client.setSourceApps(getSource(), choice(mode));
+        owner = null;
+        await client.reconnect();
+        expect(connects, isEmpty);
+        expect(client.message, VelumClient.linuxServiceOwnerNotice);
+        owner = 1;
+        await client.refresh();
+        await client.reconnect();
+        expect(connects.single['requireLinuxTunUdpLeaseVersion'], 2);
+        expect(
+          connects.single,
+          isNot(contains('requireLinuxServiceOwnerVersion')),
+        );
+      });
+
+
       test(
         'legacy daemon blocks ${mode.name} on save and connect, allows removal',
         () async {
