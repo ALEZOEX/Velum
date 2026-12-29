@@ -63,6 +63,21 @@ class UpgradeAssetTests(unittest.TestCase):
         self.assertIn('test-android-signed-refresh.py --disposable --migration --official', source)
         self.assertNotIn('GH_TOKEN', source)
 
+    def test_signed_routing_uses_two_disposable_guests_and_separate_probe(self):
+        workflow = (ROOT / '.github/workflows/android.yml').read_text()
+        matrix = workflow.split("inputs.scenario == 'signed-routing' && '", 1)[1].split("'", 1)[0]
+        self.assertCountEqual(json.loads(matrix), ['signed-app-modes', 'signed-subscription-apps'])
+        source = (ROOT / 'scripts/test-android-archive-ci.sh').read_text()
+        lab = source.split('if [[ "$SCENARIO" == signed-app-modes', 1)[1].split('fi\n', 1)[0]
+        self.assertIn('android-scope-lab/build.py', lab)
+        self.assertIn('-netsim-args "--pcap"', lab)
+        branch = source.split('signed-app-modes|signed-subscription-apps)\n', 1)[1].split(';;', 1)[0]
+        self.assertIn('scope_capture', branch)
+        self.assertIn('--disposable --official --hosted "${args[@]}"', branch)
+        self.assertIn('--scope-apk "$LAB/scope-lab.apk" --pcap "$pcap"', branch)
+        self.assertNotIn('SUBSCRIPTION_APK', branch)
+        self.assertNotIn('debug.apk', branch)
+
     def test_signed_suite_uses_release_assets_and_never_installs_a_lab_apk(self):
         workflow = (ROOT / '.github/workflows/android.yml').read_text()
         matrix = workflow.split("inputs.scenario == 'signed-suite' && '", 1)[1].split("'", 1)[0]

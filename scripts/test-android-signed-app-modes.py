@@ -125,10 +125,16 @@ def exercise(server, stream, uid, strict):
     require(server.hits[offset:] == SCOPE['BOTH'] * 2, 'Late SOCKS traffic during cleanup')
 
 
-def run(args):
+def guarded_input(args):
     require(args.disposable, 'Requires --disposable')
-    PREP['guard'](disposable_local=True)
-    apk, code = SIGNED_VPN.SIGNED['candidate'](args)
+    if args.hosted:
+        require(args.official, 'Hosted app mode checks require the official APK pair')
+    PREP['guard'](disposable_local=not args.hosted)
+    return SIGNED_VPN.SIGNED['candidate'](args)
+
+
+def run(args):
+    apk, code = guarded_input(args)
     probe = args.scope_apk.resolve(strict=True)
     with SCOPE['capture'](args.pcap) as (server, stream):
         SIGNED_VPN.UPGRADE['install'](apk, code, replace=False)
@@ -145,12 +151,18 @@ def run(args):
     print(f'PASS signed versionCode={code} device app modes, disconnected', flush=True)
 
 
-if __name__ == '__main__':
-    parser = SIGNED_VPN.SIGNED['SIGNED']['signed_parser'](__doc__)
+def app_parser(description):
+    parser = SIGNED_VPN.SIGNED['SIGNED']['signed_parser'](description, allow_official=True)
+    parser.add_argument('--hosted', action='store_true', help='Require hosted isolation and the official APK pair')
     parser.add_argument('--scope-apk', required=True, type=Path)
     parser.add_argument('--pcap', required=True, type=Path)
     parser.add_argument('--require-ipv6-direct', action='store_true',
                         help='require direct IPv6 SYNs without VPN and with the probe UID excluded')
+    return parser
+
+
+if __name__ == '__main__':
+    parser = app_parser(__doc__)
     signal.signal(signal.SIGTERM, vpn.interrupt)
     try:
         run(parser.parse_args())

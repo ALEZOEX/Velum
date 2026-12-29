@@ -34,7 +34,7 @@ test -x "$ANDROID_HOME/platform-tools/adb"
 case "$scenario" in
     wireguard|vision|signed-wireguard) test -x bin/sing-box ;;
     xhttp) test -x bin/sing-box; test -x bin/xray ;;
-    scope) test -x "${JAVA_HOME:?}/bin/javac" ;;
+    scope|signed-app-modes|signed-subscription-apps) test -x "${JAVA_HOME:?}/bin/javac" ;;
     signed-upgrade|signed-expanded|signed-lockdown|signed-revoke|signed-installer) ;;
     signed-geo) test -s "$RUNNER_TEMP/geo-export/velum-geo-bundle.json" ;;
     signed-xhttp) test -x bin/sing-box; test -x bin/xray ;;
@@ -96,6 +96,12 @@ if [[ "$SCENARIO" == subscription-* || "$SCENARIO" == signed-* ]]; then
     glxinfo -B >"$LAB/glx.log" 2>&1
     grep 'OpenGL renderer string: llvmpipe' "$LAB/glx.log"
     graphics=(-gpu host)
+    if [[ "$SCENARIO" == signed-app-modes || "$SCENARIO" == signed-subscription-apps ]]; then
+        # A separate, non-privileged Android UID. This fixture is never
+        # part of a candidate APK, artifact upload or signing operation.
+        python3 -IB scripts/tests/android-scope-lab/build.py --output "$LAB/scope-lab.apk"
+        graphics+=(-netsim-args "--pcap")
+    fi
     if [[ "$SCENARIO" == signed-expanded ]]; then
         # The fresh guest can share only this namespace's empty Xvfb clipboard.
         # The permission-denial probe must never open a host camera.
@@ -184,11 +190,24 @@ run_xhttp_probe() {
     kill -TERM "$transport"
     wait "$transport"
 }
+scope_capture() {
+    # Only the fresh guest's simulated Wi-Fi capture may be used.
+    pcap="$LAB/android/netsimd/pcaps/netsim-0-VelumLab-WIFI.pcap"
+    [[ -f "$pcap" && -s "$pcap" && ! -L "$pcap" ]] || {
+        echo 'Missing live VelumLab Wi-Fi capture' >&2
+        exit 1
+    }
+}
 if [[ "$SCENARIO" == signed-* ]]; then
     device shell settings put system screen_off_timeout 1200000
     args=(--preview "$(cat "$UPGRADE_DIR/preview")" --previous "$UPGRADE_DIR/previous.apk"
           --apk "$UPGRADE_DIR/candidate.apk")
     case "$SCENARIO" in
+        signed-app-modes|signed-subscription-apps)
+            scope_capture
+            python3 -uIB "scripts/test-android-$SCENARIO.py" --disposable --official --hosted "${args[@]}" \
+                --scope-apk "$LAB/scope-lab.apk" --pcap "$pcap"
+            ;;
         signed-upgrade)
             python3 -uIB scripts/test-android-signed-refresh.py --disposable --migration --official "${args[@]}"
             ;;
@@ -265,12 +284,7 @@ while "WIFI" not in prep["guard"]():
     exit 0
 fi
 if [[ "$SCENARIO" == scope ]]; then
-    # Only the fresh guest's simulated Wi-Fi capture may be used.
-    pcap="$LAB/android/netsimd/pcaps/netsim-0-VelumLab-WIFI.pcap"
-    [[ -f "$pcap" && -s "$pcap" && ! -L "$pcap" ]] || {
-        echo 'Missing live VelumLab Wi-Fi capture' >&2
-        exit 1
-    }
+    scope_capture
     for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
         device shell settings put global "$setting" 0
     done

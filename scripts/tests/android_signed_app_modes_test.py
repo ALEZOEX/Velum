@@ -14,6 +14,29 @@ DUAL = {(4, 20123), (6, 20456)}
 
 
 class AppModesTest(unittest.TestCase):
+    def test_hosted_install_rejects_non_official_pair_before_using_adb(self):
+        guard = Mock()
+        with patch.dict(lab['PREP'], guard=guard):
+            with self.assertRaisesRegex(Failure, 'official APK pair'):
+                lab['guarded_input'](SimpleNamespace(disposable=True, hosted=True, official=False))
+            guard.assert_not_called()
+
+    def test_guest_and_apks_are_checked_in_order_for_both_lab_types(self):
+        parser = lab['app_parser']('test')
+        for hosted in (True, False):
+            args = parser.parse_args([
+                '--preview', '10', '--apk', 'new.apk', '--previous', 'previous.apk',
+                '--disposable', '--official', '--scope-apk', 'test.apk', '--pcap', 'wifi.pcap',
+                *(['--hosted'] if hosted else []),
+            ])
+            checks = Mock()
+            with patch.dict(lab['PREP'], guard=checks.guard), \
+                    patch.dict(lab['SIGNED_VPN'].SIGNED, candidate=checks.candidate):
+                lab['guarded_input'](args)
+            self.assertEqual(checks.mock_calls, [
+                call.guard(disposable_local=not hosted), call.candidate(args),
+            ])
+
     def setUp(self):
         for target in ('subprocess.Popen', 'socket.socket'):
             self.enterContext(patch(target, side_effect=AssertionError('Offline only')))

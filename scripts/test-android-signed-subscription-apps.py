@@ -192,8 +192,7 @@ def exercise(server, stream, uid, strict):
 def run(args):
     require(args.disposable, 'Requires --disposable')
     require(args.preview >= 10, 'Requires preview.10 or later')
-    PREP['guard'](disposable_local=True)
-    apk, code = SIGNED_VPN.SIGNED['candidate'](args)
+    apk, code = MODES['guarded_input'](args)
     probe = args.scope_apk.resolve(strict=True)
     with SCOPE['capture'](args.pcap) as (server, stream):
         SIGNED_VPN.UPGRADE['install'](apk, code, replace=False)
@@ -211,11 +210,7 @@ def run(args):
 
 
 if __name__ == '__main__':
-    parser = SIGNED_VPN.SIGNED['SIGNED']['signed_parser'](__doc__)
-    parser.add_argument('--scope-apk', required=True, type=Path)
-    parser.add_argument('--pcap', required=True, type=Path)
-    parser.add_argument('--require-ipv6-direct', action='store_true',
-                        help='require direct IPv6 SYNs without VPN and with the probe UID excluded')
+    parser = MODES['app_parser'](__doc__)
     signal.signal(signal.SIGTERM, vpn.interrupt)
     try:
         run(parser.parse_args())
