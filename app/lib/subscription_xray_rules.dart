@@ -1,6 +1,6 @@
 import 'route_profiles.dart';
 import 'route_rules.dart';
-import 'xray_subscription.dart' show coversTcpAndUdp;
+import 'xray_rule_fields.dart';
 
 /// Extract a rules-only proposal from decoded, transport-validated Xray rows.
 /// The caller still has to check Geo IDs against the local trusted catalog
@@ -39,21 +39,6 @@ bool _sameRules(List<RouteRule> first, List<RouteRule> next) {
   return true;
 }
 
-// The server parser accepts case variants of Go struct fields. A variant
-// must never hide an entire policy or shadow a second tag or protocol.
-Map<String, Object?> _fields(Object? raw) {
-  if (raw is! Map) _unsupported();
-  final result = <String, Object?>{};
-  for (final entry in raw.entries) {
-    final name = entry.key;
-    if (name is! String) _unsupported();
-    final key = name.toLowerCase();
-    if (result.containsKey(key)) _unsupported();
-    result[key] = entry.value;
-  }
-  return result;
-}
-
 String _tag(Object? raw) {
   if (raw is! String || raw.isEmpty || raw.trim() != raw) _unsupported();
   return raw;
@@ -63,7 +48,7 @@ Map<String, String> _protocols(Object? raw) {
   if (raw is! List || raw.isEmpty || raw.length > 503) _unsupported();
   final protocols = <String, String>{};
   for (final item in raw) {
-    final outbound = _fields(item);
+    final outbound = xrayFields(item);
     final tag = _tag(outbound['tag']);
     final protocol = outbound['protocol'];
     if (protocol is! String || protocols.containsKey(tag)) _unsupported();
@@ -93,11 +78,11 @@ String? _balancer(List groups, Map<String, String> protocols) {
     return null;
   }
   if (groups.length != 1) _unsupported();
-  final group = _fields(groups.single);
+  final group = xrayFields(groups.single);
   const keys = {'tag', 'selector', 'fallbacktag', 'strategy'};
   if (!group.keys.every(keys.contains)) _unsupported();
   if (group.containsKey('strategy')) {
-    final strategy = _fields(group['strategy']);
+    final strategy = xrayFields(group['strategy']);
     if (strategy.length != 1 || strategy['type'] != 'leastPing') _unsupported();
   }
   final name = _tag(group['tag']);
@@ -162,9 +147,9 @@ String _action(
 }
 
 List<RouteRule> _policy(Object? raw) {
-  final row = _fields(raw);
+  final row = xrayFields(raw);
   if (!row.containsKey('routing')) return [];
-  final routing = _fields(row['routing']);
+  final routing = xrayFields(row['routing']);
   const keys = {'domainstrategy', 'rules', 'balancers'};
   if (!routing.keys.every(keys.contains) ||
       routing.containsKey('domainstrategy') &&
@@ -182,16 +167,16 @@ List<RouteRule> _policy(Object? raw) {
   final protocols = _protocols(row['outbounds']);
   final balancer = _balancer(groups, protocols);
   final result = <RouteRule>[];
-  for (final (index, item) in rules.indexed) {
-    final rule = _fields(item);
+  final normalized = xrayRoutingRules(rules);
+  for (final (index, rule) in normalized.indexed) {
     // Exactly one destination and one condition. Splitting a compound
     // field rule would turn an intersection into a union.
     if (rule.length != 3 || rule['type'] != 'field') _unsupported();
     final action = _action(rule, protocols, balancer);
-    if (index == rules.length - 1) {
+    if (index == normalized.length - 1) {
       // Velum appends direct exclusions after profile rules. Preserve the
       // provider's explicit catch-all before they can take effect.
-      if (!coversTcpAndUdp(rule['network']) || action != 'proxy') {
+      if (rule['network'] != 'tcp,udp' || action != 'proxy') {
         _unsupported();
       }
       for (final transport in ['tcp', 'udp']) {

@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart' show sha256;
 
 import 'models.dart' show Profile, stableId, safeAutoTitle;
 import 'unique_json.dart';
+import 'xray_rule_fields.dart';
 
 const _limit = 500;
 // Bound validation work even when every aggregate repeats the same nodes.
@@ -368,12 +369,6 @@ List<String>? _selectors(_Object group) {
   return values.cast<String>();
 }
 
-/// Xray accepts both a comma-separated network and a JSON array.
-bool coversTcpAndUdp(Object? network) => switch (network) {
-  'tcp,udp' || 'udp,tcp' || ['tcp', 'udp'] || ['udp', 'tcp'] => true,
-  _ => false,
-};
-
 bool _leastPing(_Object routing, _Object group) {
   final strategy = _field(group, 'strategy');
   if (strategy is! _Object || _field(strategy, 'type') != 'leastPing') {
@@ -386,14 +381,13 @@ bool _leastPing(_Object routing, _Object group) {
   }
   final rules = _field(routing, 'rules');
   if (!_validSelectorText(tag) || rules is! List || rules.isEmpty) return false;
-  final last = rules.last;
-  if (last is! _Object) return false;
   // A domain, port or other restriction is not a general fallback rule.
   try {
-    final rule = _fields(last, 'type network balancerTag');
-    return (!rule.containsKey('type') || rule['type'] == 'field') &&
-        rule['balancerTag'] == tag &&
-        coversTcpAndUdp(rule['network']);
+    final rule = xrayRoutingRules(rules).last;
+    return rule.keys.every(const {'type', 'network', 'balancertag'}.contains) &&
+        (!rule.containsKey('type') || rule['type'] == 'field') &&
+        rule['balancertag'] == tag &&
+        rule['network'] == 'tcp,udp';
   } on FormatException {
     return false;
   }
