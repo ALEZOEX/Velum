@@ -220,6 +220,39 @@ def archive_digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def valid_service_pair(before, after):
+    names = {'velum.service', 'velum-owner.service'}
+    for sample in (before, after):
+        units = sample.get('units')
+        if (not isinstance(units, dict) or units.keys() != names
+                or type(sample.get('socketInode')) is not int or sample['socketInode'] <= 0):
+            return False
+        seen = set()
+        for unit in units.values():
+            if not isinstance(unit, dict) or any(type(unit.get(k)) is not int or unit[k] < 0
+                                                 for k in ('usageUs', 'fd', 'mainPid')):
+                return False
+            members = unit.get('members')
+            if (not isinstance(members, dict) or str(unit['mainPid']) not in members or seen.intersection(members)
+                    or any(type(pid) is not str or not pid.isascii() or not pid.isdecimal() or int(pid) <= 1
+                           or str(int(pid)) != pid or type(start) is not int or start < 0
+                           for pid, start in members.items())):
+                return False
+            seen.update(members)
+        daemon = units['velum.service']
+        if (daemon['mainPid'] != sample['pid'] or daemon['members'][str(sample['pid'])] != sample['startTicks']
+                or type(sample.get('totalFd')) is not int or sample['totalFd'] != sum(u['fd'] for u in units.values())):
+            return False
+    if before['socketInode'] != after['socketInode']:
+        return False
+    for name in names:
+        first, last = before['units'][name], after['units'][name]
+        if (first['members'] != last['members'] or first['mainPid'] != last['mainPid']
+                or first['usageUs'] > last['usageUs']):
+            return False
+    return True
+
+
 def valid_udp_series(series):
     expected = {}
     for item in PROCESS_ROUTING:
@@ -234,7 +267,7 @@ def valid_udp_series(series):
         if (not isinstance(row, dict) or row.get('source') != source
                 or row.get('sent') != 80 or row.get('lost') != 0
                 or any(type(row.get(k)) not in (int, float) or not 0 <= row[k] < float('inf')
-                       for k in ('cpuMs', 'durationMs', 'p50Us', 'p95Us', 'maxUs'))
+                       for k in ('cpuMs', 'totalCpuMs', 'durationMs', 'p50Us', 'p95Us', 'maxUs'))
                 or not row['p50Us'] <= row['p95Us'] <= row['maxUs'] or row['durationMs'] <= 0):
             return False
         for sample in (row.get('before'), row.get('after')):
@@ -244,6 +277,12 @@ def valid_udp_series(series):
         before, after = row['before'], row['after']
         if (before['pid'] <= 1 or before['pid'] != after['pid'] or before['startTicks'] != after['startTicks']
                 or before['cpuTicks'] > after['cpuTicks']):
+            return False
+        if not valid_service_pair(before, after):
+            return False
+        usage = sum(unit['usageUs'] - before['units'][name]['usageUs'] for name, unit in after['units'].items())
+        if (row['totalCpuMs'] != usage / 1000 or type(row.get('totalFdDelta')) is not int
+                or row['totalFdDelta'] != after['totalFd'] - before['totalFd']):
             return False
     return True
 
@@ -257,6 +296,11 @@ def read_result(log, mode, xray, isolate_time=False, upgrade_sha256=None, udp_se
             raise SystemExit(f'Physical DNS egress without guard for the split domain, inspect {log}')
         raise SystemExit(f'Expected one VM result and successful guest exit, inspect {log}')
     result = json.loads(results[0].split(':', 1)[1])
+    if udp_series:
+        rows = [json.loads(line.split(':', 1)[1]) for line in lines if line.startswith('VELUM_UDP_ROW:')]
+        if len(rows) != 8 or 'udpSeries' in result:
+            raise SystemExit(f'Expected eight separate UDP rows, inspect {log}')
+        result['udpSeries'] = dict(rows)
     if (result.get('success') is not True or result.get('mode') != mode
             or udp_series and (mode != 'gui-package' or not valid_udp_series(result.get('udpSeries')))
             or result.get('xray') is not xray

@@ -42,8 +42,13 @@ class RecoveryVMTest(unittest.TestCase):
         execute.assert_not_called()
 
     def test_udp_series_requires_both_routes_and_complete_measurements(self):
-        sample = dict(pid=42, startTicks=123, cpuTicks=100, fd=20)
-        row = dict(before=sample, after=dict(sample, cpuTicks=112, fd=21), cpuMs=120,
+        units = {'velum.service': dict(mainPid=42, members={'42': 123, '43': 124}, usageUs=100, fd=30),
+                 'velum-owner.service': dict(mainPid=44, members={'44': 125}, usageUs=50, fd=5)}
+        sample = dict(pid=42, startTicks=123, cpuTicks=100, fd=20, units=units, socketInode=55, totalFd=35)
+        end = {'velum.service': dict(units['velum.service'], usageUs=120100, fd=31),
+               'velum-owner.service': dict(units['velum-owner.service'], usageUs=550)}
+        row = dict(before=sample, after=dict(sample, cpuTicks=112, fd=21, units=end, totalFd=36),
+                   totalCpuMs=120.5, totalFdDelta=1, cpuMs=120,
                    sent=80, lost=0, p50Us=20, p95Us=34, maxUs=400, durationMs=1600)
         series = {}
         for mode, direct in [('direct', 'probe'), ('only', 'control')]:
@@ -55,7 +60,10 @@ class RecoveryVMTest(unittest.TestCase):
                      passed=wrapper['GUI_SCENARIOS'], processRouting=wrapper['PROCESS_ROUTING'])
 
         def read():
-            self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps(proof) + '\nGUEST_EXIT:0\n')
+            result = proof.copy()
+            rows = ''.join('VELUM_UDP_ROW:' + json.dumps(pair) + '\n'
+                           for pair in result.pop('udpSeries', {}).items())
+            self.log.write_text(rows + 'VELUM_SYSTEMD_RESULT:' + json.dumps(result) + '\nGUEST_EXIT:0\n')
             return self.read(self.log, 'gui-package', True, udp_series=True)
 
         with self.assertRaises(SystemExit):
@@ -63,10 +71,38 @@ class RecoveryVMTest(unittest.TestCase):
         proof['udpSeries'] = series
         self.assertEqual(read(), proof)
         for change in (dict(lost=1), dict(source='fd00:18::1'), dict(p95Us=1), dict(after=dict(sample, pid=44)),
-                       dict(cpuMs=-1), dict(before={})):
+                       dict(cpuMs=-1), dict(before={}), dict(totalCpuMs=120), dict(totalFdDelta=0),
+                       dict(before=dict(sample, socketInode=56)), dict(before=dict(sample, totalFd=34)),
+                       dict(before=dict(sample, units={'velum.service': units['velum.service']})),
+                       dict(before=dict(sample, units=dict(units, **{'velum-owner.service':
+                            dict(units['velum-owner.service'], usageUs=551)})), totalCpuMs=119.999),
+                       dict(before=dict(sample, units=dict(units, **{'velum.service':
+                            dict(units['velum.service'], members={'42': 123, '43': 126})})))):
             proof['udpSeries'] = dict(series, **{'only-probe-udp6': dict(series['only-probe-udp6'], **change)})
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 read()
+
+    def test_service_sample_counts_only_velum_units_including_children(self):
+        sample = recovery['service_sample']
+        binary = self.root / 'velumd'
+        binary.touch()
+        for unit, members in [('velum.service', '42 43'), ('velum-owner.service', '44'), ('other.service', '45')]:
+            group = self.root / 'sys/fs/cgroup/system.slice' / unit
+            group.mkdir(parents=True)
+            (group / 'cgroup.procs').write_text(members)
+            (group / 'cpu.stat').write_text('usage_usec 700\nuser_usec 600\n')
+            for pid in members.split():
+                proc = self.root / 'proc' / pid
+                (proc / 'fd').mkdir(parents=True)
+                (proc / 'fd/0').touch()
+                (proc / 'exe').symlink_to(binary)
+                (proc / 'stat').write_text(f'{pid} (test) S ' + '1 ' * 18 + pid)
+        with patch.dict(sample.__globals__, Path=lambda path: self.root / path.lstrip('/'), BASE=self.root,
+                        OWNER_SOCKET=binary, run=Mock(side_effect=['42', '44'])):
+            result = sample()
+        self.assertEqual(result['totalFd'], 3)
+        self.assertEqual(result['units']['velum.service']['members'], {'42': 42, '43': 43})
+        self.assertEqual(result['units']['velum-owner.service']['usageUs'], 700)
 
     def test_udp_client_reuses_one_socket_and_rejects_replayed_echo(self):
         sock = Mock()
@@ -95,13 +131,13 @@ class RecoveryVMTest(unittest.TestCase):
     def test_udp_series_matches_every_packet_at_peer(self):
         prefix = 'ab' * 12
         lines = [f'udp {prefix}{seq:08x} fd00:19::2' for seq in range(80)]
-        sample = dict(pid=42, startTicks=88, cpuTicks=20, fd=12)
+        sample = dict(pid=42, startTicks=88, cpuTicks=20, fd=12, units={}, totalFd=12, socketInode=55)
         client = CompletedProcess([], 0, stdout=json.dumps(dict(samples=list(range(80)), durationMs=1600)))
         measure = recovery['udp_series']
 
         def collect(observed):
             self.log.write_text('\n'.join(observed))
-            with (patch.dict(measure.__globals__, service_sample=lambda: sample),
+            with (patch.dict(measure.__globals__, service_sample=lambda: sample, check_owner_socket=Mock()),
                   patch('secrets.token_hex', return_value=prefix), patch('subprocess.run', return_value=client)):
                 return measure(SimpleNamespace(pw_name='tester', pw_uid=1000), 'probe', 'fd00:19::2',
                                'fd00:19::2', self.log, [], 'only-probe-udp6')

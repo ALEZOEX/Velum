@@ -292,30 +292,56 @@ with socket.socket(family, socket.SOCK_DGRAM) as sock:
 
 
 def service_sample():
-    pid = int(run('systemctl', 'show', '-p', 'MainPID', '--value', UNIT.name))
-    assert pid > 1
-    proc = Path(f'/proc/{pid}')
-    assert (proc / 'exe').samefile(BASE / 'velumd')
-    fields = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
-    return dict(pid=pid, startTicks=int(fields[19]), fd=len(list((proc / 'fd').iterdir())),
-                cpuTicks=int(fields[11]) + int(fields[12]))
+    units = {}
+    for unit in (UNIT.name, 'velum-owner.service'):
+        group = Path('/sys/fs/cgroup/system.slice') / unit
+        main = int(run('systemctl', 'show', '-p', 'MainPID', '--value', unit))
+        members = {}
+        for pid in sorted(set(map(int, (group / 'cgroup.procs').read_text().split()))):
+            assert pid > 1
+            proc = Path(f'/proc/{pid}')
+            fields = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
+            members[str(pid)] = int(fields[19])
+            if pid == main:
+                assert (proc / 'exe').samefile(BASE / 'velumd')
+                if unit == UNIT.name:
+                    daemon = dict(pid=pid, startTicks=members[str(pid)], fd=len(list((proc / 'fd').iterdir())),
+                                  cpuTicks=int(fields[11]) + int(fields[12]))
+        assert str(main) in members, (unit, main, members)
+        stats = dict(line.split() for line in (group / 'cpu.stat').read_text().splitlines())
+        units[unit] = dict(mainPid=main, members=members, usageUs=int(stats['usage_usec']),
+                           fd=sum(len(list(Path(f'/proc/{pid}/fd').iterdir())) for pid in members))
+    return dict(daemon, units=units, totalFd=sum(unit['fd'] for unit in units.values()),
+                socketInode=OWNER_SOCKET.lstat().st_ino)
 
 
 def udp_series(user, exe, target, source, receipts, expected, label):
     count = 80
     prefix = secrets.token_hex(12)
+    # The preceding single echo exercises socket activation before sampling.
+    check_owner_socket()
     before = service_sample()
     client = subprocess.run(['runuser', '-u', user.pw_name, '--', exe, '-IBS', '-c', UDP_CLIENT,
                              str(user.pw_uid), target, prefix, str(count)],
                             check=True, timeout=8, stdout=subprocess.PIPE, text=True)
     after = service_sample()
+    check_owner_socket()
+    assert before['socketInode'] == after['socketInode']
+    usage = 0
+    for name, first in before['units'].items():
+        last = after['units'][name]
+        assert first['mainPid'] == last['mainPid'] and first['members'] == last['members'], name
+        assert last['usageUs'] >= first['usageUs'], name
+        usage += last['usageUs'] - first['usageUs']
     assert (before['pid'], before['startTicks']) == (after['pid'], after['startTicks'])
     cpu = after['cpuTicks'] - before['cpuTicks']
+    assert cpu >= 0
     report = json.loads(client.stdout)
     samples = sorted(report.pop('samples'))
     expected.extend(f'udp {prefix}{seq:08x} {source}' for seq in range(count))
     observed = receipts.read_text().splitlines()
     report.update(sent=count, lost=count - len(samples), before=before, after=after,
+                  totalCpuMs=usage / 1000, totalFdDelta=after['totalFd'] - before['totalFd'],
                   cpuMs=1000 * cpu / os.sysconf('SC_CLK_TCK'))
     if samples:
         report.update(p50Us=samples[(len(samples)-1)//2], p95Us=samples[(95*len(samples)-1)//100],
@@ -798,6 +824,8 @@ if __name__ == '__main__':
             result = test_gui_package(archive) if archive.is_file() else test()
         result.update(systemd=run('systemctl', '--version').splitlines()[0],
                       kernel=run('uname', '-r'), os=Path('/etc/os-release').read_text())
+        for key, row in result.pop('udpSeries', {}).items():
+            print('VELUM_UDP_ROW:' + json.dumps([key, row], separators=(',', ':')), flush=True)
         print('VELUM_SYSTEMD_RESULT:' + json.dumps({'success': True, **result}), flush=True)
     except BaseException as e:
         if not (BUNDLE.parent / 'guard-qa.py').exists():
