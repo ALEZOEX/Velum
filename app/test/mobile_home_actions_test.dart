@@ -296,11 +296,27 @@ void main() {
     });
   }
 
+  testWidgets('a legacy session cannot verify a subscription by URI alone', (
+    t,
+  ) async {
+    client.state = 'running';
+    client.status = {'activeProfile': client.profiles[1].fingerprint};
+    // The test client and its first status future predate the widget clock.
+    await t.runAsync(client.refresh);
+    await mount(t);
+    expect(client.activeProfileMismatch, isTrue);
+    expect(find.text('Проверить HTTPS'), findsNothing);
+    expect(client.checks, isEmpty);
+  });
+
   testWidgets(
     'active HTTPS uses one native check, never marks VPN verified itself',
     (t) async {
       client.state = 'running';
-      client.status = {'activeProfile': client.profiles[1].fingerprint};
+      client.status = {
+        'activeProfile': client.profiles[1].fingerprint,
+        'activeSource': 'ca978112ca1bbdca', // Native marker for source a.
+      };
       final reply = Completer<int?>();
       client.check = (_) => reply.future;
       await mount(t);
@@ -343,7 +359,10 @@ void main() {
     addTearDown(t.view.reset);
     addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
     client.state = 'running';
-    client.status = {'activeProfile': client.profiles[1].fingerprint};
+    client.status = {
+      'activeProfile': client.profiles[1].fingerprint,
+      'activeSource': 'ca978112ca1bbdca', // Native marker for source a.
+    };
     client.check = (_) async => 57;
     await mount(t);
     expect(find.textContaining('example.com').hitTestable(), findsOneWidget);
