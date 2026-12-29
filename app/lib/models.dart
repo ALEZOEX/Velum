@@ -33,6 +33,13 @@ import 'source_app_policy.dart';
       if (type == null || type == 'tcp') {
         names.remove('type');
         if (fields['headerType']?.single == 'none') names.remove('headerType');
+      } else if (type == 'xhttp') {
+        // Both platforms use XHTTPProfile.streamSettings in daemon/profile.
+        final mode = fields['mode']?.single;
+        final path = fields['path']?.single;
+        if (mode == '' || mode == 'auto') names.remove('mode');
+        if (path == '' || path == '/') names.remove('path');
+        if (fields['host']?.single == '') names.remove('host');
       }
     }
     names.sort();
