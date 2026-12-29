@@ -81,7 +81,7 @@ SING = dict(MODULE='github.com/sagernet/sing', VERSION='v0.7.13',
 
 def linux_adapters(box):
     # The complete module was checked before applying these zero-context hunks.
-    for name in ('tun-fd', 'linux-process', 'udp-lease'):
+    for name in ('tun-fd', 'linux-process', 'udp-lease', 'linux-prematch'):
         patch = ROOT / 'patches' / f'sing-box-1.12.12-{name}.patch'
         subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=box, check=True)
     shutil.copyfile(ROOT / 'patches/udp_lease_linux.go', box / 'common/process/udp_lease_linux.go')
@@ -200,8 +200,11 @@ def main():
                                 box / 'common/process/udp_lease_linux_test.go')
                 shutil.copyfile(ROOT / 'patches/udp_cache_linux_test.go',
                                 sing / 'common/udpnat2/udp_cache_linux_test.go')
+                shutil.copyfile(ROOT / 'patches/prematch_linux_test.go',
+                                box / 'route/prematch_linux_test.go')
                 subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-timeout=1m', '-run',
-                                '^TestVelum(SocketOwner|UDP)', './common/process', SING['MODULE'] + '/common/udpnat2'],
+                                '^TestVelum(SocketOwner|UDP|PreMatch)', './common/process', './route',
+                                SING['MODULE'] + '/common/udpnat2'],
                                cwd=box, env=env, check=True)
             shutil.copyfile(ROOT / 'scripts/testdata/wireguard_addr_test.go',
                             wg / 'conn/velum_addr_test.go')
