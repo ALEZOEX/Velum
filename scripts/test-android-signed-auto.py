@@ -85,7 +85,7 @@ def failed_member():
     # A narrow layout appends the measurement to the transport. Wider
     # screens expose the latency as a separate accessibility node.
     title = f'№2 · {CLOSED}'
-    APPS['reveal'](title)
+    APPS['reveal'](title, full_row=True)
     failure = 'Последний замер TCP · нет соединения'
     for nodes in SUB['app_screens']():
         rows = [node for node in nodes if LAB['label'](node) == title]

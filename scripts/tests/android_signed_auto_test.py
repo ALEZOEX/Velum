@@ -43,7 +43,7 @@ class SignedAutoTest(unittest.TestCase):
         e.candidate.return_value = self.args.apk, 19009
         e.shell.return_value = b''
         e.ui.side_effect = lambda name, *args, **kwargs: name
-        e.reveal.side_effect = lambda label: label
+        e.reveal.side_effect = lambda label, **kwargs: label
         e.select.side_effect = lambda readers, w, x, timeout: ([server] if timeout else [], [], [])
         e.screens.side_effect = [[screen(lab.OUTSIDE)],
                                  [screen(lab.WINNER, RESULT)],

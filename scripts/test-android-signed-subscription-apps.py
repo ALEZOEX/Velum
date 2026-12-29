@@ -43,7 +43,7 @@ def backup():
                            profiles=profiles, subscriptions=sources)).encode()
 
 
-def reveal(label):
+def reveal(label, *, full_row=False):
     # Flutter ListTiles can merge the title and subtitle. Restrict each
     # gesture to the current app's largest visible scrollable container.
     swipes = 0
@@ -51,12 +51,20 @@ def reveal(label):
         matches = [node for node in nodes if label in SUB['label_lines'](node)]
         if matches:
             require(len(matches) == 1, 'Ambiguous subscription action')
-            return matches[0]
-        if swipes >= 7:
-            break
+            if not full_row:
+                return matches[0]
         regions = [tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))
                    for node in nodes if node.get('scrollable') == 'true']
         regions = [(b - t, (l + r) // 2, t, b) for l, t, r, b in regions if b - t >= 240]
+        if matches:
+            # UiAutomator can already report a title at the lower edge,
+            # even though its measurement is still below the viewport.
+            bounds = re.fullmatch(r'\[\d+,\d+\]\[\d+,(\d+)\]', matches[0].get('bounds', ''))
+            require(bounds is not None, 'Missing subscription row bounds')
+            if not regions or int(bounds[1]) < max(regions)[3]:
+                return matches[0]
+        if swipes >= 7:
+            break
         if regions:
             height, x, top, bottom = max(regions)
             shell(f'input swipe {x} {bottom - height // 4} {x} {top + height // 4} 450')
