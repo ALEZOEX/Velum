@@ -461,7 +461,7 @@ jobs:
           scenario="$VELUM_AVD_SCENARIO"
           case "$scenario" in
             wireguard|xhttp|vision|scope|signed-upgrade|signed-expanded|signed-xhttp|signed-geo|signed-lockdown|signed-wireguard|signed-revoke|signed-installer|signed-app-modes|signed-subscription-apps) ;;
-            subscription-retry|subscription-card|subscription-home|subscription-batch|subscription-management|subscription-live|subscription-geo|subscription-geo-auto) ;;
+            subscription-retry|subscription-card|subscription-home|subscription-batch|subscription-expanded|subscription-management|subscription-live|subscription-geo|subscription-geo-auto) ;;
             *) exit 2 ;;
           esac
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$scenario"

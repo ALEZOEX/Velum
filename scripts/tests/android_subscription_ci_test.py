@@ -81,6 +81,13 @@ class SubscriptionDispatchTests(unittest.TestCase):
         selection = guest.split("inputs.scenario == 'subscriptions' && '", 1)[1].split("'", 1)[0]
         scenarios = ['subscription-' + s for s in ('retry', 'card', 'home', 'batch', 'expanded', 'management', 'live', 'geo', 'geo-auto')]
         self.assertCountEqual(json.loads(selection), scenarios)
+        # A matrix entry also needs to pass the guard before avdmanager starts.
+        guard = guest.split('case "$scenario" in', 1)[1].split('esac', 1)[0]
+        accepted = [item for line in guard.splitlines() if line.strip().endswith(') ;;')
+                    for item in line.strip().removesuffix(') ;;').split('|')
+                    if item.startswith('subscription-')]
+        self.assertCountEqual(accepted, scenarios)
+        self.assertIn('*) exit 2 ;;', guard)
         self.assertIn('subscription-expanded', workflow.split('options: [', 1)[1].split(']', 1)[0].split(', '))
         self.assertIn('subscription-expanded)\n            python3 -uIB scripts/test-android-expanded-xray.py',
                       ARCHIVE.read_text())
