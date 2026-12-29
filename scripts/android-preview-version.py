@@ -20,6 +20,7 @@ CANDIDATES = {
     7: ('0.1.0-alpha.6-preview.7', 19006),
     8: ('0.1.0-alpha.6-preview.8', 19007),
     9: ('0.1.0-alpha.6-preview.9', 19008),
+    10: ('0.1.0-alpha.6-preview.10', 19009),
 }
 
 
