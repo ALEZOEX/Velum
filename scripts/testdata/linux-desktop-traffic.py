@@ -13,7 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 UI = runpy.run_path(str(SCRIPTS / 'test-linux-desktop-ui.py'))
@@ -56,6 +56,20 @@ def live_feed(lab, public):
         '&mode=', f'&fp=chrome&pbk={public}&sid=abcd&mode=')
     compact = base64.b64decode(first[1]).decode().splitlines()
     compact[1] = links[1]
+    # A provider may emit defaults in its short links and omit them in JSON.
+    # Keep the second (live) non-default transport and all four SNI names.
+    require(rows[3]['remarks'] == 'South004', 'changed fourth test profile')
+    for outbound in (rows[3]['outbounds'][0], auto['outbounds'][3]):
+        settings = outbound['streamSettings']['xhttpSettings']
+        require(settings == dict(path='/stream', host='edge.invalid', mode='stream-up'),
+                'changed fourth XHTTP settings')
+        del settings['mode'], settings['path']
+    short = urlsplit(compact[3])
+    fields = dict(parse_qsl(short.query, strict_parsing=True))
+    fields.update(mode='auto', path='/')
+    compact[3] = short._replace(query=urlencode(fields)).geturl()
+    del fields['mode'], fields['path']
+    links[3] = short._replace(query=urlencode(fields)).geturl()
     return links, ((200, base64.b64encode('\n'.join(compact).encode()), None),
                    (200, json.dumps([auto, *rows], indent=2, ensure_ascii=False).encode(), None))
 

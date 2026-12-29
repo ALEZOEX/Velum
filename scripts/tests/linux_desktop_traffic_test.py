@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qsl, urlsplit
 
 DATA = Path(__file__).parents[1] / 'testdata'
 spec = importlib.util.spec_from_file_location('traffic', DATA / 'linux-desktop-traffic.py')
@@ -25,7 +26,7 @@ class TrafficTest(unittest.TestCase):
         self.assertEqual(base64.b64decode(compact[1]).decode().splitlines()[1], LINK)
         self.assertIn('security=tls', BASE['LINKS'][1])
         self.assertIn('pbk=' + PUBLIC, LINK)
-        self.assertEqual([i for i, original in enumerate(BASE['LINKS']) if original != LINKS[i]], [1])
+        self.assertEqual([i for i, original in enumerate(BASE['LINKS']) if original != LINKS[i]], [1, 3])
         auto, *rows = json.loads(full[1])
         self.assertEqual(len(rows), 187)
         stream = rows[1]['outbounds'][0]['streamSettings']
@@ -34,6 +35,21 @@ class TrafficTest(unittest.TestCase):
         self.assertEqual(stream['realitySettings'], dict(serverName='front2.invalid',
                          publicKey=PUBLIC, shortId='abcd', fingerprint='chrome'))
         self.assertNotIn('privateKey', full[1].decode())
+
+    def test_explicit_short_defaults_and_implicit_json_agree_on_host_and_sni(self):
+        compact, full = FEED
+        short = urlsplit(base64.b64decode(compact[1]).decode().splitlines()[3])
+        saved = urlsplit(LINKS[3])
+        self.assertEqual(short._replace(query=''), saved._replace(query=''))
+        values = dict(parse_qsl(saved.query))
+        self.assertEqual(values, dict(type='xhttp', security='tls', encryption='none',
+                                      sni='front4.invalid', host='edge.invalid'))
+        self.assertEqual(dict(parse_qsl(short.query)), dict(values, mode='auto', path='/'))
+        auto, *rows = json.loads(full[1])
+        for outbound in (rows[3]['outbounds'][0], auto['outbounds'][3]):
+            stream = outbound['streamSettings']
+            self.assertEqual(stream['xhttpSettings'], dict(host='edge.invalid'))
+            self.assertEqual(stream['tlsSettings']['serverName'], values['sni'])
 
     def test_south_reality_transport_and_only_echo_destination(self):
         for name in ('ECHO', 'CLIENT'):
