@@ -315,6 +315,7 @@ def process_traffic(api, user):
                 assert status['state'] == 'running' and status['mode'] == 'tun', status
                 assert status['endpoint']['interface'] == 'owner0', status
                 assert status['linuxTunUdpLeaseVersion'] == 2 and status['processRouteGuard'] is True
+                assert status['linuxServiceOwnerVersion'] == 1
             for role, exe, source in [('probe', probe, chosen), ('control', sys.executable, control)]:
                 for proto in ('tcp', 'udp'):
                     label = f'{mode}-{role}-{proto}'
