@@ -38,10 +38,14 @@ if failure.exists():
     failure.unlink()
     if action == 'start' and (run / 'limit-on-failure').exists():
         (run / 'start-limit').touch()
+        (run / 'socket-limit').touch()
     sys.exit('injected systemctl failure: ' + action)
 if action == 'reset-failed':
-    (run / 'start-limit').unlink(missing_ok=True)
-if action in ('start', 'restart') and (run / 'start-limit').exists():
+    if 'velum.service' in args[1:]:
+        (run / 'start-limit').unlink(missing_ok=True)
+    if 'velum-owner.socket' in args[1:]:
+        (run / 'socket-limit').unlink(missing_ok=True)
+if action in ('start', 'restart') and any((run / marker).exists() for marker in ('start-limit', 'socket-limit')):
     sys.exit('injected systemd start-limit-hit')
 if action == 'show':
     override = run / 'unit-fragment'
