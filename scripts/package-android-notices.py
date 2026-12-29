@@ -24,7 +24,7 @@ WIREGUARD = f"{WG['MODULE']}@{WG['VERSION']}"
 SOURCES = (
     'LICENSE', 'mobile', 'daemon/go.mod', 'daemon/go.sum', 'daemon/profile', 'daemon/geodata',
     'daemon/wireguardprofile', 'daemon/routediag',
-    'scripts/android-engine-mod.py', 'scripts/android-xray', 'scripts/build-android-core.sh',
+    'scripts/android-engine-mod.py', 'scripts/android-singbox', 'scripts/android-xray', 'scripts/build-android-core.sh',
     'scripts/package-android-notices.py', 'scripts/wireguard_compat.py',
     'scripts/dns_transport_compat.py', 'docs/android-licenses.md',
     'app/android/app/src/main/assets/licenses/zxing-core',
@@ -172,6 +172,10 @@ def collect(files, folder):
         'modified/github.com/sagernet/sing-box@v1.12.12/common/dialer/default.go',
         'modified/github.com/sagernet/sing-box@v1.12.12/transport/v2rayhttp/conn.go',
         'modified/github.com/sagernet/sing-box@v1.12.12/transport/v2raygrpclite/conn.go',
+        'modified/github.com/sagernet/sing-box@v1.12.12/transport/v2rayhttp/client.go',
+        'modified/github.com/sagernet/sing-box@v1.12.12/transport/v2raygrpclite/client.go',
+        'modified/github.com/sagernet/sing-box@v1.12.12/transport/v2rayhttp/velum_pool.go',
+        'scripts/android-singbox/pool.go',
         'modified/github.com/sagernet/sing-box@v1.12.12/transport/wireguard/endpoint.go',
         'daemon/wireguardprofile/profile.go',
         'daemon/wireguardprofile/desktop.go',
@@ -194,6 +198,11 @@ Velum modifies sing-box's common/dialer/default.go so cancelling a proxy
 check interrupts a pending SOCKS, HTTP CONNECT or WebSocket upgrade handshake.
 Velum synchronizes stream setup and cancellation in transport/v2rayhttp/conn.go
 and transport/v2raygrpclite/conn.go without closing the pooled HTTP/2 socket.
+Velum modifies transport/v2raygrpclite/client.go and transport/v2rayhttp/client.go
+and adds transport/v2rayhttp/velum_pool.go from scripts/android-singbox/pool.go.
+Ending a proxy check session closes gRPC-lite and HTTP/2 over TLS connections
+even if they have yet to enter the pool. Cancelling one request keeps the
+shared socket open for other requests.
 Velum is independent of SagerNet and XTLS. See the sing-box LICENSE for
 the additional condition on names and association. Xray-core uses MPL 2.0.
 See docs/android-licenses.md for the pinned upstream links and local changes.

@@ -18,11 +18,16 @@
   Изменённый файл лежит в `modified/github.com/sagernet/sing-box@v1.12.12/dns/transport/udp.go`.
   Скрипт `scripts/android-engine-mod.py` также меняет `common/dialer/default.go`,
   чтобы отмена проверки прокси прерывала ожидание ответа SOCKS, HTTP CONNECT или WebSocket Upgrade.
+  Это касается только отдельного TCP-сокета проверки.
   В `transport/v2rayhttp/conn.go` и `transport/v2raygrpclite/conn.go` он
   согласует появление потока с его отменой. Запоздалый ответ закрывается,
-  общее HTTP/2-соединение остаётся доступным другим запросам. Оба файла
-  входят в каталог `modified/github.com/sagernet/sing-box@v1.12.12/`.
-  Это касается только отдельного TCP-сокета проверки.
+  общее HTTP/2-соединение остаётся доступным другим запросам.
+  Сборка меняет `transport/v2raygrpclite/client.go` и `transport/v2rayhttp/client.go`
+  и копирует `scripts/android-singbox/pool.go` в `transport/v2rayhttp/velum_pool.go`
+  временной копии sing-box. При завершении сеанса проверки прокси закрываются
+  физические соединения gRPC-lite и HTTP/2 поверх TLS, даже если они ещё
+  не попали в пул. Изменённые и добавленные файлы sing-box лежат
+  в `modified/github.com/sagernet/sing-box@v1.12.12/`.
 - Для [wireguard-go v0.0.1-beta.7](https://github.com/SagerNet/wireguard-go/tree/v0.0.1-beta.7)
   в архиве есть `licenses/github.com/sagernet/wireguard-go@v0.0.1-beta.7/LICENSE`.
   Перед копированием очередного IP-адреса сборка восстанавливает длину
