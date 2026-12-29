@@ -1726,6 +1726,9 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
             token_path.write_text(token)
             token_path.chmod(0o600)
             env = dict(os.environ, TMPDIR=str(folder), SSL_CERT_FILE=str(folder / 'cert.pem'), DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent-velum-lab-bus')
+            # The runner can itself be a systemd unit. This standalone daemon
+            # has neither the package's token path nor a socket-activated helper.
+            env['INVOCATION_ID'] = 'isolated-network-test'
             with (folder / 'daemon.log').open('w') as log:
                 daemon = subprocess.Popen([str(DAEMON), '--tun', '--interface', 'lab0', '--core', str(CORE), '--xray', str(XRAY), '--token-file', str(token_path)], env=env, stdout=log, stderr=log)
             def api(path, body=None, expected=200):
@@ -1739,6 +1742,7 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
                 assert code == expected, (path, code, payload)
                 return payload
             wait_for(lambda: api('status'), daemon)
+            assert api('status')['serviceMode'] == 'console'
             vless = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8444?security=reality&type=tcp&sni=localhost&pbk={public}&sid=abcd&flow=xtls-rprx-vision'
             xhttp = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8445?security=reality&type=xhttp&sni=localhost&pbk={public}&sid=abcd&path=%2Fxhttp-test&mode=auto&fp=chrome'
             if sni_only:

@@ -12,6 +12,34 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestLinuxLaunchMode(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "unrelated-worker")
+	t.Setenv("JOURNAL_STREAM", "1:123")
+	t.Setenv("VELUM_OWNER_UID", "")
+	if err := os.Unsetenv("VELUM_OWNER_UID"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := daemonConfig{tunAllowed: true, tokenFile: "/run/test/token"}
+	if got := cfg.launchMode(); got != "console" {
+		t.Fatalf("standalone daemon under a service manager: %q", got)
+	}
+	legacy := cfg
+	legacy.tokenFile = "/etc/velum/token"
+	if got := legacy.launchMode(); got != "systemd" {
+		t.Fatalf("installed daemon without helper: %q", got)
+	}
+	for _, owner := range []string{"1000", "", "unexpected"} {
+		t.Setenv("VELUM_OWNER_UID", owner)
+		if got := cfg.launchMode(); got != "systemd" {
+			t.Fatalf("managed lookup must not fall back to console for %q", owner)
+		}
+	}
+	cfg.managedBy = "console"
+	if cfg.launchMode() != "console" {
+		t.Fatal("explicit GUI mode overridden by the environment")
+	}
+}
+
 func guiPair(t *testing.T, socket bool) (*os.File, *os.File) {
 	t.Helper()
 	var in, peer *os.File

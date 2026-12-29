@@ -1353,6 +1353,23 @@ type daemonConfig struct {
 	managedBy                            string
 }
 
+// A terminal, desktop or CI worker may itself be a systemd unit. Neither
+// INVOCATION_ID nor a journal stream identifies the installed Velum service.
+// Classify a malformed helper setting as managed, so its UID check fails
+// closed rather than falling back to the standalone process scanner.
+func (cfg daemonConfig) launchMode() string {
+	if cfg.managedBy != "" {
+		return cfg.managedBy
+	}
+	if runtime.GOOS == "linux" {
+		_, ownerConfigured := os.LookupEnv("VELUM_OWNER_UID")
+		if ownerConfigured || filepath.Clean(cfg.tokenFile) == "/etc/velum/token" {
+			return "systemd"
+		}
+	}
+	return "console"
+}
+
 type daemonRuntime struct {
 	svc      *service
 	server   *http.Server
@@ -1515,14 +1532,7 @@ func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	managedBy := cfg.managedBy
-	if managedBy == "" {
-		if os.Getenv("INVOCATION_ID") != "" || os.Getenv("JOURNAL_STREAM") != "" {
-			managedBy = "systemd"
-		} else {
-			managedBy = "console"
-		}
-	}
+	managedBy := cfg.launchMode()
 	if err := recoverAllowedTUN(cfg.tunAllowed); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
