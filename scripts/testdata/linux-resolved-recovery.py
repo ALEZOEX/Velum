@@ -158,10 +158,10 @@ def link_values(vm, command, device):
     return value.split()
 
 
-def check_links(vm, link, tun, *, split=False):
+def check_links(vm, link, tun, *, split=False, server=SPLIT, domain='~' + CORP):
     assert vm.run('systemctl', 'is-active', 'systemd-resolved.service') == 'active'
-    assert link_values(vm, 'dns', link) == [SPLIT]
-    assert link_values(vm, 'domain', link) == ['~' + CORP]
+    assert link_values(vm, 'dns', link) == [server]
+    assert link_values(vm, 'domain', link) == [domain]
     assert link_values(vm, 'default-route', link) == ['no']
     check_tun(vm, tun, split=split)
 
@@ -480,6 +480,62 @@ def probe_unguarded_split(vm, link, uid):
         raise RuntimeError(f'Physical DNS egress without guard for ~{CORP} ({", ".join(leaks)})')
     if failed:
         raise RuntimeError(f'No verified WireGuard answer without guard for ~{CORP} ({", ".join(failed)})')
+
+
+def split_matrix(vm, lab, profile, api, ready, isolate_time):
+    # test_resolved has already required a disposable guest with only lo.
+    # Refuse any additional interfaces before touching per-link DNS.
+    link = lab.UPLINK
+    passed, leaks, failed = [], [], []
+    direct = 0
+    for family, server in (('ipv4', '198.18.0.3'), ('ipv6', SPLIT)):
+        for mode, domain in (('route-only', '~' + CORP), ('search', CORP)):
+            case = family + '-' + mode
+            print('DNS matrix', case, server, domain, flush=True)
+            assert {name for _, name in socket.if_nameindex()} == {'lo', link}
+            vm.run('resolvectl', 'dns', link, server)
+            vm.run('resolvectl', 'domain', link, domain)
+            check_links(vm, link, False, server=server, domain=domain)
+            lookup(vm, False, GLOBAL)
+            lookup(vm, True, server)
+            baseline = vm.snapshot()
+            wire = counts(vm)['wire']
+            lab.connect(api, profile, GLOBAL)
+            if isolate_time:
+                assert vm.run('systemctl', 'is-active', CLOCK, check=False) == 'inactive'
+            check_links(vm, link, True, server=server, domain=domain)
+            # Exercise only the local stub. A and AAAA select record types,
+            # while the configured physical resolver determines transport.
+            for split in (False, True):
+                for kind, record in ((1, 'A'), (28, 'AAAA')):
+                    label = f"{case}/{'split' if split else 'default'}/{record}"
+                    before = counts(vm)['wire']
+                    try:
+                        lookup(vm, split, WG, kinds=(kind,))
+                    except AssertionError:
+                        failed.append(label)
+                    after = counts(vm)['wire']
+                    assert after >= before
+                    if after > before:
+                        leaks.append(label)
+            assert api('disconnect', {})['state'] == 'disconnected'
+            vm.wait(lambda: not vm.TUN.exists() and ready())
+            check_links(vm, link, False, server=server, domain=domain)
+            assert vm.snapshot() == baseline
+            delta = counts(vm)['wire'] - wire
+            assert delta >= 0
+            direct += delta
+            print('DNS matrix directDNS', case, delta, flush=True)
+            if delta:
+                leaks.append(case + '/cycle')
+            lookup(vm, False, GLOBAL)
+            lookup(vm, True, server)
+            passed.append(case)
+    if leaks:
+        raise RuntimeError(f'Physical DNS egress without guard: {leaks}, unverified answers: {failed}')
+    if failed:
+        raise RuntimeError(f'No verified WireGuard answer without guard: {failed}')
+    return dict(mode='unguarded-matrix', passed=passed, xray=True, isolatedGuestTime=isolate_time, directDNS=direct)
 
 
 def check_resolver_rules(vm, uid):
@@ -994,6 +1050,8 @@ def test_resolved(vm, bundle):
 
     with contextlib.ExitStack() as stack:
         profile = lab.wg_peer(bundle / 'bin/sing-box', stack, vm.wait)
+        if (ROOT / 'probe-unguarded-matrix').is_file():
+            return split_matrix(vm, lab, profile, api, ready, isolate_time)
         physical()
         baseline = vm.snapshot()
         results.append('split-and-default-physical-a-aaaa')
