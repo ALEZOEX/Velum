@@ -45,7 +45,11 @@ func checkSharedHTTP2(t *testing.T, transport string) {
 	if err := setupPlatform(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	started := make(chan string, 2)
+	type stream struct {
+		peer string
+		done <-chan struct{}
+	}
+	started := make(chan stream, 3)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor != 2 {
 			t.Error("expected HTTP/2")
@@ -58,7 +62,7 @@ func checkSharedHTTP2(t *testing.T, transport string) {
 			w.WriteHeader(http.StatusOK)
 			w.(http.Flusher).Flush()
 		}
-		started <- r.RemoteAddr
+		started <- stream{r.RemoteAddr, r.Context().Done()}
 		<-r.Context().Done()
 	}))
 	server.EnableHTTP2 = true
@@ -74,40 +78,66 @@ func checkSharedHTTP2(t *testing.T, transport string) {
 	s := proxyTestSession(t, proxyTestPlatform(func(int32) bool { return true }), outbound)
 	defer closeSession(&s)
 	check := s.checkProxy
-	var first string
-	// Cancel one stream, reuse its underlying connection, then shut
-	// down the entire session with the next stream still pending.
-	for i := range 2 {
+
+	// Keep two real concurrent streams open. The server reports the exact
+	// physical peer and a done channel for each request after its first byte.
+	type probe struct {
+		cancel context.CancelFunc
+		result <-chan int
+		remote stream
+	}
+	start := func() probe {
+		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		t.Cleanup(cancel)
 		result := make(chan int, 1)
 		go func() { result <- check(ctx) }()
 		select {
 		case peer := <-started:
-			if first != "" && first != peer {
-				cancel()
-				t.Fatal("check closed the shared HTTP/2 socket")
-			}
-			first = peer
+			return probe{cancel, result, peer}
 		case <-ctx.Done():
-			cancel()
 			t.Fatal("no HTTP/2 stream")
 		case <-result:
-			cancel()
 			t.Fatal("probe exited without sending data")
 		}
-		if i == 0 {
-			cancel()
-		} else {
-			closeSession(&s)
-			cancel()
-		}
+		return probe{}
+	}
+	stopped := func(p probe) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
 		select {
-		case ms := <-result:
+		case ms := <-p.result:
 			if ms != 0 {
 				t.Fatal("cancelled check succeeded")
 			}
-		case <-time.After(2 * time.Second):
+		case <-deadline:
 			t.Fatal("check did not stop")
 		}
+		select {
+		case <-p.remote.done:
+		case <-deadline:
+			t.Fatal("physical peer still sees a cancelled stream")
+		}
 	}
+
+	first := start()
+	parallel := start()
+	first.cancel()
+	stopped(first)
+	// A third successful stream on the same connection is a barrier. A
+	// single-stream cancellation must leave the other request pending.
+	reused := start()
+	if first.remote.peer != parallel.remote.peer || first.remote.peer != reused.remote.peer {
+		t.Fatal("checks did not share one HTTP/2 socket")
+	}
+	select {
+	case <-parallel.remote.done:
+		t.Fatal("cancellation reset a concurrent stream")
+	case <-parallel.result:
+		t.Fatal("concurrent check stopped before shutdown")
+	default:
+	}
+	closeSession(&s)
+	stopped(parallel)
+	stopped(reused)
 }
