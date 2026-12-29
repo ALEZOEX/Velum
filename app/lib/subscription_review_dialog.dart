@@ -17,13 +17,56 @@ final _importCounts = RegExp(
 String? safeImportCounts(Subscription source) =>
     _importCounts.stringMatch(source.importSummary);
 
-String desktopSubscriptionSummary(Subscription source) {
+// Older review dialogs saved originalOnly even when the user left the
+// checkbox untouched. Keep the choice and explain how to revisit it.
+String? originalOnlyHint(Subscription source, Iterable<Profile> profiles) {
+  if (!source.originalOnly ||
+      source.fullXray ||
+      source.error.isNotEmpty ||
+      source.hiddenServers.isNotEmpty ||
+      source.importFormat != null &&
+          source.importFormat != SubscriptionFormat.links &&
+          source.importFormat != SubscriptionFormat.encodedLinks) {
+    return null;
+  }
+  final uri = Uri.tryParse(source.url);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host.isEmpty ||
+      uri.path.isEmpty ||
+      uri.authority.contains('@') ||
+      uri.hasQuery ||
+      uri.hasFragment) {
+    return null;
+  }
+  var hasVless = false;
+  for (final profile in profiles) {
+    if (profile.subscriptionId != source.id) continue;
+    if (!profile.providerUri.startsWith('vless://')) return null;
+    hasVless = true;
+  }
+  if (!hasVless) return null;
+  const defaults = Subscription(id: '', title: '', url: '');
+  return [
+    'Автопоиск полного списка Xray выключен.',
+    'Нажмите «Проверить ответ подписки» и выберите «Автоматически».',
+    if (source.userAgent != defaults.userAgent)
+      'В поле User-Agent введите ${defaults.userAgent}.',
+    'Проверьте и сохраните список.',
+  ].join(' ');
+}
+
+String desktopSubscriptionSummary(
+  Subscription source,
+  Iterable<Profile> profiles,
+) {
   final counts = safeImportCounts(source);
   return [
     if (source.fullXray)
       'Источник · полный список Xray'
     else if (source.originalOnly)
       'Только исходная ссылка',
+    if (originalOnlyHint(source, profiles) case final hint?) hint,
     if (source.importFormat case final format?)
       'Формат ответа · ${format.label}',
     if (counts != null) ...[

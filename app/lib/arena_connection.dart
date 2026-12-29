@@ -1011,7 +1011,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
   }
 
   Future<void> _providerSettings(Subscription subscription) async {
-    final summary = desktopSubscriptionSummary(subscription);
+    final summary = desktopSubscriptionSummary(subscription, client.profiles);
     final action = await showModalBottomSheet<_ProviderAction>(
       context: context,
       isScrollControlled: true,
