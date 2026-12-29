@@ -70,6 +70,14 @@ void main() {
     ),
     ('Full reply omits routing', true, _header(), null, 'compactOnly', false),
     (
+      'Malformed compact header grants no rules',
+      true,
+      'bad',
+      null,
+      'none',
+      false,
+    ),
+    (
       'Rejected reply cannot replace routes',
       false,
       _header(),
@@ -146,7 +154,8 @@ void main() {
         expect(subscriptionGeoIds(source), isEmpty);
         await HttpOverrides.runZoned(
           () => client.updateSubscription(source.id),
-          createHttpClient: (_) => ExpandedSubscriptionHttp(compact, full, reads),
+          createHttpClient: (_) =>
+              ExpandedSubscriptionHttp(compact, full, reads),
         );
         expect(reads, ['compact', 'full', 'full']);
         final refreshed = client.subscriptions.single;
