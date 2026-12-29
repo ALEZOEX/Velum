@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'arena_style.dart';
 import 'client.dart';
 import 'linux_install_hint.dart';
+import 'linux_service.dart';
 
 /// Selects the configured network mode and explains its actual system effect.
 class NetworkModeControl extends StatelessWidget {
@@ -396,6 +397,7 @@ class _ServiceManagementDialog extends StatefulWidget {
 class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   VelumClient get client => widget.client;
   LinuxServiceState? _linuxState;
+  LinuxInstallMode? _installMode;
   bool _verifyWindowsOnly = false;
   bool _loading = false;
   String? _error;
@@ -419,9 +421,14 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
       if (!mounted) return;
     }
     final s = await client.checkLinuxServiceState();
+    if (!mounted) return;
+    final mode = s == LinuxServiceState.notInstalled && !client.ownsLinuxConsole
+        ? await client.linuxInstallMode()
+        : null;
     if (mounted) {
       setState(() {
         _linuxState = s;
+        _installMode = mode;
         _loading = false;
       });
     }
@@ -448,13 +455,17 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
         if (mounted) {
           setState(() {
             _loading = false;
-            _error = 'Для первой установки используйте команду из этого окна.';
+            _installMode = LinuxInstallMode.unsafe;
+            _error = 'Установщик больше не найден.';
           });
         }
       } else {
         if (mounted) {
           setState(() {
             _loading = false;
+            if (_installMode == LinuxInstallMode.polkit) {
+              _installMode = LinuxInstallMode.unsafe;
+            }
             if (e is WindowsServiceUnavailable) _verifyWindowsOnly = true;
             _error = e.message;
           });
@@ -750,6 +761,12 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
         'Затем снова откройте инструкцию для TUN.',
       );
     }
+    if (_installMode == LinuxInstallMode.unsafe || _installMode == null) {
+      return const Text(
+        'Не удалось проверить файлы службы. Проверьте сумму архива, '
+        'распакуйте его в новую пустую папку и откройте Velum из неё.',
+      );
+    }
     final location = _installCommand.startsWith('(')
         ? 'Откройте терминал'
         : 'Откройте терминал в распакованной папке bundle или в корне исходников';
@@ -855,18 +872,22 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
 
       case LinuxServiceState.notInstalled:
         if (client.ownsLinuxConsole) break;
-        // Keep the existing Polkit path for trusted installations.
-        actions.add(
-          TextButton(
-            onPressed: readOnly
-                ? null
-                : () => _runAction(
+        if (_installMode == LinuxInstallMode.unsafe || _installMode == null) {
+          break;
+        }
+        if (_installMode == LinuxInstallMode.polkit) {
+          actions.add(
+            TextButton(
+              onPressed: readOnly
+                  ? null
+                  : () => _runAction(
                       () => client.installLinuxService(),
                       'Служба Velum установлена и запущена.',
                     ),
-            child: const Text('Установить через Polkit'),
-          ),
-        );
+              child: const Text('Установить через Polkit'),
+            ),
+          );
+        }
         actions.add(_copyCommandButton());
         break;
 

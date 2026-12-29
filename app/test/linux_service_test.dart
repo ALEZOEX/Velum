@@ -74,6 +74,63 @@ void main() {
     );
   });
 
+  test('probe is passive and install rechecks the helper', () async {
+    expect(await controller.installationMode(), LinuxInstallMode.polkit);
+    expect(calls.every((call) => call.first == '/usr/bin/stat'), isTrue);
+    unsafePath = '/usr/local/lib/velum/linux_service_installer.py';
+    unsafeStat = '0 a1ff 1';
+    await expectLater(
+      controller.install(tokenFile: '/home/gui/token'),
+      throwsFormatException,
+    );
+    expect(await controller.installationMode(), LinuxInstallMode.unsafe);
+    expect(calls.any((call) => call.first == '/usr/bin/pkexec'), isFalse);
+  });
+
+  test(
+    'user bundle permits terminal guidance only until a file is replaced',
+    () async {
+      const installer = '/home/me/bundle/scripts/install-linux-service.sh';
+      files.clear();
+      files.add(installer);
+      var replaced = false;
+      final bundle = LinuxServiceController(
+        executable: '/home/me/bundle/velum',
+        exists: (name) async => files.contains(name),
+        runner: (program, args) async {
+          if (program == '/usr/bin/id') return ProcessResult(1, 0, '1000', '');
+          expect(program, '/usr/bin/stat');
+          final name = args.last;
+          if (args.first == '--format=%u') {
+            return ProcessResult(1, 0, '1000', '');
+          }
+          final mode = name == installer && replaced
+              ? 'a1ff'
+              : files.contains(name) ||
+                    name.contains('/scripts/') ||
+                    name.contains('/bin/') ||
+                    name.contains('/packaging/linux/') ||
+                    name.endsWith('/velum')
+              ? '81ed'
+              : '41ed';
+          return ProcessResult(
+            1,
+            0,
+            '${name == '/home' ? 0 : 1000} $mode 1',
+            '',
+          );
+        },
+      );
+      expect(await bundle.installationMode(), LinuxInstallMode.terminal);
+      await expectLater(
+        bundle.install(tokenFile: '/home/me/token'),
+        throwsFormatException,
+      );
+      replaced = true;
+      expect(await bundle.installationMode(), LinuxInstallMode.unsafe);
+    },
+  );
+
   test(
     'installed GUI reinstall passes exact custom token and no USER or bin-dir',
     () async {

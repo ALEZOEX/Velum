@@ -6,10 +6,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_settings.dart';
 import 'package:velum/client.dart';
 import 'package:velum/main.dart';
+import 'package:velum/linux_service.dart';
 import 'package:velum/network_mode_control.dart';
 
 class ModeClient extends VelumClient {
   ModeClient() : super(directory: Directory.systemTemp);
+  LinuxInstallMode mode = LinuxInstallMode.terminal;
+
+  @override
+  Future<LinuxInstallMode> linuxInstallMode() async => mode;
+
   int serviceChecks = 0;
   bool installed = false;
   bool localConsole = false;
@@ -233,6 +239,30 @@ void main() {
     );
   }
 
+  for (final mode in [LinuxInstallMode.polkit, LinuxInstallMode.unsafe]) {
+    testWidgets('Linux install actions for $mode', (tester) async {
+      final client = ModeClient()
+        ..state = 'disconnected'
+        ..mode = mode;
+      await mount(tester, client);
+      await tester.tap(find.text('Как включить VPN для всей системы'));
+      await tester.pumpAndSettle();
+      final trusted = mode == LinuxInstallMode.polkit;
+      expect(
+        find.text('Установить через Polkit'),
+        trusted ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Скопировать команду'),
+        trusted ? findsOneWidget : findsNothing,
+      );
+      if (!trusted) {
+        expect(find.textContaining('Проверьте сумму архива'), findsOneWidget);
+        expect(find.textContaining('sudo'), findsNothing);
+      }
+    }, skip: !Platform.isLinux);
+  }
+
   testWidgets('Service management dialog shows Linux states', (tester) async {
     final client = ModeClient()..state = 'disconnected';
     await mount(tester, client);
@@ -244,7 +274,7 @@ void main() {
     expect(find.text('Служба не установлена'), findsOneWidget);
     expect(find.text('Как обновить службу'), findsNothing);
     expect(find.text('Скопировать команду'), findsOneWidget);
-    expect(find.text('Установить через Polkit'), findsOneWidget);
+    expect(find.text('Установить через Polkit'), findsNothing);
     client.installed = true;
     await tester.tap(find.text('Проверить службу'));
     await tester.pumpAndSettle();

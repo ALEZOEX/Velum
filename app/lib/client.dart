@@ -958,6 +958,10 @@ class VelumClient extends ChangeNotifier {
   final DaemonRequest? daemonRequest;
   final ProxyListenerProbe? proxyListenerProbe;
   final LinuxServiceController _linuxServiceController;
+
+  Future<LinuxInstallMode> linuxInstallMode() =>
+      _linuxServiceController.installationMode();
+
   LinuxConsole? _linuxConsole;
   bool _consoleChanging = false;
   bool _serviceChanging = false;
