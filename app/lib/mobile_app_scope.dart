@@ -19,8 +19,8 @@ class MobileAppScope extends StatefulWidget {
     super.key,
     required this.initialMode,
     required this.initialIdentities,
-    required SubscriptionScopeSave onSave,
-  }) : onSave = onSave;
+    required SubscriptionScopeSave this.onSave,
+  });
 
   final String initialMode;
   final Map<String, String> initialIdentities;

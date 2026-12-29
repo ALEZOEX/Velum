@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
-import 'package:velum/models.dart';
 
 import 'fixtures/expanded_subscription_http.dart';
 import 'fixtures/subscription_http.dart';
