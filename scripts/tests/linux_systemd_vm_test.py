@@ -34,10 +34,13 @@ class RecoveryVMTest(unittest.TestCase):
 
     def test_process_routing_requires_every_receipt_and_source(self):
         receipts = wrapper['PROCESS_ROUTING']
-        self.assertEqual(len(set(receipts)), 20)
+        self.assertEqual(len(set(receipts)), 40)
         self.assertIn('direct-probe-tcp-198.18.0.1', receipts)
         self.assertIn('only-control-udp-198.18.0.1', receipts)
         self.assertIn('only-probe-udp-198.19.0.2', receipts)
+        self.assertIn('direct-probe-tcp-fd00:18::1', receipts)
+        self.assertIn('only-control-udp-fd00:18::1', receipts)
+        self.assertIn('only-probe-udp-fd00:19::2', receipts)
         proof = dict(success=True, mode='tun-recovery', xray=False)
 
         def marker(**extra):
@@ -48,7 +51,10 @@ class RecoveryVMTest(unittest.TestCase):
         self.log.write_text(complete + ok)
         self.assertEqual(self.read(self.log, 'tun-recovery', False), dict(proof, processRouting=receipts))
         wrong = ['direct-probe-tcp-198.19.0.2', *receipts[1:]]
-        for log in (marker() + ok, marker(processRouting=wrong) + ok, ok + complete,
+        ipv4 = [item for item in receipts if ':' not in item]
+        wrong6 = [item.replace('only-probe-udp-fd00:19::2', 'only-probe-udp-fd00:18::1') for item in receipts]
+        for log in (marker(processRouting=ipv4) + ok, marker(processRouting=wrong6) + ok,
+                    marker() + ok, marker(processRouting=wrong) + ok, ok + complete,
                     marker(processRouting=receipts[:-1]) + ok, marker(processRouting=receipts * 2) + ok):
             self.log.write_text(log)
             with self.assertRaises(SystemExit):
@@ -68,7 +74,7 @@ class RecoveryVMTest(unittest.TestCase):
                 dict(type='process', value=value, action=action),
                 dict(type='protocol', value='tcp', action=fallback),
                 dict(type='protocol', value='udp', action=fallback)])
-        self.assertEqual(request('excluded')['exclusions'], ['198.19.0.2/32'])
+        self.assertEqual(request('excluded')['exclusions'], ['198.19.0.2/32', 'fd00:19::2/128'])
         self.assertEqual(request('proxy')['settings']['rules'], [
             dict(type='protocol', value=p, action='proxy') for p in ('tcp', 'udp')])
         for script in ('OWNER_ECHO', 'OWNER_CLIENT'):
