@@ -48,7 +48,7 @@ class DesktopArchiveTest(unittest.TestCase):
         self.assertLess(prefix.index('sha256sum "$archive"'), prefix.index('unshare --user'))
         self.assertIn('--map-root-user --mount --net --pid', prefix)
         self.assertIn('--fork --mount-proc --kill-child=KILL env -i', prefix)
-        self.assertLess(prefix.index('for scenario in local subscription original traffic auto; do'),
+        self.assertLess(prefix.index('for scenario in local subscription original traffic auto alias; do'),
                         prefix.index('unshare --user'))
         self.assertIn('bash -seu -- "$archive" "$scenario"', prefix)
         setup, launch = body.split('tar --no-same-owner -xzf "dist/$1" -C /tmp')
@@ -57,14 +57,18 @@ class DesktopArchiveTest(unittest.TestCase):
             self.assertIn(guard, setup)
         self.assertLess(setup.index('mount --make-rprivate /'), setup.index('tmpfs /dev/net'))
         self.assertLess(setup.index('tmpfs /dev/net'), setup.index('test ! -e /dev/net/tun'))
-        self.assertLess(setup.index('test "$HOST_NET" !='), setup.index('if test "$2" = traffic || test "$2" = auto; then'))
-        traffic, offline = setup.split('if test "$2" = traffic || test "$2" = auto; then', 1)[1].split('else', 1)
+        tun_passes = 'if test "$2" = traffic || test "$2" = auto || test "$2" = alias; then'
+        self.assertLess(setup.index('test "$HOST_NET" !='), setup.index(tun_passes))
+        traffic, offline = setup.split(tun_passes, 1)[1].split('else', 1)
         self.assertIn('test -c /dev/net/tun', traffic)
         self.assertIn('test "$(ip -o link | wc -l)" = 1', traffic)
         self.assertIn('test ! -e /dev/net/tun', offline)
         self.assertIn('traffic) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-traffic', launch)
         self.assertIn('auto) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-traffic --subscription-auto ;;', launch)
-        self.assertEqual(launch.count('--subscription-traffic'), 2)
+        self.assertIn('alias) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" '
+                      '--subscription-traffic --subscription-alias-refresh ;;', launch)
+        self.assertEqual(launch.count('--subscription-traffic'), 3)
+        self.assertEqual(launch.count('--subscription-alias-refresh'), 1)
         self.assertEqual(launch.count('--subscription-auto'), 1)
         self.assertIn('test-linux-desktop-ui.py --bundle /tmp/bundle', launch)
         self.assertIn('subscription) set -- --subscription-catalog "$PWD/.velum-geo-source/geo"', launch)
