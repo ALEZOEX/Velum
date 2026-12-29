@@ -265,7 +265,66 @@ def process_request(uri, probe, mode):
     return request
 
 
-def process_traffic(api, user):
+UDP_CLIENT = """
+import json, os, socket, sys, time
+uid, target, prefix, count = sys.argv[1:]
+assert os.geteuid() == int(uid) != 0 and os.path.samefile('/proc/self/exe', sys.executable)
+family = socket.AF_INET6 if ':' in target else socket.AF_INET
+samples = []
+with socket.socket(family, socket.SOCK_DGRAM) as sock:
+    sock.connect((target, 8080))
+    sock.settimeout(1)
+    start = time.monotonic()
+    for seq in range(int(count)):
+        payload = bytes.fromhex(prefix) + seq.to_bytes(4, 'big')
+        sent = time.monotonic()
+        sock.sendall(payload)
+        try:
+            reply = sock.recv(256)
+        except TimeoutError:
+            continue
+        elapsed = time.monotonic() - sent
+        assert reply == payload, (seq, reply.hex())
+        samples.append(round(elapsed * 1e6))
+        time.sleep(max(0, .020 - elapsed))
+    print(json.dumps(dict(samples=samples, durationMs=round((time.monotonic() - start) * 1000))))
+"""
+
+
+def service_sample():
+    pid = int(run('systemctl', 'show', '-p', 'MainPID', '--value', UNIT.name))
+    assert pid > 1
+    proc = Path(f'/proc/{pid}')
+    assert (proc / 'exe').samefile(BASE / 'velumd')
+    fields = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
+    return dict(pid=pid, startTicks=int(fields[19]), fd=len(list((proc / 'fd').iterdir())),
+                cpuTicks=int(fields[11]) + int(fields[12]))
+
+
+def udp_series(user, exe, target, source, receipts, expected, label):
+    count = 80
+    prefix = secrets.token_hex(12)
+    before = service_sample()
+    client = subprocess.run(['runuser', '-u', user.pw_name, '--', exe, '-IBS', '-c', UDP_CLIENT,
+                             str(user.pw_uid), target, prefix, str(count)],
+                            check=True, timeout=8, stdout=subprocess.PIPE, text=True)
+    after = service_sample()
+    assert (before['pid'], before['startTicks']) == (after['pid'], after['startTicks'])
+    cpu = after['cpuTicks'] - before['cpuTicks']
+    report = json.loads(client.stdout)
+    samples = sorted(report.pop('samples'))
+    expected.extend(f'udp {prefix}{seq:08x} {source}' for seq in range(count))
+    observed = receipts.read_text().splitlines()
+    report.update(sent=count, lost=count - len(samples), before=before, after=after,
+                  cpuMs=1000 * cpu / os.sysconf('SC_CLK_TCK'))
+    if samples:
+        report.update(p50Us=samples[(len(samples)-1)//2], p95Us=samples[(95*len(samples)-1)//100],
+                      maxUs=samples[-1])
+    assert observed == expected and not report['lost'], (label, report, observed[-1:], expected[-1])
+    return dict(report, source=observed[-1].split()[-1])
+
+
+def process_traffic(api, user, series=None):
     # Both GUI package and raw bundle execute this after the installed helper
     # has reinstalled the service. Keep the recovery fixture's dummy link intact.
     check_owner_socket()
@@ -343,6 +402,9 @@ def process_traffic(api, user):
                         observed = receipts.read_text().splitlines()
                         assert observed == expected, (label, observed[-1:], expected[-1])
                         proof.append(f'{label}-{observed[-1].split()[-1]}')
+                    if series is not None and mode in ('direct', 'only'):
+                        key = f'{mode}-{role}-udp{version[1:]}'
+                        series[key] = udp_series(user, exe, target, source, receipts, expected, key)
             check_service_identity('velum-owner.service', user.pw_uid, 0)
         assert api('disconnect', {})['state'] == 'disconnected'
         assert snapshot() == baseline and not TUN.exists() and not list(RUNTIME.glob('net-*/journal.json'))
@@ -477,7 +539,9 @@ def test_gui_package(archive):
     token.chmod(0o600)
     os.chown(token, user.pw_uid, user.pw_gid)
     command('install', token)
-    proof = process_traffic(service_api(token.read_text().strip()), user)
+    if (BUNDLE.parent / 'udp-series').is_file():
+        evidence['udpSeries'] = {}
+    proof = process_traffic(service_api(token.read_text().strip()), user, evidence.get('udpSeries'))
     helper.chmod(0o775)
     command('start', refuse=True)
     helper.chmod(0o755)
