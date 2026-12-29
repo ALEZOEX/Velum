@@ -397,6 +397,9 @@ void main() {
       await client.checkGeoUpdates();
       expect(client.geoRevision, standard);
       expect(api.requests, [
+        {
+          'forgetSource': {'source': 'all'},
+        },
         {'geodata': null},
       ]);
       await prepare();
