@@ -13,9 +13,14 @@ void main() {
         'subscription-removal-',
       );
       addTearDown(() => directory.deleteSync(recursive: true));
+      final forgotten = <String>[];
       final client = VelumClient.android(
         directory: directory,
-        request: (_, _) => fail('Unexpected platform call'),
+        request: (method, body) async {
+          expect(method, 'forgetSource');
+          forgotten.add(body!['source'] as String);
+          return {'forgotten': true};
+        },
       )..state = 'running';
       addTearDown(client.dispose);
       client.subscriptions.addAll(const [
@@ -59,26 +64,35 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getSemantics(remove).label, 'Удалить подписку');
       expect(
-        tester.widget<Tooltip>(
-          find.ancestor(of: remove, matching: find.byType(Tooltip)).first,
-        ).excludeFromSemantics,
+        tester
+            .widget<Tooltip>(
+              find.ancestor(of: remove, matching: find.byType(Tooltip)).first,
+            )
+            .excludeFromSemantics,
         isTrue,
       );
       await tester.tap(remove);
       await tester.pumpAndSettle();
       expect(find.textContaining('«А» и все её серверы'), findsOneWidget);
-      expect(find.textContaining('Автоподключение при запуске'), findsOneWidget);
+      expect(
+        find.textContaining('Автоподключение при запуске'),
+        findsOneWidget,
+      );
       await tester.tap(find.text('Отмена'));
       await tester.pumpAndSettle();
       expect(client.subscriptions, hasLength(2));
       expect(client.profiles, hasLength(4));
       expect(client.settings['autoConnect'], isTrue);
+      expect(forgotten, isEmpty);
       await tester.tap(remove);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Удалить'));
       // Alternate real file operations with frames for the fake async zone.
       var saved = false;
-      client.addListener(() => saved = true);
+      client.addListener(() {
+        saved =
+            !client.profileSelectionLocked && client.subscriptions.length == 1;
+      });
       for (var i = 0; i < 100 && !saved; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
@@ -86,6 +100,8 @@ void main() {
         await tester.pump();
       }
       await tester.pumpAndSettle();
+      expect(saved, isTrue);
+      expect(forgotten, ['ca978112ca1bbdca']); // Source marker for "a".
       expect(client.subscriptions.single.id, 'b');
       expect(client.profiles.map((p) => p.id), ['3', '4']);
       expect(client.settings['autoConnect'], isFalse);
@@ -161,7 +177,10 @@ void main() {
       await tap(find.text('Серверы · 1'));
       await tap(find.byTooltip('Действия с сервером'));
       await tap(find.text('Удалить'));
-      expect(find.textContaining('Автоподключение при запуске'), findsOneWidget);
+      expect(
+        find.textContaining('Автоподключение при запуске'),
+        findsOneWidget,
+      );
       await save(
         find.text(hide ? 'Скрыть при обновлениях' : 'Удалить один раз'),
       );
