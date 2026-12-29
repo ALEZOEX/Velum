@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/main.dart';
@@ -188,6 +189,7 @@ void main() {
     expect(client.serviceChecks, 1);
     expect(find.text('Управление службой Linux'), findsOneWidget);
     expect(find.text('Служба не установлена'), findsOneWidget);
+    expect(find.text('Как обновить службу'), findsNothing);
     expect(find.text('Скопировать команду'), findsOneWidget);
     expect(find.text('Установить через Polkit'), findsOneWidget);
     client.installed = true;
@@ -196,6 +198,37 @@ void main() {
     expect(client.serviceChecks, 2);
     expect(find.text('Служба активна: TUN готов'), findsOneWidget);
     expect(find.text('Перезапустить службу'), findsNothing);
+    final copy = find.text('Скопировать команду');
+    final clipboard = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard.add(call.arguments['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    client.state = 'running';
+    client.notifyListeners();
+    await tester.tap(find.text('Как обновить службу'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Сначала отключите VPN'), findsOneWidget);
+    expect(copy, findsNothing);
+    client.state = 'disconnected';
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(
+      clipboard.single,
+      contains('sudo ./scripts/install-linux-service.sh'),
+    );
+    expect(clipboard.single, isNot(contains('velum-service-control')));
+    expect(client.serviceChecks, 2);
     expect(find.text('Закрыть'), findsOneWidget);
     await tester.tap(find.text('Закрыть'));
     await tester.pump();

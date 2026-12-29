@@ -547,6 +547,9 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
             _buildStatusHeader(colors),
             const SizedBox(height: 12),
             _buildStatusDescription(colors),
+            if (_linuxState == LinuxServiceState.running ||
+                _linuxState == LinuxServiceState.installedStopped)
+              _upgradeHelp(),
             if (_error != null) ...[
               const SizedBox(height: 14),
               Container(
@@ -663,6 +666,66 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   };
 
   late final _installCommand = linuxInstallCommand(Platform.resolvedExecutable);
+
+  // The installed Polkit helper only has the existing service files.
+  // A different bundle must be reviewed and installed from that bundle.
+  Widget _upgradeHelp() => ExpansionTile(
+    title: const Text('Как обновить службу'),
+    tilePadding: EdgeInsets.zero,
+    childrenPadding: const EdgeInsets.only(bottom: 8),
+    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      ListenableBuilder(
+        listenable: client,
+        builder: (context, _) {
+          if (client.protectionMayBeActive || client.disconnecting ||
+              client.ownsLinuxConsole) {
+            return const Text(
+              'Сначала отключите VPN и системный прокси Velum. '
+              'Если запущен локальный режим, остановите его.',
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Откройте Velum из нового проверенного архива. '
+                'Перезапуск службы оставит старую версию. '
+                'Установщик заменит файлы службы и запустит её. '
+                'Удалять подписки не нужно.',
+              ),
+              const SizedBox(height: 8),
+              Text(_installCommand.startsWith('(')
+                  ? 'Для установки из открытого комплекта выполните в терминале'
+                  : 'Выполните в терминале из новой папки bundle'),
+              const SizedBox(height: 8),
+              SelectableText(_installCommand, style: const TextStyle(fontSize: 12)),
+              _copyCommandButton(),
+            ],
+          );
+        },
+      ),
+    ],
+  );
+
+  Widget _copyCommandButton() => FilledButton.icon(
+    onPressed: _loading ? null : () async {
+      try {
+        await Clipboard.setData(ClipboardData(text: _installCommand));
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Команда скопирована.')),
+          );
+        }
+      } on PlatformException {
+        if (mounted) {
+          setState(() => _error = 'Не удалось скопировать. Выделите текст команды.');
+        }
+      }
+    },
+    icon: const Icon(Icons.copy, size: 14),
+    label: const Text('Скопировать команду'),
+  );
 
   Widget _installInstructions() {
     if (client.ownsLinuxConsole) {
@@ -788,20 +851,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
             child: const Text('Установить через Polkit'),
           ),
         );
-        actions.add(
-          FilledButton.icon(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: _installCommand));
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Команда скопирована.')),
-                );
-              }
-            },
-            icon: const Icon(Icons.copy, size: 14),
-            label: const Text('Скопировать команду'),
-          ),
-        );
+        actions.add(_copyCommandButton());
         break;
 
       case LinuxServiceState.checkError:
