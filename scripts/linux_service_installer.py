@@ -476,15 +476,32 @@ def installed_units(units, old_tree):
     return snapshots
 
 
-def replace_units(units, before, after):
-    # Refuse to overwrite a file changed between preflight and publication,
-    # including during a partial publication followed by rollback.
-    for name in before:
-        current = units.snapshot(name)
-        if current != before[name] and current != after[name]:
+def check_units(units, expected):
+    for name, snapshot in expected.items():
+        if units.snapshot(name) != snapshot:
             raise InstallError(f'Unit changed during transaction: {name}')
+
+
+def replace_units(units, before, after, attempted, *, rollback=False):
+    # A failed rename/unlink or an interruption after it may leave either
+    # snapshot, but only for a file we actually attempted to change.
+    expected = after.copy() if rollback else before.copy()
+    if rollback:
+        for name in attempted:
+            if units.snapshot(name) == before[name]:
+                expected[name] = before[name]
+    check_units(units, expected)
     for name, snapshot in after.items():
-        units.restore(name, snapshot)
+        if expected[name] == snapshot:
+            continue
+        check_units(units, {name: expected[name]})
+        if not rollback:
+            attempted.add(name)
+        if snapshot is None:
+            os.unlink(name, dir_fd=units.fd)
+        else:
+            units.write(name, *snapshot)
+    check_units(units, after)
 
 
 def require_tun_cleanup():
@@ -546,6 +563,7 @@ def transact(args, script):
             handles.append(old_directory)
         config = pin(CONFIG) if config_parent.exists(CONFIG.name) else None
         old_units = installed_units(units, old_tree)
+        attempted_units = set()
         old_unit, old_policy = old_units[UNIT.name], policies.snapshot(POLICY.name)
         old_token = config.snapshot('token') if config else None
         originals = {'unit': old_unit, 'policy': old_policy, 'token': old_token,
@@ -592,7 +610,7 @@ def transact(args, script):
                 systemctl('disable', '--now', 'velum.service')
                 require_tun_cleanup()
                 os.rename(BASE.name, saved_name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
-                replace_units(units, old_units, removed_units)
+                replace_units(units, old_units, removed_units, attempted_units)
                 policies.restore(POLICY.name, None)
                 if config:
                     config.restore('token', None)
@@ -600,14 +618,17 @@ def transact(args, script):
             except BaseException as error:
                 try:
                     restore_tree(parent, saved_name, old_directory, old_tree)
-                    replace_units(units, removed_units, old_units)
+                    replace_units(units, removed_units, old_units, attempted_units, rollback=True)
                     policies.restore(POLICY.name, old_policy)
                     if config:
                         config.restore('token', old_token)
                     systemctl('daemon-reload')
+                    verify_unit_fragment(old_units)
+                    check_units(units, old_units)
                     systemctl('enable' if was_enabled else 'disable', 'velum.service')
                     if was_active:
                         verify_unit_fragment(old_units)
+                        check_units(units, old_units)
                         systemctl('reset-failed', 'velum.service')
                         systemctl('start', 'velum.service')
                         ready()
@@ -671,6 +692,7 @@ def transact(args, script):
         os.mkdir(stage_name, 0o700, dir_fd=parent.fd)
         stage = pin(parent.path / stage_name)
         config_created = touched = False
+        stop_pending = enable_attempted = start_attempted = False
         recovery = None
         staged = {}
         try:
@@ -690,8 +712,9 @@ def transact(args, script):
             handles.append(recovery.directory)
             if old_unit is not None:
                 # An interruption during stop may already have taken the service down.
-                touched = was_active
+                touched = stop_pending = was_active
                 systemctl('stop', 'velum.service')
+                stop_pending = False
             require_tun_cleanup()
             touched = True
             if old_tree is not None:
@@ -702,13 +725,18 @@ def transact(args, script):
                 config_created = True
                 config = pin(CONFIG)
             config.write('token', token + b'\n', 0o600)
-            replace_units(units, old_units, new_units)
+            replace_units(units, old_units, new_units, attempted_units)
             policies.write(POLICY.name, payload['app.velum.service.policy'][0], 0o644)
             systemctl('daemon-reload')
             verify_unit_fragment(new_units)
+            check_units(units, new_units)
             if not args.no_start:
+                enable_attempted = True
                 systemctl('enable', 'velum.service')
+                verify_unit_fragment(new_units)
+                check_units(units, new_units)
                 systemctl('reset-failed', 'velum.service')
+                start_attempted = True
                 systemctl('start', 'velum.service')
                 ready()
         except BaseException as error:
@@ -716,30 +744,35 @@ def transact(args, script):
             if touched:
                 # Do not replace/delete files under a process we failed to stop.
                 try:
-                    # A token write can fail before the first unit exists.
-                    # Inspect the directory because publication can also fail
-                    # after the atomic rename, e.g. during the directory fsync.
-                    published = units.exists(UNIT.name)
-                    if old_unit or published:
+                    # A published file alone does not authorize control of a
+                    # unit rejected by the post-reload verification.
+                    if stop_pending or enable_attempted:
+                        expected = old_units if stop_pending else new_units
+                        verify_unit_fragment(expected)
+                        check_units(units, expected)
+                    if stop_pending or start_attempted:
                         systemctl('stop', 'velum.service')
                     require_tun_cleanup()
-                    if not was_enabled and published:
+                    if enable_attempted and not was_enabled:
                         systemctl('disable', 'velum.service')
                     restore_tree(parent, saved_name, old_directory, old_tree, stage, staged)
-                    replace_units(units, new_units, old_units)
+                    replace_units(units, new_units, old_units, attempted_units, rollback=True)
                     policies.restore(POLICY.name, old_policy)
                     if config:
                         config.restore('token', old_token)
                     if config_created:
                         os.rmdir(CONFIG.name, dir_fd=config_parent.fd)
-                    if old_unit or published:
+                    if old_unit or attempted_units:
                         systemctl('daemon-reload')
-                    if was_enabled:
+                    if was_enabled and enable_attempted:
+                        verify_unit_fragment(old_units)
+                        check_units(units, old_units)
                         systemctl('enable', 'velum.service')
-                    elif old_unit is None and published:
+                    elif old_unit is None and start_attempted:
                         systemctl('reset-failed', 'velum.service', check=False)
                     if was_active:
                         verify_unit_fragment(old_units)
+                        check_units(units, old_units)
                         systemctl('reset-failed', 'velum.service')
                         systemctl('start', 'velum.service')
                         ready()

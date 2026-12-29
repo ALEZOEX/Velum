@@ -3,7 +3,7 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 script = Path(__file__).parents[1] / 'linux_service_installer.py'
 spec = importlib.util.spec_from_file_location('offline_installer', script)
@@ -18,6 +18,7 @@ class RollbackTest(unittest.TestCase):
         self.actions = []
         self.installed = False
         self.fail_after_publish = False
+        self.fail_token = True
         self.enabled = False
         self.active_query = (3, 'inactive', '')
         self.enabled_query = (1, '', 'injected systemctl failure: is-enabled')
@@ -28,15 +29,13 @@ class RollbackTest(unittest.TestCase):
             folder = Mock(path=path)
             folder.exists.side_effect = lambda name: path / name in self.files
             folder.snapshot.side_effect = lambda name: self.files.get(path / name)
-            if path == installer.CONFIG and not self.fail_after_publish:
+            if path == installer.CONFIG and self.fail_token:
                 folder.write.side_effect = OSError('token publication failed')
             if path == installer.UNIT.parent:
-                def restore(name, snapshot):
-                    if snapshot is None:
-                        self.files.pop(path / name, None)
-                    elif self.files.get(path / name) != snapshot:
-                        folder.write(name, *snapshot)
-                folder.restore.side_effect = restore
+                def unlink(name, *, dir_fd):
+                    self.assertIs(dir_fd, folder.fd)
+                    del self.files[path / name]
+                installer.os.unlink.side_effect = unlink
                 def publish(name, data, mode):
                     self.files[path / name] = (data, mode)
                     self.installed = True
@@ -71,7 +70,7 @@ class RollbackTest(unittest.TestCase):
             read_file=Mock(return_value=(b'a' * 64, 0o600)),
             tree=Mock(return_value=(Mock(), {name: (b'', 0o755) for name in installer.NAMES - {'manifest.json'}})),
             verify_owner_path=Mock(), require_tun_cleanup=Mock(), RecoveryBackup=Mock(), clear_recovery=Mock(),
-            restore_tree=self.restore, ready=Mock(), socket=Mock(), secrets=Mock(token_hex=lambda _: 'fixture'))
+            restore_tree=self.restore, ready=Mock(), socket=MagicMock(), secrets=Mock(token_hex=lambda _: 'fixture'))
         adapter.start()
         self.addCleanup(adapter.stop)
 
@@ -82,12 +81,79 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(self.actions, ['show', 'show', 'show'])
         installer.clear_recovery.assert_called_once()
 
-    def test_first_install_stops_published_unit_after_directory_sync_failure(self):
+    def test_first_install_undoes_published_unit_after_directory_sync_failure(self):
+        self.fail_token = False
         self.fail_after_publish = True
         with self.assertRaisesRegex(OSError, 'unit fsync failed'):
             installer.transact(self.args, script)
-        self.assertEqual(self.actions, ['show', 'show', 'show', 'stop', 'disable', 'daemon-reload', 'reset-failed'])
+        self.assertEqual(self.actions, ['show', 'show', 'show', 'daemon-reload'])
+        self.assertEqual(self.files, {})
         self.restore.assert_called_once()
+
+    def test_post_reload_rejection_does_not_control_unverified_unit(self):
+        self.fail_token = self.args.no_start = False
+        run = installer.subprocess.run
+        def add_override(argv, **kwargs):
+            if argv[1] == 'daemon-reload':
+                self.show_override[installer.OWNER_SERVICE] = 'DropInPaths=/run/override.conf'
+            return run(argv, **kwargs)
+        installer.subprocess.run = add_override
+        with self.assertRaisesRegex(installer.InstallError, 'without drop-ins'):
+            installer.transact(self.args, script)
+        self.assertEqual([x for x in self.actions if x != 'show'], ['daemon-reload'] * 2)
+        self.assertEqual(self.files, {})
+        self.restore.assert_called_once()
+        installer.clear_recovery.assert_called_once()
+
+    def test_interrupted_enable_reverses_enablement_without_stopping(self):
+        self.fail_token = self.args.no_start = False
+        run = installer.subprocess.run
+        def interrupt(argv, **kwargs):
+            result = run(argv, **kwargs)
+            if argv[1] == 'enable':
+                raise OSError('interrupted during enable')
+            return result
+        installer.subprocess.run = interrupt
+        with self.assertRaisesRegex(OSError, 'interrupted during enable'):
+            installer.transact(self.args, script)
+        self.assertEqual([x for x in self.actions if x != 'show'],
+                         ['daemon-reload', 'enable', 'disable', 'daemon-reload'])
+        self.assertFalse(self.enabled)
+        self.assertEqual(self.files, {})
+
+    def test_interrupted_first_start_stops_verified_service_and_disables_it(self):
+        self.fail_token = self.args.no_start = False
+        run = installer.subprocess.run
+        def interrupt(argv, **kwargs):
+            result = run(argv, **kwargs)
+            if argv[1] == 'start':
+                raise OSError('interrupted during start')
+            return result
+        installer.subprocess.run = interrupt
+        with self.assertRaisesRegex(OSError, 'interrupted during start'):
+            installer.transact(self.args, script)
+        self.assertEqual([x for x in self.actions if x != 'show'],
+                         ['daemon-reload', 'enable', 'reset-failed', 'start',
+                          'stop', 'disable', 'daemon-reload', 'reset-failed'])
+        self.assertFalse(self.enabled)
+        self.assertEqual(self.files, {})
+
+    def test_interrupted_stop_rechecks_and_restores_active_install(self):
+        self.existing_installation()
+        self.active_query = (0, 'active', '')
+        self.enabled_query = (0, 'enabled', '')
+        run = installer.subprocess.run
+        def interrupt(argv, **kwargs):
+            result = run(argv, **kwargs)
+            if argv[1] == 'stop' and self.actions.count('stop') == 1:
+                raise OSError('interrupted during stop')
+            return result
+        installer.subprocess.run = interrupt
+        with self.assertRaisesRegex(OSError, 'interrupted during stop'):
+            installer.transact(self.args, script)
+        self.assertEqual(self.actions.count('stop'), 2)
+        self.assertEqual(self.actions[-1], 'start')
+        installer.ready.assert_called_once()
 
     def existing_installation(self):
         self.installed = self.enabled = True
@@ -151,7 +217,8 @@ class RollbackTest(unittest.TestCase):
                         installer.transact(self.args, script)
                     self.assertIn('stop', self.actions)
                     self.assertEqual('start' in self.actions, active)
-                    self.assertIn('enable' if enabled else 'disable', self.actions)
+                    self.assertNotIn('disable', self.actions)
+                    self.assertNotIn('enable', self.actions)
                     self.assertEqual(self.enabled, enabled)
 
     def test_owner_overrides_and_vendor_fragments_block_install_before_publication(self):

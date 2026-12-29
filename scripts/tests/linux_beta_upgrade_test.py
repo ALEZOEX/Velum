@@ -130,6 +130,42 @@ class BetaUpgradeTest(unittest.TestCase):
                 self.assertEqual(helper.read_bytes() if helper.exists() else None, replacement)
         service.systemctl.assert_not_called()
 
+    def test_unit_appearing_during_publication_is_not_adopted_or_removed(self):
+        service = self.service
+        bundle = self.bundle('new')
+        helper = service.UNIT.parent / service.OWNER_SOCKET
+        expected, mode = service.owner_units(self.args.uid, self.args.gid)[helper.name]
+        write = service.Directory.write
+        def concurrent_write(directory, name, *values):
+            write(directory, name, *values)
+            if directory.path == service.UNIT.parent and name == service.UNIT.name:
+                helper.write_bytes(expected)
+                helper.chmod(mode)
+        service.Directory.write = concurrent_write
+        with self.assertRaisesRegex(service.InstallError, 'ROLLBACK INCOMPLETE.*Unit changed'):
+            service.transact(self.args, bundle)
+        self.assertEqual(helper.read_bytes(), expected)
+        self.assertFalse((helper.parent / service.OWNER_SERVICE).exists())
+        service.systemctl.assert_not_called()
+
+    def test_changed_unit_during_removal_is_preserved(self):
+        service = self.service
+        bundle = self.bundle('new')
+        service.transact(self.args, bundle)
+        helper = service.UNIT.parent / service.OWNER_SOCKET
+        self.args.action = 'uninstall'
+        service.systemctl.reset_mock()
+        service.os = SimpleNamespace(**vars(os))
+        def concurrent_change(name, **kwargs):
+            os.unlink(name, **kwargs)
+            if name == service.UNIT.name:
+                helper.write_bytes(b'changed during removal')
+        service.os.unlink = concurrent_change
+        with self.assertRaisesRegex(service.InstallError, 'UNINSTALL ROLLBACK INCOMPLETE.*Unit changed'):
+            service.transact(self.args, bundle)
+        self.assertEqual(helper.read_bytes(), b'changed during removal')
+        self.assertFalse(any(call.args[0] == 'start' for call in service.systemctl.call_args_list))
+
     def test_changed_helper_blocks_rollback_and_preserves_originals(self):
         service = self.service
         bundle = self.bundle('new')
