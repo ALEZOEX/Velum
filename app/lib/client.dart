@@ -1572,10 +1572,8 @@ class VelumClient extends ChangeNotifier {
           if (current != null) {
             final warning = _subscriptionShrinkWarning(id, fetched.profiles.length);
             if (warning != null) throw FormatException(warning);
-            if (_losesAuto(current, fetched.subscription)) {
-              throw const FormatException(missingProviderAutoMessage);
-            }
-            if (fetched.discovered) _checkDiscoveredRows(id, fetched.profiles);
+            _checkFeedTransition(current, fetched.subscription, fetched.profiles,
+                discovered: fetched.discovered);
           } else if (subscriptions.length >= 100) {
             throw const FormatException('Лимит — 100 подписок.');
           }
@@ -1673,7 +1671,7 @@ class VelumClient extends ChangeNotifier {
         detectXray: !subscription.fullXray,
       );
       var discovered = false;
-      var routingHeader = response.headers['routing'];
+      SubscriptionRoutingResult? expandedPolicy;
       var feed = await parseFetchedSubscription(
         response.body,
         subscription.id,
@@ -1698,7 +1696,13 @@ class VelumClient extends ChangeNotifier {
             fullXray: true,
             preview: preview,
           );
-          if (isExpandedFeed(feed.parsed, candidate.parsed)) {
+          final rules = resolveSubscriptionRouting(
+            header: expanded.headers['routing'],
+            embedded: candidate.parsed.routing,
+            embeddedUnsupported: candidate.parsed.unsupportedRouting,
+          );
+          if (isExpandedFeed(feed.parsed, candidate.parsed,
+              hasRoutingProposal: rules.routing != null)) {
             _checkSubscriptionCapacity(
               replacing ?? subscription.id,
               candidate.parsed.profiles.length,
@@ -1709,7 +1713,7 @@ class VelumClient extends ChangeNotifier {
             feed = candidate;
             // Routing belongs to the accepted server list, even when only
             // the compact response supplied account metadata.
-            routingHeader = expanded.headers['routing'];
+            expandedPolicy = rules;
             discovered = true;
             subscription = subscription.copyWith(fullXray: true);
             discoveryMessage = 'Найден и сохранён расширенный список Xray.';
@@ -1736,8 +1740,8 @@ class VelumClient extends ChangeNotifier {
         );
       }
       final (:parsed, :counts, :hidden) = feed;
-      final policy = resolveSubscriptionRouting(
-        header: routingHeader,
+      final policy = expandedPolicy ?? resolveSubscriptionRouting(
+        header: response.headers['routing'],
         embedded: parsed.routing,
         embeddedUnsupported: parsed.unsupportedRouting,
       );
@@ -1902,9 +1906,7 @@ class VelumClient extends ChangeNotifier {
     }
 
     final format = subscriptions.firstWhere((s) => s.id == id).importFormat;
-    final xray =
-        format == SubscriptionFormat.xray ||
-        format == SubscriptionFormat.encodedXray;
+    final xray = format?.isXray == true;
     final incoming = replacements.map((p) => p.uri).toSet();
     final unmatched = Map.of(previous)
       ..removeWhere((uri, _) => incoming.contains(uri));
@@ -2123,11 +2125,23 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  // Both replies may omit a saved server, even if the expanded one is
-  // larger. Recheck against the current rows inside the write queue.
-  void _checkDiscoveredRows(String id, List<Profile> incoming) {
-    final saved = profiles.where((p) => p.subscriptionId == id).toList();
-    if (saved.isEmpty || incoming.length < saved.length) return;
+  // Both a second request and a change of format at the original URL can
+  // produce a larger feed that no longer contains the user's selected server.
+  // Run inside the write queue. Explicit review can approve such a change.
+  void _checkFeedTransition(
+    Subscription current,
+    Subscription next,
+    List<Profile> incoming, {
+    required bool discovered,
+  }) {
+    if (_losesAuto(current, next, incoming)) {
+      throw const FormatException(missingProviderAutoMessage);
+    }
+    final changingFormat = (current.importFormat?.isXray == true) !=
+        (next.importFormat?.isXray == true);
+    if (!discovered && !changingFormat) return;
+    final saved = profiles.where((p) => p.subscriptionId == current.id).toList();
+    if (saved.isEmpty) return;
     final retained = {
       for (final p in incoming) p.providerUri,
       for (final p in matchingVlessRows(saved, incoming).values) p.providerUri,
@@ -2144,6 +2158,9 @@ class VelumClient extends ChangeNotifier {
   // immutable, and this weak cache cannot keep removed credentials alive.
   static final _transportDigests = Expando<String>();
 
+  String _transportDigest(Profile profile) => _transportDigests[profile] ??=
+      subscriptionTransportDigest(profile.providerUri);
+
   List<Profile> providerAutoCandidates(Subscription source) {
     if (source.autoTransports.isEmpty || !subscriptions.contains(source)) {
       return const [];
@@ -2151,8 +2168,7 @@ class VelumClient extends ChangeNotifier {
     final unique = <String, Profile>{};
     for (final p in profiles) {
       if (p.subscriptionId != source.id) continue;
-      final digest = _transportDigests[p] ??=
-          subscriptionTransportDigest(p.providerUri);
+      final digest = _transportDigest(p);
       if (source.autoTransports.contains(digest) &&
           (!unique.containsKey(digest) || profiles.elementAtOrNull(selected) == p)) {
         unique[digest] = p;
@@ -2295,7 +2311,7 @@ class VelumClient extends ChangeNotifier {
         format: result.subscription.importFormat!,
         userAgentChanged: source.userAgent != request.userAgent,
         autoGroups: result.autoGroups,
-        removesAuto: _losesAuto(source, result.subscription),
+        removesAuto: _losesAuto(source, result.subscription, result.profiles),
         onApply: () async {
           await _mutate(
             () {
@@ -2345,8 +2361,21 @@ class VelumClient extends ChangeNotifier {
   // Removing the Auto row does not necessarily reduce the server count.
   // Never reuse its old members with a new response. A deliberate review
   // can accept the new provider list without Auto.
-  bool _losesAuto(Subscription previous, Subscription next) =>
-      previous.autoTransports.isNotEmpty && next.autoTransports.isEmpty;
+  bool _losesAuto(
+    Subscription previous,
+    Subscription next,
+    List<Profile> incoming,
+  ) {
+    if (previous.autoTransports.isEmpty) return false;
+    if (next.autoTransports.isEmpty) return true;
+    // Membership describes the entire reply. A local exclusion can hide every
+    // new member while the count of visible servers remains unchanged.
+    if (next.hiddenServers.isEmpty ||
+        incoming.any((p) => next.autoTransports.contains(_transportDigest(p)))) {
+      return false;
+    }
+    return providerAutoCandidates(previous).isNotEmpty;
+  }
 
   // Check inside the write queue. Only a reviewed HTTPS response may
   // remove rows by reducing the saved count, even after a manual refresh.
@@ -2416,11 +2445,11 @@ class VelumClient extends ChangeNotifier {
           index = currentIndex();
           if (index >= 0) {
             _checkSubscriptionCapacity(id, fetched.profiles.length);
-            if (_losesAuto(subscriptions[index], fetched.subscription) &&
-                _subscriptionShrinkWarning(id, fetched.profiles.length) == null) {
-              throw const FormatException(missingProviderAutoMessage);
+            // A smaller feed is recorded as a declined reply in the mutation.
+            if (_subscriptionShrinkWarning(id, fetched.profiles.length) == null) {
+              _checkFeedTransition(subscriptions[index], fetched.subscription,
+                  fetched.profiles, discovered: fetched.discovered);
             }
-            if (fetched.discovered) _checkDiscoveredRows(id, fetched.profiles);
           }
         },
       );

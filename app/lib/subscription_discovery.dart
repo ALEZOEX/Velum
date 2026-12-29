@@ -125,15 +125,19 @@ Map<String, Profile> matchingVlessRows(
   return matches;
 }
 
-bool isExpandedFeed(SubscriptionImport compact, SubscriptionImport full) {
+bool isExpandedFeed(
+  SubscriptionImport compact,
+  SubscriptionImport full, {
+  bool hasRoutingProposal = false,
+}) {
   if (full.format != SubscriptionFormat.xray) return false;
   final before = compact.profiles.length;
   final after = full.profiles.length;
   // Auto and a validated set of shared rules can both add information
   // without adding new endpoints. A label alone is insufficient.
   final addsGroup = full.autoGroups == 1 && full.autoTransports.isNotEmpty;
-  if (after < before ||
-      (after == before && !addsGroup && full.routing == null)) {
+  final addsRules = full.routing != null || hasRoutingProposal;
+  if (after < before || (after == before && !addsGroup && !addsRules)) {
     return false;
   }
   return matchingVlessRows(compact.profiles, full.profiles).length == before;

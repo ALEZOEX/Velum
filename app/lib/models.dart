@@ -352,6 +352,8 @@ enum SubscriptionFormat {
 
   const SubscriptionFormat(this.label);
   final String label;
+
+  bool get isXray => this == xray || this == encodedXray;
 }
 
 /// Aggregates of the rejected refresh, separate from the last successful import.
