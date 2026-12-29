@@ -29,6 +29,8 @@ class SignedGeoTrafficTest(unittest.TestCase):
         self.marker = b'direct:'
         self.real_guard = lab.PREP['guard']
         self.enterContext(patch.dict(lab.PREP, guard=e.guard, system_ui=e.system, confirm=e.confirm))
+        self.enterContext(patch.dict(lab.PREP['LAB'], uplinks=e.uplinks))
+        e.uplinks.return_value = {'WIFI': '100'}
         self.enterContext(patch.dict(lab.PREP['PEER'], isolation=e.isolation))
         self.enterContext(patch.dict(lab.SIGNED, candidate=e.candidate, verified_bundle=e.bundle))
         e.candidate.return_value = (self.args.apk, 24000)
@@ -42,6 +44,7 @@ class SignedGeoTrafficTest(unittest.TestCase):
         self.enterContext(patch.dict(lab.LAB, isolation=e.isolation, emulator=e.emulator,
                                      expect_tunnels=e.tunnels, active=e.active))
         self.enterContext(patch.dict(vars(lab), ui=e.ui, tap=e.tap, shell=e.shell, direct_sink=e.sink))
+        e.shell.return_value = b'  Active default network: 100\n'
         e.sink.return_value = nullcontext(self.marker)
         self.enterContext(patch.dict(lab.PEER, route_peer=e.peer))
         e.peer.return_value = nullcontext(self.hits.copy)
@@ -118,6 +121,50 @@ class SignedGeoTrafficTest(unittest.TestCase):
         self.e.bundle.assert_called_once_with(args.bundle, args.catalog)
         self.e.tunnels.assert_called_once_with(0)
 
+    def test_hosted_waits_for_guest_network_before_single_preflight(self):
+        self.e.uplinks.side_effect = [{}, {'WIFI': '102'}, {'MOBILE': '100'}]
+
+        def connected_exchange(*args):
+            if self.e.uplinks.call_count < 3:
+                return b'UNREACHABLE\n'
+            return self.exchange(*args)
+
+        self.e.exchange.side_effect = connected_exchange
+        with patch('time.sleep'):
+            lab.run(self.hosted_args('--official'))
+        self.assertEqual(sum(c.args[0] == 'PREFLIGHT' for c in self.e.exchange.call_args_list), 1)
+        self.e.install.assert_called_once()
+
+    def test_missing_or_ambiguous_default_is_not_ready(self):
+        for dump in (b'', b'Active default network: none\n',
+                     b'Active default network: 100\nActive default network: 101\n'):
+            with self.subTest(dump=dump):
+                self.e.shell.return_value = dump
+                self.assertFalse(lab.guest_default_ready())
+
+    def test_hosted_missing_network_stops_before_probe_and_install(self):
+        self.e.uplinks.return_value = {}
+        with patch('time.monotonic', side_effect=[0, 61]), self.assertRaisesRegex(
+                lab.PREP['LAB']['Failure'], 'guest network'):
+            lab.run(self.hosted_args('--official'))
+        self.e.exchange.assert_not_called()
+        self.e.install.assert_not_called()
+
+    def test_hosted_refuses_vpn_appearing_before_preflight(self):
+        self.e.uplinks.return_value = {'WIFI': '100', 'VPN': '101'}
+        with self.assertRaisesRegex(lab.PREP['LAB']['Failure'], 'Unexpected VPN'):
+            lab.run(self.hosted_args('--official'))
+        self.e.exchange.assert_not_called()
+        self.e.install.assert_not_called()
+
+    def test_hosted_never_retries_or_logs_untrusted_preflight_reply(self):
+        self.e.exchange.side_effect = [b'DATA\nprivate']
+        with self.assertRaisesRegex(Failure, 'before VPN.*wrong payload') as error:
+            lab.run(self.hosted_args('--official'))
+        self.assertNotIn('private', str(error.exception))
+        self.e.exchange.assert_called_once()
+        self.e.install.assert_not_called()
+
     def test_hosted_requires_official_before_guard(self):
         with self.assertRaisesRegex(Failure, '--hosted requires --official'):
             lab.run(self.hosted_args())
@@ -141,7 +188,7 @@ class SignedGeoTrafficTest(unittest.TestCase):
 
     def test_preflight_requires_positive_sink_before_install(self):
         self.e.exchange.side_effect = lambda *args: b'EOF\n'
-        with self.assertRaisesRegex(Failure, 'TCP witness'):
+        with self.assertRaisesRegex(Failure, 'TCP witness.*before VPN.*EOF'):
             lab.run(self.args)
         self.e.install.assert_not_called()
         self.assertIn('rm -f ' + lab.ROUTES['CLIENT'], self.e.shell.call_args.args[0])
