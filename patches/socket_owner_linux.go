@@ -84,14 +84,29 @@ func (o *socketOwner) query(ctx context.Context, request []byte, src, dst netip.
 	if time.Until(deadline) <= -diagGrace {
 		return context.DeadlineExceeded
 	}
-	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_INET_DIAG)
+	fd, err := sendSocketDiag(request)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
-	if err := unix.Sendto(fd, request, unix.MSG_DONTWAIT, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
-		return err
+	return o.receiveDiag(ctx, fd, request, src, dst, func() time.Duration {
+		return time.Until(deadline)
+	})
+}
+
+func sendSocketDiag(request []byte) (int, error) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_INET_DIAG)
+	if err != nil {
+		return -1, err
 	}
+	if err := unix.Sendto(fd, request, unix.MSG_DONTWAIT, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		unix.Close(fd)
+		return -1, err
+	}
+	return fd, nil
+}
+
+func (o *socketOwner) receiveDiag(ctx context.Context, fd int, request []byte, src, dst netip.AddrPort, remaining func() time.Duration) error {
 	b := buf.New()
 	defer b.Release()
 	for {
@@ -101,7 +116,7 @@ func (o *socketOwner) query(ctx context.Context, request []byte, src, dst netip.
 		space := b.FreeBytes()
 		n, _, flags, from, err := unix.Recvmsg(fd, space, nil, unix.MSG_DONTWAIT)
 		if err == unix.EAGAIN {
-			left := time.Until(deadline)
+			left := remaining()
 			if left <= 0 {
 				return context.DeadlineExceeded
 			}
@@ -117,7 +132,7 @@ func (o *socketOwner) query(ctx context.Context, request []byte, src, dst netip.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if time.Until(deadline) <= -diagGrace {
+		if remaining() <= -diagGrace {
 			return context.DeadlineExceeded
 		}
 		sender, ok := from.(*unix.SockaddrNetlink)

@@ -28,12 +28,32 @@ func TestVelumSocketOwnerReadyAfterSchedulingPause(t *testing.T) {
 	dst := netip.MustParseAddrPort("127.0.0.1:8080")
 	request := packSocketDiagRequest(unix.AF_INET, unix.IPPROTO_UDP, src)
 	ctx := context.Background()
+	// Verify that the kernel has queued a real datagram before simulating
+	// the pause. Freeze the remaining budget across the entire multipart dump.
+	readQueued := func(owner *socketOwner, remaining time.Duration) error {
+		t.Helper()
+		fd, err := sendSocketDiag(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(fd)
+		var header [unix.NLMSG_HDRLEN]byte
+		n, _, err := unix.Recvfrom(fd, header[:], unix.MSG_PEEK|unix.MSG_DONTWAIT)
+		if err != nil || n != len(header) {
+			t.Fatalf("expected queued netlink reply: n=%d err=%v", n, err)
+		}
+		return owner.receiveDiag(ctx, fd, request, src, dst, func() time.Duration { return remaining })
+	}
 	var current socketOwner
-	if err := current.query(ctx, request, src, dst, time.Now()); err != nil {
+	if err := readQueued(&current, -diagGrace+time.Nanosecond); err != nil {
 		t.Fatalf("complete kernel reply already queued: %v", err)
 	}
 	if current.inode == 0 || current.uid != uint32(os.Getuid()) {
 		t.Fatalf("incorrect owner: %+v", current)
+	}
+	var expired socketOwner
+	if err := readQueued(&expired, -diagGrace); !errors.Is(err, context.DeadlineExceeded) || expired != (socketOwner{}) {
+		t.Fatalf("expired queued snapshot: %+v, %v", expired, err)
 	}
 	var stale socketOwner
 	if err := stale.query(ctx, request, src, dst, time.Now().Add(-time.Second)); !errors.Is(err, context.DeadlineExceeded) || stale.inode != 0 {
