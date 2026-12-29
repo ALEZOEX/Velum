@@ -157,12 +157,18 @@ class DirectIPv6(DirectIPv4):
 
 @contextmanager
 def direct_peers(answer):
-    # These are documentation addresses on lo in the offline host netns.
-    # No wildcard bind, no route changes and no external destinations.
-    vpn.isolation()
+    # Check namespace ownership (including /proc) and the exact loopback
+    # inventory before adding lab aliases, then verify the original inventory.
+    # Never use a wildcard listener or an existing address.
+    isolate = PREP['PEER']['isolation']
+    isolate()
     hits = []
     with ExitStack() as stack:
-        for cls, addr in zip((DirectIPv4, DirectIPv6), SCOPE['BOTH'], strict=True):
+        stack.callback(isolate)
+        for cls, addr, prefix in ((DirectIPv4, vpn.IPV4, '/32'), (DirectIPv6, vpn.IPV6, '/128')):
+            alias = [addr + prefix, 'dev', 'lo']
+            subprocess.run(['ip', 'addr', 'add', *alias], check=True, timeout=5)
+            stack.callback(subprocess.run, ['ip', 'addr', 'del', *alias], check=True, timeout=5)
             listener = stack.enter_context(cls((addr, SCOPE['peer'].HTTP_PORT), DirectHTTP))
             listener.hits, listener.answer = hits, answer
             thread = threading.Thread(target=listener.serve_forever, args=(.05,), daemon=True)

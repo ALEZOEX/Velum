@@ -77,12 +77,6 @@ fi
 mount -t tmpfs -o size=32m,mode=0700 tmpfs /run
 ip link set lo up
 ip -6 addr add 2001:db8:aaaa::1/128 dev lo
-if [[ "$SCENARIO" == signed-app-modes || "$SCENARIO" == signed-subscription-apps ]]; then
-    # After host namespace checks and before spawning the emulator. No default
-    # route. The two HTTP responders exist only during the positive controls.
-    ip -4 addr add 198.51.100.10/32 dev lo
-    ip -6 addr add 2001:db8::10/128 dev lo
-fi
 # The emulator modem connects to ::1 with AI_ADDRCONFIG. Check this
 # before booting the AVD and keep the only interface in the lab as lo.
 python3 -IB -c 'import socket as s; assert s.getaddrinfo("::1", 0, s.AF_INET6, s.SOCK_STREAM, 0, s.AI_ADDRCONFIG)'
