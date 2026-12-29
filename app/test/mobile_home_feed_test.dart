@@ -374,6 +374,47 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('Named provider Auto on Home, no probes before a choice', (
+    t,
+  ) async {
+    final client = _Client();
+    const group = 'Север | Авто';
+    client.subscriptions[0] = client.subscriptions.single.copyWith(
+      autoTitle: group,
+      autoTransports: {
+        for (final p in client.profiles.take(191))
+          subscriptionTransportDigest(p.providerUri),
+      },
+    );
+    await mount(t, client);
+    final row = find.text(group);
+    expect(row.hitTestable(), findsOneWidget);
+    final button = find.ancestor(of: row, matching: find.byType(ListTile));
+    expect(t.getSize(button).height, greaterThanOrEqualTo(48));
+    expect(find.text('Все серверы · 193').hitTestable(), findsOneWidget);
+    expect(find.byKey(ObjectKey(client.profiles.last)), findsNothing);
+    expect(find.textContaining('private-'), findsNothing);
+    if (Platform.isLinux) {
+      await expectLater(
+        surface,
+        matchesGoldenFile('goldens/mobile-provider-auto.png'),
+      );
+    }
+    await tap(t, row);
+    expect(
+      find.text('Серверов в группе Auto провайдера · 191'),
+      findsOneWidget,
+    );
+    expect(find.text('Только TCP').hitTestable(), findsOneWidget);
+    expect(find.text('Проверить через серверы').hitTestable(), findsOneWidget);
+    await tap(t, find.text('Отмена'));
+    expect(row.hitTestable(), findsOneWidget);
+    expect(client.selected, 0);
+    expect(client.choices, isEmpty);
+    expect(client.pinging, isFalse);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('Home renders just the visible start of a full 193-server feed', (
     t,
   ) async {
