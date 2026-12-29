@@ -52,25 +52,7 @@ def backup():
 
 
 def restore():
-    UPGRADE['guard'](installed=True)
-    name = f'vl-{secrets.token_hex(6)}.json'
-    path = '/sdcard/Download/' + name
-    shell(f'umask 077; set -C; : > {path}')
-    try:
-        shell(f'cat >> {path}', data=backup())
-        shell('am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE '
-              f'-d file://{path} >/dev/null')
-        tap(ui('Настройки', 'Добавить сервер', unique=True, timeout=90))
-        tap(APPS['reveal']('Резервная копия'))
-        tap(ui('Восстановить из файла', 'Резервная копия', unique=True))
-        SUB['pick_file'](name)
-        tap(ui('Восстановить', 'Восстановить данные?', unique=True))
-        ui('Резервная копия восстановлена', timeout=60)
-        shell('input keyevent BACK')
-        tap(ui('VPN', unique=True, timeout=60))
-    finally:
-        UPGRADE['guard'](installed=True)
-        shell(f'rm -f {path} && test ! -e {path}')
+    APPS['restore_fixture'](data=backup(), first=OUTSIDE)
 
 
 def home(selected, *, measured=False):

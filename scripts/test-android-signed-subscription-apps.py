@@ -64,13 +64,14 @@ def reveal(label):
     raise LAB['Failure']('Cannot reveal ' + label)
 
 
-def restore_fixture():
+def restore_fixture(*, data=None, first=GAME):
+    """Import one synthetic backup into this fresh, guarded guest."""
     SIGNED_VPN.UPGRADE['guard'](installed=True)
     name = f'vl-{secrets.token_hex(6)}.json'
     path = '/sdcard/Download/' + name
     shell(f'umask 077; set -C; : > {path}')
     try:
-        shell(f'cat >> {path}', data=backup())
+        shell(f'cat >> {path}', data=backup() if data is None else data)
         shell('am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE '
               f'-d file://{path} >/dev/null')
         tap(ui('Настройки', 'Добавить сервер', unique=True, timeout=90))
@@ -81,7 +82,7 @@ def restore_fixture():
         ui('Резервная копия восстановлена', timeout=60)
         shell('input keyevent BACK')
         tap(ui('VPN', unique=True, timeout=60))
-        ui(GAME, 'Подключить VPN', timeout=60)
+        ui(first, 'Подключить VPN', timeout=60)
     finally:
         SIGNED_VPN.UPGRADE['guard'](installed=True)
         shell(f'rm -f {path} && test ! -e {path}')

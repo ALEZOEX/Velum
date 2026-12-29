@@ -55,6 +55,8 @@ class SignedAutoTest(unittest.TestCase):
         e.uplinks.return_value = {}
         self.enterContext(patch.dict(vars(lab), shell=e.shell, tap=e.tap, ui=e.ui))
         self.enterContext(patch.dict(lab.APPS, reveal=e.reveal))
+        self.enterContext(patch.dict(lab.APPS['restore_fixture'].__globals__,
+                                     reveal=e.reveal, shell=e.shell, tap=e.tap, ui=e.ui))
         self.enterContext(patch.dict(lab.SUB, pick_file=e.pick, app_screens=e.screens))
         self.enterContext(patch.dict(lab.PREP, guard=e.guard, system_ui=e.system, confirm=e.confirm))
         self.enterContext(patch.dict(lab.SIGNED, candidate=e.candidate))
@@ -118,6 +120,7 @@ class SignedAutoTest(unittest.TestCase):
         e.listener.assert_called_once_with(('127.0.0.1', 19081))
         e.peer.assert_called_once_with(('127.0.0.1', 19080), lab.APPS['SCOPE']['Observer'])
         e.install.assert_called_once_with(self.args.apk, 19009, replace=False)
+        e.ui.assert_any_call(lab.OUTSIDE, lab.POWER, timeout=60)
         self.assertEqual(e.tap.call_args_list[-4:], [call(screen(lab.OUTSIDE)[1]), call('Только TCP'),
                                                     call('Подключить VPN'), call('Отключить VPN')])
         e.ui.assert_any_call('Только TCP', 'Серверов в группе Auto провайдера · 2',
