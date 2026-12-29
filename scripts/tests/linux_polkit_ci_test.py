@@ -25,7 +25,17 @@ class PolkitCITest(unittest.TestCase):
         cases = re.findall(r"inputs.linux_vm == '([^']+)' && '(\[[^']+\])'", JOB)
         matrix = {key: json.loads(value) for key, value in cases}
         self.assertEqual(matrix['polkit'], ['polkit'])
-        self.assertCountEqual(matrix['recovery-suite'], ['guard', 'resolved', 'split-recovery', 'boot', 'polkit'])
+        self.assertEqual(matrix['process-routing'], ['process-routing'])
+        self.assertCountEqual(matrix['recovery-suite'],
+                              ['guard', 'resolved', 'split-recovery', 'boot', 'polkit', 'process-routing'])
+
+    def test_service_process_routing_uses_downloaded_archive(self):
+        prefix, scenario = SCRIPT.split('if [[ $mode == process-routing ]]; then')
+        self.assertIn('sha512sum -c -', prefix)
+        scenario = scenario.split('\nfi\n')[0]
+        self.assertIn('--gui-package "dist/$archive" --log "$work/guest.log" || status=$?\n    check_image', scenario)
+        self.assertIn('exit "$status"', scenario)
+        self.assertNotIn('sudo', scenario)
 
     def test_controller_uses_project_sdk_and_current_build(self):
         self.assertRegex(WORKFLOW, r"FLUTTER_VERSION: '[0-9]+\.[0-9]+\.[0-9]+'")
@@ -40,6 +50,7 @@ class PolkitCITest(unittest.TestCase):
             self.assertIn("if: matrix.case == 'polkit'", step)
             self.assertLess(JOB.index(command), JOB.index('bash scripts/test-linux-archive-ci.sh "${{ matrix.case }}"'))
             if command.startswith('uses:'):
+                self.assertIn("if: matrix.case == 'polkit' || matrix.case == 'process-routing'", step)
                 self.assertIn('flutter-version: ${{ env.FLUTTER_VERSION }}', step)
                 self.assertIn('channel: stable', step)
 

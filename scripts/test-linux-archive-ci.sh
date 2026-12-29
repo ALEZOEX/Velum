@@ -10,8 +10,8 @@ set -euo pipefail
     exit 2
 }
 case "${1:-}" in
-    guard|resolved|unguarded-split|split-recovery|boot|polkit|desktop-ui) mode=$1 ;;
-    *) echo 'Expected guard, resolved, unguarded-split, split-recovery, boot, polkit or desktop-ui.' >&2; exit 2 ;;
+    guard|resolved|unguarded-split|split-recovery|boot|polkit|process-routing|desktop-ui) mode=$1 ;;
+    *) echo 'Expected guard, resolved, unguarded-split, split-recovery, boot, polkit, process-routing or desktop-ui.' >&2; exit 2 ;;
 esac
 [[ $# == 1 ]]
 cd "${GITHUB_WORKSPACE:?}"
@@ -74,6 +74,20 @@ check_image() {
     (cd "$work" && echo "$digest  $image" | sha512sum -c -)
 }
 check_image
+if [[ $mode == process-routing ]]; then
+    # Separate from the real Polkit prompt case. Install through the packaged
+    # controller in a fresh guest, then send TCP and UDP from two user programs.
+    command -v dart >/dev/null
+    status=0
+    python3 -IB scripts/test-linux-systemd-vm.py --image "$work/$image" \
+        --gui-package "dist/$archive" --log "$work/guest.log" || status=$?
+    check_image
+    if [[ $status != 0 && -f $work/guest.log ]]; then
+        LC_ALL=C grep -aoE '^(GUEST_EXIT:[0-9]+|  File "/mnt/velum-f2/recovery.py", line [0-9]+)' \
+            "$work/guest.log" | tail -10 || true
+    fi
+    exit "$status"
+fi
 if [[ $mode == boot ]]; then
     # Keep one overlay across a real guest reboot. No NIC, shared directory,
     # package installation on the runner or manual service start on boot two.
