@@ -1936,19 +1936,11 @@ class VelumClient extends ChangeNotifier {
     final unmatched = Map.of(previous)
       ..removeWhere((uri, _) => incoming.contains(uri));
 
-    // Earlier Xray imports treated literal %XX in JSON names as URI escapes.
-    // Reserve exact rows first and never split one old favorite across aliases.
     if (xray) {
-      final aliases = <String, List<Profile>>{};
-      for (final p in replacements) {
-        if (previous.containsKey(p.uri) || !p.name.contains('%')) continue;
-        final legacy = Uri.parse(p.uri).replace(fragment: p.name).toString();
-        (aliases[legacy] ??= []).add(p);
-      }
+      final aliases = legacyXrayAliases(previous.keys, replacements);
       for (final entry in aliases.entries) {
-        if (entry.value.length != 1) continue;
         final old = unmatched.remove(entry.key);
-        if (old != null) previous[entry.value.single.uri] = old;
+        if (old != null) previous[entry.value] = old;
       }
     }
     final moved = <String, Profile>{};
@@ -1957,7 +1949,7 @@ class VelumClient extends ChangeNotifier {
     // extend this to host, SNI or other configuration changes below.
     Profile? liveEquivalent;
     // Query order and escaping can change in either direction between
-    // Xray and links. Require the same fields and complete set of labels.
+    // Xray and links. Require the same fields and all original labels.
     if (unmatched.isNotEmpty) {
       final matched = matchingVlessRows(
         profiles.where((p) => p.subscriptionId == id),
