@@ -397,6 +397,23 @@ void main() {
     await client.toggle();
     expect(client.message, 'Некорректный ответ службы VPN.');
     expect(client.running, isFalse);
+    for (final fields in [
+      {'requestCommitted': true},
+      {'state': 'reconnecting', 'requestCommitted': 'true'},
+      {'state': 'reconnecting', 'requestCommitted': true, 'scopeInvalid': true},
+      {'state': 'reconnecting', 'requestCommitted': true, 'activeProfile': ''},
+    ]) {
+      connect = (_) => jsonEncode({...running, ...fields});
+      await client.toggle();
+      expect(client.message, 'Некорректный ответ службы VPN.');
+      expect(client.running, isFalse);
+    }
+  });
+
+  test('a background poll cannot acknowledge a replacement command', () async {
+    status = {...running, 'state': 'reconnecting', 'requestCommitted': true};
+    await client.initialize();
+    expect(client.state, 'offline');
   });
 
   test('unknown service state never triggers a new connection', () async {

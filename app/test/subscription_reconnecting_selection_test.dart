@@ -6,7 +6,7 @@ import 'package:velum/route_profiles.dart';
 
 import 'fixtures/expanded_subscription_http.dart';
 
-enum _Reply { accepted, previous, unmarked, rejected }
+enum _Reply { accepted, acceptedThenOffline, previous, unmarked, rejected }
 
 void main() {
   for (final reply in _Reply.values) {
@@ -38,15 +38,17 @@ void main() {
               }
             }
             final retry = state == 'reconnecting';
+            final lost = retry && reply == _Reply.acceptedThenOffline;
             return {
               'state': state,
               'mode': 'tun',
               'serviceMode': 'android',
-              'error': '',
+              'error': lost ? 'Нет доступной сети.' : '',
+              if (lost && method == 'connect') 'requestCommitted': true,
               if (state != 'disconnected') 'activeProfile': fingerprint,
               if (state != 'disconnected' &&
                   !(retry && reply == _Reply.unmarked))
-                'activeSource': retry && reply != _Reply.accepted
+                'activeSource': retry && reply != _Reply.accepted && !lost
                     ? requests.first.$1
                     : requests.last.$1,
             };
@@ -82,7 +84,11 @@ void main() {
       await client.reconnect();
       await client.activateProfile(1);
       expect(client.state, 'reconnecting');
-      final expected = reply == _Reply.accepted ? 1 : 0;
+      final expected = reply == _Reply.accepted || reply == _Reply.acceptedThenOffline ? 1 : 0;
+      if (reply == _Reply.acceptedThenOffline) {
+        expect(client.message, 'Нет доступной сети.');
+        expect(client.running, isFalse);
+      }
       expect(
         client.isActiveSubscription(client.subscriptions[expected].id),
         isTrue,

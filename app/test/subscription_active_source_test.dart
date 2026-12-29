@@ -124,6 +124,45 @@ void main() {
     expect(client.subscriptions.single.id, a);
   });
 
+  test('an unmarked session cannot migrate to the only remaining provider of its URI', () async {
+    final path = await Directory.systemTemp.createTemp('velum-legacy-source-');
+    addTearDown(() => path.delete(recursive: true));
+    var active = false;
+    VelumClient open() {
+      final client = VelumClient.android(
+        directory: path,
+        request: (method, body) async => {
+          'state': active ? 'running' : 'disconnected',
+          'mode': 'tun',
+          'serviceMode': 'android',
+          if (active) 'activeProfile': const Profile(_same, 'Node').fingerprint,
+        },
+      );
+      addTearDown(client.dispose);
+      return client;
+    }
+
+    final first = open();
+    await first.initialize();
+    for (final (url, link) in [(_a, _other), (_b, _same)]) {
+      await HttpOverrides.runZoned(
+        () => first.importText(url),
+        createHttpClient: (_) => ExpandedSubscriptionHttp(link, '', [], url: url),
+      );
+    }
+    // A changed its link before a cold restore of an older, source-less tunnel.
+    await first.select(0);
+    await first.shutdown();
+    active = true;
+    final next = open();
+    await next.initialize();
+    await next.refresh();
+    expect(next.selected, 0);
+    expect(next.activeProfileMismatch, isTrue);
+    expect(next.usingSubscriptionRouting, isFalse);
+    expect(next.isActiveSubscription(next.subscriptions.last.id), isTrue);
+  });
+
   test(
     'cold duplicate stays unconfirmed across polls until an explicit switch',
     () async {

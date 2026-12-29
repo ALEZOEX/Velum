@@ -502,6 +502,20 @@ private fun lostDuringConnectReply() {
 }
 
 private fun delayedConnectReply() {
+    val identity = SessionIdentity("trojan://synthetic@s.invalid:443", "local")
+    val retry = Snapshot("reconnecting", "No uplink", identity)
+    check(!retry.confirmsRetry(connectReply = false))
+    check(!Snapshot("reconnecting").confirmsRetry(connectReply = true))
+    check(!Snapshot("reconnecting", identity = identity, scopeInvalid = true)
+        .confirmsRetry(connectReply = true))
+    check(!Snapshot("running", identity = identity).confirmsRetry(connectReply = true))
+    val late = mutableListOf<Boolean>()
+    for (persisted in listOf(true, false)) {
+        connectReply(persisted, "failed", current = { true }, snapshot = { retry },
+            status = { it.confirmsRetry(connectReply = true).toString() },
+            success = { late.add(it.toBooleanStrict()) }, failure = { late.add(false) }).run()
+    }
+    check(late == listOf(true, false))
     val generation = SessionGeneration()
     val id = generation.advance()
     var revoked = false

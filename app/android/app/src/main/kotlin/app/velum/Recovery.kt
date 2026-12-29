@@ -171,6 +171,12 @@ internal class Snapshot(
     private val reconnecting: Snapshot? =
         if (state == "running") Snapshot("reconnecting", identity = identity) else null
     val visible: Snapshot get() = if (reconnecting != null && proof.lost) reconnecting else this
+
+    // A worker can already be retrying the persisted request when its
+    // successful connect reply reaches the main looper. Regular status
+    // polls and a suspended app scope must never acknowledge a new choice.
+    fun confirmsRetry(connectReply: Boolean) =
+        connectReply && state == "reconnecting" && identity != null && !scopeInvalid
 }
 
 // Keep the private request out of generated toString output.

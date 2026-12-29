@@ -1191,14 +1191,18 @@ class VelumClient extends ChangeNotifier {
       return;
     }
     if (_sessionOwner?.fingerprint == activeProfile) return;
-    // On a cold start an ambiguous hash cannot prove which policy is live.
+    // A legacy Android request has no provider marker. After A rotates its
+    // link, B can be the sole remaining provider of the old URI. Do not bind
+    // A's live tunnel to B's policy just because the hash is now unique.
     final sources = {
       for (final p in profiles)
         if (p.fingerprint == activeProfile) p.subscriptionId,
     };
     _sessionOwner = (
       fingerprint: activeProfile,
-      source: sources.length == 1 ? _sourceMarker(sources.single) : null,
+      source: sources.length == 1 && (!androidVpn || sources.single == null)
+          ? _sourceMarker(sources.single)
+          : null,
     );
   }
 
@@ -4204,7 +4208,7 @@ class VelumClient extends ChangeNotifier {
       state == 'reconnecting' &&
       mode == 'tun' &&
       status['serviceMode'] == 'android' &&
-      status['error'] == '' &&
+      (status['error'] == '' || status['requestCommitted'] == true) &&
       status['scopeInvalid'] != true;
 
   Future<void> _connectionCommand(
@@ -4419,7 +4423,7 @@ class VelumClient extends ChangeNotifier {
               (!running && !_androidRouteRetry) ||
               activeProfile != snapshot ||
               mode != network['mode'] ||
-              (data['error'] as String? ?? '').isNotEmpty) {
+              (!_androidRouteRetry && (data['error'] as String? ?? '').isNotEmpty)) {
             throw const FormatException(
               'Служба не подтвердила смену маршрутизации.',
             );

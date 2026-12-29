@@ -159,6 +159,8 @@ void main() {
       'different',
       'reconnecting',
       'retryError',
+      'committedOffline',
+      'invalidScope',
       'retryDifferent',
       'retryPollOnly',
       'missingGeo',
@@ -207,6 +209,15 @@ void main() {
           }
           if (result == 'reconnecting') return retry;
           if (result == 'retryError') return {...retry, 'error': 'failed'};
+          if (result == 'committedOffline' || result == 'invalidScope') {
+            return {
+              ...retry,
+              'error': 'Нет доступной сети.',
+              'activeSource': 'local',
+              'requestCommitted': true,
+              if (result == 'invalidScope') 'scopeInvalid': true,
+            };
+          }
           if (result == 'retryDifferent') {
             return {...retry, 'activeProfile': 'other'};
           }
@@ -231,7 +242,7 @@ void main() {
         final pending = client.switchRoutingProfile('Policy');
         final applied = result == 'ok' ||
             result == 'theme' ||
-            (android && result == 'reconnecting');
+            (android && (result == 'reconnecting' || result == 'committedOffline'));
         if (result != 'missingGeo') {
           await called.future;
           expect(client.settings['routeProfile'], defaultRouteProfile);
@@ -247,6 +258,10 @@ void main() {
           }
         }
         expect(await pending, applied);
+        if (android && result == 'committedOffline') {
+          expect(client.message, 'Нет доступной сети.');
+          expect(client.running, isFalse);
+        }
         if (android && (result == 'reconnecting' || result == 'retryPollOnly')) {
           expect(client.state, 'reconnecting');
           await client.refresh();
