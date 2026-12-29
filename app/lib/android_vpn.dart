@@ -110,7 +110,7 @@ Future<Map<String, dynamic>> _request(
         if (data.length == 1 && data['cancelled'] == true) return data;
       } else if (method == 'wireguard') {
         if (data.length == 1 && data['endpoint'] is String) return data;
-      } else if (method == 'forgetWireGuard') {
+      } else if (method == 'forgetWireGuard' || method == 'forgetSource') {
         if (data.length == 1 && data['forgotten'] == true) return data;
       } else if (method == 'geodata' || method == 'geodata/import') {
         if (data.length == 1 && data['error'] is String) return data;

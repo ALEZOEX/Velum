@@ -343,6 +343,7 @@ class VelumClient extends ChangeNotifier {
         },
         validate: validate,
         changesSourcePolicy: () => true,
+        forgetAndroidSource: _sourceMarker(source.id),
       );
     } finally {
       busy = false;
@@ -388,6 +389,7 @@ class VelumClient extends ChangeNotifier {
         },
         validate: validate,
         validateAndroidApps: checked,
+        forgetAndroidSource: _sourceMarker(source.id),
       );
     } finally {
       busy = false;
@@ -993,6 +995,9 @@ class VelumClient extends ChangeNotifier {
   bool _polling = false;
   bool _closing = false;
   bool _forgettingWireGuard = false;
+  // The service and Flutter have separate private recovery files. Guard the
+  // interval from native invalidation through the durable local edit.
+  bool _editingAndroidRecovery = false;
   Future<void>? _initialization;
   Future<void>? _shutdownFuture;
   _ExitSnapshot? _exitSnapshot;
@@ -1058,6 +1063,8 @@ class VelumClient extends ChangeNotifier {
       state == 'disconnecting' || (busy && _vpnRequested == false);
   // During a background retry Android still owns the previous profile.
   bool get profileSelectionLocked =>
+      _editingAndroidRecovery || _profileCommandInFlight;
+  bool get _profileCommandInFlight =>
       busy ||
       _selecting ||
       _pendingSession ||
@@ -2268,6 +2275,7 @@ class VelumClient extends ChangeNotifier {
             },
             changesSourcePolicy: () =>
                 replacement && source.approvedRouting != null,
+            forgetAndroidSource: replacement ? _sourceMarker(id) : null,
             validate: () {
               index = currentIndex();
               if (age.elapsed > const Duration(minutes: 5) ||
@@ -2486,9 +2494,11 @@ class VelumClient extends ChangeNotifier {
         _keepSelection(chosen);
       },
       changesSourcePolicy: () => source?.approvedRouting != null,
+      forgetAndroidSource: source == null ? null : _sourceMarker(id),
       validate: () {
         if (isActiveSubscription(id) ||
             _pendingSession ||
+            (androidVpn && _profileCommandInFlight) ||
             (!androidVpn &&
                 (_pendingProfileFingerprint != null ||
                     source?.approvedRouting != null &&
@@ -2989,11 +2999,13 @@ class VelumClient extends ChangeNotifier {
       removing: () => profiles,
       changesSourcePolicy: () =>
           subscriptions.any((s) => s.approvedRouting != null),
+      forgetAndroidSource: 'all',
       validate: () {
-        if (!androidVpn &&
-            (_pendingSession ||
-                (subscriptions.any((s) => s.approvedRouting != null) &&
-                    (!canChangeSourcePolicy || busy)))) {
+        final policy = subscriptions.any((s) => s.approvedRouting != null);
+        final blocked = androidVpn
+            ? !canChangeSourcePolicy || _profileCommandInFlight
+            : _pendingSession || (policy && (!canChangeSourcePolicy || busy));
+        if (blocked) {
           throw const FormatException('Сначала отключите VPN.');
         }
       },
@@ -3105,8 +3117,9 @@ class VelumClient extends ChangeNotifier {
     void Function()? validate,
     bool Function()? changesSourcePolicy,
     AndroidSourceApps? validateAndroidApps,
+    String? forgetAndroidSource,
   }) {
-    return _queueWrite(() async {
+    Future<void> persist() async {
       if (!androidVpn && changesSourcePolicy?.call() == true) {
         await _confirmIdleService();
       }
@@ -3124,6 +3137,24 @@ class VelumClient extends ChangeNotifier {
         }
         validate?.call();
       }
+      if (androidVpn && forgetAndroidSource != null) {
+        // A stopped process can still have an Always-on request. The worker
+        // checks its owner and reads back the deletion before acknowledging.
+        // A failed disk write can now require manual reconnection but cannot
+        // restore a superseded direct exception behind the user's back.
+        try {
+          final reply = await _request('forgetSource', {
+            'source': forgetAndroidSource,
+          });
+          if (reply['forgotten'] != true) throw const FormatException();
+        } catch (_) {
+          throw const FormatException(
+            'Не удалось обновить данные восстановления VPN. '
+            'Отключите VPN и повторите действие.',
+          );
+        }
+        validate?.call();
+      }
       // Serialize with edits and wait for confirmation before removing a
       // private profile from either the UI or profiles.json.
       if (androidVpn && removing != null) {
@@ -3132,7 +3163,7 @@ class VelumClient extends ChangeNotifier {
             if (p.wireGuard) p.fingerprint,
         ];
         if (targets.isNotEmpty) {
-          if (profileSelectionLocked || targets.contains(activeProfile)) {
+          if (_profileCommandInFlight || targets.contains(activeProfile)) {
             throw const FormatException('Сначала отключите VPN.');
           }
           _forgettingWireGuard = true;
@@ -3182,6 +3213,21 @@ class VelumClient extends ChangeNotifier {
         rethrow;
       }
       notifyListeners();
+    }
+
+    return _queueWrite(() async {
+      if (!androidVpn || forgetAndroidSource == null) return persist();
+      if (_pendingProfileFingerprint != null || _selecting || _closing) {
+        throw const FormatException('Сначала отключите VPN.');
+      }
+      _editingAndroidRecovery = true;
+      try {
+        notifyListeners();
+        await persist();
+      } finally {
+        _editingAndroidRecovery = false;
+        if (!_disposed) notifyListeners();
+      }
     }, allowRecovery: allowRecovery);
   }
 
@@ -4152,12 +4198,19 @@ class VelumClient extends ChangeNotifier {
     final original = settings;
     final snapshot = activeProfile;
     final originalExclusions = exclusions;
-    if (_consoleChanging || (androidVpn && busy)) return _connectionWork;
+    if (_consoleChanging ||
+        (androidVpn && (busy || (connect && _editingAndroidRecovery)))) {
+      return _connectionWork;
+    }
     _cancelCurrentCheck();
     final revision = ++_connectionRevision;
     _daemonRevision++;
     _vpnRequested = connect;
-    _pendingProfileFingerprint = candidate?.fingerprint;
+    _pendingProfileFingerprint =
+        candidate?.fingerprint ??
+        (androidVpn && connect
+            ? profiles.elementAtOrNull(selected)?.fingerprint
+            : null);
     _queueProxy(retry: true);
     _connectionWork = _connectionWork.then((_) async {
       if (_closing || revision != _connectionRevision) return;
