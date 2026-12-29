@@ -77,6 +77,67 @@ void main() {
     }
 
     test(
+      'A lost neighbouring label cannot turn a literal percent into a migration (android=$android)',
+      () async {
+        final directory = await Directory.systemTemp.createTemp('velum-label-');
+        addTearDown(() => directory.delete(recursive: true));
+        final client = android
+            ? VelumClient.android(
+                directory: directory,
+                request: (_, _) => fail('Unexpected platform call'),
+              )
+            : VelumClient(
+                directory: directory,
+                daemonRequest: (_, _) => fail('Unexpected daemon call'),
+              );
+        addTearDown(client.dispose);
+        var reply = '';
+        await HttpOverrides.runZoned(() async {
+          final literal = _profile('North%201', 'b.invalid');
+          final space = _profile('North 1', 'b.invalid');
+          for (final literalAlreadySaved in [false, true]) {
+            final url = '$subscriptionTestUrl?case=$literalAlreadySaved';
+            reply = jsonEncode([
+              space,
+              if (literalAlreadySaved)
+                _profile('North%201', 'b.invalid', defaults: true)
+              else
+                _profile('Missing', 'b.invalid'),
+            ]);
+            await client.importText(url);
+            final id = client.subscriptions.last.id;
+            final i = client.profiles.indexWhere((p) => p.subscriptionId == id);
+            await client.select(i);
+            await client.toggleFavorite(i);
+            await client.saveSettings({'autoConnect': true});
+            final saved = client.profiles[i];
+            reply = jsonEncode([
+              literal,
+              if (literalAlreadySaved)
+                _profile('Replacement', 'b.invalid')
+              else
+                _profile('North 1', 'b.invalid', defaults: true),
+            ]);
+            await expectLater(
+              client.updateSubscription(id),
+              throwsFormatException,
+            );
+            expect(
+              client.profiles[client.selected].providerUri,
+              saved.providerUri,
+            );
+            expect(client.profiles[client.selected].favorite, isTrue);
+            expect(client.settings['autoConnect'], isTrue);
+            expect(
+              client.subscriptions.last.error,
+              contains('сопоставить выбранный сервер'),
+            );
+          }
+        }, createHttpClient: (_) => SubscriptionHttp(reply));
+      },
+    );
+
+    test(
       'Changing Xray defaults with new aliases must not redirect the selected server (android=$android)',
       () async {
         final dir = await Directory.systemTemp.createTemp('velum-rename-');
