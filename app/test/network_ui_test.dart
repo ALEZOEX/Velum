@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_settings.dart';
 import 'package:velum/client.dart';
 import 'package:velum/main.dart';
 import 'package:velum/network_mode_control.dart';
@@ -179,6 +180,58 @@ void main() {
     expect(find.text('Установить через Polkit'), findsNothing);
     expect(find.text('Закрыть'), findsOneWidget);
   }, skip: !Platform.isLinux);
+
+  for (final installed in [false, true]) {
+    testWidgets(
+      'Settings opens Linux service before and after TUN is ready ($installed)',
+      (tester) async {
+        final client = ModeClient()
+          ..installed = installed
+          ..state = 'disconnected'
+          ..status = {'tunAllowed': installed};
+        addTearDown(client.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ArenaSettings(
+                client: client,
+                onRouting: () {},
+                onLogs: () {},
+                onSubscriptions: () {},
+                advancedSettings: const SizedBox(),
+              ),
+            ),
+          ),
+        );
+        final service = find.text('Служба Velum');
+        expect(service, findsOneWidget);
+        expect(client.serviceChecks, 0);
+        await tester.ensureVisible(service);
+        await tester.tap(service);
+        await tester.pumpAndSettle();
+        expect(client.serviceChecks, 1);
+        expect(find.text('Управление службой Linux'), findsOneWidget);
+        if (installed) {
+          expect(find.text('Как обновить службу'), findsOneWidget);
+          final stop = find.widgetWithText(OutlinedButton, 'Остановить службу');
+          expect(tester.widget<OutlinedButton>(stop).onPressed, isNotNull);
+          client.state = 'running';
+          client.notifyListeners();
+          await tester.pumpAndSettle();
+          expect(tester.widget<OutlinedButton>(stop).onPressed, isNull);
+          expect(find.textContaining('отключите VPN'), findsOneWidget);
+        } else {
+          expect(find.text('Скопировать команду'), findsOneWidget);
+        }
+        await tester.tap(find.text('Закрыть'));
+        await tester.pumpAndSettle();
+        expect(find.text('Управление службой Linux'), findsNothing);
+        expect(service, findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+      skip: !Platform.isLinux,
+    );
+  }
 
   testWidgets('Service management dialog shows Linux states', (tester) async {
     final client = ModeClient()..state = 'disconnected';

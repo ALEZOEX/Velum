@@ -56,8 +56,11 @@ class _Windows extends VelumClient {
 }
 
 class _Service extends VelumClient {
-  _Service(_Console console)
-    : super(linuxConsole: console, daemonRequest: (_, _) async => _idle);
+  _Service(_Console console, List<String> calls)
+    : super(linuxConsole: console, daemonRequest: (path, _) async {
+        calls.add(path);
+        return _idle;
+      });
   final checking = Completer<bool>();
   @override
   Future<bool> hasLinuxSystemd() => checking.future;
@@ -75,6 +78,8 @@ void main() {
     addTearDown(android.dispose);
     expect(windows.canStartLinuxConsole, isFalse);
     expect(android.canStartLinuxConsole, isFalse);
+    expect(windows.supportsLinuxService, isFalse);
+    expect(android.supportsLinuxService, isFalse);
   });
 
   group('explicit Linux proxy', () {
@@ -149,15 +154,18 @@ void main() {
       },
     );
 
-    test('service check blocks a competing local start', () async {
+    test('service check blocks a competing local start and reconnect', () async {
       prepare();
-      final service = _Service(console);
+      final service = _Service(console, requests)
+        ..profiles.add(const Profile('socks5://127.0.0.1:1234', 'Demo', id: 'one'));
       addTearDown(service.dispose);
       final result = expectLater(
         service.startLinuxService(),
         throwsFormatException,
       );
       await service.changeLinuxConsole(start: true);
+      await service.reconnect();
+      expect(requests, isEmpty);
       service.checking.complete(false);
       await result;
       expect(console.starts, 0);

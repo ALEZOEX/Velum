@@ -38,12 +38,13 @@ class NetworkModeControl extends StatelessWidget {
     }
   }
 
-  void _help(BuildContext context) {
-    showDialog<void>(
-      context: context,
-      builder: (context) => _ServiceManagementDialog(client: client),
-    );
-  }
+  static Future<void> showServiceDialog(
+    BuildContext context,
+    VelumClient client,
+  ) => showDialog<void>(
+    context: context,
+    builder: (_) => _ServiceManagementDialog(client: client),
+  );
 
   String _modeDescription(String mode) {
     if (mode == 'tun') {
@@ -364,7 +365,7 @@ class NetworkModeControl extends StatelessWidget {
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton(
-                  onPressed: () => _help(context),
+                  onPressed: () => showServiceDialog(context, client),
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.only(top: 8),
                     minimumSize: Size.zero,
@@ -524,7 +525,13 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
       );
     }
 
-    // Linux layout
+    return ListenableBuilder(
+      listenable: client,
+      builder: (_, _) => _linuxDialog(colors),
+    );
+  }
+
+  Widget _linuxDialog(ColorScheme colors) {
     return AlertDialog(
       title: Row(
         children: [
@@ -547,6 +554,14 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
             _buildStatusHeader(colors),
             const SizedBox(height: 12),
             _buildStatusDescription(colors),
+            if (client.linuxServiceReadOnly && !_loading)
+              const Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: Text(
+                  'Для управления службой завершите текущую операцию, '
+                  'отключите VPN и системный прокси Velum.',
+                ),
+              ),
             if (_linuxState == LinuxServiceState.running ||
                 _linuxState == LinuxServiceState.installedStopped)
               _upgradeHelp(),
@@ -767,6 +782,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     }
 
     final actions = <Widget>[];
+    final readOnly = _loading || client.linuxServiceReadOnly;
 
     if (_linuxState == LinuxServiceState.unavailable ||
         _linuxState == LinuxServiceState.installedStopped ||
@@ -784,7 +800,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
       case LinuxServiceState.installedStopped:
         actions.add(
           FilledButton.icon(
-            onPressed: _loading
+            onPressed: readOnly
                 ? null
                 : () => _runAction(
                       () => client.startLinuxService(),
@@ -796,7 +812,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
         );
         actions.add(
           TextButton(
-            onPressed: _loading
+            onPressed: readOnly
                 ? null
                 : () => _runAction(
                       () => client.uninstallLinuxService(),
@@ -810,7 +826,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
       case LinuxServiceState.running:
         actions.add(
           OutlinedButton.icon(
-            onPressed: _loading
+            onPressed: readOnly
                 ? null
                 : () => _runAction(
                       () => client.stopLinuxService(),
@@ -825,7 +841,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
       case LinuxServiceState.unavailable:
         actions.add(
           FilledButton.icon(
-            onPressed: _loading
+            onPressed: readOnly
                 ? null
                 : () => _runAction(
                       () => client.startLinuxService(restart: true),
@@ -842,7 +858,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
         // Keep the existing Polkit path for trusted installations.
         actions.add(
           TextButton(
-            onPressed: _loading
+            onPressed: readOnly
                 ? null
                 : () => _runAction(
                       () => client.installLinuxService(),
