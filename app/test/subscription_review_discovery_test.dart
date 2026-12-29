@@ -16,18 +16,21 @@ void main() {
       final directory = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('velum-review-'),
       ))!;
-      addTearDown(() => directory.delete(recursive: true));
-      final client = VelumClient.android(
-        directory: directory,
-        request: (_, _) async => {'state': 'disconnected'},
-      );
+      addTearDown(() => directory.deleteSync(recursive: true));
+      // Construct the client's serialized writer in the real I/O zone too.
+      final client = (await tester.runAsync(
+        () async => VelumClient.android(
+          directory: directory,
+          request: (_, _) async => {'state': 'disconnected'},
+        ),
+      ))!;
       addTearDown(client.dispose);
       final calls = <String>[];
       const link = 'trojan://synthetic@edge.invalid:443#Node';
       Future<void> serve(Future<void> Function() action) async {
         await tester.runAsync(
           () => HttpOverrides.runZoned(
-            action,
+            () => action().timeout(const Duration(seconds: 10)),
             createHttpClient: (_) =>
                 ExpandedSubscriptionHttp(link, link, calls),
           ),
