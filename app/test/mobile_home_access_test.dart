@@ -115,9 +115,13 @@ void main() {
       final row = find.byKey(const ValueKey('home-auto-a'));
       expect(find.text('Quantum | Авто'), findsOneWidget);
       expect(t.getSize(row).height, greaterThanOrEqualTo(48));
+      // The selected connection moves above the feed on narrow screens.
+      // Compare with the first independent server inside the expanded group.
+      await t.ensureVisible(row);
+      await t.pumpAndSettle();
       expect(
         t.getTopLeft(row).dy,
-        lessThan(t.getTopLeft(find.byKey(const ValueKey('quick-server'))).dy),
+        lessThan(t.getTopLeft(find.byKey(ObjectKey(client.profiles[1]))).dy),
       );
       await tap(t, row);
       expect(
