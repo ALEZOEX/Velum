@@ -145,6 +145,53 @@ void main() {
     });
   }
 
+  testWidgets('opted-out VLESS feed explains how to resume discovery', (
+    t,
+  ) async {
+    final saved = sub.copyWith(originalOnly: true);
+    client.profiles.add(
+      const Profile(
+        'vless://test@here.invalid:443',
+        'Here',
+        subscriptionId: 'a',
+      ),
+    );
+    await mount(t, saved);
+    final hint = find.textContaining('Автопоиск полного списка Xray выключен');
+    expect(hint, findsOneWidget);
+    expect(find.textContaining('«Автоматически»'), findsOneWidget);
+    expect(find.textContaining('Velum/0.2'), findsOneWidget);
+    expect(find.textContaining('Private/1'), findsNothing);
+    expect(find.textContaining('private-token'), findsNothing);
+    expect(t.renderObject<RenderParagraph>(hint).didExceedMaxLines, isFalse);
+    await tap(t, review);
+    expect(
+      t
+          .widget<ChoiceChip>(
+            find.widgetWithText(ChoiceChip, 'Только исходная ссылка'),
+          )
+          .selected,
+      isTrue,
+    );
+    await tap(t, find.text('Автоматически'));
+    await tap(t, find.text('Отмена'));
+    expect(client.requests, isEmpty);
+    expect(client.saves, 0);
+    expect(client.subscriptions.single, same(saved));
+    client.profiles.add(
+      const Profile('socks5://host.invalid:1080', 'Other', subscriptionId: 'a'),
+    );
+    client.notifyListeners();
+    await t.pumpAndSettle();
+    expect(hint, findsNothing);
+    client.profiles.removeLast();
+    client.subscriptions[0] = sub;
+    client.notifyListeners();
+    await t.pumpAndSettle();
+    expect(hint, findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('review modes fit a 320 dp screen at double text scale', (
     tester,
   ) async {

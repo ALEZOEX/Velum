@@ -1479,8 +1479,8 @@ class _HomeState extends State<Home> {
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
-            if (desktopSubscriptionSummary(s) case final summary
-                when summary.isNotEmpty)
+            if (desktopSubscriptionSummary(s, client.profiles)
+                case final summary when summary.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 7),
                 child: Text(summary, style: Theme.of(context).textTheme.bodySmall),

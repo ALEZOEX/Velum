@@ -2306,8 +2306,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                 ),
                 if (canReview) ...[
                   const SizedBox(height: 8),
-                  if (compactNotice != null) ...[
-                    Text(compactNotice),
+                  if (compactNotice ?? originalOnlyHint(sub, client.profiles)
+                      case final notice?) ...[
+                    Text(notice),
                     const SizedBox(height: 8),
                   ],
                   OutlinedButton(

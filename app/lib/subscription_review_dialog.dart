@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'subscription_agent.dart';
+import 'subscription_discovery.dart' show eligibleXraySource;
 import 'subscription_format_picker.dart';
 import 'subscription_privacy.dart';
 import 'subscription_review.dart';
@@ -17,13 +18,46 @@ final _importCounts = RegExp(
 String? safeImportCounts(Subscription source) =>
     _importCounts.stringMatch(source.importSummary);
 
-String desktopSubscriptionSummary(Subscription source) {
+// Older review dialogs saved originalOnly even when the user left the
+// checkbox untouched. Keep the choice and explain how to revisit it.
+String? originalOnlyHint(Subscription source, Iterable<Profile> profiles) {
+  if (!source.originalOnly ||
+      source.fullXray ||
+      source.error.isNotEmpty ||
+      source.hiddenServers.isNotEmpty ||
+      source.importFormat != null &&
+          source.importFormat != SubscriptionFormat.links &&
+          source.importFormat != SubscriptionFormat.encodedLinks) {
+    return null;
+  }
+  if (!eligibleXraySource(Uri.tryParse(source.url))) return null;
+  var hasVless = false;
+  for (final profile in profiles) {
+    if (profile.subscriptionId != source.id) continue;
+    if (!profile.providerUri.startsWith('vless://')) return null;
+    hasVless = true;
+  }
+  if (!hasVless) return null;
+  return [
+    'Автопоиск полного списка Xray выключен.',
+    'Нажмите «Проверить ответ подписки» и выберите «Автоматически».',
+    if (source.userAgent != Subscription.defaultUserAgent)
+      'В поле User-Agent введите ${Subscription.defaultUserAgent}.',
+    'Проверьте и сохраните список.',
+  ].join(' ');
+}
+
+String desktopSubscriptionSummary(
+  Subscription source,
+  Iterable<Profile> profiles,
+) {
   final counts = safeImportCounts(source);
   return [
     if (source.fullXray)
       'Источник · полный список Xray'
     else if (source.originalOnly)
       'Только исходная ссылка',
+    if (originalOnlyHint(source, profiles) case final hint?) hint,
     if (source.importFormat case final format?)
       'Формат ответа · ${format.label}',
     if (counts != null) ...[
@@ -42,7 +76,6 @@ Future<void> reviewSubscription(
   Subscription source, {
   bool preferFullXray = false,
 }) async {
-  const defaults = Subscription(id: '', title: '', url: '');
   if (client.updatingSubscriptions.contains(source.id) ||
       !client.subscriptions.contains(source)) {
     return;
@@ -69,7 +102,7 @@ Future<void> reviewSubscription(
   try {
     saved = await _showSubscriptionReview(
       context,
-      customAgent: source.userAgent != defaults.userAgent,
+      customAgent: source.userAgent != Subscription.defaultUserAgent,
       fullXray: source.fullXray || preferFullXray
           ? true
           : source.originalOnly

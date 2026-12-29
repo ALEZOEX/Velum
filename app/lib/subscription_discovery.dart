@@ -29,6 +29,15 @@ bool _hasProfileTitle(Map<String, String> headers) {
       !title.contains(RegExp(r'[\r\n\x00]'));
 }
 
+bool eligibleXraySource(Uri? source) =>
+    source != null &&
+    source.scheme == 'https' &&
+    source.host.isNotEmpty &&
+    source.path.isNotEmpty &&
+    !source.hasQuery &&
+    !source.hasFragment &&
+    !source.authority.contains('@');
+
 /// A second request is useful for providers that advertise a named
 /// VLESS feed but also serve a richer JSON representation at the same path.
 /// Never rewrite a signed query or try a custom client identity by default.
@@ -40,13 +49,9 @@ bool canDiscoverXray(
 ) =>
     !sub.fullXray &&
     !sub.originalOnly &&
-    sub.userAgent == 'Velum/0.2' &&
+    sub.userAgent == Subscription.defaultUserAgent &&
     sub.hiddenServers.isEmpty &&
-    source.scheme == 'https' &&
-    source.path.isNotEmpty &&
-    !source.hasQuery &&
-    !source.hasFragment &&
-    !source.authority.contains('@') &&
+    eligibleXraySource(source) &&
     _hasProfileTitle(headers) &&
     (original.format == SubscriptionFormat.encodedLinks ||
         original.format == SubscriptionFormat.links) &&
@@ -69,9 +74,9 @@ String? skippedXrayMessage(
     return null;
   }
   const skipped = 'Полный список Xray не запрашивали.';
-  if (sub.userAgent != 'Velum/0.2') return '$skipped Задан свой User-Agent.';
+  if (sub.userAgent != Subscription.defaultUserAgent) return '$skipped Задан свой User-Agent.';
   if (sub.hiddenServers.isNotEmpty) return '$skipped Есть скрытые серверы.';
-  if (source.path.isEmpty || source.hasQuery || source.hasFragment) {
+  if (!eligibleXraySource(source)) {
     return '$skipped Velum не меняет такую ссылку автоматически.';
   }
   if (!_hasProfileTitle(headers)) {
