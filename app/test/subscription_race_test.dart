@@ -86,7 +86,9 @@ void main() {
 
   VelumClient open() => VelumClient.android(
     directory: directory,
-    request: (_, _) async => {'state': 'disconnected'},
+    request: (method, _) async => method == 'forgetSource'
+        ? {'forgotten': true}
+        : {'state': 'disconnected'},
   );
 
   setUp(() async {

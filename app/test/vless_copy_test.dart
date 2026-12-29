@@ -122,7 +122,11 @@ void main() {
     addTearDown(() => directory.delete(recursive: true));
     final client = VelumClient.android(
       directory: directory,
-      request: (_, _) => fail('Unexpected platform call'),
+      request: (method, body) async {
+        expect(method, 'forgetSource');
+        expect(body!['source'], matches(RegExp(r'^[a-f0-9]{16}$')));
+        return {'forgotten': true};
+      },
     )..state = 'running';
     addTearDown(client.dispose);
     final source = _source('security=tls&peer=front.invalid&type=splithttp');

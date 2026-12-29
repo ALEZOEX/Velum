@@ -47,6 +47,7 @@ class _Inventory {
     Map<String, dynamic>? body,
   ) async {
     requests.add({path: body});
+    if (path == 'forgetSource') return {'forgotten': true};
     if (path == 'status' || path == 'connect') return {'state': state};
     final active =
         path == 'geodata?revision=${updated.version}' ||
@@ -396,6 +397,9 @@ void main() {
       await client.checkGeoUpdates();
       expect(client.geoRevision, standard);
       expect(api.requests, [
+        {
+          'forgetSource': {'source': 'all'},
+        },
         {'geodata': null},
       ]);
       await prepare();
