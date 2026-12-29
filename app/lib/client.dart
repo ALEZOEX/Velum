@@ -3508,7 +3508,7 @@ class VelumClient extends ChangeNotifier {
         );
       }
       final minutes = row['intervalMinutes'] ?? 360;
-      final ua = row['userAgent'] ?? 'Velum/0.2';
+      final ua = row['userAgent'] ?? Subscription.defaultUserAgent;
       if (minutes is! int ||
           minutes < 15 ||
           minutes > 10080 ||

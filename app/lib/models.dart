@@ -420,11 +420,13 @@ class DeclinedReply {
 }
 
 class Subscription {
+  static const defaultUserAgent = 'Velum/0.2';
+
   const Subscription({
     required this.id,
     required this.url,
     required this.title,
-    this.userAgent = 'Velum/0.2',
+    this.userAgent = defaultUserAgent,
     this.fullXray = false,
     this.originalOnly = false,
     this.autoTransports = const {},

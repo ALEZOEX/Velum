@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'subscription_agent.dart';
+import 'subscription_discovery.dart' show eligibleXraySource;
 import 'subscription_format_picker.dart';
 import 'subscription_privacy.dart';
 import 'subscription_review.dart';
@@ -29,16 +30,7 @@ String? originalOnlyHint(Subscription source, Iterable<Profile> profiles) {
           source.importFormat != SubscriptionFormat.encodedLinks) {
     return null;
   }
-  final uri = Uri.tryParse(source.url);
-  if (uri == null ||
-      uri.scheme != 'https' ||
-      uri.host.isEmpty ||
-      uri.path.isEmpty ||
-      uri.authority.contains('@') ||
-      uri.hasQuery ||
-      uri.hasFragment) {
-    return null;
-  }
+  if (!eligibleXraySource(Uri.tryParse(source.url))) return null;
   var hasVless = false;
   for (final profile in profiles) {
     if (profile.subscriptionId != source.id) continue;
@@ -46,12 +38,11 @@ String? originalOnlyHint(Subscription source, Iterable<Profile> profiles) {
     hasVless = true;
   }
   if (!hasVless) return null;
-  const defaults = Subscription(id: '', title: '', url: '');
   return [
     'Автопоиск полного списка Xray выключен.',
     'Нажмите «Проверить ответ подписки» и выберите «Автоматически».',
-    if (source.userAgent != defaults.userAgent)
-      'В поле User-Agent введите ${defaults.userAgent}.',
+    if (source.userAgent != Subscription.defaultUserAgent)
+      'В поле User-Agent введите ${Subscription.defaultUserAgent}.',
     'Проверьте и сохраните список.',
   ].join(' ');
 }
@@ -85,7 +76,6 @@ Future<void> reviewSubscription(
   Subscription source, {
   bool preferFullXray = false,
 }) async {
-  const defaults = Subscription(id: '', title: '', url: '');
   if (client.updatingSubscriptions.contains(source.id) ||
       !client.subscriptions.contains(source)) {
     return;
@@ -112,7 +102,7 @@ Future<void> reviewSubscription(
   try {
     saved = await _showSubscriptionReview(
       context,
-      customAgent: source.userAgent != defaults.userAgent,
+      customAgent: source.userAgent != Subscription.defaultUserAgent,
       fullXray: source.fullXray || preferFullXray
           ? true
           : source.originalOnly
