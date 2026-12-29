@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile.dart';
@@ -36,6 +37,16 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    await (FontLoader('ArenaSans')
+          ..addFont(rootBundle.load('assets/fonts/NotoSans-Regular.ttf'))
+          ..addFont(rootBundle.load('assets/fonts/NotoSans-Bold.ttf')))
+        .load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+  });
   for (final (width, height, scale, multiple) in [
     (360, 640, 1.0, false),
     (320, 568, 1.3, false),
@@ -91,6 +102,8 @@ void main() {
         expect(find.text('Серверы · 193').hitTestable(), findsOneWidget);
         final refresh = find.widgetWithText(FilledButton, 'Обновить').first;
         final box = t.getRect(refresh);
+        final bar = t.getRect(find.byType(NavigationBar));
+        expect(box.bottom, lessThanOrEqualTo(bar.top), reason: 'Button $box, tabs $bar');
         expect(box.height, greaterThanOrEqualTo(48));
         expect(
           refresh.hitTestable(),
