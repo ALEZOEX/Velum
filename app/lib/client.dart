@@ -29,6 +29,7 @@ import 'subscription_routing.dart';
 import 'subscription_source.dart';
 import 'subscription_review.dart';
 import 'system_proxy.dart';
+import 'unique_json.dart';
 import 'windows_service_install.dart';
 import 'wireguard.dart';
 import 'xray_subscription.dart' show subscriptionTransportDigest;
@@ -1289,7 +1290,13 @@ class VelumClient extends ChangeNotifier {
         if (bytes.length > 4 * maxImportBytes) {
           throw const FormatException('Файл профилей слишком большой.');
         }
-        final document = _validatedDocument(jsonDecode(utf8.decode(bytes)));
+        final document = _validatedDocument(
+          decodeUniqueJson(
+            utf8.decode(bytes),
+            invalidMessage: 'Локальный файл профилей повреждён.',
+            duplicateMessage: 'В файле профилей есть повторяющиеся поля.',
+          ),
+        );
         _applyDocument(document);
         if (document['migrated'] == true) {
           await _backupBeforeMigration(bytes);
@@ -2997,7 +3004,10 @@ class VelumClient extends ChangeNotifier {
     if (utf8.encode(source).length > 4 * maxImportBytes) {
       throw const FormatException('Резервная копия больше 4 МБ.');
     }
-    final decoded = jsonDecode(source);
+    final decoded = decodeUniqueJson(
+      source,
+      invalidMessage: 'Резервная копия содержит повреждённый JSON.',
+    );
     if (decoded is! Map || decoded['format'] != 'velum-backup') {
       throw const FormatException('Это не резервная копия Velum.');
     }
@@ -3406,6 +3416,17 @@ class VelumClient extends ChangeNotifier {
         return DateTime.parse(v);
       }
 
+      // The service rejects shadowed scopes. Flutter must do so before
+      // turning an unrecognised key into an apparent lack of restrictions.
+      if (retainLegacy) {
+        final scope = androidVpn ? 'androidAppScope' : 'sourceApps';
+        final lower = scope.toLowerCase();
+        if (row.keys.any((k) => k != scope && k.toLowerCase() == lower)) {
+          throw const FormatException(
+            'Проверьте выбор приложений для подписки.',
+          );
+        }
+      }
       // Portable imports never grant consent to a direct route.
       final approved = retainLegacy
           ? storedSubscriptionRouting(row['approvedRouting'])
