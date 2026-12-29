@@ -617,7 +617,16 @@ class _ArenaServersState extends State<ArenaServers> {
         ],
         groups: [
           for (final group in groups)
-            if (group.$3.isNotEmpty || !filtering) _group(group, folded),
+            if (group.$3.isNotEmpty || !filtering)
+              // Keep each lazy group in its own accessibility subtree. When
+              // leaving filtered results a visible group can move completely
+              // out of the viewport, including its selected row.
+              SliverSemantics(
+                key: ValueKey((group.$1, filtering)),
+                container: true,
+                explicitChildNodes: true,
+                sliver: _group(group, folded),
+              ),
         ],
         footer: [
           const SizedBox(height: 16),
@@ -851,7 +860,6 @@ class _ArenaServersState extends State<ArenaServers> {
       ],
     );
     return SliverPadding(
-      key: ValueKey(group.$1),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       sliver: DecoratedSliver(
         decoration: BoxDecoration(

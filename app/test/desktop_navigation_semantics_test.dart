@@ -70,4 +70,69 @@ void main() {
       check('Подключить');
     });
   }
+
+  testWidgets(
+    'Resetting a 194-server list keeps provider controls in their own accessible groups',
+    (tester) async {
+      final client = _Client();
+      addTearDown(client.dispose);
+      for (final (index, count) in [50, 48, 48, 48].indexed) {
+        final owner = 'provider-${index + 1}';
+        client.subscriptions.add(
+          Subscription(
+            id: owner,
+            title: 'VelumProvider${index + 1}',
+            url: 'https://example.invalid/$owner',
+            autoUpdate: false,
+          ),
+        );
+        for (var j = 0; j < count; j++) {
+          final n = client.profiles.length;
+          client.profiles.add(
+            Profile(
+              'socks5://127.0.0.1:${41001 + n}',
+              'Fixture$n',
+              id: 'fixture-$n',
+              subscriptionId: owner,
+              favorite: n == 50,
+            ),
+          );
+        }
+      }
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(VelumApp(client: client, initialize: false));
+      await tester.pumpAndSettle();
+
+      Future<void> tap(Pattern label) async {
+        tester.semantics.tap(find.semantics.byLabel(label));
+        await tester.pumpAndSettle();
+      }
+
+      final firstGroup = RegExp(r'\bVelumProvider1\b');
+      final secondGroup = RegExp(r'\bVelumProvider2\b');
+      final firstRow = RegExp(r'\bFixture1\b');
+      final favorite = RegExp(r'\bFixture50\b');
+      await tap('Серверы');
+      await tap(firstRow);
+      await tap('Избранное');
+      await tap(favorite);
+      expect(find.semantics.byLabel(firstGroup), findsNothing);
+      await tap('Сбросить фильтры');
+      expect(find.semantics.byLabel(firstRow), findsOne);
+      expect(find.semantics.byLabel(favorite), findsNothing);
+      await tap(firstGroup);
+      final selected = find.semantics.byLabel(favorite).evaluate().single;
+      expect(selected, isSemantics(isSelected: true, isButton: true));
+      expect(client.selections, [1, 50]);
+      final first = find.semantics.byLabel(firstGroup).evaluate().single;
+      final second = find.semantics.byLabel(secondGroup).evaluate().single;
+      expect(second.parent, isNotNull);
+      expect(selected.parent, same(second.parent));
+      expect(first.parent, isNot(same(second.parent)));
+      await tap('Подключение');
+      expect(find.semantics.byLabel('Подключить'), findsOne);
+    },
+  );
 }
