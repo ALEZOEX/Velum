@@ -259,6 +259,84 @@ void main() {
     },
   );
 
+  test(
+    'legacy hidden rows cannot silently return after a format change',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('velum-tcp-legacy-');
+      addTearDown(() => dir.delete(recursive: true));
+      final c = VelumClient.android(
+        directory: dir,
+        request: (_, _) => fail('Unexpected service call'),
+      )..state = 'disconnected';
+      addTearDown(c.dispose);
+      var body = _compact;
+      await HttpOverrides.runZoned(() async {
+        await c.importText(subscriptionTestUrl);
+        final old = c.profiles[1];
+        await c.hideSubscriptionProfile(old);
+        final source = c.subscriptions.single;
+        expect(old.hiddenProviderDigest, isNot(old.providerDigest));
+        c.subscriptions[0] = source.copyWith(
+          hiddenServers: {old.providerDigest},
+        );
+        await c.updateSubscription(source.id);
+        expect(c.profiles.map((p) => p.sni), isNot(contains(old.sni)));
+        body = _full;
+        await expectLater(
+          c.updateSubscription(source.id),
+          throwsFormatException,
+        );
+        expect(c.profiles, hasLength(3));
+        expect(c.subscriptions.single.hiddenServers, {old.providerDigest});
+        expect(c.profiles.map((p) => p.sni), isNot(contains(old.sni)));
+        await c.resetHiddenServers(c.subscriptions.single);
+        await c.updateSubscription(source.id);
+        expect(c.profiles, hasLength(181));
+      }, createHttpClient: (_) => SubscriptionHttp(body));
+    },
+  );
+
+  test('two labels for the live node still count once and a removed member stays out', () async {
+    final dir = await Directory.systemTemp.createTemp('velum-tcp-label-');
+    addTearDown(() => dir.delete(recursive: true));
+    final c = VelumClient(
+      directory: dir,
+      daemonRequest: (_, _) => fail('Unexpected daemon call'),
+    );
+    addTearDown(c.dispose);
+    var body = [
+      _link(0, ''),
+      _link(0, '').replaceFirst('#Node-0', '#Alias'),
+      _link(1, ''),
+    ].join('\n');
+    await HttpOverrides.runZoned(() async {
+      await c.importText(subscriptionTestUrl);
+      final id = c.subscriptions.single.id;
+      final active = c.profiles.first;
+      c.state = 'running';
+      c.status['activeProfile'] = active.fingerprint;
+      final group = jsonDecode(_full) as Map<String, dynamic>;
+      final nodes = group['outbounds'] as List;
+      group['outbounds'] = [nodes[179], nodes[180], nodes.last];
+      final other = {...nodes[180] as Map, 'tag': 'Alias'};
+      String encode() => jsonEncode([group, nodes[179], other, nodes[180]]);
+      body = encode();
+      await c.updateSubscription(id);
+      final members = c.providerAutoCandidates(c.subscriptions.single);
+      expect(members, hasLength(2));
+      expect(members, contains(same(active)));
+      expect(c.profiles, hasLength(3));
+      group['routing']['balancers'][0]['selector'] = ['Node-1'];
+      body = encode();
+      await c.updateSubscription(id);
+      expect(
+        c.providerAutoCandidates(c.subscriptions.single).single.sni,
+        'front-1.invalid',
+      );
+      expect(c.profiles[c.selected].uri, active.uri);
+    }, createHttpClient: (_) => SubscriptionHttp(body));
+  });
+
   test('TCP defaults do not relax stored identity or ambiguous fields', () {
     String? key(String options) => vlessSubscriptionIdentity(
       _link(0, options),
