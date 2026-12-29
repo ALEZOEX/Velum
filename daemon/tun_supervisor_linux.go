@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -71,9 +72,9 @@ func recoverAllowedTUN(allowed bool) error {
 	}
 	return recoverTUN()
 }
-func setTUNResolved(index int, servers []string) error {
+func setTUNResolved(parent context.Context, index int, servers []string) error {
 	for _, args := range [][]string{{"domain", strconv.Itoa(index), "~."}, {"default-route", strconv.Itoa(index), "true"}, append([]string{"dns", strconv.Itoa(index)}, servers...)} {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 		result, e := exec.CommandContext(ctx, "/usr/bin/resolvectl", args...).CombinedOutput()
 		cancel()
 		if e != nil {
@@ -186,6 +187,24 @@ func superviseTUN(core, path string) (result error) {
 	if e != nil {
 		return e
 	}
+	var filter *dnsFilter
+	var resolverAddresses []netip.Addr
+	if resolverUID != 0 {
+		addresses, err := tunAddresses(in, "address")
+		if err != nil {
+			return err
+		}
+		for _, prefix := range addresses {
+			resolverAddresses = append(resolverAddresses, prefix.Addr().Next())
+		}
+		filter, e = newDNSFilter(ctx, resolverUID, journal.Session)
+		if e != nil {
+			return fmt.Errorf("%s (установка: %w)", dnsFilterNotice, e)
+		}
+		// Hold this socket through the route cleanup attempt. Incomplete
+		// cleanup remains in the F2 journal, never in the firewall.
+		defer filter.file.Close()
+	}
 	var tun *os.File
 	var cmd *exec.Cmd
 	var done chan struct{}
@@ -219,6 +238,11 @@ func superviseTUN(core, path string) (result error) {
 	tun, index, e = createOwnedTUN(in, journal)
 	if e != nil {
 		return e
+	}
+	if filter != nil {
+		if e = filter.permit(ctx, resolverUID, index, resolverAddresses); e != nil {
+			return fmt.Errorf("%s (адреса TUN: %w)", dnsFilterNotice, e)
+		}
 	}
 	plan, e := tunPlan(in, index, journal.Mark)
 	if e != nil {
@@ -257,6 +281,10 @@ func superviseTUN(core, path string) (result error) {
 	cmd = exec.Command(core, "run", "-c", path)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.ExtraFiles = []*os.File{tun, lease.lock} // FD4 keeps the lease if the supervisor is killed first.
+	if filter != nil {
+		// FD5 pins the table until both holders of the TUN have exited.
+		cmd.ExtraFiles = append(cmd.ExtraFiles, filter.file)
+	}
 	configureChild(cmd)
 	if e = cmd.Start(); e != nil {
 		cmd = nil
@@ -268,11 +296,10 @@ func superviseTUN(core, path string) (result error) {
 	if e = awaitCoreAPI(ctx, api["external_controller"].(string), api["secret"].(string), done, nil); e != nil {
 		return e
 	}
-	if e = configureTUNDNS(index, in, resolverUID); e != nil {
+	if e = configureTUNDNS(ctx, index, resolverAddresses, resolverUID); e != nil {
 		return e
 	}
-	report.Interface = iface
-	if e = json.NewEncoder(ready).Encode(report); e != nil {
+	if e = publishTUNReady(ctx, done, ready, iface); e != nil {
 		return e
 	}
 	ready.Close()
@@ -283,6 +310,19 @@ func superviseTUN(core, path string) (result error) {
 		return errors.New("TUN core exited unexpectedly")
 	}
 }
+
+// Successful resolvectl exit does not imply the core survived configuration.
+func publishTUNReady(ctx context.Context, done <-chan struct{}, ready io.Writer, iface string) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		return errors.New("TUN core exited during DNS setup")
+	default:
+		return json.NewEncoder(ready).Encode(tunReady{Interface: iface})
+	}
+}
+
 func unixCloseOnExec(fd int) { syscall.CloseOnExec(fd) }
 
 func startManagedTUN(core, path string, logs io.Writer) (*exec.Cmd, chan struct{}, io.Closer, string, error) {

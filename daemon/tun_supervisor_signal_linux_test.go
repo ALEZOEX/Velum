@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"runtime"
@@ -12,6 +14,25 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestTUNSupervisorReadyAfterDNS(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan struct{})
+	close(stopped)
+	var output bytes.Buffer
+	if err := publishTUNReady(ctx, stopped, &output, "eth0"); err == nil || output.Len() != 0 {
+		t.Fatal("dead core reported ready", err, output.String())
+	}
+	cancel()
+	if err := publishTUNReady(ctx, nil, &output, "eth0"); !errors.Is(err, context.Canceled) || output.Len() != 0 {
+		t.Fatal("cancelled connection reported ready", err, output.String())
+	}
+	if err := publishTUNReady(context.Background(), make(chan struct{}), &output, "eth0"); err != nil ||
+		output.String() != "{\"Error\":\"\",\"Interface\":\"eth0\"}\n" {
+		t.Fatal("unexpected startup reply", err, output.String())
+	}
+}
 
 func TestTUNSupervisorSignalsDuringCleanup(t *testing.T) {
 	// Use a disposable process: restoring the default handler on EOF would

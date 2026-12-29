@@ -21,8 +21,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The CLI owns nftables. The daemon reads its private journal and checks
-// the corresponding table before a handover. It never writes firewall rules.
+// The CLI alone owns the independent guard and its private journal.
+// The TUN supervisor's socket-owned resolver filter is a separate table.
 // Keep keys in ASCII order to match velum_guard.py:journal_bytes (v2).
 type guardSelection struct {
 	Group   uint32 `json:"group"`
