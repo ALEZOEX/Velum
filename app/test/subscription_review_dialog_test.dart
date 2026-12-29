@@ -82,8 +82,14 @@ void main() {
       results,
       scale: 2,
     );
-    expect(find.textContaining('HTTPS-запрос'), findsOneWidget);
-    expect(find.textContaining('ранее заданный'), findsOneWidget);
+    expect(
+      find.text('Запрос уйдёт провайдеру по HTTPS. До сохранения список не изменится.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Пустое поле сохранит ваш прежний User-Agent.'),
+      findsOneWidget,
+    );
     expect(requests, isEmpty);
     expect(find.text('Сохранить'), findsNothing);
     await _tap(tester, 'Проверить');
