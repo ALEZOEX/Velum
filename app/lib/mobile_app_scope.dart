@@ -355,11 +355,11 @@ class _MobileAppScopeState extends State<MobileAppScope> {
             Text(subscriptionSummary(mode!)),
             if (filtered) ...[
               const SizedBox(height: 8),
-              const Text(
-                'Только для этой подписки выбор заменит общие настройки приложений Android.',
+              Text(
+                'За пределами VPN виден ваш обычный IP. '
+                'Lockdown может заблокировать этот трафик.',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-              const SizedBox(height: 8),
-              const Text(exposure),
             ],
           ] else if (!filtered)
             const Text(
