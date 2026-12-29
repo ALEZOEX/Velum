@@ -6,14 +6,17 @@ trusted APKs, live capture and isolation of test-android-signed-app-scope.py.
 Scope Lab stands in for a game. The second UID is the Android shell.
 Discard the AVD and pcap on any exit.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 from pathlib import Path
 import runpy
 import secrets
 import signal
+import socket
+import socketserver
 import subprocess
 import tempfile
+import threading
 import zipfile
 import zlib
 
@@ -129,7 +132,87 @@ def connected(uid, name=SIGNED_VPN.NAME):
         APP['check_guest'](uid)
 
 
-def exercise(server, stream, uid, strict):
+class DirectHTTP(socketserver.StreamRequestHandler):
+    """A second responder, reachable on the simulated uplink only."""
+
+    def handle(self):
+        self.request.settimeout(4)
+        if [self.rfile.readline(512) for _ in range(4)] != [
+            b'GET / HTTP/1.1\r\n', b'Host: velum.test\r\n', b'Connection: close\r\n', b'\r\n',
+        ]:
+            return
+        body = self.server.answer
+        self.server.hits.append(self.server.server_address[0])
+        self.wfile.write(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: '
+                         + str(len(body)).encode() + b'\r\n\r\n' + body)
+
+
+class DirectIPv4(socketserver.TCPServer):
+    allow_reuse_address = True
+
+
+class DirectIPv6(DirectIPv4):
+    address_family = socket.AF_INET6
+
+
+@contextmanager
+def direct_peers(answer):
+    # These are documentation addresses on lo in the offline host netns.
+    # No wildcard bind, no route changes and no external destinations.
+    vpn.isolation()
+    hits = []
+    with ExitStack() as stack:
+        for cls, addr in zip((DirectIPv4, DirectIPv6), SCOPE['BOTH'], strict=True):
+            listener = stack.enter_context(cls((addr, SCOPE['peer'].HTTP_PORT), DirectHTTP))
+            listener.hits, listener.answer = hits, answer
+            thread = threading.Thread(target=listener.serve_forever, args=(.05,), daemon=True)
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(listener.shutdown)
+        yield hits
+
+
+def verify_delivery(server, stream, uid, *, app_direct):
+    """Bracket fresh direct responses by distinct successful SOCKS requests."""
+    offset = len(server.hits)
+    both = SCOPE['BOTH']
+
+    def app(answer):
+        ports = SCOPE['probe'].check(answer.decode('ascii'), 'allow', expected_uid=uid)
+        shell(START, timeout=45)
+        LAB['active'](SIGNED_VPN.NAME)
+        return ports
+
+    def control():
+        if app_direct:
+            for target in both:
+                server.nonce = secrets.token_hex(16).encode()
+                vpn.http(target, server.nonce)
+        else:
+            server.nonce = secrets.token_hex(16).encode()
+            app(server.nonce)
+        return server.nonce
+
+    answer = secrets.token_hex(16).encode()
+    with direct_peers(answer) as hits, connected(uid):
+        start = control()
+        if app_direct:
+            ports = app(answer)
+        else:
+            for target in both:
+                vpn.http(target, answer)
+        end = control()
+    observed = SCOPE['boundary'](stream, controls=(start, end))
+    require(server.hits[offset:] == both * 2 and hits == both, 'Wrong direct or proxy receiver')
+    require(len(observed) == 2 and {family for family, _ in observed} == {4, 6},
+            'Expected one direct TCP connection per family')
+    if app_direct:
+        require(observed == {(4, ports[0]), (6, ports[1])}, 'Wrong direct app sockets')
+    print('PASS direct TCP responses IPv4+IPv6, SOCKS controls before and after, direct UID',
+          uid if app_direct else '2000', flush=True)
+
+
+def exercise(server, stream, uid, strict, *, transfer=False):
     def session(phase, expected_uid):
         if phase == 'initial':
             return APP['session'](phase, expected_uid)
@@ -144,6 +227,14 @@ def exercise(server, stream, uid, strict):
     change_mode(ONLY, ALL, uid)
     require(not SCOPE['boundary'](stream), 'Late direct traffic during cleanup')
     require(server.hits[offset:] == SCOPE['BOTH'] * 2, 'Late SOCKS traffic during cleanup')
+    if transfer:
+        change_mode(ALL, EXCEPT, uid)
+        verify_delivery(server, stream, uid, app_direct=True)
+        change_mode(EXCEPT, ONLY, uid)
+        verify_delivery(server, stream, uid, app_direct=False)
+        change_mode(ONLY, ALL, uid)
+        require(not SCOPE['boundary'](stream), 'Late direct traffic after delivery')
+        require(server.hits[offset:] == SCOPE['BOTH'] * 6, 'Late SOCKS traffic after delivery')
 
 
 def guarded_input(args):
@@ -168,7 +259,7 @@ def run(args):
         SIGNED_VPN.UPGRADE['guard'](installed=True)
         uid = APP['install_probe'](probe)
         APP['check_guest'](uid)
-        exercise(server, stream, uid, args.require_ipv6_direct)
+        exercise(server, stream, uid, args.require_ipv6_direct, transfer=args.direct_transfer)
     print(f'PASS signed versionCode={code} device app modes, disconnected', flush=True)
 
 
@@ -177,6 +268,8 @@ def app_parser(description):
     parser.add_argument('--hosted', action='store_true', help='Require hosted isolation and the official APK pair')
     parser.add_argument('--scope-apk', required=True, type=Path)
     parser.add_argument('--pcap', required=True, type=Path)
+    parser.add_argument('--direct-transfer', action='store_true',
+                        help='Also require real TCP responses on the two offline loopback aliases')
     parser.add_argument('--require-ipv6-direct', action='store_true',
                         help='require direct IPv6 SYNs without VPN and with the probe UID excluded')
     return parser

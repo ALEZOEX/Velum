@@ -122,6 +122,24 @@ class SignedSubscriptionApps(unittest.TestCase):
             with self.assertRaisesRegex(Failure, 'Unexpected traffic'):
                 lab['verify_control'](self.server, None, UID)
 
+    def test_both_direct_delivery_checks_are_in_addition_to_the_negative_control(self):
+        events = []
+        both = lab['SCOPE']['BOTH']
+
+        def verify(server, stream, uid, *, app_direct):
+            events.append(('positive', app_direct))
+            server.hits.extend(both * 2)
+
+        def offline(server, stream, uid, strict):
+            events.append(('offline', strict))
+            server.hits.extend(both * 2)
+
+        self.e.only.side_effect = offline
+        with patch.dict(lab['MODES'], verify_delivery=verify), \
+                patch.dict(lab['run'].__globals__, choose=self.e.choose, save=self.e.save):
+            lab['exercise'](self.server, None, UID, True, transfer=True)
+        self.assertEqual(events, [('positive', True), ('offline', True), ('positive', False)])
+
     def test_control_and_only_are_bracketed_by_approved_source_modes(self):
         def drive(server, stream, uid, *, session, require_ipv6_direct):
             self.assertTrue(require_ipv6_direct)

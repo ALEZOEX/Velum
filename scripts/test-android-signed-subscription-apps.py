@@ -171,7 +171,7 @@ def verify_control(server, stream, uid):
     print('PASS second subscription still tunnels the same UID over IPv4+IPv6', flush=True)
 
 
-def exercise(server, stream, uid, strict):
+def exercise(server, stream, uid, strict, *, transfer=False):
     def session(phase, expected_uid):
         if phase == 'initial':
             return APP['session'](phase, expected_uid)
@@ -184,12 +184,17 @@ def exercise(server, stream, uid, strict):
     SCOPE['exercise'](server, stream, uid, session=session, require_ipv6_direct=strict)
     save(INHERIT, DIRECT, uid)
     verify_control(server, stream, uid)
+    if transfer:
+        MODES['verify_delivery'](server, stream, uid, app_direct=True)
     offset = len(server.hits)
     save(DIRECT, ONLY, uid)
     MODES['only_selected'](server, stream, uid, strict)
+    if transfer:
+        require(server.hits[offset:] == SCOPE['BOTH'] * 2, 'Late SOCKS traffic before delivery')
+        MODES['verify_delivery'](server, stream, uid, app_direct=False)
     save(ONLY, INHERIT, uid)
     require(not SCOPE['boundary'](stream), 'Late direct traffic during cleanup')
-    require(server.hits[offset:] == SCOPE['BOTH'] * 2, 'Late SOCKS traffic during cleanup')
+    require(server.hits[offset:] == SCOPE['BOTH'] * (4 if transfer else 2), 'Late SOCKS traffic during cleanup')
 
 
 def run(args):
@@ -208,7 +213,7 @@ def run(args):
         SIGNED_VPN.UPGRADE['guard'](installed=True)
         uid = APP['install_probe'](probe)
         APP['check_guest'](uid)
-        exercise(server, stream, uid, args.require_ipv6_direct)
+        exercise(server, stream, uid, args.require_ipv6_direct, transfer=args.direct_transfer)
     print(f'PASS signed versionCode={code} subscription app modes, disconnected', flush=True)
 
 
