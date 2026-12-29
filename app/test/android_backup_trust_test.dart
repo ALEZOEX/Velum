@@ -96,9 +96,12 @@ void main() {
         expect(client.exclusions, 'global.invalid');
         expect(connections, isEmpty);
         if (!prepare) {
-          expect(await directory.list().map((entry) => entry.path).toList(), [
-            store.path,
-          ]);
+          final remaining = await directory.list(followLinks: false).single;
+          expect(remaining, isA<Directory>());
+          expect(
+            await FileSystemEntity.identical(remaining.path, obstacle.path),
+            isTrue,
+          );
         }
         await obstacle.delete();
         await client.reconnect();
