@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -80,7 +81,12 @@ void main() {
     final client = await _show(tester, _source);
     await _toggle(tester);
     expect(find.text(_notice), findsOneWidget);
-    final other = _source.copyWith(url: 'https://other.invalid');
+    const other = Subscription(
+      id: 'south',
+      title: 'Юг',
+      url: 'https://other.invalid',
+      announceText: _notice,
+    );
     client.subscriptions[0] = other;
     await _render(tester, client);
     expect(find.text(_notice), findsNothing);
@@ -88,12 +94,14 @@ void main() {
     expect(find.text(_notice), findsOneWidget);
 
     const latest = 'Работы завершены';
-    client.subscriptions[0] = other.copyWith(announceText: latest);
+    final raw = 'base64:${base64.encode(utf8.encode(latest))}';
+    client.subscriptions[0] = other.copyWith(announceText: raw);
     await _render(tester, client);
     expect(find.text(_notice), findsNothing);
     expect(find.text(latest), findsNothing);
     await _toggle(tester);
     expect(find.text(latest), findsOneWidget);
+    expect(find.text(raw, skipOffstage: false), findsNothing);
   });
 
   testWidgets('empty announcements omit the control', (tester) async {
