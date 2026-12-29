@@ -7,7 +7,7 @@
 - [WireGuard на Linux, Windows и Android, импорт и хранение ключей](wireguard.md)
 - [Как импортировать подписку и проверить количество серверов, SNI и Host](subscription-import.md)
 - [Загрузка и обновление на Linux](linux.md) · [Первый запуск на Arch](help/arch-start-ru.md) · [Как пустить игры напрямую на Linux и Windows](help/desktop-games-ru.md)
-- [Вижу только часть серверов](help/subscription-count-ru.md) · [Правила для одной подписки на Android](adr/0009-subscription-policy.md)
+- [Вижу только часть серверов](help/subscription-count-ru.md) · [Правила подписки](adr/0009-subscription-policy.md) · [Игры на Android](help/android-apps-ru.md) · [Как Android применяет выбор](adr/0011-android-subscription-apps.md)
 - [Редактор маршрутов](routing.md) · [Happ и INCY](routing-exchange.md) · [Обновление геобаз](geodata.md) · [Порядок применения](adr/0005-route-policy.md) · [Процессы Linux](adr/0010-linux-process-routing.md)
 - [Android · установка геобаз и выбор профиля](help/geo-quickstart-ru.md)
 - [Примеры профилей Geo](examples/routing/README.md) · [Установка нескольких геобаз из одного файла](adr/0007-offline-geo.md)
