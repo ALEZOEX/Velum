@@ -5,6 +5,8 @@ typedef LinuxCommandRunner = Future<ProcessResult> Function(
   List<String> arguments,
 );
 
+enum LinuxInstallMode { polkit, terminal, unsafe }
+
 /// Resolves only explicit, trusted service entry points before Polkit executes
 /// them. The privileged installer independently validates files and their data.
 class LinuxServiceController {
@@ -38,7 +40,11 @@ class LinuxServiceController {
   static String _join(String folder, String name) =>
       folder == '/' ? '/$name' : '$folder/$name';
 
-  Future<void> _checkTrustedFile(String name, {bool executable = true}) async {
+  Future<void> _checkTrustedFile(
+    String name, {
+    bool executable = true,
+    int? user,
+  }) async {
     if (!name.startsWith('/') ||
         name
             .split('/')
@@ -65,7 +71,8 @@ class LinuxServiceController {
       final links = fields.length > 2 ? int.tryParse(fields[2]) : null;
       final last = current == name;
       if (result.exitCode != 0 ||
-          owner != 0 ||
+          owner == null ||
+          (owner != 0 && owner != user) ||
           mode == null ||
           (mode & 0x12) != 0 ||
           (mode & 0xf000) != (last ? 0x8000 : 0x4000) ||
@@ -78,11 +85,15 @@ class LinuxServiceController {
     }
   }
 
-  Future<ProcessResult> _privileged(List<String> command) async {
-    await _checkTrustedFile(command.first);
+  Future<void> _checkEntry(String entry) async {
+    await _checkTrustedFile(entry);
     await _checkTrustedFile(
-      _join(_parent(command.first), 'linux_service_installer.py'),
+      _join(_parent(entry), 'linux_service_installer.py'),
     );
+  }
+
+  Future<ProcessResult> _privileged(List<String> command) async {
+    await _checkEntry(command.first);
     try {
       return await _runner('/usr/bin/pkexec', command);
     } on ProcessException catch (error) {
@@ -101,10 +112,63 @@ class LinuxServiceController {
     if (!tokenFile.startsWith('/')) {
       throw const FormatException('Путь токена должен быть абсолютным.');
     }
+    final command = await _installer();
+    return _privileged([...command, '--token-file', tokenFile]);
+  }
+
+  // Never reuse a probe result for execution. A bundle can change while the
+  // dialog is open. User-owned paths are only eligible for terminal guidance.
+  Future<LinuxInstallMode> installationMode() async {
+    try {
+      final command = await _installer();
+      await _checkEntry(command.first);
+      return LinuxInstallMode.polkit;
+    } on FormatException {
+      // Only a complete, user-owned desktop bundle can use the manual path.
+    } on ProcessException {
+      return LinuxInstallMode.unsafe;
+    }
+
+    try {
+      final folder = _parent(_executable);
+      final candidate = _join(folder, 'scripts/install-linux-service.sh');
+      if (await _exists('$installedDirectory/velum-service-control') ||
+          !await _exists(candidate)) {
+        return LinuxInstallMode.unsafe;
+      }
+      final identity = await _runner('/usr/bin/id', ['-u']);
+      final uid = int.tryParse(identity.stdout.toString().trim());
+      if (identity.exitCode != 0 || uid == null || uid <= 0) {
+        return LinuxInstallMode.unsafe;
+      }
+      final bundle = await _runner('/usr/bin/stat', [
+        '--format=%u',
+        '--',
+        folder,
+      ]);
+      if (bundle.exitCode != 0 || bundle.stdout.toString().trim() != '$uid') {
+        return LinuxInstallMode.unsafe;
+      }
+      await _checkTrustedFile(_executable, user: uid);
+      await _checkTrustedFile(
+        _join(folder, 'scripts/init-client.py'),
+        executable: false,
+        user: uid,
+      );
+      await _checkBundle(folder, user: uid);
+      return LinuxInstallMode.terminal;
+    } on FormatException {
+      return LinuxInstallMode.unsafe;
+    } on ProcessException {
+      return LinuxInstallMode.unsafe;
+    }
+  }
+
+  Future<List<String>> _installer() async {
     final installed = '$installedDirectory/velum-service-control';
     if (await _exists(installed) &&
         await _exists('$installedDirectory/linux_service_installer.py')) {
-      return _privileged([installed, 'install', '--token-file', tokenFile]);
+      return [installed, 'install'];
     }
     // A root-owned source checkout may be used by a development GUI. Walk from
     // its executable, never from cwd, HOME or an environment-provided PATH.
@@ -112,27 +176,34 @@ class LinuxServiceController {
     while (true) {
       final candidate = _join(folder, 'scripts/install-linux-service.sh');
       if (await _exists(candidate)) {
-        await _checkTrustedFile(_join(folder, 'bin/velumd'));
-        await _checkTrustedFile(_join(folder, 'bin/sing-box'));
-        await _checkTrustedFile(
-          _join(folder, 'scripts/uninstall-linux-service.sh'),
-        );
-        await _checkTrustedFile(
-          _join(folder, 'packaging/linux/velum-service-control'),
-        );
-        await _checkTrustedFile(
-          _join(folder, 'packaging/linux/app.velum.service.policy'),
-          executable: false,
-        );
-        if (await _exists(_join(folder, 'bin/xray'))) {
-          await _checkTrustedFile(_join(folder, 'bin/xray'));
-        }
-        return _privileged([candidate, '--token-file', tokenFile]);
+        await _checkBundle(folder);
+        return [candidate];
       }
       final parent = _parent(folder);
       if (parent == folder) break;
       folder = parent;
     }
     throw const FormatException('trusted-installer-required');
+  }
+
+  Future<void> _checkBundle(String folder, {int? user}) async {
+    Future<void> check(String path, {bool executable = true}) =>
+        _checkTrustedFile(path, executable: executable, user: user);
+
+    if (user != null) {
+      await check(_join(folder, 'scripts/install-linux-service.sh'));
+      await check(_join(folder, 'scripts/linux_service_installer.py'));
+    }
+    await check(_join(folder, 'bin/velumd'));
+    await check(_join(folder, 'bin/sing-box'));
+    await check(_join(folder, 'scripts/uninstall-linux-service.sh'));
+    await check(_join(folder, 'packaging/linux/velum-service-control'));
+    await check(
+      _join(folder, 'packaging/linux/app.velum.service.policy'),
+      executable: false,
+    );
+    if (await _exists(_join(folder, 'bin/xray'))) {
+      await check(_join(folder, 'bin/xray'));
+    }
   }
 }
