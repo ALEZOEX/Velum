@@ -15,6 +15,29 @@ typedef SubscriptionRoutingResult = ({
   String? notice,
 });
 
+/// Keep a valid compact-only policy out of the expanded list. Only the
+/// local explanation survives, never the header, Geo IDs or route proposal.
+SubscriptionRoutingResult explainCompactRouting(
+  SubscriptionRoutingResult full,
+  String? compactHeader,
+) {
+  if (full.routing != null || full.unsupportedRouting || compactHeader == null) {
+    return full;
+  }
+  final compact = resolveSubscriptionRouting(
+    header: compactHeader,
+    embedded: null,
+    embeddedUnsupported: false,
+  );
+  if (compact.routing == null) return full;
+  return (
+    routing: null,
+    unsupportedRouting: false,
+    notice: 'Провайдер прислал правила только для короткого списка. '
+        'К полному списку они не применяются.',
+  );
+}
+
 /// Only the response that supplied the chosen servers may propose rules.
 /// Never use the separate header to repair or override an embedded policy.
 SubscriptionRoutingResult resolveSubscriptionRouting({

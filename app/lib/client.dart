@@ -1730,7 +1730,10 @@ class VelumClient extends ChangeNotifier {
             feed = candidate;
             // Routing belongs to the accepted server list, even when only
             // the compact response supplied account metadata.
-            expandedPolicy = rules;
+            expandedPolicy = explainCompactRouting(
+              rules,
+              response.headers['routing'],
+            );
             discovered = true;
             subscription = subscription.copyWith(fullXray: true);
             discoveryMessage = 'Найден и сохранён расширенный список Xray.';
