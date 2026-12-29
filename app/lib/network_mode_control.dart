@@ -401,6 +401,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   bool _verifyWindowsOnly = false;
   bool _loading = false;
   String? _error;
+  String? _copyFeedback;
 
   @override
   void initState() {
@@ -414,6 +415,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     setState(() {
       _loading = true;
       _error = null;
+      _copyFeedback = null;
     });
     // A terminal install can finish between the client's periodic API polls.
     if (_linuxState != null) {
@@ -442,6 +444,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     setState(() {
       _loading = true;
       _error = null;
+      _copyFeedback = null;
     });
     try {
       await action();
@@ -730,6 +733,11 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
               const SizedBox(height: 8),
               SelectableText(_installCommand, style: const TextStyle(fontSize: 12)),
               _copyCommandButton(),
+              const SizedBox(height: 8),
+              const Text(
+                'Подтвердите установку паролем sudo. После успешной установки '
+                'закройте это окно и снова откройте его для проверки службы.',
+              ),
             ],
           );
         },
@@ -742,18 +750,18 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
       try {
         await Clipboard.setData(ClipboardData(text: _installCommand));
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Команда скопирована.')),
-          );
+          setState(() => _copyFeedback = 'Команда скопирована.');
         }
       } on PlatformException {
         if (mounted) {
-          setState(() => _error = 'Не удалось скопировать. Выделите текст команды.');
+          setState(() {
+            _copyFeedback = 'Ошибка копирования. Повторить';
+          });
         }
       }
     },
     icon: const Icon(Icons.copy, size: 14),
-    label: const Text('Скопировать команду'),
+    label: Text(_copyFeedback ?? 'Скопировать команду'),
   );
 
   Widget _installInstructions() {

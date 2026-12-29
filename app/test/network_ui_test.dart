@@ -299,10 +299,12 @@ void main() {
     expect(find.text('Служба активна: TUN готов'), findsOneWidget);
     expect(find.text('Перезапустить службу'), findsNothing);
     final copy = find.text('Скопировать команду');
+    var failCopy = true;
     final clipboard = <String>[];
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.setData') {
+        if (failCopy) throw PlatformException(code: 'clipboard');
         clipboard.add(call.arguments['text'] as String);
       }
       return null;
@@ -323,6 +325,20 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(copy);
     await tester.pumpAndSettle();
+    final retry = find.text('Ошибка копирования. Повторить');
+    expect(retry, findsOneWidget);
+    failCopy = false;
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Команда скопирована.'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('После успешной установки'), findsOneWidget);
     expect(
       clipboard.single,
       contains('sudo ./scripts/install-linux-service.sh'),
