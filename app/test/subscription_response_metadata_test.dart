@@ -63,6 +63,12 @@ class _Client extends Fake implements HttpClient {
   @override
   bool autoUncompress = true;
 
+  @override
+  Duration? connectionTimeout;
+
+  @override
+  void close({bool force = false}) {}
+
   _Client(this.response);
   final _Response response;
 
