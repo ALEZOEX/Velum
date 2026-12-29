@@ -58,6 +58,78 @@ final _full = jsonEncode({
 void main() {
   for (final android in [true, false]) {
     test(
+      'same-size Xray adds Auto only after matching every standalone server (android=$android)',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('velum-joined-');
+        addTearDown(() => dir.delete(recursive: true));
+        final client = android
+            ? VelumClient.android(
+                directory: dir,
+                request: (_, _) => fail('Unexpected platform call'),
+              )
+            : VelumClient(
+                directory: dir,
+                daemonRequest: (_, _) => fail('Unexpected daemon call'),
+              );
+        addTearDown(client.dispose);
+        final calls = <String>[];
+        final group = jsonDecode(_full) as Map<String, dynamic>;
+        final nodes = (group['outbounds'] as List).cast<Map<String, dynamic>>();
+        final four = nodes
+            .where((node) => node['protocol'] == 'vless')
+            .toList()
+            .reversed
+            .take(4)
+            .toList();
+        group['remarks'] = 'Quantum | Авто';
+        group['outbounds'] = [four[1], four[3], nodes.last];
+        final complete = jsonEncode([
+          group,
+          for (final n in four) {...n, 'remarks': n['tag']},
+        ]);
+        var reply = complete.replaceAll('front-1.invalid', 'changed.invalid');
+        await HttpOverrides.runZoned(
+          () async {
+            await client.importText(subscriptionTestUrl);
+            expect(client.subscriptions.single.fullXray, isFalse);
+            expect(client.subscriptions.single.autoTransports, isEmpty);
+            await client.select(2);
+            await client.toggleFavorite(2);
+            reply = complete.replaceFirst('leastPing', 'random');
+            final id = client.subscriptions.single.id;
+            await client.updateSubscription(id);
+            expect(client.subscriptions.single.fullXray, isFalse);
+            reply = complete;
+            await client.updateSubscription(id);
+          },
+          createHttpClient: (_) =>
+              ExpandedSubscriptionHttp(_compact, reply, calls, title: true),
+        );
+        expect(calls, [
+          'compact',
+          'full',
+          'compact',
+          'full',
+          'compact',
+          'full',
+        ]);
+        final source = client.subscriptions.single;
+        expect(source.fullXray, isTrue);
+        expect(source.autoTitle, 'Quantum | Авто');
+        expect(client.profiles, hasLength(4));
+        expect(client.profiles[client.selected].favorite, isTrue);
+        expect(client.profiles[client.selected].sni, 'front-2.invalid');
+        expect(
+          client.providerAutoCandidates(source).map((p) => p.sni),
+          unorderedEquals(['front-1.invalid', 'front-3.invalid']),
+        );
+        expect(source.approvedRouting, isNull);
+      },
+    );
+  }
+
+  for (final android in [true, false]) {
+    test(
       'implicit TCP refresh preserves selection and discovers Auto (android=$android)',
       () async {
         final dir = await Directory.systemTemp.createTemp('velum-tcp-');
