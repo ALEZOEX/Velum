@@ -285,6 +285,28 @@ class VelumVpnService : VpnService() {
                 .put("time", java.time.Instant.now().toString()))
         }
 
+        fun validateAppScope(
+            context: Context, args: Any?, reply: MethodChannel.Result, permissionPending: () -> Boolean
+        ) {
+            fun busy() = owner != null || pending != null || permissionPending()
+            worker.execute {
+                val active = busy()
+                val valid = !active && try {
+                    AppScope(context).resolve(SubscriptionScope.validation(args))
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                main.post {
+                    when {
+                        active || busy() -> reply.error("active", null, null)
+                        !valid -> reply.error("invalid", null, null)
+                        else -> reply.success(null)
+                    }
+                }
+            }
+        }
+
         // Serialize policy commits with FD creation, teardown and Always-on restore.
         fun saveAppScope(context: Context, args: Any?, reply: MethodChannel.Result) {
             worker.execute {
@@ -662,14 +684,15 @@ class VelumVpnService : VpnService() {
                 check(VpnService.prepare(this) == null)
                 message = "Проверьте адрес сервера и параметры профиля."
             }
-            val bytes = body.toByteArray()
+            val session = AndroidSession.parse(body)
+            val bytes = session.engineBody.toByteArray()
             if (!VpnEngine.loaded || !VpnEngine.setup(noBackupFilesDir.absolutePath)) {
                 message = "Не удалось загрузить сетевое ядро Velum."
                 error("JNI unavailable")
             }
             val host = VpnEngine.endpoint(bytes)
             require(host.isNotBlank())
-            val request = JSONObject(body)
+            val request = JSONObject(session.engineBody)
             val settings = request.getJSONObject("settings")
             val uri = request.getString("uri")
             val candidate = SessionRequest(body, uri, request.opt("profileSource"))
@@ -677,7 +700,8 @@ class VelumVpnService : VpnService() {
             message = "Проверьте список приложений VPN. Пакет мог измениться или быть удалён."
             checkingApps = true
             val scope = AppScope(this)
-            val apps = scope.read()
+            val apps = scope.resolve(session.apps)
+            message = "Для изменения списка приложений сначала отключите VPN."
             requireSameScope(tunnel?.apps, apps)
             checkingApps = false
             // A valid but split app policy is incompatible with the new
@@ -808,6 +832,10 @@ class VelumVpnService : VpnService() {
             schedule(id, 60)
             accepted = true
         } catch (_: Exception) {
+            if (!canConnect(id)) return
+            checkingApps = invalidTunnelScope(checkingApps, reply != null, replaced, tunnel?.apps, desired?.body) {
+                AppScope(this).resolve(AndroidSession.parse(it).apps)
+            }
             if (!canConnect(id)) return
             // HOLD_SCOPE stops the reader itself, retaining the original TUN.
             if (replaced && !checkingApps) stopEngine()
