@@ -202,22 +202,28 @@ def check_owner_removed():
 
 # Commit each receipt in the private peer before replying. The client cannot
 # produce a passing result by reporting a local address or an old response.
+OWNER_DIRECT6, OWNER_GATEWAY6, OWNER_TARGET6 = 'fd00:18::1', 'fd00:18::2', 'fd00:19::2'
+
 OWNER_ECHO = """
 import select, socket, sys
-tcp = socket.socket()
-udp = socket.socket(type=socket.SOCK_DGRAM)
-for sock in (tcp, udp):
-    sock.bind((sys.argv[1], 8080))
-tcp.listen()
-with open(sys.argv[2], 'x', buffering=1) as log:
+listeners = []
+for target in sys.argv[2:]:
+    family = socket.AF_INET6 if ':' in target else socket.AF_INET
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        sock = socket.socket(family, kind)
+        sock.bind((target, 8080))
+        if kind == socket.SOCK_STREAM:
+            sock.listen()
+        listeners.append(sock)
+with open(sys.argv[1], 'x', buffering=1) as log:
     while True:
-        for sock in select.select([tcp, udp], [], [])[0]:
-            if sock is udp:
-                data, peer = udp.recvfrom(256)
+        for sock in select.select(listeners, [], [])[0]:
+            if sock.type == socket.SOCK_DGRAM:
+                data, peer = sock.recvfrom(256)
                 print('udp', data.hex(), peer[0], file=log)
-                udp.sendto(data, peer)
+                sock.sendto(data, peer)
             else:
-                conn, peer = tcp.accept()
+                conn, peer = sock.accept()
                 with conn:
                     conn.settimeout(8)
                     data = conn.recv(16, socket.MSG_WAITALL)
@@ -230,7 +236,8 @@ import os, socket, sys
 uid, target, proto, nonce = sys.argv[1:]
 assert os.geteuid() == int(uid) != 0 and os.path.samefile('/proc/self/exe', sys.executable)
 tcp = proto == 'tcp'
-with socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
+family = socket.AF_INET6 if ':' in target else socket.AF_INET
+with socket.socket(family, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
     sock.settimeout(10)
     sock.connect((target, 8080))
     sock.sendall(bytes.fromhex(nonce))
@@ -244,7 +251,7 @@ def process_request(uri, probe, mode):
     settings = dict(mode='tun', interface='owner0')
     request = dict(uri=uri, settings=settings, exclusions=[])
     if mode == 'excluded':
-        request['exclusions'] = [OWNER_TARGET + '/32']
+        request['exclusions'] = [OWNER_TARGET + '/32', OWNER_TARGET6 + '/128']
         return request
     fallback = 'direct' if selected else 'proxy'
     rules = [dict(type='protocol', value=p, action=fallback) for p in ('tcp', 'udp')]
@@ -289,6 +296,10 @@ def process_traffic(api, user):
         run('ip', 'link', 'set', 'owner0', 'up')
         run('ip', 'addr', 'add', OWNER_DIRECT + '/30', 'dev', 'owner0')
         run('ip', 'route', 'add', OWNER_TARGET + '/32', 'via', OWNER_GATEWAY)
+        run('ip', '-n', peer, '-6', 'addr', 'add', OWNER_TARGET6 + '/128', 'dev', 'lo', 'nodad')
+        run('ip', '-n', peer, '-6', 'addr', 'add', OWNER_GATEWAY6 + '/64', 'dev', 'owner1', 'nodad')
+        run('ip', '-6', 'addr', 'add', OWNER_DIRECT6 + '/64', 'dev', 'owner0', 'nodad')
+        run('ip', '-6', 'route', 'add', OWNER_TARGET6 + '/128', 'via', OWNER_GATEWAY6)
         wait(lambda: 'tentative' not in run('ip', '-6', 'addr', 'show', 'dev', 'owner0'))
         baseline = snapshot()
         inbound = dict(type='shadowsocks', listen=OWNER_GATEWAY, listen_port=8388,
@@ -297,7 +308,7 @@ def process_traffic(api, user):
         config = folder / 'peer.json'
         config.write_text(json.dumps(dict(inbounds=[inbound], outbounds=[dict(type='direct')])))
         children = []
-        for args in ([sys.executable, '-IBS', '-c', OWNER_ECHO, OWNER_TARGET, receipts],
+        for args in ([sys.executable, '-IBS', '-c', OWNER_ECHO, receipts, OWNER_TARGET, OWNER_TARGET6],
                      [BASE / 'sing-box', 'run', '-c', config]):
             child = stack.enter_context(subprocess.Popen([*remote, *args]))
             stack.callback(child.kill)
@@ -305,31 +316,34 @@ def process_traffic(api, user):
         wait(lambda: receipts.exists() and all(':8388 ' in run(*remote, 'ss', option)
                                                for option in ('-ntl', '-nul')))
         expected, proof = [], []
-        for mode, chosen, control in [('direct', OWNER_DIRECT, OWNER_TARGET),
-                                      ('only', OWNER_TARGET, OWNER_DIRECT),
-                                      ('name', OWNER_DIRECT, OWNER_TARGET),
-                                      ('excluded', OWNER_DIRECT, OWNER_DIRECT),
-                                      ('proxy', OWNER_TARGET, OWNER_TARGET)]:
+        direct = (OWNER_DIRECT, OWNER_DIRECT6)
+        proxy = (OWNER_TARGET, OWNER_TARGET6)
+        for mode, chosen, control in [('direct', direct, proxy),
+                                      ('only', proxy, direct),
+                                      ('name', direct, proxy),
+                                      ('excluded', direct, direct),
+                                      ('proxy', proxy, proxy)]:
             request = process_request(uri, probe, mode)
             for status in (api('connect', request), api('status')):
                 assert status['state'] == 'running' and status['mode'] == 'tun', status
                 assert status['endpoint']['interface'] == 'owner0', status
                 assert status['linuxTunUdpLeaseVersion'] == 2 and status['processRouteGuard'] is True
                 assert status['linuxServiceOwnerVersion'] == 1
-            for role, exe, source in [('probe', probe, chosen), ('control', sys.executable, control)]:
-                for proto in ('tcp', 'udp'):
-                    label = f'{mode}-{role}-{proto}'
-                    assert all(p.poll() is None for p in children), label
-                    route = run('ip', '-4', 'route', 'get', OWNER_TARGET, 'uid', str(user.pw_uid),
-                                'ipproto', proto, 'dport', '8080')
-                    assert 'dev velum0 ' in route, route
-                    nonce = secrets.token_hex(16)
-                    subprocess.run(['runuser', '-u', user.pw_name, '--', exe, '-IBS', '-c', OWNER_CLIENT,
-                                    str(user.pw_uid), OWNER_TARGET, proto, nonce], check=True, timeout=15)
-                    expected.append(f'{proto} {nonce} {source}')
-                    observed = receipts.read_text().splitlines()
-                    assert observed == expected, (label, observed[-1:], expected[-1])
-                    proof.append(f'{label}-{observed[-1].split()[-1]}')
+            for version, target, probe_src, control_src in zip(('-4', '-6'), proxy, chosen, control):
+                for role, exe, source in [('probe', probe, probe_src), ('control', sys.executable, control_src)]:
+                    for proto in ('tcp', 'udp'):
+                        label = f'{mode}-{role}-{proto}'
+                        assert all(p.poll() is None for p in children), label
+                        route = run('ip', version, 'route', 'get', target, 'uid', str(user.pw_uid),
+                                    'ipproto', proto, 'dport', '8080')
+                        assert 'dev velum0 ' in route, route
+                        nonce = secrets.token_hex(16)
+                        subprocess.run(['runuser', '-u', user.pw_name, '--', exe, '-IBS', '-c', OWNER_CLIENT,
+                                        str(user.pw_uid), target, proto, nonce], check=True, timeout=15)
+                        expected.append(f'{proto} {nonce} {source}')
+                        observed = receipts.read_text().splitlines()
+                        assert observed == expected, (label, observed[-1:], expected[-1])
+                        proof.append(f'{label}-{observed[-1].split()[-1]}')
             check_service_identity('velum-owner.service', user.pw_uid, 0)
         assert api('disconnect', {})['state'] == 'disconnected'
         assert snapshot() == baseline and not TUN.exists() and not list(RUNTIME.glob('net-*/journal.json'))

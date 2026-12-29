@@ -87,12 +87,14 @@ def failover_evidence(result):
 
 PROCESS_ROUTING = [
     f'{mode}-{role}-{proto}-{source}'
-    for mode, probe, control in [('direct', '198.18.0.1', '198.19.0.2'),
-                                 ('only', '198.19.0.2', '198.18.0.1'),
-                                 ('name', '198.18.0.1', '198.19.0.2'),
-                                 ('excluded', '198.18.0.1', '198.18.0.1'),
-                                 ('proxy', '198.19.0.2', '198.19.0.2')]
-    for role, source in [('probe', probe), ('control', control)]
+    for mode, selected, other in [('direct', 'direct', 'proxy'),
+                                  ('only', 'proxy', 'direct'),
+                                  ('name', 'direct', 'proxy'),
+                                  ('excluded', 'direct', 'direct'),
+                                  ('proxy', 'proxy', 'proxy')]
+    for addresses in [dict(direct='198.18.0.1', proxy='198.19.0.2'),
+                      dict(direct='fd00:18::1', proxy='fd00:19::2')]
+    for role, source in [('probe', addresses[selected]), ('control', addresses[other])]
     for proto in ('tcp', 'udp')
 ]
 GUI_SCENARIOS = [
