@@ -66,7 +66,7 @@ def _auto_witnesses(auto, rows, links, compact):
             compact[index] = compact[index].replace('@192.0.2.1:443?', f'@{host}:{port}?')
 
 
-def live_feed(lab, public, *, auto_probe=False):
+def live_feed(lab, public, *, auto_probe=False, alias_refresh=False):
     # Xray uses its own CA set. Keep the synthetic TLS profiles as-is except
     # for the actual lab endpoint, authenticated using ephemeral REALITY keys.
     # Update the compact link, the standalone JSON and the Auto member alike.
@@ -81,10 +81,17 @@ def live_feed(lab, public, *, auto_probe=False):
     links = lab['LINKS'].copy()
     links[1] = links[1].replace('security=tls', 'security=reality').replace(
         '&mode=', f'&fp=chrome&pbk={public}&sid=abcd&mode=')
+    if alias_refresh:
+        for outbound in (rows[1]['outbounds'][0], auto['outbounds'][1]):
+            settings = outbound['streamSettings']['xhttpSettings']
+            require(settings == dict(path='/stream', host='edge.invalid', mode='stream-up'),
+                    'changed live XHTTP settings')
+            del settings['mode'], settings['path']
+        links[1] = links[1].replace('&mode=stream-up&path=%2Fstream', '')
     compact = base64.b64decode(first[1]).decode().splitlines()
     compact[1] = links[1]
     # A provider may emit defaults in its short links and omit them in JSON.
-    # Keep the second (live) non-default transport and all four SNI names.
+    # Leave the live transport and all four SNI names unchanged here.
     require(rows[3]['remarks'] == 'South004', 'changed fourth test profile')
     for outbound in (rows[3]['outbounds'][0], auto['outbounds'][3]):
         settings = outbound['streamSettings']['xhttpSettings']
@@ -107,7 +114,21 @@ def live_feed(lab, public, *, auto_probe=False):
                    (200, json.dumps([auto, *rows], indent=2, ensure_ascii=False).encode(), None))
 
 
-def server_config(link, private):
+def alias_response(links, full):
+    # Both names now share the explicit spelling. Keep just one Auto member.
+    auto, *rows = json.loads(full[1])
+    for outbound in (rows[1]['outbounds'][0], auto['outbounds'][1]):
+        settings = outbound['streamSettings']['xhttpSettings']
+        require(settings == dict(host='edge.invalid'), 'expected omitted XHTTP defaults')
+        settings.update(mode='auto', path='/')
+    rows.insert(1, dict(rows[1], remarks='SouthAlias'))
+    updated = links.copy()
+    updated[1] = updated[1].replace('&host=', '&mode=auto&path=%2F&host=')
+    updated.insert(1, updated[1].partition('#')[0] + '#SouthAlias')
+    return updated, (200, json.dumps([auto, *rows], indent=2, ensure_ascii=False).encode(), None)
+
+
+def server_config(link, private, *, alias_refresh=False):
     url = urlsplit(link)
     query = parse_qs(url.query, strict_parsing=True)
     public = query.pop('pbk', [])
@@ -117,11 +138,12 @@ def server_config(link, private):
             and query == {
                 'type': ['xhttp'], 'security': ['reality'], 'encryption': ['none'],
                 'fp': ['chrome'], 'sid': ['abcd'],
-                'sni': ['front2.invalid'], 'mode': ['stream-up'],
-                'path': ['/stream'], 'host': ['edge.invalid']}, 'unexpected desktop transport')
+                'sni': ['front2.invalid'], 'host': ['edge.invalid'],
+                **({} if alias_refresh else dict(mode=['stream-up'], path=['/stream']))},
+            'unexpected desktop transport')
     tls = dict(dest='127.0.0.1:9443', serverNames=['front2.invalid'], privateKey=private, shortIds=['abcd'])
     stream = dict(network='xhttp', security='reality', realitySettings=tls,
-                  xhttpSettings=dict(path='/stream', host='edge.invalid', mode='auto'))
+                  xhttpSettings=dict(path='/' if alias_refresh else '/stream', host='edge.invalid', mode='auto'))
     inbound = dict(listen=url.hostname, port=url.port, protocol='vless', streamSettings=stream,
                    settings=dict(clients=[dict(id=url.username)], decryption='none'))
     rules = [dict(action='allow', ip=[TARGET + '/32'], port='8080')]
@@ -250,7 +272,7 @@ class Traffic:
 
 
 @contextmanager
-def traffic(binary, link, probe, private):
+def traffic(binary, link, probe, private, *, alias_refresh=False):
     UI['check_isolation']()
     require(os.getpid() == 1 and os.environ.get('XDG_RUNTIME_DIR') == '/run/ui'
             and probe == Path(UI['PROBE']) and probe.resolve() == probe
@@ -259,7 +281,7 @@ def traffic(binary, link, probe, private):
     for path in (binary, xray, CERT, CERT.with_suffix('.key')):
         require(path.is_absolute() and path.parts[1] in ('tmp', 'run')
                 and path.resolve() == path and path.is_file(), 'missing private traffic fixture')
-    config = server_config(link, private)
+    config = server_config(link, private, alias_refresh=alias_refresh)
     with process('unshare', '--net', '--', 'sleep', 'infinity') as peer:
         remote = configure(peer)
         shutil.copyfile(sys.executable, probe)
