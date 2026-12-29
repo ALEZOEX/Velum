@@ -13,6 +13,7 @@ class SubscriptionReview {
     required this.format,
     required this.userAgentChanged,
     this.autoGroups = 0,
+    this.removesAuto = false,
     this.hidden = 0,
     this.removalNotice = '',
     this.routingNotice,
@@ -28,6 +29,7 @@ class SubscriptionReview {
   final SubscriptionFormat format;
   final bool userAgentChanged;
   final int autoGroups;
+  final bool removesAuto;
   final int hidden;
   final String removalNotice;
   final String? routingNotice;

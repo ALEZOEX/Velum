@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
-import 'package:velum/models.dart';
 import 'package:velum/subscription_parse.dart';
 
 import 'fixtures/expanded_subscription_http.dart';
@@ -205,6 +204,54 @@ void main() {
       },
     );
   }
+
+  test(
+    'a valid but incomplete refresh cannot silently lose Auto at equal count',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('velum-provider-auto-');
+      addTearDown(() => dir.delete(recursive: true));
+      final c = VelumClient.android(
+        directory: dir,
+        request: (_, _) => fail('Unexpected service call'),
+      );
+      addTearDown(c.dispose);
+      final calls = <String>[];
+      final complete = _all();
+      final bare = jsonEncode((jsonDecode(complete) as List).skip(1).toList());
+      var reply = complete;
+      await HttpOverrides.runZoned(() async {
+        await c.importText(subscriptionTestUrl);
+        final id = c.subscriptions.single.id;
+        await c.configureSubscription(
+          id,
+          autoUpdate: true,
+          intervalMinutes: 15,
+        );
+        final stamp = c.subscriptions.single.lastUpdated!;
+        reply = bare;
+        await c.checkSubscriptionUpdates(
+          now: stamp.add(const Duration(hours: 1)),
+        );
+        final retained = c.subscriptions.single;
+        expect(retained.error, contains('Авто'));
+        expect(retained.lastUpdated, stamp);
+        expect(retained.autoTransports, hasLength(185));
+        await expectLater(c.updateSubscription(id), throwsFormatException);
+        await expectLater(
+          c.importText(subscriptionTestUrl),
+          throwsFormatException,
+        );
+        final review = await c.previewSubscription(c.subscriptions.single);
+        expect(review.shrinks, isFalse);
+        expect(review.removesAuto, isTrue);
+        expect(c.subscriptions.single.autoTransports, hasLength(185));
+        await review.apply();
+        expect(c.subscriptions.single.autoTransports, isEmpty);
+        expect(c.profiles, hasLength(187));
+        expect(calls, List.filled(5, 'compact'));
+      }, createHttpClient: (_) => ExpandedSubscriptionHttp(reply, '', calls));
+    },
+  );
 
   test('optional expansion may add a shared provider policy without adding endpoints', () async {
     final dir = await Directory.systemTemp.createTemp('velum-rule-discovery-');
