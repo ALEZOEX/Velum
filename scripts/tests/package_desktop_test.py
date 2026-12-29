@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise the desktop archive CLI with inert x64 header fixtures."""
 import hashlib
+import io
 import posixpath
 import re
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -101,6 +103,46 @@ class PackageTest(unittest.TestCase):
         path = self.output / ('velum-linux-x64.tar.gz' if target == 'linux' else 'velum-windows-x64.zip')
         self.assertEqual(result.stdout.strip(), hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name)
         return path
+
+    def test_numbered_linux_preview_matches_gui_checksum_and_release_sources(self):
+        verifier = runpy.run_path(str(ROOT / 'scripts/verify-linux-preview.py'))
+        version = '0.1.0-alpha.6-preview.11'
+        (self.gui / 'lib/libapp.so').write_bytes(b'v' + version.encode() + b'\x00')
+        archive = self.build('linux')
+        sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertGreater(verifier['verify'](archive, sha, version), 10)
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            verifier['verify'](archive, '0' * 64, version)
+        with self.assertRaisesRegex(ValueError, 'version missing'):
+            verifier['verify'](archive, sha, version[:-1])
+        with self.assertRaisesRegex(ValueError, 'Invalid preview version'):
+            verifier['verify'](archive, sha, '0.1.0-alpha.6')
+
+    def test_linux_preview_rejects_bad_members_without_extracting_links(self):
+        verifier = runpy.run_path(str(ROOT / 'scripts/verify-linux-preview.py'))
+        for case in ('link', 'parent', 'setuid', 'duplicate', 'extra-dir'):
+            with self.subTest(case=case), io.BytesIO() as data:
+                root = self.root / case
+                with tarfile.open(fileobj=data, mode='w:gz') as archive:
+                    folder = tarfile.TarInfo('bundle')
+                    folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+                    archive.addfile(folder)
+                    file = tarfile.TarInfo('bundle/../outside' if case == 'parent' else 'bundle/velum')
+                    file.mode = 0o4755 if case == 'setuid' else 0o755
+                    if case == 'link':
+                        file.type, file.linkname = tarfile.SYMTYPE, '../outside'
+                    else:
+                        file.size = 1
+                    archive.addfile(file, io.BytesIO(b'x'))
+                    if case == 'duplicate':
+                        archive.addfile(file, io.BytesIO(b'y'))
+                    if case == 'extra-dir':
+                        folder.name = 'bundle/unused'
+                        archive.addfile(folder)
+                data.seek(0)
+                with self.assertRaises(ValueError):
+                    verifier['unpack'](data, root)
+                self.assertFalse((self.root / 'outside').exists())
 
     def test_offline_documentation_links_in_both_archives(self):
         examples = {'docs/examples/routing/ru-direct.json',
