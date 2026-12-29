@@ -20,6 +20,8 @@ String safeAutoTitle(Object? value) {
   return value.trim();
 }
 
+const _sniKeys = {'sni', 'servername', 'server_name', 'peer'};
+
 /// URI escaping and field order may change between link and JSON feeds.
 /// Preserve every unique value and the provider label, and keep an exact
 /// byte identity instead if the query could have multiple interpretations.
@@ -40,26 +42,39 @@ String safeAutoTitle(Object? value) {
     // Xray emits explicit TCP and encryption defaults but omits an inert
     // TCP header. Match the shared Go parser only during feed comparison.
     // Saved identities and the URI sent to the core keep their exact fields.
-    final names = fields.keys.toList();
+    final values = fields.map((key, items) => MapEntry(key, items.single));
     if (compareXrayDefaults) {
-      if (fields['encryption']?.single == 'none') names.remove('encryption');
-      final type = fields['type']?.single;
+      // daemon/profile/sni.go accepts these ASCII names. Keep the exact TLS
+      // value and refuse to transfer state between competing aliases.
+      final aliases = fields.keys.where((key) =>
+          _sniKeys.contains(key.toLowerCase()) &&
+          key.codeUnits.every((c) => c < 128));
+      if (aliases.length > 1) return null;
+      final alias = aliases.firstOrNull;
+      if (alias != null && alias != 'sni') {
+        final name = values.remove(alias)!;
+        if (!Profile.validServerName(name)) return null;
+        values['sni'] = name;
+      }
+      if (values['flow'] == '') values.remove('flow');
+      if (values['encryption'] == 'none') values.remove('encryption');
+      final type = values['type'];
       if (type == null || type == 'tcp') {
-        names.remove('type');
-        if (fields['headerType']?.single == 'none') names.remove('headerType');
+        values.remove('type');
+        if (values['headerType'] == 'none') values.remove('headerType');
       } else if (type == 'xhttp') {
         // Both platforms use XHTTPProfile.streamSettings in daemon/profile.
-        final mode = fields['mode']?.single;
-        final path = fields['path']?.single;
-        if (mode == '' || mode == 'auto') names.remove('mode');
-        if (path == '' || path == '/') names.remove('path');
-        if (fields['host']?.single == '') names.remove('host');
+        final mode = values['mode'];
+        final path = values['path'];
+        if (mode == '' || mode == 'auto') values.remove('mode');
+        if (path == '' || path == '/') values.remove('path');
+        if (values['host'] == '') values.remove('host');
       }
     }
-    names.sort();
+    final names = values.keys.toList()..sort();
     final key = jsonEncode([
       raw.split('?').first,
-      for (final name in names) [name, fields[name]!.single],
+      for (final name in names) [name, values[name]],
     ]);
     return (key, Uri.decodeComponent(uri.fragment));
   } on FormatException {
@@ -260,7 +275,7 @@ class Profile {
       final peers = <String, String>{};
       for (final entry in fields.entries) {
         final key = entry.key.toLowerCase();
-        if (!const {'sni', 'servername', 'server_name', 'peer'}.contains(key)) {
+        if (!_sniKeys.contains(key)) {
           continue;
         }
         final value = vmess
