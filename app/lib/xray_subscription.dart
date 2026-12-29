@@ -5,6 +5,7 @@ import 'package:characters/characters.dart' show StringCharacters;
 import 'package:crypto/crypto.dart' show sha256;
 
 import 'models.dart' show Profile, stableId;
+import 'unique_json.dart';
 
 const _limit = 500;
 // Bound validation work even when every aggregate repeats the same nodes.
@@ -12,31 +13,10 @@ const _candidateLimit = 2000;
 const _countError = FormatException('Допустимо от 1 до $_limit профилей.');
 
 /// Reject repeated properties before choosing a subscription format.
-Object? decodeSubscriptionJson(String input) {
-  Object? decoded;
-  // The Dart VM visits every property before folding its object into a map.
-  // Count properties lost this way. Xray can merge repeated settings objects,
-  // so keeping only the last one could silently drop a certificate pin.
-  var duplicateFields = 0;
-  try {
-    decoded = jsonDecode(
-      input,
-      reviver: (key, value) {
-        if (key is String) duplicateFields++;
-        if (value is Map) duplicateFields -= value.length;
-        return value;
-      },
-    );
-  } catch (_) {
-    throw const FormatException('Подписка содержит повреждённый JSON.');
-  }
-  if (duplicateFields != 0) {
-    throw const FormatException(
-      'Импорт отменён. В JSON есть повторяющиеся поля.',
-    );
-  }
-  return decoded;
-}
+Object? decodeSubscriptionJson(String input) => decodeUniqueJson(
+  input,
+  invalidMessage: 'Подписка содержит повреждённый JSON.',
+);
 
 List<String> xrayLinks(String input) =>
     xrayLinksFromJson(decodeSubscriptionJson(input));

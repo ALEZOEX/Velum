@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'route_profiles.dart';
 import 'route_rules.dart';
+import 'unique_json.dart';
 
 const _limit = 1024 * 1024;
 const _groups = {'block': 'Block', 'proxy': 'Proxy', 'direct': 'Direct'};
@@ -59,32 +60,11 @@ String _decode(String encoded) {
 }
 
 Map<String, dynamic> _readObject(String text) {
-  // The VM visits every property before collapsing repeated keys into a map.
-  var duplicates = 0;
-  final Object? decoded;
-  try {
-    decoded = jsonDecode(
-      text,
-      reviver: (key, value) {
-        // A lone surrogate in a JSON escape would change the process
-        // name when encoded as UTF-8. Valid pairs form a single rune.
-        if (value is String &&
-            value.runes.any((r) => r >= 0xd800 && r <= 0xdfff)) {
-          throw const FormatException();
-        }
-        if (key is String) duplicates++;
-        if (value is Map) duplicates -= value.length;
-        return value;
-      },
-    );
-  } on FormatException {
-    throw const FormatException('Проверьте синтаксис JSON.');
-  }
-  if (duplicates != 0) {
-    throw const FormatException(
-      'Импорт отменён. В JSON есть повторяющиеся поля.',
-    );
-  }
+  final decoded = decodeUniqueJson(
+    text,
+    invalidMessage: 'Проверьте синтаксис JSON.',
+    rejectUnpairedSurrogates: true,
+  );
   if (decoded is! Map<String, dynamic>) {
     throw const FormatException('Нужен один JSON-профиль маршрутизации.');
   }
