@@ -83,12 +83,18 @@ void main() {
     );
     await tap(t, find.text('Резервная копия'));
     expect(find.byType(MobileBackup), findsOneWidget);
+    final chosen = Completer<Uint8List?>();
+    read = () => chosen.future;
     await t.tap(pick);
     await t.tap(pick);
+    expect(calls, ['pickProfiles']);
+    chosen.complete(utf8.encode(source));
     await t.pumpAndSettle();
     expect(calls, ['pickProfiles']);
     expect(title, findsOneWidget);
     expect(find.textContaining('пароли'), findsOneWidget);
+    expect(find.textContaining('Автоподключение выключится'), findsOneWidget);
+    expect(find.textContaining('прямые исключения из копии'), findsOneWidget);
     await tap(t, find.text('Отмена'));
     expect(client.restores, isEmpty);
     await tap(t, pick);

@@ -99,7 +99,16 @@ void main() {
         final saved = client.profiles.map((p) => (p.id, p.sni)).toList();
         expect(saved, hasLength(182));
         body = _feed(4, conflict: true);
-        await client.updateSubscription(id);
+        await expectLater(
+          client.updateSubscription(id),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains('4 вместо 182'),
+            ),
+          ),
+        );
         final source = client.subscriptions.single;
         expect(calls, ['compact', 'compact', 'full', 'full', 'full']);
         expect(source.declinedReply?.imported, 4);

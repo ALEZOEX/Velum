@@ -31,7 +31,10 @@ void main() {
         await client.importText(url, fullXray: false);
         final before = client.subscriptions.single;
         url = next;
-        final review = await client.previewSubscriptionReplacement(before, next);
+        final review = await client.previewSubscriptionReplacement(
+          before,
+          next,
+        );
         expect(client.subscriptions.single, same(before));
         expect(client.discoveryMessage(before), isNull);
         expect(forgotten, isEmpty);
