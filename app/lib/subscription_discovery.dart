@@ -134,9 +134,20 @@ Map<String, String> legacyXrayAliases(
       aliases[old] = aliases.containsKey(old) ? null : p.uri;
     }
   }
+  if (aliases.isEmpty) return const {};
+  // A disappearing neighbour may make the whole group ambiguous even if
+  // one name remains. Do not treat either side of a surviving labelled
+  // transport as historical percent encoding, regardless of XHTTP defaults.
+  (String, String)? labelled(String uri) =>
+      vlessSubscriptionIdentity(uri, compareXrayDefaults: true);
+  final before = saved.map(labelled).nonNulls.toSet();
+  final after = incoming.map((p) => labelled(p.providerUri)).nonNulls.toSet();
   return {
     for (final entry in aliases.entries)
-      if (entry.value != null) entry.key: entry.value!,
+      if (entry.value case final next?)
+        if (!after.contains(labelled(entry.key)) &&
+            !before.contains(labelled(next)))
+          entry.key: next,
   };
 }
 
