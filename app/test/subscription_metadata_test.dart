@@ -5,7 +5,7 @@ import 'package:velum/imports.dart';
 import 'package:velum/subscription_metadata.dart';
 
 String _encoded(String message) =>
-    'base64:' + base64.encode(utf8.encode(message));
+    'base64:${base64.encode(utf8.encode(message))}';
 
 void main() {
   test(

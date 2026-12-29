@@ -184,7 +184,11 @@ void main() {
       'announce': ['Notice', 'Notice'],
     });
     expect(result.body, _body);
-    expect(result.conflictingHeaders, {'support-url', 'profile-web-page-url', 'profile-title'});
+    expect(result.conflictingHeaders, {
+      'support-url',
+      'profile-web-page-url',
+      'profile-title',
+    });
     expect(result.headers, {
       'subscription-userinfo': status,
       'announce': 'Notice',
@@ -199,6 +203,43 @@ void main() {
     expect(result.body, _body);
     expect(result.headers, {'support-url': 'https://help.invalid'});
   });
+
+  test(
+    'body comments cannot decide between conflicting HTTP headers',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'velum-preamble-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final client = VelumClient.android(
+        directory: directory,
+        request: (_, _) => fail('Unexpected service call'),
+      );
+      addTearDown(client.dispose);
+      final headers = _Headers({
+        'profile-title': ['North', 'South'],
+        'subscription-userinfo': ['total=5', 'total=10'],
+        'profile-update-interval': ['1', '12'],
+      });
+      const text =
+          '#profile-title: East\n'
+          '#profile-update-interval: 8\n'
+          '#subscription-userinfo: total=40\n'
+          '#announce: Same offer\n'
+          '$_body';
+      await HttpOverrides.runZoned(
+        () => client.importText(subscriptionTestUrl),
+        createHttpClient: (_) =>
+            _Client(_Response(headers, Stream.value(utf8.encode(text)))),
+      );
+      final source = client.subscriptions.single;
+      expect(source.title, Uri.parse(subscriptionTestUrl).host);
+      expect(source.total, isNull);
+      expect(source.intervalMinutes, 360);
+      expect(source.announceText, 'Same offer');
+      expect(client.profiles, hasLength(1));
+    },
+  );
 
   test('duplicate transport headers cancel the body', () async {
     for (final name in [
