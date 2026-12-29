@@ -45,6 +45,15 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  Future<void> showRow(WidgetTester t, Finder target) async {
+    final list = find.byType(CustomScrollView);
+    final scroll = find
+        .descendant(of: list, matching: find.byType(Scrollable))
+        .first;
+    await t.scrollUntilVisible(target, 160, scrollable: scroll, maxScrolls: 8);
+    await t.pumpAndSettle();
+  }
+
   Future<void> open(
     WidgetTester t,
     String mode,
@@ -98,6 +107,7 @@ void main() {
   ) async {
     await open(t, 'except', game);
     expect(find.text('Напрямую'), findsOneWidget);
+    await showRow(t, find.byKey(const ValueKey('org.global')));
     expect(
       t.widget<CheckboxListTile>(find.byKey(const ValueKey('org.game'))).value,
       isTrue,
@@ -131,10 +141,12 @@ void main() {
     await open(t, 'only', {'org.game': '7:previous'});
     await t.tap(find.byTooltip('Обновить список'));
     await t.pumpAndSettle();
+    await showRow(t, find.byTooltip('Снять отметку'));
     expect(find.textContaining('Приложение изменилось'), findsOneWidget);
     expect(t.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
     await t.tap(find.byTooltip('Снять отметку'));
     await t.pumpAndSettle();
+    await showRow(t, find.byKey(const ValueKey('org.game')));
     await tap(t, 'org.game');
     await tap(t, 'Сохранить');
     expect(find.textContaining('блокировки провайдера'), findsWidgets);

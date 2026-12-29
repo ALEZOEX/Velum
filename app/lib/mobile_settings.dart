@@ -9,6 +9,7 @@ import 'mobile_routing.dart';
 import 'client.dart';
 import 'mobile_actions.dart';
 import 'mobile_app_scope.dart';
+import 'mobile_backup.dart';
 import 'mobile_diagnostics.dart';
 import 'mobile_updates.dart';
 
@@ -259,6 +260,24 @@ class MobileSettings extends StatelessWidget {
             ),
           ),
         ),
+        if (client.androidVpn)
+          section('Данные', [
+            ListTile(
+              leading: badge(context, 'FolderOpen'),
+              title: const Text('Резервная копия'),
+              subtitle: const Text('Восстановить профили и настройки'),
+              trailing: const ArenaGlyph('ChevronRight', size: 20),
+              onTap: () {
+                if (ModalRoute.of(context)?.isCurrent == false) return;
+                Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => MobileBackup(client: client),
+                  ),
+                );
+              },
+            ),
+          ]),
         section('Оформление', [
           appearance(context, 'Режим темы', 'theme', const [
             ('system', 'Системная'),
