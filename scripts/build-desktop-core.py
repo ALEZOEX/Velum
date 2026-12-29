@@ -194,6 +194,11 @@ def main():
             patched_module(box, env, tun, 'velum-wfp-lab-tun', 'patch_windows_tun')
         if args.test:
             if not windows:
+                shutil.copyfile(ROOT / 'scripts/testdata/wireguard_stack_tcp_test.go',
+                                box / 'transport/wireguard/velum_tcp_test.go')
+                subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-timeout=30s',
+                                '-parallel=6', '-tags', tags, '-run', '^TestVelumWireGuardTCP',
+                                './transport/wireguard'], cwd=box, env=env, check=True)
                 shutil.copyfile(ROOT / 'scripts/testdata/socket_owner_linux_test.go',
                                 box / 'common/process/socket_owner_linux_test.go')
                 shutil.copyfile(ROOT / 'patches/udp_lease_linux_test.go',
