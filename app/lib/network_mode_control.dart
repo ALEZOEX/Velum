@@ -460,12 +460,15 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
           });
         }
       } else {
+        // Cancelling Polkit is recoverable. Only offer another attempt
+        // after checking the installer again.
+        final rechecked = _installMode == LinuxInstallMode.polkit
+            ? await client.linuxInstallMode()
+            : _installMode;
         if (mounted) {
           setState(() {
             _loading = false;
-            if (_installMode == LinuxInstallMode.polkit) {
-              _installMode = LinuxInstallMode.unsafe;
-            }
+            _installMode = rechecked;
             if (e is WindowsServiceUnavailable) _verifyWindowsOnly = true;
             _error = e.message;
           });
@@ -767,6 +770,12 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
         'распакуйте его в новую пустую папку и откройте Velum из неё.',
       );
     }
+    if (_installMode == LinuxInstallMode.polkit) {
+      return const Text(
+        'Для игр через TUN нужна служба Velum. Нажмите «Установить через Polkit» '
+        'и подтвердите установку в системном окне. Затем выберите TUN.',
+      );
+    }
     final location = _installCommand.startsWith('(')
         ? 'Откройте терминал'
         : 'Откройте терминал в распакованной папке bundle или в корне исходников';
@@ -887,8 +896,9 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
               child: const Text('Установить через Polkit'),
             ),
           );
+        } else {
+          actions.add(_copyCommandButton());
         }
-        actions.add(_copyCommandButton());
         break;
 
       case LinuxServiceState.checkError:

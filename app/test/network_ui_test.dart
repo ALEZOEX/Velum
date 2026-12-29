@@ -11,10 +11,17 @@ import 'package:velum/network_mode_control.dart';
 
 class ModeClient extends VelumClient {
   ModeClient() : super(directory: Directory.systemTemp);
-  LinuxInstallMode mode = LinuxInstallMode.terminal;
+  LinuxInstallMode installMode = LinuxInstallMode.terminal;
+  int attempts = 0;
 
   @override
-  Future<LinuxInstallMode> linuxInstallMode() async => mode;
+  Future<LinuxInstallMode> linuxInstallMode() async => installMode;
+
+  @override
+  Future<void> installLinuxService() async {
+    attempts++;
+    throw const FormatException('Авторизация отменена пользователем.');
+  }
 
   int serviceChecks = 0;
   bool installed = false;
@@ -243,7 +250,7 @@ void main() {
     testWidgets('Linux install actions for $mode', (tester) async {
       final client = ModeClient()
         ..state = 'disconnected'
-        ..mode = mode;
+        ..installMode = mode;
       await mount(tester, client);
       await tester.tap(find.text('Как включить VPN для всей системы'));
       await tester.pumpAndSettle();
@@ -252,13 +259,23 @@ void main() {
         find.text('Установить через Polkit'),
         trusted ? findsOneWidget : findsNothing,
       );
-      expect(
-        find.text('Скопировать команду'),
-        trusted ? findsOneWidget : findsNothing,
-      );
+      expect(find.text('Скопировать команду'), findsNothing);
       if (!trusted) {
         expect(find.textContaining('Проверьте сумму архива'), findsOneWidget);
         expect(find.textContaining('sudo'), findsNothing);
+      } else {
+        await tester.tap(find.text('Установить через Polkit'));
+        await tester.pumpAndSettle();
+        expect(client.attempts, 1);
+        expect(find.text('Авторизация отменена пользователем.'), findsOneWidget);
+        expect(find.text('Установить через Polkit'), findsOneWidget);
+        // The installer can change during a second authorization attempt.
+        client.installMode = LinuxInstallMode.unsafe;
+        await tester.tap(find.text('Установить через Polkit'));
+        await tester.pumpAndSettle();
+        expect(client.attempts, 2);
+        expect(find.text('Установить через Polkit'), findsNothing);
+        expect(find.text('Скопировать команду'), findsNothing);
       }
     }, skip: !Platform.isLinux);
   }
