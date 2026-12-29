@@ -88,13 +88,12 @@ void main() {
         },
       )..state = 'disconnected';
       final client = open();
-      addTearDown(() async {
-        await client.shutdown();
-        client.dispose();
-      });
+      addTearDown(client.dispose);
 
       Future<void> tap(Finder target) async {
-        await t.ensureVisible(target);
+        await Scrollable.ensureVisible(t.element(target), alignment: 0.5);
+        await t.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget);
         await t.tap(target);
         await t.pumpAndSettle();
       }
@@ -108,11 +107,16 @@ void main() {
       // Let real filesystem operations advance between frames, including the
       // final Navigator.pop after a successful write.
       Future<void> waitFor(Finder target) async {
-        for (var frame = 0; frame < 100 && target.evaluate().isEmpty; frame++) {
+        for (
+          var frame = 0;
+          frame < 100 && (target.evaluate().isEmpty || client.busy);
+          frame++
+        ) {
           await t.runAsync(() => directory.stat());
           await t.pump(const Duration(milliseconds: 16));
         }
         await t.pumpAndSettle();
+        expect(client.busy, isFalse);
         expect(target, findsWidgets);
       }
 
