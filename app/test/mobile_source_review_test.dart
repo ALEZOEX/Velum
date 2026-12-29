@@ -245,13 +245,13 @@ void main() {
       await mount(tester, sub.copyWith(lastUpdated: DateTime.utc(2026)));
       await tap(tester, review);
       await tap(tester, find.text('Проверить'));
-      expect(client.formats, [false]);
+      expect(client.formats, [null]);
       await tap(tester, find.text('Полный список Xray'));
       expect(find.text('Сохранить'), findsNothing);
-      expect(client.formats, [false]);
+      expect(client.formats, [null]);
       expect(client.subscriptions.single.fullXray, isFalse);
       await tap(tester, find.text('Проверить'));
-      expect(client.formats, [false, true]);
+      expect(client.formats, [null, true]);
       await tap(tester, find.text('Сохранить'));
       expect(client.subscriptions.single.fullXray, isTrue);
       expect(client.requests, hasLength(2));

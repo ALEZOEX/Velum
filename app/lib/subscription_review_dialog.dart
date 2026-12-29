@@ -66,10 +66,12 @@ Future<void> reviewSubscription(
   final bool saved;
   client.addListener(trackSource);
   try {
-    saved = await showSubscriptionReview(
+    saved = await _showSubscriptionReview(
       context,
       customAgent: source.userAgent != defaults.userAgent,
-      fullXray: source.fullXray || preferFullXray,
+      fullXray: source.originalOnly
+          ? false
+          : (source.fullXray || preferFullXray ? true : null),
       previousResult: source.error.isEmpty
           ? client.discoveryMessage(source)
           : [
@@ -114,6 +116,20 @@ Future<bool> showSubscriptionReview(
   bool fullXray = false,
   String? previousResult,
   required bool customAgent,
+}) async => _showSubscriptionReview(
+  context,
+  fetch: (agent, mode) => fetch(agent, mode!),
+  fullXray: fullXray,
+  previousResult: previousResult,
+  customAgent: customAgent,
+);
+
+Future<bool> _showSubscriptionReview(
+  BuildContext context, {
+  required Future<SubscriptionReview> Function(String?, bool?) fetch,
+  required bool? fullXray,
+  String? previousResult,
+  required bool customAgent,
 }) async =>
     await showDialog<bool>(
       context: context,
@@ -134,9 +150,9 @@ class _ReviewDialog extends StatefulWidget {
     required this.fullXray,
   });
 
-  final FetchSubscriptionReview fetch;
+  final Future<SubscriptionReview> Function(String?, bool?) fetch;
   final String? previousResult;
-  final bool fullXray;
+  final bool? fullXray;
   final bool customAgent;
 
   @override
@@ -157,7 +173,9 @@ class _ReviewDialogState extends State<_ReviewDialog> {
   final _copyFeedbackKey = GlobalKey();
   SubscriptionReview? _review;
   String _agent = '';
-  late bool _fullXray = widget.fullXray;
+  // An untouched unchecked box preserves automatic discovery. Explicitly
+  // unchecking it opts out, even after editing the agent or retrying.
+  late bool? _fullXray = widget.fullXray;
   String? _error;
   bool _fetching = false;
   bool _saving = false;
@@ -410,12 +428,12 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                   style: theme.textTheme.bodySmall,
                 ),
                 CheckboxListTile(
-                  value: _fullXray,
+                  value: _fullXray ?? false,
                   controlAffinity: ListTileControlAffinity.leading,
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Полный список Xray'),
                   subtitle: Text(
-                    _fullXray
+                    _fullXray == true
                         ? 'Запрос с format=xray для VLESS. '
                               'Маршруты не изменятся без вашего согласия.'
                         : 'Попробуйте, если видна только часть серверов.',
