@@ -26,7 +26,7 @@ Future<ParsedFeed> parseFetchedSubscription(
       body,
       subscriptionId: id,
       fullXray: fullXray,
-      detectXray: !fullXray,
+      detectXray: true,
     );
     // Validate and deduplicate the entire response before applying local
     // exclusions. Keep the provider's raw count for the review.
