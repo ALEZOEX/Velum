@@ -128,6 +128,33 @@ class RecoveryVMTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             run_client([replies[0], replies[0]])
 
+    def test_udp_cleanup_rejects_live_children_and_open_datagram_sockets(self):
+        track, released = recovery['track_children'], recovery['released']
+        velum = dict(mainPid=42, members={'42': 123, '43': 124})
+        active = dict(units={'velum.service': velum})
+        stopped = dict(units={'velum.service': dict(mainPid=42, members={'42': 123})})
+        network, child = self.root / 'proc/net', self.root / 'proc/43'
+        network.mkdir(parents=True)
+        for name, inode in [('udp', '22'), ('udp6', '31')]:
+            (network / name).write_text('header\n' + 'field ' * 9 + inode + ' 0 0\n')
+        (child / 'fd').mkdir(parents=True)
+        for inode in ('22', '31', '99'):
+            (child / 'fd' / inode).symlink_to(f'socket:[{inode}]')
+        (child / 'stat').write_text('43 (name) with spaces) S ' + '0 ' * 18 + '124 0')
+        children, sockets = set(), set()
+        with patch.dict(track.__globals__, Path=lambda path, *parts: self.root.joinpath(path.lstrip('/'), *parts)):
+            track(active, children, sockets)
+            self.assertEqual(children, {('43', 124)})
+            self.assertEqual(sockets, {'22', '31'})
+            self.assertFalse(released(stopped, children, set()))
+            (child / 'stat').write_text('43 (new) S ' + '0 ' * 18 + '127 0')
+            self.assertFalse(released(stopped, children, sockets))
+            (network / 'udp6').write_text('header\n')
+            self.assertFalse(released(stopped, children, sockets))
+            (network / 'udp').write_text('header\n')
+            self.assertFalse(released(active, children, sockets))
+            self.assertTrue(released(stopped, children, sockets))
+
     def test_udp_series_matches_every_packet_at_peer(self):
         prefix = 'ab' * 12
         lines = [f'udp {prefix}{seq:08x} fd00:19::2' for seq in range(80)]

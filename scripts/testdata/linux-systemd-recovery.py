@@ -350,6 +350,43 @@ def udp_series(user, exe, target, source, receipts, expected, label):
     return dict(report, source=observed[-1].split()[-1])
 
 
+def udp_inodes():
+    # Guest network namespace only. A socket held in another process after
+    # disconnect may outlive the core that originally opened it.
+    return {row.split()[9] for name in ('udp', 'udp6')
+            for row in (Path('/proc/net') / name).read_text().splitlines()[1:]}
+
+
+def track_children(sample, children, sockets):
+    main = sample['units'][UNIT.name]
+    active = udp_inodes()
+    pids = main['members'].keys() - {str(main['mainPid'])}
+    assert pids, 'Missing core cgroup members'
+    for pid in pids:
+        children.add((pid, main['members'][pid]))
+        for descriptor in Path('/proc', pid, 'fd').iterdir():
+            try:
+                target = os.readlink(descriptor)
+            except FileNotFoundError:
+                continue  # a transient descriptor closed during enumeration
+            if target.startswith('socket:[') and target[8:-1] in active:
+                sockets.add(target[8:-1])
+
+
+def released(sample, children, sockets):
+    for group in sample['units'].values():
+        if set(group['members']) != {str(group['mainPid'])}:
+            return False
+    for pid, start in children:
+        try:
+            fields = Path('/proc', pid, 'stat').read_text().rsplit(')', 1)[1].split()
+        except FileNotFoundError:
+            continue
+        if int(fields[19]) == start:
+            return False
+    return not sockets.intersection(udp_inodes())
+
+
 def process_traffic(api, user, series=None):
     # Both GUI package and raw bundle execute this after the installed helper
     # has reinstalled the service. Keep the recovery fixture's dummy link intact.
@@ -402,6 +439,7 @@ def process_traffic(api, user, series=None):
         expected, proof = [], []
         direct = (OWNER_DIRECT, OWNER_DIRECT6)
         proxy = (OWNER_TARGET, OWNER_TARGET6)
+        tracked, sockets = set(), set()
         for mode, chosen, control in [('direct', direct, proxy),
                                       ('only', proxy, direct),
                                       ('name', direct, proxy),
@@ -432,7 +470,14 @@ def process_traffic(api, user, series=None):
                         key = f'{mode}-{role}-udp{version[1:]}'
                         series[key] = udp_series(user, exe, target, source, receipts, expected, key)
             check_service_identity('velum-owner.service', user.pw_uid, 0)
+            if series is not None:
+                track_children(service_sample(), tracked, sockets)
         assert api('disconnect', {})['state'] == 'disconnected'
+        if series is not None:
+            assert tracked and sockets, 'No process or UDP socket to check after disconnect'
+            wait(lambda: released(service_sample(), tracked, sockets))
+            print('VM disconnect released core/supervisor instances and UDP sockets:',
+                  len(tracked), len(sockets), flush=True)
         assert snapshot() == baseline and not TUN.exists() and not list(RUNTIME.glob('net-*/journal.json'))
         assert receipts.read_text().splitlines() == expected
     assert snapshot() == before and not probe.exists()
