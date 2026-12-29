@@ -21,6 +21,7 @@ import 'route_rules.dart';
 import 'source_app_policy.dart';
 import 'subscription_agent.dart';
 import 'subscription_discovery.dart';
+import 'subscription_metadata.dart';
 import 'subscription_parse.dart';
 import 'subscription_privacy.dart';
 import 'subscription_header_routing.dart';
@@ -1696,10 +1697,18 @@ class VelumClient extends ChangeNotifier {
         preview: preview,
         fullXray: subscription.fullXray,
       );
+      // Read account data from the original response, even if a second
+      // request supplies the transports. HTTP has priority over comments.
+      final account = {
+        for (final entry in feed.parsed.preamble.entries)
+          if (!response.conflictingHeaders.contains(entry.key))
+            entry.key: entry.value,
+        ...response.headers,
+      };
       String? discoveryMessage;
       final search = discover && !_closing && check?.cancelled != true;
       if (search &&
-          canDiscoverXray(subscription, source, feed.parsed, response.headers)) {
+          canDiscoverXray(subscription, source, feed.parsed, account)) {
         try {
           final expanded = await fetchSubscriptionResponse(
             client,
@@ -1756,7 +1765,7 @@ class VelumClient extends ChangeNotifier {
           subscription,
           source,
           feed.parsed,
-          response.headers,
+          account,
         );
       }
       final (:parsed, :counts, :hidden) = feed;
@@ -1765,7 +1774,7 @@ class VelumClient extends ChangeNotifier {
         embedded: parsed.routing,
         embeddedUnsupported: parsed.unsupportedRouting,
       );
-      String? header(String name) => response.headers[name];
+      String? header(String name) => account[name];
       final info = <String, int>{};
       for (final part in (header('subscription-userinfo') ?? '').split(';')) {
         final pair = part.trim().split('=');
@@ -1776,16 +1785,7 @@ class VelumClient extends ChangeNotifier {
           }
         }
       }
-      var name = header('profile-title');
-      if (name?.startsWith('base64:') == true) {
-        try {
-          name = utf8.decode(
-            base64.decode(base64.normalize(name!.substring(7))),
-          );
-        } catch (_) {
-          name = null;
-        }
-      }
+      final name = providerTitle(header('profile-title'));
       final expiration = info['expire'];
       final expires =
           expiration != null && expiration > 0 && expiration < 253402300799
@@ -1793,10 +1793,7 @@ class VelumClient extends ChangeNotifier {
           : null;
       return (
         subscription: subscription.copyWith(
-          title:
-              subscription.lastUpdated != null || name == null || name.isEmpty
-              ? subscription.title
-              : _cleanTitle(name, encodedHeader: true),
+          title: subscription.lastUpdated == null ? name : null,
           lastUpdated: DateTime.now().toUtc(),
           intervalMinutes: adding
               ? suggestedUpdateMinutes(header('profile-update-interval'))
@@ -3409,13 +3406,8 @@ class VelumClient extends ChangeNotifier {
     }, allowRecovery: allowRecovery);
   }
 
-  String _cleanTitle(String value, {bool encodedHeader = false}) {
-    var clean = value.trim();
-    if (encodedHeader && clean.contains('%')) {
-      try {
-        clean = Uri.decodeComponent(clean).trim();
-      } catch (_) {}
-    }
+  String _cleanTitle(String value) {
+    final clean = value.trim();
     if (clean.isEmpty ||
         clean.length > 200 ||
         clean.contains(RegExp(r'[\r\n\x00]'))) {

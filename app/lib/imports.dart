@@ -4,6 +4,7 @@ import 'models.dart';
 import 'route_profiles.dart';
 import 'sip008.dart';
 import 'subscription_base64.dart';
+import 'subscription_metadata.dart';
 import 'subscription_routing.dart';
 import 'subscription_xray_rules.dart';
 import 'xray_subscription.dart';
@@ -203,12 +204,14 @@ class SubscriptionImport {
     this.received,
     this.keepLabels,
     this.format, {
+    this.preamble = const {},
     this.autoGroups = 0,
     this.autoTransports = const {},
     this.autoTitle = '',
     this.routing,
     this.unsupportedRouting = false,
   });
+  final Map<String, String> preamble;
   final int autoGroups;
   final Set<String> autoTransports;
   final String autoTitle;
@@ -408,6 +411,7 @@ SubscriptionImport parseSubscription(
     lines.length,
     json || subscriptionId != null,
     format,
+    preamble: detectXray && !json ? subscriptionPreamble(sections.first) : const {},
     autoGroups: autoGroups,
     autoTransports: autoTransports,
     autoTitle: autoTitle,

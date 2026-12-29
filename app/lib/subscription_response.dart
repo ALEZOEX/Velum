@@ -8,6 +8,7 @@ import 'package:archive/archive.dart' show GZipDecoderWeb, InputMemoryStream;
 
 import 'imports.dart';
 import 'subscription_header_routing.dart';
+import 'subscription_metadata.dart';
 
 const _idleTimeout = Duration(seconds: 10);
 _InvalidResponse _tooLarge(int limit) =>
@@ -218,11 +219,17 @@ int? suggestedUpdateMinutes(String? raw) {
   return hours <= 168 ? hours * 60 : null;
 }
 
+typedef SubscriptionResponse = ({
+  String body,
+  Map<String, String> headers,
+  Set<String> conflictingHeaders,
+});
+
 /// The caller owns [client] and closes it on completion or shutdown.
 /// [detectXray] allows large JSON candidates on unmodified provider URLs.
 /// The caller must validate them as Xray before accepting oversized feeds.
 /// [fullXray] takes precedence and allows the full budget unconditionally.
-Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
+Future<SubscriptionResponse> fetchSubscriptionResponse(
   HttpClient client,
   Uri source,
   String userAgent, {
@@ -296,14 +303,8 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
       await chunks.cancel();
     }
     final headers = <String, String>{};
-    for (final name in const [
-      'subscription-userinfo',
-      'profile-title',
-      'profile-update-interval',
-      'support-url',
-      'profile-web-page-url',
-      'announce',
-    ]) {
+    final conflicts = <String>{};
+    for (final name in subscriptionAccountFields) {
       try {
         final value = header(name);
         if (value != null) headers[name] = value;
@@ -315,12 +316,15 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
             values.isNotEmpty &&
             values.every((value) => value == values.first)) {
           headers[name] = values.first;
+        } else {
+          // A body comment must not resolve conflicting HTTP fields.
+          conflicts.add(name);
         }
       }
     }
     final routing = _routingHeader(response.headers);
     if (routing != null) headers['routing'] = routing;
-    return (body: body, headers: headers);
+    return (body: body, headers: headers, conflictingHeaders: conflicts);
   } on _InvalidResponse {
     rethrow;
   } on TimeoutException {

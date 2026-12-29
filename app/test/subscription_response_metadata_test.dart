@@ -70,7 +70,7 @@ class _Client extends Fake implements HttpClient {
   Future<HttpClientRequest> getUrl(Uri url) async => _Request(response);
 }
 
-Future<({String body, Map<String, String> headers})> _fetch(
+Future<SubscriptionResponse> _fetch(
   Map<String, List<String>> fields, {
   Stream<List<int>>? body,
 }) => fetchSubscriptionResponse(
@@ -184,6 +184,7 @@ void main() {
       'announce': ['Notice', 'Notice'],
     });
     expect(result.body, _body);
+    expect(result.conflictingHeaders, {'support-url', 'profile-web-page-url', 'profile-title'});
     expect(result.headers, {
       'subscription-userinfo': status,
       'announce': 'Notice',

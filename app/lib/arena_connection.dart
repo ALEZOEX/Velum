@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'desktop_source_apps.dart';
+import 'subscription_metadata.dart';
 import 'desktop_subscription_delete.dart';
 import 'desktop_subscription_refresh.dart';
 import 'arena_icons.dart';
@@ -668,6 +669,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     ),
   );
   List<Widget> _metadata(Subscription subscription) {
+    final announcement = providerAnnouncement(subscription.announceText);
     final total = subscription.total;
     final used = subscription.usedBytes;
     final showUsage = total != null && (total > 0 || used != null);
@@ -712,7 +714,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
             borderRadius: BorderRadius.circular(10),
           ),
         ),
-      if (subscription.announceText?.isNotEmpty == true)
+      if (announcement.isNotEmpty)
         Container(
           margin: const EdgeInsets.only(top: 12),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -724,7 +726,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
             ),
           ),
           child: Text(
-            subscription.announceText!,
+            announcement,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(

@@ -1,33 +1,9 @@
-import 'dart:convert';
-
 import 'imports.dart';
 import 'models.dart';
+import 'subscription_metadata.dart';
 
-// Apply the same header decoding and name limits as the client before
-// allowing an optional second request, including on manual refresh.
-bool _hasProfileTitle(Map<String, String> headers) {
-  var title = headers['profile-title'] ?? '';
-  if (title.startsWith('base64:')) {
-    try {
-      title = utf8.decode(base64.decode(base64.normalize(title.substring(7))));
-    } on FormatException {
-      return false;
-    }
-  }
-  title = title.trim();
-  if (title.contains('%')) {
-    try {
-      title = Uri.decodeComponent(title).trim();
-    } on FormatException {
-      // A literal percent sign is valid in a name.
-    } on ArgumentError {
-      // Keep the literal title, as for malformed percent escapes.
-    }
-  }
-  return title.isNotEmpty &&
-      title.length <= 200 &&
-      !title.contains(RegExp(r'[\r\n\x00]'));
-}
+bool _hasProfileTitle(Map<String, String> headers) =>
+    providerTitle(headers['profile-title']) != null;
 
 bool eligibleXraySource(Uri? source) =>
     source != null &&
