@@ -38,7 +38,7 @@ case "$scenario" in
     signed-upgrade|signed-expanded|signed-lockdown|signed-revoke|signed-installer) ;;
     signed-geo) test -s "$RUNNER_TEMP/geo-export/velum-geo-bundle.json" ;;
     signed-xhttp) test -x bin/sing-box; test -x bin/xray ;;
-    subscription-retry|subscription-card|subscription-home|subscription-batch|subscription-management|subscription-live|subscription-geo|subscription-geo-auto)
+    subscription-retry|subscription-card|subscription-home|subscription-batch|subscription-expanded|subscription-management|subscription-live|subscription-geo|subscription-geo-auto)
         test -f "$RUNNER_TEMP/subscription-lab.apk"
         if [[ "$scenario" == subscription-live ]]; then
             test -x bin/sing-box; test -x bin/xray
@@ -263,6 +263,9 @@ while "WIFI" not in prep["guard"]():
             ;;
         subscription-batch)
             python3 -uIB scripts/test-android-subscription-batch.py "${args[@]}"
+            ;;
+        subscription-expanded)
+            python3 -uIB scripts/test-android-expanded-xray.py "${args[@]}"
             ;;
         subscription-management)
             python3 -uIB scripts/test-android-provider-management.py "${args[@]}"
