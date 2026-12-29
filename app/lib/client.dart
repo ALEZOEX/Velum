@@ -1939,13 +1939,6 @@ class VelumClient extends ChangeNotifier {
     final unmatched = Map.of(previous)
       ..removeWhere((uri, _) => incoming.contains(uri));
 
-    if (xray) {
-      final aliases = legacyXrayAliases(previous.keys, replacements);
-      for (final entry in aliases.entries) {
-        final old = unmatched.remove(entry.key);
-        if (old != null) previous[entry.value] = old;
-      }
-    }
     final moved = <String, Profile>{};
     // The desktop daemon identifies a live connection by the literal URI.
     // Keep that URI only for an unambiguous equivalent VLESS row. Never
@@ -1969,6 +1962,15 @@ class VelumClient extends ChangeNotifier {
             liveEquivalent = entry.value;
           }
         }
+      }
+    }
+    // Reserve equivalent rows before a literal %XX alias can claim the
+    // original label through the legacy fragment encoding.
+    if (xray) {
+      final aliases = legacyXrayAliases(previous.keys, replacements);
+      for (final entry in aliases.entries) {
+        final old = unmatched.remove(entry.key);
+        if (old != null) previous[entry.value] = old;
       }
     }
     if (unmatched.isNotEmpty) {
