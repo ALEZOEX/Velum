@@ -952,12 +952,14 @@ class _ArenaImportState extends State<ArenaImport> {
                         when widget.client.supportsSubscriptionRouting &&
                             userAgent == null =>
                       const Text(
-                        'Для подходящих подписок проверим расширенный список '
+                        'По умолчанию ищем серверы и «Авто». Для VLESS '
+                        'проверим расширенный список '
                         'и загрузим недостающие геобазы. Правила включаются '
                         'с вашего согласия.',
                       ),
                     null when userAgent == null => const Text(
-                      'Для подходящих подписок VLESS проверим расширенный '
+                      'По умолчанию ищем серверы и «Авто». Для VLESS '
+                      'проверим расширенный '
                       'список Xray. DNS и маршруты останутся вашими.',
                     ),
                     false => const Text('Только исходная ссылка'),
