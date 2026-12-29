@@ -87,6 +87,7 @@ void main() {
       String method,
       Map<String, dynamic>? body,
     ) async {
+      if (!desktop && method == 'forgetSource') return {'forgotten': true};
       if (method == 'geodata') {
         if (body != null) {
           final id = body['id'] as String;

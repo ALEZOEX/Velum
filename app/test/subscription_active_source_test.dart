@@ -30,6 +30,7 @@ void main() {
       final client = VelumClient.android(
         directory: path,
         request: (method, body) async {
+          if (method == 'forgetSource') return {'forgotten': true};
           if (method == 'connect') {
             expect(body!['uri'], _same);
             if (reject) throw const FormatException('Rejected');

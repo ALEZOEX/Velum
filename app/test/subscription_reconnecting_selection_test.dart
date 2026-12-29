@@ -23,6 +23,7 @@ void main() {
         final client = VelumClient.android(
           directory: path,
           request: (method, body) async {
+            if (method == 'forgetSource') return {'forgotten': true};
             if (method == 'disconnect') state = 'disconnected';
             if (method == 'connect') {
               expect(body!['uri'], uri);

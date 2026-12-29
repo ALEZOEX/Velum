@@ -69,6 +69,9 @@ void main() {
           expect(body.keys, ['config']);
           expect(body['config'] == source, isTrue);
           return validate();
+        case 'forgetSource':
+          expect(body, {'source': 'all'});
+          return '{"forgotten":true}';
         case 'forgetWireGuard':
           expect(body.keys, ['fingerprints']);
           return forget(List<String>.from(body['fingerprints'] as List));
@@ -225,6 +228,7 @@ void main() {
       'pickWireGuard',
       'wireguard',
       'forgetWireGuard',
+      'forgetSource',
       'forgetWireGuard',
     ]);
   });
@@ -305,7 +309,12 @@ void main() {
     await replacement;
     await stale;
     expect(client.profiles.single.name, 'Replacement');
-    expect(calls, ['pickWireGuard', 'wireguard', 'forgetWireGuard']);
+    expect(calls, [
+      'pickWireGuard',
+      'wireguard',
+      'forgetSource',
+      'forgetWireGuard',
+    ]);
   });
 
   test(

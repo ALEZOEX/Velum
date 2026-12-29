@@ -323,6 +323,34 @@ class VelumVpnService : VpnService() {
             }
         }
 
+        fun forgetSource(context: Context, args: Any?, reply: MethodChannel.Result, release: () -> Unit) {
+            val service = owner
+            val id = generation.current
+            val session = visibleSession()
+            fun current() = generation.current == id && !generation.stopping && pending == null &&
+                owner === service && visibleSession() === session
+            fun finish(success: Boolean) {
+                release()
+                if (success && current()) reply.success("{\"forgotten\":true}")
+                else reply.error("unavailable", null, null)
+            }
+            if (!current()) return finish(false)
+            worker.execute {
+                val success = try {
+                    val target = forgetTarget(args)
+                    LastSession(context).forgetSource(target) {
+                        val active = service?.active
+                        current() && (active == null || active.generation == id) &&
+                            canForgetSource(target, session, service?.tunnel != null, active?.snapshot, service?.desired)
+                    }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                main.post { finish(success) }
+            }
+        }
+
         fun forgetWireGuard(context: Context, args: Any?, reply: MethodChannel.Result) {
             val id = generation.current
             if (pending != null || args !is String || args.length !in 1..10000) {

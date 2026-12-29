@@ -17,6 +17,10 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private companion object {
+        val sourceGate = SourceGate()
+    }
+
     @Volatile private var pending: Pair<String, MethodChannel.Result>? = null
     private var updates: UpdateChannel? = null
     private var scan: MethodChannel.Result? = null
@@ -134,6 +138,9 @@ class MainActivity : FlutterActivity() {
                         } else result.error(kind.code, null, null)
                     }
                     "wireguard" -> wireGuard.request(call.arguments, result)
+                    "forgetSource" -> if (sourceGate.acquire()) {
+                        VelumVpnService.forgetSource(context, call.arguments, result, sourceGate::release)
+                    } else result.error("unavailable", null, null)
                     "forgetWireGuard" -> if (pending == null) {
                         VelumVpnService.forgetWireGuard(context, call.arguments, result)
                     } else result.error("unavailable", null, null)
@@ -199,6 +206,8 @@ class MainActivity : FlutterActivity() {
                             result.error("vpn_error", "Проверьте профиль или дождитесь ответа Android.", null)
                         } else if (UpdateInstaller.blocksConnect()) {
                             result.error("vpn_error", "Дождитесь завершения установки обновления.", null)
+                        } else if (!sourceGate.acquire()) {
+                            result.error("vpn_error", "Дождитесь завершения операции VPN.", null)
                         } else try {
                             val consent = VpnService.prepare(this@MainActivity)
                             if (consent == null) startVpn(body, result)
@@ -209,6 +218,8 @@ class MainActivity : FlutterActivity() {
                         } catch (_: Exception) {
                             pending = null
                             result.error("permission_denied", null, null)
+                        } finally {
+                            if (pending == null) sourceGate.release()
                         }
                     }
                     else -> result.notImplemented()
@@ -228,10 +239,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun cancelPermission() {
-        val reply = pending?.second
+    private fun takePermissionRequest() = pending?.also {
         pending = null
-        reply?.error("permission_denied", null, null)
+        sourceGate.release()
+    }
+
+    private fun cancelPermission() {
+        takePermissionRequest()?.second?.error("permission_denied", null, null)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -253,8 +267,7 @@ class MainActivity : FlutterActivity() {
             super.onActivityResult(requestCode, resultCode, data)
             return
         }
-        val (body, reply) = pending ?: return
-        pending = null
+        val (body, reply) = takePermissionRequest() ?: return
         if (UpdateInstaller.blocksConnect()) {
             reply.error("vpn_error", "Дождитесь завершения установки обновления.", null)
         } else if (resultCode == Activity.RESULT_OK && runCatching { VpnService.prepare(this@MainActivity) == null }.getOrDefault(false)) {

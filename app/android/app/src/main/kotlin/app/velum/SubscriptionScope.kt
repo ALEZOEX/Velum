@@ -32,7 +32,9 @@ private const val LOCAL_SCOPE = "androidAppScope"
 
 // Read before JSONObject can collapse duplicate fields. Reject malformed or
 // shadowed overrides rather than falling back to the device-wide policy.
-internal class AndroidSession private constructor(val engineBody: String, val apps: SubscriptionScope?) {
+internal class AndroidSession private constructor(
+    val engineBody: String, val apps: SubscriptionScope?, val source: String?
+) {
     companion object {
         fun parse(body: String): AndroidSession {
             require(body.length in 1..MAX_SESSION_CHARS)
@@ -62,10 +64,10 @@ internal class AndroidSession private constructor(val engineBody: String, val ap
                 }
                 require(reader.peek() == JsonToken.END_DOCUMENT)
             }
-            if (apps == null) return AndroidSession(body, null)
+            if (apps == null) return AndroidSession(body, null, source)
             require(source.orEmpty().matches(Regex("[0-9a-f]{16}")))
             require(!requireNotNull(uri).trimStart().startsWith("wireguard:", ignoreCase = true))
-            return AndroidSession(output.toString(), apps)
+            return AndroidSession(output.toString(), apps, source)
         }
 
         private fun JsonReader.string(): String {
@@ -146,4 +148,55 @@ internal fun <T : Any> invalidTunnelScope(
     } catch (_: Exception) {
         true
     }
+}
+
+// The permission prompt and source removal span main-looper callbacks.
+// Share this gate across Activity instances, including during recreation.
+internal class SourceGate {
+    private var busy = false
+    fun acquire(): Boolean {
+        if (busy) return false
+        busy = true
+        return true
+    }
+
+    fun release() { busy = false }
+}
+
+internal fun forgetTarget(args: Any?): String {
+    require(args is String && args.length in 1..128)
+    JsonReader(StringReader(args)).use { reader ->
+        reader.beginObject()
+        require(reader.nextName() == "source" && reader.peek() == JsonToken.STRING)
+        val target = reader.nextString()
+        require(target == "all" || target.matches(Regex("[0-9a-f]{16}")))
+        reader.endObject()
+        require(reader.peek() == JsonToken.END_DOCUMENT)
+        return target
+    }
+}
+
+// Inspect both the current reader and the request used by scheduled retries.
+// A retained TUN without a known owner is not safe to edit.
+internal fun canForgetSource(
+    target: String, session: Snapshot, hasTunnel: Boolean, active: Snapshot?, desired: SessionRequest?
+): Boolean = when (session.state) {
+    "disconnected", "error" -> !hasTunnel && active == null && desired == null
+    "running" -> target != "all" && hasTunnel && active === session &&
+        session.identity != null && session.identity === desired?.identity &&
+        session.identity.source != null && session.identity.source != target
+    else -> false
+}
+
+// The same serial worker owns restore, persist and verification. A system
+// start queued during clear can only read the file after this operation.
+internal fun SessionStorage.forgetSource(target: String, current: () -> Boolean) {
+    check(current())
+    if (target != "all") {
+        val source = read()?.let { AndroidSession.parse(it).source }
+        check(current())
+        if (source != target) return
+    }
+    clearVerified()
+    check(current())
 }

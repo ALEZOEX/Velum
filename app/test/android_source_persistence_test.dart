@@ -41,11 +41,18 @@ void main() {
   final connections = <Map<String, dynamic>>[];
   Completer<void>? started;
   Completer<void>? release;
+  final forgotten = <String>[];
+  Completer<bool>? cleanup;
 
   VelumClient open() {
     final result = VelumClient.android(
       directory: directory,
       request: (method, body) async {
+        if (method == 'forgetSource') {
+          expect(body!.keys, ['source']);
+          forgotten.add(body['source'] as String);
+          return {'forgotten': await cleanup?.future ?? true};
+        }
         if (method == 'validateAppScope') return {'valid': true};
         if (method == 'connect') {
           connections.add(body!);
@@ -67,10 +74,51 @@ void main() {
     addTearDown(() => directory.delete(recursive: true));
     store = File('${directory.path}/profiles.json');
     started = release = null;
+    cleanup = null;
+    forgotten.clear();
     connections.clear();
     client = open()
       ..subscriptions.add(_source)
       ..profiles.add(_old);
+  });
+
+  test(
+    'failed native invalidation preserves the approved policy on disk',
+    () async {
+      await client.setAndroidSourceApps(_source, 'except', _apps);
+      final approved = client.subscriptions.single;
+      final before = await store.readAsBytes();
+      cleanup = Completer<bool>();
+      final revoking = client.setSubscriptionRouting(approved, enabled: false);
+      await pumpEventQueue();
+      expect(forgotten, hasLength(2));
+      expect(forgotten.first, matches(RegExp(r'^[0-9a-f]{16}$')));
+      expect(forgotten.last, forgotten.first);
+      final error = expectLater(revoking, throwsFormatException);
+      cleanup!.complete(false);
+      await error;
+      expect(client.subscriptions.single, same(approved));
+      expect(await store.readAsBytes(), orderedEquals(before));
+      expect(client.profileSelectionLocked, isFalse);
+    },
+  );
+
+  test('no stale reconnect during a blocked recovery write', () async {
+    final backup = client.exportBackup();
+    cleanup = Completer<bool>();
+    final restore = client.restoreBackup(backup);
+    await pumpEventQueue();
+    expect(forgotten, ['all']);
+    expect(client.profileSelectionLocked, isTrue);
+    await client.reconnect();
+    expect(connections, isEmpty);
+    cleanup!.complete(true);
+    await restore;
+    expect(client.profileSelectionLocked, isFalse);
+    expect(client.subscriptions.single.approvedRouting, isNull);
+    await client.reconnect();
+    expect(connections, hasLength(1));
+    expect(connections.single.containsKey('androidAppScope'), isFalse);
   });
 
   test('automatic refresh and cold start retain the approved scope even when a local URI matches', () async {

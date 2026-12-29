@@ -61,6 +61,7 @@ void main() {
       validations.add(body!);
       return {'valid': await barrier?.future ?? true};
     }
+    if (method == 'forgetSource') return {'forgotten': true};
     if (method == 'connect') calls.add(body!);
     if (method == 'geodata') return {'entries': []};
     return {'state': 'disconnected', 'mode': 'tun'};
@@ -223,6 +224,12 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final recorded = <MethodCall>[];
     messenger.setMockMethodCallHandler(vpn, (call) async {
+      if (call.method == 'forgetSource') {
+        final data = jsonDecode(call.arguments as String) as Map;
+        expect(data.keys, ['source']);
+        expect(data['source'], matches(RegExp(r'^[0-9a-f]{16}$')));
+        return '{"forgotten":true}';
+      }
       expect(call.method, 'directory');
       return temp.path;
     });
