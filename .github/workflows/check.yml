@@ -204,7 +204,11 @@ jobs:
         run: |
           for script in scripts/install-linux-service.sh scripts/uninstall-linux-service.sh scripts/test-linux-service-installer.sh packaging/linux/velum-service-control; do bash -n "$script"; done
           shellcheck scripts/install-linux-service.sh scripts/uninstall-linux-service.sh scripts/test-linux-service-installer.sh packaging/linux/velum-service-control
-          python3 -m py_compile scripts/linux_service_installer.py scripts/tests/*.py
+          python3 -m py_compile scripts/init-client.py scripts/linux_service_installer.py scripts/tests/*.py
+      - name: Check client storage and bundle upgrades in disposable user directories
+        run: |
+          python3 -IB scripts/tests/linux_init_client_test.py
+          python3 -IB scripts/tests/linux_beta_upgrade_test.py
       - name: Installer filesystem and failure-injection tests in isolated namespaces
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /bin/bash scripts/test-linux-service-installer.sh --disposable-ci
       - name: Build daemon for real systemd lifecycle (inert core only)
