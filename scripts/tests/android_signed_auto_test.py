@@ -91,13 +91,27 @@ class SignedAutoTest(unittest.TestCase):
         self.assertEqual(source['autoTransports'],
                          [hashlib.sha256(link.split('#')[0].encode()).hexdigest() for link in links[1:]])
 
-    def test_only_disposable_official_preview_ten_before_any_access(self):
-        for key, value in [('disposable', False), ('official', False), ('preview', 9), ('preview', 11)]:
+    def test_only_disposable_official_registered_previews_before_any_access(self):
+        unknown = max(lab.SIGNED['SIGNED']['PAIRS']) + 1
+        for key, value in [('disposable', False), ('official', False), ('preview', 9), ('preview', unknown)]:
             with patch.object(self.args, key, value), self.assertRaises(Failure):
                 lab.run(self.args)
         self.e.guard.assert_not_called()
         self.e.candidate.assert_not_called()
         self.e.listener.assert_not_called()
+
+    def test_newest_preview_still_checks_signer_before_binding_or_installing(self):
+        latest = max(lab.SIGNED['SIGNED']['PAIRS'])
+        self.assertGreaterEqual(latest, 11)
+        args = lab.parser().parse_args(['--disposable', '--previous', 'old.apk', '--apk', 'new.apk',
+                                        '--preview', str(latest), '--official'])
+        self.e.candidate.side_effect = Failure('signer')
+        with self.assertRaisesRegex(Failure, 'signer'):
+            lab.run(args)
+        self.e.guard.assert_called_once_with(disposable_local=True)
+        self.e.candidate.assert_called_once_with(args)
+        self.e.listener.assert_not_called()
+        self.e.install.assert_not_called()
 
     def test_hosted_guard_signer_and_isolation_precede_bind_and_install(self):
         self.args.hosted = True

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Exercise the named provider Auto row on signed Android preview.10.
+"""Exercise the named provider Auto row on signed Android previews from preview.10.
 
 Run python3 -IB scripts/test-android-signed-auto.py --disposable --previous
 preview9.apk --apk preview10.apk --preview 10 --official in a fresh English
 AOSP 34 x86_64 VelumLab as in test-android-prepare-ci.py. Use --hosted only
 inside the isolated dispatch job. Keep host loopback ports 19080/19081 and
-guest loopback port 19080 free. Only preview.10 is installed. Discard the AVD
+guest loopback port 19080 free. Only the candidate APK is installed. Discard the AVD
 on any exit. The local SOCKS5 responder never forwards requests.
 """
 import hashlib
@@ -28,6 +28,7 @@ VPN, PREP, LAB, SUB = (APPS[key] for key in ('SIGNED_VPN', 'PREP', 'LAB', 'SUB')
 UPGRADE, SIGNED, ROUTES = VPN.UPGRADE, VPN.SIGNED, VPN.ROUTES
 require, shell, ui, tap = (APPS[key] for key in ('require', 'shell', 'ui', 'tap'))
 peer = APPS['SCOPE']['peer']
+AUTO_PREVIEWS = tuple(n for n in SIGNED['SIGNED']['PAIRS'] if n >= 10)
 GROUP = 'Название | Авто'
 DETAILS = 'Разовый выбор в группе Auto провайдера'
 OUTSIDE, CLOSED, WINNER = 'VelumOutside', 'VelumClosed', VPN.NAME
@@ -168,8 +169,8 @@ def traffic(server):
 
 
 def run(args):
-    require(args.disposable and args.official and args.preview == 10,
-            'Requires --disposable --preview 10 --official')
+    require(args.disposable and args.official and args.preview in AUTO_PREVIEWS,
+            'Requires --disposable --official and a registered preview from 10 onward')
     PREP['guard'](disposable_local=not args.hosted)
     apk, code = SIGNED['candidate'](args)
     require(peer.isolated(), 'Expected private loopback')
