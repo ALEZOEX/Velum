@@ -92,7 +92,8 @@ def choose(current, target):
     ui('Выбор сервера')
     tap(SUB['control']())
     shell(f'input text {target} && input keyevent ENTER')
-    tap(SUB['control'](target))
+    # The search field itself also contains the exact target name.
+    tap(SUB['control'](target, 'SOCKS5'))
     ui(target, 'Подключить VPN', unique=True)
 
 
@@ -141,6 +142,8 @@ def save(previous, mode, uid):
         require(SCOPE['find_probe']().get('checked') == 'true', 'Package lost after restart')
         SCOPE['control']('Выбрано 1 из 128')
     shell('input keyevent BACK')
+    # Leaving the picker without saving keeps the review dialog open.
+    tap(ui('Закрыть', unique=True))
     tap(ui('VPN', 'Настройки', unique=True))
     ui(GAME, 'Подключить VPN')
 

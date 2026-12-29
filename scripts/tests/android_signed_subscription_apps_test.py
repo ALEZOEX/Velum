@@ -29,6 +29,7 @@ class SignedSubscriptionApps(unittest.TestCase):
         self.enterContext(patch.dict(lab['LAB'], active=e.active))
         self.enterContext(patch.dict(lab['SCOPE'], boundary=e.boundary, exercise=e.exercise,
                                      control=e.control, find_probe=e.find))
+        self.server_control = lab['SUB']['control']
         self.enterContext(patch.dict(lab['SUB'], pick_file=e.pick, control=e.subcontrol))
         self.enterContext(patch.dict(lab['SIGNED_VPN'].UPGRADE, guard=e.guard))
         self.enterContext(patch.object(lab['SCOPE']['probe'], 'check', e.probe))
@@ -77,6 +78,24 @@ class SignedSubscriptionApps(unittest.TestCase):
         self.e.shell.assert_any_call(f'cat >> {path}', data=lab['backup']())
         self.e.shell.assert_called_with(f'rm -f {path} && test ! -e {path}')
         self.assertEqual(self.e.guard.call_args_list, [call(installed=True)] * 2)
+
+    def test_choose_distinguishes_search_text_from_server(self):
+        field = {'class': 'android.widget.EditText', 'text': CONTROL}
+        row = {'content-desc': f'{CONTROL}\nSOCKS5\n10.0.2.2'}
+        control = self.server_control
+        with patch.dict(control.__globals__, app_screens=lambda: [[field, row]]):
+            with patch.dict(lab['SUB'], control=control):
+                lab['choose'](GAME, CONTROL)
+        self.assertEqual(self.e.tap.call_args_list[-2:], [call(field), call(row)])
+        self.e.ui.assert_called_with(CONTROL, 'Подключить VPN', unique=True)
+
+    def test_back_from_reopened_picker_returns_to_review(self):
+        self.e.ui.side_effect = lambda name, *args, **kwargs: name
+        with patch.dict(lab['run'].__globals__, picker=self.e.picker):
+            lab['save'](DIRECT, INHERIT, UID)
+        actions = [c for c in self.e.mock_calls if c[0] in ('shell', 'tap')]
+        self.assertEqual(actions[-3:], [call.shell('input keyevent BACK'),
+                                        call.tap('Закрыть'), call.tap('VPN')])
 
     def test_double_check_after_restart(self):
         self.e.find.side_effect = [{'checked': 'false'}, {'checked': 'false'}]
