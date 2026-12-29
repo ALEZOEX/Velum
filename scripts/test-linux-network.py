@@ -1041,7 +1041,13 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         reuse_errors += check_udp_share(share_folder, launcher, target, direct, selected=False)
         reuse_errors += check_udp_share(share_folder, launcher, 'fd00:19::2', 'fd00:18::1', selected=False)
 
-    # Flip only the selected action while the default stays proxied.
+    # Removing the game exception must return both clients to the VPN
+    # without an explicit proxy rule for the launcher.
+    switch(block, *proxy)
+    flows(launcher, target)
+    flows(sys.executable, target)
+
+    # Re-add the launcher with an explicit proxy action.
     switch(block, ('process', launcher.name, 'proxy'), *proxy)
     flows(launcher, target)
     flows(sys.executable, target)
@@ -1956,8 +1962,8 @@ def main(argv):
                '--mount-proc', '--kill-child=KILL', sys.executable, str(Path(__file__).resolve()), '--isolated']
     timeout = 90
     if not args.sni_only:
-        # Five XHTTP updates and one rejection with status, capabilities, disconnect and TUN removal.
-        timeout += 14 * API_TIMEOUT + 8 + 13 * PROCESS_PROBE_TIMEOUT
+        # Six XHTTP updates and one rejection with status, capabilities, disconnect and TUN removal.
+        timeout += 16 * API_TIMEOUT + 8 + 15 * PROCESS_PROBE_TIMEOUT
         # Two policies, two families, two UDP socket modes, three processes.
         timeout += 24 * PROCESS_PROBE_TIMEOUT
     if args.udp_share:
