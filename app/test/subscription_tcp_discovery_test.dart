@@ -55,7 +55,123 @@ final _full = jsonEncode({
   },
 });
 
+class _HeaderFeed extends ExpandedSubscriptionHttp {
+  _HeaderFeed(String body, List<String> calls, this.responseHeaders, String url)
+    : super(body, _full, calls, url: url);
+
+  @override
+  final Map<String, String> responseHeaders;
+}
+
+Future<VelumClient> _feedClient(bool android) async {
+  final dir = await Directory.systemTemp.createTemp('velum-preamble-');
+  addTearDown(() => dir.delete(recursive: true));
+  final client = android
+      ? VelumClient.android(
+          directory: dir,
+          request: (_, _) => fail('Unexpected service call'),
+        )
+      : VelumClient(
+          directory: dir,
+          daemonRequest: (_, _) => fail('Unexpected daemon call'),
+        );
+  addTearDown(client.dispose);
+  return client;
+}
+
 void main() {
+  final links = utf8.decode(base64.decode(_compact));
+  final title = 'base64:${base64.encode(utf8.encode('Квант'))}';
+  final announcement = 'base64:${base64.encode(utf8.encode('Новости'))}';
+  final preamble = [
+    '#profile-title: $title',
+    '#profile-update-interval: 12',
+    '#subscription-userinfo: upload=1; download=2; total=100',
+    '#announce: $announcement',
+  ].join('\n');
+
+  for (final android in [true, false]) {
+    for (final encoded in [false, true]) {
+      test(
+        'body metadata survives Xray discovery (encoded=$encoded, android=$android)',
+        () async {
+          final client = await _feedClient(android);
+          final calls = <String>[];
+          final plain = '$preamble\n$links';
+          final body = encoded ? base64.encode(utf8.encode(plain)) : plain;
+          await HttpOverrides.runZoned(
+            () async {
+              await client.importText(subscriptionTestUrl);
+              expect(calls, ['compact', 'full']);
+              final source = client.subscriptions.single;
+              expect(source.url, subscriptionTestUrl);
+              expect(source.title, 'Квант');
+              expect(source.intervalMinutes, 720);
+              expect(source.upload, 1);
+              expect(source.download, 2);
+              expect(source.total, 100);
+              expect(source.announceText, announcement);
+              expect(source.fullXray, isTrue);
+              expect(client.profiles, hasLength(181));
+              expect(client.providerAutoCandidates(source), hasLength(181));
+              await client.updateSubscription(source.id);
+              expect(calls, ['compact', 'full', 'full']);
+              expect(client.subscriptions.single.title, 'Квант');
+              expect(client.subscriptions.single.fullXray, isTrue);
+            },
+            createHttpClient: (_) =>
+                ExpandedSubscriptionHttp(body, _full, calls, title: false),
+          );
+        },
+      );
+    }
+
+    test('HTTP metadata wins over body fields (android=$android)', () async {
+      final client = await _feedClient(android);
+      final calls = <String>[];
+      await HttpOverrides.runZoned(
+        () => client.importText(subscriptionTestUrl),
+        createHttpClient: (_) => _HeaderFeed('$preamble\n$links', calls, {
+          'profile-title': 'Primary',
+          'subscription-userinfo': 'upload=8; download=9; total=200',
+        }, subscriptionTestUrl),
+      );
+      expect(calls, ['compact', 'full']);
+      final source = client.subscriptions.single;
+      expect(source.title, 'Primary');
+      expect(source.upload, 8);
+      expect(source.download, 9);
+      expect(source.total, 200);
+    });
+
+    for (final (label, body, url) in [
+      ('generic comment', '# Subscription\n$links', subscriptionTestUrl),
+      ('late title', '$links\n#profile-title: $title', subscriptionTestUrl),
+      (
+        'conflicting titles',
+        '#profile-title: Other\n$preamble\n$links',
+        subscriptionTestUrl,
+      ),
+      ('query', '$preamble\n$links', '$subscriptionTestUrl?token=test'),
+    ]) {
+      test('$label keeps compact servers (android=$android)', () async {
+        final client = await _feedClient(android);
+        final calls = <String>[];
+        await HttpOverrides.runZoned(
+          () => client.importText(url),
+          createHttpClient: (_) =>
+              ExpandedSubscriptionHttp(body, _full, calls, title: false, url: url),
+        );
+        expect(calls, ['compact']);
+        expect(client.subscriptions.single.fullXray, isFalse);
+        expect(
+          client.profiles.map((profile) => profile.sni),
+          unorderedEquals(List.generate(4, (i) => 'front-$i.invalid')),
+        );
+      });
+    }
+  }
+
   for (final android in [true, false]) {
     test(
       'same-size Xray adds Auto only after matching every standalone server (android=$android)',
