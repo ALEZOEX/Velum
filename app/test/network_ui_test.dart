@@ -16,6 +16,9 @@ class ModeClient extends VelumClient {
   bool get ownsLinuxConsole => localConsole;
 
   @override
+  bool get canStopLinuxConsole => localConsole && state == 'disconnected';
+
+  @override
   Future<void> refresh() async {
     if (installed) {
       state = 'disconnected';
@@ -164,6 +167,7 @@ void main() {
       client.dispose();
     });
     await mount(tester, client);
+    expect(find.text('Остановить локальный режим'), findsOneWidget);
     await tester.tap(find.text('Как включить VPN для всей системы'));
     await tester.pumpAndSettle();
     expect(
