@@ -184,10 +184,57 @@ def signed_body(full, title):
     return json.dumps([auto, *rows], ensure_ascii=False, indent=2).encode()
 
 
-def direct_import(short, full):
+def clear_lab():
     # Only the disposable lab package installed by install_lab is reset.
     UPGRADE['guard'](installed=True)
     require(shell('pm clear app.velum', timeout=45).strip() == b'Success', 'Lab reset failed')
+
+
+ANNOUNCEMENT = 'Тестовое сообщение'
+
+
+def preamble_response(short):
+    # No HTTP title. Without the body fields the client stops at four nodes.
+    lines = [
+        b'#profile-title: base64:' + base64.b64encode(HTTPS['TITLE'].encode()),
+        b'#profile-update-interval: 12',
+        b'#subscription-userinfo: upload=1; download=2; total=100',
+        b'#announce: base64:' + base64.b64encode(ANNOUNCEMENT.encode()),
+        base64.b64decode(short[1], validate=True),
+    ]
+    return 200, base64.b64encode(b'\r\n'.join(lines)), None
+
+
+class PreambleProvider(FULL['AutomaticProvider']):
+    def send_header(self, keyword, value):
+        if keyword.lower() != 'profile-title':
+            super().send_header(keyword, value)
+
+
+def preamble_import(short, full):
+    clear_lab()
+    steps = [preamble_response(short), full]
+    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=steps) as server:
+        server.RequestHandlerClass = PreambleProvider
+        shell('am start -W -n app.velum/.MainActivity', timeout=45)
+        HTTPS['import_url']()
+        consumed(server)
+        _, sub = discovered(short)
+        require((sub['upload'], sub['download'], sub['total']) == (1, 2, 100)
+                and sub['intervalMinutes'] == 720 and sub['autoUpdate'] is False,
+                'Wrong account, interval or update preference')
+        tap(ui('Подписки', HTTPS['FIRST'], 'Подключить VPN', unique=True))
+        HTTPS['wait_subscription'](COUNT)
+        label = 'Сообщение провайдера'
+        tap(screen(label, absent=(ANNOUNCEMENT,), scroll=True))
+        tap(screen(label, ANNOUNCEMENT))
+        screen(label, absent=(ANNOUNCEMENT,))
+        consumed(server)
+        UPGRADE['guard'](installed=True)
+
+
+def direct_import(short, full):
+    clear_lab()
     target = '/velum?sig=lab-fixture&expires=2000000000'
     source = HTTPS['URL'] + target[len('/velum'):]
     group = 'VelumLab | Авто'
@@ -216,6 +263,9 @@ def run(args):
     with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[compact_aliases(short), full]) as server:
         exercise(server, short, full, reordered)
     print('PASS compact SNI aliases, reversed Xray refresh and restart retained South192 and Auto, VPN off', flush=True)
+    preamble_import(short, full)
+    print('PASS 4 to 193 with body fields only, 191 Auto members, usage, 12h hint and private announcement',
+          flush=True)
     direct_import(short, full)
     print('PASS signed URL without profile-title, one fetch, 193 ordered profiles and named Auto with string selectors',
           flush=True)

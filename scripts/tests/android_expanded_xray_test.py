@@ -69,6 +69,17 @@ class ExpandedTests(unittest.TestCase):
                 self.assertEqual(urlsplit(links[i - 1]).fragment, row['remarks'])
         self.assertEqual(json.loads(self.reordered[1]), [auto, *reversed(rows)])
 
+    def test_body_headers_only_precede_the_four_original_links(self):
+        code, wire, encoding = lab.preamble_response(self.short)
+        self.assertEqual((code, encoding), (200, None))
+        fields = base64.b64decode(wire, validate=True).decode().splitlines()
+        self.assertEqual(fields[4:], base64.b64decode(self.short[1], validate=True).decode().splitlines())
+        self.assertEqual(fields[0], '#profile-title: base64:VmVsdW1MYWI=')
+        self.assertEqual(fields[1], '#profile-update-interval: 12')
+        self.assertEqual(fields[2], '#subscription-userinfo: upload=1; download=2; total=100')
+        self.assertEqual(base64.b64decode(fields[3].removeprefix('#announce: base64:'), validate=True).decode(),
+                         lab.ANNOUNCEMENT)
+
     def test_wire_aliases_have_exactly_the_four_original_tls_identities(self):
         code, wire, header = lab.compact_aliases(self.short)
         self.assertEqual((code, header), (200, None))
