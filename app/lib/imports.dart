@@ -205,11 +205,13 @@ class SubscriptionImport {
     this.format, {
     this.autoGroups = 0,
     this.autoTransports = const {},
+    this.autoTitle = '',
     this.routing,
     this.unsupportedRouting = false,
   });
   final int autoGroups;
   final Set<String> autoTransports;
+  final String autoTitle;
   final RouteProfile? routing;
   final bool unsupportedRouting;
   final List<Profile> profiles;
@@ -321,6 +323,7 @@ SubscriptionImport parseSubscription(
   }
   var autoGroups = 0;
   Set<String> autoTransports = const {};
+  var autoTitle = '';
   RouteProfile? routing;
   var unsupportedRouting = false;
   final encoded = !_isJson(payload) && !payload.contains('://');
@@ -333,10 +336,11 @@ SubscriptionImport parseSubscription(
   if (json) {
     final decoded = _decodeJsonFeed(sections);
     if (fullXray) {
-      final result = xraySubscriptionDetails(decoded);
+      final result = xraySubscriptionMetadata(decoded);
       lines = result.links;
       autoGroups = result.autoGroups;
       autoTransports = result.autoTransports;
+      autoTitle = result.autoTitle;
       try {
         final policy = sharedXrayRouting(decoded);
         if (policy != null) routing = immutableSubscriptionRouting(policy);
@@ -388,6 +392,7 @@ SubscriptionImport parseSubscription(
     format,
     autoGroups: autoGroups,
     autoTransports: autoTransports,
+    autoTitle: autoTitle,
     routing: routing,
     unsupportedRouting: unsupportedRouting,
   );

@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:characters/characters.dart' show StringCharacters;
 import 'package:crypto/crypto.dart' show sha256;
 
-import 'models.dart' show Profile, stableId;
+import 'models.dart' show Profile, stableId, safeAutoTitle;
 import 'unique_json.dart';
 
 const _limit = 500;
@@ -46,15 +46,26 @@ typedef _Details = ({
   List<String> links,
   int autoGroups,
   Set<String> autoTransports,
+  String autoTitle,
 });
 
 /// Only one supported leastPing group can supply automatic selection.
 /// autoGroups retains the legacy count of rows containing selected proxies.
 ({List<String> links, int autoGroups, Set<String> autoTransports})
-xraySubscriptionDetails(Object? decoded) =>
+xraySubscriptionDetails(Object? decoded) {
+  final details = xraySubscriptionMetadata(decoded);
+  return (
+    links: details.links,
+    autoGroups: details.autoGroups,
+    autoTransports: details.autoTransports,
+  );
+}
+
+_Details xraySubscriptionMetadata(Object? decoded) =>
     _xrayLinks(decoded, serversOnly: true);
 
 _Details _xrayLinks(Object? decoded, {required bool serversOnly}) {
+  var autoTitle = '';
   final rows = decoded is List ? decoded : [decoded];
   if (rows.isEmpty || rows.length > _limit) throw _countError;
   final links = <_SourceLink>[];
@@ -68,6 +79,7 @@ _Details _xrayLinks(Object? decoded, {required bool serversOnly}) {
         if (group.candidates.isNotEmpty) autoGroups++;
         // Even a second empty or unsupported group makes selection ambiguous.
         if (group.balancer != _Balancer.none) {
+          autoTitle = group.autoTitle;
           balancer = balancer == _Balancer.none
               ? group.balancer
               : _Balancer.unsupported;
@@ -108,6 +120,9 @@ _Details _xrayLinks(Object? decoded, {required bool serversOnly}) {
   return (
     links: _distinguishGroups(links),
     autoGroups: autoGroups,
+    autoTitle: balancer == _Balancer.leastPing && candidates.isNotEmpty
+        ? autoTitle
+        : '',
     autoTransports: {
       if (balancer == _Balancer.leastPing)
         for (final candidate in candidates)
@@ -380,10 +395,16 @@ bool _leastPing(_Object routing, _Object group) {
 
 /// Never merge remote routing, listeners, DNS or health check URLs into
 /// Velum. Only consider a balancer's nodes as copies of standalone servers.
-({List<_SourceLink> candidates, List<_SourceLink> links, _Balancer balancer})
+({
+  List<_SourceLink> candidates,
+  List<_SourceLink> links,
+  _Balancer balancer,
+  String autoTitle,
+})
 _serverRecord(_Object raw) {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
     return (
+      autoTitle: '',
       candidates: [],
       balancer: _Balancer.none,
       links: [_sourceLink(_fields(raw, _outboundKeys), fullXray: true)],
@@ -461,7 +482,16 @@ _serverRecord(_Object raw) {
       ),
     );
   }
-  return (candidates: candidates, links: links, balancer: balancer);
+  final remarks = record['remarks'];
+  final title = remarks == null || (remarks is String && remarks.trim().isEmpty)
+      ? record['name']
+      : remarks;
+  return (
+    candidates: candidates,
+    links: links,
+    balancer: balancer,
+    autoTitle: safeAutoTitle(title),
+  );
 }
 
 Iterable<_SourceLink> _recordLinks(_Object raw) sync* {
