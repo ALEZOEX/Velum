@@ -10,13 +10,14 @@ import 'arena_style.dart';
 import 'client.dart';
 import 'desktop_qr.dart';
 import 'import_preview.dart';
-import 'imports.dart' show XrayServerFile, unwrapImport;
+import 'imports.dart' show XrayServerFile, subscriptionSource, unwrapImport;
 import 'mobile_private_screen.dart';
 import 'mobile_qr_import.dart';
 import 'mobile_source_labels.dart';
 import 'mobile_subscription_routing.dart';
 import 'profile_file.dart';
 import 'subscription_agent.dart';
+import 'subscription_format_picker.dart';
 import 'subscription_review_dialog.dart';
 import 'wireguard.dart';
 
@@ -83,6 +84,7 @@ class _ArenaImportState extends State<ArenaImport> {
   bool resetAgent = false;
   bool fromFile = false;
   bool? fullXray;
+  bool hasQuery = false;
   bool resetSourceFormat = false;
 
   String draft = '';
@@ -129,6 +131,7 @@ class _ArenaImportState extends State<ArenaImport> {
       resetAgent = false;
       fromFile = file;
       fullXray = null;
+      hasQuery = false;
       resetSourceFormat = false;
       draft = secret ? '' : value;
       preview = null;
@@ -160,7 +163,9 @@ class _ArenaImportState extends State<ArenaImport> {
     }
     if (!mounted || ticket != revision) return;
     if (result.remote && !fromFile) {
-      final id = 'sub-${stableId(unwrapImport(value))}';
+      final payload = unwrapImport(value);
+      hasQuery = subscriptionSource(payload)?.hasQuery ?? false;
+      final id = 'sub-${stableId(payload)}';
       final saved = widget.client.subscriptions
           .where((s) => s.id == id)
           .firstOrNull;
@@ -932,61 +937,50 @@ class _ArenaImportState extends State<ArenaImport> {
                   ),
                 ),
               ],
-              if (isSub && !fromFile)
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  title: const Text('Полный список Xray'),
-                  subtitle: switch (fullXray) {
-                    true when widget.client.supportsSubscriptionRouting =>
-                      const Text(
-                        'Запрос с format=xray для VLESS. Загрузим недостающие '
-                        'геобазы. Правила включаются с вашего согласия.',
-                      ),
-                    true => const Text(
-                      'Запрос с format=xray. Только серверы VLESS. '
-                      'DNS и маршруты останутся вашими. '
-                      'Автоподбор выполняет Velum.',
-                    ),
-                    null
-                        when widget.client.supportsSubscriptionRouting &&
-                            userAgent == null =>
-                      const Text(
-                        'По умолчанию ищем серверы и «Авто». Для VLESS '
-                        'проверим расширенный список '
-                        'и загрузим недостающие геобазы. Правила включаются '
-                        'с вашего согласия.',
-                      ),
-                    null when userAgent == null => const Text(
-                      'По умолчанию ищем серверы и «Авто». Для VLESS '
-                      'проверим расширенный '
-                      'список Xray. DNS и маршруты останутся вашими.',
-                    ),
-                    false => const Text('Только исходная ссылка'),
-                    _ => null,
-                  },
-                  value: fullXray ?? false,
+              if (isSub && !fromFile) ...[
+                const SizedBox(height: 12),
+                SubscriptionFormatPicker(
+                  value: fullXray,
                   onChanged: busy
                       ? null
-                      : (value) => setState(() => fullXray = value == true),
-                ),
-              if (isSub && !fromFile && fullXray != true && userAgent == null)
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () => setState(() {
-                          resetSourceFormat = fullXray == false;
-                          fullXray = resetSourceFormat ? null : false;
-                          if (resetSourceFormat && savedCustomAgent) {
+                      : (mode) => setState(() {
+                          error = null;
+                          resetSourceFormat = mode == null;
+                          fullXray = mode;
+                          if (mode == null &&
+                              savedCustomAgent &&
+                              userAgent == null) {
                             resetAgent = true;
                           }
                         }),
-                  child: Text(
-                    fullXray == null
-                        ? 'Запрашивать только исходную ссылку'
-                        : 'Включить поиск расширенного списка',
-                  ),
                 ),
+                const SizedBox(height: 6),
+                Text(switch (fullXray) {
+                  true when hasQuery =>
+                    'Параметр format=xray может нарушить подпись ссылки. '
+                        'Провайдер может отклонить запрос.',
+                  true when widget.client.supportsSubscriptionRouting =>
+                    'Запрос с format=xray для VLESS. Загрузим недостающие '
+                        'геобазы. Правила включаются с вашего согласия.',
+                  true =>
+                    'Запрос с format=xray. Только серверы VLESS. '
+                        'DNS и маршруты останутся вашими.',
+                  false =>
+                    'Прочитаем все данные по ссылке без дополнительных запросов.',
+                  null when hasQuery =>
+                    'Ссылка с параметрами. Прочитаем ответ без изменения адреса.',
+                  null when userAgent != null || savedCustomAgent && !resetAgent =>
+                    'Со своим User-Agent прочитаем ответ по исходной ссылке.',
+                  null when widget.client.supportsSubscriptionRouting =>
+                    'По умолчанию ищем серверы и «Авто». Для VLESS '
+                        'проверим расширенный список и загрузим недостающие '
+                        'геобазы. Правила включаются с вашего согласия.',
+                  null =>
+                    'По умолчанию ищем серверы и «Авто». Для VLESS '
+                        'проверим расширенный список Xray. '
+                        'DNS и маршруты останутся вашими.',
+                }, style: Theme.of(context).textTheme.bodySmall),
+              ],
               if (isSub) ...[
                 const SizedBox(height: 8),
                 TextButton.icon(

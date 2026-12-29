@@ -132,6 +132,41 @@ func (d *DefaultDialer) DialContext(ctx context.Context, network string, address
 func (d *DefaultDialer) dialContext(ctx context.Context, network string, address M.Socksaddr) (net.Conn, error) {''')
 
 
+def android_pool_lifetime(box):
+    # HTTP/2 sends its preface before publishing the connection in the pool.
+    # A reset only sees published clients. Bind the physical dial to the
+    # service context, including cleartext gRPC, never to one probe.
+    http = box / 'transport/v2rayhttp'
+    # copytree preserves the read-only module directory in this private copy.
+    http.chmod(0o700)
+    source = Path(__file__).resolve().with_name('android-singbox') / 'pool.go'
+    with (http / 'velum_pool.go').open('xb') as dest:
+        dest.write(source.read_bytes())
+    for module, digest, before, after in (
+        ('v2raygrpclite', 'c499c71ef4eb9eacaa558f3fbfd505d9963149917077c298dec08f0013e909e1',
+         '\tvar host string', '\tdialer = v2rayhttp.BindPool(ctx, dialer)\n\tvar host string'),
+        ('v2rayhttp', '41c800d36133319e4ec087579713ce3c0e78b5ddd7f2690b1c84c82e9c013d6c',
+         '\t\ttransport = &http2.Transport{',
+         '\t\tdialer = BindPool(ctx, dialer)\n\t\ttransport = &http2.Transport{'),
+    ):
+        path = box / 'transport' / module / 'client.go'
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise SystemExit(f'Review Android session shutdown for {module}')
+        client = path.read_text()
+        if client.count(before) != 1:
+            raise SystemExit(f'Unexpected Android pool setup for {module}')
+        client = client.replace(before, after)
+        if module == 'v2rayhttp':
+            # ResetTransport returns the same HTTP/2 transport. Reassigning
+            # that field concurrently with a pending RoundTrip is a race.
+            reset = '\tc.transport = ResetTransport(c.transport)'
+            if client.count(reset) != 1:
+                raise SystemExit('Unexpected Android HTTP/2 transport reset')
+            client = client.replace(reset, '\tif c.http2 {\n\t\tResetTransport(c.transport)\n\t} else {\n\t'
+                                    + reset + '\n\t}')
+        path.write_text(client)
+
+
 def android_stream_setup(box):
     # RoundTrip publishes the response concurrently with Read and Close.
     # Let cancellation publish net.ErrClosed first when needed. Dispose of
@@ -247,6 +282,7 @@ if __name__ == '__main__':
                        'h1:brSb4zdL5CfqXB0ss1jrT+srPUbKanyWhbswkte/z5Y=')
     DNS['patch_dns_transport'](box)
     android_stream_setup(box)
+    android_pool_lifetime(box)
     dialer = box / 'common/dialer/default.go'
     dialer.write_bytes(android_probe_deadline(dialer.read_bytes()))
     endpoint = box / 'transport/wireguard/endpoint.go'

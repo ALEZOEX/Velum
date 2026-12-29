@@ -283,6 +283,15 @@ class DesktopUITest(unittest.TestCase):
             ui.main()
         child.assert_not_called()
 
+    def test_alias_refresh_requires_normal_full_xray_traffic_lab(self):
+        argv = ['lab', '--bundle', '/tmp/bundle', '--subscription-alias-refresh']
+        for extra in ([], ['--subscription-traffic', '--subscription-auto'],
+                      ['--subscription-traffic', '--subscription-original-json']):
+            with self.subTest(extra=extra), patch.object(ui.sys, 'argv', argv + extra), \
+                    patch.object(ui, 'check_isolation') as guard, self.assertRaisesRegex(ui.Failure, 'alias'):
+                ui.main()
+            guard.assert_not_called()
+
     def test_gui_route_probe_needs_selected_profile_and_active_tun(self):
         path = self.root / 'profiles.json'
         store = dict(selected=0, profiles=[{}, dict(name='South002')], subscriptions=[{}])

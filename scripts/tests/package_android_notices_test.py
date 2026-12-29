@@ -37,6 +37,7 @@ class AndroidNoticesTest(unittest.TestCase):
         (self.folder / 'LICENSE').write_text('Go')
         self.files = {name: b'Go' for name in ('daemon/wireguardprofile/profile.go',
                                                'daemon/wireguardprofile/desktop.go',
+                                               'scripts/android-singbox/pool.go',
                                                'scripts/android-xray/session.go',
                                                'scripts/dns_transport_compat.py',
                                                'scripts/wireguard_compat.py')}
@@ -63,6 +64,9 @@ class AndroidNoticesTest(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_bytes(b'patched stream')
             self.streams[module] = path
+            path.with_name('client.go').write_bytes(b'patched client')
+        self.pool = self.streams['v2rayhttp'].with_name('velum_pool.go')
+        self.pool.write_bytes(self.files['scripts/android-singbox/pool.go'])
         self.add_module('velum/daemon', 'v0.0.0', {'Path': '../daemon'})
         self.files['mobile/xray.sum'] = ''.join(self.sums).encode()
         self.builds = {}
@@ -101,6 +105,7 @@ class AndroidNoticesTest(unittest.TestCase):
             members[f'{path}@{version}/common/dialer/default.go'] = b'upstream dialer'
             for module in ('v2rayhttp', 'v2raygrpclite'):
                 members[f'{path}@{version}/transport/{module}/conn.go'] = b'upstream stream'
+                members[f'{path}@{version}/transport/{module}/client.go'] = b'upstream client'
         if path == WG:
             members[f'{path}@{version}/{changed}'] = b'upstream Go'
         line = ''
@@ -145,6 +150,10 @@ class AndroidNoticesTest(unittest.TestCase):
         self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/common/dialer/default.go'], b'patched probe socket')
         for module in self.streams:
             self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/transport/{module}/conn.go'], b'patched stream')
+            self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/transport/{module}/client.go'], b'patched client')
+        self.assertIn('scripts/android-singbox', notices.SOURCES)
+        self.assertEqual(self.files[f'modified/{BOX}@v1.12.12/transport/v2rayhttp/velum_pool.go'],
+                         self.files['scripts/android-singbox/pool.go'])
         self.assertNotIn(b'velum/qpack051', self.files['NOTICE'])
         self.assertNotIn(b'/build/tmp', self.files['NOTICE'])
         self.assertIn(f'modified/{XRAY}@{XRAY_VERSION}/transport/internet/splithttp/velum_session.go',
@@ -168,6 +177,25 @@ class AndroidNoticesTest(unittest.TestCase):
             with self.subTest(module=module), self.assertRaisesRegex(ValueError, f'transport/{module}/conn.go'):
                 self.collect()
             path.write_bytes(b'patched stream')
+
+    def test_require_both_client_changes(self):
+        for module, path in self.streams.items():
+            with self.subTest(module=module), patch.dict(self.files):
+                client = path.with_name('client.go')
+                client.write_bytes(b'upstream client')
+                with self.assertRaisesRegex(ValueError, f'transport/{module}/client.go'):
+                    self.collect()
+                client.write_bytes(b'patched client')
+
+    def test_reject_missing_pool_source(self):
+        del self.files['scripts/android-singbox/pool.go']
+        with self.assertRaisesRegex(ValueError, 'Missing Android engine.*scripts/android-singbox/pool.go'):
+            self.collect()
+
+    def test_reject_missing_pool_copy(self):
+        self.pool.unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing Android engine.*transport/v2rayhttp/velum_pool.go'):
+            self.collect()
 
     def test_reject_unchanged_wireguard_source(self):
         (self.folder / 'wireguard-go/conn/bind_std.go').write_bytes(b'upstream Go')

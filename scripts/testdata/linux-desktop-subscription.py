@@ -71,7 +71,7 @@ SETTINGS = dict(routeMode='global', routeProfile='Основной', rules=[], r
                 dns='https://1.1.1.1/dns-query', directDns='local')
 
 
-def matches(path, url, *, approved=False, links=LINKS, auto_probe=False):
+def matches(path, url, *, approved=False, links=LINKS, auto_probe=False, alias_refresh=False):
     """Check a fresh lab store, including the per-provider approval boundary."""
     try:
         state = json.loads(path.read_bytes())
@@ -79,11 +79,15 @@ def matches(path, url, *, approved=False, links=LINKS, auto_probe=False):
         rows = state['profiles']
         members = sub['autoTransports']
         candidates = links[:-1] if auto_probe else links
+        if alias_refresh:
+            # One extra standalone name, still one Auto digest per transport.
+            candidates = [candidates[0], *candidates[2:]]
         expected = DIGESTS if candidates is LINKS else {
             hashlib.sha256(link.partition('#')[0].encode()).hexdigest() for link in candidates}
         settings = state['settings']
         return (
             isinstance(sub['id'], str) and bool(sub['id'])
+            and (not alias_refresh or (state['selected'] == 2 and not sub.get('error')))
             and sub['url'] == url and sub['title'] == ('10.0.2.2' if url == ORIGINAL_URL else 'VelumLab')
             and sub.get('fullXray', False) is (url != ORIGINAL_URL)
             and sub.get('originalOnly', False) is False

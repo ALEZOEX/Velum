@@ -113,6 +113,28 @@ bool _preservesLabels(
     (allowNewAliases || prior.length == next.length) &&
     prior.keys.every(next.containsKey);
 
+// Older Xray imports interpreted literal %XX in names as URI escapes.
+// Reserve exact rows first. A single legacy row must never be split across
+// multiple new names. Validation and replacement must use the same mapping.
+Map<String, String> legacyXrayAliases(
+  Iterable<String> existing,
+  List<Profile> incoming,
+) {
+  final saved = existing.toSet();
+  final aliases = <String, String?>{};
+  for (final p in incoming) {
+    if (saved.contains(p.uri) || !p.name.contains('%')) continue;
+    final old = Uri.parse(p.uri).replace(fragment: p.name).toString();
+    if (saved.contains(old)) {
+      aliases[old] = aliases.containsKey(old) ? null : p.uri;
+    }
+  }
+  return {
+    for (final entry in aliases.entries)
+      if (entry.value != null) entry.key: entry.value!,
+  };
+}
+
 /// A changed group can hide the selected row even as the list grows.
 /// Check just that source, never a similarly named row in another feed.
 bool ambiguousXraySelection(
@@ -128,6 +150,8 @@ bool ambiguousXraySelection(
   if (key == null) return false;
   final targets = _aliases(incoming);
   if (!targets.containsKey(key)) return false;
+  final legacy = legacyXrayAliases(saved.map((p) => p.providerUri), incoming);
+  if (legacy.containsKey(selected.providerUri)) return false;
   final next = targets[key];
   final prior = _aliases(saved)[key];
   if (next == null || prior == null) return true;

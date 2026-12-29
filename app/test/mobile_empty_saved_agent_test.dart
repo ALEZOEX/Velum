@@ -46,7 +46,7 @@ void main() {
   for (final (action, expected) in [
     (null, ('PrivateAgent/1', false, false)),
     ('Сбросить User-Agent', (_defaults.userAgent, false, false)),
-    ('Включить поиск расширенного списка', (_defaults.userAgent, null, true)),
+    ('Автоматически', (_defaults.userAgent, null, true)),
   ]) {
     testWidgets('Saved custom agent on reimport: ${action ?? "preserve"}', (
       tester,
