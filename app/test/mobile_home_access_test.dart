@@ -117,11 +117,16 @@ void main() {
       expect(t.getSize(row).height, greaterThanOrEqualTo(48));
       // The selected connection moves above the feed on narrow screens.
       // Compare with the first independent server inside the expanded group.
-      await t.ensureVisible(row);
+      final first = find.byKey(ObjectKey(client.profiles[1]));
+      await t.dragUntilVisible(
+        first,
+        find.byKey(const ValueKey('home-feed')),
+        const Offset(0, -180),
+      );
       await t.pumpAndSettle();
       expect(
         t.getTopLeft(row).dy,
-        lessThan(t.getTopLeft(find.byKey(ObjectKey(client.profiles[1]))).dy),
+        lessThan(t.getTopLeft(first).dy),
       );
       await tap(t, row);
       expect(
