@@ -34,6 +34,7 @@ class BetaUpgradeTest(unittest.TestCase):
         service.check_acl = Mock()
         service.systemctl = Mock()
         service.verify_unit_fragment = Mock()
+        service.verify_owner_path = Mock()
         service.service_state = Mock(return_value=(True, True))
         service.require_tun_cleanup = Mock()
         service.subprocess = Mock()
@@ -41,7 +42,7 @@ class BetaUpgradeTest(unittest.TestCase):
         token.parent.mkdir()
         token.write_bytes(b'a' * 64 + b'\n')
         token.chmod(0o600)
-        self.args = SimpleNamespace(action='install', uid=1000, interface=None,
+        self.args = SimpleNamespace(action='install', uid=1000, gid=1001, interface=None,
                                     token_file=token, no_start=True, bin_dir=None)
 
     def bundle(self, version):
@@ -75,6 +76,111 @@ class BetaUpgradeTest(unittest.TestCase):
         self.assertEqual(extra.read_bytes(), b'keep')
         self.assertEqual(self.args.token_file.read_bytes(), b'a' * 64 + b'\n')
         service.subprocess.run.assert_not_called()
+
+
+    def test_owner_socket_activation_and_sandbox(self):
+        service = self.service
+        service.transact(self.args, self.bundle('new'))
+        main = service.UNIT.read_text().splitlines()
+        for line in ('Environment=VELUM_OWNER_UID=1000', 'Requires=velum-owner.socket',
+                     'After=velum-owner.socket', 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW',
+                     'AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW'):
+            self.assertIn(line, main)
+        socket = (service.UNIT.parent / 'velum-owner.socket').read_text().splitlines()
+        helper = (service.UNIT.parent / 'velum-owner.service').read_text().splitlines()
+        self.assertEqual([x for x in socket if x.startswith('Listen')],
+                         ['ListenSequentialPacket=/run/velum-owner/lookup.sock'])
+        for unit in (socket, helper):
+            self.assertNotIn('[Install]', unit)
+            self.assertIn('PartOf=velum.service', unit)
+        for line in ('SocketUser=root', 'SocketGroup=root', 'SocketMode=0600', 'DirectoryMode=0700',
+                     'RemoveOnStop=yes', 'Accept=no'):
+            self.assertIn(line, socket)
+        for line in ('User=1000', 'Group=1001', 'BindsTo=velum-owner.socket',
+                     'ExecStart=/usr/local/lib/velum/velumd --socket-owner',
+                     'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=yes',
+                     'CapabilityBoundingSet=', 'AmbientCapabilities=', 'RestrictAddressFamilies=AF_UNIX',
+                     'SystemCallFilter=~ptrace process_vm_readv process_vm_writev'):
+            self.assertIn(line, helper)
+        self.assertFalse(any('CAP_' in line or 'token' in line for line in helper))
+        self.assertFalse(any(call.args[0] in ('enable', 'start') for call in service.systemctl.call_args_list))
+
+    def test_foreign_or_missing_owner_units_block_install_and_uninstall(self):
+        service = self.service
+        bundle = self.bundle('new')
+        helper = service.UNIT.parent / 'velum-owner.service'
+        helper.write_bytes(b'foreign')
+        with self.assertRaisesRegex(service.InstallError, 'Unowned'):
+            service.transact(self.args, bundle)
+        self.assertEqual(helper.read_bytes(), b'foreign')
+        service.systemctl.assert_not_called()
+        helper.unlink()
+        service.transact(self.args, bundle)
+        service.systemctl.reset_mock()
+        original = helper.read_bytes()
+        for replacement in (None, original.replace(b'User=1000', b'User=0'),
+                            original.replace(b'Group=1001', b'Group=1002')):
+            helper.unlink(missing_ok=True)
+            if replacement:
+                helper.write_bytes(replacement)
+            for action in ('install', 'uninstall', 'start'):
+                self.args.action = action
+                with self.assertRaisesRegex(service.InstallError, 'Unowned'):
+                    service.transact(self.args, bundle)
+                self.assertEqual(helper.read_bytes() if helper.exists() else None, replacement)
+        service.systemctl.assert_not_called()
+
+    def test_changed_helper_blocks_rollback_and_preserves_originals(self):
+        service = self.service
+        bundle = self.bundle('new')
+        service.transact(self.args, bundle)
+        helper = service.UNIT.parent / 'velum-owner.service'
+        original = helper.read_bytes()
+        def replace_during_reload(*args, **kwargs):
+            if args[0] == 'daemon-reload':
+                helper.write_bytes(b'changed during reload')
+                raise OSError('injected reload failure')
+        service.systemctl.side_effect = replace_during_reload
+        self.args.gid = 1002
+        with self.assertRaisesRegex(service.InstallError, 'ROLLBACK INCOMPLETE.*Unit changed'):
+            service.transact(self.args, bundle)
+        self.assertEqual(helper.read_bytes(), b'changed during reload')
+        backup, = service.CONFIG.parent.glob('.velum-recovery-*')
+        self.assertEqual((backup / helper.name).read_bytes(), original)
+        self.assertEqual((backup / helper.name).stat().st_mode & 0o777, 0o600)
+        self.assertFalse(any(call.args[0] == 'start' for call in service.systemctl.call_args_list))
+
+    def test_legacy_migration_and_rollback_preserve_exact_unit_set(self):
+        service = self.service
+        bundle = self.bundle('new')
+        service.transact(self.args, bundle)
+        service.UNIT.write_bytes(service.unit_bytes(True, 'lo'))
+        helpers = [service.UNIT.parent / name for name in ('velum-owner.service', 'velum-owner.socket')]
+        for helper in helpers:
+            helper.unlink()
+        (service.BASE / 'manifest.json').unlink()
+        def fail_reload(*args, **kwargs):
+            if args[0] == 'daemon-reload':
+                service.systemctl.side_effect = None
+                raise OSError('injected reload failure')
+        service.ready = Mock()
+        service.systemctl.side_effect = fail_reload
+        with self.assertRaisesRegex(OSError, 'injected reload'):
+            service.transact(self.args, bundle)
+        self.assertFalse(any(path.exists() for path in helpers))
+        self.assertFalse((service.BASE / 'manifest.json').exists())
+        self.assertEqual(service.UNIT.read_bytes(), service.unit_bytes(True, 'lo'))
+        service.transact(self.args, bundle)
+        self.assertIn(b' --interface lo\n', service.UNIT.read_bytes())
+        originals = {path: path.read_bytes() for path in (service.UNIT, *helpers)}
+        self.args.action = 'uninstall'
+        service.systemctl.side_effect = fail_reload
+        with self.assertRaisesRegex(OSError, 'injected reload'):
+            service.transact(self.args, bundle)
+        self.assertEqual(originals, {path: path.read_bytes() for path in originals})
+        service.transact(self.args, bundle)
+        self.assertFalse(any(path.exists() for path in originals))
+        self.assertFalse(list(service.CONFIG.parent.glob('.velum-recovery-*')))
 
 
 if __name__ == '__main__':

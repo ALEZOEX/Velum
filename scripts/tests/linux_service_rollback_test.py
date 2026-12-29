@@ -14,13 +14,14 @@ spec.loader.exec_module(installer)
 class RollbackTest(unittest.TestCase):
     def setUp(self):
         self.files = {}
+        self.show_override = {}
         self.actions = []
         self.installed = False
         self.fail_after_publish = False
         self.enabled = False
         self.active_query = (3, 'inactive', '')
         self.enabled_query = (1, '', 'injected systemctl failure: is-enabled')
-        self.args = SimpleNamespace(action='install', uid=1000, token_file='/fixture/token',
+        self.args = SimpleNamespace(action='install', uid=1000, gid=1001, token_file='/fixture/token',
                                     bin_dir=None, interface='', no_start=True)
 
         def directory(path):
@@ -29,11 +30,18 @@ class RollbackTest(unittest.TestCase):
             folder.snapshot.side_effect = lambda name: self.files.get(path / name)
             if path == installer.CONFIG and not self.fail_after_publish:
                 folder.write.side_effect = OSError('token publication failed')
-            if path == installer.UNIT.parent and self.fail_after_publish:
+            if path == installer.UNIT.parent:
+                def restore(name, snapshot):
+                    if snapshot is None:
+                        self.files.pop(path / name, None)
+                    elif self.files.get(path / name) != snapshot:
+                        folder.write(name, *snapshot)
+                folder.restore.side_effect = restore
                 def publish(name, data, mode):
                     self.files[path / name] = (data, mode)
                     self.installed = True
-                    raise OSError('unit fsync failed')
+                    if self.fail_after_publish:
+                        raise OSError('unit fsync failed')
                 folder.write.side_effect = publish
             return folder
 
@@ -41,8 +49,11 @@ class RollbackTest(unittest.TestCase):
             action = argv[1]
             self.actions.append(action)
             code, out, err = 0, '', ''
-            if action == 'show' and self.installed:
-                out = str(installer.UNIT)
+            if action == 'show':
+                path = installer.UNIT.parent / argv[-1]
+                fragment, state = (path, 'loaded') if path in self.files else ('', 'not-found')
+                out = f'FragmentPath={fragment}\nLoadState={state}\nDropInPaths='
+                out = self.show_override.get(argv[-1], out)
             elif action == 'is-active':
                 code, out, err = self.active_query
             elif action == 'is-enabled':
@@ -53,12 +64,13 @@ class RollbackTest(unittest.TestCase):
                 self.enabled = action == 'enable'
             return SimpleNamespace(returncode=code, stdout=out, stderr=err)
 
+        self.verify_owner_path = installer.verify_owner_path
         self.restore = Mock()
         adapter = patch.multiple(
             installer, Directory=directory, os=Mock(), subprocess=Mock(run=run),
             read_file=Mock(return_value=(b'a' * 64, 0o600)),
-            tree=Mock(return_value=(Mock(), {name: (b'', 0o755) for name in installer.NAMES})),
-            require_tun_cleanup=Mock(), RecoveryBackup=Mock(), clear_recovery=Mock(),
+            tree=Mock(return_value=(Mock(), {name: (b'', 0o755) for name in installer.NAMES - {'manifest.json'}})),
+            verify_owner_path=Mock(), require_tun_cleanup=Mock(), RecoveryBackup=Mock(), clear_recovery=Mock(),
             restore_tree=self.restore, ready=Mock(), socket=Mock(), secrets=Mock(token_hex=lambda _: 'fixture'))
         adapter.start()
         self.addCleanup(adapter.stop)
@@ -67,14 +79,14 @@ class RollbackTest(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'token publication failed'):
             installer.transact(self.args, script)
         self.restore.assert_called_once()
-        self.assertEqual(self.actions, ['show'])
+        self.assertEqual(self.actions, ['show', 'show', 'show'])
         installer.clear_recovery.assert_called_once()
 
     def test_first_install_stops_published_unit_after_directory_sync_failure(self):
         self.fail_after_publish = True
         with self.assertRaisesRegex(OSError, 'unit fsync failed'):
             installer.transact(self.args, script)
-        self.assertEqual(self.actions, ['show', 'stop', 'disable', 'daemon-reload', 'reset-failed'])
+        self.assertEqual(self.actions, ['show', 'show', 'show', 'stop', 'disable', 'daemon-reload', 'reset-failed'])
         self.restore.assert_called_once()
 
     def existing_installation(self):
@@ -99,7 +111,7 @@ class RollbackTest(unittest.TestCase):
         with self.assertRaisesRegex(installer.InstallError, 'is-enabled'):
             installer.transact(self.args, script)
         self.assertTrue(self.enabled, self.actions)
-        self.assertEqual(self.actions, ['show', 'is-active', 'is-enabled'])
+        self.assertEqual(self.actions, ['show', 'show', 'show', 'is-active', 'is-enabled'])
         installer.RecoveryBackup.assert_not_called()
 
     def test_update_rejects_ambiguous_enablement_before_staging(self):
@@ -111,7 +123,7 @@ class RollbackTest(unittest.TestCase):
                 self.enabled_query = result
                 with self.assertRaisesRegex(installer.InstallError, 'is-enabled'):
                     installer.transact(self.args, script)
-                self.assertEqual(self.actions, ['show', 'is-active', 'is-enabled'])
+                self.assertEqual(self.actions, ['show', 'show', 'show', 'is-active', 'is-enabled'])
                 installer.os.mkdir.assert_not_called()
                 installer.os.rename.assert_not_called()
 
@@ -123,7 +135,7 @@ class RollbackTest(unittest.TestCase):
                 self.active_query = result
                 with self.assertRaisesRegex(installer.InstallError, 'is-active'):
                     installer.transact(self.args, script)
-                self.assertEqual(self.actions, ['show', 'is-active'])
+                self.assertEqual(self.actions, ['show', 'show', 'show', 'is-active'])
                 installer.os.mkdir.assert_not_called()
 
     def test_failed_upgrade_restores_previous_active_and_enabled_states(self):
@@ -142,12 +154,47 @@ class RollbackTest(unittest.TestCase):
                     self.assertIn('enable' if enabled else 'disable', self.actions)
                     self.assertEqual(self.enabled, enabled)
 
+    def test_owner_overrides_and_vendor_fragments_block_install_before_publication(self):
+        for name in ('velum-owner.socket', 'velum-owner.service'):
+            for properties in ('LoadState=loaded\nFragmentPath=/usr/lib/systemd/system/' + name + '\nDropInPaths=',
+                               'LoadState=not-found\nFragmentPath=\nDropInPaths=/run/override.conf',
+                               'LoadState=masked\nFragmentPath=\nDropInPaths='):
+                with self.subTest(name=name, properties=properties):
+                    self.show_override = {name: properties}
+                    with self.assertRaisesRegex(installer.InstallError, name):
+                        installer.transact(self.args, script)
+                    self.assertEqual(set(self.actions), {'show'})
+                    installer.os.mkdir.assert_not_called()
+
+    def test_owner_socket_requires_private_directory_and_known_socket(self):
+        self.files[installer.OWNER_PATH] = True
+        directory = SimpleNamespace(st_mode=0o40700, st_gid=0)
+        node = SimpleNamespace(st_mode=0o140600, st_uid=0, st_gid=0, st_nlink=1)
+        installer.os.fstat.return_value = directory
+        installer.os.stat.return_value = node
+        self.verify_owner_path(True)
+        with self.assertRaisesRegex(installer.InstallError, 'unsafe socket'):
+            self.verify_owner_path(False)
+        node.st_mode = 0o100600
+        with self.assertRaisesRegex(installer.InstallError, 'unsafe socket'):
+            self.verify_owner_path(True)
+        directory.st_mode = 0o40755
+        with self.assertRaisesRegex(installer.InstallError, 'socket directory'):
+            self.verify_owner_path(True)
+
+    def test_invalid_owner_identity_never_publishes_files(self):
+        for uid, gid in [(0, 1000), (1000, 0), (1000, -1), ('1000', 1000), (True, 1)]:
+            self.args.uid, self.args.gid = uid, gid
+            with self.assertRaisesRegex(installer.InstallError, 'primary group'):
+                installer.transact(self.args, script)
+        installer.os.mkdir.assert_not_called()
+
     def test_clean_stop_checks_recovery_after_stopping(self):
         self.existing_installation()
         self.args.action = 'stop'
         installer.require_tun_cleanup.side_effect = lambda: self.actions.append('cleanup')
         installer.transact(self.args, script)
-        self.assertEqual(self.actions, ['show', 'stop', 'cleanup'])
+        self.assertEqual(self.actions, ['show', 'show', 'show', 'stop', 'cleanup'])
 
 
 if __name__ == '__main__':

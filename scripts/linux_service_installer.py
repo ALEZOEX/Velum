@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import secrets
 import socket
 import signal
@@ -19,6 +20,9 @@ import urllib.request
 BASE = Path('/usr/local/lib/velum')
 CONFIG = Path('/etc/velum')
 UNIT = Path('/etc/systemd/system/velum.service')
+OWNER_SERVICE = 'velum-owner.service'
+OWNER_SOCKET = 'velum-owner.socket'
+OWNER_PATH = Path('/run/velum-owner/lookup.sock')
 POLICY = Path('/usr/share/polkit-1/actions/app.velum.service.policy')
 NAMES = {'velumd', 'sing-box', 'xray', 'install-service.sh',
          'uninstall-service.sh', 'velum-service-control',
@@ -160,7 +164,7 @@ class RecoveryBackup:
         self.name = '.velum-recovery-' + secrets.token_hex(12)
         os.mkdir(self.name, 0o700, dir_fd=parent.fd)
         self.directory = Directory(parent.path / self.name)
-        self.names = {'unit', 'policy', 'token', 'state.json'}
+        self.names = set(snapshots) | {'state.json'}
         try:
             state['modes'] = {}
             for name, snapshot in snapshots.items():
@@ -278,14 +282,41 @@ def service_state():
     return active, enabled
 
 
-def verify_unit_fragment(old_unit):
-    result = subprocess.run(['/usr/bin/systemctl', 'show', '--value', '--property=FragmentPath', 'velum.service'],
-                            env=ENV, capture_output=True, text=True)
-    if result.returncode or result.stderr.strip():
-        raise InstallError(f'Cannot establish the loaded service unit: {result.stderr.strip()}')
-    fragment = result.stdout.strip()
-    if fragment and (fragment != str(UNIT) or old_unit is None):
-        raise InstallError(f'Refusing to replace/control a service loaded from an unowned unit: {fragment}')
+def verify_unit_fragment(snapshots):
+    # Check the effective systemd configuration, including runtime and vendor
+    # overrides. A previously missing unit can acquire drop-ins on reload.
+    for name, snapshot in snapshots.items():
+        result = subprocess.run(['/usr/bin/systemctl', 'show', '--all',
+                                 '--property=FragmentPath,DropInPaths,LoadState', name],
+                                env=ENV, capture_output=True, text=True)
+        if result.returncode or result.stderr.strip():
+            raise InstallError(f'Cannot establish the loaded unit {name}: {result.stderr.strip()}')
+        properties = dict(line.split('=', 1) for line in result.stdout.splitlines())
+        if properties.get('DropInPaths') != '':
+            raise InstallError(f'Cannot verify {name} without drop-ins')
+        state, path = ('loaded', str(UNIT.parent / name)) if snapshot else ('not-found', '')
+        if properties.get('FragmentPath') != path or properties.get('LoadState') != state:
+            raise InstallError(f'Refusing to replace/control an unowned unit: {name}')
+
+
+def verify_owner_path(installed):
+    # systemd may unlink a stale Unix socket before binding. Never claim
+    # a pre-existing endpoint on a first install or a legacy upgrade.
+    try:
+        directory = Directory(OWNER_PATH.parent)
+    except FileNotFoundError:
+        return
+    try:
+        info = os.fstat(directory.fd)
+        if stat.S_IMODE(info.st_mode) != 0o700 or info.st_gid != 0:
+            raise InstallError(f'Unsafe owner socket directory: {OWNER_PATH.parent}')
+        if directory.exists(OWNER_PATH.name):
+            node = os.stat(OWNER_PATH.name, dir_fd=directory.fd, follow_symlinks=False)
+            if (not installed or not stat.S_ISSOCK(node.st_mode) or node.st_nlink != 1
+                    or node.st_uid or node.st_gid or stat.S_IMODE(node.st_mode) != 0o600):
+                raise InstallError(f'Unowned or unsafe socket: {OWNER_PATH}')
+    finally:
+        directory.close()
 
 
 def layout(script):
@@ -306,7 +337,57 @@ def layout(script):
     }
 
 
-def unit_bytes(xray, interface, *, legacy=False, cache=True):
+def owner_units(uid, gid):
+    if any(type(value) is not int or not 0 < value < 2**32 - 1 or value == 65535
+           for value in (uid, gid)):
+        raise InstallError('An unprivileged GUI user and primary group are required')
+    return {
+        OWNER_SOCKET: (f'''[Unit]
+Description=Velum process lookup socket
+PartOf=velum.service
+
+[Socket]
+ListenSequentialPacket={OWNER_PATH}
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+Accept=no
+'''.encode(), 0o644),
+        OWNER_SERVICE: (f'''[Unit]
+Description=Velum process lookup
+PartOf=velum.service
+BindsTo=velum-owner.socket
+After=velum-owner.socket
+
+[Service]
+User={uid}
+Group={gid}
+ExecStart=/usr/local/lib/velum/velumd --socket-owner
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/velum -/run/velum -/run/velum-tun
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=~ptrace process_vm_readv process_vm_writev
+'''.encode(), 0o644),
+    }
+
+
+def unit_bytes(xray, interface, *, legacy=False, cache=True, owner_uid=None):
+    dependencies = environment = ''
+    if owner_uid is not None:
+        dependencies = 'Requires=velum-owner.socket\nAfter=velum-owner.socket\n'
+        environment = f'Environment=VELUM_OWNER_UID={owner_uid}\n'
     geo = 'CacheDirectory=velum-geodata\nCacheDirectoryMode=0700\n' if cache and not legacy else ''
     # legacy is for exact comparison with pre-recovery units only.
     hooks = '' if legacy else ('ExecStartPre=/usr/local/lib/velum/velumd --recover-tun\n'
@@ -320,7 +401,7 @@ def unit_bytes(xray, interface, *, legacy=False, cache=True):
     return f'''[Unit]
 Description=Velum network service
 After=network-online.target
-Wants=network-online.target
+{dependencies}Wants=network-online.target
 ConditionPathExists=/dev/net/tun
 
 [Service]
@@ -334,7 +415,7 @@ TimeoutStopSec=12
 KillMode=control-group
 RuntimeDirectory={runtime}
 RuntimeDirectoryMode=0700
-{geo}Environment=TMPDIR=/run/velum
+{geo}{environment}Environment=TMPDIR=/run/velum
 UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
@@ -359,16 +440,51 @@ def owned_unit(snapshot):
         return False
     # Allow only unit configurations this installer (including the old shell one)
     # produces. A matching ExecStart substring alone does not establish ownership.
-    import re
     text = snapshot[0].decode()
     match = re.search(r'^ExecStart=.* --interface ([a-zA-Z0-9_.:-]{1,64})$', text, re.M)
     interface = match[1] if match else ''
     xray = ' --xray /usr/local/lib/velum/xray' in text
+    owner = re.search(r'^Environment=VELUM_OWNER_UID=([1-9][0-9]{0,9})$', text, re.M)
+    if owner:
+        uid = int(owner[1])
+        return uid < 2**32 - 1 and uid != 65535 and snapshot[0] == unit_bytes(xray, interface, owner_uid=uid)
     return snapshot[0] in (
         unit_bytes(xray, interface),
         unit_bytes(xray, interface, cache=False),
         unit_bytes(xray, interface, legacy=True),
     )
+
+
+def installed_units(units, old_tree):
+    snapshots = {name: units.snapshot(name) for name in (UNIT.name, OWNER_SOCKET, OWNER_SERVICE)}
+    main = snapshots[UNIT.name]
+    if main and not owned_unit(main):
+        raise InstallError('Existing velum.service is not managed by this installer')
+    expected = {}
+    if main and b'Environment=VELUM_OWNER_UID=' in main[0]:
+        manifest = (old_tree or {}).get('manifest.json')
+        if not manifest:
+            raise InstallError('Missing Velum owner manifest')
+        identity = json.loads(manifest[0])
+        uid = identity.get('gui_uid')
+        expected = owner_units(uid, identity.get('gui_gid'))
+        if f'Environment=VELUM_OWNER_UID={uid}\n'.encode() not in main[0]:
+            raise InstallError('Velum owner UID differs from the installation manifest')
+    for name in (OWNER_SOCKET, OWNER_SERVICE):
+        if snapshots[name] != expected.get(name):
+            raise InstallError(f'Unowned or missing Velum unit: {name}')
+    return snapshots
+
+
+def replace_units(units, before, after):
+    # Refuse to overwrite a file changed between preflight and publication,
+    # including during a partial publication followed by rollback.
+    for name in before:
+        current = units.snapshot(name)
+        if current != before[name] and current != after[name]:
+            raise InstallError(f'Unit changed during transaction: {name}')
+    for name, snapshot in after.items():
+        units.restore(name, snapshot)
 
 
 def require_tun_cleanup():
@@ -429,10 +545,11 @@ def transact(args, script):
             old_directory, old_tree = tree(BASE)
             handles.append(old_directory)
         config = pin(CONFIG) if config_parent.exists(CONFIG.name) else None
-        old_unit, old_policy = units.snapshot(UNIT.name), policies.snapshot(POLICY.name)
+        old_units = installed_units(units, old_tree)
+        old_unit, old_policy = old_units[UNIT.name], policies.snapshot(POLICY.name)
         old_token = config.snapshot('token') if config else None
-        if old_unit and not owned_unit(old_unit):
-            raise InstallError('Existing velum.service is not managed by this installer')
+        originals = {'unit': old_unit, 'policy': old_policy, 'token': old_token,
+                     OWNER_SOCKET: old_units[OWNER_SOCKET], OWNER_SERVICE: old_units[OWNER_SERVICE]}
         if old_tree is not None and (not old_unit or not {'velumd', 'sing-box', 'install-service.sh', 'uninstall-service.sh'} <= set(old_tree)):
             raise InstallError('Existing service directory has no verifiable Velum installation; review manually')
         if old_token and (not old_unit or old_token[1] != 0o600):
@@ -446,10 +563,12 @@ def transact(args, script):
             if old_policy[0] != expected_policy[0]:
                 raise InstallError('Existing Polkit policy is not managed by this installer')
 
+        if old_units[OWNER_SOCKET] and args.action != 'status':
+            verify_owner_path(True)
         if args.action in ('start', 'stop', 'restart', 'status'):
             if old_tree is None or not old_unit or not old_token:
                 raise InstallError('Not a verified, complete Velum service installation')
-            verify_unit_fragment(old_unit)
+            verify_unit_fragment(old_units)
             systemctl(args.action, 'velum.service', *(['--no-pager'] if args.action == 'status' else []))
             if args.action == 'stop':
                 require_tun_cleanup()
@@ -461,10 +580,11 @@ def transact(args, script):
                 return
             if old_tree is None or not old_unit:
                 raise InstallError('Incomplete installation: refusing automatic removal of unowned files')
-            verify_unit_fragment(old_unit)
+            verify_unit_fragment(old_units)
             was_active, was_enabled = service_state()
+            removed_units = dict.fromkeys(old_units)
             saved_name = '.velum-remove-' + secrets.token_hex(12)
-            recovery = RecoveryBackup(config_parent, {'unit': old_unit, 'policy': old_policy, 'token': old_token},
+            recovery = RecoveryBackup(config_parent, originals,
                                       {'action': 'uninstall', 'active': was_active, 'enabled': was_enabled,
                                        'binary_backup': str(parent.path / saved_name)})
             handles.append(recovery.directory)
@@ -472,7 +592,7 @@ def transact(args, script):
                 systemctl('disable', '--now', 'velum.service')
                 require_tun_cleanup()
                 os.rename(BASE.name, saved_name, src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
-                units.restore(UNIT.name, None)
+                replace_units(units, old_units, removed_units)
                 policies.restore(POLICY.name, None)
                 if config:
                     config.restore('token', None)
@@ -480,13 +600,14 @@ def transact(args, script):
             except BaseException as error:
                 try:
                     restore_tree(parent, saved_name, old_directory, old_tree)
-                    units.restore(UNIT.name, old_unit)
+                    replace_units(units, removed_units, old_units)
                     policies.restore(POLICY.name, old_policy)
                     if config:
                         config.restore('token', old_token)
                     systemctl('daemon-reload')
                     systemctl('enable' if was_enabled else 'disable', 'velum.service')
                     if was_active:
+                        verify_unit_fragment(old_units)
                         systemctl('reset-failed', 'velum.service')
                         systemctl('start', 'velum.service')
                         ready()
@@ -511,7 +632,6 @@ def transact(args, script):
             return
 
         if args.interface is None and old_unit:
-            import re
             previous = re.search(r'^ExecStart=.* --interface ([a-zA-Z0-9_.:-]{1,64})$', old_unit[0].decode(), re.M)
             args.interface = previous[1] if previous else ''
         sources = layout(script)
@@ -533,7 +653,11 @@ def transact(args, script):
         token = token.strip()
         if not 32 <= len(token) <= 255 or any(c < 33 or c > 126 for c in token):
             raise InstallError('GUI token must contain 32..255 printable non-space bytes')
-        verify_unit_fragment(old_unit)
+        verify_unit_fragment(old_units)
+        if not old_units[OWNER_SOCKET]:
+            verify_owner_path(False)
+        new_units = {UNIT.name: (unit_bytes('xray' in payload, args.interface, owner_uid=args.uid), 0o644),
+                     **owner_units(args.uid, args.gid)}
         was_active, was_enabled = service_state() if old_unit else (False, False)
         if not args.no_start and not was_active:
             with socket.socket() as listener:
@@ -555,11 +679,11 @@ def transact(args, script):
                 staged[name] = (data, 0o644 if name == 'app.velum.service.policy' else 0o755)
                 stage.write(name, *staged[name])
                 hashes[name] = hashlib.sha256(data).hexdigest()
-            manifest = {'format': 1, 'files': hashes, 'gui_uid': args.uid}
+            manifest = {'format': 1, 'files': hashes, 'gui_uid': args.uid, 'gui_gid': args.gid}
             staged['manifest.json'] = (json.dumps(manifest, sort_keys=True).encode() + b'\n', 0o644)
             stage.write('manifest.json', *staged['manifest.json'])
             os.fchmod(stage.fd, 0o755)
-            recovery = RecoveryBackup(config_parent, {'unit': old_unit, 'policy': old_policy, 'token': old_token},
+            recovery = RecoveryBackup(config_parent, originals,
                                       {'action': 'install', 'active': was_active, 'enabled': was_enabled,
                                        'config_existed': config is not None, 'stage': str(stage.path),
                                        'binary_backup': str(parent.path / saved_name)})
@@ -578,9 +702,10 @@ def transact(args, script):
                 config_created = True
                 config = pin(CONFIG)
             config.write('token', token + b'\n', 0o600)
-            units.write(UNIT.name, unit_bytes('xray' in payload, args.interface), 0o644)
+            replace_units(units, old_units, new_units)
             policies.write(POLICY.name, payload['app.velum.service.policy'][0], 0o644)
             systemctl('daemon-reload')
+            verify_unit_fragment(new_units)
             if not args.no_start:
                 systemctl('enable', 'velum.service')
                 systemctl('reset-failed', 'velum.service')
@@ -601,7 +726,7 @@ def transact(args, script):
                     if not was_enabled and published:
                         systemctl('disable', 'velum.service')
                     restore_tree(parent, saved_name, old_directory, old_tree, stage, staged)
-                    units.restore(UNIT.name, old_unit)
+                    replace_units(units, new_units, old_units)
                     policies.restore(POLICY.name, old_policy)
                     if config:
                         config.restore('token', old_token)
@@ -614,6 +739,7 @@ def transact(args, script):
                     elif old_unit is None and published:
                         systemctl('reset-failed', 'velum.service', check=False)
                     if was_active:
+                        verify_unit_fragment(old_units)
                         systemctl('reset-failed', 'velum.service')
                         systemctl('start', 'velum.service')
                         ready()
@@ -661,7 +787,7 @@ def main():
         if not args.user:
             raise InstallError('Specify the unprivileged GUI user with --user')
         user = pwd.getpwuid(int(args.user)) if args.user.isdigit() else pwd.getpwnam(args.user)
-        args.uid = user.pw_uid
+        args.uid, args.gid = user.pw_uid, user.pw_gid
         if not args.uid or not user.pw_dir.startswith('/') or user.pw_dir == '/':
             raise InstallError('An unprivileged GUI user with an absolute home is required')
         args.token_file = args.token_file or str(Path(args.config_dir or (Path(user.pw_dir) / '.config/velum')) / 'token')
