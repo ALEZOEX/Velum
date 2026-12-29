@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'android_source_apps.dart';
 import 'route_profiles.dart';
 import 'source_app_policy.dart';
 
@@ -22,12 +23,17 @@ import 'source_app_policy.dart';
         fields.entries.any((e) => e.key.isEmpty || e.value.length != 1)) {
       return null;
     }
-    // Both clients use the same Go parser. Xray JSON materializes a missing
-    // VLESS encryption as "none". Compare that one default for discovery
-    // only, without changing saved identities or the raw connection URI.
+    // Xray emits explicit TCP and encryption defaults but omits an inert
+    // TCP header. Match the shared Go parser only during feed comparison.
+    // Saved identities and the URI sent to the core keep their exact fields.
     final names = fields.keys.toList();
-    if (compareXrayDefaults && fields['encryption']?.single == 'none') {
-      names.remove('encryption');
+    if (compareXrayDefaults) {
+      if (fields['encryption']?.single == 'none') names.remove('encryption');
+      final type = fields['type']?.single;
+      if (type == null || type == 'tcp') {
+        names.remove('type');
+        if (fields['headerType']?.single == 'none') names.remove('headerType');
+      }
     }
     names.sort();
     final key = jsonEncode([
@@ -379,6 +385,7 @@ class Subscription {
     this.routingNotice,
     this.approvedRouting,
     this.sourceApps = const SourceAppPolicy.provider(),
+    this.androidApps = const AndroidSourceApps.inherit(),
     this.unsupportedRouting = false,
     this.hiddenServers = const {},
     this.autoUpdate = false,
@@ -409,6 +416,7 @@ class Subscription {
   final String? routingNotice;
   final RouteProfile? approvedRouting;
   final SourceAppPolicy sourceApps;
+  final AndroidSourceApps androidApps;
   final bool unsupportedRouting;
   final Set<String> hiddenServers;
   final bool autoUpdate;
@@ -452,6 +460,7 @@ class Subscription {
     RouteProfile? approvedRouting,
     bool replaceApproval = false,
     SourceAppPolicy? sourceApps,
+    AndroidSourceApps? androidApps,
     Set<String>? hiddenServers,
     bool? autoUpdate,
     int? intervalMinutes,
@@ -485,6 +494,9 @@ class Subscription {
     sourceApps: replaceApproval || this.approvedRouting == null
         ? const SourceAppPolicy.provider()
         : sourceApps ?? this.sourceApps,
+    androidApps: replaceApproval || this.approvedRouting == null
+        ? const AndroidSourceApps.inherit()
+        : androidApps ?? this.androidApps,
     hiddenServers: hiddenServers == null
         ? this.hiddenServers
         : Set.unmodifiable(hiddenServers),
@@ -532,6 +544,8 @@ class Subscription {
         approvedRouting != null &&
         sourceApps.mode != SourceAppMode.provider)
       'sourceApps': sourceApps.toJson(),
+    if (local && approvedRouting != null && androidApps.custom)
+      'androidAppScope': androidApps.toJson(),
     if (unsupportedRouting) 'unsupportedRouting': true,
     if (hiddenServers.isNotEmpty) 'hiddenServers': hiddenServers.toList(),
     'autoUpdate': autoUpdate,

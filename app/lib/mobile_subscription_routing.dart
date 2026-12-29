@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'client.dart';
 import 'desktop_source_apps.dart';
+import 'mobile_app_scope.dart';
 import 'route_profiles.dart';
 import 'route_rules.dart';
 import 'source_app_policy.dart';
@@ -45,7 +46,9 @@ class _RoutingStatus {
     final approved = source.approvedRouting;
     final settings = client.settings;
     // In selected-app mode only provider blocks survive the local override.
-    onlyApps = !client.androidVpn && source.sourceApps.mode == SourceAppMode.only;
+    onlyApps = client.androidVpn
+        ? source.androidApps.only
+        : source.sourceApps.mode == SourceAppMode.only;
     final activeRules = onlyApps
         ? approved?.rules.where((rule) => rule['action'] == 'block')
         : approved?.rules;
@@ -79,12 +82,39 @@ class SubscriptionRoutingTile extends StatelessWidget {
     required this.source,
     this.compact = false,
     this.onOpen,
+    this.showNextStep = false,
   });
 
   final VelumClient client;
   final Subscription source;
   final bool compact;
   final VoidCallback? onOpen;
+  final bool showNextStep;
+
+  String _nextStep(_RoutingStatus status) {
+    final saved = source.approvedRouting != null;
+    if (status.proposal case final proposal?) {
+      final action = saved ? 'Принять новую версию' : 'Принять правила';
+      final direct = source.suggestedRouting!.rules.any(
+        (rule) => rule['action'] == 'direct',
+      );
+      return [
+        if (proposal.missing > 0)
+          'Откройте правила и завершите загрузку недостающих геобаз.'
+        else
+          'Откройте правила для проверки.',
+        if (direct) 'Часть трафика может идти в обход VPN.',
+        'Если согласны, нажмите «$action».',
+      ].join(' ');
+    }
+    if (saved && status.selected.missing > 0) {
+      return 'Откройте правила и проверьте загрузку геобаз перед подключением.';
+    }
+    if (saved) {
+      return 'Выбор сохранён для следующего подключения. Откройте правила для проверки.';
+    }
+    return 'Откройте правила, чтобы узнать причину.';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -101,6 +131,8 @@ class SubscriptionRoutingTile extends StatelessWidget {
         final lines = [
           status.selection,
           if (saved) 'Сохранены правила подписки',
+          if (saved && client.androidVpn && source.androidApps.custom)
+            _androidSummary(source),
           status.selected.label,
           if (source.unsupportedRouting)
             'Новые правила не поддерживаются'
@@ -109,6 +141,7 @@ class SubscriptionRoutingTile extends StatelessWidget {
             'Предложение провайдера',
             proposal.label,
           ],
+          if (showNextStep) _nextStep(status),
         ];
         // The confirmation and the saved status refer to the same decision.
         // Leave proposals, failures and missing sets fully visible.
@@ -129,7 +162,13 @@ class SubscriptionRoutingTile extends StatelessWidget {
           ),
           title: const Text('Правила подписки'),
           subtitle: Text(
-            approved ? 'Одобрены · ${status.selected.label}' : description,
+            approved
+                ? [
+                    'Одобрены · ${status.selected.label}',
+                    if (client.androidVpn && source.androidApps.custom)
+                      _androidSummary(source),
+                  ].join('\n')
+                : description,
             semanticsLabel: description,
           ),
           trailing: const Icon(Icons.chevron_right),
@@ -148,6 +187,16 @@ Future<void> showSubscriptionRouting(
     showDialog<void>(context: context, builder: (_) => _Review(client, source));
 
 const _changed = Text('Подписка изменилась. Откройте правила заново.');
+
+String _androidSummary(Subscription source) {
+  final selection = source.androidApps;
+  final count = selection.identities.length;
+  return switch (selection.mode) {
+    'except' => 'Напрямую · вне VPN $count',
+    'only' => 'Выбранные · через VPN $count',
+    _ => 'Обход · общий выбор приложений Android',
+  };
+}
 
 class _Review extends StatefulWidget {
   const _Review(this.client, this.source);
@@ -169,6 +218,34 @@ class _ReviewState extends State<_Review> {
   bool saving = false;
   bool retrying = false;
   String? feedback;
+  bool choosingApps = false;
+
+  Future<void> editAndroidApps() async {
+    if (choosingApps || saving || !available || !editable || !client.androidVpn ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    choosingApps = true;
+    final approvedSource = source;
+    final apps = approvedSource.androidApps;
+    try {
+      final saved = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => MobileAppScope.forSubscription(
+            initialMode: apps.mode,
+            initialIdentities: apps.identities,
+            onSave: (mode, ids) =>
+                client.setAndroidSourceApps(approvedSource, mode, ids),
+          ),
+        ),
+      );
+      if (saved == true && mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.pop(context);
+      }
+    } finally {
+      choosingApps = false;
+    }
+  }
 
   Future<void> save(bool enabled) async {
     if (saving ||
@@ -328,9 +405,11 @@ class _ReviewState extends State<_Review> {
     builder: (context, _) {
       final status = _RoutingStatus(client, source);
       final saved = source.approvedRouting;
-      final effective = !client.androidVpn &&
-              saved != null &&
-              source.sourceApps.mode != SourceAppMode.provider
+      final effective = saved == null
+          ? null
+          : client.androidVpn
+          ? (source.androidApps.only ? source.androidApps.effective(saved) : null)
+          : source.sourceApps.mode != SourceAppMode.provider
           ? effectiveSourceRouting(saved, source.sourceApps)
           : null;
       final proposal = status.proposal;
@@ -376,7 +455,12 @@ class _ReviewState extends State<_Review> {
                 const Text(
                   'Правила подписки заменят общий профиль и его прямые исключения только для её серверов. DNS провайдера не импортируется.',
                 ),
-                if (client.androidVpn)
+                if (client.androidVpn && source.androidApps.custom)
+                  const Text(
+                    'Для этой подписки задан свой список приложений. '
+                    'За пределами VPN правила и DNS Velum не действуют.',
+                  )
+                else if (client.androidVpn)
                   const Text('Исключения приложений Android сохранятся.')
                 else if (client.settings['mode'] == 'proxy')
                   const Text(
@@ -385,6 +469,18 @@ class _ReviewState extends State<_Review> {
                 if (saved != null && proposal != null)
                   const Text('Новая версия требует вашего согласия.'),
                 if (saved != null) ...[
+                  if (client.androidVpn)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Приложения для этой подписки'),
+                      subtitle: Text(
+                        editable
+                            ? _androidSummary(source)
+                            : '${_androidSummary(source)}\nОтключите VPN и дождитесь завершения операции.',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: editable && !saving ? editAndroidApps : null,
+                    ),
                   if (effective != null)
                     summary(
                       effective,
@@ -406,8 +502,9 @@ class _ReviewState extends State<_Review> {
                       }
                     },
                   ),
-                  if (!client.androidVpn &&
-                      source.sourceApps.mode != SourceAppMode.provider)
+                  if (client.androidVpn
+                      ? source.androidApps.custom
+                      : source.sourceApps.mode != SourceAppMode.provider)
                     const Text(
                       'При замене правил или возврате к общему профилю локальный выбор приложений сбросится.',
                     ),

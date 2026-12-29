@@ -7,7 +7,9 @@ gradle=("${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-9.3.1-bin/*/gr
 lib=${gradle[0]}
 stdlib=("$lib"/kotlin-stdlib-[0-9]*.jar)
 [[ -f ${stdlib[0]} ]]
-classpath=${stdlib[0]}
+gson=("$lib"/gson-[0-9]*.jar)
+[[ -f ${gson[0]} ]]
+classpath="${stdlib[0]}:${gson[0]}"
 sources=()
 case ${1:-} in
     --android-sdk)
@@ -21,11 +23,20 @@ case ${1:-} in
 esac
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
+# Use Gradle's bundled streaming JSON implementation for the host JVM.
+# Android production uses the SDK's android.util reader and writer only.
+cat > "$out/JsonStreams.kt" <<'EOF'
+package android.util
+typealias JsonReader = com.google.gson.stream.JsonReader
+typealias JsonWriter = com.google.gson.stream.JsonWriter
+typealias JsonToken = com.google.gson.stream.JsonToken
+EOF
+sources+=("$out/JsonStreams.kt")
 java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     -no-stdlib -no-reflect -cp "$classpath" -d "$out" "${sources[@]}" \
-    app/src/main/kotlin/app/velum/{SessionTraffic,Recovery,WireGuardImport,GeoImport,ProfileImport,EndpointPing,ProxyCheck,UpdatePolicy}.kt \
-    app/src/test/kotlin/app/velum/{SessionTraffic,Recovery,NotificationStop,SessionStorage,RejectedSessionRestore,WireGuardImport,GeoImport,ProfileImport,EndpointPing,ProxyCheck,UpdatePolicy}Test.kt
-for test in SessionTraffic Recovery NotificationStop SessionStorage RejectedSessionRestore WireGuardImport GeoImport ProfileImport EndpointPing ProxyCheck UpdatePolicy; do
-    java -cp "$out:${stdlib[0]}" "app.velum.${test}TestKt"
+    app/src/main/kotlin/app/velum/{SessionTraffic,SubscriptionScope,Recovery,WireGuardImport,GeoImport,ProfileImport,EndpointPing,ProxyCheck,UpdatePolicy}.kt \
+    app/src/test/kotlin/app/velum/{SessionTraffic,SubscriptionScope,Recovery,NotificationStop,SessionStorage,RejectedSessionRestore,WireGuardImport,GeoImport,ProfileImport,EndpointPing,ProxyCheck,UpdatePolicy}Test.kt
+for test in SessionTraffic SubscriptionScope Recovery NotificationStop SessionStorage RejectedSessionRestore WireGuardImport GeoImport ProfileImport EndpointPing ProxyCheck UpdatePolicy; do
+    java -cp "$out:${stdlib[0]}:${gson[0]}" "app.velum.${test}TestKt"
     echo "PASS: $test"
 done

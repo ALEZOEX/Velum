@@ -43,6 +43,10 @@ Future<Map<String, dynamic>> _request(
   String method,
   Map<String, dynamic>? body,
 ) async {
+  if (method == 'validateAppScope') {
+    await _apps.invokeMethod<void>('validate', body);
+    return const {'valid': true};
+  }
   final wireGuardConnect =
       method == 'connect' &&
       (body?['uri'] as String?)?.startsWith('wireguard://') == true;

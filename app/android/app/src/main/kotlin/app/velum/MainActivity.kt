@@ -102,6 +102,8 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {
                         result.error("unavailable", null, null)
                     }
+                    "validate" -> if (pending != null) result.error("active", null, null)
+                        else VelumVpnService.validateAppScope(context, call.arguments, result) { pending != null }
                     "save" -> VelumVpnService.saveAppScope(context, call.arguments, result)
                     else -> result.notImplemented()
                 }

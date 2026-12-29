@@ -144,7 +144,11 @@ void main() {
     expect(client.serviceChecks, 1);
     expect(find.text('Управление службой Linux'), findsOneWidget);
     expect(find.text('Служба не установлена'), findsOneWidget);
-    expect(find.text('Установить службу'), findsOneWidget);
+    expect(find.text('Скопировать команду'), findsOneWidget);
+    expect(find.text('Установить через Polkit'), findsOneWidget);
+    await tester.tap(find.text('Проверить службу'));
+    await tester.pumpAndSettle();
+    expect(client.serviceChecks, 2);
     expect(find.text('Закрыть'), findsOneWidget);
     await tester.tap(find.text('Закрыть'));
     await tester.pump();
