@@ -95,8 +95,7 @@ String? _balancer(List groups, Map<String, String> protocols) {
     if (!group.containsKey('strategy')) _unsupported();
     // Reject invalid Auto metadata even if a malformed tag matches it.
     for (final tag in [name, ...selectors]) {
-      if (tag is! String ||
-          tag.contains(RegExp(r'[\x00-\x1f\x7f]')) ||
+      if (tag.contains(RegExp(r'[\x00-\x1f\x7f]')) ||
           tag.runes.any((r) => r >= 0xd800 && r <= 0xdfff)) {
         _unsupported();
       }

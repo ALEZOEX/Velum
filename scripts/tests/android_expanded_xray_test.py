@@ -28,6 +28,21 @@ class ExpandedTests(unittest.TestCase):
         self.enterContext(patch('builtins.print'))
         self.server = SimpleNamespace(steps=[], unexpected=False)
 
+    def test_signed_response_keeps_nodes_and_exercises_scalar_selectors(self):
+        title = 'VelumLab | Авто'
+        source, *nodes = json.loads(self.full[1])
+        payload = lab.signed_body(self.full, title)
+        self.assertTrue(1024 ** 2 < len(payload) < 8 * 1024 ** 2)
+        auto, *profiles = json.loads(payload)
+        self.assertEqual(profiles, nodes)
+        self.assertEqual(auto['outbounds'], source['outbounds'])
+        self.assertEqual(auto['remarks'], title)
+        self.assertEqual(auto['routing']['balancers'], [
+            dict(tag='best', selector='own-,partner-', strategy=dict(type='leastping', settings={}))])
+        self.assertEqual(auto['routing']['rules'], [
+            dict(type='field', balancerTag='best', ruleTag=network, network=[network])
+            for network in ('UDP', 'tcp')])
+
     def test_requires_disposable(self):
         with self.assertRaisesRegex(Failure, 'disposable'):
             lab.run(SimpleNamespace(disposable=False))

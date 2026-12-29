@@ -300,7 +300,13 @@ void main() {
             // A provider can label the two final network rules separately.
             // Neither the group nor the proposed Geo/direct policy may vanish.
             final rows = jsonDecode(json) as List;
-            final rules = rows.first['routing']['rules'] as List;
+            final routing = rows.first['routing'];
+            routing['domainStrategy'] = 'ASIS';
+            final pool = routing['balancers'].single;
+            pool['selector'] = 'member-';
+            pool['strategy'] = {'type': 'leastping', 'settings': {}};
+            final rules = routing['rules'] as List;
+            rules.first['domain'] = 'domain:example.invalid';
             final end = rules.removeLast() as Map<String, dynamic>;
             rules.first['ruleTag'] = 'private-tag';
             for (final transport in ['UDP', 'tcp']) {

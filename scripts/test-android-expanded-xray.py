@@ -169,16 +169,29 @@ class SignedProvider(FULL['Provider']):
             super().send_header(keyword, value)
 
 
+def signed_body(full, title):
+    # A provider may encode selector as a Go StringList. Keep the same
+    # candidate set and independent entries as the ordinary fixture.
+    auto, *rows = json.loads(full[1])
+    auto['remarks'] = title
+    routing = auto['routing']
+    pool, = routing['balancers']
+    pool['selector'] = ','.join(pool['selector'])
+    pool['strategy'] = {'type': 'leastping', 'settings': {}}
+    terminal, = routing['rules']
+    routing['rules'] = [dict(terminal, ruleTag=network, network=[network])
+                        for network in ('UDP', 'tcp')]
+    return json.dumps([auto, *rows], ensure_ascii=False, indent=2).encode()
+
+
 def direct_import(short, full):
     # Only the disposable lab package installed by install_lab is reset.
     UPGRADE['guard'](installed=True)
     require(shell('pm clear app.velum', timeout=45).strip() == b'Success', 'Lab reset failed')
     target = '/velum?sig=lab-fixture&expires=2000000000'
     source = HTTPS['URL'] + target[len('/velum'):]
-    auto, *rows = json.loads(full[1])
     group = 'VelumLab | Авто'
-    auto['remarks'] = group
-    body = json.dumps([auto, *rows], ensure_ascii=False, indent=2).encode()
+    body = signed_body(full, group)
     require(1024 ** 2 < len(body) < 8 * 1024 ** 2, 'Expected a large JSON response')
     # Reinstall the local CA after clearing the previous import.
     with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[(200, body, None)]) as server:
@@ -204,7 +217,7 @@ def run(args):
         exercise(server, short, full, reordered)
     print('PASS compact SNI aliases, reversed Xray refresh and restart retained South192 and Auto, VPN off', flush=True)
     direct_import(short, full)
-    print('PASS signed URL without profile-title, one fetch, 193 ordered profiles and named Auto',
+    print('PASS signed URL without profile-title, one fetch, 193 ordered profiles and named Auto with string selectors',
           flush=True)
 
 
