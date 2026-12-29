@@ -113,13 +113,17 @@ def approve(name):
     ui('Подключить VPN', name)
 
 
-def picker(mode):
-    open_review(GAME)
+def check_summary(mode):
     row = reveal(APPS)
     summary = {INHERIT: 'Обход · общий выбор приложений Android',
                DIRECT: 'Напрямую · вне VPN 1', ONLY: 'Выбранные · через VPN 1'}[mode]
     require(summary in SUB['label_lines'](row), 'Unexpected saved subscription mode')
-    tap(row)
+    return row
+
+
+def picker(mode):
+    open_review(GAME)
+    tap(check_summary(mode))
     ui('Приложения подписки')
     SCOPE['control'](mode)
 
@@ -148,11 +152,9 @@ def save(previous, mode, uid):
     ui(GAME, 'Подключить VPN')
 
 
-def verify_control(server, stream, uid):
-    # Keep the first source's exclusion committed across this connection.
-    choose(GAME, CONTROL)
+def verify_inherited(server, stream, uid, name):
     before = len(server.hits)
-    with MODES['connected'](uid, CONTROL):
+    with MODES['connected'](uid, name):
         controls = []
         for address in SCOPE['BOTH']:
             server.nonce = secrets.token_hex(16).encode()
@@ -162,16 +164,35 @@ def verify_control(server, stream, uid):
                 server.nonce = secrets.token_hex(16).encode()
                 SCOPE['probe'].check(server.nonce.decode(), 'allow', expected_uid=uid)
                 shell(MODES['START'], timeout=45)
-                LAB['active'](CONTROL)
-    require(not SCOPE['boundary'](stream, controls=controls), 'Direct SYN on unrelated subscription')
+                LAB['active'](name)
+    require(not SCOPE['boundary'](stream, controls=controls), 'Direct SYN in inherited mode')
     require(server.hits[before:] == [vpn.IPV4, *SCOPE['BOTH'], vpn.IPV6],
-            'Unexpected traffic after unrelated subscription disconnect')
+            'Unexpected traffic after inherited mode disconnect')
+
+
+def verify_control(server, stream, uid):
+    choose(GAME, CONTROL)
+    # The shared restart helper always expects GAME. Check the home screen
+    # and the selected subscription's review before opening any server list.
+    APP['check_guest'](uid)
+    shell('am force-stop app.velum')
+    require(not shell('pidof app.velum || true').strip(), 'Velum did not stop')
+    shell(MODES['START'], timeout=45)
+    ui(CONTROL, 'Подключить VPN', unique=True, timeout=90)
+    APP['check_guest'](uid)
+    open_review(CONTROL)
+    ui('control', 'Выбрана одобренная вами версия', RULES, unique=True)
+    check_summary(INHERIT)
+    tap(ui('Закрыть', unique=True))
+    tap(ui('VPN', 'Настройки', unique=True))
+    ui(CONTROL, 'Подключить VPN', unique=True)
+    verify_inherited(server, stream, uid, CONTROL)
     choose(CONTROL, GAME)
     MODES['restart'](uid)
     print('PASS second subscription still tunnels the same UID over IPv4+IPv6', flush=True)
 
 
-def exercise(server, stream, uid, strict):
+def exercise(server, stream, uid, strict, *, transfer=False):
     def session(phase, expected_uid):
         if phase == 'initial':
             return APP['session'](phase, expected_uid)
@@ -184,12 +205,19 @@ def exercise(server, stream, uid, strict):
     SCOPE['exercise'](server, stream, uid, session=session, require_ipv6_direct=strict)
     save(INHERIT, DIRECT, uid)
     verify_control(server, stream, uid)
+    if transfer:
+        MODES['verify_delivery'](server, stream, uid, app_direct=True)
     offset = len(server.hits)
     save(DIRECT, ONLY, uid)
     MODES['only_selected'](server, stream, uid, strict)
+    if transfer:
+        require(server.hits[offset:] == SCOPE['BOTH'] * 2, 'Late SOCKS traffic before delivery')
+        MODES['verify_delivery'](server, stream, uid, app_direct=False)
     save(ONLY, INHERIT, uid)
+    expected = SCOPE['BOTH'] * (4 if transfer else 2) + [vpn.IPV4, *SCOPE['BOTH'], vpn.IPV6]
+    verify_inherited(server, stream, uid, GAME)
     require(not SCOPE['boundary'](stream), 'Late direct traffic during cleanup')
-    require(server.hits[offset:] == SCOPE['BOTH'] * 2, 'Late SOCKS traffic during cleanup')
+    require(server.hits[offset:] == expected, 'Late SOCKS traffic during cleanup')
 
 
 def run(args):
@@ -208,7 +236,7 @@ def run(args):
         SIGNED_VPN.UPGRADE['guard'](installed=True)
         uid = APP['install_probe'](probe)
         APP['check_guest'](uid)
-        exercise(server, stream, uid, args.require_ipv6_direct)
+        exercise(server, stream, uid, args.require_ipv6_direct, transfer=args.direct_transfer)
     print(f'PASS signed versionCode={code} subscription app modes, disconnected', flush=True)
 
 

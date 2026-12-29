@@ -36,6 +36,9 @@ class SignedSubscriptionApps(unittest.TestCase):
         self.enterContext(patch.object(lab['vpn'], 'http', e.http))
         e.http.side_effect = lambda ip, nonce: self.server.hits.append(ip)
         e.probe.side_effect = self.probe
+        e.shell.return_value = b''
+        e.reveal.return_value = {'content-desc': lab['APPS'] + '\nОбход · общий выбор приложений Android'}
+        self.enterContext(patch.dict(lab['run'].__globals__, reveal=e.reveal))
         e.boundary.return_value = set()
         e.connected.return_value = nullcontext()
         e.initial.return_value = nullcontext()
@@ -106,6 +109,33 @@ class SignedSubscriptionApps(unittest.TestCase):
         self.e.restart.assert_called_once_with(UID)
         self.assertEqual(self.e.picker.call_args_list, [call(INHERIT), call(DIRECT)])
 
+    def test_control_cold_start_checks_saved_source_before_connection(self):
+        with patch.dict(lab['run'].__globals__, choose=self.e.choose):
+            lab['verify_control'](self.server, None, UID)
+        self.e.assert_has_calls([
+            call.shell('am force-stop app.velum'),
+            call.shell('pidof app.velum || true'),
+            call.shell(lab['MODES']['START'], timeout=45),
+            call.ui(CONTROL, 'Подключить VPN', unique=True, timeout=90),
+        ])
+        self.e.ui.assert_any_call('control', 'Выбрана одобренная вами версия', lab['RULES'], unique=True)
+        self.e.reveal.assert_called_with(lab['APPS'])
+
+    def test_control_rejects_leaked_selection_before_connecting(self):
+        self.e.reveal.return_value = {'content-desc': lab['APPS'] + '\nНапрямую · вне VPN 1'}
+        with patch.dict(lab['run'].__globals__, choose=self.e.choose):
+            with self.assertRaisesRegex(Failure, 'Unexpected saved'):
+                lab['verify_control'](self.server, None, UID)
+        self.e.connected.assert_not_called()
+
+    def test_reset_rejects_shell_bypass(self):
+        self.e.boundary.side_effect = [set(), {(4, 30221)}]
+        self.e.only.side_effect = lambda *args: self.server.hits.extend(lab['SCOPE']['BOTH'] * 2)
+        with patch.dict(lab['run'].__globals__, choose=self.e.choose, save=self.e.save):
+            with self.assertRaisesRegex(Failure, 'Direct SYN'):
+                lab['exercise'](self.server, None, UID, True)
+        self.e.connected.assert_called_with(UID, GAME)
+
     def test_control_rejects_direct_traffic(self):
         self.e.boundary.return_value = {(4, 30221)}
         with patch.dict(lab['run'].__globals__, choose=self.e.choose):
@@ -121,6 +151,24 @@ class SignedSubscriptionApps(unittest.TestCase):
         with patch.dict(lab['run'].__globals__, choose=self.e.choose):
             with self.assertRaisesRegex(Failure, 'Unexpected traffic'):
                 lab['verify_control'](self.server, None, UID)
+
+    def test_both_direct_delivery_checks_are_in_addition_to_the_negative_control(self):
+        events = []
+        both = lab['SCOPE']['BOTH']
+
+        def verify(server, stream, uid, *, app_direct):
+            events.append(('positive', app_direct))
+            server.hits.extend(both * 2)
+
+        def offline(server, stream, uid, strict):
+            events.append(('offline', strict))
+            server.hits.extend(both * 2)
+
+        self.e.only.side_effect = offline
+        with patch.dict(lab['MODES'], verify_delivery=verify), \
+                patch.dict(lab['run'].__globals__, choose=self.e.choose, save=self.e.save):
+            lab['exercise'](self.server, None, UID, True, transfer=True)
+        self.assertEqual(events, [('positive', True), ('offline', True), ('positive', False)])
 
     def test_control_and_only_are_bracketed_by_approved_source_modes(self):
         def drive(server, stream, uid, *, session, require_ipv6_direct):
@@ -138,6 +186,8 @@ class SignedSubscriptionApps(unittest.TestCase):
             call(INHERIT, DIRECT, UID), call(DIRECT, INHERIT, UID),
             call(INHERIT, DIRECT, UID), call(DIRECT, ONLY, UID), call(ONLY, INHERIT, UID)])
         self.e.only.assert_called_once_with(self.server, None, UID, True)
+        self.assertEqual(self.e.connected.call_args_list[-2:], [call(UID, CONTROL), call(UID, GAME)])
+        self.assertEqual(self.e.active.call_args_list, [call(CONTROL), call(GAME)])
         events = [entry[0] for entry in self.e.mock_calls if entry[0] in ('choose', 'save', 'only')]
         self.assertEqual(events, ['save', 'save', 'save', 'choose', 'choose', 'save', 'only', 'save'])
 

@@ -206,7 +206,7 @@ if [[ "$SCENARIO" == signed-* ]]; then
         signed-app-modes|signed-subscription-apps)
             scope_capture
             python3 -uIB "scripts/test-android-$SCENARIO.py" --disposable --official --hosted "${args[@]}" \
-                --scope-apk "$LAB/scope-lab.apk" --pcap "$pcap"
+                --scope-apk "$LAB/scope-lab.apk" --pcap "$pcap" --direct-transfer
             ;;
         signed-upgrade)
             python3 -uIB scripts/test-android-signed-refresh.py --disposable --migration --official "${args[@]}"

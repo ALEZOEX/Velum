@@ -69,6 +69,57 @@ class AppModesTest(unittest.TestCase):
             return b'uid=2000 v4=NO_CONNECT:20123 v6=NO_CONNECT:20456'
         return b''
 
+    def delivery(self, app_direct, *, wrong_peer=False):
+        hits = []
+        both = lab['SCOPE']['BOTH']
+
+        def direct_peers(answer):
+            self.direct = answer
+            return nullcontext(hits)
+
+        def receive(address, answer):
+            peer = self.server.hits if answer == self.server.nonce else hits
+            if peer is hits:
+                self.assertEqual(self.direct, answer)
+                if wrong_peer:
+                    peer = self.server.hits
+            peer.append(address)
+
+        def app(answer, expect, *, expected_uid):
+            self.assertEqual((expect, expected_uid), ('allow', UID))
+            for target in both:
+                receive(target, answer.encode())
+            return 20123, 20456
+
+        self.e.probe.side_effect = app
+        with patch.dict(lab['verify_delivery'].__globals__, direct_peers=direct_peers), \
+                patch.object(lab['vpn'], 'http', side_effect=receive):
+            lab['verify_delivery'](self.server, None, UID, app_direct=app_direct)
+        controls = self.e.boundary.call_args.kwargs['controls']
+        self.assertEqual(len(set((*controls, self.direct))), 3)
+        self.assertEqual((hits, self.server.hits), (both, both * 2))
+        self.assertEqual(self.e.probe.call_count, 1 if app_direct else 2)
+
+    def test_delivery_matches_app_sockets_and_distinct_receivers(self):
+        self.delivery(True)
+
+    def test_delivery_checks_direct_shell_with_app_as_control(self):
+        self.delivery(False)
+
+    def test_delivery_rejects_correct_syn_with_wrong_receiver(self):
+        with self.assertRaisesRegex(Failure, 'Wrong direct or proxy receiver'):
+            self.delivery(True, wrong_peer=True)
+
+    def test_delivery_rejects_missing_ipv6(self):
+        self.e.boundary.return_value = {(4, 20123)}
+        with self.assertRaisesRegex(Failure, 'one direct TCP connection per family'):
+            self.delivery(False)
+
+    def test_delivery_rejects_unrelated_app_socket(self):
+        self.e.boundary.return_value = {(4, 12345), (6, 20456)}
+        with self.assertRaisesRegex(Failure, 'Wrong direct app sockets'):
+            self.delivery(True)
+
     def test_only_requires_fresh_control_replies_and_matching_ports(self):
         lab['only_selected'](self.server, None, UID, True)
         start, end = self.e.boundary.call_args.kwargs['controls']
