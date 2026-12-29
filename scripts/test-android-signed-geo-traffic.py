@@ -17,6 +17,7 @@ For adjacent published previews in the hosted CI lab, supply --official
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import re
 import runpy
 import secrets
 import socketserver
@@ -86,13 +87,18 @@ def http(snapshot, address, host, marker=None, *, preflight=False):
     data = (f'GET /{secrets.token_hex(16)} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n').encode()
     keys = {('TCP', address, PORT), ('TCP', host, PORT)}
 
+    mode = 'before VPN' if preflight else 'direct' if marker is not None else 'proxy'
+
     def probe():
         raw = ROUTES['exchange']('PREFLIGHT' if preflight else 'TCP', address, PORT, data)
-        require(raw == b'DATA\n' + (marker or b'') + data, f'Wrong TCP witness for {host}')
+        if raw != b'DATA\n' + (marker or b'') + data:
+            # Never include arbitrary reply bytes in the CI log.
+            outcome = {b'UNREACHABLE\n': 'unreachable', b'EOF\n': 'EOF',
+                       b'RESET\n': 'reset'}.get(raw, 'wrong payload')
+            raise LAB['Failure'](f'Wrong TCP witness for {host} ({mode}): {outcome}')
 
     # A direct response needs both the sink's secret prefix and zero SOCKS hits.
     ROUTES['witness'](snapshot, keys, marker is not None, probe)
-    mode = 'before VPN' if preflight else 'direct' if marker is not None else 'proxy'
     print('PASS TCP', address, host, mode, flush=True)
 
 
@@ -177,6 +183,16 @@ def guest_probe(ndk):
             shell(f'rm -f {path} && test ! -e {path}')
 
 
+def guest_default_ready():
+    links = PREP['guest_links']()  # Also rejects any VPN before installation.
+    if not {'WIFI', 'MOBILE'}.intersection(links):
+        return False
+    # A connected local-only network need not carry the guest's default route.
+    defaults = re.findall(rb'(?m)^[ \t]*Active default network: (\d+)[ \t\r]*$',
+                          shell('dumpsys connectivity'))
+    return len(defaults) == 1 and defaults[0].decode() in (links.get('WIFI'), links.get('MOBILE'))
+
+
 def run(args):
     require(args.disposable, 'Requires --disposable')
     hosted = getattr(args, 'hosted', False)
@@ -191,6 +207,9 @@ def run(args):
         PEER['DOMAINS'][name] = (RU, '2001:db8::17')
         PEER['TARGETS'].add(name)
     with direct_sink() as marker, PEER['route_peer']() as snapshot, guest_probe(args.ndk):
+        if hosted:
+            # sys.boot_completed can precede connectivity on a fresh AVD.
+            PREP['LOCK']['wait_until'](guest_default_ready, 60, 'Missing default guest network before TCP')
         http(snapshot, RU, RU, marker, preflight=True)
         UPGRADE['install'](apk, code, replace=False)
         import_geo(bundle, profile)
@@ -213,7 +232,7 @@ if __name__ == '__main__':
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], ROUTES['LAB']['Failure'],
-            PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure']) as error:
+            PREP['LAB']['Failure'], PREP['PEER']['Failure'], PREP['PEER']['LAB']['Failure']) as error:
         parser.exit(1, f'FAIL {error}\n')
     except (OSError, EOFError, ValueError, TypeError, KeyError, RuntimeError,
             subprocess.SubprocessError, zipfile.BadZipFile, zlib.error) as error:
