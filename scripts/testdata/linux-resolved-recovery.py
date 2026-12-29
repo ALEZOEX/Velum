@@ -439,9 +439,13 @@ def no_physical_dns(vm, baseline, phase):
     return outgoing
 
 
-def lookup(vm, split, expected, *, blocked=None, kinds=(1, 28)):
+def lookup(vm, split, expected, *, blocked=None, kinds=(1, 28), private_nonces=None):
     for kind in kinds:
-        query = question(secrets.token_hex(16).encode(), split, kind)
+        nonce = secrets.token_hex(16).encode()
+        query = question(nonce, split, kind)
+        if private_nonces is not None:
+            assert split and expected is None and nonce not in private_nonces
+            private_nonces.add(nonce)
         request = secrets.token_bytes(2) + b'\x01\0\0\1' + bytes(6) + query
         before = counts(vm)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -482,12 +486,36 @@ def probe_unguarded_split(vm, link, uid):
         raise RuntimeError(f'No verified WireGuard answer without guard for ~{CORP} ({", ".join(failed)})')
 
 
-def split_matrix(vm, lab, profile, api, ready, isolate_time):
+def containment_tables(vm, connected):
+    tables = json.loads(vm.run('nft', '-jan', 'list', 'tables'))['nftables']
+    names = [row['table'] for row in tables if 'table' in row and row['table']['name'].startswith('velum_')]
+    if connected:
+        assert len(names) == 1 and names[0]['family'] == 'inet', names
+        assert re.fullmatch('velum_dns_[0-9a-f]{32}', names[0]['name']), names
+    else:
+        assert not names, names
+    return vm.run('nft', '-jan', 'list', 'table', 'inet', 'other_vpn')
+
+
+def check_private_receipts(nonces):
+    # Check again after disconnect and the physical controls. A delayed
+    # retry must fail the test even if it changes the DNS record type.
+    for line in RECEIPTS.read_text().splitlines():
+        host, question_hex = line.split()
+        assert bytes.fromhex(question_hex)[1:33] not in nonces, f'Private DNS reached {host}'
+
+
+def split_matrix(vm, lab, profile, api, ready, isolate_time, *, containment=False):
     # test_resolved has already required a disposable guest with only lo.
     # Refuse any additional interfaces before touching per-link DNS.
     link = lab.UPLINK
     passed, leaks, failed = [], [], []
     direct = 0
+    if containment:
+        assert {name for _, name in socket.if_nameindex()} == {'lo', link}
+        private_nonces = set()
+        foreign = containment_tables(vm, False)
+        routes = foreign_routes(vm, install=True)
     for family, server in (('ipv4', '198.18.0.3'), ('ipv6', SPLIT)):
         for mode, domain in (('route-only', '~' + CORP), ('search', CORP)):
             case = family + '-' + mode
@@ -504,11 +532,18 @@ def split_matrix(vm, lab, profile, api, ready, isolate_time):
             if isolate_time:
                 assert vm.run('systemctl', 'is-active', CLOCK, check=False) == 'inactive'
             check_links(vm, link, True, server=server, domain=domain)
+            if containment:
+                assert containment_tables(vm, True) == foreign
             # Exercise only the local stub. A and AAAA select record types,
             # while the configured physical resolver determines transport.
             for split in (False, True):
                 for kind, record in ((1, 'A'), (28, 'AAAA')):
                     label = f"{case}/{'split' if split else 'default'}/{record}"
+                    if containment and split:
+                        # No consent to forward the private suffix. A stub
+                        # failure is allowed only here, never in the answer probe.
+                        lookup(vm, True, None, blocked='stub_root', kinds=(kind,), private_nonces=private_nonces)
+                        continue
                     before = counts(vm)['wire']
                     try:
                         lookup(vm, split, WG, kinds=(kind,))
@@ -518,9 +553,14 @@ def split_matrix(vm, lab, profile, api, ready, isolate_time):
                     assert after >= before
                     if after > before:
                         leaks.append(label)
+            if containment:
+                assert containment_tables(vm, True) == foreign
             assert api('disconnect', {})['state'] == 'disconnected'
             vm.wait(lambda: not vm.TUN.exists() and ready())
             check_links(vm, link, False, server=server, domain=domain)
+            if containment:
+                assert containment_tables(vm, False) == foreign
+                assert foreign_routes(vm) == routes
             assert vm.snapshot() == baseline
             delta = counts(vm)['wire'] - wire
             assert delta >= 0
@@ -530,7 +570,15 @@ def split_matrix(vm, lab, profile, api, ready, isolate_time):
                 leaks.append(case + '/cycle')
             lookup(vm, False, GLOBAL)
             lookup(vm, True, server)
+            if containment:
+                check_private_receipts(private_nonces)
             passed.append(case)
+    if containment:
+        assert len(private_nonces) == 8
+        if leaks or failed:
+            raise RuntimeError(f'DNS containment failed, physical egress {leaks}, missing WireGuard answers {failed}')
+        return dict(mode='dns-containment-matrix', passed=passed, xray=True, isolatedGuestTime=isolate_time,
+                    directDNS=direct)
     if leaks:
         raise RuntimeError(f'Physical DNS egress without guard: {leaks}, unverified answers: {failed}')
     if failed:
@@ -1050,6 +1098,8 @@ def test_resolved(vm, bundle):
 
     with contextlib.ExitStack() as stack:
         profile = lab.wg_peer(bundle / 'bin/sing-box', stack, vm.wait)
+        if (ROOT / 'dns-containment-matrix').is_file():
+            return split_matrix(vm, lab, profile, api, ready, isolate_time, containment=True)
         if (ROOT / 'probe-unguarded-matrix').is_file():
             return split_matrix(vm, lab, profile, api, ready, isolate_time)
         physical()

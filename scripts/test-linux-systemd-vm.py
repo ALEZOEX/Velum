@@ -310,7 +310,7 @@ def read_result(log, mode, xray, isolate_time=False, upgrade_sha256=None, udp_se
     if (result.get('success') is not True or result.get('mode') != mode
             or udp_series and (mode != 'gui-package' or not valid_udp_series(result.get('udpSeries')))
             or result.get('xray') is not xray
-            or mode in ('resolved-package', 'unguarded-split', 'unguarded-matrix', 'split-recovery')
+            or mode in ('resolved-package', 'unguarded-split', 'unguarded-matrix', 'dns-containment-matrix', 'split-recovery')
             and result.get('isolatedGuestTime') is not isolate_time
             or mode in ('network-manager', 'network-manager-dhcp') and (
                 result.get('passed') != (DHCP_SCENARIOS if mode == 'network-manager-dhcp' else NM_SCENARIOS)
@@ -338,7 +338,7 @@ def read_result(log, mode, xray, isolate_time=False, upgrade_sha256=None, udp_se
                 or result.get('agent') != 'text' or result.get('action') != 'app.velum.service.control'
                 or result.get('deniedExit') != 127 or result.get('invalidTokenStatus') != 401)
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
-            or mode == 'unguarded-matrix' and (
+            or mode in ('unguarded-matrix', 'dns-containment-matrix') and (
                 result.get('passed') != SPLIT_MATRIX_SCENARIOS
                 or type(result.get('directDNS')) is not int or result['directDNS'] != 0)
             or mode == 'unguarded-split' and result.get('passed') != SPLIT_PROBE_SCENARIOS
@@ -378,6 +378,8 @@ def main():
                        help='Diagnose physical split DNS without the guard, requires --resolved-debs')
     split.add_argument('--probe-unguarded-matrix', action='store_true',
                        help='Test IPv4/IPv6 search and route-only DNS without guard, requires --resolved-debs')
+    split.add_argument('--dns-containment-matrix', action='store_true',
+                       help='Require WireGuard default DNS and unavailable private zones in TUN, requires --resolved-debs')
     split.add_argument('--split-recovery', action='store_true',
                        help='Test a matching TUN split domain under the guard, requires --resolved-debs')
     parser.add_argument('--isolate-guest-time', action='store_true',
@@ -409,8 +411,8 @@ def main():
         parser.error('--guard-reboot requires --guard-package and excludes --resolved-debs')
     if args.resolved_debs and not args.guard_package:
         parser.error('--resolved-debs requires --guard-package and --nft-debs')
-    if (args.probe_unguarded_split or args.probe_unguarded_matrix or args.split_recovery
-            or args.isolate_guest_time) and not args.resolved_debs:
+    if (args.probe_unguarded_split or args.probe_unguarded_matrix or args.dns_containment_matrix
+            or args.split_recovery or args.isolate_guest_time) and not args.resolved_debs:
         parser.error('DNS diagnostics require --resolved-debs')
 
     if args.network_manager_debs and (not args.resolved_debs or args.isolate_guest_time):
@@ -487,6 +489,8 @@ def main():
                     (seed / 'nm-failover').touch()
             if args.probe_unguarded_split:
                 (seed / 'probe-unguarded-split').touch()
+            if args.dns_containment_matrix:
+                (seed / 'dns-containment-matrix').touch()
             if args.probe_unguarded_matrix:
                 (seed / 'probe-unguarded-matrix').touch()
             if args.split_recovery:
@@ -549,6 +553,8 @@ runcmd:
         expected = 'polkit-update' if args.polkit_update else 'polkit-package'
     if args.resolved_debs:
         expected = 'unguarded-split' if args.probe_unguarded_split else 'resolved-package'
+        if args.dns_containment_matrix:
+            expected = 'dns-containment-matrix'
         if args.probe_unguarded_matrix:
             expected = 'unguarded-matrix'
         if args.split_recovery:

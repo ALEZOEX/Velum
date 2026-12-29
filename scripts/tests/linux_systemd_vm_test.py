@@ -390,7 +390,8 @@ class RecoveryVMTest(unittest.TestCase):
         def fake_process(command, **options):
             if command[0] == 'genisoimage':
                 seed = Path(command[-1])
-                for name in ('probe-unguarded-split', 'probe-unguarded-matrix', 'split-recovery'):
+                for name in ('probe-unguarded-split', 'probe-unguarded-matrix', 'dns-containment-matrix',
+                             'split-recovery'):
                     self.assertEqual((seed / name).is_file(), flag == '--' + name)
                 self.assertEqual((seed / 'isolate-guest-time').is_file(), not managed)
                 self.assertEqual((seed / 'nm-debs/network-manager.deb').is_file(), managed)
@@ -478,7 +479,7 @@ class RecoveryVMTest(unittest.TestCase):
         base = ['wrapper', '--image', 'image', '--guard-package', 'bundle', '--log', 'log',
                 '--nft-debs', 'nft', '--network-manager-debs', 'nm']
         for flag in (None, '--isolate-guest-time', '--split-recovery', '--probe-unguarded-split',
-                     '--probe-unguarded-matrix'):
+                     '--probe-unguarded-matrix', '--dns-containment-matrix'):
             extra = ['--resolved-debs', 'resolved', flag] if flag else []
             with (self.subTest(flag=flag), patch('sys.argv', base + extra), patch('os.geteuid', return_value=1000),
                   redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
@@ -505,6 +506,17 @@ class RecoveryVMTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, message) as caught:
                 self.read(self.log, 'unguarded-matrix', True, True)
             self.assertNotIn('guest details', str(caught.exception))
+
+    def test_dns_containment_requires_separate_proof(self):
+        mode = 'dns-containment-matrix'
+        proof = dict(success=True, mode=mode, xray=True, directDNS=0,
+                     passed=wrapper['SPLIT_MATRIX_SCENARIOS'], isolatedGuestTime=True)
+        self.run_diagnostic('--' + mode, proof)
+        for update in (dict(mode='unguarded-matrix'), dict(passed=proof['passed'][:-1]),
+                       dict(directDNS=1), dict(directDNS=False), dict(isolatedGuestTime=False)):
+            with self.subTest(update=update), self.assertRaises(SystemExit):
+                self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **update}) + '\nGUEST_EXIT:0\n')
+                self.read(self.log, mode, True, True)
 
     def test_split_recovery_requires_all_stages_and_original_resolver_evidence(self):
         proof = dict(success=True, mode='split-recovery', xray=True, passed=wrapper['SPLIT_RECOVERY_SCENARIOS'],
@@ -1110,6 +1122,90 @@ class ResolvedWireTest(unittest.TestCase):
                 self.assertEqual([c.args[-1] for c in vm.run.call_args_list if c.args[0] == 'resolvectl'],
                                  [value for host in ('198.18.0.3', 'fd00:18::2')
                                   for prefix in ('~', '') for value in (host, prefix + resolved['CORP'])])
+
+    def test_containment_table_lifetime(self):
+        check = resolved['containment_tables']
+        name = 'velum_dns_' + 'a2' * 16
+        vm = Mock()
+        for names, connected, ok in [([], False, True), ([name], True, True), ([name], False, False),
+                                     ([], True, False), ([name[:-1]], True, False), ([name, 'velum_guard'], True, False)]:
+            tables = [dict(table=dict(family='inet', name=n)) for n in ['other_vpn', *names]]
+            vm.run.side_effect = [json.dumps(dict(nftables=tables)), 'foreign']
+            if ok:
+                self.assertEqual(check(vm, connected), 'foreign')
+            else:
+                with self.assertRaises(AssertionError):
+                    check(vm, connected)
+
+    def test_containment_matrix_replays_each_question_and_rejects_leaks(self):
+        matrix = resolved['split_matrix']
+        vm, lab = Mock(), Mock(UPLINK='f2uplink')
+
+        def connect(*args):
+            nonlocal active
+            active = True
+
+        def disconnect(*args):
+            nonlocal active
+            active = False
+            if fault == 'disconnect':
+                counters['wire'] += 1
+            if fault == 'late':
+                records.append(resolved['WG'] + ' ' + queries[-1].hex())
+            return dict(state='disconnected')
+
+        def run(*args):
+            nonlocal server
+            if args[:2] == ('resolvectl', 'dns'):
+                server = args[-1]
+
+        def receive(size):
+            request = sock.send.call_args.args[0]
+            query = request[12:]
+            queries.append(query)
+            split = b'corp' in query
+            counters['stub_root'] += 1
+            if active and split and fault != 'private-answer':
+                if fault == 'private-receipt':
+                    records.append(resolved['WG'] + ' ' + query.hex())
+                raise TimeoutError()
+            if active and fault == 'missing':
+                raise TimeoutError()
+            host = resolved['WG'] if active else server if split else resolved['GLOBAL']
+            counters['tunnel' if active else 'wire'] += 1
+            return resolved['dns_reply'](request, host, records.append)
+
+        lab.connect.side_effect = connect
+        vm.run.side_effect = run
+        receipts = SimpleNamespace(read_text=lambda: '\n'.join(records))
+        for fault in ('disconnect', 'late', 'private-answer', 'private-receipt', 'missing', 'routes', 'foreign', None):
+            active, server = False, None
+            counters = dict(stub_root=0, wire=0, tunnel=0)
+            queries, records = [], []
+            routes = Mock(side_effect=['original', 'changed']) if fault == 'routes' else Mock()
+            tables = Mock(side_effect=['original', 'changed']) if fault == 'foreign' else Mock()
+            with (self.subTest(fault=fault), redirect_stdout(io.StringIO()), patch('socket.socket') as create,
+                  patch('socket.if_nameindex', return_value=[(1, 'lo'), (2, lab.UPLINK)]),
+                  patch.dict(matrix.__globals__, check_links=Mock(), containment_tables=tables, foreign_routes=routes,
+                             RECEIPTS=receipts, counts=lambda vm: counters.copy())):
+                sock = create.return_value.__enter__.return_value
+                sock.recv.side_effect = receive
+                execute = partial(matrix, vm, lab, None, disconnect, None, False, containment=True)
+                if fault:
+                    with self.assertRaises(RuntimeError if fault in ('disconnect', 'missing') else AssertionError):
+                        execute()
+                    continue
+                proof = execute()
+                self.assertEqual(proof['mode'], 'dns-containment-matrix')
+                self.assertEqual(proof['passed'], wrapper['SPLIT_MATRIX_SCENARIOS'])
+                self.assertEqual(proof['directDNS'], 0)
+                self.assertEqual(counters, dict(stub_root=48, wire=32, tunnel=8))
+                self.assertEqual(len({query[1:33] for query in queries}), 48)
+                self.assertEqual(queries, [resolved['question'](q[1:33], split, kind)
+                                           for q, (split, kind) in zip(queries, [(False, 1), (False, 28),
+                                                                                (True, 1), (True, 28)] * 12)])
+                self.assertEqual(tables.call_args_list, [call(vm, False)] +
+                                 [call(vm, True), call(vm, True), call(vm, False)] * 4)
 
     def test_unguarded_probe_reports_both_physical_record_types(self):
         probe = resolved['probe_unguarded_split']
