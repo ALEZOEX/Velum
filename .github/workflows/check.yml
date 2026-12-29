@@ -156,8 +156,11 @@ jobs:
         if: steps.geo-cache.outputs.cache-hit != 'true'
         working-directory: daemon
         env:
-          SOURCE_REV: ${{ fromJSON(steps.geo-files.outputs.plan).revision }}
+          # GitHub can expand env even after a previous test failed and
+          # the manifest step was skipped. Preserve the original failure.
+          SOURCE_REV: ${{ fromJSON(steps.geo-files.outputs.plan || '{}').revision }}
         run: |
+          [[ "$SOURCE_REV" =~ ^[0-9a-f]{40}$ ]]
           snapshot="$GITHUB_WORKSPACE/.velum-geo-source"
           test "$(git -C "$snapshot" rev-parse HEAD)" = "$SOURCE_REV"
           go run ./internal/geofixture --from-snapshot "$snapshot" --games "$RUNNER_TEMP/velum-geo"
