@@ -1,5 +1,7 @@
 """Offline desktop persistence samples for the Linux lab feed."""
 import hashlib
+import io
+from types import SimpleNamespace
 import json
 from pathlib import Path
 import runpy
@@ -46,6 +48,43 @@ class LinuxDesktopSubscriptionTest(unittest.TestCase):
     def matches(self, approved=False):
         self.path.write_text(json.dumps(self.state), encoding='utf-8')
         return LAB['matches'](self.path, URL, approved=approved)
+
+    def test_original_json(self):
+        for traffic in (False, True):
+            lab = runpy.run_path(str(Path(__file__).parents[1] / 'testdata/linux-desktop-https.py'))
+            feed = LAB['responses']() if traffic else None
+            url, live = lab['LAB']['original_json'](lab, feed)
+            self.assertEqual(live is not None, traffic)
+            steps = list(live if traffic else lab['LAB']['responses']())
+            server = SimpleNamespace(steps=steps, agent='lab', unexpected=False)
+            handler = lab['PROVIDER']['FULL']['AutomaticProvider']
+            request = handler.__new__(handler)
+            request.server = server
+            request.headers = {'User-Agent': 'lab', 'Host': '10.0.2.2:19443'}
+            request.request_version = 'HTTP/1.1'
+            request.requestline = 'GET'
+            request.command = 'GET'
+            request.wfile = io.BytesIO()
+            request.path = '/velum?token=lab%2Btest%3D&sig=synthetic'
+            self.assertEqual(url, 'https://10.0.2.2:19443' + request.path)
+            request.do_GET()
+            headers, body = request.wfile.getvalue().split(b'\r\n\r\n', 1)
+            self.assertNotIn(b'profile-title', headers.lower())
+            self.assertEqual(body, LAB['responses']()[1][1])
+            self.assertFalse(server.unexpected)
+            self.assertEqual(steps, [])
+            request.path = LAB['ORIGINAL_TARGET']
+            request.do_GET()
+            self.assertTrue(server.unexpected)
+            server.steps = list(LAB['responses']())
+            server.unexpected = False
+            request.path = LAB['ORIGINAL_TARGET'] + '&format=xray'
+            request.do_GET()
+            self.assertTrue(server.unexpected)
+            self.assertEqual(len(server.steps), 2)
+            self.sub.update(url=url, title='10.0.2.2')
+            self.path.write_text(json.dumps(self.state))
+            self.assertTrue(LAB['matches'](self.path, url))
 
     def test_review(self):
         self.assertTrue(self.matches())
