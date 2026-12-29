@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'subscription_agent.dart';
+import 'subscription_format_picker.dart';
 import 'subscription_privacy.dart';
 import 'subscription_review.dart';
 
@@ -439,33 +440,16 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                       : 'Заполняйте только по инструкции провайдера.',
                   style: theme.textTheme.bodySmall,
                 ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    for (final (mode, label) in [
-                      if (widget.existing) (null, 'Автоматически'),
-                      (false, 'Только исходная ссылка'),
-                      (true, 'Полный список Xray'),
-                    ])
-                      ChoiceChip(
-                        label: Text(label),
-                        materialTapTargetSize: MaterialTapTargetSize.padded,
-                        visualDensity: VisualDensity.standard,
-                        selected: _fullXray == mode,
-                        onSelected: _saving
-                            ? null
-                            : (select) {
-                                if (select) {
-                                  _edit(
-                                    _agent,
-                                    fullXray: mode,
-                                    reset: mode == null,
-                                  );
-                                }
-                              },
-                      ),
-                  ],
+                SubscriptionFormatPicker(
+                  value: _fullXray,
+                  allowAutomatic: widget.existing,
+                  onChanged: _saving
+                      ? null
+                      : (mode) => _edit(
+                          _agent,
+                          fullXray: mode,
+                          reset: mode == null,
+                        ),
                 ),
                 Text(switch (_fullXray) {
                   true when widget.hasQuery =>
