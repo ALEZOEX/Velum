@@ -5,29 +5,34 @@
 
 ## Где скачать
 
-- Войдите в [GitHub Actions](https://github.com/ALEZOEX/Velum/actions/workflows/build.yml) и откройте успешную сборку нужной ревизии. В разделе Artifacts выберите вариант для своего дистрибутива, например `velum-linux-arch-x64`, или общий `desktop-linux`. Распакуйте ZIP в пустую папку.
-- В [Releases](https://github.com/ALEZOEX/Velum/releases) скачайте из одного выпуска `velum-linux-x64.tar.gz` и `SHA256SUMS` в пустую папку.
+Скачайте из одного [выпуска Linux preview.1](https://github.com/ALEZOEX/Velum/releases/tag/linux-v0.1.0-alpha.6-preview.1)
+архив для своего дистрибутива и файл `SHA256SUMS`. Сохраните оба файла в пустую папку.
+Для Arch см. [пошаговую инструкцию](help/arch-start-ru.md).
+Общий архив `velum-linux-x64.tar.gz` собран на Ubuntu x86_64.
+Варианты для Arch, Debian, Fedora и openSUSE содержат название дистрибутива в имени.
+Все варианты распаковываются в папку `bundle`. Используйте отдельную папку для каждой версии.
 
-Откройте терминал в папке с архивом. Для сборки Actions выполните
+В терминале укажите имя своего архива и проверьте его до распаковки.
 
 ```bash
-sha256sum --strict -c velum-linux-x64.tar.gz.sha256
+archive=velum-linux-x64.tar.gz
+awk -v file="$archive" 'NF == 2 && $2 == file' SHA256SUMS | sha256sum --strict -c - &&
+  tar -xzf "$archive" &&
+  systemctl is-active velum.service
 ```
 
-Ранние сборки для дистрибутивов не включали файл суммы. Если он отсутствует, скачайте проверенную сборку с суммой. Подставлять сумму от другого архива нельзя.
+При ошибке контрольной суммы остановитесь. Ответ `inactive` от systemd означает,
+что служба не работает. Для локального прокси её можно не устанавливать.
 
-Для выпуска выполните
-
-```bash
-grep '  velum-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -
-```
-
-При ошибке остановитесь. Сумма проверяет целостность скачивания. Используйте
-только доверенную сборку. Для всех трёх вариантов распакуйте архив и проверьте службу.
+Если вы проверяете [сборку Actions](https://github.com/ALEZOEX/Velum/actions/workflows/build.yml),
+скачайте подходящий ZIP из Artifacts, например `velum-linux-arch-x64` или `desktop-linux`.
+Внутри имя архива одинаковое для всех вариантов. После распаковки ZIP в пустую папку
+используйте файл суммы из него.
 
 ```bash
-tar -xzf velum-linux-x64.tar.gz
-systemctl is-active velum.service
+sha256sum --strict -c velum-linux-x64.tar.gz.sha256 &&
+  tar -xzf velum-linux-x64.tar.gz &&
+  systemctl is-active velum.service
 ```
 
 ## Как запустить
@@ -36,7 +41,7 @@ systemctl is-active velum.service
 При первом запуске клиент создаст токен. Если служба уже активна (`active`),
 используйте её. Второй демон запускать нельзя.
 
-**Локальный прокси без прав администратора.** В сборках этой ветки можно
+**Локальный прокси без прав администратора.** В Linux preview.1 можно
 запустить прокси прямо из окна Velum.
 
 1. Если службы нет, на главном экране выберите «Локальный прокси» и нажмите «Запустить без службы».

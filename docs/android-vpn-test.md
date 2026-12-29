@@ -739,16 +739,16 @@ python3 -IB scripts/test-android-package-installer.py --disposable \
 Для локальной сборки добавьте к подписанным сценариям флаг нужной версии.
 Код x86_64 для `--preview` равен 19000, для `--preview 2` — 19001,
 для `--preview 3` — 19002. Далее каждый номер увеличивает код на единицу,
-до `--preview 8` с кодом 19007. Без флага ожидается alpha.6 с кодом 24000.
+до `--preview 9` с кодом 19008. Без флага ожидается alpha.6 с кодом 24000.
 Для проверки обновления между двумя локальными версиями есть отдельный
 скрипт. Без флага он проверяет переход с первой на вторую версию.
-С `--preview 8` он требует переход с preview.7 на preview.8.
+С `--preview 9 --official` он требует переход с preview.8 на preview.9.
 Вариант `--migration` дополнительно проверяет избранное и два правила
 маршрутизации. Для каждого примера нужен отдельный чистый AVD.
 
 ```bash
 python3 -IB scripts/test-android-signed-refresh.py --disposable \
-  --previous "$preview7" --apk "$preview8" --preview 8 --migration
+  --previous "$preview8" --apk "$preview9" --preview 9 --official --migration
 python3 -IB scripts/test-android-signed-sections.py --disposable \
   --previous "$alpha5" --apk "$preview7" --preview 7
 ```

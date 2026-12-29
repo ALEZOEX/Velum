@@ -1,8 +1,8 @@
 # Android
 
-## Установка preview.8
+## Установка preview.9
 
-Откройте [Android preview.8 на GitHub](https://github.com/ALEZOEX/Velum/releases/tag/android-v0.1.0-alpha.6-preview.8).
+Откройте [Android preview.9 на GitHub](https://github.com/ALEZOEX/Velum/releases/tag/android-v0.1.0-alpha.6-preview.9).
 Для большинства современных телефонов подходит APK `arm64-v8a`. Пакет
 `x86_64` предназначен для устройств с этой архитектурой и эмуляторов.
 Отключите VPN в Velum и установите APK поверх предыдущей версии.
@@ -12,7 +12,7 @@
 
 [Проверка обновления на телефоне](help/android-field-ru.md) ·
 [Серверы и правила подписки](help/subscription-count-ru.md) ·
-[Результаты испытаний](verification.md#android-preview8).
+[Результаты испытаний](verification.md#android-preview9).
 
 ## Сборка для разработчиков
 
