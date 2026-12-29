@@ -60,7 +60,7 @@ def command(*args):
     subprocess.run(args, check=True, timeout=15, capture_output=True)
 
 
-def prepare():
+def prepare(*, traffic=False):
     # Called by the namespace init after check_isolation(). Never touch the
     # underlying hosts file or system CA bundle, even in the disposable guest.
     require(os.getpid() == 1 and os.environ.get('XDG_RUNTIME_DIR') == '/run/ui')
@@ -78,8 +78,11 @@ def prepare():
     fixture = CERT.with_name('hosts')
     with fixture.open('x') as out:
         out.write(f'127.0.0.1 localhost\n{ADDRESS} {HOST}\n')
+    san = f'subjectAltName=IP:{SOURCE},DNS:{HOST}'
+    if traffic:
+        san += ',DNS:front2.invalid'
     command('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-            '-subj', '/CN=VelumLab', '-addext', f'subjectAltName=IP:{SOURCE},DNS:{HOST}',
+            '-subj', '/CN=VelumLab', '-addext', san,
             '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'extendedKeyUsage=serverAuth',
             '-keyout', CERT.with_suffix('.key'), '-out', CERT)
     for source, target in ((fixture, hosts), (CERT, bundle)):
@@ -88,9 +91,10 @@ def prepare():
 
 
 @contextmanager
-def peers(root, before_listen=None):
+def peers(root, before_listen=None, *, live_feed=None):
     paths, files = snapshot(root)
-    prepare()
+    traffic = live_feed is not None
+    prepare(traffic=traffic)
     # The fresh namespace starts with lo down. A GUI-owned daemon needs
     # loopback for its authenticated status check and no other listeners.
     if before_listen is not None:
@@ -99,17 +103,24 @@ def peers(root, before_listen=None):
     with HTTPS['FixtureServer']((SOURCE, 19443), PROVIDER['FULL']['AutomaticProvider']) as provider, \
             GEO['CatalogServer']((ADDRESS, 443), GEO['Catalog']) as geo:
         provider.context, provider.agent = context(), HTTPS['DEFAULT_AGENT']
-        provider.steps, provider.unexpected = list(LAB['responses']()), False
+        provider.steps = list(live_feed if traffic else LAB['responses']())
+        provider.unexpected = False
         geo.expected_host, geo.context = HOST, context()
         geo.context.sni_callback = geo.check_name
         geo.provider, geo.remaining, geo.files, geo.unexpected = provider, paths, files, False
         geo.started, geo.release, geo.finished = threading.Event(), threading.Event(), threading.Event()
-        CERT.with_suffix('.key').unlink()
-        with serve(provider), serve(geo):
-            try:
-                yield geo
-            finally:
-                geo.release.set()
+        key = CERT.with_suffix('.key')
+        if not traffic:
+            key.unlink()
+        try:
+            with serve(provider), serve(geo):
+                try:
+                    yield geo
+                finally:
+                    geo.release.set()
+        finally:
+            if traffic:
+                key.unlink(missing_ok=True)
         require(not provider.steps and not provider.unexpected)
         geo.check_downloads()
 

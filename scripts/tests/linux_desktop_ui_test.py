@@ -242,6 +242,43 @@ class DesktopUITest(unittest.TestCase):
         save({'sourceApps': dict(mode='direct', processes=[ui.PROBE, '/usr/bin/other'])})
         self.assertFalse(ui.app_mode(path, 'direct'))
 
+    def test_tun_traffic_needs_an_explicit_catalog_before_any_fixture_can_start(self):
+        argv = ['lab', '--bundle', '/tmp/bundle', '--subscription-traffic']
+        with patch.object(ui.sys, 'argv', argv), patch.object(ui, 'check_isolation') as guard, \
+                patch.object(ui, 'process') as child, self.assertRaisesRegex(ui.Failure, 'catalog'):
+            ui.main()
+        guard.assert_called_once_with()
+        child.assert_not_called()
+
+    def test_gui_route_probe_needs_selected_profile_and_active_tun(self):
+        path = self.root / 'profiles.json'
+        store = dict(selected=0, profiles=[{}, dict(name='South002')], subscriptions=[{}])
+        path.write_text(json.dumps(store))
+        peer, app, press = Mock(), Mock(), Mock()
+        status = dict(state='running', mode='tun', engine='sing-box+xray')
+        api = dict(idle=lambda: True, get=lambda _: status)
+
+        def verify():
+            ui.check_app_traffic(peer, 'provider', app, Mock(), press, path, api)
+
+        with self.assertRaisesRegex(ui.Failure, 'profile'):
+            verify()
+        press.assert_not_called()
+        path.write_text(json.dumps(dict(store, selected=1)))
+        for key, wrong in [('state', 'connecting'), ('mode', 'proxy'), ('engine', 'sing-box')]:
+            with self.subTest(key=key), patch.dict(status, {key: wrong}), \
+                    self.assertRaisesRegex(ui.Failure, 'engine'):
+                verify()
+        peer.check.assert_not_called()
+        events = []
+        press.side_effect = events.append
+        peer.check.side_effect = events.append
+        peer.clean.side_effect = lambda: events.append('clean')
+        app.poll.return_value = None
+        with contextlib.redirect_stdout(io.StringIO()):
+            verify()
+        self.assertEqual(events, ['Подключить', 'provider', 'Отключить', 'clean'])
+
     def test_diagnostic_never_echoes_arbitrary_text_or_action(self):
         node = Mock()
         node.get_role.return_value.value_nick = 'button'

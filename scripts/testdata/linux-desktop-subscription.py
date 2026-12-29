@@ -40,13 +40,15 @@ SETTINGS = dict(routeMode='global', routeProfile='Основной', rules=[], r
                 dns='https://1.1.1.1/dns-query', directDns='local')
 
 
-def matches(path, url, *, approved=False):
+def matches(path, url, *, approved=False, links=LINKS):
     """Check a fresh lab store, including the per-provider approval boundary."""
     try:
         state = json.loads(path.read_bytes())
         sub, = state['subscriptions']
         rows = state['profiles']
         members = sub['autoTransports']
+        expected = DIGESTS if links is LINKS else {
+            hashlib.sha256(link.partition('#')[0].encode()).hexdigest() for link in links}
         settings = state['settings']
         return (
             isinstance(sub['id'], str) and bool(sub['id'])
@@ -54,12 +56,12 @@ def matches(path, url, *, approved=False):
             and sub['fullXray'] is True and sub['importFormat'] == 'xray' and not sub.get('unsupportedRouting')
             and sub['suggestedRouting'] == POLICY
             and (sub.get('approvedRouting') == POLICY if approved else 'approvedRouting' not in sub)
-            and isinstance(members, list) and len(members) == len(LINKS)
-            and set(members) == DIGESTS
-            and isinstance(rows, list) and len(rows) == len(LINKS)
+            and isinstance(members, list) and len(members) == len(links)
+            and set(members) == expected
+            and isinstance(rows, list) and len(rows) == len(links)
             and all(row['subscriptionId'] == sub['id'] and row['uri'] == link
                     and row['name'] == link.partition('#')[2]
-                    for row, link in zip(rows, LINKS))
+                    for row, link in zip(rows, links))
             and all(settings[key] == value for key, value in SETTINGS.items())
         )
     except (OSError, ValueError, TypeError, KeyError, RecursionError):

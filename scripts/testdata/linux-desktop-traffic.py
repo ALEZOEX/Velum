@@ -1,9 +1,11 @@
-"""Private XHTTP/TLS endpoint and packet witnesses for the packaged GTK lab."""
+"""Private XHTTP/REALITY endpoint and packet witnesses for the packaged GTK lab."""
+import base64
 from contextlib import contextmanager
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import secrets
 import shutil
@@ -23,16 +25,55 @@ DIRECT, GATEWAY, TARGET = '198.18.0.1', '198.18.0.2', '198.19.0.2'
 CERT = Path('/run/ui/test.pem')
 
 
-def server_config(link):
+def identities(binary):
+    """Run the same pinned key generator as the standalone network lab."""
+    UI['check_isolation']()
+    require(os.getpid() == 1 and binary == binary.resolve()
+            and binary.parts[:2] == ('/', 'tmp'), 'expected unpacked private bundle')
+    core = binary.parent / 'bin/sing-box'
+    require(core.is_file() and core.resolve() == core, 'missing private sing-box')
+    pair = command(core, 'generate', 'reality-keypair').decode().splitlines()
+    keys = dict(line.split(': ', 1) for line in pair)
+    require(all(re.fullmatch('[A-Za-z0-9_-]{43}', keys.get(k, ''))
+                for k in ('PublicKey', 'PrivateKey')), 'invalid ephemeral key pair')
+    return keys['PublicKey'], keys['PrivateKey']
+
+
+def live_feed(lab, public):
+    # Xray uses its own CA set. Keep the synthetic TLS profiles as-is except
+    # for the actual lab endpoint, authenticated using ephemeral REALITY keys.
+    # Update the compact link, the standalone JSON and the Auto member alike.
+    first, full = lab['responses']()
+    auto, *rows = json.loads(full[1])
+    require(rows[1]['remarks'] == 'South002', 'changed test fixture')
+    for outbound in (rows[1]['outbounds'][0], auto['outbounds'][1]):
+        stream = outbound['streamSettings']
+        require(stream.pop('tlsSettings') == {'serverName': 'front2.invalid'}, 'wrong SNI')
+        stream.update(security='reality', realitySettings=dict(
+            serverName='front2.invalid', publicKey=public, shortId='abcd', fingerprint='chrome'))
+    links = lab['LINKS'].copy()
+    links[1] = links[1].replace('security=tls', 'security=reality').replace(
+        '&mode=', f'&fp=chrome&pbk={public}&sid=abcd&mode=')
+    compact = base64.b64decode(first[1]).decode().splitlines()
+    compact[1] = links[1]
+    return links, ((200, base64.b64encode('\n'.join(compact).encode()), None),
+                   (200, json.dumps([auto, *rows], indent=2, ensure_ascii=False).encode(), None))
+
+
+def server_config(link, private):
     url = urlsplit(link)
+    query = parse_qs(url.query, strict_parsing=True)
+    public = query.pop('pbk', [])
     require(url.scheme == 'vless' and url.hostname == '192.0.2.1' and url.port == 443
             and url.fragment == 'South002' and url.username and not url.password
-            and parse_qs(url.query, strict_parsing=True) == {
-                'type': ['xhttp'], 'security': ['tls'], 'encryption': ['none'],
+            and len(public) == 1 and re.fullmatch('[A-Za-z0-9_-]{43}', public[0])
+            and query == {
+                'type': ['xhttp'], 'security': ['reality'], 'encryption': ['none'],
+                'fp': ['chrome'], 'sid': ['abcd'],
                 'sni': ['front2.invalid'], 'mode': ['stream-up'],
                 'path': ['/stream'], 'host': ['edge.invalid']}, 'unexpected desktop transport')
-    tls = dict(certificateFile=str(CERT), keyFile=str(CERT.with_suffix('.key')))
-    stream = dict(network='xhttp', security='tls', tlsSettings=dict(certificates=[tls]),
+    tls = dict(dest='127.0.0.1:9443', serverNames=['front2.invalid'], privateKey=private, shortIds=['abcd'])
+    stream = dict(network='xhttp', security='reality', realitySettings=tls,
                   xhttpSettings=dict(path='/stream', host='edge.invalid', mode='auto'))
     inbound = dict(listen=url.hostname, port=url.port, protocol='vless', streamSettings=stream,
                    settings=dict(clients=[dict(id=url.username)], decryption='none'))
@@ -140,10 +181,19 @@ class Traffic:
                 require(self.server.poll() is None, 'XHTTP peer exited')
                 result = subprocess.run([executable, '-IBS', '-c', CLIENT, TARGET, proto, nonce],
                                         timeout=15, capture_output=True)
-                require(result.returncode == 0, 'missing fresh echo for ' + label)
+                if result.returncode:
+                    flags = [code for code in ('TimeoutError', 'ConnectionRefusedError',
+                             'ConnectionResetError', 'BrokenPipeError', 'OSError')
+                             if code.encode() in result.stderr]
+                    print('Failed echo', label, result.returncode, flags, flush=True)
+                    raise UI['Failure']('missing fresh echo for ' + label)
                 self.expected.append(f'{proto} {nonce} {source}')
-                require(self.journal.read_text().splitlines() == self.expected,
-                        'unexpected packet receipt for ' + label)
+                received = self.journal.read_text().splitlines()
+                if received != self.expected:
+                    print('Unexpected receipt', label, len(received), 'expected', len(self.expected),
+                          'via direct', received[-1:] == [f'{proto} {nonce} {DIRECT}'],
+                          'via peer', received[-1:] == [f'{proto} {nonce} {TARGET}'], flush=True)
+                    raise UI['Failure']('unexpected packet receipt for ' + label)
                 print('PASS', label, 'direct' if source == DIRECT else 'proxy', flush=True)
 
     def clean(self):
@@ -153,7 +203,7 @@ class Traffic:
 
 
 @contextmanager
-def traffic(binary, link, probe):
+def traffic(binary, link, probe, private):
     UI['check_isolation']()
     require(os.getpid() == 1 and os.environ.get('XDG_RUNTIME_DIR') == '/run/ui'
             and probe == Path(UI['PROBE']) and probe.resolve() == probe
@@ -162,7 +212,7 @@ def traffic(binary, link, probe):
     for path in (binary, xray, CERT, CERT.with_suffix('.key')):
         require(path.is_absolute() and path.parts[1] in ('tmp', 'run')
                 and path.resolve() == path and path.is_file(), 'missing private traffic fixture')
-    config = server_config(link)
+    config = server_config(link, private)
     with process('unshare', '--net', '--', 'sleep', 'infinity') as peer:
         remote = configure(peer)
         shutil.copyfile(sys.executable, probe)
@@ -171,10 +221,16 @@ def traffic(binary, link, probe):
             journal = Path(directory) / 'receipts'
             path = Path(directory) / 'server.json'
             path.write_text(json.dumps(config))
-            with process(*remote, sys.executable, '-IBS', '-c', ECHO, TARGET, journal) as echo, \
+            with process(*remote, 'openssl', 's_server', '-quiet', '-alpn', 'h2,http/1.1',
+                         '-accept', '127.0.0.1:9443', '-cert', CERT,
+                         '-key', CERT.with_suffix('.key')) as tls, \
+                    process(*remote, sys.executable, '-IBS', '-c', ECHO, TARGET, journal) as echo, \
                     process(*remote, xray, 'run', '-c', path) as server:
                 wait(echo, 'TCP and UDP listeners', journal.exists)
-                wait(server, 'XHTTP TLS listener', lambda: any(
+                wait(tls, 'REALITY handshake target', lambda: any(
+                    row.split()[1:4] == ['0100007F:24E3', '00000000:0000', '0A']
+                    for row in Path(f'/proc/{peer.pid}/net/tcp').read_text().splitlines()))
+                wait(server, 'XHTTP REALITY listener', lambda: any(
                     row.split()[1:4] == ['010200C0:01BB', '00000000:0000', '0A']
                     for row in Path(f'/proc/{peer.pid}/net/tcp').read_text().splitlines()))
                 yield Traffic(probe, journal, server)
