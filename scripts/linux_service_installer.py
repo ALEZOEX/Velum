@@ -266,6 +266,16 @@ def systemctl(*args, check=True):
     return result.returncode == 0
 
 
+def reset_activation_limits(verified):
+    # Each unit has an independent start counter. Only a verified, explicit
+    # start or rollback may reset them. A legacy installation has no helper.
+    # systemd's automatic restart limits remain unchanged.
+    names = [name for name in (UNIT.name, OWNER_SOCKET, OWNER_SERVICE) if verified[name]]
+    if not names or names[0] != UNIT.name:
+        raise InstallError('Cannot start a missing Velum installation')
+    systemctl('reset-failed', *names)
+
+
 def service_state():
     # A query error can have the same exit status as a disabled unit. Only
     # proceed with stable states the rollback can actually reproduce.
@@ -587,6 +597,9 @@ def transact(args, script):
             if old_tree is None or not old_unit or not old_token:
                 raise InstallError('Not a verified, complete Velum service installation')
             verify_unit_fragment(old_units)
+            if args.action in ('start', 'restart'):
+                check_units(units, old_units)
+                reset_activation_limits(old_units)
             systemctl(args.action, 'velum.service', *(['--no-pager'] if args.action == 'status' else []))
             if args.action == 'stop':
                 require_tun_cleanup()
@@ -629,7 +642,7 @@ def transact(args, script):
                     if was_active:
                         verify_unit_fragment(old_units)
                         check_units(units, old_units)
-                        systemctl('reset-failed', 'velum.service')
+                        reset_activation_limits(old_units)
                         systemctl('start', 'velum.service')
                         ready()
                 except BaseException as rollback_error:
@@ -735,7 +748,7 @@ def transact(args, script):
                 systemctl('enable', 'velum.service')
                 verify_unit_fragment(new_units)
                 check_units(units, new_units)
-                systemctl('reset-failed', 'velum.service')
+                reset_activation_limits(new_units)
                 start_attempted = True
                 systemctl('start', 'velum.service')
                 ready()
@@ -773,7 +786,7 @@ def transact(args, script):
                     if was_active:
                         verify_unit_fragment(old_units)
                         check_units(units, old_units)
-                        systemctl('reset-failed', 'velum.service')
+                        reset_activation_limits(old_units)
                         systemctl('start', 'velum.service')
                         ready()
                 except BaseException as rollback_error:

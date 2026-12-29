@@ -223,7 +223,7 @@ jobs:
             --result "$RUNNER_TEMP/velum-f15-systemd-results.json"
       - name: Diagnostics
         if: failure()
-        run: sudo journalctl -u velum.service --no-pager -n 100
+        run: sudo journalctl -u velum.service -u velum-owner.socket -u velum-owner.service --no-pager -n 100
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -208,6 +208,13 @@ def main():
         invoke(base / 'velum-service-control', 'start')
         wait_for_status()
         checks.append('installed control helper stop/start')
+        # A fresh start burst used to strand the daemon behind its socket
+        # dependency. Use the actual controller, without external resets.
+        for _ in range(7):
+            invoke(base / 'velum-service-control', 'restart')
+            wait_for_status()
+            run('/usr/bin/systemctl', 'is-active', 'velum-owner.socket')
+        checks.append('rapid managed restarts keep owner socket and authenticated API ready')
         os.chmod(base / 'velumd', 0o777)
         invoke(installer, '--user', str(uid), '--token-file', str(token_file), success=False)
         invoke(uninstaller, success=False)

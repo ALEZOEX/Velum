@@ -598,10 +598,23 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertTrue(Path('/run/active').exists())
         self.assertFalse(Path('/run/start-limit').exists())
+        self.assertFalse(Path('/run/socket-limit').exists())
         calls = self.calls()
         last_start = max(i for i, call in enumerate(calls) if call[0] == 'start')
-        self.assertEqual(calls[last_start - 1], ['reset-failed', 'velum.service'])
+        self.assertEqual(calls[last_start - 1], ['reset-failed', 'velum.service', *(p.name for p in HELPERS)])
         self.assertFalse(list(Path('/etc').glob('.velum-recovery-*')))
+
+    def test_explicit_control_start_resets_only_manifest_owned_units(self):
+        self.invoke()
+        for action in ('restart', 'start'):
+            if action == 'start':
+                self.invoke('stop', script=BASE / 'velum-service-control')
+            Path('/run/socket-limit').touch()
+            self.invoke(action, script=BASE / 'velum-service-control')
+            self.assertFalse(Path('/run/socket-limit').exists())
+            self.assertEqual(self.calls()[-2:], [
+                ['reset-failed', 'velum.service', *(p.name for p in HELPERS)],
+                [action, 'velum.service']])
 
     def test_inactive_owned_unit_is_stopped_before_publishing_update(self):
         self.invoke('--no-start')

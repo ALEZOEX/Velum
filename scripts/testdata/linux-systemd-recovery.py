@@ -480,6 +480,23 @@ def test():
     check_owner_socket()
     results.append('bundle-install-enabled-authenticated-disconnected')
 
+    # Each helper-driven restart is a separate explicit request. Activation
+    # of a dependency has its own systemd start limiter, even if velum.service
+    # itself is healthy. Do not mask failures with sleeps or guest-side resets.
+    for _ in range(7):
+        previous = invocation()
+        try:
+            run(BASE / 'velum-service-control', 'restart')
+        except RuntimeError:
+            for name in ('velum.service', 'velum-owner.socket', 'velum-owner.service'):
+                print('Restart status', name, run('systemctl', 'show', name, '-p', 'Result',
+                                                  '-p', 'ActiveState', '-p', 'StartLimitBurst'), flush=True)
+            raise
+        disconnected()
+        assert invocation() != previous
+        check_owner_socket()
+        clean()
+
     first = connect()
     second = connect(reconnect=True)
     assert second != first, 'Reconnect did not recreate TUN'
