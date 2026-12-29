@@ -31,7 +31,9 @@ internal object AndroidProxyCheck {
     ): Int {
         if (!gate.current(job) || !idle() || !VpnEngine.loaded ||
             !VpnEngine.setup(context.noBackupFilesDir.absolutePath)) return 0
-        val bytes = body.toByteArray()
+        val session = AndroidSession.parse(body)
+        if (session.apps != null) AppScope(context).resolve(session.apps)
+        val bytes = session.engineBody.toByteArray()
         val host = VpnEngine.endpoint(bytes)
         if (host.isBlank()) return 0
         // Never find a physical network behind an existing VPN. Use ONLY
