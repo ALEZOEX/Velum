@@ -315,6 +315,21 @@ parallel. A longer suffix would cover only part of the zone. No choice
 of TUN routing domains alone makes the TUN the exclusive match for every
 name in this zone while preserving the original physical settings.
 
+### Resolver containment
+
+Use the resolver command above with `--dns-containment-matrix` in a fresh
+offline VM. The Build workflow also runs this as `dns-containment` inside
+`recovery-suite`. The independent guard stays off. Each combination of
+IPv4/IPv6 DNS server and route-only/search suffix needs a working physical
+control before and after the session, fresh ordinary A and AAAA answers
+via WireGuard, and zero physical deliveries during the session. Private
+queries must reach the local stub and stay off both upstreams. The guest
+checks the captured nonces again after disconnect to catch late retries.
+It also verifies the lifetime of the owner table, foreign routes and the
+other VPN's firewall table. The separate `--probe-unguarded-matrix`
+diagnostic still requires a positive answer via WireGuard for those
+private names. A blocked query fails that diagnostic by design.
+
 The separate `--split-recovery` case uses the packaged
 [`route-domain` command](linux-guard.md#домен-физической-сети-через-vpn).
 Under a verified OUTPUT lock, the administrator can explicitly send

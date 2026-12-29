@@ -40,7 +40,7 @@
 | Независимый kill switch Velum | ? | T, [ручная утилита nftables](linux-guard.md), до перезагрузки | P, [WFP](windows-guard.md) проверен для одной тестовой программы на Server 2025 | N, системный Lockdown отдельно |
 | [Один домен физической сети через VPN DNS](linux-guard.md#домен-физической-сети-через-vpn) | ? | T, явный выбор с активным фильтром, Debian KVM | — | — |
 | [Блокировка физического DNS у systemd-resolved](linux-systemd-recovery.md#verification-record) | ? | T, с фильтром в Debian VM, TCP и UDP на 53 и 853 | — | — |
-| Разрешение зоны физической сети через TUN без фильтра при более точном суффиксе в resolved | ? | P, тайм-аут A и AAAA, возможен выход через IPv4 | — | — |
+| [Блокировка выхода resolved к DNS отдельной зоны без постоянного фильтра](adr/0012-linux-resolver-filter.md) | ? | T, Debian 13.8, после preview.1. Для частных имён возможен тайм-аут A и AAAA | — | — |
 | [Порядок доменных правил DNS](adr/0004-dns-policy.md) для proxy, block и direct | ? | T | I | I |
 | DNS hijack и прямые CIDR, IPv4/IPv6 | ? | T | I | P |
 | Правила домен/CIDR, direct/proxy/block | H,I | T | I | T, TCP обоих семейств, UDP через прокси, AVD |
