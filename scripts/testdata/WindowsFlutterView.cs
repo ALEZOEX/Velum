@@ -101,6 +101,13 @@ public sealed class WindowsFlutterView
                 state = flags;
             }
         }
+        catch (ArgumentException ex) when (ex.HResult == unchecked((int)0x80070057))
+        {
+            // MSAA can return E_INVALIDARG for a child removed since accChildCount.
+            // The CLR maps this HRESULT to ArgumentException, not COMException.
+            Status = "MSAA traversal E_INVALIDARG at node " + count;
+            return false;
+        }
         catch (COMException ex)
         {
             // A navigation transition can replace the tree during traversal.

@@ -71,6 +71,19 @@ class DesktopUiTest(unittest.TestCase):
         self.assertEqual(SOURCE.count("Wait-VelumButton 'Подключить'"), 2)
         self.assertTrue(SCRIPT.read_bytes().startswith(b'\xef\xbb\xbf'))  # Windows PowerShell 5.1
 
+    def test_invalidated_tree_requires_fresh_probe_before_dispatch(self):
+        view = VIEW.read_text(encoding='utf-8')
+        traversal, handler = view.split('catch (ArgumentException ex) when (ex.HResult == unchecked((int)0x80070057))')
+        self.assertIn('node.get_accChild(i)', traversal)
+        self.assertIn('node.get_accState(Self)', traversal)
+        self.assertIn('return false;', handler.split('catch (COMException')[0])
+        dispatch = handler.split('if (match == null || !ExpectedState(state, selected)) return false;')[1]
+        self.assertIn('match.accDoDefaultAction(Self);', dispatch)
+        self.assertNotRegex(dispatch, r'\b(?:try|catch)\b')
+        wait = SOURCE.split('function Wait-VelumButton')[1].split('$fixture =')[0]
+        self.assertLess(wait.index('do {'), wait.index('[WindowsFlutterView]::new'))
+        self.assertIn('} while ($timer.Elapsed.TotalSeconds -lt 20)\n    throw', wait)
+
     def test_client_still_guards_http_and_offline_selection(self):
         client = (ROOT / 'app/lib/client.dart').read_text(encoding='utf-8')
         for key in ['VELUM_TOKEN_FILE', 'VELUM_CONFIG_DIR']:
