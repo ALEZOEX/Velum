@@ -6,18 +6,22 @@ import 'package:velum/models.dart';
 import 'package:velum/subscription_review.dart';
 import 'package:velum/subscription_review_dialog.dart';
 
-SubscriptionReview _sample(Future<void> Function() save, {int current = 5}) =>
-    SubscriptionReview(
-      current: current,
-      received: 4,
-      imported: 3,
-      withSni: 1,
-      tcp: 2,
-      xhttp: 1,
-      format: SubscriptionFormat.encodedXray,
-      userAgentChanged: true,
-      onApply: save,
-    );
+SubscriptionReview _sample(
+  Future<void> Function() save, {
+  int current = 5,
+  String notice = '',
+}) => SubscriptionReview(
+  current: current,
+  received: 4,
+  imported: 3,
+  withSni: 1,
+  tcp: 2,
+  xhttp: 1,
+  format: SubscriptionFormat.encodedXray,
+  userAgentChanged: true,
+  removalNotice: notice,
+  onApply: save,
+);
 
 Future<void> _open(
   WidgetTester tester,
@@ -234,6 +238,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
     await _tap(tester, 'Вернуться');
+    await _tap(tester, 'Отмена');
+    expect(results, [false]);
+  });
+
+  testWidgets('a growing list can still invalidate a selected server', (
+    tester,
+  ) async {
+    const warning =
+        'Выберите сервер заново. Автоподключение при запуске отключится.';
+    final results = <bool>[];
+    await _open(
+      tester,
+      (_) async => _sample(
+        () async => fail('Unexpected save'),
+        current: 2,
+        notice: warning,
+      ),
+      results,
+    );
+    await _tap(tester, 'Проверить');
+    expect(find.text(warning), findsOneWidget);
     await _tap(tester, 'Отмена');
     expect(results, [false]);
   });

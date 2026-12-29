@@ -80,7 +80,7 @@ String? skippedXrayMessage(
   return '$skipped Автопоиск доступен для списков из ссылок VLESS.';
 }
 
-/// Alias groups are indivisible. A label that disappeared or became ambiguous
+/// Discovery requires complete alias groups. A missing or ambiguous label
 /// cannot safely inherit a favourite, a local alias or the current selection.
 /// Canonical keys are transient and must never be logged or persisted.
 Map<String, Map<String, Profile>?> _aliases(Iterable<Profile> rows) {
@@ -102,11 +102,45 @@ Map<String, Map<String, Profile>?> _aliases(Iterable<Profile> rows) {
   return groups;
 }
 
+// When refreshing an existing Xray feed the provider can add a *new*
+// alias without changing any existing labels. Discovery and format
+// changes must still preserve both complete sets.
+bool _preservesLabels(
+  Map<String, Profile> prior,
+  Map<String, Profile> next, {
+  required bool allowNewAliases,
+}) =>
+    (allowNewAliases || prior.length == next.length) &&
+    prior.keys.every(next.containsKey);
+
+/// A changed group can hide the selected row even as the list grows.
+/// Check just that source, never a similarly named row in another feed.
+bool ambiguousXraySelection(
+  Profile selected,
+  Iterable<Profile> saved,
+  List<Profile> incoming,
+) {
+  if (incoming.any((p) => p.providerUri == selected.providerUri)) return false;
+  final key = vlessSubscriptionIdentity(
+    selected.providerUri,
+    compareXrayDefaults: true,
+  )?.$1;
+  if (key == null) return false;
+  final targets = _aliases(incoming);
+  if (!targets.containsKey(key)) return false;
+  final next = targets[key];
+  final prior = _aliases(saved)[key];
+  if (next == null || prior == null) return true;
+  if (next.length == 1 && prior.length == 1) return false;
+  return !_preservesLabels(prior, next, allowNewAliases: true);
+}
+
 /// Returns new URI -> old row for each wholly preserved labelled endpoint.
 Map<String, Profile> matchingVlessRows(
   Iterable<Profile> before,
-  Iterable<Profile> after,
-) {
+  Iterable<Profile> after, {
+  bool allowNewAliases = false,
+}) {
   final old = _aliases(before);
   final matches = <String, Profile>{};
   for (final entry in _aliases(after).entries) {
@@ -114,12 +148,11 @@ Map<String, Profile> matchingVlessRows(
     final prior = old[entry.key];
     if (prior == null ||
         next == null ||
-        prior.length != next.length ||
-        !prior.keys.every(next.containsKey)) {
+        !_preservesLabels(prior, next, allowNewAliases: allowNewAliases)) {
       continue;
     }
-    for (final row in next.entries) {
-      matches[row.value.providerUri] = prior[row.key]!;
+    for (final row in prior.entries) {
+      matches[next[row.key]!.providerUri] = row.value;
     }
   }
   return matches;

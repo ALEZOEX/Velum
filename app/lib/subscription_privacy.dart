@@ -1,6 +1,10 @@
 import 'models.dart';
 import 'xray_subscription.dart' show safeXrayFailure;
 
+const ambiguousSelectionMessage =
+    'Не удалось сопоставить выбранный сервер. Прежний список сохранён. '
+    'Проверьте ответ подписки перед заменой.';
+
 const missingProviderAutoMessage =
     'В новом ответе нет доступной группы «Авто». Прежний список сохранён. '
     'Проверьте ответ подписки перед заменой.';
@@ -18,6 +22,7 @@ String? safeSubscriptionReviewMessage(String message) {
   const known = {
     profileFileTooLargeMessage,
     missingProviderAutoMessage,
+    ambiguousSelectionMessage,
     unmatchedHiddenMessage,
     'Нет серверов',
     'Подписка изменилась.',
