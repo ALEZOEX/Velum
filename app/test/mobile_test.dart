@@ -857,7 +857,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(check);
     await tester.pumpAndSettle();
-    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+          )
+          .selected,
+      isTrue,
+    );
     expect(client.subscriptions.single.fullXray, isFalse);
     expect(calls, isEmpty);
   }, skip: !Platform.isLinux);

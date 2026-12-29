@@ -63,7 +63,14 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(check);
       await t.pumpAndSettle();
-      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(
+        t
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
+        isTrue,
+      );
       expect(find.textContaining('private-token'), findsNothing);
       expect(client.subscriptions.single.fullXray, isFalse);
       expect(client.selected, 0);
@@ -96,7 +103,14 @@ void main() {
     await t.tap(check);
     await t.pumpAndSettle();
     expect(find.text('Полный список Xray'), findsOneWidget);
-    expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+    expect(
+      t
+          .widget<ChoiceChip>(
+            find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+          )
+          .selected,
+      isTrue,
+    );
     expect(client.subscriptions.single.fullXray, isFalse);
     expect(find.textContaining('private-token'), findsNothing);
     await t.ensureVisible(find.text('Отмена'));
