@@ -24,6 +24,7 @@ import (
 )
 
 func runF2Cases(t *testing.T, core, daemon string, uplink *netlink.Dummy, baseline []string, newService func() *service, request func(bool) ConnectRequest) {
+	t.Run("resolver_filter_owned", testDNSFilterOwnership)
 	t.Run("resolver_before_tun", func(t *testing.T) {
 		lease, err := acquireTUNLease()
 		mustF2(t, err)

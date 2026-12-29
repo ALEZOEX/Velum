@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"strings"
 
@@ -612,7 +613,7 @@ func (l *tunLease) installFrom(j *tunJournal, start int, mutate func(tunObject, 
 
 // A numeric index is used only while the creating process holds the original
 // nonpersistent TUN FD; no global resolver files or foreign link settings change.
-func configureTUNDNS(index int, in map[string]any, expectedUID uint32) error {
+func configureTUNDNS(ctx context.Context, index int, addresses []netip.Addr, expectedUID uint32) error {
 	uid, e := tunResolverUID()
 	if e != nil {
 		return e
@@ -623,13 +624,9 @@ func configureTUNDNS(index int, in map[string]any, expectedUID uint32) error {
 	if uid == 0 {
 		return nil
 	}
-	addresses, e := tunAddresses(in, "address")
-	if e != nil {
-		return e
-	}
 	servers := []string{}
-	for _, p := range addresses {
-		servers = append(servers, p.Addr().Next().String())
+	for _, address := range addresses {
+		servers = append(servers, address.String())
 	}
-	return setTUNResolved(index, servers)
+	return setTUNResolved(ctx, index, servers)
 }
