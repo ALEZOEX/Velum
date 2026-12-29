@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"velum/daemon/processowner"
 )
 
 type tunReady struct {
@@ -22,11 +24,34 @@ type tunReady struct {
 	Interface string
 }
 
+func linuxOwnerUID() uint32 {
+	uid, ok := processowner.ParseUID(os.Getenv("VELUM_OWNER_UID"))
+	if !ok {
+		return 0
+	}
+	return uid
+}
+
+func checkLinuxOwner(ctx context.Context, uid uint32) error {
+	if err := processowner.Check(ctx, uid); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("Служба не может распознать приложения пользователя. Проверьте velum-owner.socket и velum-owner.service")
+	}
+	return nil
+}
+
 func runTUNCommand(args []string) (bool, error) {
 	if len(args) == 0 {
 		return false, nil
 	}
 	switch args[0] {
+	case "--socket-owner":
+		if len(args) != 1 {
+			return true, errors.New("invalid process lookup arguments")
+		}
+		return true, processowner.Serve()
 	case "--recover-tun":
 		if len(args) != 1 {
 			return true, errors.New("usage: velumd --recover-tun")

@@ -12,13 +12,6 @@ import (
 	"syscall"
 )
 
-type Process struct {
-	PID, FD uint32
-	Path    string
-}
-
-var errUnknown = errors.New("socket owner unavailable or ambiguous")
-
 // Resolve scans visible processes for (0,0), or validates a single PID/FD hint.
 // Neither mode retains information between requests.
 func Resolve(inode, pid, fd uint32) (Process, error) {
@@ -43,8 +36,10 @@ func matches(link, target string) bool {
 	return err == nil && value == target
 }
 
-// Check the executable's identity as well as its name. A replacement at
-// the old pathname must not inherit the running executable's attribution.
+// Only follow the kernel's exe magic link. The user's path can be
+// inaccessible here (ProtectHome, PrivateTmp, another mount namespace).
+// Opening the spelling supplied by readlink would also let an application
+// steer the helper into an arbitrary file or a blocking mount.
 func verify(dir string, uid uint32, target string, pid, fd uint32) (Process, error) {
 	link := dir + "/fd/" + decimal(fd)
 	exe := dir + "/exe"
@@ -55,7 +50,7 @@ func verify(dir string, uid uint32, target string, pid, fd uint32) (Process, err
 	if err != nil || !filepath.IsAbs(path) || strings.HasSuffix(path, " (deleted)") {
 		return Process{}, errUnknown
 	}
-	file, err := os.Stat(path)
+	file, err := os.Stat(exe)
 	if err != nil || !file.Mode().IsRegular() {
 		return Process{}, errUnknown
 	}

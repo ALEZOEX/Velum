@@ -157,6 +157,7 @@ type service struct {
 	tun                                                  bool
 	windowsProcessOwner                                  bool
 	linuxTunUDPLease                                     bool
+	linuxOwnerUID                                        uint32
 	tunActive                                            bool
 	tunManaged                                           bool
 	tunLife                                              io.Closer
@@ -289,7 +290,11 @@ func (s *service) processRouteGuard(goos string) bool {
 // Build metadata distinguishes the patched core from older builds of the
 // same version. The executable must already be trusted by the installer.
 func hasLinuxTunUDPLease(info *buildinfo.BuildInfo) bool {
-	return hasSingReplacement(info, "./velum-sing-udp2")
+	return hasSingReplacement(info, "./velum-sing-udp2") || hasLinuxOwnerClient(info)
+}
+
+func hasLinuxOwnerClient(info *buildinfo.BuildInfo) bool {
+	return hasSingReplacement(info, "./velum-sing-udp2-owner1")
 }
 
 func hasSingReplacement(info *buildinfo.BuildInfo, replacement string) bool {
@@ -306,7 +311,8 @@ func hasSingReplacement(info *buildinfo.BuildInfo, replacement string) bool {
 }
 
 func (s *service) supportsLinuxTunUDPLease() bool {
-	return runtime.GOOS == "linux" && s.tun && s.linuxTunUDPLease
+	return runtime.GOOS == "linux" && s.tun && s.linuxTunUDPLease &&
+		(s.serviceMode != "systemd" || s.linuxOwnerUID != 0)
 }
 
 func (s *service) windowsTunOwnerVersion(goos string) windowsOwnerVersion {
@@ -316,12 +322,16 @@ func (s *service) windowsTunOwnerVersion(goos string) windowsOwnerVersion {
 	return 0
 }
 
+func hasProcessRules(req ConnectRequest) bool {
+	return req.Settings.RouteMode == "rules" &&
+		slices.ContainsFunc(req.Settings.Rules, func(r RouteRule) bool { return r.Type == "process" })
+}
+
 func (s *service) validateProcessRouteGuard(req ConnectRequest) error {
 	if err := s.validateSelectedProcessGuard(req); err != nil {
 		return err
 	}
-	processRules := req.Settings.RouteMode == "rules" &&
-		slices.ContainsFunc(req.Settings.Rules, func(r RouteRule) bool { return r.Type == "process" })
+	processRules := hasProcessRules(req)
 	windowsTun := runtime.GOOS == "windows" && (req.Settings.Mode == "tun" || req.Settings.Mode == "" && s.tun)
 	required := req.RequireWindowsTunOwnerVersion
 	if required == 0 && windowsTun && processRules {
@@ -332,6 +342,9 @@ func (s *service) validateProcessRouteGuard(req ConnectRequest) error {
 		return errors.New("Для правил процессов в Windows TUN обновите службу Velum и ядро sing-box")
 	}
 	linuxTun := managedEndpoint(s.tun, req)
+	if linuxTun && processRules && s.serviceMode == "systemd" && s.linuxOwnerUID == 0 {
+		return errors.New("Для маршрутизации приложений обновите службу Velum и ядро Linux. Служба не может определить владельца соединения")
+	}
 	if linuxTun && s.supportsLinuxTunUDPLease() {
 		return nil
 	}
@@ -436,6 +449,13 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 	opCtx := req.operationContext
 	if opCtx == nil {
 		opCtx = context.Background()
+	}
+	// The status endpoint never waits for socket activation. Check the
+	// helper and its installed UID before tearing down the previous session.
+	if tun && s.serviceMode == "systemd" && hasProcessRules(req) {
+		if err := checkLinuxOwner(opCtx, s.linuxOwnerUID); err != nil {
+			return err
+		}
 	}
 	if err := req.Settings.LoadGeo(opCtx, s.geoDir); err != nil {
 		return err
@@ -1187,16 +1207,21 @@ func (s *service) statusView() map[string]any {
 	// when automatic retries are disabled. An explicit stop forgets it.
 	pending := s.starting || state != "running" && s.desired != nil
 	var leaseVersion udpLeaseVersion
+	var serviceOwnerVersion int
 	if s.supportsLinuxTunUDPLease() {
 		leaseVersion = linuxTunUDPLeaseVersion
+		if s.serviceMode == "systemd" && s.linuxOwnerUID != 0 {
+			serviceOwnerVersion = 1
+		}
 	}
 	return map[string]any{
 		// Capabilities apply to a future TUN session, even while stopped.
-		"processRouteGuard":       s.processRouteGuard(runtime.GOOS),
-		"windowsTunOwnerVersion":  s.windowsTunOwnerVersion(runtime.GOOS),
-		"linuxTunUdpLease":        leaseVersion != 0,
-		"linuxTunUdpLeaseVersion": leaseVersion,
-		"profileSourceSupported":  true, "activeSource": s.activeSource,
+		"processRouteGuard":        s.processRouteGuard(runtime.GOOS),
+		"windowsTunOwnerVersion":   s.windowsTunOwnerVersion(runtime.GOOS),
+		"linuxTunUdpLease":         leaseVersion != 0,
+		"linuxTunUdpLeaseVersion":  leaseVersion,
+		"linuxServiceOwnerVersion": serviceOwnerVersion,
+		"profileSourceSupported":   true, "activeSource": s.activeSource,
 		"activeRuleDigest": ruleDigest, "connectionPending": pending,
 		"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode,
 		"proxy": fmt.Sprintf("127.0.0.1:%d", port), "connectedAt": at, "uptimeSeconds": uptime,
@@ -1506,6 +1531,9 @@ func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
 	if cfg.tunAllowed && (runtime.GOOS == "linux" || runtime.GOOS == "windows") {
 		info, err := buildinfo.ReadFile(cfg.core)
 		s.linuxTunUDPLease = runtime.GOOS == "linux" && err == nil && hasLinuxTunUDPLease(info)
+		if s.linuxTunUDPLease && managedBy == "systemd" && hasLinuxOwnerClient(info) {
+			s.linuxOwnerUID = linuxOwnerUID()
+		}
 		s.windowsProcessOwner = runtime.GOOS == "windows" && err == nil && hasWindowsProcessOwner(string(version), info)
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:27841")

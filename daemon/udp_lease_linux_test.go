@@ -91,6 +91,42 @@ func TestLinuxTunUDPLeaseScope(t *testing.T) {
 	}
 }
 
+func TestInstalledProcessOwnerRequirement(t *testing.T) {
+	module := &debug.Module{Path: "github.com/sagernet/sing", Version: "v0.7.13"}
+	info := &debug.BuildInfo{Path: "github.com/sagernet/sing-box/cmd/sing-box", Deps: []*debug.Module{module}}
+	for _, path := range []string{"./velum-sing-udp2", "./velum-sing-udp2-owner1", "./velum-sing-udp2-owner10", "./velum-win-owner2"} {
+		module.Replace = &debug.Module{Path: path, Version: "(devel)"}
+		want := path == "./velum-sing-udp2-owner1"
+		if hasLinuxOwnerClient(info) != want || hasLinuxTunUDPLease(info) != (want || path == "./velum-sing-udp2") {
+			t.Errorf("bad Linux owner metadata: %s", path)
+		}
+	}
+	for _, id := range []string{"", "x", "0", "0100", "1000"} {
+		t.Setenv("VELUM_OWNER_UID", id)
+		uid := linuxOwnerUID()
+		if (uid == 1000) != (id == "1000") {
+			t.Fatal(id, uid)
+		}
+		s := &service{token: "test", serviceMode: "systemd", tun: true, linuxTunUDPLease: true, linuxOwnerUID: uid, state: "disconnected"}
+		if err := s.validateProcessRouteGuard(ConnectRequest{Settings: ConnectionSettings{Mode: "tun"}}); err != nil {
+			t.Fatal("ordinary TUN should not require process lookup", err)
+		}
+		if err := s.validateProcessRouteGuard(selectedRequest()); (err == nil) != (uid == 1000) {
+			t.Fatalf("unexpected owner guard, uid=%d: %v", uid, err)
+		}
+		r := httptest.NewRequest(http.MethodGet, "/v1/status", nil)
+		r.Header.Set("Authorization", "Bearer test")
+		w := httptest.NewRecorder()
+		s.handler(w, r)
+		var view map[string]any
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil ||
+			(view["linuxServiceOwnerVersion"] == float64(1)) != (uid == 1000) ||
+			(view["linuxTunUdpLeaseVersion"] == float64(2)) != (uid == 1000) {
+			t.Fatalf("incorrect process support for %d", uid)
+		}
+	}
+}
+
 func TestLinuxTunUDPLeaseJSON(t *testing.T) {
 	for _, raw := range []string{"null", "1", `"true"`, `true,"requireLinuxTunUdpLease":false`} {
 		var req ConnectRequest
