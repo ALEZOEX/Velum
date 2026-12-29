@@ -14,9 +14,14 @@ void main() {
     final compact = base64.encode(utf8.encode('$row?type=tcp#Node'));
     final directory = await Directory.systemTemp.createTemp('velum-replace-');
     addTearDown(() => directory.delete(recursive: true));
+    final forgotten = <String>[];
     final client = VelumClient.android(
       directory: directory,
-      request: (_, _) => fail('Unexpected platform call'),
+      request: (method, body) async {
+        expect(method, 'forgetSource');
+        forgotten.add(body!['source'] as String);
+        return {'forgotten': true};
+      },
     )..state = 'disconnected';
     addTearDown(client.dispose);
     final calls = <String>[];
@@ -29,7 +34,9 @@ void main() {
         final review = await client.previewSubscriptionReplacement(before, next);
         expect(client.subscriptions.single, same(before));
         expect(client.discoveryMessage(before), isNull);
+        expect(forgotten, isEmpty);
         await review.apply();
+        expect(forgotten.single, matches(RegExp(r'^[0-9a-f]{16}$')));
         expect(calls, ['compact', 'compact']);
         final saved = client.subscriptions.single;
         expect(saved.url, next);
@@ -42,6 +49,7 @@ void main() {
         url = 'https://other.invalid/different';
         await client.previewSubscriptionReplacement(saved, url);
         expect(calls, ['compact', 'compact', 'compact', 'full']);
+        expect(forgotten, hasLength(1));
         expect(client.subscriptions.single, same(saved));
         expect(
           client.discoveryMessage(saved),

@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 
@@ -34,6 +36,7 @@ void main() {
   late File saved;
   final urls = <String>[];
   final agents = <String>[];
+  final forgotten = <String>[];
   late String body;
   late bool failTransport;
 
@@ -77,9 +80,16 @@ void main() {
     final directory = await Directory.systemTemp.createTemp('velum-replace-');
     addTearDown(() => directory.delete(recursive: true));
     saved = File('${directory.path}/profiles.json');
+    forgotten.clear();
     client = VelumClient.android(
       directory: directory,
-      request: (_, _) => fail('Unexpected platform call'),
+      request: (method, body) async {
+        expect(method, 'forgetSource');
+        final marker = sha256.convert(utf8.encode(source.id)).toString();
+        expect(body, {'source': marker.substring(0, 16)});
+        forgotten.add(source.id);
+        return {'forgotten': true};
+      },
     )..state = 'disconnected';
     addTearDown(client.dispose);
     failTransport = false;
@@ -130,7 +140,9 @@ void main() {
       expect(client.profiles.map((p) => p.toJson()), rows);
       expect(await saved.readAsString(), before);
       body = _row(9);
+      expect(forgotten, isEmpty);
       await serve(review.apply);
+      expect(forgotten, [source.id]);
       expect(urls, [_next]);
       expect(agents, ['Velum/0.2']);
       final id = 'sub-${stableId(_next)}';
@@ -202,6 +214,7 @@ void main() {
     expect(review.removalNotice, contains('Автоподключение'));
     expect(client.settings['autoConnect'], isTrue);
     await review.apply();
+    expect(forgotten, [source.id]);
     expect(client.profiles[client.selected].uri, _row(7));
     expect(client.settings['autoConnect'], isFalse);
   });
@@ -212,6 +225,7 @@ void main() {
     );
     review.discard();
     await rejected(review.apply);
+    expect(forgotten, isEmpty);
     expect(client.subscriptions.first, same(source));
   });
 
