@@ -64,6 +64,61 @@ _Row _record({bool auto = false}) {
 }
 
 void main() {
+  test('StringList and empty leastPing settings preserve ordered shared rules', () {
+    final expected = sharedXrayRouting(_record())!.export();
+    final balanced = _record(auto: true);
+    final routing = balanced['routing'];
+    routing['domainStrategy'] = 'asis';
+    final group = routing['balancers'].single;
+    group['selector'] = 'node-';
+    group['strategy'] = {'type': 'leastping', 'settings': <String, dynamic>{}};
+    final rules = routing['rules'] as List<_Row>;
+    for (final rule in rules) {
+      for (final name in ['ip', 'domain']) {
+        if (rule[name] case final List values) rule[name] = values.join(',');
+      }
+    }
+    rules[2]['domains'] = rules[2].remove('domain');
+    final original = jsonEncode(balanced);
+    expect(sharedXrayRouting([balanced, _record()])!.export(), expected);
+    expect(jsonEncode(balanced), original);
+    group['selector'] =
+        'node-0,node-1,node-2,node-3,node-4,node-5,node-6,node-7,node-8,node-9';
+    expect(sharedXrayRouting(balanced)!.export(), expected);
+  });
+
+  test(
+    'never infer or broaden an invalid StringList condition or selector',
+    () {
+      for (final selector in <Object>[
+        'node-,direct',
+        'node-,',
+        'node-,node-1',
+        'node-, node-1',
+        ['node-1,node-2'],
+        List.filled(501, 'node-'),
+      ]) {
+        final row = _record(auto: true);
+        row['routing']['balancers'].single['selector'] = selector;
+        expect(() => sharedXrayRouting(row), throwsFormatException);
+      }
+      for (final domain in <Object>[
+        'domain:ru,',
+        ',domain:su',
+        'domain:ru,regexp:private',
+        ['domain:ru,full:localhost'],
+        List.filled(499, 'domain:ru').join(','),
+      ]) {
+        final row = _record();
+        row['routing']['rules'][2]['domain'] = domain;
+        expect(() => sharedXrayRouting(row), throwsFormatException);
+      }
+      final row = _record();
+      row['routing']['rules'][2]['domains'] = 'full:private.example';
+      expect(() => sharedXrayRouting(row), throwsFormatException);
+    },
+  );
+
   test('labels and paired terminal rules preserve the exact common policy', () {
     final expected = sharedXrayRouting(_record())!.export();
     for (final reverse in [false, true]) {
