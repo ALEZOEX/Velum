@@ -30,7 +30,7 @@
 
 Тестовые APK распространяются через **GitHub Pre-release** в `ALEZOEX/Velum`.
 Для Android preview используйте отдельный тег `android-v<versionName>`
-на точном коммите сборки, например `android-v0.1.0-alpha.6-preview.9`.
+на точном коммите сборки, например `android-v0.1.0-alpha.6-preview.10`.
 Тег `vX.Y.Z-alpha.N` оставьте общему выпуску. Публикация preview ручная,
 без метки Latest и без рассылки через встроенное обновление.
 
@@ -47,10 +47,10 @@ SHA коммита и архив через `scripts/verify-android-handoff.py` 
    проверки состава, подписи и обновления ниже с базовым кодом и именем
    конкретного preview. Сверьте также рост кода относительно предыдущего
    preview на каждом ABI и сохранение профилей после установки поверх него.
-   Для preview.9 исходный код версии 15008 даёт 17008 для arm64-v8a и
-   19008 для x86_64. У preview.8 это 17007 и 19007 соответственно.
-   Для проверки обновления с preview.8 запустите в одноразовой Android-среде
-   `python3 -IB scripts/test-android-signed-refresh.py --disposable --previous preview8.apk --apk preview9.apk --preview 9 --migration --official`.
+   Для preview.10 исходный код версии 15009 даёт 17009 для arm64-v8a и
+   19009 для x86_64. У preview.9 это 17008 и 19008 соответственно.
+   Для проверки обновления с preview.9 запустите в одноразовой Android-среде
+   `python3 -IB scripts/test-android-signed-refresh.py --disposable --previous preview9.apk --apk preview10.apk --preview 10 --migration --official`.
    Здесь оба APK должны быть подписанными сборками x86_64. Флаг `--official`
    сверяет подпись с закреплённым сертификатом Velum. Проверка охватывает
    193 профиля, текущий сервер, избранное, поиск SNI и два правила маршрутизации.

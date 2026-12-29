@@ -1,8 +1,8 @@
 # Первый запуск Velum на Arch Linux x86_64
 
-Скачайте [архив Arch](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.1/velum-linux-arch-x64.tar.gz)
-и [SHA256SUMS](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.1/SHA256SUMS)
-из Linux preview.1 в одну пустую папку. Для правил по приложениям нужна совместимая
+Скачайте [архив Arch](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.2/velum-linux-arch-x64.tar.gz)
+и [SHA256SUMS](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.2/SHA256SUMS)
+из Linux preview.2 в одну пустую папку. Для правил по приложениям нужна совместимая
 служба из этого же архива. [Инструкция для артефактов CI](../linux.md#где-скачать)
 отличается именем архива и файлом суммы.
 
