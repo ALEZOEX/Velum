@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
+from unittest.mock import patch
 from urllib.parse import urlsplit
 import zipfile
 
@@ -43,12 +44,10 @@ def responses():
     return short, full, reordered
 
 
-def discovered(short):
-    rows, sub = HTTPS['snapshot'](0, COUNT)
+def verify_profiles(rows, sub, short):
     links = base64.b64decode(short[1], validate=True).decode().splitlines()
     fields = FULL['link_fields']
-    require(sub.get('fullXray') is True and
-            [fields(row['uri']) for row in rows[:4]] == list(map(fields, links)),
+    require([fields(row['uri']) for row in rows[:4]] == list(map(fields, links)),
             'Discovery changed the four original servers or lost full Xray')
     require(all(urlsplit(row['uri']).netloc == urlsplit(links[0]).netloc for row in rows),
             'Expanded profiles changed the shared credentials or endpoint')
@@ -57,6 +56,12 @@ def discovered(short):
     saved = sub.get('autoTransports', [])
     require(len(saved) == len(members) == AUTO and set(saved) == members,
             'Wrong provider-defined Auto group')
+
+
+def discovered(short):
+    rows, sub = HTTPS['snapshot'](0, COUNT)
+    require(sub.get('fullXray') is True, 'Discovery lost full Xray')
+    verify_profiles(rows, sub, short)
     return rows, sub
 
 
@@ -146,12 +151,50 @@ def exercise(server, short, full, reordered):
     UPGRADE['guard'](installed=True)
 
 
+class SignedProvider(FULL['Provider']):
+    def send_header(self, keyword, value):
+        if keyword.lower() != 'profile-title':
+            super().send_header(keyword, value)
+
+
+def direct_import(short, full):
+    # Only the disposable lab package installed by install_lab is reset.
+    UPGRADE['guard'](installed=True)
+    require(shell('pm clear app.velum', timeout=45).strip() == 'Success', 'Lab reset failed')
+    target = '/velum?sig=lab-fixture&expires=2000000000'
+    source = HTTPS['URL'] + target[len('/velum'):]
+    auto, *rows = json.loads(full[1])
+    group = 'VelumLab | Авто'
+    auto['remarks'] = group
+    body = json.dumps([auto, *rows], ensure_ascii=False, indent=2).encode()
+    # Reinstall the local CA after clearing the previous import.
+    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[(200, body, None)]) as server:
+        server.expected_path = target
+        server.RequestHandlerClass = SignedProvider
+        shell('am start -W -n app.velum/.MainActivity', timeout=45)
+        # runpy returns a copy of the module namespace. Override the fixture
+        # constants where submit_url and snapshot actually resolve them.
+        with patch.dict(HTTPS['submit_url'].__globals__, URL=source, TITLE=urlsplit(source).hostname):
+            HTTPS['import_url']()
+            consumed(server)
+            profiles, sub = HTTPS['snapshot'](0, COUNT)
+        verify_profiles(profiles, sub, short)
+        require(sub.get('autoTitle') == group, 'Lost original leastPing name')
+        tap(ui('Серверы', HTTPS['FIRST'], 'Подключить VPN', unique=True))
+        screen(group, 'Профилей 191 · 10.0.2.2', 'Профилей 193  ·  TCP-адресов 1')
+        consumed(server)
+        UPGRADE['guard'](installed=True)
+
+
 def run(args):
     HTTPS['install_lab'](args)
     short, full, reordered = responses()
     with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[short, full]) as server:
         exercise(server, short, full, reordered)
     print('PASS reversed Xray refresh and restart retained South192 and Auto, VPN off', flush=True)
+    direct_import(short, full)
+    print('PASS signed URL without profile-title, one fetch, 193 ordered profiles and named Auto',
+          flush=True)
 
 
 if __name__ == '__main__':
