@@ -400,6 +400,9 @@ class VelumClient extends ChangeNotifier {
   static const linuxTunUdpLeaseNotice =
       'Для правил приложений в TUN обновите службу и ядро Velum для Linux. Служба не подтвердила защиту при повторном использовании UDP-порта.';
 
+  static const linuxServiceOwnerNotice =
+      'Для маршрутов приложений в TUN обновите системную службу и ядро Velum для Linux. Служба не подтвердила, что распознаёт приложения других пользователей.';
+
   static const windowsTunOwnerNotice =
       'Для правил приложений в TUN обновите службу и ядро Velum для Windows или уберите правила приложений. Служба не подтвердила проверку владельца UDP-порта.';
 
@@ -423,6 +426,15 @@ class VelumClient extends ChangeNotifier {
   bool get needsLinuxTunUdpUpdate =>
       _linuxDesktop && !_supportsLinuxTunUdpLease(status);
 
+  static String? _linuxTunProcessNotice(Map<String, dynamic> data) {
+    if (!_supportsLinuxTunUdpLease(data)) return linuxTunUdpLeaseNotice;
+    final version = data['linuxServiceOwnerVersion'];
+    if (data['serviceMode'] == 'systemd' && !(version is int && version == 1)) {
+      return linuxServiceOwnerNotice;
+    }
+    return null;
+  }
+
   static bool _supportsWindowsTunOwner(Map<String, dynamic> data) {
     final version = data['windowsTunOwnerVersion'];
     return version is int && version == 2;
@@ -432,7 +444,7 @@ class VelumClient extends ChangeNotifier {
     if (_windowsDesktop && !_supportsWindowsTunOwner(status)) {
       return windowsTunOwnerNotice;
     }
-    return needsLinuxTunUdpUpdate ? linuxTunUdpLeaseNotice : null;
+    return _linuxDesktop ? _linuxTunProcessNotice(status) : null;
   }
 
   static const _processGuardNotice =
@@ -3753,9 +3765,9 @@ class VelumClient extends ChangeNotifier {
         }
         if (path == 'connect' &&
             body?['requireLinuxTunUdpLease'] == true &&
-            !_supportsLinuxTunUdpLease(data) &&
             data['state'] is String) {
-          throw const FormatException(linuxTunUdpLeaseNotice);
+          final notice = _linuxTunProcessNotice(data);
+          if (notice != null) throw FormatException(notice);
         }
         throw FormatException(
           data['error'] is String
@@ -4393,10 +4405,9 @@ class VelumClient extends ChangeNotifier {
             data['processRouteGuard'] != true) {
           throw const FormatException(_processGuardNotice);
         }
-        if (requireTunProcesses &&
-            _linuxDesktop &&
-            !_supportsLinuxTunUdpLease(data)) {
-          throw const FormatException(linuxTunUdpLeaseNotice);
+        if (requireTunProcesses && _linuxDesktop) {
+          final notice = _linuxTunProcessNotice(data);
+          if (notice != null) throw FormatException(notice);
         }
         // A request can start while the replacement command is in flight.
         _routeRevision++;
