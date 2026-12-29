@@ -273,6 +273,53 @@ void _discoveryTests({required bool android}) {
     await run(() => client.importText(url, resetSourceFormat: true));
     expect(calls, ['compact', 'full']);
   });
+  test('automatic review upgrades an opted-out feed only after save', () async {
+    await add(xray: false);
+    await client.select(2);
+    await client.toggleFavorite(2);
+    final old = client.subscriptions.single;
+    final originalSni = client.profiles[2].sni;
+    Future<SubscriptionReview> check() =>
+        run(() => client.previewSubscription(old, resetSourceFormat: true));
+    (await check()).discard();
+    expect(calls, ['compact', 'compact', 'full']);
+    expect(client.subscriptions.single, same(old));
+    expect(old.originalOnly, isTrue);
+    expect(client.profiles, hasLength(4));
+    calls.clear();
+
+    final reviewed = await check();
+    expect(client.subscriptions.single, same(old));
+    expect(reviewed.imported, 193);
+    await reviewed.apply();
+    expect(calls, ['compact', 'full']);
+    final now = client.subscriptions.single;
+    expect(now.fullXray, isTrue);
+    expect(now.originalOnly, isFalse);
+    expect(client.profiles, hasLength(193));
+    expect(client.profiles[client.selected].favorite, isTrue);
+    expect(client.profiles[client.selected].sni, originalSni);
+    expect(client.discoveryMessage(now), contains('Найден'));
+  });
+
+  test('reset on a signed source never rewrites its query', () async {
+    url += '?sig=fixture&token=a%2Bb';
+    await add(xray: false);
+    final review = await run(
+      () => client.previewSubscription(
+        client.subscriptions.single,
+        resetSourceFormat: true,
+      ),
+    );
+    await review.apply();
+    expect(calls, ['compact', 'compact']);
+    final now = client.subscriptions.single;
+    expect(now.url, url);
+    expect(now.originalOnly, isFalse);
+    expect(now.fullXray, isFalse);
+    expect(client.profiles, hasLength(4));
+  });
+
   test('results are private and follow only the imported revision', () async {
     full = 'https://private.invalid/key';
     await add();

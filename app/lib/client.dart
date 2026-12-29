@@ -2222,6 +2222,7 @@ class VelumClient extends ChangeNotifier {
     Subscription source, {
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     final invalid = validateSubscriptionAgent(userAgent);
     if (invalid != null) throw FormatException(invalid);

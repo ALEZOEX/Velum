@@ -26,6 +26,7 @@ class _Client extends VelumClient {
     Subscription source, {
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     requests.add((source, userAgent));
     formats.add(fullXray);
