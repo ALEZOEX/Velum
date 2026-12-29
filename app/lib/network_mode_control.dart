@@ -401,6 +401,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   bool _verifyWindowsOnly = false;
   bool _loading = false;
   String? _error;
+  String? _copyFeedback;
 
   @override
   void initState() {
@@ -414,6 +415,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     setState(() {
       _loading = true;
       _error = null;
+      _copyFeedback = null;
     });
     // A terminal install can finish between the client's periodic API polls.
     if (_linuxState != null) {
@@ -442,6 +444,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     setState(() {
       _loading = true;
       _error = null;
+      _copyFeedback = null;
     });
     try {
       await action();
@@ -671,9 +674,15 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   }
 
   Widget _buildStatusDescription(ColorScheme colors) => switch (_linuxState) {
-    LinuxServiceState.running => const Text(
-      'Системная служба velum.service запущена и готова направлять сетевой трафик через интерфейс TUN.',
-      style: TextStyle(fontSize: 12, height: 1.4),
+    LinuxServiceState.running => ListenableBuilder(
+      listenable: client,
+      builder: (context, _) => Text(
+        client.status['serviceMode'] == 'systemd' && client.tunAllowed
+            ? client.tunProcessUpdateNotice ??
+                'Служба поддерживает правила для приложений в TUN.'
+            : 'Системная служба velum.service запущена.',
+        style: const TextStyle(fontSize: 12, height: 1.4),
+      ),
     ),
     LinuxServiceState.installedStopped => const Text(
       'Служба зарегистрирована в systemd, но сейчас остановлена. '
@@ -730,6 +739,11 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
               const SizedBox(height: 8),
               SelectableText(_installCommand, style: const TextStyle(fontSize: 12)),
               _copyCommandButton(),
+              const SizedBox(height: 8),
+              const Text(
+                'Если терминал запросит пароль, введите его там. '
+                'После успешной установки нажмите «Проверить службу».',
+              ),
             ],
           );
         },
@@ -742,18 +756,18 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
       try {
         await Clipboard.setData(ClipboardData(text: _installCommand));
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Команда скопирована.')),
-          );
+          setState(() => _copyFeedback = 'Команда скопирована.');
         }
       } on PlatformException {
         if (mounted) {
-          setState(() => _error = 'Не удалось скопировать. Выделите текст команды.');
+          setState(() {
+            _copyFeedback = 'Ошибка копирования. Повторить';
+          });
         }
       }
     },
     icon: const Icon(Icons.copy, size: 14),
-    label: const Text('Скопировать команду'),
+    label: Text(_copyFeedback ?? 'Скопировать команду'),
   );
 
   Widget _installInstructions() {
@@ -810,7 +824,8 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     final actions = <Widget>[];
     final readOnly = _loading || client.linuxServiceReadOnly;
 
-    if (_linuxState == LinuxServiceState.unavailable ||
+    if (_linuxState == LinuxServiceState.running ||
+        _linuxState == LinuxServiceState.unavailable ||
         _linuxState == LinuxServiceState.installedStopped ||
         (_linuxState == LinuxServiceState.notInstalled &&
             !client.ownsLinuxConsole)) {
