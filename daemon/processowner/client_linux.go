@@ -138,6 +138,14 @@ func (p pool) query(parent context.Context, uid, inode uint32, prior Process) (L
 	}
 }
 
+// ValidPath is shared by the standalone core and the service client. A
+// removed executable would otherwise miss an exact process rule while
+// satisfying the guard for a known process on a later direct route.
+func ValidPath(path string) bool {
+	return filepath.IsAbs(path) && !strings.ContainsRune(path, 0) &&
+		filepath.Clean(path) == path && !strings.HasSuffix(path, " (deleted)")
+}
+
 func parseReply(b []byte, uid, inode uint32, prior Process) (Lease, error) {
 	if len(b) < headerSize || len(b) > maxReply || string(b[:4]) != protocol ||
 		order.Uint32(b[4:]) != uid || order.Uint64(b[8:]) == 0 {
@@ -147,8 +155,7 @@ func parseReply(b []byte, uid, inode uint32, prior Process) (Lease, error) {
 	if inode == 0 && result == (Process{}) {
 		return Lease{}, nil
 	}
-	if inode == 0 || result.PID == 0 || !filepath.IsAbs(result.Path) || strings.ContainsRune(result.Path, 0) ||
-		filepath.Clean(result.Path) != result.Path || strings.HasSuffix(result.Path, " (deleted)") ||
+	if inode == 0 || result.PID == 0 || !ValidPath(result.Path) ||
 		(prior.PID != 0 && result != prior) {
 		return Lease{}, errUnknown
 	}

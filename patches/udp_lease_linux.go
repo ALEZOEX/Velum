@@ -34,6 +34,9 @@ func resolveOwner(ctx context.Context, inode, uid uint32) (string, func() bool, 
 	if err != nil {
 		return "", nil, err
 	}
+	if !processowner.ValidPath(path) {
+		return "", nil, os.ErrInvalid
+	}
 	return path, lease.valid, nil
 }
 

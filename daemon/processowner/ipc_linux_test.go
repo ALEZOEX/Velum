@@ -13,6 +13,17 @@ import (
 	"time"
 )
 
+func TestValidPath(t *testing.T) {
+	for _, path := range []string{"", "game", "/opt/../game", "/opt/game\x00", "/opt/game (deleted)"} {
+		if ValidPath(path) {
+			t.Errorf("unsafe executable path accepted: %q", path)
+		}
+	}
+	if !ValidPath("/home/games/Space Quest (preview)") {
+		t.Fatal("valid path with spaces rejected")
+	}
+}
+
 func TestLookupUserAndActivation(t *testing.T) {
 	for _, s := range []string{"", "0", "-1", "010", "65535", "4294967295", "123 4", "+10", "4294967296"} {
 		if _, ok := ParseUID(s); ok {

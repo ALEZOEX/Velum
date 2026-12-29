@@ -6,9 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 )
 
@@ -47,7 +45,7 @@ func verify(dir string, uid uint32, target string, pid, fd uint32) (Process, err
 		return Process{}, errUnknown
 	}
 	path, err := os.Readlink(exe)
-	if err != nil || !filepath.IsAbs(path) || strings.HasSuffix(path, " (deleted)") {
+	if err != nil || !ValidPath(path) {
 		return Process{}, errUnknown
 	}
 	file, err := os.Stat(exe)
