@@ -390,7 +390,7 @@ class RecoveryVMTest(unittest.TestCase):
         def fake_process(command, **options):
             if command[0] == 'genisoimage':
                 seed = Path(command[-1])
-                for name in ('probe-unguarded-split', 'split-recovery'):
+                for name in ('probe-unguarded-split', 'probe-unguarded-matrix', 'split-recovery'):
                     self.assertEqual((seed / name).is_file(), flag == '--' + name)
                 self.assertEqual((seed / 'isolate-guest-time').is_file(), not managed)
                 self.assertEqual((seed / 'nm-debs/network-manager.deb').is_file(), managed)
@@ -477,7 +477,8 @@ class RecoveryVMTest(unittest.TestCase):
     def test_network_manager_requires_resolved_and_excludes_other_diagnostics(self):
         base = ['wrapper', '--image', 'image', '--guard-package', 'bundle', '--log', 'log',
                 '--nft-debs', 'nft', '--network-manager-debs', 'nm']
-        for flag in (None, '--isolate-guest-time', '--split-recovery', '--probe-unguarded-split'):
+        for flag in (None, '--isolate-guest-time', '--split-recovery', '--probe-unguarded-split',
+                     '--probe-unguarded-matrix'):
             extra = ['--resolved-debs', 'resolved', flag] if flag else []
             with (self.subTest(flag=flag), patch('sys.argv', base + extra), patch('os.geteuid', return_value=1000),
                   redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
@@ -488,6 +489,22 @@ class RecoveryVMTest(unittest.TestCase):
         proof = dict(success=True, mode='unguarded-split', xray=True, passed=wrapper['SPLIT_PROBE_SCENARIOS'],
                      isolatedGuestTime=True)
         self.run_diagnostic('--probe-unguarded-split', proof)
+
+    def test_split_matrix_requires_isolation_all_cases_and_zero_egress(self):
+        proof = dict(success=True, mode='unguarded-matrix', xray=True, directDNS=0,
+                     passed=wrapper['SPLIT_MATRIX_SCENARIOS'], isolatedGuestTime=True)
+        self.run_diagnostic('--probe-unguarded-matrix', proof)
+        for update in (dict(passed=proof['passed'][:-1]), dict(mode='unguarded-split'), dict(directDNS=1),
+                       dict(directDNS=False), dict(isolatedGuestTime=False)):
+            with self.subTest(update=update), self.assertRaises(SystemExit):
+                self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **update}) + '\nGUEST_EXIT:0\n')
+                self.read(self.log, 'unguarded-matrix', True, True)
+        for message in ('Physical DNS egress', 'No verified WireGuard answer'):
+            error = dict(success=False, error=message + ' without guard: guest details')
+            self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps(error) + '\nGUEST_EXIT:1\n')
+            with self.assertRaisesRegex(SystemExit, message) as caught:
+                self.read(self.log, 'unguarded-matrix', True, True)
+            self.assertNotIn('guest details', str(caught.exception))
 
     def test_split_recovery_requires_all_stages_and_original_resolver_evidence(self):
         proof = dict(success=True, mode='split-recovery', xray=True, passed=wrapper['SPLIT_RECOVERY_SCENARIOS'],
@@ -1042,6 +1059,57 @@ class ResolvedWireTest(unittest.TestCase):
         self.assertIn('other-' + resolved['fingerprint'](b'sensitive.secret') + ' type 1', trace.getvalue())
         for value in ('sensitive', 'secret', 'private-payload'):
             self.assertNotIn(value, trace.getvalue())
+
+    def test_split_matrix_rejects_an_extra_interface_before_dns_changes(self):
+        vm = Mock()
+        interfaces = [(1, 'lo'), (2, 'f2uplink'), (3, 'eth0')]
+        with (patch('socket.if_nameindex', return_value=interfaces), redirect_stdout(io.StringIO()),
+              self.assertRaises(AssertionError)):
+            resolved['split_matrix'](vm, SimpleNamespace(UPLINK='f2uplink'), None, None, None, False)
+        vm.run.assert_not_called()
+
+    def test_split_matrix_checks_both_record_types_and_whole_cycle(self):
+        matrix = resolved['split_matrix']
+        vm, lab = Mock(), Mock(UPLINK='f2uplink')
+        vm.run.return_value = 'inactive'
+
+        def lookup(vm, split, expected, *, kinds=(1, 28)):
+            nonlocal wire
+            if expected != resolved['WG']:
+                wire += 2
+                return
+            queries.append((split, kinds))
+            if len(queries) == 4:
+                if fault == 'leak':
+                    wire += 1
+                if fault in ('missing', 'leak'):
+                    raise AssertionError()
+
+        def disconnect(*args):
+            nonlocal wire
+            if fault == 'disconnect':
+                wire += 1
+            return dict(state='disconnected')
+
+        for fault in ('missing', 'leak', 'disconnect', None):
+            wire, queries = 0, []
+            vm.reset_mock()
+            with (self.subTest(fault=fault), redirect_stdout(io.StringIO()),
+                  patch('socket.if_nameindex', return_value=[(1, 'lo'), (2, lab.UPLINK)]),
+                  patch.dict(matrix.__globals__, check_links=Mock(), lookup=lookup, counts=lambda vm: dict(wire=wire))):
+                if fault:
+                    reason = 'No verified WireGuard answer' if fault == 'missing' else 'Physical DNS egress'
+                    label = 'cycle' if fault == 'disconnect' else 'split/AAAA'
+                    with self.assertRaisesRegex(RuntimeError, reason + '.*ipv4-route-only/' + label):
+                        matrix(vm, lab, None, disconnect, None, True)
+                else:
+                    proof = matrix(vm, lab, None, disconnect, None, True)
+                    self.assertEqual(proof['passed'], wrapper['SPLIT_MATRIX_SCENARIOS'])
+                    self.assertEqual(proof['directDNS'], 0)
+                self.assertEqual(queries, [(split, (kind,)) for split in (False, True) for kind in (1, 28)] * 4)
+                self.assertEqual([c.args[-1] for c in vm.run.call_args_list if c.args[0] == 'resolvectl'],
+                                 [value for host in ('198.18.0.3', 'fd00:18::2')
+                                  for prefix in ('~', '') for value in (host, prefix + resolved['CORP'])])
 
     def test_unguarded_probe_reports_both_physical_record_types(self):
         probe = resolved['probe_unguarded_split']
