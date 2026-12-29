@@ -337,6 +337,54 @@ void main() {
     }, createHttpClient: (_) => SubscriptionHttp(body));
   });
 
+  for (final android in [true, false]) {
+    test(
+      'a negotiated full response can carry Base64 JSON but never a replacement link list (android=$android)',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('velum-tcp-base64-');
+        addTearDown(() => dir.delete(recursive: true));
+        final c = android
+            ? VelumClient.android(
+                directory: dir,
+                request: (_, _) => fail('Unexpected service call'),
+              )
+            : VelumClient(
+                directory: dir,
+                daemonRequest: (_, _) => fail('Unexpected daemon call'),
+              );
+        addTearDown(c.dispose);
+        final calls = <String>[];
+        final full = base64.encode(utf8.encode(_full));
+        var body = full;
+        await HttpOverrides.runZoned(
+          () async {
+            await c.importText(subscriptionTestUrl);
+            final s = c.subscriptions.single;
+            expect(s.importFormat, SubscriptionFormat.encodedXray);
+            expect(s.fullXray, isTrue);
+            expect(c.providerAutoCandidates(s), hasLength(181));
+            expect(s.suggestedRouting?.rules.first['action'], 'direct');
+            expect(s.approvedRouting, isNull);
+            final before = c.profiles.map((p) => p.fingerprint).toList();
+            body = _compact;
+            await expectLater(
+              c.updateSubscription(s.id),
+              throwsFormatException,
+            );
+            expect(c.profiles.map((p) => p.fingerprint), before);
+            body = full;
+            await c.updateSubscription(s.id);
+            expect(c.subscriptions.single.error, isEmpty);
+            expect(c.profiles.map((p) => p.fingerprint), before);
+            expect(calls, ['compact', 'full', 'full', 'full']);
+          },
+          createHttpClient: (_) =>
+              ExpandedSubscriptionHttp(_compact, body, calls, title: true),
+        );
+      },
+    );
+  }
+
   test('TCP defaults do not relax stored identity or ambiguous fields', () {
     String? key(String options) => vlessSubscriptionIdentity(
       _link(0, options),
