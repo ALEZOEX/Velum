@@ -111,7 +111,15 @@ A hit requires a unique socket in a fresh diagnostic query and matching
 descriptor and executable links in procfs. This costs a query per datagram
 (two families for IPv4). The cache and a replacement route consume the
 same socket observation. The process walk is only needed on a miss.
-Recorded owners are also checked before writing replies. A session
+In a systemd installation, the core delegates procfs lookups to
+[the desktop user's socket-activated helper](../docs/adr/0010-linux-process-routing.md).
+The build copies the shared client and packet format from
+`daemon/processowner` into the pinned core. The replacement suffix
+`udp2-owner1` identifies this version. Standalone lookup still reads procfs
+locally. Both paths reject executable paths marked as deleted.
+
+Recorded owners are also checked before writing replies. Two failed socket
+lookups do not identify a destination for a reply, so it is dropped. A session
 without a resolved executable cannot serve another outbound packet. Existing
 unknown-owner and DNS rules still govern its first packet. An idle entry for
 a different destination may remain cached until use, expiry or eviction.
