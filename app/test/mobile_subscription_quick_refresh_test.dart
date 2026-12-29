@@ -97,13 +97,22 @@ void main() {
         }
         await t.pumpWidget(MobileApp(client: client));
         await t.pumpAndSettle();
-        await t.tap(find.text('Подписки'));
+        // Compact navigation displays icons only. Tap the actual destination.
+        await t.tap(
+          find.byWidgetPredicate(
+            (w) => w is NavigationDestination && w.label == 'Подписки',
+          ),
+        );
         await t.pumpAndSettle();
         expect(find.text('Серверы · 193').hitTestable(), findsOneWidget);
         final refresh = find.widgetWithText(FilledButton, 'Обновить').first;
         final box = t.getRect(refresh);
         final bar = t.getRect(find.byType(NavigationBar));
-        expect(box.bottom, lessThanOrEqualTo(bar.top), reason: 'Button $box, tabs $bar');
+        expect(
+          box.bottom,
+          lessThanOrEqualTo(bar.top),
+          reason: 'Button $box, tabs $bar',
+        );
         expect(box.height, greaterThanOrEqualTo(48));
         expect(
           refresh.hitTestable(),
