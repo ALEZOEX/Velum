@@ -81,17 +81,12 @@ String? _balancer(List groups, Map<String, String> protocols) {
   final group = xrayFields(groups.single);
   const keys = {'tag', 'selector', 'fallbacktag', 'strategy'};
   if (!group.keys.every(keys.contains)) _unsupported();
-  if (group.containsKey('strategy')) {
-    final strategy = xrayFields(group['strategy']);
-    if (strategy.length != 1 || strategy['type'] != 'leastPing') _unsupported();
-  }
-  final name = _tag(group['tag']);
-  final selectors = group['selector'];
-  if (selectors is! List ||
-      selectors.isEmpty ||
-      selectors.length > protocols.length) {
+  if (group.containsKey('strategy') && !xrayLeastPing(group['strategy'])) {
     _unsupported();
   }
+  final name = _tag(group['tag']);
+  final selectors = xrayStringList(group['selector'], limit: protocols.length);
+  if (selectors == null) _unsupported();
   // With separate own/partner prefixes require a single leastPing pool.
   // Every selector must contribute, and each VLESS tag must match exactly
   // once. Preserve the existing single-selector policy for older feeds.
@@ -151,9 +146,10 @@ List<RouteRule> _policy(Object? raw) {
   if (!row.containsKey('routing')) return [];
   final routing = xrayFields(row['routing']);
   const keys = {'domainstrategy', 'rules', 'balancers'};
+  final strategy = routing['domainstrategy'];
   if (!routing.keys.every(keys.contains) ||
       routing.containsKey('domainstrategy') &&
-          routing['domainstrategy'] != 'AsIs') {
+          (strategy is! String || strategy.toLowerCase() != 'asis')) {
     _unsupported();
   }
   final groups = routing.containsKey('balancers')
@@ -184,15 +180,15 @@ List<RouteRule> _policy(Object? raw) {
       }
       break;
     }
-    final domains = rule.containsKey('domain');
-    final values = rule[domains ? 'domain' : 'ip'];
-    if (values is! List ||
-        values.isEmpty ||
-        values.length + result.length > 498) {
-      _unsupported();
-    }
+    // Require one condition. Xray accepts both domain and domains, but
+    // specifying both overwrites one list instead of combining them.
+    final domains = rule.containsKey('domain') || rule.containsKey('domains');
+    final condition = domains
+        ? (rule['domain'] ?? rule['domains'])
+        : rule['ip'];
+    final values = xrayStringList(condition, limit: 498 - result.length);
+    if (values == null) _unsupported();
     for (final value in values) {
-      if (value is! String) _unsupported();
       final (type, text) = switch (value) {
         _ when domains && value.startsWith('domain:') => (
           'domain',

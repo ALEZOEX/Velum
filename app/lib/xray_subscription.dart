@@ -363,17 +363,12 @@ bool _validSelectorText(Object? value) =>
     !value.runes.any((r) => r >= 0xd800 && r <= 0xdfff);
 
 List<String>? _selectors(_Object group) {
-  final values = _field(group, 'selector');
-  if (values is! List || values.isEmpty) return null;
-  if (!values.every(_validSelectorText)) return null;
-  return values.cast<String>();
+  final values = xrayStringList(_field(group, 'selector'), limit: _limit);
+  return values != null && values.every(_validSelectorText) ? values : null;
 }
 
 bool _leastPing(_Object routing, _Object group) {
-  final strategy = _field(group, 'strategy');
-  if (strategy is! _Object || _field(strategy, 'type') != 'leastPing') {
-    return false;
-  }
+  if (!xrayLeastPing(_field(group, 'strategy'))) return false;
   final tag = _field(group, 'tag');
   if (!routing.keys.any((key) => key.toLowerCase() == 'rules')) {
     return !group.keys.any((key) => key.toLowerCase() == 'tag') ||
