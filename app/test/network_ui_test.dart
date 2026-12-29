@@ -9,6 +9,21 @@ import 'package:velum/network_mode_control.dart';
 class ModeClient extends VelumClient {
   ModeClient() : super(directory: Directory.systemTemp);
   int serviceChecks = 0;
+  bool installed = false;
+  bool localConsole = false;
+
+  @override
+  bool get ownsLinuxConsole => localConsole;
+
+  @override
+  Future<void> refresh() async {
+    if (installed) {
+      state = 'disconnected';
+      status = {'tunAllowed': true};
+      notifyListeners();
+    }
+  }
+
   @override
   Future<void> saveSettings(Map<String, dynamic> value) async {
     settings.addAll(value);
@@ -18,7 +33,10 @@ class ModeClient extends VelumClient {
   @override
   Future<LinuxServiceState> checkLinuxServiceState() async {
     serviceChecks++;
-    return LinuxServiceState.notInstalled;
+    if (!installed) return LinuxServiceState.notInstalled;
+    return tunAllowed
+        ? LinuxServiceState.running
+        : LinuxServiceState.unavailable;
   }
 }
 
@@ -135,6 +153,28 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     client.dispose();
   });
+  testWidgets('Stop the local proxy before offering the installer', (
+    tester,
+  ) async {
+    final client = ModeClient()
+      ..state = 'disconnected'
+      ..localConsole = true;
+    addTearDown(() {
+      client.localConsole = false;
+      client.dispose();
+    });
+    await mount(tester, client);
+    await tester.tap(find.text('Как включить VPN для всей системы'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Локальный режим занимает порт'),
+      findsOneWidget,
+    );
+    expect(find.text('Скопировать команду'), findsNothing);
+    expect(find.text('Установить через Polkit'), findsNothing);
+    expect(find.text('Закрыть'), findsOneWidget);
+  }, skip: !Platform.isLinux);
+
   testWidgets('Service management dialog shows Linux states', (tester) async {
     final client = ModeClient()..state = 'disconnected';
     await mount(tester, client);
@@ -146,9 +186,12 @@ void main() {
     expect(find.text('Служба не установлена'), findsOneWidget);
     expect(find.text('Скопировать команду'), findsOneWidget);
     expect(find.text('Установить через Polkit'), findsOneWidget);
+    client.installed = true;
     await tester.tap(find.text('Проверить службу'));
     await tester.pumpAndSettle();
     expect(client.serviceChecks, 2);
+    expect(find.text('Служба активна: TUN готов'), findsOneWidget);
+    expect(find.text('Перезапустить службу'), findsNothing);
     expect(find.text('Закрыть'), findsOneWidget);
     await tester.tap(find.text('Закрыть'));
     await tester.pump();
