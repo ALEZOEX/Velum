@@ -425,11 +425,13 @@ _serverRecord(_Object raw) {
   final routing = record['routing'] as _Object?;
   // A well-formed but unsupported policy can be reported separately. A broken
   // rule list is a malformed profile, even if its transports could be read.
-  for (final field in routing?.entries ?? const []) {
-    if (field.key.toLowerCase() != 'rules') continue;
-    final rules = field.value;
-    if (rules is! List || rules.any((rule) => rule is! _Object)) {
-      throw _RecordIssue.routing;
+  if (routing != null) {
+    for (final field in routing.entries) {
+      if (field.key.toLowerCase() != 'rules') continue;
+      final rules = field.value;
+      if (rules is! List || rules.any((rule) => rule is! _Object)) {
+        throw _RecordIssue.routing;
+      }
     }
   }
   final balancers = routing?.entries
