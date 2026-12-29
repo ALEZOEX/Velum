@@ -173,6 +173,8 @@ class PackageTest(unittest.TestCase):
                 self.assertIn('docs/adr/0008-android-updates.md', docs)
                 self.assertIn('docs/adr/0010-linux-process-routing.md', docs)
                 self.assertIn('docs/adr/0011-android-subscription-apps.md', docs)
+                self.assertIn('docs/adr/0012-linux-resolver-filter.md', docs)
+                self.assertIn('docs/adr/0006-linux-split-dns.md', docs)
                 self.assertEqual({name for name in docs if name.startswith('docs/examples/')},
                                  examples | {'docs/examples/routing/README.md'})
                 for name in examples:
