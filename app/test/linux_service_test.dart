@@ -200,6 +200,33 @@ void main() {
     }, skip: !Platform.isLinux);
   }
 
+  test(
+    'an active or changing connection cannot be stopped through Polkit',
+    () async {
+      final client = _LinuxClient(LinuxServiceState.running, controller);
+      addTearDown(client.dispose);
+      for (final state in [
+        'running',
+        'connecting',
+        'reconnecting',
+        'disconnecting',
+      ]) {
+        client.state = state;
+        for (final change in <Future<void> Function()>[
+          client.stopLinuxService,
+          client.uninstallLinuxService,
+          () => client.startLinuxService(restart: true),
+          client.installLinuxService,
+        ]) {
+          await expectLater(change(), throwsFormatException);
+        }
+        expect(calls, isEmpty);
+        expect(client.state, state);
+      }
+    },
+    skip: !Platform.isLinux,
+  );
+
   test('control rejects unsupported actions before invoking Polkit', () async {
     await expectLater(controller.control('reload'), throwsFormatException);
     expect(calls, isEmpty);
