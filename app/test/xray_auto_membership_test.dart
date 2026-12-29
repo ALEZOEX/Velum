@@ -40,6 +40,101 @@ _Json _group({
 };
 
 void main() {
+  test('a tagged or split final rule keeps only the provider pool', () {
+    const target = {'type': 'field', 'balancerTag': 'load'};
+    final tcp = {...target, 'ruleTag': 't', 'network': 'tcp'};
+    final udp = {
+      ...target,
+      'ruleTag': 'u',
+      'network': ['UDP'],
+    };
+    for (final rules in [
+      [
+        {...target, 'ruleTag': 'default', 'network': 'tcp,udp'},
+      ],
+      [
+        {
+          ...target,
+          'ruleTag': '',
+          'network': ['UDP', 'Tcp'],
+        },
+      ],
+      [tcp, udp],
+      [udp, tcp],
+    ]) {
+      final result = xraySubscriptionMetadata(
+        _group(rules: rules)..['remarks'] = 'Группа | Авто',
+      );
+      expect(result.autoTitle, 'Группа | Авто');
+      expect(result.links, hasLength(2));
+      final member = result.links.singleWhere(
+        (link) => link.contains('s1.invalid'),
+      );
+      expect(result.autoTransports, {subscriptionTransportDigest(member)});
+    }
+  });
+
+  test('split Auto does not infer a fallback from conflicting rules', () {
+    const tcp = {'type': 'field', 'balancerTag': 'load', 'network': 'tcp'};
+    final udp = {...tcp, 'network': 'udp'};
+    for (final rules in <List<Object?>>[
+      [tcp, tcp],
+      [
+        tcp,
+        {...udp, 'port': '53'},
+      ],
+      [
+        {
+          ...tcp,
+          'network': ['tcp,udp'],
+        },
+        udp,
+      ],
+      [
+        tcp,
+        {...udp, 'balancerTag': 'other'},
+      ],
+      [
+        tcp,
+        {...udp, 'outboundTag': 'other'},
+      ],
+      [
+        tcp,
+        {...udp, 'network': 'udp '},
+      ],
+      [
+        tcp,
+        {...udp, 'type': 'other'},
+      ],
+      [
+        {...tcp, 'ruleTag': 'dup'},
+        {...udp, 'ruleTag': 'dup'},
+      ],
+      [
+        tcp,
+        {...udp, 'ruleTag': false},
+      ],
+      [
+        tcp,
+        {...udp, 'ruleTag': 'a', 'Ruletag': 'b'},
+      ],
+      [
+        tcp,
+        {
+          ...udp,
+          'webhook': {'url': 'https://ignored.invalid'},
+        },
+      ],
+    ]) {
+      final result = xraySubscriptionMetadata(
+        _group(rules: rules)..['remarks'] = 'Группа | Авто',
+      );
+      expect(result.links, hasLength(2));
+      expect(result.autoTitle, isEmpty);
+      expect(result.autoTransports, isEmpty);
+    }
+  });
+
   test('digest removes only the fragment, preserving query bytes', () {
     const uri = 'vless://a@host:443?path=%23&sni=A';
     const digest =
