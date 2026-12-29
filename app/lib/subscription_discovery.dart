@@ -29,7 +29,7 @@ bool _hasProfileTitle(Map<String, String> headers) {
       !title.contains(RegExp(r'[\r\n\x00]'));
 }
 
-/// A second request is useful for providers that advertise a named Base64
+/// A second request is useful for providers that advertise a named
 /// VLESS feed but also serve a richer JSON representation at the same path.
 /// Never rewrite a signed query or try a custom client identity by default.
 bool canDiscoverXray(
@@ -48,7 +48,8 @@ bool canDiscoverXray(
     !source.hasFragment &&
     !source.authority.contains('@') &&
     _hasProfileTitle(headers) &&
-    original.format == SubscriptionFormat.encodedLinks &&
+    (original.format == SubscriptionFormat.encodedLinks ||
+        original.format == SubscriptionFormat.links) &&
     original.profiles.isNotEmpty &&
     original.profiles.every((p) => p.uri.startsWith('vless://'));
 
@@ -76,7 +77,7 @@ String? skippedXrayMessage(
   if (!_hasProfileTitle(headers)) {
     return '$skipped Нет корректного названия подписки.';
   }
-  return '$skipped Автопоиск доступен для списков VLESS в Base64.';
+  return '$skipped Автопоиск доступен для списков из ссылок VLESS.';
 }
 
 /// Alias groups are indivisible. A label that disappeared or became ambiguous
@@ -128,12 +129,11 @@ bool isExpandedFeed(SubscriptionImport compact, SubscriptionImport full) {
   if (full.format != SubscriptionFormat.xray) return false;
   final before = compact.profiles.length;
   final after = full.profiles.length;
-  // A named Auto row commonly repeats only the supplied standalone servers.
-  // Count it as useful information only for one supported, nonempty group.
-  // The provider label alone never authorizes a change of feed or routes.
+  // Auto and a validated set of shared rules can both add information
+  // without adding new endpoints. A label alone is insufficient.
+  final addsGroup = full.autoGroups == 1 && full.autoTransports.isNotEmpty;
   if (after < before ||
-      after == before &&
-          (full.autoGroups != 1 || full.autoTransports.isEmpty)) {
+      (after == before && !addsGroup && full.routing == null)) {
     return false;
   }
   return matchingVlessRows(compact.profiles, full.profiles).length == before;
