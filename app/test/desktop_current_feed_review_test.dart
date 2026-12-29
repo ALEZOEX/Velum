@@ -51,7 +51,13 @@ void main() {
     addTearDown(tester.view.reset);
     final directory = Directory.systemTemp.createTempSync('velum-current-');
     addTearDown(() => directory.deleteSync(recursive: true));
-    const source = Subscription(id: 'b', title: 'B', url: 'https://b.test');
+    const source = Subscription(
+      id: 'b',
+      title: 'B',
+      url: 'https://b.test/feed',
+      originalOnly: true,
+      importFormat: SubscriptionFormat.encodedLinks,
+    );
     final client = _Client(directory: directory)
       ..subscriptions.addAll([
         const Subscription(id: 'a', title: 'A', url: 'http://a.test'),
@@ -59,7 +65,7 @@ void main() {
       ])
       ..profiles.add(
         Profile(
-          'hy2://fake@192.0.2.1:443',
+          'vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443',
           'Test',
           id: '1',
           subscriptionId: 'b',
@@ -82,6 +88,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(settings);
     await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Автопоиск полного списка Xray выключен'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('«Автоматически»'), findsOneWidget);
+    expect(find.textContaining('Velum/0.2'), findsNothing);
     expect(review.hitTestable(), findsOneWidget);
     final action = find.widgetWithText(ListTile, 'Проверить ответ подписки');
     client.updatingSubscriptions.add(source.id);
