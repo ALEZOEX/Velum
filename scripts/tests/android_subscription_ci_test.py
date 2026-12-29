@@ -47,6 +47,20 @@ class SubscriptionDispatchTests(unittest.TestCase):
             self.assertIn('subscription-' + scenario, guest)
             self.assertIn('subscription-' + scenario, script)
 
+    def test_subscription_guests_restore_only_the_exact_gradle_cache(self):
+        workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
+        build, guest = workflow.split('\n  guest:\n')
+        self.assertNotIn('actions/cache@', guest)
+        self.assertNotIn('actions/cache/save@', guest)
+        self.assertEqual(guest.count('actions/cache/restore@v4'), 1)
+        restore = guest.split('actions/cache/restore@v4\n')[1].split('\n      - ', 1)[0]
+        self.assertIn("if: startsWith(matrix.scenario, 'subscription-')", restore)
+        self.assertNotIn('restore-keys:', restore)
+        key = next(line for line in build.splitlines() if 'key: setup-java-' in line)
+        self.assertIn(key, restore.splitlines())
+        self.assertIn(restore.split('          path:')[1].split(key)[0], build)
+        self.assertLess(guest.index('actions/cache/restore@'), guest.index('flutter build apk'))
+
     def test_native_lab_trust_is_only_built_and_used_by_the_private_geo_guest(self):
         workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
         build, guest = workflow.split('\n  guest:\n')
