@@ -40,6 +40,63 @@ _Json _group({
 };
 
 void main() {
+  test('StringList selectors keep case and never split an array element', () {
+    final expected = xraySubscriptionDetails(_group());
+    for (final selector in [
+      'auto-',
+      'other-,auto-',
+      ['auto-'],
+    ]) {
+      final result = xraySubscriptionDetails(
+        _group(groups: [_balancer()..['selector'] = selector]),
+      );
+      expect(result.autoTransports, expected.autoTransports);
+      expect(result.links, expected.links);
+    }
+
+    for (final selector in <Object>[
+      'Auto-',
+      'other-, auto-',
+      ['other-,auto-'],
+    ]) {
+      final result = xraySubscriptionDetails(
+        _group(groups: [_balancer()..['selector'] = selector]),
+      );
+      expect(result.autoTransports, isEmpty);
+      expect(result.links, hasLength(2));
+    }
+  });
+
+  test('the original prefix alone determines membership in an Auto group', () {
+    final record = _group(
+      nodes: [
+        _node('auto-1', 1),
+        _node('partner-2', 2),
+        _node('Partner-2', 3),
+        _node('outside', 4),
+      ],
+    );
+    final expected = xraySubscriptionDetails(
+      _group(
+        nodes: [_node('auto-1', 1), _node('partner-2', 2)],
+        groups: [
+          _balancer()..['selector'] = ['auto-', 'partner-'],
+        ],
+      ),
+    );
+    final balancer =
+        ((record['routing'] as Map)['balancers'] as List).single as Map;
+    balancer['selector'] = 'auto-,partner-';
+    balancer['strategy'] = {
+      'type': 'LEASTPING',
+      'settings': <String, dynamic>{},
+    };
+    final result = xraySubscriptionDetails(record);
+    expect(expected.autoTransports, hasLength(2));
+    expect(result.autoTransports, expected.autoTransports);
+    expect(result.links, hasLength(4));
+  });
+
   test('a tagged or split final rule keeps only the provider pool', () {
     const target = {'type': 'field', 'balancerTag': 'load'};
     final tcp = {...target, 'ruleTag': 't', 'network': 'tcp'};
@@ -213,7 +270,9 @@ void main() {
       _balancer()..remove('selector'),
       for (final invalid in [
         [],
-        'auto-',
+        '',
+        ',auto-',
+        'auto-,',
         [''],
         ['auto-', null],
         ['a\n'],

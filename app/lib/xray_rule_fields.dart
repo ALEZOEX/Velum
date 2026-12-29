@@ -13,15 +13,57 @@ Map<String, Object?> xrayFields(Object? raw) {
   return result;
 }
 
+/// Xray StringList splits comma-separated strings without trimming. An
+/// array already contains the final values, even if a value has a comma.
+/// Stop at the consumer's bound before allocating a large split result.
+List<String>? xrayStringList(Object? input, {required int limit}) {
+  if (limit < 1) return null;
+  final result = <String>[];
+  if (input is String) {
+    var start = 0;
+    while (result.length < limit) {
+      final comma = input.indexOf(',', start);
+      final end = comma < 0 ? input.length : comma;
+      if (start == end) return null;
+      result.add(input.substring(start, end));
+      if (comma < 0) return result;
+      start = end + 1;
+    }
+    return null;
+  }
+  if (input is! List || input.isEmpty || input.length > limit) return null;
+  for (final entry in input) {
+    if (entry is! String || entry.isEmpty) return null;
+    result.add(entry);
+  }
+  return result;
+}
+
+/// Xray lowercases this enum, never the outbound tags. The pinned
+/// leastPing strategy has no settings that Velum could safely translate.
+bool xrayLeastPing(Object? raw) {
+  try {
+    final strategy = xrayFields(raw);
+    final kind = strategy['type'];
+    final settings = strategy['settings'];
+    return kind is String &&
+        kind.toLowerCase() == 'leastping' &&
+        strategy.keys.every(const {'type', 'settings'}.contains) &&
+        (settings == null || settings is Map && settings.isEmpty);
+  } on FormatException {
+    return false;
+  }
+}
+
 // NetworkList in Xray splits a string on commas, but never splits an
 // array element. It accepts TCP and UDP case-insensitively without trimming.
 String? _network(Object? value) {
   if (value is String && value.length > 'tcp,udp'.length) return null;
-  final list = value is String ? value.split(',') : value;
-  if (list is! List || list.isEmpty || list.length > 2) return null;
+  final list = xrayStringList(value, limit: 2);
+  if (list == null) return null;
   final parts = <String>[];
   for (final part in list) {
-    if (part is! String || part.length != 3) return null;
+    if (part.length != 3) return null;
     final token = part.toLowerCase();
     if (token != 'tcp' && token != 'udp') return null;
     parts.add(token);
