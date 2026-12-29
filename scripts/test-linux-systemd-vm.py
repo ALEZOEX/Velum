@@ -85,6 +85,16 @@ def failover_evidence(result):
                     for key in ('directDNS', 'directData', 'backupWG')))
 
 
+PROCESS_ROUTING = [
+    f'{mode}-{role}-{proto}-{source}'
+    for mode, probe, control in [('direct', '198.18.0.1', '198.19.0.2'),
+                                 ('only', '198.19.0.2', '198.18.0.1'),
+                                 ('name', '198.18.0.1', '198.19.0.2'),
+                                 ('excluded', '198.18.0.1', '198.18.0.1'),
+                                 ('proxy', '198.19.0.2', '198.19.0.2')]
+    for role, source in [('probe', probe), ('control', control)]
+    for proto in ('tcp', 'udp')
+]
 GUI_SCENARIOS = [
     'refused-untrusted-install', 'bootstrap-install', 'installed-status', 'installed-stop',
     'installed-start', 'installed-restart', 'installed-install', 'refused-untrusted-start',
@@ -221,6 +231,8 @@ def read_result(log, mode, xray, isolate_time=False):
                 or type(result.get('directDNS')) is not int or result['directDNS'] != 0
                 or any(type(result.get(key)) is not int or result[key] < 2 for key in NM_COUNTERS))
             or mode == 'network-manager-failover' and not failover_evidence(result)
+            or mode in ('gui-package', 'tun-recovery') and (
+                result.get('processRouting') != PROCESS_ROUTING or lines.index(results[0]) > lines.index(exits[0]))
             or mode == 'gui-package' and (
                 result.get('passed') != GUI_SCENARIOS or result.get('pkexec') != 'mocked')
             or mode == 'polkit-update' and (

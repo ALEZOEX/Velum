@@ -10,16 +10,21 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import ExitStack
 from pathlib import Path
 from xml.etree import ElementTree
 
 BUNDLE = Path('/mnt/velum-f2/bundle')
 BASE = Path('/usr/local/lib/velum')
 UNIT = Path('/etc/systemd/system/velum.service')
+OWNER_UNITS = (UNIT.with_name('velum-owner.socket'), UNIT.with_name('velum-owner.service'))
+OWNER_SOCKET = Path('/run/velum-owner/lookup.sock')
+OWNER_DIRECT, OWNER_GATEWAY, OWNER_TARGET = '198.18.0.1', '198.18.0.2', '198.19.0.2'
 POLICY = Path('/usr/share/polkit-1/actions/app.velum.service.policy')
 CONFIG = Path('/etc/velum')
 RUNTIME = Path('/run/velum-tun')
@@ -49,7 +54,7 @@ def require_disposable_vm():
             or not os.statvfs(BUNDLE.parent).f_flag & os.ST_RDONLY
             or {p.name for p in Path('/sys/class/net').iterdir()} != {'lo'}):
         raise RuntimeError('Expected an isolated QEMU guest with loopback only')
-    for path in (BASE, CONFIG, UNIT, POLICY):
+    for path in (BASE, CONFIG, UNIT, POLICY, *OWNER_UNITS, OWNER_SOCKET):
         if path.exists() or path.is_symlink():
             raise RuntimeError(f'Unexpected pre-existing state: {path}')
 
@@ -148,6 +153,190 @@ def unpack_package(archive):
     return bundle
 
 
+def service_api(token):
+    http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def api(path, body=None):
+        req = urllib.request.Request('http://127.0.0.1:27841/v1/' + path,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        try:
+            with http.open(req, timeout=20) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(f'{path}: HTTP {error.code}: {error.read()!r}') from error
+
+    return api
+
+
+def check_owner_socket():
+    for unit in OWNER_UNITS:
+        assert run('systemctl', 'show', '-p', 'FragmentPath', '--value', unit.name) == str(unit)
+        info = unit.lstat()
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o644
+    assert run('systemctl', 'is-active', 'velum-owner.socket') == 'active'
+    directory = OWNER_SOCKET.parent.lstat()
+    assert stat.S_ISDIR(directory.st_mode) and directory.st_uid == 0 and stat.S_IMODE(directory.st_mode) == 0o700
+    info = OWNER_SOCKET.lstat()
+    assert stat.S_ISSOCK(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o600
+    rows = [line.split() for line in Path('/proc/net/unix').read_text().splitlines()
+            if line.endswith(' ' + str(OWNER_SOCKET)) and line.split()[3] == '00010000']
+    assert len(rows) == 1 and rows[0][4] == '0005', rows  # SOCK_SEQPACKET
+
+
+def check_service_identity(unit, uid, capabilities):
+    pid = int(run('systemctl', 'show', unit, '-p', 'MainPID', '--value'))
+    assert pid > 1, unit
+    status = dict(row.split(':', 1) for row in Path(f'/proc/{pid}/status').read_text().splitlines())
+    assert list(map(int, status['Uid'].split())) == [uid] * 4, unit
+    for field in ('CapEff', 'CapPrm', 'CapBnd'):
+        assert int(status[field], 16) == capabilities, (unit, field, status[field])
+
+
+def check_owner_removed():
+    for path in (*OWNER_UNITS, OWNER_SOCKET):
+        assert not path.exists() and not path.is_symlink(), path
+    for unit in OWNER_UNITS:
+        assert run('systemctl', 'show', unit.name, '-p', 'LoadState', '--value') == 'not-found'
+
+
+# Commit each receipt in the private peer before replying. The client cannot
+# produce a passing result by reporting a local address or an old response.
+OWNER_ECHO = """
+import select, socket, sys
+tcp = socket.socket()
+udp = socket.socket(type=socket.SOCK_DGRAM)
+for sock in (tcp, udp):
+    sock.bind((sys.argv[1], 8080))
+tcp.listen()
+with open(sys.argv[2], 'x', buffering=1) as log:
+    while True:
+        for sock in select.select([tcp, udp], [], [])[0]:
+            if sock is udp:
+                data, peer = udp.recvfrom(256)
+                print('udp', data.hex(), peer[0], file=log)
+                udp.sendto(data, peer)
+            else:
+                conn, peer = tcp.accept()
+                with conn:
+                    conn.settimeout(8)
+                    data = conn.recv(16, socket.MSG_WAITALL)
+                    print('tcp', data.hex(), peer[0], file=log)
+                    conn.sendall(data)
+"""
+
+OWNER_CLIENT = """
+import os, socket, sys
+uid, target, proto, nonce = sys.argv[1:]
+assert os.geteuid() == int(uid) != 0 and os.path.samefile('/proc/self/exe', sys.executable)
+tcp = proto == 'tcp'
+with socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
+    sock.settimeout(10)
+    sock.connect((target, 8080))
+    sock.sendall(bytes.fromhex(nonce))
+    data = sock.recv(16, socket.MSG_WAITALL) if tcp else sock.recv(256)
+    assert data.hex() == nonce
+"""
+
+
+def process_request(uri, probe, mode):
+    selected = mode == 'only'
+    settings = dict(mode='tun', interface='owner0')
+    request = dict(uri=uri, settings=settings, exclusions=[])
+    if mode == 'excluded':
+        request['exclusions'] = [OWNER_TARGET + '/32']
+        return request
+    fallback = 'direct' if selected else 'proxy'
+    rules = [dict(type='protocol', value=p, action=fallback) for p in ('tcp', 'udp')]
+    if mode != 'proxy':
+        value = probe.name if mode == 'name' else str(probe)
+        rules.insert(0, dict(type='process', value=value, action='proxy' if selected else 'direct'))
+        request.update(requireLinuxTunUdpLease=True, requireLinuxTunUdpLeaseVersion=2)
+    if selected:
+        request['requireProcessRouteGuard'] = True
+    request['profileSource'] = '0123456789abcdef'
+    settings.update(routeMode='rules', rules=rules)
+    return request
+
+
+def process_traffic(api, user):
+    # Both GUI package and raw bundle execute this after the installed helper
+    # has reinstalled the service. Keep the recovery fixture's dummy link intact.
+    check_owner_socket()
+    check_service_identity('velum.service', 0, (1 << 12) | (1 << 13))  # NET_ADMIN, NET_RAW
+    before = snapshot()
+    probe = Path(user.pw_dir) / 'velum-probe'
+    assert user.pw_uid != 0 and not os.path.lexists(probe)
+    peer = 'owner-peer'
+    remote = ['ip', 'netns', 'exec', peer]
+    with ExitStack() as stack:
+        folder = Path(stack.enter_context(tempfile.TemporaryDirectory(dir='/run')))
+        receipts = folder / 'receipts'
+        with open(sys.executable, 'rb') as binary, probe.open('xb') as copy:
+            stack.callback(probe.unlink)
+            shutil.copyfileobj(binary, copy)
+            os.fchmod(copy.fileno(), 0o700)
+            os.fchown(copy.fileno(), user.pw_uid, user.pw_gid)
+        assert not probe.samefile(sys.executable)
+        run('ip', 'netns', 'add', peer)
+        stack.callback(run, 'ip', 'netns', 'del', peer)
+        run('ip', 'link', 'add', 'owner0', 'type', 'veth', 'peer', 'name', 'owner1', 'netns', peer)
+        stack.callback(run, 'ip', 'link', 'del', 'owner0')
+        run('ip', '-n', peer, 'link', 'set', 'lo', 'up')
+        run('ip', '-n', peer, 'link', 'set', 'owner1', 'up')
+        run('ip', '-n', peer, 'addr', 'add', OWNER_TARGET + '/32', 'dev', 'lo')
+        run('ip', '-n', peer, 'addr', 'add', OWNER_GATEWAY + '/30', 'dev', 'owner1')
+        run('ip', 'link', 'set', 'owner0', 'up')
+        run('ip', 'addr', 'add', OWNER_DIRECT + '/30', 'dev', 'owner0')
+        run('ip', 'route', 'add', OWNER_TARGET + '/32', 'via', OWNER_GATEWAY)
+        wait(lambda: 'tentative' not in run('ip', '-6', 'addr', 'show', 'dev', 'owner0'))
+        baseline = snapshot()
+        inbound = dict(type='shadowsocks', listen=OWNER_GATEWAY, listen_port=8388,
+                       method='aes-128-gcm', password='velum-vm')
+        uri = f"ss://{inbound['method']}:{inbound['password']}@{OWNER_GATEWAY}:8388"
+        config = folder / 'peer.json'
+        config.write_text(json.dumps(dict(inbounds=[inbound], outbounds=[dict(type='direct')])))
+        children = []
+        for args in ([sys.executable, '-IBS', '-c', OWNER_ECHO, OWNER_TARGET, receipts],
+                     [BASE / 'sing-box', 'run', '-c', config]):
+            child = stack.enter_context(subprocess.Popen([*remote, *args]))
+            stack.callback(child.kill)
+            children.append(child)
+        wait(lambda: receipts.exists() and all(':8388 ' in run(*remote, 'ss', option)
+                                               for option in ('-ntl', '-nul')))
+        expected, proof = [], []
+        for mode, chosen, control in [('direct', OWNER_DIRECT, OWNER_TARGET),
+                                      ('only', OWNER_TARGET, OWNER_DIRECT),
+                                      ('name', OWNER_DIRECT, OWNER_TARGET),
+                                      ('excluded', OWNER_DIRECT, OWNER_DIRECT),
+                                      ('proxy', OWNER_TARGET, OWNER_TARGET)]:
+            request = process_request(uri, probe, mode)
+            for status in (api('connect', request), api('status')):
+                assert status['state'] == 'running' and status['mode'] == 'tun', status
+                assert status['endpoint']['interface'] == 'owner0', status
+                assert status['linuxTunUdpLeaseVersion'] == 2 and status['processRouteGuard'] is True
+            for role, exe, source in [('probe', probe, chosen), ('control', sys.executable, control)]:
+                for proto in ('tcp', 'udp'):
+                    label = f'{mode}-{role}-{proto}'
+                    assert all(p.poll() is None for p in children), label
+                    route = run('ip', '-4', 'route', 'get', OWNER_TARGET, 'uid', str(user.pw_uid),
+                                'ipproto', proto, 'dport', '8080')
+                    assert 'dev velum0 ' in route, route
+                    nonce = secrets.token_hex(16)
+                    subprocess.run(['runuser', '-u', user.pw_name, '--', exe, '-IBS', '-c', OWNER_CLIENT,
+                                    str(user.pw_uid), OWNER_TARGET, proto, nonce], check=True, timeout=15)
+                    expected.append(f'{proto} {nonce} {source}')
+                    observed = receipts.read_text().splitlines()
+                    assert observed == expected, (label, observed[-1:], expected[-1])
+                    proof.append(f'{label}-{observed[-1].split()[-1]}')
+            check_service_identity('velum-owner.service', user.pw_uid, 0)
+        assert api('disconnect', {})['state'] == 'disconnected'
+        assert snapshot() == baseline and not TUN.exists() and not list(RUNTIME.glob('net-*/journal.json'))
+        assert receipts.read_text().splitlines() == expected
+    assert snapshot() == before and not probe.exists()
+    return proof
+
+
 def test_gui_package(archive):
     """Run the packaged service scripts only after matching the controller's exact request."""
     bundle = unpack_package(archive)
@@ -218,6 +407,7 @@ def test_gui_package(archive):
     command('install', refuse=True)
     os.chown(bundle, 0, 0)
     command('install', bootstrap=True)
+    check_owner_socket()
     for action in ('status', 'stop', 'start', 'restart'):
         command(action)
     # This path must arrive as one literal argument, without shell expansion.
@@ -226,28 +416,21 @@ def test_gui_package(archive):
     token.chmod(0o600)
     os.chown(token, user.pw_uid, user.pw_gid)
     command('install', token)
+    proof = process_traffic(service_api(token.read_text().strip()), user)
     helper.chmod(0o775)
     command('start', refuse=True)
     helper.chmod(0o755)
     command('uninstall', token)
-    return {'mode': 'gui-package', 'passed': results, 'xray': True, 'pkexec': 'mocked'}
+    check_owner_removed()
+    return {'mode': 'gui-package', 'passed': results, 'xray': True, 'pkexec': 'mocked',
+            'processRouting': proof}
 
 
 def test():
     baseline = prepare_network()
     user, token_file = gui_token()
     token = token_file.read_text().strip()
-    http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-    def api(path, body=None):
-        req = urllib.request.Request('http://127.0.0.1:27841/v1/' + path,
-            data=None if body is None else json.dumps(body).encode(),
-            headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-        try:
-            with http.open(req, timeout=20) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as error:
-            raise RuntimeError(f'{path}: HTTP {error.code}: {error.read()!r}') from error
+    api = service_api(token)
 
     def disconnected():
         wait(lambda: api('status')['state'] == 'disconnected')
@@ -293,6 +476,7 @@ def test():
     check_install(user, token_file)
     disconnected()
     clean()
+    check_owner_socket()
     results.append('bundle-install-enabled-authenticated-disconnected')
 
     first = connect()
@@ -316,20 +500,28 @@ def test():
     connect()
     previous = invocation()
     old_unit = UNIT.read_bytes()
+    owner_units = {unit: unit.read_bytes() for unit in OWNER_UNITS}
     old_manifest = (BASE / 'manifest.json').read_bytes()
     run(BASE / 'install-service.sh', *options)
     check_install(user, token_file)
     disconnected()
     assert invocation() != previous
     assert UNIT.read_bytes() == old_unit and (BASE / 'manifest.json').read_bytes() == old_manifest
+    assert all(unit.read_bytes() == data for unit, data in owner_units.items())
     clean()
     results.append('installed-reinstall-active-TUN-preserves-interface-and-manifest')
+    proof = process_traffic(api, user)
+    disconnected()
+    clean()
 
     connect()
     assert 'f2uplink' in run('ip', '-4', 'route', 'get', '203.0.113.8', 'from', '192.0.2.1', 'uid', '0')
     assert 'velum0' in run('ip', '-4', 'route', 'get', '203.0.113.8', 'from', '192.0.2.1', 'uid', '1000'), 'Ordinary user source-bind escaped TUN'
     run('systemctl', 'stop', 'velum.service')
     clean()
+    assert not os.path.lexists(OWNER_SOCKET)
+    for unit in OWNER_UNITS:
+        assert run('systemctl', 'is-active', unit.name, check=False) == 'inactive'
     print('SYSTEMD HOOKS normal:', hooks(), flush=True)
     results.append('real-unit-normal-stop-and-RuntimeDirectory')
 
@@ -409,6 +601,7 @@ def test():
         refused = subprocess.run(command, check=False, text=True, capture_output=True)
         assert refused.returncode != 0 and 'Unresolved TUN recovery journal' in refused.stderr, refused
         assert UNIT.read_bytes() == old_unit and (BASE / 'manifest.json').read_bytes() == old_manifest
+        assert all(unit.read_bytes() == data for unit, data in owner_units.items())
         assert run('systemctl', 'is-enabled', 'velum.service') == 'enabled'
         assert snapshot() == before and stale.read_bytes() == b'{broken'
     results.append('unresolved-journal-blocks-reinstall-and-uninstall')
@@ -444,8 +637,9 @@ def test():
         assert not path.exists() and not path.is_symlink(), path
     assert run('systemctl', 'show', 'velum.service', '-p', 'LoadState', '--value') == 'not-found'
     assert token_file.read_text().strip() == token and token_file.stat().st_uid == user.pw_uid
+    check_owner_removed()
     results.append('installed-uninstall-active-TUN-preserves-GUI-token')
-    return {'mode': 'tun-recovery', 'passed': results, 'xray': HAS_XRAY}
+    return {'mode': 'tun-recovery', 'passed': results, 'xray': HAS_XRAY, 'processRouting': proof}
 
 
 if __name__ == '__main__':
