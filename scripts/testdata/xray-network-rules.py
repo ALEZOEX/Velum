@@ -98,16 +98,40 @@ def check(lab, folder):
         ([_rule('tcp, udp')], (MATCH, MISS)),
         ([_rule('tcp', 't'), dict(_rule('udp', 'u'), port='1')], (MATCH, MISS)),
     )
-    for rules, expected in cases:
-        cfg['routing'] = {'domainStrategy': 'AsIs', 'rules': rules}
+    def verify(routing, expected):
+        cfg['routing'] = {'domainStrategy': 'AsIs', **routing}
         config.write_text(json.dumps(cfg))
         with (folder / 'rule-match.log').open('a') as log:
             core = subprocess.Popen([lab.XRAY, 'run', '-c', config], stdout=log, stderr=log)
             try:
                 lab.wait_for(ready, core)
                 actual = _exchange(False), _exchange(True)
-                assert actual == expected, (rules, actual, expected)
+                assert actual == expected, (routing, actual, expected)
                 assert core.poll() is None
             finally:
                 lab.stop(core)
+    for rules, expected in cases:
+        verify({'rules': rules}, expected)
     print('PASS pinned Xray network rules, 16 verified TCP/UDP paths', flush=True)
+
+    # Each selector finds at most one outbound. Empty selections use the
+    # default 'miss' outbound without requiring a health observatory.
+    for selector, expected in (
+        ('absent,mat', MATCH),
+        (['absent,mat'], MISS),
+        (['absent', 'mat'], MATCH),
+        ('absent,Mat', MISS),
+        ('absent, mat', MISS),
+    ):
+        verify({
+            'balancers': [{'tag': 'group', 'selector': selector}],
+            'rules': [{'type': 'field', 'network': 'tcp,udp', 'balancerTag': 'group'}],
+        }, (expected, expected))
+
+    for ip, expected in (
+        ('127.0.0.1/32', MATCH),
+        ('127.0.0.2/32', MISS),
+        ('127.0.0.2/32,127.0.0.1/32', MATCH),
+    ):
+        verify({'rules': [dict(_rule('tcp,udp'), ip=ip)]}, (expected, expected))
+    print('PASS pinned Xray selectors and string IPs, 16 verified TCP/UDP paths', flush=True)
