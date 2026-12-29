@@ -91,10 +91,10 @@ def only_selected(server, stream, uid, strict):
 
 
 @contextmanager
-def connected(uid):
+def connected(uid, name=SIGNED_VPN.NAME):
     APP['check_guest'](uid)
-    tap(ui('Подключить VPN', SIGNED_VPN.NAME, unique=True))
-    LAB['active'](SIGNED_VPN.NAME)
+    tap(ui('Подключить VPN', name, unique=True))
+    LAB['active'](name)
     try:
         identity, before = SIGNED_VPN.ROUTES['connection']()
         yield
@@ -103,7 +103,7 @@ def connected(uid):
                 'VPN changed or TUN counters did not advance in both directions')
     finally:
         shell(START, timeout=45)
-        tap(ui('Отключить VPN', SIGNED_VPN.NAME, unique=True))
+        tap(ui('Отключить VPN', name, unique=True))
         ui('VPN выключен', 'Подключить VPN')
         APP['check_guest'](uid)
 

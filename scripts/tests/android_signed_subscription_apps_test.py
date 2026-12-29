@@ -1,0 +1,127 @@
+"""Offline-only checks for the signed two-subscription app scope lab."""
+from argparse import Namespace
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, call, patch
+
+
+lab = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'test-android-signed-subscription-apps.py'))
+GAME, CONTROL, INHERIT, DIRECT, ONLY = (lab[k] for k in ('GAME', 'CONTROL', 'INHERIT', 'DIRECT', 'ONLY'))
+Failure = lab['LAB']['Failure']
+UID = '10123'
+
+
+class SignedSubscriptionApps(unittest.TestCase):
+    def setUp(self):
+        for target in ('subprocess.Popen', 'socket.socket'):
+            self.enterContext(patch(target, side_effect=AssertionError('Offline only')))
+        self.enterContext(patch('builtins.print'))
+        self.e = e = Mock()
+        self.server = SimpleNamespace(hits=[], nonce=b'original')
+        self.enterContext(patch.dict(lab['run'].__globals__, shell=e.shell, tap=e.tap, ui=e.ui))
+        self.enterContext(patch.dict(lab['MODES'], connected=e.connected, restart=e.restart,
+                                     only_selected=e.only))
+        self.enterContext(patch.dict(lab['APP'], session=e.initial, check_guest=e.check))
+        self.enterContext(patch.dict(lab['LAB'], active=e.active))
+        self.enterContext(patch.dict(lab['SCOPE'], boundary=e.boundary, exercise=e.exercise,
+                                     control=e.control, find_probe=e.find))
+        self.enterContext(patch.dict(lab['SUB'], pick_file=e.pick, control=e.subcontrol))
+        self.enterContext(patch.dict(lab['SIGNED_VPN'].UPGRADE, guard=e.guard))
+        self.enterContext(patch.object(lab['SCOPE']['probe'], 'check', e.probe))
+        self.enterContext(patch.object(lab['vpn'], 'http', e.http))
+        e.http.side_effect = lambda ip, nonce: self.server.hits.append(ip)
+        e.probe.side_effect = self.probe
+        e.boundary.return_value = set()
+        e.connected.return_value = nullcontext()
+        e.initial.return_value = nullcontext()
+
+    def probe(self, nonce, verdict, *, expected_uid):
+        self.assertEqual((nonce.encode(), verdict, expected_uid), (self.server.nonce, 'allow', UID))
+        self.server.hits.extend(lab['SCOPE']['BOTH'])
+        return (30221, 30222)
+
+    def test_backup_cannot_prescribe_app_selection_or_consent(self):
+        data = json.loads(lab['backup']())
+        self.assertEqual((data['version'], data['format']), (2, 'velum-backup'))
+        self.assertEqual(data['settings'], {'dns': '192.0.2.53'})
+        self.assertEqual([row['uri'] for row in data['profiles']],
+                         [f'socks5://10.0.2.2:19080#{name}' for name in (GAME, CONTROL)])
+        self.assertEqual({row['subscriptionId'] for row in data['profiles']}, {'games', 'control'})
+        for sub, profile in zip(data['subscriptions'], data['profiles'], strict=True):
+            self.assertEqual(sub['id'], profile['subscriptionId'])
+            self.assertEqual(sub['url'], 'https://' + sub['id'] + '.invalid/lab')
+            self.assertIs(sub['autoUpdate'], False)
+            self.assertNotIn('approvedRouting', sub)
+            self.assertNotIn('androidAppScope', sub)
+            self.assertEqual(sub['suggestedRouting'], dict(name='Xray', routeMode='rules', rules=[
+                dict(type='protocol', value=t, action='proxy') for t in ('tcp', 'udp')
+            ]))
+
+    def test_reject_older_preview_before_guest_access(self):
+        with self.assertRaisesRegex(Failure, 'preview.10'):
+            lab['run'](Namespace(disposable=True, preview=9))
+        self.e.shell.assert_not_called()
+
+    def test_picker_failure_removes_only_the_generated_backup(self):
+        self.e.pick.side_effect = Failure('cancelled')
+        with patch.dict(lab['run'].__globals__, reveal=self.e.reveal):
+            with self.assertRaisesRegex(Failure, 'cancelled'):
+                lab['restore_fixture']()
+        name, = self.e.pick.call_args.args
+        self.assertRegex(name, r'^vl-[a-f0-9]{12}\.json$')
+        path = '/sdcard/Download/' + name
+        self.e.shell.assert_any_call(f'cat >> {path}', data=lab['backup']())
+        self.e.shell.assert_called_with(f'rm -f {path} && test ! -e {path}')
+        self.assertEqual(self.e.guard.call_args_list, [call(installed=True)] * 2)
+
+    def test_double_check_after_restart(self):
+        self.e.find.side_effect = [{'checked': 'false'}, {'checked': 'false'}]
+        with patch.dict(lab['run'].__globals__, picker=self.e.picker):
+            with self.assertRaisesRegex(Failure, 'lost after restart'):
+                lab['save'](INHERIT, DIRECT, UID)
+        self.e.ui.assert_any_call('Согласен, применить', 'Применить режим «Напрямую»?', unique=True)
+        self.e.restart.assert_called_once_with(UID)
+        self.assertEqual(self.e.picker.call_args_list, [call(INHERIT), call(DIRECT)])
+
+    def test_control_rejects_direct_traffic(self):
+        self.e.boundary.return_value = {(4, 30221)}
+        with patch.dict(lab['run'].__globals__, choose=self.e.choose):
+            with self.assertRaisesRegex(Failure, 'Direct SYN'):
+                lab['verify_control'](self.server, None, UID)
+        self.e.connected.assert_called_once_with(UID, CONTROL)
+        self.e.active.assert_called_once_with(CONTROL)
+        start, end = self.e.boundary.call_args.kwargs['controls']
+        self.assertNotEqual(start, end)
+
+    def test_control_cannot_pass_on_shell_replies_alone(self):
+        self.e.probe.side_effect = None
+        with patch.dict(lab['run'].__globals__, choose=self.e.choose):
+            with self.assertRaisesRegex(Failure, 'Unexpected traffic'):
+                lab['verify_control'](self.server, None, UID)
+
+    def test_control_and_only_are_bracketed_by_approved_source_modes(self):
+        def drive(server, stream, uid, *, session, require_ipv6_direct):
+            self.assertTrue(require_ipv6_direct)
+            for phase in ('initial', 'excluded', 'restored'):
+                with session(phase, uid):
+                    pass
+
+        self.e.exercise.side_effect = drive
+        self.e.only.side_effect = lambda *args: self.server.hits.extend(lab['SCOPE']['BOTH'] * 2)
+        with patch.dict(lab['run'].__globals__, choose=self.e.choose, save=self.e.save):
+            lab['exercise'](self.server, None, UID, True)
+        self.assertEqual(self.e.choose.call_args_list, [call(GAME, CONTROL), call(CONTROL, GAME)])
+        self.assertEqual(self.e.save.call_args_list, [
+            call(INHERIT, DIRECT, UID), call(DIRECT, INHERIT, UID),
+            call(INHERIT, DIRECT, UID), call(DIRECT, ONLY, UID), call(ONLY, INHERIT, UID)])
+        self.e.only.assert_called_once_with(self.server, None, UID, True)
+        events = [entry[0] for entry in self.e.mock_calls if entry[0] in ('choose', 'save', 'only')]
+        self.assertEqual(events, ['save', 'save', 'save', 'choose', 'choose', 'save', 'only', 'save'])
+
+
+if __name__ == '__main__':
+    unittest.main()
