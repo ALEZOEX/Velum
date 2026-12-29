@@ -23,7 +23,7 @@ XRAY = b'path\tgithub.com/xtls/xray-core/main\nmod\tgithub.com/xtls/xray-core\t(
 WIREGUARD = (b'dep\tgithub.com/sagernet/wireguard-go\tv0.0.1-beta.7\n'
              b'=>\t./velum-wireguard-go\t(devel)\t\n\n')
 UDP_LEASE = (b'dep\tgithub.com/sagernet/sing\tv0.7.13\n'
-             b'=>\t./velum-sing-udp2\t(devel)\t\n\n')
+             b'=>\t./velum-sing-udp2-owner1\t(devel)\t\n\n')
 INFO_START = bytes.fromhex("3077af0c9274080241e1c107e6d618e6")
 INFO_END = bytes.fromhex("f932433186182072008242104116d8f2")
 CORE = (INFO_START + b'path\tgithub.com/sagernet/sing-box/cmd/sing-box\n'
@@ -38,10 +38,11 @@ LINUX_CORE_SUPPORT = ('scripts/build-linux-core.py', 'patches/sing-box-1.12.12-t
                       'patches/sing-box-1.12.12-linux-process.patch', 'patches/socket_owner_linux.go',
                       'patches/sing-0.7.13-udp-lease.patch', 'patches/sing-box-1.12.12-udp-lease.patch',
                       'patches/udp_lease_linux.go', 'patches/udp_lease_linux_test.go',
+                      'daemon/processowner/wire_linux.go', 'daemon/processowner/client_linux.go',
                       'patches/udp_cache_linux_test.go',
                       'scripts/testdata/socket_owner_linux_test.go')
 TAGS = b'build\t-tags=with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
-WINDOWS_V2 = UDP_LEASE.replace(b'velum-sing-udp2', b'velum-win-owner2')
+WINDOWS_V2 = UDP_LEASE.replace(b'velum-sing-udp2-owner1', b'velum-win-owner2')
 V2_TAGS = TAGS + b',velum_process_owner_v2'
 WINDOWS_V2_SUPPORT = (
     'patches/sing-0.7.13-udp-lease.patch', 'patches/sing-box-1.12.12-udp-lease.patch',
@@ -320,9 +321,10 @@ class PackageTest(unittest.TestCase):
         for target, name in (('linux', 'sing-box'), ('windows', 'sing-box.exe')):
             path = self.bin / name
             base = path.read_bytes().replace(UDP_LEASE, b'')
-            for marker in (b'velum-sing', b'velum-sing-udp20'):
+            for marker in (b'velum-sing', b'velum-sing-udp2', b'velum-sing-udp20', b'velum-sing-udp2-owner10'):
                 with self.subTest(target=target, marker=marker):
-                    path.write_bytes(base + b'\n' + UDP_LEASE.replace(b'velum-sing-udp2', marker))
+                    modified = UDP_LEASE.replace(b'velum-sing-udp2-owner1', marker)
+                    path.write_bytes(base.replace(INFO_END, modified + INFO_END))
                     self.build(target, 'UDP session ownership')
 
     def test_incompatible_core_or_executable_is_rejected(self):

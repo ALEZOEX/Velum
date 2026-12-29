@@ -42,6 +42,7 @@ SUPPORT = {
               'patches/socket_owner_linux.go', 'scripts/testdata/socket_owner_linux_test.go',
               'patches/sing-0.7.13-udp-lease.patch', 'patches/sing-box-1.12.12-udp-lease.patch',
               'patches/udp_lease_linux.go', 'patches/udp_lease_linux_test.go',
+              'daemon/processowner/wire_linux.go', 'daemon/processowner/client_linux.go',
               'patches/udp_cache_linux_test.go',
               'scripts/build-linux-core.py', 'scripts/linux-guard/velum_guard.py'),
     'windows': ('scripts/install-windows-service.ps1',),
@@ -127,8 +128,9 @@ def check_backend(path, target, name):
         local_sing = b'=>\t./velum-sing'
         sing_dep = b'\ndep\tgithub.com/sagernet/sing\t'
         pinned_sing = sing_dep + b'v0.7.13\n'
-        guarded = pinned_sing + local_sing + b'-udp2\t(devel)\t\n'
-        if (target == 'linux' and guarded not in info or
+        guarded = pinned_sing + local_sing + b'-udp2-owner1\t(devel)\t\n'
+        if (target == 'linux' and (guarded not in info or info.count(local_sing) != 1
+                                  or info.count(sing_dep) != 1) or
                 target == 'windows' and data.find(local_sing) != -1):
             raise ValueError(f'Wrong UDP session ownership adapter for {target}: {path}')
         # A release tag and the version-specific replacement must occur together.

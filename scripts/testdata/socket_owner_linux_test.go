@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"os"
 	"syscall"
 	"testing"
 
@@ -26,6 +27,19 @@ func diagEntry(src, dst string, state byte, inode uint32) syscall.NetlinkMessage
 	copy(data[24:40], to.Addr().AsSlice())
 	nativeEndian.PutUint32(data[68:], inode)
 	return syscall.NetlinkMessage{Header: syscall.NlMsghdr{Type: unix.SOCK_DIAG_BY_FAMILY}, Data: data}
+}
+
+func TestVelumSocketOwnerRejectsUnrelatedUsers(t *testing.T) {
+	for _, expected := range []string{"", "0", "1000", "01001"} {
+		t.Setenv("VELUM_OWNER_UID", expected)
+		if path, valid, err := resolveOwner(context.Background(), 1, 1001); !errors.Is(err, os.ErrPermission) || valid != nil || path != "" {
+			t.Fatal("untrusted socket owner accepted")
+		}
+		leased, valid := LeaseUDP(context.Background(), [2]uint64{1, 1001})
+		if valid != nil || UDPProcessInfo(leased).ProcessPath != "" {
+			t.Fatal("lease must not silently fall back to another UID")
+		}
+	}
 }
 
 func TestVelumSocketOwner(t *testing.T) {

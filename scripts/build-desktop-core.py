@@ -86,6 +86,12 @@ def linux_adapters(box):
         subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=box, check=True)
     shutil.copyfile(ROOT / 'patches/udp_lease_linux.go', box / 'common/process/udp_lease_linux.go')
     shutil.copyfile(ROOT / 'patches/socket_owner_linux.go', box / 'common/process/socket_owner_linux.go')
+    # Share the wire format with velumd; the privileged core contains no
+    # code for opening a lookup listener or changing credentials.
+    client = box / 'common/process/processowner'
+    client.mkdir()
+    for source in ('wire_linux.go', 'client_linux.go'):
+        shutil.copyfile(ROOT / 'daemon/processowner' / source, client / source)
     subprocess.run(['gofmt', '-w', 'option/tun.go', 'protocol/tun/inbound.go',
                     'common/process/searcher_linux.go', 'common/process/searcher_linux_shared.go'],
                    cwd=box, check=True)
@@ -174,7 +180,7 @@ def main():
         DNS['patch_dns_transport'](box)
         if not windows:
             linux_adapters(box)
-            sing = patched_module(box, env, SING, 'velum-sing-udp2', 'patch_udp_cache')
+            sing = patched_module(box, env, SING, 'velum-sing-udp2-owner1', 'patch_udp_cache')
         wg = patched_module(box, env, WG, 'velum-wireguard-go', 'patch_wireguard')
         if args.windows_owner_lab:
             windows_owner_adapter(box)

@@ -5,7 +5,7 @@
 +	inode, uid, err := findSocketOwner(ctx, network, source, destination)
 @@ -27 +27 @@
 -	processPath, err := resolveProcessNameByProcSearch(inode, uid)
-+	processPath, err := resolveProcessNameByProcSearch(inode, uid, nil)
++	processPath, _, err := resolveOwner(ctx, inode, uid)
 --- a/common/process/searcher_linux_shared.go
 +++ b/common/process/searcher_linux_shared.go
 @@ -153 +153 @@

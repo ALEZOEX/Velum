@@ -5,11 +5,36 @@ package process
 import (
 	"context"
 	"net/netip"
+	"os"
 	"syscall"
+
+	"github.com/sagernet/sing-box/common/process/processowner"
 )
 
 type udpLease struct {
 	fd, socket, exe, path string
+}
+
+// Keep inet_diag in the original network namespace. A system service cannot
+// read another UID's procfs links with its restricted capabilities. Never
+// fall back to a privileged scan when a configured owner is unavailable.
+func resolveOwner(ctx context.Context, inode, uid uint32) (string, func() bool, error) {
+	if value, configured := os.LookupEnv("VELUM_OWNER_UID"); configured {
+		if expected, ok := processowner.ParseUID(value); !ok || expected != uid {
+			return "", nil, os.ErrPermission
+		}
+		lease, err := processowner.Lookup(ctx, uid, inode)
+		if err != nil {
+			return "", nil, err
+		}
+		return lease.Path, lease.Valid, nil
+	}
+	var lease udpLease
+	path, err := resolveProcessNameByProcSearch(inode, uid, &lease)
+	if err != nil {
+		return "", nil, err
+	}
+	return path, lease.valid, nil
 }
 
 // A cache hit must still belong to the same descriptor and executable.
@@ -46,10 +71,9 @@ func LeaseUDP(ctx context.Context, owner [2]uint64) (context.Context, func() boo
 	inode, uid := uint32(owner[0]), uint32(owner[1])
 	if inode != 0 {
 		info.UserId = int32(uid)
-		var lease udpLease
-		if path, err := resolveProcessNameByProcSearch(inode, uid, &lease); err == nil {
+		if path, check, err := resolveOwner(ctx, inode, uid); err == nil {
 			info.ProcessPath = path
-			valid = lease.valid
+			valid = check
 		}
 	}
 	return context.WithValue(ctx, udpOwnerKey{}, info), valid
