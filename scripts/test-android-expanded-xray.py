@@ -43,6 +43,19 @@ def responses():
     return short, full, reordered
 
 
+def compact_aliases(short):
+    # Change only the wire form. Verify the result against the unmodified
+    # fixture, including all four TLS names, credentials, labels and flows.
+    code, body, header = short
+    links = base64.b64decode(body, validate=True).decode().splitlines()
+    require(len(links) == 4, 'Expected exactly four baseline transports')
+    for index, key in enumerate(('serverName', 'peer', 'SNI', 'server_name')):
+        require(links[index].count('&sni=') == 1, 'Expected one explicit TLS name')
+        param = '&flow=' if index == 1 else ''
+        links[index] = links[index].replace('&sni=', f'{param}&{key}=')
+    return code, base64.b64encode('\n'.join(links).encode()), header
+
+
 def verify_profiles(rows, sub, short):
     links = base64.b64decode(short[1], validate=True).decode().splitlines()
     fields = FULL['link_fields']
@@ -187,9 +200,9 @@ def direct_import(short, full):
 def run(args):
     HTTPS['install_lab'](args)
     short, full, reordered = responses()
-    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[short, full]) as server:
+    with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[compact_aliases(short), full]) as server:
         exercise(server, short, full, reordered)
-    print('PASS reversed Xray refresh and restart retained South192 and Auto, VPN off', flush=True)
+    print('PASS compact SNI aliases, reversed Xray refresh and restart retained South192 and Auto, VPN off', flush=True)
     direct_import(short, full)
     print('PASS signed URL without profile-title, one fetch, 193 ordered profiles and named Auto',
           flush=True)

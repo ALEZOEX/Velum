@@ -12,6 +12,7 @@ const tlsLink = "vless://00000000-0000-4000-8000-000000000001@origin.invalid:443
 
 func TestServerNameAliases(t *testing.T) {
 	for _, tc := range []struct{ query, want string }{
+		{"server_name=front.invalid&flow=", "front.invalid"},
 		{"sni=Front.invalid", "Front.invalid"},
 		{"SNI=front.invalid&serverName=front.invalid", "front.invalid"},
 		{"sni=&server_name=&PEER=peer.invalid", "peer.invalid"},
@@ -25,7 +26,7 @@ func TestServerNameAliases(t *testing.T) {
 			continue
 		}
 		tls := out["tls"].(map[string]any)
-		if tls["enabled"] != true || tls["server_name"] != tc.want || tls["insecure"] != nil || out["server"] != "origin.invalid" {
+		if out["flow"] != nil || tls["enabled"] != true || tls["server_name"] != tc.want || tls["insecure"] != nil || out["server"] != "origin.invalid" {
 			t.Errorf("%s: wrong TLS identity or physical server", tc.query)
 		}
 	}

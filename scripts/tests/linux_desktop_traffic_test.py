@@ -44,7 +44,9 @@ class TrafficTest(unittest.TestCase):
         values = dict(parse_qsl(saved.query))
         self.assertEqual(values, dict(type='xhttp', security='tls', encryption='none',
                                       sni='front4.invalid', host='edge.invalid'))
-        self.assertEqual(dict(parse_qsl(short.query)), dict(values, mode='auto', path='/'))
+        expected = dict(values, mode='auto', path='/', flow='')
+        expected['serverName'] = expected.pop('sni')
+        self.assertCountEqual(parse_qsl(short.query, keep_blank_values=True), expected.items())
         auto, *rows = json.loads(full[1])
         for outbound in (rows[3]['outbounds'][0], auto['outbounds'][3]):
             stream = outbound['streamSettings']

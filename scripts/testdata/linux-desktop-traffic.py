@@ -94,7 +94,11 @@ def live_feed(lab, public, *, auto_probe=False):
     short = urlsplit(compact[3])
     fields = dict(parse_qsl(short.query, strict_parsing=True))
     fields.update(mode='auto', path='/')
-    compact[3] = short._replace(query=urlencode(fields)).geturl()
+    # Keep the canonical URI for comparison with the saved Xray profile.
+    # Only the HTTPS compact response uses the alternative TLS spelling.
+    wire = dict(fields, flow='')
+    wire['serverName'] = wire.pop('sni')
+    compact[3] = short._replace(query=urlencode(wire)).geturl()
     del fields['mode'], fields['path']
     links[3] = short._replace(query=urlencode(fields)).geturl()
     if auto_probe:
