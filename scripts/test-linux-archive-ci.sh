@@ -126,6 +126,9 @@ if [[ $mode == polkit ]]; then
         --polkit-package "dist/$archive" --polkit-debs "$work/polkit" --polkit-update \
         --log "$work/guest.log" || status=$?
     check_image
+    if [[ -f $work/guest.log ]] && grep -aq '^VM Polkit echo disabled after prompt' "$work/guest.log"; then
+        echo 'VM Polkit echo disabled after prompt'
+    fi
     if [[ $status != 0 && -f $work/guest.log ]]; then
         # The guest redacts terminal data. Only expose fixed failure categories.
         LC_ALL=C grep -aoE '^(VM controller child exit: -?[0-9]+|GUEST_EXIT:[0-9]+|VELUM_SYSTEMD_RESULT:\{"success": false, "error": "[a-zA-Z]+", "line": [0-9]+\})' \

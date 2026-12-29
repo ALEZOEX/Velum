@@ -175,6 +175,21 @@ class PromptTest(unittest.TestCase):
             self.dialogue([self.header, prompt, b'Pass', b'word: ', b'==== AUTHENTICATION COMPLETE ===='])
             self.assertEqual(self.write.call_args_list, [*choices, call(7, b'fixture\n')])
 
+    def test_password_waits_for_echo_to_turn_off(self):
+        sent = Mock()
+        flags = [guest['termios'].ECHO, guest['termios'].ECHO, 0]
+        def terminal(fd):
+            sent.assert_not_called()
+            return [0, 0, 0, flags.pop(0)]
+        with (patch('select.select', return_value=([7], [], [])),
+              patch('os.read', side_effect=[self.header, self.single, b'Password: ',
+                                            b'==== AUTHENTICATION COMPLETE ====', b'']),
+              patch('termios.tcgetattr', side_effect=terminal),
+              patch('os.write', sent), patch('time.sleep') as wait):
+            guest['dialogue'](7, guest['ACTION'], b'fixture')
+        sent.assert_called_once_with(7, b'fixture\n')
+        self.assertEqual(wait.call_count, 2)
+
     def test_never_send_password_for_wrong_action_identity_or_echo(self):
         for header, identity, echo in [(b'==== AUTHENTICATING FOR other ====\n', self.single, 0),
                                        (self.header, self.single, guest['termios'].ECHO),

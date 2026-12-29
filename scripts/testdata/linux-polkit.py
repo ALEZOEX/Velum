@@ -48,6 +48,21 @@ def admin_choice(prompt):
     return choices[0]
 
 
+def await_private_input(fd, deadline):
+    # A PTY reader can see the final prompt bytes before PAM has changed
+    # the terminal flags. Never send input unless ECHO is actually clear.
+    for attempt in range(51):
+        if time.monotonic() >= deadline:
+            break
+        if not termios.tcgetattr(fd)[3] & termios.ECHO:
+            if attempt:
+                print('VM Polkit echo disabled after prompt', flush=True)
+            return
+        if attempt < 50:
+            time.sleep(.01)
+    raise RuntimeError('Polkit echo still enabled')
+
+
 def dialogue(fd, action, password, *, interrupt_pid=None):
     # Never relay terminal contents (including PAM output) to the serial log.
     deadline = time.monotonic() + 50
@@ -74,10 +89,11 @@ def dialogue(fd, action, password, *, interrupt_pid=None):
             os.write(fd, admin_choice(prompt) + b'\n')
             selected = True
         if not sent and prompt.rstrip().endswith(b'Password:'):
-            if (b'==== AUTHENTICATING FOR ' + action.encode() + b' ====' not in prompt
-                    or not (selected or re.search(rb'Authenticating as: (?:.*\()?velumtest\)?\s*$', prompt, re.M))
-                    or termios.tcgetattr(fd)[3] & termios.ECHO):
-                raise RuntimeError('Unexpected Polkit action, identity or echo mode')
+            if b'==== AUTHENTICATING FOR ' + action.encode() + b' ====' not in prompt:
+                raise RuntimeError('Unexpected Polkit action')
+            if not (selected or re.search(rb'Authenticating as: (?:.*\()?velumtest\)?\s*$', prompt, re.M)):
+                raise RuntimeError('Unexpected Polkit identity')
+            await_private_input(fd, deadline)
             if interrupt_pid is not None:
                 # The foreground PTY group contains the controller and its
                 # inherited-stdio pkexec. Interrupt only this disposable group.
