@@ -177,6 +177,37 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets(
+    'Home imports a private provider with automatic discovery selected',
+    (t) async {
+      final client = _AddingClient(false);
+      await mount(t, client);
+      await tap(t, find.byTooltip('Добавить сервер или подписку'));
+      final input = find.byKey(const ValueKey('arena-import-input'));
+      await t.enterText(input, 'https://feed.invalid/private-sample');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(input).controller!.text, isEmpty);
+      expect(find.textContaining('private-sample'), findsNothing);
+      final automatic = find.widgetWithText(ChoiceChip, 'Автоматически');
+      expect(t.widget<ChoiceChip>(automatic).selected, isTrue);
+      expect(automatic.hitTestable(), findsOneWidget);
+      final add = find.text('Добавить провайдера');
+      expect(add.hitTestable(), findsOneWidget);
+      expect(client.profiles, isEmpty);
+      if (Platform.isLinux) {
+        await expectLater(
+          surface,
+          matchesGoldenFile('goldens/mobile-provider-import.png'),
+        );
+      }
+      await tap(t, add);
+      expect(client.profiles, hasLength(193));
+      expect(client.subscriptions.single.fullXray, isTrue);
+      expect(find.byType(Dialog), findsNothing);
+    },
+  );
+
   testWidgets('Home opens the second imported source above navigation', (
     t,
   ) async {
