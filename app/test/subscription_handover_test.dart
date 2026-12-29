@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 
@@ -38,6 +40,12 @@ void main() {
       await HttpOverrides.runZoned(() async {
         await client.importText(subscriptionTestUrl);
         final id = client.subscriptions.single.id;
+        // A rejected replacement reports the previous session, including
+        // its original source. Both rows in this test belong to that feed.
+        final marker = sha256
+            .convert(utf8.encode(id))
+            .toString()
+            .substring(0, 16);
         await client.toggleFavorite(1);
         final first = client.profiles.first;
         final second = client.profiles.last;
@@ -47,6 +55,7 @@ void main() {
         } else {
           client.state = 'running';
           client.status['activeProfile'] = first.fingerprint;
+          client.status['activeSource'] = marker;
         }
         final switching = initial
             ? client.reconnect()
@@ -63,8 +72,10 @@ void main() {
           'state': 'running',
           'mode': 'tun',
           'activeProfile': live.fingerprint,
+          'activeSource': marker,
         });
         await switching;
+        expect(client.status['activeSource'], marker);
         expect(client.activeProfileMismatch, isFalse);
         expect(client.profiles[client.selected].uri, live.uri);
         expect(client.selected, accepted ? 186 : 187);
