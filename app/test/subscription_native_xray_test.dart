@@ -297,12 +297,31 @@ void main() {
               (187, 1, 187, 93),
             );
             await preview.apply();
+            // A provider can label the two final network rules separately.
+            // Neither the group nor the proposed Geo/direct policy may vanish.
+            final rows = jsonDecode(json) as List;
+            final rules = rows.first['routing']['rules'] as List;
+            final end = rules.removeLast() as Map<String, dynamic>;
+            rules.first['ruleTag'] = 'private-tag';
+            for (final transport in ['UDP', 'tcp']) {
+              rules.add({...end, 'ruleTag': transport, 'network': [transport]});
+            }
+            body = jsonEncode(rows);
+            await c.updateSubscription(id);
+            check(c);
+            expect(c.profiles[c.selected].sni, 'name185.invalid');
+            expect(c.profiles[c.selected].favorite, isTrue);
+            rules.last['port'] = '443';
+            body = jsonEncode(rows);
+            await expectLater(c.updateSubscription(id), throwsFormatException);
+            check(c);
             final resumed = open();
             // Startup of unrelated desktop services belongs to the desktop lab.
             final saved = await File('${dir.path}/profiles.json')
                 .readAsString();
             expect(saved, isNot(contains('untrusted.invalid')));
             expect(saved, isNot(contains('ignored-')));
+            expect(saved, isNot(contains('private-tag')));
             expect(saved, contains('Quantum | Авто'));
             if (android) {
               await resumed.initialize();
@@ -320,7 +339,7 @@ void main() {
             check(client);
             expect(client.profiles[client.selected].sni, 'name185.invalid');
             expect(client.profiles[client.selected].favorite, isTrue);
-            expect(requests, List.filled(4, path));
+            expect(requests, List.filled(6, path));
           },
           createHttpClient: (_) => parent.run(
             () =>
