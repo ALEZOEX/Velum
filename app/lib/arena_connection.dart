@@ -216,9 +216,19 @@ class _ArenaConnectionState extends State<ArenaConnection> {
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 8,
       children: [
-        label(
-          'Auto · TCP $count из ${targets.length}',
-          weight: FontWeight.w700,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (source.autoTitle.isNotEmpty)
+              Text(source.autoTitle, maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: acid, fontWeight: FontWeight.w700)),
+            label(
+              'Auto · TCP $count из ${targets.length}',
+              weight: FontWeight.w700,
+            ),
+            label('Разовый выбор сервера', color: muted),
+          ],
         ),
         if (count == 0)
           label('Проверка TCP недоступна', color: muted)
@@ -477,9 +487,9 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                           ),
                         ],
                       ),
-                      if (current != null) ..._metadata(current),
                       if (current != null && current.autoTransports.isNotEmpty)
                         _autoRow(current),
+                      if (current != null) ..._metadata(current),
                       if (!collapsed) ...[
                         const SizedBox(height: 14),
                         for (final profile in visible)

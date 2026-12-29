@@ -105,6 +105,38 @@ void main() {
   );
 
   testWidgets(
+    'named provider Auto precedes server rows and survives a running tunnel',
+    (t) async {
+      client = _Feed();
+      client.subscriptions[0] = client.subscriptions.first.copyWith(
+        autoTitle: 'Quantum | Авто',
+      );
+      await mount(t, MobileApp(client: client));
+      final row = find.byKey(const ValueKey('home-auto-a'));
+      expect(find.text('Quantum | Авто'), findsOneWidget);
+      expect(t.getSize(row).height, greaterThanOrEqualTo(48));
+      expect(
+        t.getTopLeft(row).dy,
+        lessThan(t.getTopLeft(find.byKey(const ValueKey('quick-server'))).dy),
+      );
+      await tap(t, row);
+      expect(
+        find.text('Серверов в группе Auto провайдера · 2'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Выбор один раз'), findsOneWidget);
+      await tap(t, find.text('Отмена'));
+      client.state = 'running';
+      client.notifyListeners();
+      await t.pump();
+      expect(t.widget<ListTile>(row).onTap, isNull);
+      expect(find.text('Quantum | Авто'), findsOneWidget);
+      expect(client.profiles, hasLength(193));
+      expect(client.selected, 0);
+    },
+  );
+
+  testWidgets(
     'compact Auto probes provider members only and allows cancellation',
     (t) async {
       client = _Feed();

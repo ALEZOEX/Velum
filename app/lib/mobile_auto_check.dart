@@ -36,6 +36,10 @@ Future<MobileCheckMode?> chooseMobileCheck(
             const Text('Выберем сервер без запуска VPN.'),
             if (providerCount != null)
               Text('Серверов в группе Auto провайдера · $providerCount'),
+            if (providerCount != null)
+              const Text(
+                'Выбор один раз. Во время подключения сервер сам не сменится.',
+              ),
             const SizedBox(height: 12),
             Text(
               https

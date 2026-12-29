@@ -73,8 +73,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     return _sourceSummary;
   }
 
-  List<Profile> autoTargets(Profile profile) {
-    final sub = source;
+  List<Profile> autoTargets(Profile profile, Subscription? sub) {
     if (sub != null) {
       final members = client.providerAutoCandidates(sub);
       if (members.isNotEmpty || sub.autoTransports.isNotEmpty) {
@@ -177,13 +176,18 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
             pending.session != client.diagnosticSession ||
             pending.provider != null &&
                 (!identical(lookup(pending.provider!.id), pending.provider) ||
-                    client.updatingSubscriptions.isNotEmpty ||
-                    !listEquals(
-                      pending.targets,
-                      membersOf(pending.provider!).toList(),
-                    )) ||
+                    client.updatingSubscriptions.isNotEmpty) ||
             pending.auto != null &&
-                !listEquals(pending.targets, autoTargets(pending.profile)))) {
+                !listEquals(
+                  pending.targets,
+                  autoTargets(pending.profile, pending.provider),
+                ) ||
+            pending.auto == null &&
+                pending.provider != null &&
+                !listEquals(
+                  pending.targets,
+                  membersOf(pending.provider!).toList(),
+                ))) {
       cancel();
     }
     final session = resultSession;
@@ -282,25 +286,45 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
     });
   }
 
-  Future<void> measure({required bool auto}) async {
+  Future<void> measure({required bool auto, Subscription? provider}) async {
     final profile = current;
     if (busy || profile == null || !probes.allowed) return;
     if (auto && doubleTap?.isActive == true) return;
     final session = client.diagnosticSession;
-    final targets = auto ? autoTargets(profile) : [profile];
+    // The tapped group may belong to another subscription. Retain the exact
+    // source across the picker, probes and queued write, even on a refresh
+    // that returns identical transports under a different policy.
+    final sub = auto ? provider ?? source : null;
+    if (sub != null && (!available(sub) || !canPingGroup)) return;
+    if (provider != null && provider.autoTransports.isEmpty) return;
+    final targets = auto ? autoTargets(profile, sub) : [profile];
+    if (targets.isEmpty) {
+      if (sub != null) {
+        setState(
+          () => feedback = (
+            provider: sub,
+            text: 'Участники группы скрыты или недоступны. Проверьте подписку.',
+          ),
+        );
+      }
+      return;
+    }
     bool valid() =>
         mounted &&
         session == client.diagnosticSession &&
         current == profile &&
         probes.allowed &&
         !updating &&
-        (!auto || listEquals(targets, autoTargets(profile)));
+        (sub == null ||
+            (available(sub) && client.updatingSubscriptions.isEmpty)) &&
+        (!auto || listEquals(targets, autoTargets(profile, sub)));
     final MobileAutoCheck? batch;
     if (auto) {
+      feedback = null;
       asking = true;
       final mode = await chooseMobileCheck(
         context,
-        providerCount: source?.autoTransports.isNotEmpty == true
+        providerCount: sub?.autoTransports.isNotEmpty == true
             ? targets.length
             : null,
         tcp: probes.count(targets) > 0,
@@ -324,7 +348,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
         targets: targets,
         auto: batch,
         session: session,
-        provider: null,
+        provider: sub,
       );
       result = null;
     });
@@ -347,6 +371,9 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       setState(() {
         run = null;
         result = failure;
+        if (sub != null && sub.id != current?.subscriptionId) {
+          feedback = (provider: sub, text: failure);
+        }
       });
       return;
     }
@@ -421,21 +448,33 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
 
   MobileSourceCommands commands() {
     final pending = run;
-    final pingingId = pending?.provider?.id;
+    final pingingId = pending?.auto == null ? pending?.provider?.id : null;
+    final choosingId = pending?.auto != null ? pending?.provider?.id : null;
+    void stop() {
+      if (mounted && run?.targets == pending?.targets) cancel();
+    }
+
     return MobileSourceCommands(
       refresh: canRefresh ? refresh : null,
       ping: canPingGroup ? pingGroup : null,
+      chooseAuto: canPingGroup
+          ? (sub) => measure(auto: true, provider: sub)
+          : null,
+      choosingId: choosingId,
+      cancelAuto: choosingId != null && !saving ? stop : null,
+      autoProgress: choosingId == null
+          ? null
+          : saving
+          ? 'Сохраняем выбор…'
+          : pending!.auto!.progress ??
+                'TCP ${probes.completed} из ${probes.total}',
       refreshingId: refreshingId,
       pingingId: pingingId,
       feedbackId: pingingId ?? feedback?.provider.id,
       feedback: pingingId == null
           ? feedback?.text
           : 'TCP ${probes.completed} из ${probes.total}',
-      cancelPing: pingingId == null
-          ? null
-          : () {
-              if (mounted && run?.targets == pending!.targets) cancel();
-            },
+      cancelPing: pingingId == null ? null : stop,
     );
   }
 
@@ -702,7 +741,9 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               icon: const Icon(Icons.close, size: 18),
               label: const Text('Отмена · Проверяем HTTPS…'),
             )
-          else if (run != null && run?.provider == null && !saving)
+          else if (run != null &&
+              (run?.auto != null || run?.provider == null) &&
+              !saving)
             ListenableBuilder(
               listenable: probes,
               builder: (_, _) => TextButton.icon(
@@ -733,7 +774,7 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          if (canMeasure && providerAuto)
+          if (!compact && canMeasure && providerAuto)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
