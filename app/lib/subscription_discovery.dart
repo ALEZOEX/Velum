@@ -124,8 +124,17 @@ Map<String, Profile> matchingVlessRows(
   return matches;
 }
 
-bool isExpandedFeed(SubscriptionImport compact, SubscriptionImport full) =>
-    full.format == SubscriptionFormat.xray &&
-    full.profiles.length > compact.profiles.length &&
-    matchingVlessRows(compact.profiles, full.profiles).length ==
-        compact.profiles.length;
+bool isExpandedFeed(SubscriptionImport compact, SubscriptionImport full) {
+  if (full.format != SubscriptionFormat.xray) return false;
+  final before = compact.profiles.length;
+  final after = full.profiles.length;
+  // A named Auto row commonly repeats only the supplied standalone servers.
+  // Count it as useful information only for one supported, nonempty group.
+  // The provider label alone never authorizes a change of feed or routes.
+  if (after < before ||
+      after == before &&
+          (full.autoGroups != 1 || full.autoTransports.isEmpty)) {
+    return false;
+  }
+  return matchingVlessRows(compact.profiles, full.profiles).length == before;
+}
