@@ -368,6 +368,12 @@ List<String>? _selectors(_Object group) {
   return values.cast<String>();
 }
 
+/// Xray accepts both a comma-separated network and a JSON array.
+bool coversTcpAndUdp(Object? network) => switch (network) {
+  'tcp,udp' || 'udp,tcp' || ['tcp', 'udp'] || ['udp', 'tcp'] => true,
+  _ => false,
+};
+
 bool _leastPing(_Object routing, _Object group) {
   final strategy = _field(group, 'strategy');
   if (strategy is! _Object || _field(strategy, 'type') != 'leastPing') {
@@ -387,7 +393,7 @@ bool _leastPing(_Object routing, _Object group) {
     final rule = _fields(last, 'type network balancerTag');
     return (!rule.containsKey('type') || rule['type'] == 'field') &&
         rule['balancerTag'] == tag &&
-        const ['tcp,udp', 'udp,tcp'].contains(rule['network']);
+        coversTcpAndUdp(rule['network']);
   } on FormatException {
     return false;
   }
