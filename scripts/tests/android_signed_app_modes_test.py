@@ -1,0 +1,122 @@
+"""Offline checks for app mode persistence and shell/app route inversion."""
+from contextlib import nullcontext
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, call, patch
+
+
+lab = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'test-android-signed-app-modes.py'))
+Failure = lab['LAB']['Failure']
+UID = '10121'
+DUAL = {(4, 20123), (6, 20456)}
+
+
+class AppModesTest(unittest.TestCase):
+    def setUp(self):
+        for target in ('subprocess.Popen', 'socket.socket'):
+            self.enterContext(patch(target, side_effect=AssertionError('Offline only')))
+        self.enterContext(patch('builtins.print'))
+        self.e = e = Mock()
+        self.server = SimpleNamespace(hits=[], nonce=b'original')
+        self.enterContext(patch.dict(lab['only_selected'].__globals__, shell=e.shell, tap=e.tap, ui=e.ui))
+        self.enterContext(patch.dict(lab['APP'], check_guest=e.check, session=e.initial))
+        self.enterContext(patch.dict(lab['LAB'], active=e.active))
+        self.enterContext(patch.dict(lab['SIGNED_VPN'].ROUTES, connection=e.connection))
+        e.connection.side_effect = [(1, (5, 6)), (1, (6, 7))]
+        self.enterContext(patch.dict(lab['SCOPE'], boundary=e.boundary, control=e.control,
+                                     find_probe=e.find, exercise=e.exercise))
+        self.enterContext(patch.object(lab['SCOPE']['probe'], 'check', e.probe))
+        e.probe.side_effect = self.probe
+        e.boundary.return_value = DUAL
+        self.enterContext(patch('secrets.randbelow', side_effect=[123, 456]))
+        e.shell.side_effect = self.shell
+
+    def probe(self, nonce, expect, *, expected_uid):
+        self.assertEqual((nonce.encode(), expect, expected_uid), (self.server.nonce, 'allow', UID))
+        self.server.hits.extend(lab['SCOPE']['BOTH'])
+        return 42000, 42001
+
+    def shell(self, command, **kwargs):
+        if command == 'id -u':
+            return b'2000'
+        if command.startswith('toybox nc'):
+            return b'status=1'
+        return b''
+
+    def test_only_requires_fresh_control_replies_and_matching_ports(self):
+        lab['only_selected'](self.server, None, UID, True)
+        start, end = self.e.boundary.call_args.kwargs['controls']
+        self.assertNotEqual(start, end)
+        self.assertEqual(end, self.server.nonce)
+        commands = [c.args[0] for c in self.e.shell.call_args_list if c.args[0].startswith('toybox nc')]
+        self.assertEqual(commands, [f'toybox nc -p {port} -w 4 {addr} 18080; echo status=$?'
+                                    for port, addr in zip((20123, 20456), lab['SCOPE']['BOTH'], strict=True)])
+        self.assertEqual(self.e.check.call_args_list, [call(UID)] * 2)
+
+    def test_missing_ipv6_fails_strict(self):
+        self.e.boundary.return_value = {(4, 20123)}
+        with self.assertRaisesRegex(Failure, 'IPv6'):
+            lab['only_selected'](self.server, None, UID, True)
+
+    def test_missing_ipv6_permitted_when_optional(self):
+        self.e.boundary.return_value = {(4, 20123)}
+        lab['only_selected'](self.server, None, UID, False)
+
+    def test_wrong_port_rejected(self):
+        self.e.boundary.return_value = DUAL | {(4, 42000)}
+        with self.assertRaisesRegex(Failure, 'shell SYN'):
+            lab['only_selected'](self.server, None, UID, False)
+
+    def test_successful_shell_connect_fails_before_capture_and_disconnects(self):
+        self.e.shell.side_effect = lambda cmd, **kw: b'status=0' if cmd.startswith('toybox nc') else self.shell(cmd)
+        with self.assertRaisesRegex(Failure, 'Unexpected shell connection'):
+            lab['only_selected'](self.server, None, UID, False)
+        self.e.boundary.assert_not_called()
+        self.e.ui.assert_any_call('Отключить VPN', 'VelumLab', unique=True)
+
+    def test_shell_socks_hit_rejected(self):
+        def leak(command, **kwargs):
+            if command.startswith('toybox nc'):
+                self.server.hits.append(lab['vpn'].IPV4)
+            return self.shell(command, **kwargs)
+
+        self.e.shell.side_effect = leak
+        with self.assertRaisesRegex(Failure, 'SOCKS'):
+            lab['only_selected'](self.server, None, UID, True)
+
+    def test_new_tunnel_rejected_and_disconnected(self):
+        self.e.connection.side_effect = [(1, (5, 6)), (2, (6, 7))]
+        with self.assertRaisesRegex(Failure, 'VPN changed'):
+            lab['only_selected'](self.server, None, UID, True)
+        self.e.ui.assert_any_call('Отключить VPN', 'VelumLab', unique=True)
+        self.assertEqual(self.e.check.call_count, 2)
+
+    def test_saved_choice_must_survive_force_stop(self):
+        self.e.find.side_effect = [{'checked': 'false'}, {'checked': 'false'}]
+        with self.assertRaisesRegex(Failure, 'lost after restart'):
+            lab['change_mode'](lab['ALL'], lab['ONLY'], UID)
+        self.e.shell.assert_any_call('am force-stop app.velum')
+        self.e.shell.assert_any_call(lab['START'], timeout=45)
+
+    def test_all_phases_and_cleanup(self):
+        def drive(server, stream, uid, *, session, require_ipv6_direct):
+            self.assertTrue(require_ipv6_direct)
+            for phase in ('initial', 'excluded', 'restored'):
+                with session(phase, uid):
+                    pass
+
+        self.e.exercise.side_effect = drive
+        self.e.initial.return_value = nullcontext()
+        self.e.boundary.side_effect = [DUAL, set()]
+        self.e.connection.side_effect = [(1, (5, 6)), (1, (6, 7))] * 3
+        self.e.find.side_effect = [{'checked': flag} for flag in ('false', 'true') * 2]
+        lab['exercise'](self.server, None, UID, True)
+        self.assertEqual(self.e.shell.call_args_list.count(call('am force-stop app.velum')), 4)
+        self.assertEqual(self.e.find.call_count, 4)
+        self.e.initial.assert_called_once_with('initial', UID)
+
+
+if __name__ == '__main__':
+    unittest.main()
