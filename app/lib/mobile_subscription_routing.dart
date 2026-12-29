@@ -119,10 +119,11 @@ class SubscriptionRoutingTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final saved = source.approvedRouting != null;
-    if (!saved &&
-        !source.unsupportedRouting &&
-        source.suggestedRouting == null) {
-      return const SizedBox.shrink();
+    final noProposal = !source.unsupportedRouting &&
+        source.suggestedRouting == null;
+    final skipped = noProposal ? source.routingNotice : null;
+    if (!saved && noProposal) {
+      return skipped == null ? const SizedBox.shrink() : Text(skipped);
     }
     return ListenableBuilder(
       listenable: client,
@@ -134,6 +135,7 @@ class SubscriptionRoutingTile extends StatelessWidget {
           if (saved && client.androidVpn && source.androidApps.custom)
             _androidSummary(source),
           status.selected.label,
+          ?skipped,
           if (source.unsupportedRouting)
             'Новые правила не поддерживаются'
           else if (status.proposal case final proposal?) ...[
@@ -147,6 +149,7 @@ class SubscriptionRoutingTile extends StatelessWidget {
         // Leave proposals, failures and missing sets fully visible.
         final approved =
             compact &&
+            skipped == null &&
             saved &&
             !source.unsupportedRouting &&
             status.selected.missing == 0 &&

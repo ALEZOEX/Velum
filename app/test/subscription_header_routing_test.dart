@@ -150,7 +150,7 @@ void main() {
       expect(source.routingNotice != null, expected != 'none');
       expect(source.approvedRouting, isNull);
       if (expected == 'compactOnly') {
-        expect(source.routingNotice, contains('короткого списка'));
+        expect(source.routingNotice, contains('только для короткого списка'));
         expect(subscriptionGeoIds(source), isEmpty);
         await HttpOverrides.runZoned(
           () => client.updateSubscription(source.id),
