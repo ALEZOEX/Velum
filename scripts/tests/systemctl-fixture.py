@@ -45,8 +45,11 @@ if action in ('start', 'restart') and (run / 'start-limit').exists():
     sys.exit('injected systemd start-limit-hit')
 if action == 'show':
     override = run / 'unit-fragment'
-    print(override.read_text().strip() if override.exists() else
-          ('/etc/systemd/system/velum.service' if Path('/etc/systemd/system/velum.service').exists() else ''))
+    unit = Path('/etc/systemd/system') / args[-1]
+    fragment = override.read_text().strip() if override.exists() else (str(unit) if unit.exists() else '')
+    print('FragmentPath=' + fragment)
+    print('LoadState=' + ('loaded' if fragment else 'not-found'))
+    print('DropInPaths=' + ' '.join(map(str, unit.with_name(unit.name + '.d').glob('*.conf'))))
     sys.exit(0)
 if action == 'is-active':
     active = (run / 'active').exists()

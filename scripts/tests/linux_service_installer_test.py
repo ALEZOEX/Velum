@@ -17,6 +17,7 @@ spec.loader.exec_module(installer)
 BASE = installer.BASE
 UNIT = installer.UNIT
 POLICY = installer.POLICY
+HELPERS = (UNIT.parent / installer.OWNER_SOCKET, UNIT.parent / installer.OWNER_SERVICE)
 
 
 class InstallerTest(unittest.TestCase):
@@ -65,7 +66,7 @@ class InstallerTest(unittest.TestCase):
                 path.unlink()
             elif path.exists():
                 shutil.rmtree(path)
-        for path in (UNIT, POLICY):
+        for path in (UNIT, *HELPERS, POLICY):
             path.unlink(missing_ok=True)
         shutil.rmtree('/home/gui')
         for path in Path('/etc').glob('.velum-recovery-*'):
@@ -98,7 +99,7 @@ class InstallerTest(unittest.TestCase):
                 for file in root.rglob('*'):
                     info = file.lstat()
                     result[str(file)] = (hashlib.sha256(file.read_bytes()).hexdigest(), info.st_uid, stat.S_IMODE(info.st_mode))
-        for file in (UNIT, POLICY):
+        for file in (UNIT, *HELPERS, POLICY):
             if file.exists():
                 info = file.stat()
                 result[str(file)] = (hashlib.sha256(file.read_bytes()).hexdigest(), info.st_uid, stat.S_IMODE(info.st_mode))
@@ -141,6 +142,7 @@ class InstallerTest(unittest.TestCase):
         self.invoke('uninstall', script=BASE / 'velum-service-control')
         self.assertFalse(BASE.exists())
         self.assertFalse(UNIT.exists())
+        self.assertFalse(any(path.exists() for path in HELPERS))
         self.assertFalse(POLICY.exists())
         self.assertEqual(extra.read_text(), 'keep me')
         self.assertEqual(self.token.read_text(), 'a' * 64 + '\n')
@@ -280,7 +282,7 @@ class InstallerTest(unittest.TestCase):
         self.invoke()
         before = self.snapshot()
         calls = self.calls()
-        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+        args = installer.argparse.Namespace(action='install', uid=1000, gid=1000, token_file=str(self.token),
                                             bin_dir=None, interface='', no_start=False)
         original = installer.Directory.write
         def fail_second(directory, name, *values):
@@ -312,7 +314,7 @@ class InstallerTest(unittest.TestCase):
     def test_changed_backup_blocks_update_rollback_before_deleting_published_tree(self):
         self.invoke()
         (self.repo / 'bin/velumd').write_bytes(b'new inert daemon')
-        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+        args = installer.argparse.Namespace(action='install', uid=1000, gid=1000, token_file=str(self.token),
                                             bin_dir=None, interface='', no_start=False)
         rename = os.rename
         def interrupt_after_publication(src, dst, **kwargs):
@@ -353,7 +355,7 @@ class InstallerTest(unittest.TestCase):
     def test_interrupted_reinstall_preserves_changed_files_on_rollback_and_retry(self):
         self.invoke()
         original = (BASE / 'velumd').read_bytes()
-        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+        args = installer.argparse.Namespace(action='install', uid=1000, gid=1000, token_file=str(self.token),
                                             bin_dir=None, interface='', no_start=False)
         rename = os.rename
         def interrupt_after_publication(src, dst, **kwargs):
@@ -399,7 +401,7 @@ class InstallerTest(unittest.TestCase):
     def test_interrupted_upgrade_after_stop_restores_running_service(self):
         self.invoke()
         before = self.snapshot()
-        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+        args = installer.argparse.Namespace(action='install', uid=1000, gid=1000, token_file=str(self.token),
                                             bin_dir=None, interface='', no_start=False)
         with mock.patch.object(installer, 'require_tun_cleanup',
                                side_effect=[installer.InstallError('interrupted after stop'), None]):
@@ -416,7 +418,7 @@ class InstallerTest(unittest.TestCase):
         before = self.snapshot()
         (self.repo / 'bin/velumd').write_bytes(b'new inert daemon')
         self.token.write_text('b' * 64)
-        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+        args = installer.argparse.Namespace(action='install', uid=1000, gid=1000, token_file=str(self.token),
                                             bin_dir=None, interface='', no_start=False)
         rename = os.rename
         for source in (BASE.name, '.velum-install-'):
@@ -444,7 +446,7 @@ class InstallerTest(unittest.TestCase):
     def test_token_publication_failure_restores_previous_installation(self):
         self.invoke()
         before = self.snapshot()
-        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+        args = installer.argparse.Namespace(action='install', uid=1000, gid=1000, token_file=str(self.token),
                                             bin_dir=None, interface='', no_start=False)
         original = installer.Directory.write
         failed = False
@@ -549,9 +551,10 @@ class InstallerTest(unittest.TestCase):
         original_token = Path('/etc/velum/token').read_bytes()
         original_unit = UNIT.read_bytes()
         self.token.write_text('b' * 64)
-        args = installer.argparse.Namespace(action='install', uid=1000, token_file=str(self.token),
+        args = installer.argparse.Namespace(action='install', uid=1000, gid=1000, token_file=str(self.token),
                                             bin_dir=None, interface='', no_start=False)
         original = installer.Directory.write
+        args.interface = 'lo'
         publication_failed = False
         def fail_publication_and_rollback(directory, name, *values):
             nonlocal publication_failed
@@ -571,6 +574,8 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o700)
         self.assertEqual((backup / 'token').read_bytes(), original_token)
         self.assertEqual((backup / 'unit').read_bytes(), original_unit)
+        for helper in HELPERS:
+            self.assertEqual((backup / helper.name).read_bytes(), helper.read_bytes())
         self.assertEqual(backup.stat().st_uid, 0)
         for path in backup.iterdir():
             self.assertEqual(path.stat().st_uid, 0)
@@ -623,6 +628,8 @@ class InstallerTest(unittest.TestCase):
 
     def test_legacy_installation_can_be_upgraded_without_manifest(self):
         self.invoke('--no-start')
+        for path in HELPERS:
+            path.unlink()
         UNIT.write_bytes(installer.unit_bytes(True, 'lo', legacy=True))
         (BASE / 'manifest.json').unlink()
         (BASE / 'app.velum.service.policy').unlink()
