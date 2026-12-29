@@ -81,7 +81,7 @@ SING = dict(MODULE='github.com/sagernet/sing', VERSION='v0.7.13',
 
 def linux_adapters(box):
     # The complete module was checked before applying these zero-context hunks.
-    for name in ('tun-fd', 'linux-process', 'udp-lease', 'linux-prematch'):
+    for name in ('tun-fd', 'linux-process', 'udp-lease', 'linux-prematch', 'wireguard-tcp'):
         patch = ROOT / 'patches' / f'sing-box-1.12.12-{name}.patch'
         subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=box, check=True)
     shutil.copyfile(ROOT / 'patches/udp_lease_linux.go', box / 'common/process/udp_lease_linux.go')
@@ -93,7 +93,8 @@ def linux_adapters(box):
     for source in ('wire_linux.go', 'client_linux.go'):
         shutil.copyfile(ROOT / 'daemon/processowner' / source, client / source)
     subprocess.run(['gofmt', '-w', 'option/tun.go', 'protocol/tun/inbound.go',
-                    'common/process/searcher_linux.go', 'common/process/searcher_linux_shared.go'],
+                    'common/process/searcher_linux.go', 'common/process/searcher_linux_shared.go',
+                    'transport/wireguard/device_stack_gonet.go'],
                    cwd=box, check=True)
 
 
@@ -194,6 +195,11 @@ def main():
             patched_module(box, env, tun, 'velum-wfp-lab-tun', 'patch_windows_tun')
         if args.test:
             if not windows:
+                shutil.copyfile(ROOT / 'scripts/testdata/wireguard_stack_tcp_test.go',
+                                box / 'transport/wireguard/velum_tcp_test.go')
+                subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-timeout=30s',
+                                '-parallel=8', '-tags', tags, '-run', '^TestVelumWireGuardTCP',
+                                './transport/wireguard'], cwd=box, env=env, check=True)
                 shutil.copyfile(ROOT / 'scripts/testdata/socket_owner_linux_test.go',
                                 box / 'common/process/socket_owner_linux_test.go')
                 shutil.copyfile(ROOT / 'patches/udp_lease_linux_test.go',

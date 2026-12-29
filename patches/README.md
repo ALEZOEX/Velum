@@ -19,6 +19,24 @@ fixed-family client session may never exercise this path.
 When updating the module, review the new Bind API first. Retire this
 change only after both tests pass on the upstream implementation.
 
+## WireGuard TCP after a Linux core restart
+
+A newly created userspace TCP stack can choose a client port that the
+peer still associates with the previous connection to the same address.
+The [Linux patch](sing-box-1.12.12-wireguard-tcp.patch) changes only the
+inner TCP open in the pinned sing-box stack. If the handshake is still
+pending after 3.5 seconds, it allows one new ephemeral port. The old
+endpoint holds its reservation until the second bind completes, then
+closes before the second connect. Both attempts use the original context,
+destination, peer and interface. A refusal, cancellation or explicit
+source port prevents this fallback. Callers get at most one stream.
+
+Run the Linux command above to exercise the [in-memory link test](../scripts/testdata/wireguard_stack_tcp_test.go).
+It drops SYNs by source port and checks what reaches a real gVisor listener.
+When updating sing-box, test these cases without the patch first. See the
+[isolated Linux traffic checks](../docs/wireguard.md#смена-адреса-и-потеря-связи)
+for the outer address and transport changes.
+
 ## DNS over UDP
 
 In [sing-box v1.12.12](https://github.com/SagerNet/sing-box/blob/v1.12.12/dns/transport/udp.go),

@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -93,6 +94,26 @@ class WireGuardLabTest(unittest.TestCase):
                 self.assertIn(f'== syn counter comment "syn{family}"', batch)
                 self.assertIn(f'== ack counter comment "ack{family}"', batch)
 
+    def test_udp_mib_keeps_only_udp_reads_and_errors_with_optional_families(self):
+        with tempfile.TemporaryDirectory() as folder:
+            net = Path(folder)
+            (net / "snmp").write_text(
+                "Tcp: InDatagrams\nTcp: 99\n"
+                "Udp: NoPorts InDatagrams Unknown InErrors\nUdp: 1 5 99 2\n"
+            )
+            first = lab.udp_mib(net)
+            self.assertEqual(first, {"udp4NoPorts": 1, "udp4InDatagrams": 5, "udp4InErrors": 2})
+            (net / "snmp6").write_text(
+                "Udp6InDatagrams 10\nUdp6RcvbufErrors 2\nUdp6InCsumErrors 3\nUdp6Other 99\n"
+            )
+            second = lab.udp_mib(net)
+            self.assertEqual(second, {**first, "udp6InDatagrams": 10, "udp6RcvbufErrors": 2,
+                                      "udp6InCsumErrors": 3})
+            delta = lab.path_delta({"peer": first}, {"peer": second})
+            self.assertNotIn("udp6InDatagrams", delta["peer"])
+            (net / "snmp").write_text("Udp: broken\n")
+            self.assertNotIn("udp4InDatagrams", lab.udp_mib(net))
+
     def test_packet_windows_exclude_previous_cycles_and_untrusted_fields(self):
         def table(**values):
             packets = dict.fromkeys(lab.path_rules(False), 20)
@@ -110,10 +131,14 @@ class WireGuardLabTest(unittest.TestCase):
             table(syn4=21, udp6output=25, syn6=22), table(syn4=21, udp6input=25),
         ])
         with patch.dict(lab.lab, require_isolation=Mock(), run=read), \
-                patch.object(lab.os, "readlink", side_effect=["peer", "client"] * 3):
+                patch.object(lab.os, "readlink", side_effect=["peer", "client"] * 3), \
+                patch.object(lab, "udp_mib", side_effect=[{"udp6InDatagrams": i} for i in range(6)]) as mib:
             start, first, failed = [lab.path_counts(peer, "peer") for _ in range(3)]
         self.assertEqual(lab.path_delta(start, first)["client"]["udp6output"], 3)
         window = lab.path_delta(first, failed)
+        self.assertEqual([call.args[0] for call in mib.call_args_list],
+                         [Path("/proc/self/net"), Path("/proc/42/net")] * 3)
+        self.assertEqual(window["peer"]["udp6InDatagrams"], 2)
         self.assertEqual(window["client"]["syn4"], 0)
         self.assertEqual(window["client"]["syn6"], 2)
         self.assertEqual(window["peer"]["udp6input"], 2)

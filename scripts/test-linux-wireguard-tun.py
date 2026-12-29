@@ -147,6 +147,29 @@ def path_rules(is_peer):
     return rules
 
 
+def udp_mib(net):
+    # nft INPUT runs before UDP socket lookup. Compare it with namespace-wide
+    # UDP reads and errors. These counters include other ports and cannot
+    # prove that a particular process handled a particular packet.
+    fields = ("InDatagrams", "NoPorts", "InErrors", "RcvbufErrors", "InCsumErrors")
+    counts = {}
+    for family, filename in ((4, "snmp"), (6, "snmp6")):
+        try:
+            lines = (net / filename).read_text().splitlines()
+            if family == 4:
+                names, values = (line.split()[1:] for line in lines if line.startswith("Udp:"))
+                counters = dict(zip(names, values))
+            else:
+                counters = {name[4:]: value for name, value in
+                            (line.split() for line in lines if line.startswith("Udp6"))}
+            counts.update({f"udp{family}{field}": int(counters[field])
+                           for field in fields if field in counters})
+        except (OSError, ValueError):
+            # Optional diagnostics. Keep nft evidence if procfs lacks a MIB.
+            continue
+    return counts
+
+
 def path_counts(peer, peer_netns, *, install=False):
     lab["require_isolation"](is_peer=False)
     assert peer.poll() is None and os.readlink(f"/proc/{peer.pid}/ns/net") == peer_netns
@@ -171,12 +194,14 @@ def path_counts(peer, peer_netns, *, install=False):
             for expr in entry["rule"]["expr"] if "counter" in expr
         }
         counts[side] = {name: int(packets[name]) for name in rules}
+        pid = "self" if side == "client" else str(peer.pid)
+        counts[side].update(udp_mib(Path("/proc") / pid / "net"))
     return counts
 
 
 def path_delta(before, after):
     return {
-        side: {key: value - before[side][key] for key, value in counts.items()}
+        side: {key: value - before[side][key] for key, value in counts.items() if key in before[side]}
         for side, counts in after.items()
     }
 

@@ -40,6 +40,9 @@ LINUX_CORE_SUPPORT = ('scripts/build-linux-core.py', 'patches/sing-box-1.12.12-t
                       'patches/udp_lease_linux.go', 'patches/udp_lease_linux_test.go',
                       'daemon/processowner/wire_linux.go', 'daemon/processowner/client_linux.go',
                       'patches/udp_cache_linux_test.go',
+                      'patches/sing-box-1.12.12-linux-prematch.patch', 'patches/prematch_linux_test.go',
+                      'patches/sing-box-1.12.12-wireguard-tcp.patch',
+                      'scripts/testdata/wireguard_stack_tcp_test.go',
                       'scripts/testdata/socket_owner_linux_test.go')
 TAGS = b'build\t-tags=with_utls,with_quic,with_clash_api,with_gvisor,with_wireguard'
 WINDOWS_V2 = UDP_LEASE.replace(b'velum-sing-udp2-owner1', b'velum-win-owner2')
