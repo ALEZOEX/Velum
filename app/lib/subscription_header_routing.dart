@@ -9,10 +9,15 @@ String boundedRoutingHeader(String value) =>
     ? ''
     : value;
 
+typedef SubscriptionRoutingResult = ({
+  RouteProfile? routing,
+  bool unsupportedRouting,
+  String? notice,
+});
+
 /// Only the response that supplied the chosen servers may propose rules.
 /// Never use the separate header to repair or override an embedded policy.
-({RouteProfile? routing, bool unsupportedRouting, String? notice})
-resolveSubscriptionRouting({
+SubscriptionRoutingResult resolveSubscriptionRouting({
   required String? header,
   required RouteProfile? embedded,
   required bool embeddedUnsupported,

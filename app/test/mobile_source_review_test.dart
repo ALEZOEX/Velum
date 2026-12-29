@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
@@ -26,6 +27,7 @@ class _Client extends VelumClient {
     Subscription source, {
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     requests.add((source, userAgent));
     formats.add(fullXray);
@@ -123,7 +125,14 @@ void main() {
       expect(client.discoveryMessage(saved), isNull);
       await mount(t, saved);
       await tap(t, find.text('Сравнить с полным списком Xray'));
-      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(
+        t
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
+        isTrue,
+      );
       expect(client.requests, isEmpty);
       expect(find.textContaining('private-token'), findsNothing);
       await tap(t, find.text('Проверить'));
@@ -135,6 +144,38 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('review modes fit a 320 dp screen at double text scale', (
+    tester,
+  ) async {
+    await mount(tester, sub.copyWith(lastUpdated: DateTime.utc(2026)));
+    await tap(tester, review);
+    const modes = [
+      'Автоматически',
+      'Только исходная ссылка',
+      'Полный список Xray',
+    ];
+    for (final name in [...modes, modes.first]) {
+      final chip = find.widgetWithText(ChoiceChip, name);
+      await tap(tester, chip);
+      expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
+      expect(tester.getSize(chip).height, greaterThanOrEqualTo(48));
+      expect(tester.getRect(chip).left, greaterThanOrEqualTo(0));
+      expect(tester.getRect(chip).right, lessThanOrEqualTo(320));
+      final label = tester.renderObject<RenderParagraph>(find.text(name));
+      expect(label.didExceedMaxLines, isFalse, reason: name);
+      expect(
+        tester
+            .widgetList<ChoiceChip>(find.byType(ChoiceChip))
+            .where((choice) => choice.selected),
+        hasLength(1),
+      );
+      expect(client.requests, isEmpty);
+      expect(tester.takeException(), isNull);
+    }
+    await tap(tester, find.text('Отмена'));
+    expect(client.saves, 0);
+  });
 
   testWidgets('VLESS in another source or an opt-out never prefills Xray', (
     t,
@@ -164,7 +205,14 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Сравнить с полным списком Xray'), findsNothing);
       await tap(t, review);
-      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+      expect(
+        t
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
+        isFalse,
+      );
       await tap(t, find.text('Отмена'));
     }
     expect(client.requests, isEmpty);
@@ -245,19 +293,26 @@ void main() {
       await mount(tester, sub.copyWith(lastUpdated: DateTime.utc(2026)));
       await tap(tester, review);
       await tap(tester, find.text('Проверить'));
-      expect(client.formats, [false]);
+      expect(client.formats, [null]);
       await tap(tester, find.text('Полный список Xray'));
       expect(find.text('Сохранить'), findsNothing);
-      expect(client.formats, [false]);
+      expect(client.formats, [null]);
       expect(client.subscriptions.single.fullXray, isFalse);
       await tap(tester, find.text('Проверить'));
-      expect(client.formats, [false, true]);
+      expect(client.formats, [null, true]);
       await tap(tester, find.text('Сохранить'));
       expect(client.subscriptions.single.fullXray, isTrue);
       expect(client.requests, hasLength(2));
       await tap(tester, review);
-      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
-      await tap(tester, find.text('Полный список Xray'));
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
+        isTrue,
+      );
+      await tap(tester, find.text('Только исходная ссылка'));
       await tap(tester, find.text('Отмена'));
       expect(client.subscriptions.single.fullXray, isTrue);
       expect(tester.takeException(), isNull);

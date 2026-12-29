@@ -280,12 +280,19 @@ void main() {
         expect(c.subscriptions.single.url, original);
         expect(c.subscriptions.single.id, old.id);
         expect(c.subscriptions.single.fullXray, isTrue);
+        expect(c.subscriptions.single.autoTitle, 'Provider Auto');
         final resumed = open();
         await resumed.initialize();
+        expect(resumed.subscriptions.single.autoTitle, 'Provider Auto');
+        expect(resumed.providerAutoCandidates(resumed.subscriptions.single), hasLength(185));
         expect(resumed.profiles, hasLength(187));
         expect(resumed.profiles[resumed.selected].name, 'Chosen');
         expect(resumed.profiles[resumed.selected].favorite, isTrue);
+        final renamed = _aggregate();
+        renamed.first['remarks'] = 'Quantum | Авто';
+        large = jsonEncode(renamed);
         await resumed.updateSubscription(old.id);
+        expect(resumed.subscriptions.single.autoTitle, 'Quantum | Авто');
         await resumed.importText(original);
         expect(requests, [normal, full, full, full]);
         await resumed.configureSubscription(
@@ -312,6 +319,7 @@ void main() {
         );
         expect(resumed.profiles.map((p) => p.uri), before);
         expect(resumed.subscriptions.single.fullXray, isTrue);
+        expect(resumed.subscriptions.single.autoTitle, 'Quantum | Авто');
         final revert = await resumed.previewSubscription(
           resumed.subscriptions.single,
           fullXray: false,

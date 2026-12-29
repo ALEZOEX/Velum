@@ -1,5 +1,8 @@
 import 'models.dart';
 
+const providerAutoRemovalWarning =
+    'Если сохранить этот список, выбор через «Авто» станет недоступен.';
+
 /// Only these aggregates may reach the comparison UI. The downloaded rows
 /// stay in a single-use callback, never in the log, clipboard or saved state.
 class SubscriptionReview {
@@ -13,6 +16,7 @@ class SubscriptionReview {
     required this.format,
     required this.userAgentChanged,
     this.autoGroups = 0,
+    this.removesAuto = false,
     this.hidden = 0,
     this.removalNotice = '',
     this.routingNotice,
@@ -28,6 +32,7 @@ class SubscriptionReview {
   final SubscriptionFormat format;
   final bool userAgentChanged;
   final int autoGroups;
+  final bool removesAuto;
   final int hidden;
   final String removalNotice;
   final String? routingNotice;

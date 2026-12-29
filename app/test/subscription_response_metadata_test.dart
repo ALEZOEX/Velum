@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
 import 'package:velum/subscription_response.dart';
+
+import 'fixtures/subscription_http.dart';
 
 const _body = 'trojan://synthetic@192.0.2.3:443#Replacement';
 
@@ -78,7 +81,99 @@ Future<({String body, Map<String, String> headers})> _fetch(
   'test',
 );
 
+class _Feed extends SubscriptionHttp {
+  _Feed(this.interval, List<String> requests) : super(_body, requests);
+  final String interval;
+
+  @override
+  Map<String, String> get responseHeaders => {
+    'profile-update-interval': interval,
+    'auto-connect': 'true',
+    'subscription-auto-update': 'true',
+  };
+}
+
 void main() {
+  test(
+    'hours suggested on import never enable polling or override local edits',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'velum-source-interval-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final client = VelumClient.android(
+        directory: directory,
+        request: (_, _) => fail('Unexpected service call'),
+      );
+      addTearDown(client.dispose);
+      final calls = <String>[];
+      var hours = '12';
+      await HttpOverrides.runZoned(() async {
+        await client.importText(subscriptionTestUrl);
+        final source = client.subscriptions.single;
+        expect(source.intervalMinutes, 720);
+        expect(source.autoUpdate, isFalse);
+        expect(client.settings['autoConnect'], isNot(true));
+        await client.checkSubscriptionUpdates(
+          now: source.lastUpdated!.add(const Duration(days: 10)),
+        );
+        expect(calls, hasLength(1));
+        await client.configureSubscription(
+          source.id,
+          autoUpdate: true,
+          intervalMinutes: 45,
+        );
+        hours = '1';
+        await client.updateSubscription(source.id);
+        await client.importText(subscriptionTestUrl);
+        final review = await client.previewSubscription(
+          client.subscriptions.single,
+        );
+        await review.apply();
+        expect(calls, hasLength(4));
+        expect(client.subscriptions.single.intervalMinutes, 45);
+        expect(client.subscriptions.single.autoUpdate, isTrue);
+      }, createHttpClient: (_) => _Feed(hours, calls));
+    },
+  );
+
+  test('use whole-hour schedules within the existing limit, discard conflicting hints', () async {
+    final result = await _fetch({
+      'profile-update-interval': ['1', '12'],
+    });
+    expect(result.headers, isEmpty);
+    final directory = await Directory.systemTemp.createTemp(
+      'velum-source-interval-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final client = VelumClient(
+      directory: directory,
+      daemonRequest: (_, _) => fail('Unexpected daemon request'),
+    )..state = 'disconnected';
+    addTearDown(client.dispose);
+    for (final (raw, minutes) in [
+      ('1', 60),
+      ('168', 10080),
+      ('169', 360),
+      ('-1', 360),
+      ('0', 360),
+      ('+4', 360),
+      ('0xF', 360),
+      ('0.5', 360),
+      ('24, 24', 360),
+      ('999999999999999999999', 360),
+    ]) {
+      await HttpOverrides.runZoned(
+        () => client.importText(subscriptionTestUrl),
+        createHttpClient: (_) => _Feed(raw, []),
+      );
+      final source = client.subscriptions.single;
+      expect(source.intervalMinutes, minutes, reason: raw);
+      expect(source.autoUpdate, isFalse);
+      await client.removeSubscription(source.id);
+    }
+  });
+
   test('only conflicting optional metadata is discarded', () async {
     const status = 'upload=12; download=24; total=100';
     final result = await _fetch({

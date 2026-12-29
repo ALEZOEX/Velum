@@ -16,7 +16,7 @@ on:
       scenario:
         description: 'Offline guest test to run when avd is enabled'
         type: choice
-        options: [all, wireguard, xhttp, vision, scope, subscriptions, subscription-retry, subscription-card, subscription-home, subscription-batch, subscription-management, subscription-live, subscription-geo, subscription-geo-auto, signed-suite, signed-reliability, signed-device, signed-routing, signed-app-modes, signed-subscription-apps, signed-upgrade, signed-xhttp, signed-expanded, signed-geo, signed-lockdown, signed-wireguard, signed-revoke, signed-installer]
+        options: [all, wireguard, xhttp, vision, scope, subscriptions, subscription-retry, subscription-card, subscription-home, subscription-batch, subscription-expanded, subscription-management, subscription-live, subscription-geo, subscription-geo-auto, signed-suite, signed-reliability, signed-device, signed-routing, signed-app-modes, signed-subscription-apps, signed-upgrade, signed-xhttp, signed-expanded, signed-geo, signed-lockdown, signed-wireguard, signed-revoke, signed-installer]
         default: all
       upgrade:
         description: 'Signed scenarios only. Target preview number, x86_64 asset ID and SHA-256 separated by colons.'
@@ -283,7 +283,7 @@ jobs:
       fail-fast: false
       matrix:
         scenario: >-
-          ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-retry","subscription-card","subscription-home","subscription-batch","subscription-management","subscription-live","subscription-geo","subscription-geo-auto"]'
+          ${{ fromJSON(inputs.scenario == 'subscriptions' && '["subscription-retry","subscription-card","subscription-home","subscription-batch","subscription-expanded","subscription-management","subscription-live","subscription-geo","subscription-geo-auto"]'
               || inputs.scenario == 'signed-suite' && '["signed-upgrade","signed-expanded","signed-xhttp"]'
               || inputs.scenario == 'signed-reliability' && '["signed-geo","signed-lockdown"]'
               || inputs.scenario == 'signed-routing' && '["signed-app-modes","signed-subscription-apps"]'
@@ -461,7 +461,7 @@ jobs:
           scenario="$VELUM_AVD_SCENARIO"
           case "$scenario" in
             wireguard|xhttp|vision|scope|signed-upgrade|signed-expanded|signed-xhttp|signed-geo|signed-lockdown|signed-wireguard|signed-revoke|signed-installer|signed-app-modes|signed-subscription-apps) ;;
-            subscription-retry|subscription-card|subscription-home|subscription-batch|subscription-management|subscription-live|subscription-geo|subscription-geo-auto) ;;
+            subscription-retry|subscription-card|subscription-home|subscription-batch|subscription-expanded|subscription-management|subscription-live|subscription-geo|subscription-geo-auto) ;;
             *) exit 2 ;;
           esac
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd-$scenario"

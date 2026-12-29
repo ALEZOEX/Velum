@@ -58,6 +58,7 @@ class _Client extends VelumClient {
     Subscription source, {
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     checks.add(fullXray);
     throw const FormatException('Подписка вернула HTTP 403. $_url');
@@ -146,7 +147,11 @@ void main() {
       await tap(tester, details);
       await tap(tester, compare);
       expect(
-        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        tester
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
         isTrue,
       );
       expect(client.checks, isEmpty);
@@ -332,7 +337,11 @@ void main() {
     await tap(tester, 'Проверить полный список');
     expect(find.text(_reason), findsOneWidget);
     expect(
-      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      tester
+          .widget<ChoiceChip>(
+            find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+          )
+          .selected,
       isTrue,
     );
     expect(client.checks, isEmpty);

@@ -20,22 +20,80 @@ class _InvalidResponse extends FormatException {
   const _InvalidResponse(super.message);
 }
 
-// Stop expansion synchronously, including when a peer sends one very dense
-// chunk and keeps the response open. Do not retain these intermediate bytes.
-class _InflateBudget implements Sink<List<int>> {
-  _InflateBudget(this.limit) : remaining = limit;
+// Only a hint for choosing the transport budget. The parser must still
+// validate the entire document and enforce the smaller limit for other feeds.
+const _prefixSize = 256;
+final _base64Gaps = RegExp(r'[\s\u0085]+');
+// base64.normalize treats a %XX escape as one symbol.
+final _quartet = RegExp(r'(?:%..|[^%]){4}');
+final _partialUtf8 = RegExp(r'\uFFFD$');
 
-  final int limit;
-  int remaining;
+// A chunk may end inside a BOM or another UTF-8 whitespace character.
+String _prefixText(List<int> bytes) => utf8
+    .decode(bytes, allowMalformed: true)
+    .trimLeft()
+    .replaceFirst(_partialUtf8, '');
+
+bool _jsonStart(String text) => text.startsWith('[') || text.startsWith('{');
+
+// null means more bytes are needed. Examine only complete Base64 quartets,
+// so the answer doesn't depend on where the transport split the response.
+bool? _looksLikeJson(List<int> bytes) {
+  final text = _prefixText(bytes);
+  if (text.isEmpty) return null;
+  if (_jsonStart(text)) return true;
+  final compact = text.replaceAll(_base64Gaps, '');
+  final decoded = <int>[];
+  var offset = 0;
+  while (offset < compact.length) {
+    final match = _quartet.matchAsPrefix(compact, offset);
+    if (match == null) return null;
+    try {
+      decoded.addAll(base64.decode(base64.normalize(match[0]!)));
+    } on FormatException {
+      return false;
+    }
+    final inner = _prefixText(decoded);
+    if (inner.isNotEmpty) return _jsonStart(inner);
+    offset = match.end;
+  }
+  return null;
+}
+
+// Feed the same budget with plain bytes or synchronous inflater output.
+// Only the bounded prefix survives between calls while detection is pending.
+class _BodyBudget implements Sink<List<int>> {
+  _BodyBudget(this.limit, bool detect)
+    : _prefix = detect ? BytesBuilder() : null;
+
+  int limit;
+  BytesBuilder? _prefix;
+  int _read = 0;
 
   @override
   void add(List<int> data) {
-    if (data.length > remaining) throw _tooLarge(limit);
-    remaining -= data.length;
+    final prefix = _prefix;
+    if (prefix != null && data.isNotEmpty) {
+      final room = _prefixSize - prefix.length;
+      prefix.add(data.length <= room ? data : data.sublist(0, room));
+      final json = _looksLikeJson(prefix.toBytes());
+      if (json != null || prefix.length == _prefixSize) {
+        if (json != true) limit = maxImportBytes;
+        _prefix = null;
+      }
+    }
+    if (data.length > limit - _read) throw _tooLarge(limit);
+    _read += data.length;
+  }
+
+  void checkWire(int received, int? declared) {
+    if ((declared ?? 0) > limit || received > limit) throw _tooLarge(limit);
   }
 
   @override
-  void close() {}
+  void close() {
+    if (_prefix != null) limit = maxImportBytes;
+  }
 }
 
 // dart:io can reject a valid next member if a single call to zlib spans
@@ -56,25 +114,31 @@ void _guardGzipChunk(ByteConversionSink guard, List<int> chunk) {
 
 Future<String> _readBody(
   StreamIterator<List<int>> chunks, {
-  required int limit,
+  required _BodyBudget budget,
   required bool compressed,
   required int? length,
 }) async {
   final wire = BytesBuilder();
-  final guard = compressed
-      ? gzip.decoder.startChunkedConversion(_InflateBudget(limit))
-      : null;
+  final guard = compressed ? gzip.decoder.startChunkedConversion(budget) : null;
   while (await chunks.moveNext()) {
     final chunk = chunks.current;
-    if (chunk.length > limit - wire.length) throw _tooLarge(limit);
-    wire.add(chunk);
+    if (chunk.length > budget.limit - wire.length) {
+      throw _tooLarge(budget.limit);
+    }
     try {
-      if (guard != null) _guardGzipChunk(guard, chunk);
+      if (guard == null) {
+        budget.add(chunk);
+      } else {
+        _guardGzipChunk(guard, chunk);
+      }
     } on _InvalidResponse {
       rethrow;
     } on FormatException {
       throw _incomplete;
     }
+    // The decoded prefix may have reduced both limits in this chunk.
+    budget.checkWire(wire.length + chunk.length, length);
+    wire.add(chunk);
   }
   if (length != null && length != wire.length) throw _incomplete;
   try {
@@ -84,7 +148,9 @@ Future<String> _readBody(
   } catch (_) {
     throw _incomplete;
   }
-  return _decodeBody(wire.takeBytes(), compressed, limit);
+  if (guard == null) budget.close();
+  budget.checkWire(wire.length, length);
+  return _decodeBody(wire.takeBytes(), compressed, budget.limit);
 }
 
 // Keep the worker independent of the client, request URL and headers.
@@ -144,14 +210,26 @@ String? _routingHeader(HttpHeaders headers) {
   }
 }
 
+/// The provider suggests whole hours. It cannot turn on background requests.
+/// Seven days is the same upper bound as the user-editable setting.
+int? suggestedUpdateMinutes(String? raw) {
+  if (raw == null || !RegExp(r'^[1-9][0-9]{0,2}$').hasMatch(raw)) return null;
+  final hours = int.parse(raw);
+  return hours <= 168 ? hours * 60 : null;
+}
+
 /// The caller owns [client] and closes it on completion or shutdown.
+/// [detectXray] allows large JSON candidates on unmodified provider URLs.
+/// The caller must validate them as Xray before accepting oversized feeds.
+/// [fullXray] takes precedence and allows the full budget unconditionally.
 Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
   HttpClient client,
   Uri source,
   String userAgent, {
   bool fullXray = false,
+  bool detectXray = false,
 }) async {
-  final limit = fullXray ? maxFullXrayBytes : maxImportBytes;
+  final limit = fullXray || detectXray ? maxFullXrayBytes : maxImportBytes;
   if (source.scheme != 'https' ||
       source.host.isEmpty ||
       source.userInfo.isNotEmpty) {
@@ -210,7 +288,7 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
     try {
       body = await _readBody(
         chunks,
-        limit: limit,
+        budget: _BodyBudget(limit, detectXray && !fullXray),
         compressed: compressed,
         length: length,
       ).timeout(const Duration(seconds: 30));
@@ -221,6 +299,7 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
     for (final name in const [
       'subscription-userinfo',
       'profile-title',
+      'profile-update-interval',
       'support-url',
       'profile-web-page-url',
       'announce',

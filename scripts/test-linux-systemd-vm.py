@@ -341,6 +341,8 @@ def read_result(log, mode, xray, isolate_time=False, upgrade_sha256=None, udp_se
             or mode in ('unguarded-matrix', 'dns-containment-matrix') and (
                 result.get('passed') != SPLIT_MATRIX_SCENARIOS
                 or type(result.get('directDNS')) is not int or result['directDNS'] != 0)
+            or mode == 'dns-containment-matrix' and (
+                type(result.get('sessionBoundSockets')) is not int or result['sessionBoundSockets'] != 8)
             or mode == 'unguarded-split' and result.get('passed') != SPLIT_PROBE_SCENARIOS
             or mode in ('resolved-package', 'split-recovery') and not resolver_evidence(result)):
         raise SystemExit(f'VM fixture failed, inspect {log}')

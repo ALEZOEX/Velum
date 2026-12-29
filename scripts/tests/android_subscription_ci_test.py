@@ -43,7 +43,7 @@ class SubscriptionDispatchTests(unittest.TestCase):
         script = ARCHIVE.read_text(encoding='utf-8')
         self.assertIn('avd-$scenario', guest)
         self.assertIn('avd-$scenario', script)
-        for scenario in ('retry', 'card', 'home', 'batch', 'management', 'live', 'geo', 'geo-auto'):
+        for scenario in ('retry', 'card', 'home', 'batch', 'expanded', 'management', 'live', 'geo', 'geo-auto'):
             self.assertIn('subscription-' + scenario, guest)
             self.assertIn('subscription-' + scenario, script)
 
@@ -79,8 +79,18 @@ class SubscriptionDispatchTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
         guest = workflow.split('\n  guest:\n')[1]
         selection = guest.split("inputs.scenario == 'subscriptions' && '", 1)[1].split("'", 1)[0]
-        scenarios = ['subscription-' + s for s in ('retry', 'card', 'home', 'batch', 'management', 'live', 'geo', 'geo-auto')]
+        scenarios = ['subscription-' + s for s in ('retry', 'card', 'home', 'batch', 'expanded', 'management', 'live', 'geo', 'geo-auto')]
         self.assertCountEqual(json.loads(selection), scenarios)
+        # A matrix entry also needs to pass the guard before avdmanager starts.
+        guard = guest.split('case "$scenario" in', 1)[1].split('esac', 1)[0]
+        accepted = [item for line in guard.splitlines() if line.strip().endswith(') ;;')
+                    for item in line.strip().removesuffix(') ;;').split('|')
+                    if item.startswith('subscription-')]
+        self.assertCountEqual(accepted, scenarios)
+        self.assertIn('*) exit 2 ;;', guard)
+        self.assertIn('subscription-expanded', workflow.split('options: [', 1)[1].split(']', 1)[0].split(', '))
+        self.assertIn('subscription-expanded)\n            python3 -uIB scripts/test-android-expanded-xray.py',
+                      ARCHIVE.read_text())
         self.assertIn('subscription-home', workflow.split('options: [', 1)[1].split(']', 1)[0].split(', '))
         dispatch = ARCHIVE.read_text().split('        subscription-home)\n', 1)[1].split(';;', 1)[0]
         self.assertEqual(dispatch.strip(), 'python3 -uIB scripts/test-android-home-actions.py "${args[@]}"')

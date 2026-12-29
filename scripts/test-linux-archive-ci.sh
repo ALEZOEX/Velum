@@ -20,9 +20,9 @@ archive=velum-linux-x64.tar.gz
 (cd dist && sha256sum "$archive" | cmp - "$archive.sha256")
 if [[ $mode == desktop-ui ]]; then
     # Each pass owns its descendants, display, config, network and mounts.
-    # Keep both no-TUN passes. Only the third pass exercises a live tunnel
+    # Keep the no-TUN passes. Only the traffic pass exercises a live tunnel
     # to another private netns. No device is opened until isolation is proven.
-    for scenario in local subscription traffic; do
+    for scenario in local subscription original traffic; do
         timeout --kill-after=10s 240s unshare --user --map-root-user --mount --net --pid \
             --fork --mount-proc --kill-child=KILL env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
@@ -50,6 +50,7 @@ tar --no-same-owner -xzf "dist/$1" -C /tmp
 case "$2" in
     local) set -- ;;
     subscription) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" ;;
+    original) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-original-json ;;
     traffic) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-traffic ;;
     *) exit 2 ;;
 esac

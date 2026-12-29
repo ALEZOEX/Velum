@@ -715,7 +715,7 @@ def check_app_traffic(peer, mode, app, see, press, config, lab):
     print('Verified GTK-controlled TUN, two processes and disconnect:', mode, flush=True)
 
 
-def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False):
+def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, original_json=False):
     """Run the packaged GUI and daemon against a single isolated provider."""
     lab = runpy.run_path(str(LIBRARY.with_name('linux-desktop-https.py')))
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
@@ -735,6 +735,9 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False):
             file.write(Path('/usr/bin/true').read_bytes())
         Path(PROBE).chmod(0o700)
         peer = nullcontext()
+
+    if original_json:
+        url, live_feed = lab['LAB']['original_json'](lab, live_feed)
 
     def offline_start():
         first_launch(desktop, GLib, binary, diagnostic, lab['get'])
@@ -764,7 +767,8 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False):
             require(not geo.provider.steps and not geo.provider.unexpected,
                     'unexpected provider request')
             require(matches(config, url), 'wrong subscription or premature approval')
-            print(f'Observed four links, {len(lab["LAB"]["LINKS"])} Xray servers, Auto and unapproved routing',
+            source = 'original JSON' if original_json else 'four links'
+            print(f'Observed {source}, {len(lab["LAB"]["LINKS"])} Xray servers, Auto and unapproved routing',
                   flush=True)
             geo.release.set()
             wait(app, 'two Geo responses', geo.finished.is_set)
@@ -780,6 +784,9 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False):
             see('North001')
         with window(desktop, GLib, binary, diagnostic) as (app, refresh, see, press):
             see('North001')
+            see(lab['LAB']['GROUP'])
+            see('Проверить и выбрать')
+            print('Observed named provider Auto and its selection control on Home', flush=True)
             require(matches(config, url, approved=True) and lab['inventory'](True)
                     and lab['idle'](), 'unexpected state after restart')
             print('Verified RU, Epic Games, explicit approval and GUI restart, VPN off', flush=True)
@@ -874,12 +881,15 @@ def main():
     parser.add_argument('--diagnostic', action='store_true', help='show allowlisted AT-SPI metadata')
     parser.add_argument('--subscription-catalog', type=Path,
                         help='exercise isolated HTTPS with a pinned local Geo snapshot')
+    parser.add_argument('--subscription-original-json', action='store_true',
+                        help='serve Xray directly at the exact signed lab URL without a title header')
     parser.add_argument('--subscription-traffic', action='store_true',
                         help='connect from GTK and verify application routing inside private namespaces')
     args = parser.parse_args()
     check_isolation()
     catalog = args.subscription_catalog
     require(not args.subscription_traffic or catalog is not None, 'traffic requires a subscription catalog')
+    require(not args.subscription_original_json or catalog is not None, 'original JSON requires a subscription catalog')
     if catalog is not None:
         require(os.getpid() == 1, 'subscription test must be the namespace init')
         catalog = catalog.resolve(strict=True)
@@ -909,7 +919,7 @@ def main():
                     exercise(Atspi.get_desktop(0), GLib, binary, args.diagnostic)
                 else:
                     subscription(Atspi.get_desktop(0), GLib, binary, args.diagnostic, catalog,
-                                 traffic=args.subscription_traffic)
+                                 traffic=args.subscription_traffic, original_json=args.subscription_original_json)
             finally:
                 Atspi.exit()
 

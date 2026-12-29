@@ -59,6 +59,7 @@ class _Client extends VelumClient {
     Subscription source, {
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     previews++;
     throw const FormatException('Unexpected preview');
@@ -733,7 +734,14 @@ void main() {
       await t.tap(find.text('Видны не все серверы?'));
       await t.pumpAndSettle();
       expect(find.text('Полный список Xray'), findsOneWidget);
-      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(
+        t
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
+        isTrue,
+      );
       expect(client.subscriptions.first.fullXray, isFalse);
       expect(client.updates, ['a']);
       expect(dials, isEmpty);
@@ -753,7 +761,14 @@ void main() {
     );
     await t.tap(find.text('Видны не все серверы?'));
     await t.pumpAndSettle();
-    expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+    expect(
+      t
+          .widget<ChoiceChip>(
+            find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+          )
+          .selected,
+      isTrue,
+    );
     expect(find.textContaining('private-a'), findsNothing);
     client.subscriptions[0] = client.subscriptions.first.copyWith(
       originalOnly: true,

@@ -9,10 +9,20 @@ import 'fixtures/subscription_http.dart';
 
 const _uuid = '00000000-0000-4000-8000-000000000001';
 const _base = 'vless://$_uuid@edge.invalid:443';
-const _ordered = '$_base?type=tcp&security=tls&encryption=none&sni=front.invalid';
-const _reordered = '$_base?sni=front.invalid&security=tls&type=tcp&encryption=none';
+const _ordered =
+    '$_base?type=tcp&security=tls&encryption=none&sni=front.invalid';
+const _reordered =
+    '$_base?sni=front.invalid&security=tls&type=tcp&encryption=none';
 
 void main() {
+  group('manual Xray', () => _checkPreferences(discovery: false));
+  group(
+    'automatic discovery then manual Xray',
+    () => _checkPreferences(discovery: true),
+  );
+}
+
+void _checkPreferences({required bool discovery}) {
   for (final (label, original, withAlias, target, inherit) in [
     ('escaped sibling, reordered fields', _reordered, true, 'Third', false),
     ('escaped sibling, same field order', _ordered, true, 'Third', false),
@@ -54,6 +64,10 @@ void main() {
       await HttpOverrides.runZoned(
         () async {
           await client.importText(subscriptionTestUrl);
+          // An ambiguous or smaller full response must not be committed by
+          // automatic discovery. A deliberate review can still accept it.
+          expect(calls, ['compact', if (discovery) 'full']);
+          expect(client.subscriptions.single.fullXray, isFalse);
           expect(client.profiles, hasLength(links.length));
           final id = client.profiles.first.id;
           await client.toggleFavorite(0);
@@ -63,7 +77,7 @@ void main() {
             fullXray: true,
           );
           await review.apply();
-          expect(calls, ['compact', 'full']);
+          expect(calls, ['compact', if (discovery) 'full', 'full']);
           final saved = client.profiles.single;
           expect(saved.uri, '$_ordered#$target');
           expect(saved.favorite, inherit);
@@ -71,8 +85,12 @@ void main() {
           expect(saved.name, inherit ? 'Home' : target);
           if (target == 'First') expect(saved.id, id);
         },
-        createHttpClient: (_) =>
-            ExpandedSubscriptionHttp(links.join('\n'), full, calls),
+        createHttpClient: (_) => ExpandedSubscriptionHttp(
+          links.join('\n'),
+          full,
+          calls,
+          title: discovery,
+        ),
       );
     });
   }

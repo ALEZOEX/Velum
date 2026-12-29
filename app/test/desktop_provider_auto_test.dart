@@ -38,6 +38,7 @@ class _Client extends VelumClient {
         id: 's',
         title: 'Source',
         url: 'https://unused.invalid',
+        autoTitle: 'Quantum | Авто',
         autoTransports: profiles
             .take(4)
             .map((p) => subscriptionTransportDigest(p.uri))
@@ -133,6 +134,7 @@ void main() {
     'explicit Auto uses only fresh provider TCP results among 193 profiles',
     (tester) async {
       await mount(tester);
+      expect(find.text('Quantum | Авто'), findsOneWidget);
       expect(find.text('Auto · TCP 2 из 4'), findsOneWidget);
       expect(find.text('TCP 2 мс'), findsNothing);
       expect(find.text('· XHTTP · H3 · TLS'), findsOneWidget);

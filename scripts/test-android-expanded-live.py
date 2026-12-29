@@ -27,11 +27,13 @@ HTTPS, FULL, COUNT, AUTO = (EXPANDED[k] for k in ('HTTPS', 'FULL', 'COUNT', 'AUT
 require, shell, tap, ui = LAB['require'], LAB['shell'], LAB['tap'], LAB['wait_ui']
 ROUTES = PEER['VPN']['ROUTES']
 INDEX = 189  # partner-190, zero-based position in the standalone list
+GROUP = 'VelumLab | Авто'
 
 
 def responses(data):
     short, full, _ = EXPANDED['responses']()
     auto, *rows = json.loads(full[1])
+    auto['remarks'] = GROUP
     live, = json.loads(data)
     proxy, = live['outbounds']
     candidate = auto['outbounds'][INDEX]
@@ -81,6 +83,7 @@ def discovered(state, short):
                for row in rows[:AUTO]}
     require(len(sub['autoTransports']) == len(members) == AUTO
             and set(sub['autoTransports']) == members, 'Wrong provider Auto membership')
+    require(sub.get('autoTitle') == GROUP, 'Lost provider Auto label')
 
 
 def probe(peer, previous, expected):
@@ -114,9 +117,11 @@ def exercise(server, short, reordered, peer):
     FULL['consumed'](server)
     initial = stored()
     discovered(initial, short)
-    print('PASS expanded discovery and stored profiles. Opening server picker', flush=True)
+    EXPANDED['screen'](GROUP, 'Разовый выбор в группе Auto провайдера')
+    print('PASS expanded discovery, named provider Auto on Home. Opening server picker', flush=True)
     tap(ui(HTTPS['FIRST'], 'Подключить VPN', unique=True))
     ui('Выбор сервера')
+    EXPANDED['screen'](GROUP, 'Профилей 191 · VelumLab')
     print('PASS opened picker through the selected server. Searching by SNI', flush=True)
     control = FULL['control']
     tap(control())

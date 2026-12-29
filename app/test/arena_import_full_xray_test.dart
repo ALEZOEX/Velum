@@ -80,6 +80,10 @@ void main() {
     tester,
   ) async {
     final client = await _preview(tester, android: false);
+    expect(
+      find.textContaining('По умолчанию ищем серверы и «Авто»'),
+      findsOneWidget,
+    );
     expect(find.textContaining('проверим расширенный'), findsOneWidget);
     expect(
       find.textContaining('DNS и маршруты останутся вашими'),
@@ -97,6 +101,10 @@ void main() {
     tester,
   ) async {
     final client = await _preview(tester, android: false, sourceAware: true);
+    expect(
+      find.textContaining('По умолчанию ищем серверы и «Авто»'),
+      findsOneWidget,
+    );
     expect(find.textContaining('загрузим недостающие геобазы'), findsOneWidget);
     expect(find.textContaining('с вашего согласия'), findsOneWidget);
     await _tap(tester, _label);

@@ -105,6 +105,51 @@ void main() {
   );
 
   testWidgets(
+    'named provider Auto precedes server rows and survives a running tunnel',
+    (t) async {
+      client = _Feed();
+      client.subscriptions[0] = client.subscriptions.first.copyWith(
+        autoTitle: 'Quantum | Авто',
+      );
+      await mount(t, MobileApp(client: client));
+      final row = find.byKey(const ValueKey('home-auto-a'));
+      expect(find.text('Quantum | Авто'), findsOneWidget);
+      expect(t.getSize(row).height, greaterThanOrEqualTo(48));
+      // The selected connection moves above the feed on narrow screens.
+      // Compare with the first independent server inside the expanded group.
+      await t.ensureVisible(row);
+      await t.pumpAndSettle();
+      final scroll = Scrollable.of(t.element(row)).position;
+      final rowY = t.getTopLeft(row).dy + scroll.pixels;
+      final rowScroll = scroll.pixels;
+      final first = find.byKey(ObjectKey(client.profiles[1]));
+      await t.dragUntilVisible(
+        first,
+        find.byKey(const ValueKey('home-feed')),
+        const Offset(0, -180),
+      );
+      await t.pumpAndSettle();
+      expect(rowY, lessThan(t.getTopLeft(first).dy + scroll.pixels));
+      scroll.jumpTo(rowScroll);
+      await t.pumpAndSettle();
+      await tap(t, row);
+      expect(
+        find.text('Серверов в группе Auto провайдера · 2'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Выбор один раз'), findsOneWidget);
+      await tap(t, find.text('Отмена'));
+      client.state = 'running';
+      client.notifyListeners();
+      await t.pump();
+      expect(t.widget<ListTile>(row).onTap, isNull);
+      expect(find.text('Quantum | Авто'), findsOneWidget);
+      expect(client.profiles, hasLength(193));
+      expect(client.selected, 0);
+    },
+  );
+
+  testWidgets(
     'compact Auto probes provider members only and allows cancellation',
     (t) async {
       client = _Feed();

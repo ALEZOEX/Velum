@@ -1,5 +1,6 @@
 import 'route_profiles.dart';
 import 'route_rules.dart';
+import 'xray_subscription.dart' show coversTcpAndUdp;
 
 /// Extract a rules-only proposal from decoded, transport-validated Xray rows.
 /// The caller still has to check Geo IDs against the local trusted catalog
@@ -190,8 +191,7 @@ List<RouteRule> _policy(Object? raw) {
     if (index == rules.length - 1) {
       // Velum appends direct exclusions after profile rules. Preserve the
       // provider's explicit catch-all before they can take effect.
-      if (!const ['tcp,udp', 'udp,tcp'].contains(rule['network']) ||
-          action != 'proxy') {
+      if (!coversTcpAndUdp(rule['network']) || action != 'proxy') {
         _unsupported();
       }
       for (final transport in ['tcp', 'udp']) {

@@ -5,6 +5,20 @@ import 'package:crypto/crypto.dart';
 import 'android_source_apps.dart';
 import 'route_profiles.dart';
 import 'source_app_policy.dart';
+import 'subscription_agent.dart';
+
+final _unsafeAutoTitle = RegExp(
+  r'[^\p{L}\p{M}\p{N} |()+–—-]|[a-zA-Z0-9_-]{24,}|[0-9a-fA-F]{16,}',
+  unicode: true,
+);
+
+String safeAutoTitle(Object? value) {
+  if (value is! String || value.length > 80 ||
+      _unsafeAutoTitle.hasMatch(value) || sensitiveSubscriptionText(value)) {
+    return '';
+  }
+  return value.trim();
+}
 
 /// URI escaping and field order may change between link and JSON feeds.
 /// Preserve every unique value and the provider label, and keep an exact
@@ -338,6 +352,8 @@ enum SubscriptionFormat {
 
   const SubscriptionFormat(this.label);
   final String label;
+
+  bool get isXray => this == xray || this == encodedXray;
 }
 
 /// Aggregates of the rejected refresh, separate from the last successful import.
@@ -388,6 +404,7 @@ class Subscription {
     this.fullXray = false,
     this.originalOnly = false,
     this.autoTransports = const {},
+    this._autoTitle = '',
     this.suggestedRouting,
     this.routingNotice,
     this.approvedRouting,
@@ -417,6 +434,8 @@ class Subscription {
   final bool fullXray;
   final bool originalOnly;
   final Set<String> autoTransports;
+  final String _autoTitle;
+  String get autoTitle => autoTransports.isEmpty ? '' : safeAutoTitle(_autoTitle);
   final RouteProfile? suggestedRouting;
   // A fixed explanation from the last import. Do not persist header content
   // or show an old message after a later response without routing.
@@ -460,6 +479,7 @@ class Subscription {
     bool? fullXray,
     bool? originalOnly,
     Set<String>? autoTransports,
+    String? autoTitle,
     RouteProfile? suggestedRouting,
     String? routingNotice,
     bool replaceSuggestion = false,
@@ -491,6 +511,7 @@ class Subscription {
     userAgent: userAgent ?? this.userAgent,
     fullXray: fullXray ?? this.fullXray,
     originalOnly: originalOnly ?? this.originalOnly,
+    autoTitle: autoTitle ?? this.autoTitle,
     autoTransports: autoTransports == null
         ? this.autoTransports
         : Set.unmodifiable(autoTransports),
@@ -544,6 +565,7 @@ class Subscription {
     'userAgent': userAgent,
     if (fullXray) 'fullXray': true,
     if (originalOnly) 'originalOnly': true,
+    if (autoTitle.isNotEmpty) 'autoTitle': autoTitle,
     if (autoTransports.isNotEmpty) 'autoTransports': autoTransports.toList(),
     if (suggestedRouting != null) 'suggestedRouting': suggestedRouting!.toJson(),
     if (approvedRouting != null) 'approvedRouting': approvedRouting!.toJson(),

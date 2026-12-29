@@ -9,6 +9,10 @@ class MobileSourceCommands {
   const MobileSourceCommands({
     this.refresh,
     this.ping,
+    this.chooseAuto,
+    this.choosingId,
+    this.cancelAuto,
+    this.autoProgress,
     this.refreshingId,
     this.pingingId,
     this.feedbackId,
@@ -18,6 +22,10 @@ class MobileSourceCommands {
 
   final ValueChanged<Subscription>? refresh;
   final ValueChanged<Subscription>? ping;
+  final ValueChanged<Subscription>? chooseAuto;
+  final String? choosingId;
+  final VoidCallback? cancelAuto;
+  final String? autoProgress;
   final String? refreshingId;
   final String? pingingId;
   final String? feedbackId;

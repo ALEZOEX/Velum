@@ -54,13 +54,19 @@ class _Client extends Fake implements HttpClient {
   bool autoUncompress = true;
 
   @override
-  Future<HttpClientRequest> getUrl(Uri url) async => request;
+  Future<HttpClientRequest> getUrl(Uri url) async {
+    requested = url;
+    return request;
+  }
+
+  late Uri requested;
 }
 
 Future<String> _fetch(
   Stream<List<int>> stream, {
   bool compressed = false,
   bool full = true,
+  bool detect = false,
   int? length,
 }) async {
   final headers = _Headers({
@@ -69,10 +75,19 @@ Future<String> _fetch(
     'profile-title': 'synthetic',
   });
   final http = _Client(_Response(stream, headers));
-  final source = Uri.parse('https://feed.invalid/private?format=xray');
-  final result = full
-      ? await fetchSubscriptionResponse(http, source, 'test', fullXray: true)
-      : await fetchSubscriptionResponse(http, source, 'test');
+  final source = Uri.parse(
+    detect
+        ? 'https://feed.invalid/private?sig=a%2Bb%3D&tag=1&tag=2'
+        : 'https://feed.invalid/private?format=xray',
+  );
+  final result = await fetchSubscriptionResponse(
+    http,
+    source,
+    'test',
+    fullXray: full,
+    detectXray: detect,
+  );
+  expect(http.requested.toString(), source.toString());
   expect(http.autoUncompress, isFalse);
   expect(http.request.followRedirects, isFalse);
   expect(http.request.headers.value('user-agent'), 'test');
@@ -120,6 +135,97 @@ void main() {
       );
       expect(await _fetch(Stream.value(wire), compressed: compressed), body);
     }
+  });
+
+  test('signed URL accepts raw and folded Base64 JSON across chunks', () async {
+    final json =
+        '\uFEFF \r\n{"outbounds":[],"padding":"${'a' * maxImportBytes}"}';
+    final encoded = base64Url.encode(utf8.encode(json)).replaceAll('=', '');
+    for (final body in [
+      json,
+      '\uFEFF \n${encoded.substring(0, 3)}\r\n${encoded.substring(3)}',
+    ]) {
+      final data = utf8.encode(body);
+      for (final compressed in [false, true]) {
+        final wire = compressed
+            ? Uint8List.fromList([
+                ...gzip.encode(data.sublist(0, 5)),
+                ...gzip.encode(data.sublist(5)),
+              ])
+            : data;
+        final chunks = [
+          for (final byte in wire.take(40)) [byte],
+          Uint8List.sublistView(wire, 40),
+        ];
+        expect(
+          await _fetch(
+            Stream.fromIterable(chunks),
+            full: false,
+            detect: true,
+            compressed: compressed,
+            length: wire.length,
+          ),
+          body.substring(1),
+        );
+      }
+    }
+  });
+
+  test('ordinary feeds retain the 1 MiB limit before EOF', () async {
+    final link = utf8.encode('trojan://synthetic-secret@192.0.2.1:443');
+    final large = utf8.encode('a' * (maxImportBytes + 1));
+    for (final (chunk, compressed, length) in [
+      (link, false, maxImportBytes + 1),
+      (gzip.encode(link), true, maxImportBytes + 1),
+      (large, false, null),
+      (gzip.encode(large), true, null),
+      (gzip.encode(utf8.encode(base64.encode(link))), true, maxImportBytes + 1),
+    ]) {
+      final stream = StreamController<List<int>>();
+      addTearDown(stream.close);
+      final result = _fetch(
+        stream.stream,
+        full: false,
+        detect: true,
+        compressed: compressed,
+        length: length,
+      );
+      stream.add(chunk);
+      await expectLater(
+        result.timeout(const Duration(seconds: 5)),
+        _reject('Подписка больше 1 МБ.'),
+      );
+      expect(stream.hasListener, isFalse);
+    }
+  });
+
+  test('detected JSON still requires every gzip trailer', () async {
+    final first = gzip.encode(utf8.encode('["${'a' * maxImportBytes}"'));
+    final tail = gzip.encode(utf8.encode(']'));
+    tail[tail.length - 8] ^= 1;
+    await expectLater(
+      _fetch(
+        Stream.value([...first, ...tail]),
+        full: false,
+        detect: true,
+        compressed: true,
+      ),
+      incomplete,
+    );
+  });
+
+  test('detected JSON cannot bypass the 8 MiB cap', () async {
+    final stream = StreamController<List<int>>();
+    addTearDown(stream.close);
+    final result = _fetch(
+      stream.stream,
+      full: false,
+      detect: true,
+      compressed: true,
+    );
+    stream.add(gzip.encode(utf8.encode('[${' ' * maxFullXrayBytes}')));
+    await expectLater(result.timeout(const Duration(seconds: 5)), tooLarge);
+    expect(stream.hasListener, isFalse);
   });
 
   test('declared size is checked before waiting for a body', () async {

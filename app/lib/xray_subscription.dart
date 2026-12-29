@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:characters/characters.dart' show StringCharacters;
 import 'package:crypto/crypto.dart' show sha256;
 
-import 'models.dart' show Profile, stableId;
+import 'models.dart' show Profile, stableId, safeAutoTitle;
 import 'unique_json.dart';
 
 const _limit = 500;
@@ -42,19 +42,30 @@ String _transport(String uri) {
   return fragment < 0 ? uri : uri.substring(0, fragment);
 }
 
-typedef _Details = ({
+typedef XraySubscriptionMetadata = ({
   List<String> links,
   int autoGroups,
   Set<String> autoTransports,
+  String autoTitle,
 });
 
 /// Only one supported leastPing group can supply automatic selection.
 /// autoGroups retains the legacy count of rows containing selected proxies.
 ({List<String> links, int autoGroups, Set<String> autoTransports})
-xraySubscriptionDetails(Object? decoded) =>
+xraySubscriptionDetails(Object? decoded) {
+  final details = xraySubscriptionMetadata(decoded);
+  return (
+    links: details.links,
+    autoGroups: details.autoGroups,
+    autoTransports: details.autoTransports,
+  );
+}
+
+XraySubscriptionMetadata xraySubscriptionMetadata(Object? decoded) =>
     _xrayLinks(decoded, serversOnly: true);
 
-_Details _xrayLinks(Object? decoded, {required bool serversOnly}) {
+XraySubscriptionMetadata _xrayLinks(Object? decoded, {required bool serversOnly}) {
+  var autoTitle = '';
   final rows = decoded is List ? decoded : [decoded];
   if (rows.isEmpty || rows.length > _limit) throw _countError;
   final links = <_SourceLink>[];
@@ -68,6 +79,7 @@ _Details _xrayLinks(Object? decoded, {required bool serversOnly}) {
         if (group.candidates.isNotEmpty) autoGroups++;
         // Even a second empty or unsupported group makes selection ambiguous.
         if (group.balancer != _Balancer.none) {
+          autoTitle = group.autoTitle;
           balancer = balancer == _Balancer.none
               ? group.balancer
               : _Balancer.unsupported;
@@ -108,6 +120,9 @@ _Details _xrayLinks(Object? decoded, {required bool serversOnly}) {
   return (
     links: _distinguishGroups(links),
     autoGroups: autoGroups,
+    autoTitle: balancer == _Balancer.leastPing && candidates.isNotEmpty
+        ? autoTitle
+        : '',
     autoTransports: {
       if (balancer == _Balancer.leastPing)
         for (final candidate in candidates)
@@ -353,6 +368,12 @@ List<String>? _selectors(_Object group) {
   return values.cast<String>();
 }
 
+/// Xray accepts both a comma-separated network and a JSON array.
+bool coversTcpAndUdp(Object? network) => switch (network) {
+  'tcp,udp' || 'udp,tcp' || ['tcp', 'udp'] || ['udp', 'tcp'] => true,
+  _ => false,
+};
+
 bool _leastPing(_Object routing, _Object group) {
   final strategy = _field(group, 'strategy');
   if (strategy is! _Object || _field(strategy, 'type') != 'leastPing') {
@@ -372,7 +393,7 @@ bool _leastPing(_Object routing, _Object group) {
     final rule = _fields(last, 'type network balancerTag');
     return (!rule.containsKey('type') || rule['type'] == 'field') &&
         rule['balancerTag'] == tag &&
-        const ['tcp,udp', 'udp,tcp'].contains(rule['network']);
+        coversTcpAndUdp(rule['network']);
   } on FormatException {
     return false;
   }
@@ -380,10 +401,16 @@ bool _leastPing(_Object routing, _Object group) {
 
 /// Never merge remote routing, listeners, DNS or health check URLs into
 /// Velum. Only consider a balancer's nodes as copies of standalone servers.
-({List<_SourceLink> candidates, List<_SourceLink> links, _Balancer balancer})
+({
+  List<_SourceLink> candidates,
+  List<_SourceLink> links,
+  _Balancer balancer,
+  String autoTitle,
+})
 _serverRecord(_Object raw) {
   if (!raw.keys.any((key) => key.toLowerCase() == 'outbounds')) {
     return (
+      autoTitle: '',
       candidates: [],
       balancer: _Balancer.none,
       links: [_sourceLink(_fields(raw, _outboundKeys), fullXray: true)],
@@ -396,6 +423,17 @@ _serverRecord(_Object raw) {
   final outbounds = record['outbounds'] as List;
   _require(outbounds.isNotEmpty && outbounds.length <= _limit + 3);
   final routing = record['routing'] as _Object?;
+  // A well-formed but unsupported policy can be reported separately. A broken
+  // rule list is a malformed profile, even if its transports could be read.
+  if (routing != null) {
+    for (final field in routing.entries) {
+      if (field.key.toLowerCase() != 'rules') continue;
+      final rules = field.value;
+      if (rules is! List || rules.any((rule) => rule is! _Object)) {
+        throw _RecordIssue.routing;
+      }
+    }
+  }
   final balancers = routing?.entries
       .where((e) => e.key.toLowerCase() == 'balancers')
       .map((e) => e.value)
@@ -461,7 +499,16 @@ _serverRecord(_Object raw) {
       ),
     );
   }
-  return (candidates: candidates, links: links, balancer: balancer);
+  final remarks = record['remarks'];
+  final title = remarks == null || (remarks is String && remarks.trim().isEmpty)
+      ? record['name']
+      : remarks;
+  return (
+    candidates: candidates,
+    links: links,
+    balancer: balancer,
+    autoTitle: safeAutoTitle(title),
+  );
 }
 
 Iterable<_SourceLink> _recordLinks(_Object raw) sync* {

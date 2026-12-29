@@ -129,9 +129,11 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
     final allClosed = rows.length == groups.length - 1;
     Widget header(_Group group) {
       final id = group.id;
-      return MobileHomeSourceHeader(
-        source: sources[id],
-        title: names[id] ?? (id == null ? 'Вручную' : 'Другие серверы'),
+      final title = names[id] ?? (id == null ? 'Вручную' : 'Другие серверы');
+      final source = sources[id];
+      final heading = MobileHomeSourceHeader(
+        source: source,
+        title: title,
         count: group.size + (id == current ? 1 : 0),
         current: id == current,
         closed: collapsed.contains(id),
@@ -145,6 +147,68 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
               }),
         open: widget.onSource,
         manage: widget.onManage,
+      );
+      if (source == null ||
+          source.autoTransports.isEmpty ||
+          collapsed.contains(id)) {
+        return heading;
+      }
+      // Resolve membership only on tap. A status tick must not hash an
+      // entire directory and hidden rows must not inflate the picker count.
+      final commands = widget.commands;
+      final choosing = commands.choosingId == id;
+      final choose = commands.chooseAuto;
+      final onTap = choosing
+          ? commands.cancelAuto
+          : choose != null
+          ? () => choose(source)
+          : null;
+      final details = switch (widget.client.running) {
+        _ when choosing => [
+          if (onTap != null) 'Остановить',
+          ?commands.autoProgress,
+        ].join(' · '),
+        true => 'Для выбора отключите VPN',
+        false => 'Разовый выбор в группе Auto провайдера',
+      };
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          heading,
+          Material(
+            color: surface,
+            child: ListTile(
+              key: ValueKey('home-auto-${source.id}'),
+              minTileHeight: 56,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+              horizontalTitleGap: 10,
+              minLeadingWidth: 20,
+              dense: true,
+              onTap: onTap,
+              enabled: onTap != null,
+              leading: Icon(
+                choosing ? Icons.stop_circle_outlined : Icons.auto_awesome,
+                color: onTap == null ? colors.onSurfaceVariant : colors.primary,
+                size: 20,
+              ),
+              title: Text(
+                source.autoTitle.isEmpty ? '$title | Авто' : source.autoTitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                details,
+                style: theme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              trailing: onTap != null && !choosing
+                  ? const Icon(Icons.chevron_right)
+                  : null,
+            ),
+          ),
+        ],
       );
     }
 

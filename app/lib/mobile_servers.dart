@@ -679,6 +679,7 @@ class _MobileServersState extends State<MobileServers>
     asking = true;
     final mode = await chooseMobileCheck(
       context,
+      providerCount: targets.length,
       tcp: probes.count(targets) > 0,
       https: true,
     );
@@ -768,7 +769,8 @@ class _MobileServersState extends State<MobileServers>
             active ? Icons.stop_circle_outlined : Icons.auto_awesome,
             color: enabled ? Theme.of(context).colorScheme.primary : null,
           ),
-          title: const Text('Авто'),
+          title: Text(source.autoTitle.isEmpty ? 'Авто' : source.autoTitle,
+              maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

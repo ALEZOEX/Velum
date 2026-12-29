@@ -18,6 +18,7 @@ class _Client extends VelumClient {
     Subscription source, {
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     previews.add(source);
     return SubscriptionReview(

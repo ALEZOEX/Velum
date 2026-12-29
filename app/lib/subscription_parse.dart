@@ -24,13 +24,15 @@ Future<ParsedFeed> parseFetchedSubscription(
       body,
       subscriptionId: id,
       fullXray: fullXray,
+      detectXray: !fullXray,
     );
     // Validate and deduplicate the entire response before applying local
     // exclusions. Keep the provider's raw count for the review.
     final unique = parsed.profiles.length;
     if (hiddenServers.isNotEmpty) {
       parsed.profiles.removeWhere(
-        (p) => hiddenServers.contains(p.providerDigest) ||
+        (p) =>
+            hiddenServers.contains(p.providerDigest) ||
             hiddenServers.contains(p.rawProviderDigest),
       );
     }

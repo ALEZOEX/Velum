@@ -8,10 +8,41 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 PROVIDER = runpy.run_path(str(Path(__file__).parents[1] / 'test-android-provider-routing.py'))
 POLICY = PROVIDER['expected_policy']('epicgames')
+GROUP = 'VelumLab | Авто'
+
+
+ORIGINAL_TARGET = '/velum?token=lab%2Btest%3D&sig=synthetic'
+ORIGINAL_URL = PROVIDER['HTTPS']['URL'].removesuffix('/velum') + ORIGINAL_TARGET
+
+
+class OriginalProvider(PROVIDER['FULL']['Provider']):
+    def do_GET(self):
+        self.server.expected_path = ORIGINAL_TARGET
+        super().do_GET()
+
+    def send_header(self, keyword, value):
+        if keyword.lower() != 'profile-title':
+            super().send_header(keyword, value)
 
 
 def responses():
-    return PROVIDER['responses']('epicgames')
+    short, (status, data, header) = PROVIDER['responses']('epicgames')
+    rows = json.loads(data)
+    rows[0]['remarks'] = GROUP
+    return short, (status, json.dumps(rows, ensure_ascii=False, indent=2).encode(), header)
+
+
+def original_json(lab, live_feed):
+    """Configure this isolated HTTPS fixture before it starts listening."""
+    _, full = responses() if live_feed is None else live_feed
+    if not 2**20 < len(full[1]) < 2**23:
+        raise ValueError('unexpected original JSON size')
+    lab['PROVIDER']['FULL']['AutomaticProvider'] = OriginalProvider
+    # peers uses live_feed presence to decide whether to prepare TUN.
+    if live_feed is None:
+        lab['LAB']['responses'] = lambda: (full,)
+        return ORIGINAL_URL, None
+    return ORIGINAL_URL, (full,)
 
 
 def _expected():
@@ -52,11 +83,14 @@ def matches(path, url, *, approved=False, links=LINKS):
         settings = state['settings']
         return (
             isinstance(sub['id'], str) and bool(sub['id'])
-            and sub['url'] == url and sub['title'] == 'VelumLab'
-            and sub['fullXray'] is True and sub['importFormat'] == 'xray' and not sub.get('unsupportedRouting')
+            and sub['url'] == url and sub['title'] == ('10.0.2.2' if url == ORIGINAL_URL else 'VelumLab')
+            and sub.get('fullXray', False) is (url != ORIGINAL_URL)
+            and sub.get('originalOnly', False) is False
+            and sub['importFormat'] == 'xray' and not sub.get('unsupportedRouting')
             and sub['suggestedRouting'] == POLICY
             and (sub.get('approvedRouting') == POLICY if approved else 'approvedRouting' not in sub)
             and isinstance(members, list) and len(members) == len(links)
+            and sub.get('autoTitle') == GROUP
             and set(members) == expected
             and isinstance(rows, list) and len(rows) == len(links)
             and all(row['subscriptionId'] == sub['id'] and row['uri'] == link

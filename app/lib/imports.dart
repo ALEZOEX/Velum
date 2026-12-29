@@ -9,7 +9,7 @@ import 'subscription_xray_rules.dart';
 import 'xray_subscription.dart';
 
 const maxImportBytes = 1024 * 1024;
-// Explicit full feeds can repeat the provider's routing table for every node.
+// Full feeds can repeat the provider's routing table for every node.
 const maxFullXrayBytes = 8 * maxImportBytes;
 const maxProfiles = 500;
 
@@ -205,11 +205,13 @@ class SubscriptionImport {
     this.format, {
     this.autoGroups = 0,
     this.autoTransports = const {},
+    this.autoTitle = '',
     this.routing,
     this.unsupportedRouting = false,
   });
   final int autoGroups;
   final Set<String> autoTransports;
+  final String autoTitle;
   final RouteProfile? routing;
   final bool unsupportedRouting;
   final List<Profile> profiles;
@@ -308,12 +310,18 @@ SubscriptionImport parseSubscription(
   String input, {
   String? subscriptionId,
   bool fullXray = false,
+  bool detectXray = false,
 }) {
-  final limit = fullXray ? maxFullXrayBytes : maxImportBytes;
-  if (utf8.encode(input).length > limit) {
+  // An HTTPS response can already contain the complete Xray document.
+  // Its format is independent of permission to change the request URL.
+  // Paste, file and deep-link imports keep their original strict parser.
+  final limit = fullXray || detectXray ? maxFullXrayBytes : maxImportBytes;
+  final bytes = utf8.encode(input).length;
+  if (bytes > limit) {
     throw FormatException('Подписка больше ${limit ~/ maxImportBytes} МБ.');
   }
-  final payload = fullXray ? input.trim() : unwrapImport(input);
+  final large = bytes > maxImportBytes;
+  final payload = fullXray || large ? input.trim() : unwrapImport(input);
   if (fullXray && !_isJson(payload)) {
     throw const FormatException(
       'Провайдер не вернул JSON Xray. Проверьте поддержку полного списка.',
@@ -321,22 +329,32 @@ SubscriptionImport parseSubscription(
   }
   var autoGroups = 0;
   Set<String> autoTransports = const {};
+  var autoTitle = '';
   RouteProfile? routing;
   var unsupportedRouting = false;
   final encoded = !_isJson(payload) && !payload.contains('://');
+  if (large && !encoded && !_isJson(payload)) {
+    throw const FormatException('Подписка больше 1 МБ.');
+  }
   final sections = encoded
       ? decodeSubscriptionSections(payload, maxProfiles)
       : [payload.trimRight()];
   final json = _isJson(sections.first);
+  if (large && !json) {
+    throw const FormatException('Подписка больше 1 МБ.');
+  }
   final List<String> lines;
   final SubscriptionFormat format;
   if (json) {
     final decoded = _decodeJsonFeed(sections);
-    if (fullXray) {
-      final result = xraySubscriptionDetails(decoded);
+    final sip008 =
+        decoded is Map<String, dynamic> && decoded.containsKey('servers');
+    if (fullXray || (detectXray && !sip008)) {
+      final result = xraySubscriptionMetadata(decoded);
       lines = result.links;
       autoGroups = result.autoGroups;
       autoTransports = result.autoTransports;
+      autoTitle = result.autoTitle;
       try {
         final policy = sharedXrayRouting(decoded);
         if (policy != null) routing = immutableSubscriptionRouting(policy);
@@ -345,9 +363,11 @@ SubscriptionImport parseSubscription(
         // server. Keep usable credentials, never merge incompatible routes.
         unsupportedRouting = true;
       }
-      format = SubscriptionFormat.xray;
-    } else if (decoded is Map<String, dynamic> &&
-        decoded.containsKey('servers')) {
+      format = encoded
+          ? SubscriptionFormat.encodedXray
+          : SubscriptionFormat.xray;
+    } else if (sip008) {
+      if (large) throw const FormatException('Подписка больше 1 МБ.');
       lines = sip008Links(decoded, limit: maxProfiles);
       format = encoded
           ? SubscriptionFormat.encodedSip008
@@ -388,6 +408,7 @@ SubscriptionImport parseSubscription(
     format,
     autoGroups: autoGroups,
     autoTransports: autoTransports,
+    autoTitle: autoTitle,
     routing: routing,
     unsupportedRouting: unsupportedRouting,
   );

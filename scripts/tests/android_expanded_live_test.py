@@ -42,7 +42,8 @@ class ExpandedLiveTest(unittest.TestCase):
                              '&xmuxHMaxReusableSecs=3600-7200&xmuxMaxConnections=4')
         members = [hashlib.sha256(p['uri'].split('#')[0].encode()).hexdigest() for p in profiles[:191]]
         self.sub = dict(id='one', lastUpdated='old', title='VelumLab', url=lab.HTTPS['URL'],
-                        autoTransports=members, userAgent=lab.HTTPS['DEFAULT_AGENT'],
+                        autoTransports=members, autoTitle='VelumLab | Авто',
+                        userAgent=lab.HTTPS['DEFAULT_AGENT'],
                         importFormat='xray', fullXray=True, error='')
         self.initial = dict(version=2, profiles=profiles, subscriptions=[self.sub], selected=0,
                             settings=dict(routeMode='global', rules=[]))
@@ -71,6 +72,7 @@ class ExpandedLiveTest(unittest.TestCase):
         self.assertGreater(len(self.full[1]), 1024 * 1024)
         self.assertEqual(len(rows), 193)
         self.assertEqual(len(auto['outbounds']), 191)
+        self.assertEqual(auto['remarks'], 'VelumLab | Авто')
         self.assertEqual(json.loads(self.reordered[1]), [auto, *reversed(rows)])
         self.assertNotIn(b'localhost', base64.b64decode(self.short[1]))
         self.assertEqual(self.full[1].count(b'localhost'), 2)
@@ -78,11 +80,16 @@ class ExpandedLiveTest(unittest.TestCase):
         self.assertEqual(live['streamSettings']['realitySettings']['serverName'], 'localhost')
         self.assertEqual(auto['outbounds'][189], dict(live, tag='partner-190'))
         lab.discovered(self.initial, self.short)
+        with patch.dict(self.sub, autoTitle='Other'):
+            with self.assertRaisesRegex(Failure, 'Auto label'):
+                lab.discovered(self.initial, self.short)
         self.sub['autoTransports'][189] = '0' * 64
         with self.assertRaisesRegex(Failure, 'Auto'):
             lab.discovered(self.initial, self.short)
 
     def simulate(self, *, stale=False, missing_dns=False, wrong_session=False, unchanged=False):
+        screens = Mock()
+        self.enterContext(patch.dict(lab.EXPANDED, screen=screens))
         server = SimpleNamespace(steps=[self.short, self.full], unexpected=False)
         imported = Mock(side_effect=server.steps.clear)
         self.enterContext(patch.dict(lab.HTTPS, import_url=imported, home=Mock(),
@@ -129,6 +136,10 @@ class ExpandedLiveTest(unittest.TestCase):
         self.enterContext(patch.dict(lab.ROUTES, exchange=exchange,
                                      connection=Mock(side_effect=[('tun', (i, i)) for i in range(4)])))
         lab.exercise(server, self.short, self.reordered, self.peer)
+        self.assertEqual(screens.call_args_list, [
+            call('VelumLab | Авто', 'Разовый выбор в группе Auto провайдера'),
+            call('VelumLab | Авто', 'Профилей 191 · VelumLab'),
+        ])
         imported.assert_called_once_with()
         self.assertIs(server.RequestHandlerClass, lab.FULL['AutomaticProvider'])
         lab.shell.assert_any_call('input text localhost && input keyevent ENTER')
