@@ -131,7 +131,14 @@ void main() {
     }
 
     final c = desktop
-        ? VelumClient(directory: path, daemonRequest: request)
+        ? VelumClient(
+            directory: path,
+            daemonRequest: request,
+            proxyManager: UnsupportedSystemProxyManager(
+              configDirectory: path,
+              reason: 'Isolated test',
+            ),
+          )
         : VelumClient.android(directory: path, request: request);
     c.state = 'disconnected';
     addTearDown(c.dispose);
@@ -220,6 +227,41 @@ void main() {
     expect(client.preparingSubscriptionGeo(old.id), isFalse);
     expect(attempts, isEmpty);
   });
+
+  test(
+    'desktop backup cannot reconnect with a different direct policy on restart',
+    () async {
+      client = open(desktop: true);
+      await client.refresh();
+      await add();
+      await finish();
+      await accept();
+      client.exclusions = 'global.invalid';
+      await client.saveSettings({'autoConnect': true});
+      final original = source().approvedRouting!;
+      final backup = client.exportBackup();
+      expect(jsonDecode(backup)['settings']['autoConnect'], isTrue);
+      await client.restoreBackup(backup);
+      expect(source().approvedRouting, isNull);
+      expect(source().suggestedRouting!.rules, original.rules);
+      await client.shutdown();
+
+      client = open(desktop: true);
+      await client.initialize();
+      expect(connects, isEmpty);
+      expect(client.settings['autoConnect'], isFalse);
+      expect(client.exclusions, 'global.invalid');
+      expect(client.profiles, hasLength(2));
+      await accept();
+      await client.saveSettings({'autoConnect': true});
+      await client.shutdown();
+
+      client = open(desktop: true);
+      await client.initialize();
+      expect(connects.single['exclusions'], isEmpty);
+      expect(connects.single['settings']['rules'], original.rules);
+    },
+  );
 
   test('desktop import stages known Geo bases, waits for consent and isolates rules', () async {
     client = open(desktop: true);
