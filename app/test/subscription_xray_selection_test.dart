@@ -33,6 +33,49 @@ Map<String, dynamic> _profile(
 
 void main() {
   for (final android in [true, false]) {
+    for (final order in ['first', 'last', 'legacy']) {
+      test('Literal percent alias $order (android=$android)', () async {
+        final dir = await Directory.systemTemp.createTemp('velum-rename-');
+        addTearDown(() => dir.delete(recursive: true));
+        final client = android
+            ? VelumClient.android(
+                directory: dir,
+                request: (_, _) => fail('Unexpected platform call'),
+              )
+            : VelumClient(
+                directory: dir,
+                daemonRequest: (_, _) => fail('Unexpected daemon call'),
+              );
+        addTearDown(client.dispose);
+        final escaped = _profile('North%201', 'b.invalid');
+        final original = _profile('North 1', 'b.invalid', defaults: true);
+        var response = jsonEncode([_profile('North 1', 'b.invalid')]);
+        await HttpOverrides.runZoned(() async {
+          await client.importText(subscriptionTestUrl);
+          await client.select(0);
+          await client.toggleFavorite(0);
+          final old = client.profiles.single;
+          response = jsonEncode([
+            if (order == 'first') original,
+            escaped,
+            if (order == 'last') original,
+          ]);
+          await client.updateSubscription(client.subscriptions.single.id);
+          final chosen = client.profiles[client.selected];
+          expect(client.profiles.where((p) => p.favorite).single, same(chosen));
+          if (order == 'legacy') {
+            expect(chosen.id, old.id);
+            expect(chosen.name, 'North%201');
+          } else {
+            expect(client.profiles, hasLength(2));
+            expect(chosen.name, 'North 1');
+            expect(chosen.uri, isNot(old.uri));
+            expect(chosen.uri, contains('mode=auto'));
+          }
+        }, createHttpClient: (_) => SubscriptionHttp(response));
+      });
+    }
+
     test(
       'Changing Xray defaults with new aliases must not redirect the selected server (android=$android)',
       () async {
