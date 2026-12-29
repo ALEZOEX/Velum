@@ -1506,6 +1506,22 @@ class VelumClient extends ChangeNotifier {
     });
   }
 
+  // A null override keeps the saved format, including an explicit opt-out.
+  // Only an explicit return to automatic mode clears both preferences.
+  Subscription _sourceForRequest(
+    Subscription source, {
+    String? userAgent,
+    bool? fullXray,
+    required bool resetSourceFormat,
+  }) {
+    final reset = resetSourceFormat && fullXray == null;
+    return source.copyWith(
+      userAgent: userAgent,
+      fullXray: reset ? false : fullXray,
+      originalOnly: reset ? false : fullXray == null ? null : !fullXray,
+    );
+  }
+
   Future<void> importText(
     String text, {
     String? title,
@@ -1527,9 +1543,6 @@ class VelumClient extends ChangeNotifier {
       if (agentError != null) throw FormatException(agentError);
       final id = 'sub-${stableId(payload)}';
       final existing = subscriptions.where((s) => s.id == id).firstOrNull;
-      // Re-importing through a QR code or a file must preserve an existing
-      // opt-out. Only the explicit "enable discovery" action clears it.
-      final reset = resetSourceFormat && fullXray == null;
       final initial =
           existing ??
           Subscription(
@@ -1538,10 +1551,11 @@ class VelumClient extends ChangeNotifier {
             title: _cleanTitle(title ?? source.host),
           );
       final fetched = await _fetchSubscription(
-        initial.copyWith(
+        _sourceForRequest(
+          initial,
           userAgent: userAgent,
-          fullXray: reset ? false : fullXray,
-          originalOnly: reset ? false : fullXray == null ? null : !fullXray,
+          fullXray: fullXray,
+          resetSourceFormat: resetSourceFormat,
         ),
         discover: fullXray == null,
         adding: existing == null,
@@ -2222,16 +2236,19 @@ class VelumClient extends ChangeNotifier {
     Subscription source, {
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     final invalid = validateSubscriptionAgent(userAgent);
     if (invalid != null) throw FormatException(invalid);
     return _reviewSubscription(
       source,
-      source.copyWith(
+      _sourceForRequest(
+        source,
         userAgent: userAgent,
         fullXray: fullXray,
-        originalOnly: fullXray == null ? null : !fullXray,
+        resetSourceFormat: resetSourceFormat,
       ),
+      discover: resetSourceFormat && fullXray == null,
     );
   }
 
@@ -2239,6 +2256,7 @@ class VelumClient extends ChangeNotifier {
     Subscription source,
     Subscription request, {
     bool replacement = false,
+    bool discover = false,
     SubscriptionCheck? check,
   }) async {
     final id = source.id;
@@ -2290,7 +2308,7 @@ class VelumClient extends ChangeNotifier {
       final result = await _fetchSubscription(
         request,
         preview: true,
-        discover: replacement,
+        discover: replacement || discover,
         replacing: replacement ? source.id : null,
         check: attempt,
       );
@@ -2321,8 +2339,8 @@ class VelumClient extends ChangeNotifier {
           await _mutate(
             () {
               subscriptions[currentIndex()] = result.subscription;
+              _discovery[result.subscription] = result.discoveryMessage;
               if (replacement) {
-                _discovery[result.subscription] = result.discoveryMessage;
                 final chosen = profiles.elementAtOrNull(selected);
                 final offset = profiles.indexWhere((p) => p.subscriptionId == id);
                 profiles.removeWhere((p) => p.subscriptionId == id);

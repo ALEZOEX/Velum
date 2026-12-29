@@ -58,6 +58,7 @@ class _Client extends VelumClient {
     Subscription source, {
     String? userAgent,
     bool? fullXray,
+    bool resetSourceFormat = false,
   }) async {
     checks.add(fullXray);
     throw const FormatException('Подписка вернула HTTP 403. $_url');
