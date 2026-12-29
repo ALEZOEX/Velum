@@ -2,10 +2,29 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+typedef SubscriptionScopeSave = Future<void> Function(
+  String mode,
+  Map<String, String> identities,
+);
+
 /// Local OS policy. Neither the package inventory nor the selection is sent
 /// to the network engine or included in a portable routing profile.
 class MobileAppScope extends StatefulWidget {
-  const MobileAppScope({super.key});
+  const MobileAppScope({super.key})
+    : initialMode = 'all',
+      initialIdentities = const {},
+      onSave = null;
+
+  const MobileAppScope.forSubscription({
+    super.key,
+    required this.initialMode,
+    required this.initialIdentities,
+    required SubscriptionScopeSave onSave,
+  }) : onSave = onSave;
+
+  final String initialMode;
+  final Map<String, String> initialIdentities;
+  final SubscriptionScopeSave? onSave;
 
   @override
   State<MobileAppScope> createState() => _MobileAppScopeState();
@@ -17,7 +36,11 @@ enum _Filter { all, selected, unavailable }
 
 class _MobileAppScopeState extends State<MobileAppScope> {
   static const channel = MethodChannel('app.velum/apps');
-  static const choices = {
+  bool get forSubscription => widget.onSave != null;
+  Map<String, String> get choices => forSubscription
+      ? const {'all': 'Обход', 'except': 'Напрямую', 'only': 'Выбранные'}
+      : globalChoices;
+  static const globalChoices = {
     'all': 'Все приложения',
     'only': 'Только выбранные',
     'except': 'Все, кроме выбранных',
@@ -87,10 +110,15 @@ class _MobileAppScopeState extends State<MobileAppScope> {
             ),
           )
           .toList();
-      final nextMode = result['mode'] as String;
-      final names = (result['selected'] as List).cast<String>();
+      final nextMode = forSubscription
+          ? widget.initialMode
+          : result['mode'] as String;
+      final names = forSubscription
+          ? widget.initialIdentities.keys.toList()
+          : (result['selected'] as List).cast<String>();
       final checked = names.toSet();
-      if ((!choices.containsKey(nextMode) && nextMode != 'invalid') ||
+      if ((!choices.containsKey(nextMode) &&
+              (forSubscription || nextMode != 'invalid')) ||
           drafts.containsKey(nextMode) != checked.isNotEmpty ||
           checked.length > limit ||
           checked.length != names.length ||
@@ -105,7 +133,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
       });
       final inventory = {for (final app in rows) app.name: app};
       if (inventory.length != rows.length ||
-          !checked.every(inventory.containsKey)) {
+          !forSubscription && !checked.every(inventory.containsKey)) {
         throw const FormatException();
       }
       setState(() {
@@ -113,9 +141,9 @@ class _MobileAppScopeState extends State<MobileAppScope> {
         // Never use it to erase a draft or to approve a different identity.
         if (mode == null || mode == 'invalid') {
           mode = savedMode = nextMode;
-          savedSelection = {
-            for (final name in checked) name: inventory[name]!.id,
-          };
+          savedSelection = forSubscription
+              ? Map.of(widget.initialIdentities)
+              : {for (final name in checked) name: inventory[name]!.id};
           drafts[mode]?.addAll(savedSelection);
         }
         apps = inventory;
@@ -149,6 +177,17 @@ class _MobileAppScopeState extends State<MobileAppScope> {
               selected.length <= limit &&
               unavailable.isEmpty));
 
+  static const exposure =
+      'Вне VPN сайты видят обычный IP. DNS и блокировки Velum там не работают. '
+      'Блокировка без VPN в Android (Lockdown) может заблокировать прямой трафик.';
+
+  String subscriptionSummary(String choice) => switch (choice) {
+    'all' => 'Вернутся правила провайдера и общий выбор приложений Android.',
+    'except' => 'Отмеченные приложения пойдут напрямую вне VPN. Для остальных в VPN действуют правила провайдера.',
+    'only' => 'Только отмеченные приложения будут в VPN. Для них сохранятся блокировки провайдера. Остальные пойдут вне VPN.',
+    _ => throw StateError('Unknown mode'),
+  };
+
   Future<void> save() async {
     if (!canSave) return;
     setState(() {
@@ -156,17 +195,65 @@ class _MobileAppScopeState extends State<MobileAppScope> {
       error = null;
     });
     try {
-      await channel.invokeMethod<void>('save', {
-        'mode': mode,
-        'identities': selected,
-      });
-      if (mounted) Navigator.pop(context, true);
+      final apply = widget.onSave;
+      if (apply == null) {
+        await channel.invokeMethod<void>('save', {
+          'mode': mode,
+          'identities': selected,
+        });
+      } else {
+        final choice = mode!;
+        final identities = Map<String, String>.unmodifiable(selected);
+        final accepted = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            scrollable: true,
+            title: Text('Применить режим «${choices[choice]}»?'),
+            content: Text(
+              [
+                'Только для этой подписки при следующем подключении.',
+                if (choice != 'all')
+                  'Выбрано приложений: ${identities.length}. Этот выбор заменит общий выбор Android.',
+                subscriptionSummary(choice),
+                exposure,
+              ].join('\n\n'),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Согласен, применить'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if (accepted != true || ModalRoute.isCurrentOf(context) != true) {
+          setState(() => saving = false);
+          return;
+        }
+        if (mode != choice ||
+            !mapEquals(identities, selected) ||
+            widget.initialMode != savedMode ||
+            !mapEquals(widget.initialIdentities, savedSelection)) {
+          throw StateError('Selection changed');
+        }
+        await apply(choice, identities);
+      }
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.pop(context, true);
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
           saving = false;
-          needsRefresh = e is PlatformException && e.code == 'invalid';
-          error = e is PlatformException && e.code == 'active'
+          needsRefresh =
+              forSubscription || e is PlatformException && e.code == 'invalid';
+          error =
+              !forSubscription && e is PlatformException && e.code == 'active'
               ? 'Сначала отключите VPN. При постоянном VPN откройте настройки Android.'
               : 'Не удалось сохранить выбор. Обновите список и проверьте приложения.';
         });
@@ -243,7 +330,11 @@ class _MobileAppScopeState extends State<MobileAppScope> {
             isDense: false,
             itemHeight: null,
             initialValue: choices.containsKey(mode) ? mode : null,
-            decoration: const InputDecoration(labelText: 'Кто использует VPN'),
+            decoration: InputDecoration(
+              labelText: forSubscription
+                  ? 'Режим подписки'
+                  : 'Кто использует VPN',
+            ),
             items: [
               for (final item in choices.entries)
                 DropdownMenuItem(value: item.key, child: Text(item.value)),
@@ -260,11 +351,21 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                   }),
           ),
           const SizedBox(height: 12),
-          if (!filtered)
+          if (forSubscription) ...[
+            Text(subscriptionSummary(mode!)),
+            if (filtered) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Только для этой подписки выбор заменит общие настройки приложений Android.',
+              ),
+              const SizedBox(height: 8),
+              const Text(exposure),
+            ],
+          ] else if (!filtered)
             const Text(
               'Действует на этом устройстве при следующем подключении.',
             ),
-          if (filtered) ...[
+          if (!forSubscription && filtered) ...[
             Text(
               mode == 'only'
                   ? 'VPN используют только отмеченные приложения.'
@@ -636,13 +737,15 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                     trailing: IconButton(
                       tooltip: 'Снять отметку',
                       icon: const Icon(Icons.close),
-                      onPressed: () => setState(() {
-                        selected.remove(name);
-                        if (filter == _Filter.unavailable &&
-                            unavailable.isEmpty) {
-                          filter = _Filter.all;
-                        }
-                      }),
+                      onPressed: saving
+                          ? null
+                          : () => setState(() {
+                              selected.remove(name);
+                              if (filter == _Filter.unavailable &&
+                                  unavailable.isEmpty) {
+                                filter = _Filter.all;
+                              }
+                            }),
                     ),
                   ),
               ],
@@ -694,7 +797,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
       child: Scaffold(
         appBar: AppBar(
           title: Text(
-            'Приложения VPN',
+            forSubscription ? 'Приложения подписки' : 'Приложения VPN',
             style: Theme.of(context).textTheme.titleMedium,
           ),
           actions: [
