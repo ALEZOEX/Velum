@@ -86,7 +86,7 @@ Future<void> reviewSubscription(
                   source.declinedReply != null)
                 source.declinedReply!.summary,
             ].join('\n'),
-      fetch: (agent, fullXray, reset) {
+      fetch: (agent, fullXray) {
         final current = revision;
         if (current == null) {
           throw const FormatException(
@@ -97,7 +97,7 @@ Future<void> reviewSubscription(
           current,
           userAgent: agent,
           fullXray: fullXray,
-          resetSourceFormat: reset,
+          resetSourceFormat: fullXray == null,
         );
       },
     );
@@ -123,7 +123,7 @@ Future<bool> showSubscriptionReview(
   required bool customAgent,
 }) async => _showSubscriptionReview(
   context,
-  fetch: (agent, mode, _) => fetch(agent, mode!),
+  fetch: (agent, mode) => fetch(agent, mode!),
   fullXray: fullXray,
   previousResult: previousResult,
   customAgent: customAgent,
@@ -131,7 +131,7 @@ Future<bool> showSubscriptionReview(
 
 Future<bool> _showSubscriptionReview(
   BuildContext context, {
-  required Future<SubscriptionReview> Function(String?, bool?, bool) fetch,
+  required Future<SubscriptionReview> Function(String?, bool?) fetch,
   required bool? fullXray,
   bool existing = false,
   bool hasQuery = false,
@@ -161,7 +161,7 @@ class _ReviewDialog extends StatefulWidget {
     required this.fullXray,
   });
 
-  final Future<SubscriptionReview> Function(String?, bool?, bool) fetch;
+  final Future<SubscriptionReview> Function(String?, bool?) fetch;
   final String? previousResult;
   final bool? fullXray;
   final bool customAgent;
@@ -187,7 +187,6 @@ class _ReviewDialogState extends State<_ReviewDialog> {
   SubscriptionReview? _review;
   String _agent = '';
   late bool? _fullXray = widget.fullXray;
-  bool _reset = false;
   String? _error;
   bool _fetching = false;
   bool _saving = false;
@@ -206,7 +205,6 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       _agent = value;
       if (reset || fullXray != null) {
         _fullXray = fullXray;
-        _reset = reset;
       }
       _revision++;
       _review?.discard();
@@ -248,7 +246,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       _error = null;
     });
     try {
-      final result = await widget.fetch(agent, _fullXray, _reset);
+      final result = await widget.fetch(agent, _fullXray);
       if (!mounted || !route.isActive || revision != _revision) {
         result.discard();
         return;
@@ -422,8 +420,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                 ),
                 if (widget.previousResult case final previous?) Text(previous),
                 const Text(
-                  'При проверке Velum отправит провайдеру HTTPS-запрос. '
-                  'До сохранения прежние серверы останутся на месте.',
+                  'Запрос уйдёт провайдеру по HTTPS. До сохранения список не изменится.',
                 ),
                 TextField(
                   enabled: !_saving,
@@ -437,64 +434,50 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                   ),
                 ),
                 Text(
-                  'Укажите User-Agent только по инструкции провайдера. '
-                  'Оставьте поле пустым, чтобы использовать '
-                  '${widget.customAgent ? 'ранее заданный' : 'стандартный'} User-Agent.',
+                  widget.customAgent
+                      ? 'Пустое поле сохранит ваш прежний User-Agent.'
+                      : 'Заполняйте только по инструкции провайдера.',
                   style: theme.textTheme.bodySmall,
                 ),
-                if (widget.existing) ...[
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final (mode, label) in [
+                      if (widget.existing) (null, 'Автоматически'),
+                      (false, 'Только исходная ссылка'),
+                      (true, 'Полный список Xray'),
+                    ])
                       ChoiceChip(
-                        label: const Text('Автоматически'),
-                        selected: _fullXray == null,
+                        label: Text(label),
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        visualDensity: VisualDensity.standard,
+                        selected: _fullXray == mode,
                         onSelected: _saving
                             ? null
-                            : (_) => _edit(_agent, reset: true),
+                            : (select) {
+                                if (select) {
+                                  _edit(
+                                    _agent,
+                                    fullXray: mode,
+                                    reset: mode == null,
+                                  );
+                                }
+                              },
                       ),
-                      ChoiceChip(
-                        label: const Text('Только исходная ссылка'),
-                        selected: _fullXray == false,
-                        onSelected: _saving
-                            ? null
-                            : (_) => _edit(_agent, fullXray: false),
-                      ),
-                    ],
-                  ),
-                  if (_fullXray == null)
-                    Text(
-                      _reset
-                          ? 'Velum проверит исходную ссылку и при подходящих условиях запросит Xray вторым запросом.'
-                          : 'Обычная проверка запрашивает исходную ссылку. Для повторного поиска Xray нажмите «Автоматически».',
-                    ),
-                  if (_fullXray == false)
-                    const Text(
-                      'Velum запросит исходную ссылку без поиска Xray.',
-                    ),
-                ],
-                CheckboxListTile(
-                  value: _fullXray ?? false,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Полный список Xray'),
-                  subtitle: Text(
-                    _fullXray == true
-                        ? 'Запрос с format=xray для VLESS. '
-                              'Маршруты не изменятся без вашего согласия.'
-                        : 'Попробуйте, если видна только часть серверов.',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  onChanged: _saving
-                      ? null
-                      : (value) => _edit(_agent, fullXray: value),
+                  ],
                 ),
-                if (widget.hasQuery && _fullXray == true)
-                  const Text(
+                Text(switch (_fullXray) {
+                  true when widget.hasQuery =>
                     'Параметр format=xray может нарушить подпись ссылки. '
-                    'Провайдер может отклонить запрос.',
-                  ),
+                        'Провайдер может отклонить запрос.',
+                  true =>
+                    'Запрос с format=xray. Правила требуют подтверждения.',
+                  false =>
+                    'Читаем все данные по ссылке без дополнительных запросов.',
+                  null when widget.hasQuery => 'Ссылка с параметрами. Прочитаем ответ без изменения адреса.',
+                  null => 'Если провайдер прислал ссылки VLESS, можем запросить полный список Xray.',
+                }, style: theme.textTheme.bodySmall),
                 OutlinedButton(
                   style: buttonStyle,
                   onPressed: _fetching || review != null ? null : _check,

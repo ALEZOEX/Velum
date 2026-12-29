@@ -124,7 +124,14 @@ void main() {
       expect(client.discoveryMessage(saved), isNull);
       await mount(t, saved);
       await tap(t, find.text('Сравнить с полным списком Xray'));
-      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(
+        t
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
+        isTrue,
+      );
       expect(client.requests, isEmpty);
       expect(find.textContaining('private-token'), findsNothing);
       await tap(t, find.text('Проверить'));
@@ -165,7 +172,14 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Сравнить с полным списком Xray'), findsNothing);
       await tap(t, review);
-      expect(t.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+      expect(
+        t
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
+        isFalse,
+      );
       await tap(t, find.text('Отмена'));
     }
     expect(client.requests, isEmpty);
@@ -257,8 +271,15 @@ void main() {
       expect(client.subscriptions.single.fullXray, isTrue);
       expect(client.requests, hasLength(2));
       await tap(tester, review);
-      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
-      await tap(tester, find.text('Полный список Xray'));
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
+        isTrue,
+      );
+      await tap(tester, find.text('Только исходная ссылка'));
       await tap(tester, find.text('Отмена'));
       expect(client.subscriptions.single.fullXray, isTrue);
       expect(tester.takeException(), isNull);

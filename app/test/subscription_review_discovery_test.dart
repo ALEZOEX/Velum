@@ -51,10 +51,10 @@ void main() {
       await tester.pumpAndSettle();
       if (optOut) {
         expect(find.text('Автоматически'), findsOneWidget);
-        for (var i = 0; i < 2; i++) {
-          await tester.ensureVisible(find.text('Полный список Xray'));
+        for (final mode in ['Полный список Xray', 'Только исходная ссылка']) {
+          await tester.ensureVisible(find.text(mode));
           await tester.pumpAndSettle();
-          await tester.tap(find.text('Полный список Xray'));
+          await tester.tap(find.text(mode));
           await tester.pumpAndSettle();
         }
       }
@@ -75,13 +75,14 @@ void main() {
       expect(find.byType(Dialog), findsNothing);
       await saved;
       expect(client.subscriptions.single.originalOnly, optOut);
-      expect(calls, ['compact', 'full', 'compact']);
+      expect(calls, ['compact', 'full', 'compact', if (!optOut) 'full']);
       await reimport();
       expect(client.subscriptions.single.originalOnly, optOut);
       expect(calls, [
         'compact',
         'full',
         'compact',
+        if (!optOut) 'full',
         'compact',
         if (!optOut) 'full',
       ]);
@@ -101,7 +102,14 @@ void main() {
         preferFullXray: true,
       );
       await tester.pumpAndSettle();
-      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+            )
+            .selected,
+        isTrue,
+      );
       expect(find.textContaining('подпись ссылки'), findsOneWidget);
       expect(find.textContaining('private'), findsNothing);
       await tester.ensureVisible(find.text('Отмена'));
