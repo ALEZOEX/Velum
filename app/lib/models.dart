@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'android_source_apps.dart';
 import 'route_profiles.dart';
 import 'source_app_policy.dart';
 
@@ -384,6 +385,7 @@ class Subscription {
     this.routingNotice,
     this.approvedRouting,
     this.sourceApps = const SourceAppPolicy.provider(),
+    this.androidApps = const AndroidSourceApps.inherit(),
     this.unsupportedRouting = false,
     this.hiddenServers = const {},
     this.autoUpdate = false,
@@ -414,6 +416,7 @@ class Subscription {
   final String? routingNotice;
   final RouteProfile? approvedRouting;
   final SourceAppPolicy sourceApps;
+  final AndroidSourceApps androidApps;
   final bool unsupportedRouting;
   final Set<String> hiddenServers;
   final bool autoUpdate;
@@ -457,6 +460,7 @@ class Subscription {
     RouteProfile? approvedRouting,
     bool replaceApproval = false,
     SourceAppPolicy? sourceApps,
+    AndroidSourceApps? androidApps,
     Set<String>? hiddenServers,
     bool? autoUpdate,
     int? intervalMinutes,
@@ -490,6 +494,9 @@ class Subscription {
     sourceApps: replaceApproval || this.approvedRouting == null
         ? const SourceAppPolicy.provider()
         : sourceApps ?? this.sourceApps,
+    androidApps: replaceApproval || this.approvedRouting == null
+        ? const AndroidSourceApps.inherit()
+        : androidApps ?? this.androidApps,
     hiddenServers: hiddenServers == null
         ? this.hiddenServers
         : Set.unmodifiable(hiddenServers),
@@ -537,6 +544,8 @@ class Subscription {
         approvedRouting != null &&
         sourceApps.mode != SourceAppMode.provider)
       'sourceApps': sourceApps.toJson(),
+    if (local && approvedRouting != null && androidApps.custom)
+      'androidAppScope': androidApps.toJson(),
     if (unsupportedRouting) 'unsupportedRouting': true,
     if (hiddenServers.isNotEmpty) 'hiddenServers': hiddenServers.toList(),
     'autoUpdate': autoUpdate,

@@ -305,8 +305,9 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
                 const Text(
                   'Правила прежней подписки не перенесутся. Для новых серверов будет действовать общий профиль.',
                 ),
-                if (!widget.client.androidVpn &&
-                    widget.sub.sourceApps.mode != SourceAppMode.provider)
+                if (widget.client.androidVpn
+                    ? widget.sub.androidApps.custom
+                    : widget.sub.sourceApps.mode != SourceAppMode.provider)
                   const Text('Локальный выбор приложений сбросится.'),
               ],
               if (result.removalNotice.isNotEmpty)

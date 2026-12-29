@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 
+import 'android_source_apps.dart';
 import 'geo_file_match.dart';
 import 'imports.dart';
 import 'linux_console.dart';
@@ -351,6 +352,48 @@ class VelumClient extends ChangeNotifier {
 
   bool get supportsProcessRouteGuard =>
       !androidVpn && status['processRouteGuard'] == true;
+
+  /// Validate identities on Android while the write is serialized. They
+  /// remain local to this approval. Never save them as a global VPN policy.
+  Future<void> setAndroidSourceApps(
+    Subscription source,
+    String mode,
+    Map<String, String> identities,
+  ) async {
+    void validate() {
+      if (!androidVpn ||
+          _closing ||
+          _disposed ||
+          !canChangeSourcePolicy ||
+          updatingSubscriptions.contains(source.id) ||
+          source.approvedRouting == null ||
+          !identical(_subscription(source.id), source)) {
+        throw const FormatException(
+          'Отключите VPN и откройте актуальную версию правил.',
+        );
+      }
+    }
+
+    if (busy) throw const FormatException('Дождитесь завершения операции.');
+    validate();
+    final checked = AndroidSourceApps(mode, identities);
+    busy = true;
+    notifyListeners();
+    try {
+      await _mutate(
+        () {
+          subscriptions[subscriptions.indexOf(source)] = source.copyWith(
+            androidApps: checked,
+          );
+        },
+        validate: validate,
+        validateAndroidApps: checked,
+      );
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
 
   static const linuxTunUdpLeaseNotice =
       'Для правил приложений в TUN обновите службу и ядро Velum для Linux. Служба не подтвердила защиту при повторном использовании UDP-порта.';
@@ -1539,6 +1582,7 @@ class VelumClient extends ChangeNotifier {
       before?.originalOnly == current?.originalOnly &&
       before?.approvedRouting == current?.approvedRouting &&
       before?.sourceApps == current?.sourceApps &&
+      before?.androidApps == current?.androidApps &&
       before?.lastUpdated == current?.lastUpdated &&
       setEquals(before?.hiddenServers, current?.hiddenServers);
 
@@ -3060,6 +3104,7 @@ class VelumClient extends ChangeNotifier {
     Iterable<Profile> Function()? removing,
     void Function()? validate,
     bool Function()? changesSourcePolicy,
+    AndroidSourceApps? validateAndroidApps,
   }) {
     return _queueWrite(() async {
       if (!androidVpn && changesSourcePolicy?.call() == true) {
@@ -3068,6 +3113,17 @@ class VelumClient extends ChangeNotifier {
       // Check queued preconditions before snapshot/rollback. Rejecting a
       // stale preview must not recreate every subscription in the document.
       validate?.call();
+      if (validateAndroidApps != null) {
+        if (!androidVpn) throw StateError('Android only');
+        final response = await _request(
+          'validateAppScope',
+          validateAndroidApps.toJson(),
+        );
+        if (response['valid'] != true) {
+          throw const FormatException('Обновите список приложений.');
+        }
+        validate?.call();
+      }
       // Serialize with edits and wait for confirmation before removing a
       // private profile from either the UI or profiles.json.
       if (androidVpn && removing != null) {
@@ -3278,6 +3334,13 @@ class VelumClient extends ChangeNotifier {
             )
           : const SourceAppPolicy.provider();
       if (approved != null) effectiveSourceRouting(approved, apps);
+      var androidApps = const AndroidSourceApps.inherit();
+      if (retainLegacy && androidVpn && row.containsKey('androidAppScope')) {
+        if (approved == null) {
+          throw const FormatException('Нет правил для выбора приложений.');
+        }
+        androidApps = AndroidSourceApps.fromJson(row['androidAppScope']);
+      }
       subs.add(
         Subscription(
           id: row['id'] as String,
@@ -3291,6 +3354,7 @@ class VelumClient extends ChangeNotifier {
           suggestedRouting: storedSubscriptionRouting(row['suggestedRouting']),
           approvedRouting: approved,
           sourceApps: apps,
+          androidApps: androidApps,
           unsupportedRouting: row['unsupportedRouting'] == true,
           autoUpdate: row['autoUpdate'] as bool? ?? false,
           intervalMinutes: minutes,
@@ -4107,6 +4171,11 @@ class VelumClient extends ChangeNotifier {
         final source = _subscription(target?.subscriptionId);
         final approved = source?.approvedRouting;
         final apps = source?.sourceApps ?? const SourceAppPolicy.provider();
+        final androidApps = source?.androidApps ?? const AndroidSourceApps.inherit();
+        if (androidApps.custom &&
+            (!androidVpn || approved == null || target?.wireGuard != false)) {
+          throw const FormatException('Проверьте выбор приложений подписки.');
+        }
         final customApps = apps.mode != SourceAppMode.provider;
         if (customApps) {
           if (approved == null) {
@@ -4118,6 +4187,8 @@ class VelumClient extends ChangeNotifier {
         }
         final provider = approved == null
             ? null
+            : androidVpn
+            ? androidApps.effective(approved)
             : effectiveSourceRouting(approved, apps);
         if (provider != null &&
             !(customApps && _windowsDesktop) &&
@@ -4202,6 +4273,8 @@ class VelumClient extends ChangeNotifier {
                   approved ||
               _subscription(target.subscriptionId)?.sourceApps !=
                   source?.sourceApps ||
+              _subscription(target.subscriptionId)?.androidApps !=
+                  source?.androidApps ||
               (customApps && !_sameNetworkSettings(original, settings)) ||
               (provider != null &&
                   (geoRevision != GeoRevision.read(network) ||
@@ -4222,6 +4295,7 @@ class VelumClient extends ChangeNotifier {
                   network,
                   rules: rules,
                   providerRules: provider != null,
+                  androidApps: androidApps,
                   requireProcessRouteGuard: apps.mode == SourceAppMode.only,
                   requireLinuxTunUdpLease: requireTunProcesses && _linuxDesktop,
                   requireWindowsTunOwner:
@@ -4350,6 +4424,7 @@ class VelumClient extends ChangeNotifier {
     required List<RouteRule> rules,
     required bool providerRules,
     required bool requireLinuxTunUdpLease,
+    AndroidSourceApps androidApps = const AndroidSourceApps.inherit(),
     bool requireWindowsTunOwner = false,
     bool requireProcessRouteGuard = false,
   }) {
@@ -4387,6 +4462,8 @@ class VelumClient extends ChangeNotifier {
       if (requireProcessRouteGuard) 'requireProcessRouteGuard': true,
       if (supportsSubscriptionRouting && (!androidVpn || !profile.wireGuard))
         'profileSource': _sourceMarker(profile.subscriptionId),
+      if (androidVpn && androidApps.custom)
+        'androidAppScope': androidApps.toJson(),
       'exclusions': direct,
       'settings': {
         for (final key in _networkKeys) key: network[key],
