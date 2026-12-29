@@ -1,4 +1,5 @@
 """Offline desktop persistence samples for the Linux lab feed."""
+import base64
 import hashlib
 import io
 from types import SimpleNamespace
@@ -45,9 +46,55 @@ class LinuxDesktopSubscriptionTest(unittest.TestCase):
                           settings=dict(routeMode='global', routeProfile='Основной', rules=[],
                                         routeProfiles=[], dns='https://1.1.1.1/dns-query', directDns='local'))
 
-    def matches(self, approved=False):
+    def matches(self, approved=False, **kwargs):
         self.path.write_text(json.dumps(self.state), encoding='utf-8')
-        return LAB['matches'](self.path, URL, approved=approved)
+        return LAB['matches'](self.path, URL, approved=approved, **kwargs)
+
+    @staticmethod
+    def request(lab, server):
+        handler = lab['PROVIDER']['FULL']['AutomaticProvider']
+        request = handler.__new__(handler)
+        request.server = server
+        request.headers = {'User-Agent': 'lab', 'Host': '10.0.2.2:19443'}
+        request.request_version = 'HTTP/1.1'
+        request.requestline = 'GET'
+        request.command = 'GET'
+        request.wfile = io.BytesIO()
+        return request
+
+    def test_alias_feed(self):
+        lab = runpy.run_path(str(Path(__file__).parents[1] / 'testdata/linux-desktop-https.py'))
+        traffic = runpy.run_path(str(Path(__file__).parents[1] / 'testdata/linux-desktop-traffic.py'))
+        _, (short, full) = traffic['live_feed'](lab['LAB'], 'fixture', alias_refresh=True)
+        feed = lab['LAB']['alias_feed'](lab, (short, full))
+        server = SimpleNamespace(steps=list(feed), agent='lab', unexpected=False)
+        for target in ('/velum', '/velum?format=xray'):
+            request = self.request(lab, server)
+            request.path = target
+            request.do_GET()
+            headers, body = request.wfile.getvalue().split(b'\r\n\r\n', 1)
+            self.assertNotIn(b'profile-title', headers.lower())
+            if target == '/velum':
+                lines = base64.b64decode(body, validate=True).splitlines()
+                self.assertEqual(lines[:3], [
+                    b'#profile-title: base64:VmVsdW1MYWI=',
+                    b'#profile-update-interval: 12',
+                    b'#subscription-userinfo: upload=1; download=2; total=100'])
+                self.assertEqual(lines[3:], base64.b64decode(short[1]).splitlines())
+                self.assertEqual(len(lines), 7)
+            else:
+                self.assertEqual(body, full[1])
+        self.assertFalse(server.unexpected)
+        self.assertEqual(server.steps, [])
+
+    def test_inline_metadata(self):
+        self.sub.update(intervalMinutes=720, autoUpdate=False, upload=1, download=2, total=100)
+        self.assertTrue(self.matches(inline_metadata=True))
+        for key in ('intervalMinutes', 'autoUpdate', 'upload', 'download', 'total'):
+            with self.subTest(key=key):
+                original = self.sub.pop(key)
+                self.assertFalse(self.matches(inline_metadata=True))
+                self.sub[key] = original
 
     def test_original_json(self):
         for traffic in (False, True):
@@ -57,14 +104,7 @@ class LinuxDesktopSubscriptionTest(unittest.TestCase):
             self.assertEqual(live is not None, traffic)
             steps = list(live if traffic else lab['LAB']['responses']())
             server = SimpleNamespace(steps=steps, agent='lab', unexpected=False)
-            handler = lab['PROVIDER']['FULL']['AutomaticProvider']
-            request = handler.__new__(handler)
-            request.server = server
-            request.headers = {'User-Agent': 'lab', 'Host': '10.0.2.2:19443'}
-            request.request_version = 'HTTP/1.1'
-            request.requestline = 'GET'
-            request.command = 'GET'
-            request.wfile = io.BytesIO()
+            request = self.request(lab, server)
             request.path = '/velum?token=lab%2Btest%3D&sig=synthetic'
             self.assertEqual(url, 'https://10.0.2.2:19443' + request.path)
             request.do_GET()

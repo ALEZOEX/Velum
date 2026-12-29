@@ -15,14 +15,29 @@ ORIGINAL_TARGET = '/velum?token=lab%2Btest%3D&sig=synthetic'
 ORIGINAL_URL = PROVIDER['HTTPS']['URL'].removesuffix('/velum') + ORIGINAL_TARGET
 
 
-class OriginalProvider(PROVIDER['FULL']['Provider']):
+class NoTitle:
+    def send_header(self, keyword, value):
+        if keyword.lower() != 'profile-title':
+            super().send_header(keyword, value)
+
+
+class OriginalProvider(NoTitle, PROVIDER['FULL']['Provider']):
     def do_GET(self):
         self.server.expected_path = ORIGINAL_TARGET
         super().do_GET()
 
-    def send_header(self, keyword, value):
-        if keyword.lower() != 'profile-title':
-            super().send_header(keyword, value)
+
+class AliasProvider(NoTitle, PROVIDER['FULL']['AutomaticProvider']):
+    pass
+
+
+def alias_feed(lab, live_feed):
+    (status, data, encoding), full = live_feed
+    metadata = (b'#profile-title: base64:VmVsdW1MYWI=\n'
+                b'#profile-update-interval: 12\n'
+                b'#subscription-userinfo: upload=1; download=2; total=100\n')
+    lab['PROVIDER']['FULL']['AutomaticProvider'] = AliasProvider
+    return (status, base64.b64encode(metadata + base64.b64decode(data)), encoding), full
 
 
 def responses():
@@ -71,11 +86,16 @@ SETTINGS = dict(routeMode='global', routeProfile='Основной', rules=[], r
                 dns='https://1.1.1.1/dns-query', directDns='local')
 
 
-def matches(path, url, *, approved=False, links=LINKS, auto_probe=False, alias_refresh=False):
+def matches(path, url, *, approved=False, links=LINKS, auto_probe=False, alias_refresh=False, inline_metadata=False):
     """Check a fresh lab store, including the per-provider approval boundary."""
     try:
         state = json.loads(path.read_bytes())
         sub, = state['subscriptions']
+        if inline_metadata and not alias_refresh:
+            if (sub['intervalMinutes'] != 720 or sub['autoUpdate'] is not False
+                    or (sub['upload'], sub['download'], sub['total']) != (1, 2, 100)
+                    or sub.get('expires') is not None):
+                return False
         rows = state['profiles']
         members = sub['autoTransports']
         candidates = links[:-1] if auto_probe else links
