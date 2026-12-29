@@ -68,7 +68,14 @@ the exact local and remote addresses and ports. UDP checks an entire port
 dump because an unconnected socket can serve several destinations. A truncated
 reply or competing owners cannot supply an executable path. The process walk
 skips unrelated PIDs that exited and rechecks the descriptor after reading
-the executable. See the [Linux socket diagnostic interface](https://man7.org/linux/man-pages/man7/sock_diag.7.html)
+the executable.
+
+The two address families share a 50 ms budget for blocking reads. Read a
+queued reply first without blocking. A CPU quota can delay the reader even
+when the kernel has already replied. After that budget only immediately
+available data can complete the dump, for at most 100 ms more. A cancelled
+context, incomplete dump or older snapshot still means unknown. This does
+not make the check atomic with socket reuse. See the [Linux socket diagnostic interface](https://man7.org/linux/man-pages/man7/sock_diag.7.html)
 and the kernel's [TCP](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/inet_diag.c)
 and [UDP](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/udp_diag.c) handlers.
 

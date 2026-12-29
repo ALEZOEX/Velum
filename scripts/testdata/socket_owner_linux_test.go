@@ -6,13 +6,40 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"net"
 	"net/netip"
 	"os"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestVelumSocketOwnerReadyAfterSchedulingPause(t *testing.T) {
+	// A UDP socket bound to loopback is enough for the kernel dump. No
+	// packets, peer, scheduling sleeps or privileged port are needed.
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	src := socket.LocalAddr().(*net.UDPAddr).AddrPort()
+	dst := netip.MustParseAddrPort("127.0.0.1:8080")
+	request := packSocketDiagRequest(unix.AF_INET, unix.IPPROTO_UDP, src)
+	ctx := context.Background()
+	var current socketOwner
+	if err := current.query(ctx, request, src, dst, time.Now()); err != nil {
+		t.Fatalf("complete kernel reply already queued: %v", err)
+	}
+	if current.inode == 0 || current.uid != uint32(os.Getuid()) {
+		t.Fatalf("incorrect owner: %+v", current)
+	}
+	var stale socketOwner
+	if err := stale.query(ctx, request, src, dst, time.Now().Add(-time.Second)); !errors.Is(err, context.DeadlineExceeded) || stale.inode != 0 {
+		t.Fatalf("stale snapshot: %+v, %v", stale, err)
+	}
+}
 
 func diagEntry(src, dst string, state byte, inode uint32) syscall.NetlinkMessage {
 	from, to := netip.MustParseAddrPort(src), netip.MustParseAddrPort(dst)

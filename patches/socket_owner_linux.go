@@ -23,6 +23,15 @@ type socketOwner struct {
 	inode, uid uint32
 }
 
+// Keep the blocking budget shared by the two address families. Under a CPU
+// quota the caller can be descheduled for a whole period with a full reply
+// already in the receive queue. Allow a non-blocking drain across one such
+// pause, but reject an old snapshot even if its final message is now ready.
+const (
+	diagWait  = 50 * time.Millisecond
+	diagGrace = 100 * time.Millisecond
+)
+
 func findSocketOwner(ctx context.Context, network string, src, dst netip.AddrPort) (uint32, uint32, error) {
 	src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
 	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
@@ -49,7 +58,7 @@ func findSocketOwner(ctx context.Context, network string, src, dst netip.AddrPor
 	default:
 		return 0, 0, os.ErrInvalid
 	}
-	deadline := time.Now().Add(50 * time.Millisecond)
+	deadline := time.Now().Add(diagWait)
 	var owner socketOwner
 	for _, family := range families {
 		req := packSocketDiagRequest(family, protocol, src)
@@ -72,6 +81,9 @@ func (o *socketOwner) query(ctx context.Context, request []byte, src, dst netip.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if time.Until(deadline) <= -diagGrace {
+		return context.DeadlineExceeded
+	}
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_INET_DIAG)
 	if err != nil {
 		return err
@@ -86,18 +98,27 @@ func (o *socketOwner) query(ctx context.Context, request []byte, src, dst netip.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			return context.DeadlineExceeded
-		}
-		timeout := unix.NsecToTimeval(left.Nanoseconds())
-		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &timeout); err != nil {
-			return err
-		}
 		space := b.FreeBytes()
-		n, _, flags, from, err := unix.Recvmsg(fd, space, nil, 0)
+		n, _, flags, from, err := unix.Recvmsg(fd, space, nil, unix.MSG_DONTWAIT)
+		if err == unix.EAGAIN {
+			left := time.Until(deadline)
+			if left <= 0 {
+				return context.DeadlineExceeded
+			}
+			timeout := unix.NsecToTimeval(left.Nanoseconds())
+			if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &timeout); err != nil {
+				return err
+			}
+			n, _, flags, from, err = unix.Recvmsg(fd, space, nil, 0)
+		}
 		if err != nil {
 			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if time.Until(deadline) <= -diagGrace {
+			return context.DeadlineExceeded
 		}
 		sender, ok := from.(*unix.SockaddrNetlink)
 		if !ok || sender.Pid != 0 || flags&unix.MSG_TRUNC != 0 || n < unix.NLMSG_HDRLEN {
