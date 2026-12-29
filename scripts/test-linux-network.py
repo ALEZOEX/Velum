@@ -1692,6 +1692,9 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
             # Wait for unshare to enter its network namespace before moving the link.
             wait_for(lambda: os.readlink(f'/proc/{peer_process.pid}/ns/net') != os.readlink('/proc/self/ns/net'), peer_process)
             run('ip', 'link', 'set', 'lo', 'up')
+            if not sni_only:
+                check_rules = runpy.run_path(str(ROOT / 'scripts/testdata/xray-network-rules.py'))['check']
+                check_rules(sys.modules[__name__], folder)
             run('ip', 'link', 'add', 'lab0', 'type', 'veth', 'peer', 'name', 'lab1')
             run('ip', 'link', 'set', 'lab1', 'netns', str(peer_process.pid))
             def remote(*args):

@@ -68,7 +68,15 @@ void main() {
       'none',
       true,
     ),
-    ('Full reply omits routing', true, _header(), null, 'none', false),
+    ('Full reply omits routing', true, _header(), null, 'compactOnly', false),
+    (
+      'Malformed compact header grants no rules',
+      true,
+      'bad',
+      null,
+      'none',
+      false,
+    ),
     (
       'Rejected reply cannot replace routes',
       false,
@@ -141,6 +149,20 @@ void main() {
       expect(source.unsupportedRouting, expected == 'unsupported');
       expect(source.routingNotice != null, expected != 'none');
       expect(source.approvedRouting, isNull);
+      if (expected == 'compactOnly') {
+        expect(source.routingNotice, contains('только для короткого списка'));
+        expect(subscriptionGeoIds(source), isEmpty);
+        await HttpOverrides.runZoned(
+          () => client.updateSubscription(source.id),
+          createHttpClient: (_) =>
+              ExpandedSubscriptionHttp(compact, full, reads),
+        );
+        expect(reads, ['compact', 'full', 'full']);
+        final refreshed = client.subscriptions.single;
+        expect(refreshed.error, isEmpty);
+        expect(refreshed.routingNotice, isNull);
+        expect(refreshed.suggestedRouting, isNull);
+      }
       expect(jsonEncode(source.toJson()), isNot(contains('happ://')));
       expect(jsonEncode(source.toJson()), isNot(contains('PrivateMarker')));
     });

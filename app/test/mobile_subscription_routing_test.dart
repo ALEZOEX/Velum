@@ -119,6 +119,59 @@ Future<_Client> _open(
 }
 
 void main() {
+  for (final desktop in [false, true]) {
+    for (final saved in [false, true]) {
+      testWidgets(
+        'skipped header is visible without offering its rules (desktop $desktop saved $saved)',
+        (tester) async {
+          const notice = 'В полном списке нет правил короткой выдачи.';
+          final source = Subscription(
+            id: 'one',
+            title: 'legitimate',
+            url: 'https://example.invalid/secret',
+            routingNotice: notice,
+            approvedRouting: saved
+                ? const RouteProfile('Xray', 'rules', _fallback)
+                : null,
+          );
+          final client = desktop ? _Client.desktop(source) : _Client(source);
+          addTearDown(client.dispose);
+          await tester.binding.setSurfaceSize(const Size(320, 480));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: SubscriptionRoutingTile(
+                    client: client,
+                    source: source,
+                    compact: true,
+                  ),
+                ),
+              ),
+            ),
+          );
+          expect(find.textContaining(notice), findsOneWidget);
+          expect(find.text('Принять правила'), findsNothing);
+          expect(find.textContaining('secret'), findsNothing);
+          if (saved) {
+            await _tap(tester, 'Правила подписки');
+            expect(
+              find.text('В последнем обновлении нет правил.'),
+              findsOneWidget,
+            );
+            expect(find.text('Принять новую версию'), findsNothing);
+          } else {
+            expect(find.text('Правила подписки'), findsNothing);
+          }
+          expect(client.choices, isEmpty);
+          expect(client.retries, 0);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
   testWidgets(
     'general profile and proposal have separate Geo counts on a narrow tile',
     (tester) async {

@@ -64,6 +64,58 @@ _Row _record({bool auto = false}) {
 }
 
 void main() {
+  test('labels and paired terminal rules preserve the exact common policy', () {
+    final expected = sharedXrayRouting(_record())!.export();
+    for (final reverse in [false, true]) {
+      final manual = _record();
+      final balanced = _record(auto: true);
+      final tagged = balanced['routing']['rules'] as List<_Row>;
+      tagged.first['RULETAG'] = 'private-label';
+      final last = tagged.removeLast();
+      final pair = [
+        {...last, 'network': 'TCP', 'ruleTag': 't'},
+        {
+          ...last,
+          'network': ['udp'],
+          'ruleTag': 'u',
+        },
+      ];
+      tagged.addAll(reverse ? pair.reversed : pair);
+      final data = [balanced, manual];
+      final source = jsonEncode(data);
+      expect(sharedXrayRouting(data)!.export(), expected);
+      expect(jsonEncode(data), source);
+      tagged.first['RULETAG'] = 'u';
+      expect(() => sharedXrayRouting(data), throwsFormatException);
+    }
+  });
+
+  test('a split terminal proxy cannot mask a constraint, direct or a gap', () {
+    for (final change in <_Row>[
+      {'network': 'udp'},
+      {'network': 'tcp, udp'},
+      {
+        'network': ['tcp,udp'],
+      },
+      {'ruleTag': 'x', 'RuleTag': 'y'},
+      {'ruleTag': 1},
+      {'port': '443'},
+      {'outboundTag': 'direct'},
+      {'balancerTag': 'other'},
+      {'type': 'other'},
+      {
+        'webhook': {'url': 'https://private.invalid'},
+      },
+    ]) {
+      final row = _record();
+      final rules = row['routing']['rules'] as List<_Row>;
+      final tail = rules.removeLast();
+      rules.add({...tail, 'network': 'tcp', ...change});
+      rules.add({...tail, 'network': 'udp'});
+      expect(() => sharedXrayRouting(row), throwsFormatException);
+    }
+  });
+
   test('194 Xray records yield one ordered profile with literal Geo IDs', () {
     final raw = jsonEncode([
       _record(auto: true),

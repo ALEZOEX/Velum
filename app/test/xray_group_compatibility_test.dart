@@ -53,6 +53,10 @@ void main() {
     for (final network in [
       ['tcp', 'udp'],
       ['udp', 'tcp'],
+      // The pinned Xray sends both protocols through this rule. The Linux
+      // loopback fixture checks the source of each returned packet.
+      ['TCP', 'udp'],
+      ['uDp', 'Tcp'],
     ]) {
       final group = _record(network);
       final result = xraySubscriptionMetadata(group);
@@ -80,7 +84,9 @@ void main() {
       ['tcp', 'udp', 'other'],
       ['tcp', null],
       [1, 'udp'],
-      ['TCP', 'udp'],
+      ['TCP ', 'udp'],
+      ['tcp,udp'],
+      ['TCP', 'udp,tcp'],
     ]) {
       expect(
         xraySubscriptionMetadata(_record(network)).autoTransports,
