@@ -177,6 +177,88 @@ void main() {
     );
   }
 
+  for (final android in [true, false]) {
+    test(
+      'a hidden TCP server stays out of Auto across a change at the original URL (android=$android)',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('velum-tcp-hidden-');
+        addTearDown(() => dir.delete(recursive: true));
+        final c = android
+            ? VelumClient.android(
+                directory: dir,
+                request: (_, _) => fail('Unexpected service call'),
+              )
+            : VelumClient(
+                directory: dir,
+                daemonRequest: (_, _) => fail('Unexpected service call'),
+              );
+        c.state = 'disconnected';
+        addTearDown(c.dispose);
+        var body = _compact;
+        await HttpOverrides.runZoned(() async {
+          await c.importText(subscriptionTestUrl);
+          final id = c.subscriptions.single.id;
+          await c.select(2);
+          await c.hideSubscriptionProfile(c.profiles.first);
+          expect(c.profiles, hasLength(3));
+          body = _full;
+          await c.updateSubscription(id);
+          final source = c.subscriptions.single;
+          expect(c.profiles, hasLength(180));
+          expect(c.profiles[c.selected].sni, 'front-2.invalid');
+          expect(c.providerAutoCandidates(source), hasLength(180));
+          expect(
+            c.profiles.map((p) => p.sni),
+            isNot(contains('front-0.invalid')),
+          );
+          await c.resetHiddenServers(source);
+          await c.updateSubscription(id);
+          expect(c.profiles, hasLength(181));
+          expect(
+            c.providerAutoCandidates(c.subscriptions.single),
+            hasLength(181),
+          );
+        }, createHttpClient: (_) => SubscriptionHttp(body));
+      },
+    );
+  }
+
+  test(
+    'live discovery preserves the active URI inside provider Auto',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('velum-tcp-live-');
+      addTearDown(() => dir.delete(recursive: true));
+      final c = VelumClient(
+        directory: dir,
+        daemonRequest: (_, _) => fail('Unexpected daemon call'),
+      );
+      addTearDown(c.dispose);
+      var body = _compact;
+      await HttpOverrides.runZoned(() async {
+        await c.importText(subscriptionTestUrl);
+        final active = c.profiles.first;
+        c.state = 'running';
+        c.status['activeProfile'] = active.fingerprint;
+        body = _full;
+        for (final state in ['running', 'running', 'disconnected']) {
+          c.state = state;
+          if (state == 'disconnected') c.status.clear();
+          await c.updateSubscription(c.subscriptions.single.id);
+          final current = c.profiles[c.selected];
+          if (state == 'running') {
+            expect(current.uri, active.uri);
+            expect(c.activeProfileMismatch, isFalse);
+          } else {
+            expect(current.uri, isNot(active.uri));
+          }
+          final candidates = c.providerAutoCandidates(c.subscriptions.single);
+          expect(candidates, contains(same(current)));
+          expect(candidates, hasLength(181));
+        }
+      }, createHttpClient: (_) => SubscriptionHttp(body));
+    },
+  );
+
   test('TCP defaults do not relax stored identity or ambiguous fields', () {
     String? key(String options) => vlessSubscriptionIdentity(
       _link(0, options),
