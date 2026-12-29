@@ -509,10 +509,15 @@ class RecoveryVMTest(unittest.TestCase):
 
     def test_dns_containment_requires_separate_proof(self):
         mode = 'dns-containment-matrix'
-        proof = dict(success=True, mode=mode, xray=True, directDNS=0,
+        proof = dict(success=True, mode=mode, xray=True, directDNS=0, sessionBoundSockets=8,
                      passed=wrapper['SPLIT_MATRIX_SCENARIOS'], isolatedGuestTime=True)
         self.run_diagnostic('--' + mode, proof)
-        for update in (dict(mode='unguarded-matrix'), dict(passed=proof['passed'][:-1]),
+        missing = proof.copy()
+        del missing['sessionBoundSockets']
+        self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps(missing) + '\nGUEST_EXIT:0\n')
+        with self.assertRaises(SystemExit):
+            self.read(self.log, mode, True, True)
+        for update in (dict(sessionBoundSockets=7), dict(sessionBoundSockets=8.0), dict(mode='unguarded-matrix'), dict(passed=proof['passed'][:-1]),
                        dict(directDNS=1), dict(directDNS=False), dict(isolatedGuestTime=False)):
             with self.subTest(update=update), self.assertRaises(SystemExit):
                 self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **update}) + '\nGUEST_EXIT:0\n')
@@ -971,6 +976,12 @@ class ResolvedWireTest(unittest.TestCase):
             options = run.call_args.kwargs
             self.assertEqual((options['user'], options['group'], options['extra_groups']), (992, 993, ()))
 
+    @staticmethod
+    def trace_packet(items, kind=0x0a11):
+        payload = b''.join(struct.pack('=HH', len(value) + 4, key) + value + bytes(-len(value) % 4)
+                           for key, value in items)
+        return struct.pack('=IH', len(payload) + 20, kind) + bytes(14) + payload
+
     def test_tcp_trace_requires_this_guard_network_packet_and_drop(self):
         matcher = resolved['matches_tcp_drop']
         ip = bytes.fromhex('450000280000400040060000c6120001c6120002')
@@ -978,10 +989,7 @@ class ResolvedWireTest(unittest.TestCase):
         fields = {1: b'velum_guard\0', 2: b'output\0', 4: struct.pack('!I', 1), 6: b'abcd', 8: ip, 9: syn,
                   12: struct.pack('!I', 14), 16: bytes(4)}
 
-        def packet(items, kind=0x0a11):
-            payload = b''.join(struct.pack('=HH', len(value) + 4, key) + value + bytes(-len(value) % 4)
-                               for key, value in items)
-            return struct.pack('=IH', len(payload) + 20, kind) + bytes(14) + payload
+        packet = self.trace_packet
 
         def check(data, pending=None):
             return matcher(data, 14, '198.18.0.2', 30102, 53, set() if pending is None else pending)
@@ -1017,13 +1025,44 @@ class ResolvedWireTest(unittest.TestCase):
             with self.subTest(field=key):
                 self.assertFalse(check(packet({**fields, key: bad}.items())))
 
+    def test_session_trace_requires_exact_rule_drop_and_syn_in_one_message(self):
+        matcher = resolved['matches_tcp_drop']
+        table = 'velum_dns_' + 'a2' * 16
+        verdict = struct.pack('=HH', 8, 1) + bytes(4)
+        ipv4 = bytes.fromhex('450000280000400040060000c6120001c6120002')
+        ipv6 = bytes.fromhex('6000000000140640') + bytes(16) + bytes.fromhex('fd000018' + '00' * 11 + '02')
+        for host, ip, sport, dport in [('198.18.0.2', ipv4, 30102, 53), ('fd00:18::2', ipv6, 30107, 853)]:
+            syn = struct.pack('!HH', sport, dport) + bytes(8) + b'\x50\x02' + bytes(6)
+            fields = {1: table.encode() + b'\0', 2: b'out\0', 4: struct.pack('!I', 3), 5: verdict,
+                      6: b'abcd', 8: ip, 9: syn, 12: struct.pack('!I', 14)}
+
+            def check(attrs, name=table):
+                return matcher(self.trace_packet(attrs.items()), 14, host, sport, dport, {b'abcd'}, name)
+
+            self.assertTrue(check(fields))
+            self.assertFalse(check(fields, None))
+            self.assertFalse(check(fields, 'velum_dns_' + 'b3' * 16))
+            self.assertFalse(check({**fields, 1: b'velum_dns_x\0'}, 'velum_dns_x'))
+            for key in fields:
+                self.assertFalse(check({k: v for k, v in fields.items() if k != key}))
+            for key, bad in [(1, b'velum_guard\0'), (2, b'output\0'), (4, struct.pack('!I', 1)),
+                             (5, bytes(4)), (5, verdict[:-1] + b'\1'), (5, verdict * 2),
+                             (5, struct.pack('=HH', 8, 2) + bytes(4)), (5, verdict[:-1]),
+                             (8, ip[:-1] + b'\3'), (9, b'xx' + syn[2:]), (9, syn[:2] + b'xx' + syn[4:]),
+                             (9, syn[:13] + b'\x12' + syn[14:]), (12, bytes(4)), (16, bytes(4))]:
+                with self.subTest(host=host, field=key, bad=bad):
+                    self.assertFalse(check({**fields, key: bad}))
+            policy = {k: v for k, v in fields.items() if k not in (5, 8, 9, 12)}
+            self.assertFalse(check({**policy, 4: struct.pack('!I', 1), 16: bytes(4)}))
+
     def test_each_of_eight_refusals_needs_matching_counters(self):
         probe = resolved['probe_sockets']
         vm = SimpleNamespace(run=lambda *args: None)
         probes = resolved['PROBES']
 
-        def verify(error, attempts, wire=0, cases=probes, tcp=None):
-            def observed(link, uid, i):
+        def verify(error, attempts, wire=0, cases=probes, tcp=None, table=None):
+            def observed(link, uid, i, session_table):
+                self.assertEqual(session_table, table)
                 if cases[i][1] == 'tcp':
                     return (error, int(error == errno.EPERM)) if tcp is None else (tcp[0], tcp[2])
                 return error, 0
@@ -1035,11 +1074,17 @@ class ResolvedWireTest(unittest.TestCase):
                             for i in range(len(cases)) for after in (False, True))
             with patch.dict(probe.__globals__, observe_probe=observed, counts=lambda vm: next(counters),
                             PROBES=cases), redirect_stdout(io.StringIO()):
-                return probe(vm, 'f2uplink', 992)
+                return probe(vm, 'f2uplink', 992, table)
 
         for error, attempts in [(errno.EPERM, 1), (errno.ENETUNREACH, 0)]:
             self.assertEqual(set(verify(error, attempts)), set(probes))
         self.assertEqual(list(verify(errno.EPERM, 1, tcp=(errno.ETIMEDOUT, 2, 2)).values()).count('TRACE_DROP'), 4)
+        table = 'velum_dns_' + 'a2' * 16
+        self.assertEqual(set(verify(errno.EPERM, 1, tcp=(errno.ETIMEDOUT, 2, 2), table=table)), set(probes))
+        with self.assertRaises(AssertionError):
+            verify(errno.EPERM, 1, tcp=(errno.ETIMEDOUT, 2, 1), table=table)
+        with self.assertRaises(RuntimeError):
+            verify(errno.EPERM, 1, wire=1, table=table)
         for tcp in [(errno.ETIMEDOUT, 2, 1), (errno.ETIMEDOUT, 0, 0), (errno.ETIMEDOUT, 1, 0),
                     (errno.EPERM, 1, 0), (0, 2, 2), (errno.ECONNREFUSED, 2, 2)]:
             with self.subTest(tcp=tcp), self.assertRaises(AssertionError):
@@ -1132,7 +1177,7 @@ class ResolvedWireTest(unittest.TestCase):
             tables = [dict(table=dict(family='inet', name=n)) for n in ['other_vpn', *names]]
             vm.run.side_effect = [json.dumps(dict(nftables=tables)), 'foreign']
             if ok:
-                self.assertEqual(check(vm, connected), 'foreign')
+                self.assertEqual(check(vm, connected), ('foreign', name if connected else None))
             else:
                 with self.assertRaises(AssertionError):
                     check(vm, connected)
@@ -1178,15 +1223,26 @@ class ResolvedWireTest(unittest.TestCase):
         lab.connect.side_effect = connect
         vm.run.side_effect = run
         receipts = SimpleNamespace(read_text=lambda: '\n'.join(records))
-        for fault in ('disconnect', 'late', 'private-answer', 'private-receipt', 'missing', 'routes', 'foreign', None):
+        table = 'velum_dns_' + 'a2' * 16
+
+        def probe(*args):
+            self.assertTrue(active)
+            self.assertEqual(len(queries), 4)
+            return dict.fromkeys(resolved['PROBES'][:7 if fault == 'partial' else 8], 'EPERM')
+
+        def inventory(vm, connected):
+            return ('changed' if connected and fault == 'foreign' else 'original', table if connected else None)
+
+        for fault in ('partial', 'disconnect', 'late', 'private-answer', 'private-receipt', 'missing', 'routes', 'foreign', None):
             active, server = False, None
             counters = dict(stub_root=0, wire=0, tunnel=0)
             queries, records = [], []
             routes = Mock(side_effect=['original', 'changed']) if fault == 'routes' else Mock()
-            tables = Mock(side_effect=['original', 'changed']) if fault == 'foreign' else Mock()
+            tables, sockets = Mock(side_effect=inventory), Mock(side_effect=probe)
             with (self.subTest(fault=fault), redirect_stdout(io.StringIO()), patch('socket.socket') as create,
                   patch('socket.if_nameindex', return_value=[(1, 'lo'), (2, lab.UPLINK)]),
                   patch.dict(matrix.__globals__, check_links=Mock(), containment_tables=tables, foreign_routes=routes,
+                             verified_uid=lambda: 992, probe_sockets=sockets,
                              RECEIPTS=receipts, counts=lambda vm: counters.copy())):
                 sock = create.return_value.__enter__.return_value
                 sock.recv.side_effect = receive
@@ -1197,6 +1253,8 @@ class ResolvedWireTest(unittest.TestCase):
                     continue
                 proof = execute()
                 self.assertEqual(proof['mode'], 'dns-containment-matrix')
+                sockets.assert_called_once_with(vm, lab.UPLINK, 992, table)
+                self.assertEqual(proof['sessionBoundSockets'], 8)
                 self.assertEqual(proof['passed'], wrapper['SPLIT_MATRIX_SCENARIOS'])
                 self.assertEqual(proof['directDNS'], 0)
                 self.assertEqual(counters, dict(stub_root=48, wire=32, tunnel=8))

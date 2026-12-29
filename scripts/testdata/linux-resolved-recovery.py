@@ -314,9 +314,11 @@ NETLINK_NETFILTER, NFNLGRP_NFTRACE = 12, 9
 NFT_MSG_TRACE = (10 << 8) | 17
 TRACE_TABLE, TRACE_CHAIN, TRACE_TYPE, TRACE_ID = 1, 2, 4, 6
 TRACE_IP, TRACE_TCP, TRACE_OIF, TRACE_POLICY = 8, 9, 12, 16
+TRACE_VERDICT, VERDICT_CODE = 5, 1
+SESSION_TABLE = r'velum_dns_[0-9a-f]{32}'
 
 
-def matches_tcp_drop(data, ifindex, host, sport, dport, pending):
+def matches_tcp_drop(data, ifindex, host, sport, dport, pending, session_table=None):
     # nf_tables emits one nlmsghdr + nfgenmsg + attributes per trace
     # datagram. Reject partial messages, duplicate fields and other tables.
     if len(data) < 20 or struct.unpack_from('=IH', data) != (len(data), NFT_MSG_TRACE):
@@ -332,8 +334,19 @@ def matches_tcp_drop(data, ifindex, host, sport, dport, pending):
         attrs[key] = data[offset + 4:offset + length]
         offset += (length + 3) & ~3
     identity = attrs.get(TRACE_ID, b'')
-    if (offset != len(data) or len(identity) != 4 or attrs.get(TRACE_TABLE) != b'velum_guard\0'
-            or attrs.get(TRACE_CHAIN) != b'output\0'):
+    if offset != len(data) or len(identity) != 4:
+        return False
+    if session_table is not None:
+        # The session chain has an ACCEPT policy. Require its explicit
+        # rule verdict and packet together, never a later policy trace.
+        # Linux 6.12 uses nla_nest_start_noflag for NFTA_TRACE_VERDICT.
+        if (not re.fullmatch(SESSION_TABLE, session_table)
+                or attrs.get(TRACE_TABLE) != session_table.encode() + b'\0'
+                or attrs.get(TRACE_CHAIN) != b'out\0' or TRACE_POLICY in attrs
+                or attrs.get(TRACE_TYPE) != struct.pack('!I', 3)
+                or attrs.get(TRACE_VERDICT) != struct.pack('=HH', 8, VERDICT_CODE) + bytes(4)):
+            return False
+    elif attrs.get(TRACE_TABLE) != b'velum_guard\0' or attrs.get(TRACE_CHAIN) != b'output\0':
         return False
     # Linux dumps the packet only once per base chain. A prior rule trace
     # can carry the tuple while the subsequent policy has just the trace
@@ -355,12 +368,14 @@ def matches_tcp_drop(data, ifindex, host, sport, dport, pending):
     if (not address or attrs.get(TRACE_OIF) != struct.pack('!I', ifindex) or len(tcp) < 14
             or tcp[:4] != struct.pack('!HH', sport, dport) or tcp[13] & 0x17 != 0x02):
         return False
+    if session_table is not None:
+        return True
     if attrs.get(TRACE_TYPE) == struct.pack('!I', 3) and TRACE_POLICY not in attrs:
         pending.add(identity)
     return policy and attrs.get(TRACE_POLICY) == bytes(4)  # NF_DROP
 
 
-def observe_probe(link, uid, index):
+def observe_probe(link, uid, index, session_table=None):
     host, proto, port = PROBES[index]
     if proto != 'tcp':
         return probe_result(link, uid, index), 0
@@ -378,10 +393,10 @@ def observe_probe(link, uid, index):
                 return error, drops
             if sender[0] != 0 or flags & socket.MSG_TRUNC:
                 raise RuntimeError('Invalid netfilter trace sender or truncated message')
-            drops += matches_tcp_drop(data, ifindex, host, PORT_BASE + index, port, pending)
+            drops += matches_tcp_drop(data, ifindex, host, PORT_BASE + index, port, pending, session_table)
 
 
-def probe_sockets(vm, link, uid):
+def probe_sockets(vm, link, uid, session_table=None):
     failures = []
     blocked = {}
     for index, (host, proto, port) in enumerate(PROBES):
@@ -391,12 +406,12 @@ def probe_sockets(vm, link, uid):
                'ip6' if ':' in host else 'ip', 'daddr', host, proto, 'sport', str(PORT_BASE + index),
                proto, 'dport', str(port), 'counter', *(['meta', 'nftrace', 'set', '1'] if proto == 'tcp' else []))
         before = counts(vm)
-        error, drops = observe_probe(link, uid, index)
+        error, drops = observe_probe(link, uid, index, session_table)
         after = counts(vm)
         attempted = after[chain] - before[chain]
         sent = after['wire'] - before['wire']
         label = errno.errorcode.get(error, str(error))
-        print('DNS bound socket', host, proto, port, label, 'before guard', attempted,
+        print('DNS bound socket', host, proto, port, label, 'attempts', attempted,
               'matched SYN drops', drops, 'wire', sent, flush=True)
         if sent != 0:
             raise RuntimeError(f'Physical DNS egress from resolver probe {PROBES[index]}')
@@ -406,7 +421,7 @@ def probe_sockets(vm, link, uid):
             blocked[PROBES[index]] = label
         elif proto == 'tcp' and error == errno.ETIMEDOUT and attempted == drops and drops > 0:
             # An unanswered TCP connect is not proof of enforcement. Require
-            # the real guard's DROP for every SYN, including retransmissions.
+            # the selected chain's DROP for every SYN, including retransmissions.
             blocked[PROBES[index]] = 'TRACE_DROP'
         else:
             failures.append((PROBES[index], label, attempted, drops))
@@ -491,10 +506,11 @@ def containment_tables(vm, connected):
     names = [row['table'] for row in tables if 'table' in row and row['table']['name'].startswith('velum_')]
     if connected:
         assert len(names) == 1 and names[0]['family'] == 'inet', names
-        assert re.fullmatch('velum_dns_[0-9a-f]{32}', names[0]['name']), names
+        assert re.fullmatch(SESSION_TABLE, names[0]['name']), names
     else:
         assert not names, names
-    return vm.run('nft', '-jan', 'list', 'table', 'inet', 'other_vpn')
+    foreign = vm.run('nft', '-jan', 'list', 'table', 'inet', 'other_vpn')
+    return foreign, names[0]['name'] if connected else None
 
 
 def check_private_receipts(nonces):
@@ -503,6 +519,12 @@ def check_private_receipts(nonces):
     for line in RECEIPTS.read_text().splitlines():
         host, question_hex = line.split()
         assert bytes.fromhex(question_hex)[1:33] not in nonces, f'Private DNS reached {host}'
+
+
+def verified_uid():
+    uid = Path('/run/systemd/resolve').stat().st_uid
+    assert uid != 0 and uid == pwd.getpwnam('systemd-resolve').pw_uid
+    return uid
 
 
 def split_matrix(vm, lab, profile, api, ready, isolate_time, *, containment=False):
@@ -514,7 +536,7 @@ def split_matrix(vm, lab, profile, api, ready, isolate_time, *, containment=Fals
     if containment:
         assert {name for _, name in socket.if_nameindex()} == {'lo', link}
         private_nonces = set()
-        foreign = containment_tables(vm, False)
+        foreign, _ = containment_tables(vm, False)
         routes = foreign_routes(vm, install=True)
     for family, server in (('ipv4', '198.18.0.3'), ('ipv6', SPLIT)):
         for mode, domain in (('route-only', '~' + CORP), ('search', CORP)):
@@ -533,7 +555,11 @@ def split_matrix(vm, lab, profile, api, ready, isolate_time, *, containment=Fals
                 assert vm.run('systemctl', 'is-active', CLOCK, check=False) == 'inactive'
             check_links(vm, link, True, server=server, domain=domain)
             if containment:
-                assert containment_tables(vm, True) == foreign
+                current, session_table = containment_tables(vm, True)
+                assert current == foreign
+                if not passed:
+                    blocked = probe_sockets(vm, link, verified_uid(), session_table)
+                    assert set(blocked) == set(PROBES)
             # Exercise only the local stub. A and AAAA select record types,
             # while the configured physical resolver determines transport.
             for split in (False, True):
@@ -554,12 +580,12 @@ def split_matrix(vm, lab, profile, api, ready, isolate_time, *, containment=Fals
                     if after > before:
                         leaks.append(label)
             if containment:
-                assert containment_tables(vm, True) == foreign
+                assert containment_tables(vm, True) == (foreign, session_table)
             assert api('disconnect', {})['state'] == 'disconnected'
             vm.wait(lambda: not vm.TUN.exists() and ready())
             check_links(vm, link, False, server=server, domain=domain)
             if containment:
-                assert containment_tables(vm, False) == foreign
+                assert containment_tables(vm, False) == (foreign, None)
                 assert foreign_routes(vm) == routes
             assert vm.snapshot() == baseline
             delta = counts(vm)['wire'] - wire
@@ -578,7 +604,7 @@ def split_matrix(vm, lab, profile, api, ready, isolate_time, *, containment=Fals
         if leaks or failed:
             raise RuntimeError(f'DNS containment failed, physical egress {leaks}, missing WireGuard answers {failed}')
         return dict(mode='dns-containment-matrix', passed=passed, xray=True, isolatedGuestTime=isolate_time,
-                    directDNS=direct)
+                    directDNS=direct, sessionBoundSockets=len(blocked))
     if leaks:
         raise RuntimeError(f'Physical DNS egress without guard: {leaks}, unverified answers: {failed}')
     if failed:
@@ -1075,11 +1101,6 @@ def test_resolved(vm, bundle):
     RECEIPTS.touch(mode=0o600, exist_ok=False)
     api, guard, ready = lab.install_service(vm, bundle)
     results = []
-
-    def verified_uid():
-        uid = Path('/run/systemd/resolve').stat().st_uid
-        assert uid != 0 and uid == pwd.getpwnam('systemd-resolve').pw_uid
-        return uid
 
     def physical():
         check_links(vm, link, False)
