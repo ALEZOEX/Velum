@@ -80,7 +80,7 @@ String? skippedXrayMessage(
   return '$skipped Автопоиск доступен для списков из ссылок VLESS.';
 }
 
-/// Discovery requires complete alias groups. A label that disappeared or became ambiguous
+/// Discovery requires complete alias groups. A missing or ambiguous label
 /// cannot safely inherit a favourite, a local alias or the current selection.
 /// Canonical keys are transient and must never be logged or persisted.
 Map<String, Map<String, Profile>?> _aliases(Iterable<Profile> rows) {

@@ -2171,9 +2171,6 @@ class VelumClient extends ChangeNotifier {
     }
   }
 
-  // Both a second request and a change of format at the original URL can
-  // produce a larger feed that no longer contains the user's selected server.
-  // Run inside the write queue. Explicit review can approve such a change.
   bool _ambiguousSelection(
     Subscription current,
     Subscription next,
@@ -2191,6 +2188,8 @@ class VelumClient extends ChangeNotifier {
         );
   }
 
+  // A larger feed can still lose the selected server. Validate inside
+  // the write queue. Explicit review can approve such a change.
   void _checkFeedTransition(
     Subscription current,
     Subscription next,

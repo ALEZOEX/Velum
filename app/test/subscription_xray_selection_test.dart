@@ -78,7 +78,10 @@ void main() {
             _profile('New 2', 'b.invalid'),
             _profile('New 3', 'b.invalid'),
           ]);
-          await client.updateSubscription(source.id);
+          await expectLater(
+            client.updateSubscription(source.id),
+            throwsFormatException,
+          );
           expect(
             client.profiles[client.selected].providerUri,
             chosen.providerUri,
@@ -89,6 +92,14 @@ void main() {
             contains('сопоставить выбранный сервер'),
           );
           expect(client.settings['autoConnect'], isTrue);
+          final stale = await client.previewSubscription(
+            client.subscriptions.single,
+          );
+          await client.select(0);
+          await expectLater(stale.apply(), throwsFormatException);
+          expect(client.profiles, hasLength(3));
+          expect(client.settings['autoConnect'], isTrue);
+          await client.select(client.profiles.indexOf(chosen));
           final review = await client.previewSubscription(
             client.subscriptions.single,
           );
