@@ -13,6 +13,7 @@ import gzip
 import http.server
 import json
 import runpy
+import shlex
 import ssl
 import subprocess
 import tempfile
@@ -148,7 +149,7 @@ def submit_once():
     raise LAB['Failure']('No stable enabled provider import button')
 
 
-def submit_url(custom_agent=False, *, full_xray=False, first=FIRST, second_source=False):
+def submit_url(custom_agent=False, *, full_xray=False, first=FIRST, second_source=False, url=URL):
     # After the first import the selected profile replaces the empty-state CTA.
     context = (first, 'Подключить VPN') if second_source else ('Добавить сервер',)
     tap(ui('Добавить сервер или подписку', *context, unique=True, timeout=90))
@@ -157,8 +158,8 @@ def submit_url(custom_agent=False, *, full_xray=False, first=FIRST, second_sourc
     # Wait for the text input connection. Injecting keys immediately after a
     # tap can drop the leading character while the IME is attaching.
     require(X['control']().get('focused') == 'true', 'Import input has no focus')
-    source = URL + '2' if second_source else URL
-    shell(f'input text {source}')
+    source = url + '2' if second_source else url
+    shell(f'input text {shlex.quote(source)}')
     hide_keyboard()
     ui('HTTPS-подписка')
     x, y = LAB['control_center'](ui('Файл', unique=True))
@@ -177,19 +178,20 @@ def submit_url(custom_agent=False, *, full_xray=False, first=FIRST, second_sourc
 
 
 def import_url(custom_agent=False, *, full_xray=False, first=FIRST, review_rules=False,
-               second_source=False):
-    submit_url(custom_agent, full_xray=full_xray, first=first, second_source=second_source)
+               second_source=False, url=URL):
+    submit_url(custom_agent, full_xray=full_xray, first=first, second_source=second_source, url=url)
     if review_rules:
         ui('Правила подписки', 'Закрыть', timeout=60)
     else:
         ui(first, 'Подключить VPN', unique=True, timeout=60)
 
 
-def snapshot(selected, count, error='', *, agent=DEFAULT_AGENT, expected_format='xray'):
+def snapshot(selected, count, error='', *, agent=DEFAULT_AGENT, expected_format='xray',
+             url=URL, title=TITLE):
     state = X['check_store'](selected, count)
     sub, = state['subscriptions']
     rows = state['profiles']
-    require(sub['url'] == URL and sub['title'] == TITLE and sub['id']
+    require(sub['url'] == url and sub['title'] == title and sub['id']
             and all(row['subscriptionId'] == sub['id'] for row in rows),
             'Unexpected provider or subscription membership')
     require(sub.get('userAgent') == agent, 'Unexpected stored User-Agent')

@@ -13,7 +13,6 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
-from unittest.mock import patch
 from urllib.parse import urlsplit
 import zipfile
 
@@ -160,24 +159,23 @@ class SignedProvider(FULL['Provider']):
 def direct_import(short, full):
     # Only the disposable lab package installed by install_lab is reset.
     UPGRADE['guard'](installed=True)
-    require(shell('pm clear app.velum', timeout=45).strip() == 'Success', 'Lab reset failed')
+    require(shell('pm clear app.velum', timeout=45).strip() == b'Success', 'Lab reset failed')
     target = '/velum?sig=lab-fixture&expires=2000000000'
     source = HTTPS['URL'] + target[len('/velum'):]
     auto, *rows = json.loads(full[1])
     group = 'VelumLab | Авто'
     auto['remarks'] = group
     body = json.dumps([auto, *rows], ensure_ascii=False, indent=2).encode()
+    require(1024 ** 2 < len(body) < 8 * 1024 ** 2, 'Expected a large JSON response')
     # Reinstall the local CA after clearing the previous import.
     with HTTPS['local_provider'](HTTPS['DEFAULT_AGENT'], steps=[(200, body, None)]) as server:
         server.expected_path = target
         server.RequestHandlerClass = SignedProvider
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
-        # runpy returns a copy of the module namespace. Override the fixture
-        # constants where submit_url and snapshot actually resolve them.
-        with patch.dict(HTTPS['submit_url'].__globals__, URL=source, TITLE=urlsplit(source).hostname):
-            HTTPS['import_url']()
-            consumed(server)
-            profiles, sub = HTTPS['snapshot'](0, COUNT)
+        HTTPS['import_url'](url=source)
+        consumed(server)
+        profiles, sub = HTTPS['snapshot'](0, COUNT, url=source, title=urlsplit(source).hostname)
+        require(not sub.get('fullXray') and not sub.get('originalOnly'), 'Changed provider URL policy')
         verify_profiles(profiles, sub, short)
         require(sub.get('autoTitle') == group, 'Lost original leastPing name')
         tap(ui('Серверы', HTTPS['FIRST'], 'Подключить VPN', unique=True))
