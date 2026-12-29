@@ -140,8 +140,7 @@ def kill_cgroup():
     run('systemctl', 'kill', '--kill-whom=all', '--signal=SIGKILL', 'velum.service')
 
 
-def unpack_package(archive):
-    directory = Path('/opt/Velum QA')
+def unpack_package(archive, directory=Path('/opt/Velum QA')):
     directory.mkdir(mode=0o755)
     with tarfile.open(archive, 'r:gz') as package:
         for member in package:
@@ -352,8 +351,31 @@ def process_traffic(api, user):
     return proof
 
 
+def check_payload(bundle, user, token, saved):
+    for path, uid in [(token, user.pw_uid), (CONFIG / 'token', 0)]:
+        info = path.lstat()
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o600
+        assert path.read_bytes() == saved
+    manifest = json.loads((BASE / 'manifest.json').read_text())
+    assert manifest['gui_uid'] == user.pw_uid
+    assert POLICY.read_bytes() == (bundle / 'packaging/linux/app.velum.service.policy').read_bytes()
+    assert (BASE / 'linux_service_installer.py').read_bytes() == (bundle / 'scripts/linux_service_installer.py').read_bytes()
+    assert run('systemctl', 'is-enabled', UNIT.name) == 'enabled'
+    for name in ('velumd', 'sing-box', 'xray'):
+        installed = BASE / name
+        info = installed.lstat()
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o755
+        with (bundle / 'bin' / name).open('rb') as source, installed.open('rb') as target:
+            digest = hashlib.file_digest(source, 'sha256').hexdigest()
+            assert digest == manifest['files'][name] == hashlib.file_digest(target, 'sha256').hexdigest(), name
+    assert run('systemctl', 'show', '-p', 'FragmentPath', '--value', UNIT.name) == str(UNIT)
+    pid = int(run('systemctl', 'show', '-p', 'MainPID', '--value', UNIT.name))
+    assert pid > 1 and Path(f'/proc/{pid}/exe').samefile(BASE / 'velumd')
+    return manifest
+
+
 def test_gui_package(archive):
-    """Run the packaged service scripts only after matching the controller's exact request."""
+    """Exercise GUI controls and optionally a terminal upgrade from a pinned release."""
     bundle = unpack_package(archive)
     probe = bundle / 'gui-qa'
     assert not probe.exists()
@@ -362,7 +384,9 @@ def test_gui_package(archive):
     run('useradd', '--create-home', 'velumtest')
     user = pwd.getpwnam('velumtest')
     as_user = ['runuser', '-u', user.pw_name, '--']
-    run(*as_user, 'python3', bundle / 'scripts/init-client.py')
+    legacy_archive = BUNDLE / 'legacy.tar.gz'
+    legacy = unpack_package(legacy_archive, Path('/opt/Velum Legacy')) if legacy_archive.is_file() else None
+    run(*as_user, 'python3', (legacy or bundle) / 'scripts/init-client.py')
     original = Path(user.pw_dir) / '.config/velum/token'
     original_bytes = original.read_bytes()
     helper = BASE / 'velum-service-control'
@@ -421,6 +445,28 @@ def test_gui_package(archive):
     os.chown(bundle, user.pw_uid, user.pw_gid)
     command('install', refuse=True)
     os.chown(bundle, 0, 0)
+    evidence = {}
+    if legacy:
+        with legacy_archive.open('rb') as stream:
+            evidence['upgradeFromSha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        # The installed helper reinstalls its own payload. Run each release's
+        # installer from its own root-owned bundle, as in a terminal upgrade.
+        run(legacy / 'scripts/install-linux-service.sh', '--user', user.pw_name, '--token-file', original)
+        wait(lambda: ready(original))
+        old = check_payload(legacy, user, original, original_bytes)
+        check_owner_removed()
+        results.append('legacy-install')
+        run(*as_user, 'python3', bundle / 'scripts/init-client.py')
+        run(bundle / 'scripts/install-linux-service.sh', '--user', user.pw_name, '--token-file', original)
+        wait(lambda: ready(original))
+        new = check_payload(bundle, user, original, original_bytes)
+        assert old['files']['velumd'] != new['files']['velumd']
+        assert new['gui_gid'] == user.pw_gid
+        assert f'Environment=VELUM_OWNER_UID={user.pw_uid}\n' in UNIT.read_text()
+        check_owner_socket()
+        results.append('bundle-upgrade')
+        command('uninstall')
+        check_owner_removed()
     command('install', bootstrap=True)
     check_owner_socket()
     for action in ('status', 'stop', 'start', 'restart'):
@@ -438,7 +484,7 @@ def test_gui_package(archive):
     command('uninstall', token)
     check_owner_removed()
     return {'mode': 'gui-package', 'passed': results, 'xray': True, 'pkexec': 'mocked',
-            'processRouting': proof}
+            'processRouting': proof, **evidence}
 
 
 def test():

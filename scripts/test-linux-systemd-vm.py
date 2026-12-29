@@ -102,6 +102,7 @@ GUI_SCENARIOS = [
     'installed-start', 'installed-restart', 'installed-install', 'refused-untrusted-start',
     'installed-uninstall',
 ]
+UPGRADE_SCENARIOS = ['legacy-install', 'bundle-upgrade', 'installed-uninstall']
 POLKIT_SCENARIOS = [
     'bootstrap-pkexec',
     'installed-restart-denied-without-agent',
@@ -214,7 +215,12 @@ def read_guard_boot(log):
     return dict(success=True, mode='guard-reboot', xray=True, passed=GUARD_BOOT_PHASES, boots=boots)
 
 
-def read_result(log, mode, xray, isolate_time=False):
+def archive_digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def read_result(log, mode, xray, isolate_time=False, upgrade_sha256=None):
     lines = log.read_text(errors='replace').splitlines()
     results = [line for line in lines if line.startswith('VELUM_SYSTEMD_RESULT:')]
     exits = [line for line in lines if line.startswith('GUEST_EXIT:')]
@@ -236,7 +242,9 @@ def read_result(log, mode, xray, isolate_time=False):
             or mode in ('gui-package', 'tun-recovery') and (
                 result.get('processRouting') != PROCESS_ROUTING or lines.index(results[0]) > lines.index(exits[0]))
             or mode == 'gui-package' and (
-                result.get('passed') != GUI_SCENARIOS or result.get('pkexec') != 'mocked')
+                result.get('passed') != (GUI_SCENARIOS[:1] + UPGRADE_SCENARIOS + GUI_SCENARIOS[1:]
+                                         if upgrade_sha256 else GUI_SCENARIOS)
+                or result.get('upgradeFromSha256') != upgrade_sha256 or result.get('pkexec') != 'mocked')
             or mode == 'polkit-update' and (
                 set(result) != {'success', 'mode', 'xray', 'passed', 'controller', 'agent', 'action', 'pkexec',
                                 'deniedExit', 'invalidTokenStatus', 'interruptExit', 'oldTokenStatus'}
@@ -263,6 +271,8 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--core', type=Path, help='Statically built pinned FD core for TUN recovery')
     mode.add_argument('--gui-package', type=Path, help='Test the GUI controller with a trusted Linux tar.gz and mocked pkexec')
+    parser.add_argument('--upgrade-from', type=Path, help='Trusted preview.1 Linux tar.gz for --gui-package')
+    parser.add_argument('--upgrade-from-sha256', help='Required trusted SHA-256 of --upgrade-from')
     mode.add_argument('--polkit-package', type=Path,
                       help='Test the GUI controller with real text authentication, a trusted archive and --polkit-debs')
     parser.add_argument('--polkit-update', action='store_true',
@@ -294,6 +304,10 @@ def main():
     if os.geteuid() == 0:
         parser.error('Run as an ordinary user without sudo')
 
+    if args.upgrade_from or args.upgrade_from_sha256 is not None:
+        if not (args.gui_package and args.upgrade_from and args.upgrade_from.is_file()
+                and re.fullmatch('[0-9a-f]{64}', args.upgrade_from_sha256 or '')):
+            parser.error('Use --gui-package with a regular --upgrade-from file and --upgrade-from-sha256 (64 lowercase hex digits)')
     if args.core and not args.daemon:
         parser.error('--core requires --daemon')
     if not args.core and (args.daemon or args.xray):
@@ -331,6 +345,8 @@ def main():
         'packaging/linux/velum-service-control': ROOT / 'packaging/linux/velum-service-control',
         'packaging/linux/app.velum.service.policy': ROOT / 'packaging/linux/app.velum.service.policy',
     }
+    if args.upgrade_from:
+        bundle['legacy.tar.gz'] = args.upgrade_from
     if args.xray:
         bundle['bin/xray'] = args.xray
     fixture = ROOT / 'scripts/testdata/linux-systemd-recovery.py'
@@ -362,6 +378,13 @@ def main():
             dest = seed / 'bundle' / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(source.resolve(strict=True), dest)
+        if args.upgrade_from:
+            # Verify the exact bytes destined for the read-only ISO.
+            digest = archive_digest(seed / 'bundle/legacy.tar.gz')
+            if digest != args.upgrade_from_sha256:
+                parser.error('Source archive SHA-256 mismatch')
+            if digest == archive_digest(seed / 'bundle/velum-linux-x64.tar.gz'):
+                parser.error('Upgrade requires distinct archives')
         if args.guard_package:
             stage_debs(args.nft_debs, seed / 'nft-debs', NFT_DEBS)
             shutil.copyfile(guard_fixture, seed / 'guard-qa.py')
@@ -415,7 +438,7 @@ runcmd:
             # The NIC-less image waits for networking before cloud-init. The
             # resolver scenario then deliberately waits out negative lookups
             # across a peer outage, carrier loss and service restart.
-            timeout = 480 if args.resolved_debs or args.guard_reboot else 240
+            timeout = 480 if args.resolved_debs or args.guard_reboot or args.upgrade_from else 240
             subprocess.run([
                 'qemu-system-x86_64', '-accel', 'kvm', '-cpu', 'host', '-m', '1024', '-smp', '2',
                 '-display', 'none', '-serial', 'stdio', '-monitor', 'none', '-nic', 'none',
@@ -438,7 +461,8 @@ runcmd:
             expected = 'network-manager-dhcp' if args.network_manager_dhcp else 'network-manager'
             if args.network_manager_failover:
                 expected = 'network-manager-failover'
-    result = read_result(args.log, expected, bool(package or args.xray), args.isolate_guest_time)
+    result = read_result(args.log, expected, bool(package or args.xray), args.isolate_guest_time,
+                         args.upgrade_from_sha256)
     print(json.dumps(result, indent=2))
 
 

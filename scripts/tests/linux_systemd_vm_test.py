@@ -32,6 +32,51 @@ class RecoveryVMTest(unittest.TestCase):
         self.read = wrapper['read_result']
         self.stage = partial(wrapper['stage_debs'], pins=wrapper['NFT_DEBS'])
 
+    def test_upgrade_requires_pinned_distinct_archives_before_build(self):
+        image, old, new = (self.root / name for name in ('image', 'old', 'new'))
+        for path in (image, old, new):
+            path.write_bytes(path.name.encode())
+        digest = hashlib.sha256(b'old').hexdigest()
+        base = ['wrapper', '--image', str(image), '--gui-package', str(new), '--log', str(self.log)]
+        source = ['--upgrade-from', str(old)]
+        pin = ['--upgrade-from-sha256', digest]
+        for extra in (source, pin, source + pin[:1] + ['bad'], source + pin[:1] + ['0' * 64],
+                      source + pin + ['--log', str(old)], source + pin + ['--gui-package', str(old)]):
+            with (self.subTest(extra=extra), patch('sys.argv', base + extra), patch('os.geteuid', return_value=1000),
+                  patch('subprocess.run') as execute, redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                wrapper['main']()
+            execute.assert_not_called()
+            self.assertEqual(old.read_bytes(), b'old')
+
+        def inspect_seed(args, **kwargs):
+            if args[0] == 'genisoimage':
+                seed = Path(args[-1]) / 'bundle'
+                self.assertEqual((seed / 'legacy.tar.gz').read_bytes(), b'old')
+                self.assertEqual((seed / 'velum-linux-x64.tar.gz').read_bytes(), b'new')
+                raise StopIteration
+            self.assertEqual(args[0], 'dart')
+
+        with (patch('sys.argv', base + source + pin), patch('os.geteuid', return_value=1000),
+              patch('subprocess.run', side_effect=inspect_seed), self.assertRaises(StopIteration)):
+            wrapper['main']()
+
+    def test_upgrade_requires_legacy_and_new_receipts_and_correct_archive(self):
+        digest = 'a' * 64
+        clean = wrapper['GUI_SCENARIOS']
+        full = [clean[0], 'legacy-install', 'bundle-upgrade', 'installed-uninstall', *clean[1:]]
+        proof = dict(success=True, mode='gui-package', xray=True, pkexec='mocked',
+                     processRouting=wrapper['PROCESS_ROUTING'])
+        for steps, sha in [(clean, digest), (full, 'b' * 64), (full, digest), (full[:-1], digest)]:
+            proof.update(passed=steps, upgradeFromSha256=sha)
+            self.log.write_text('VELUM_SYSTEMD_RESULT:' + json.dumps(proof) + '\nGUEST_EXIT:0\n')
+            if steps == full and sha == digest:
+                self.assertEqual(self.read(self.log, 'gui-package', True, upgrade_sha256=digest), proof)
+            else:
+                with self.assertRaises(SystemExit):
+                    self.read(self.log, 'gui-package', True, upgrade_sha256=digest)
+            with self.assertRaises(SystemExit):
+                self.read(self.log, 'gui-package', True)
+
     def test_process_routing_requires_every_receipt_and_source(self):
         receipts = wrapper['PROCESS_ROUTING']
         self.assertEqual(len(set(receipts)), 40)
