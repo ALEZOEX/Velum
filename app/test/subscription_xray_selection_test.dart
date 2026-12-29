@@ -63,11 +63,43 @@ void main() {
             _profile('Selected', 'b.invalid', defaults: true),
           ]);
           await client.updateSubscription(source.id);
+          expect(client.profiles, hasLength(3));
           final chosen = client.profiles[client.selected];
           expect(chosen.server, 'b.invalid');
           expect(chosen.name, 'Selected');
           expect(chosen.favorite, isTrue);
+          expect(client.profiles.where((p) => p.favorite).single, same(chosen));
           expect(client.settings['autoConnect'], isTrue);
+          // Neither spelling now names the selected row. A larger response
+          // must not redirect autoconnect to the first, unrelated endpoint.
+          response = jsonEncode([
+            a,
+            _profile('New 1', 'b.invalid'),
+            _profile('New 2', 'b.invalid'),
+            _profile('New 3', 'b.invalid'),
+          ]);
+          await client.updateSubscription(source.id);
+          expect(
+            client.profiles[client.selected].providerUri,
+            chosen.providerUri,
+          );
+          expect(client.profiles, hasLength(3));
+          expect(
+            client.subscriptions.single.error,
+            contains('сопоставить выбранный сервер'),
+          );
+          expect(client.settings['autoConnect'], isTrue);
+          final review = await client.previewSubscription(
+            client.subscriptions.single,
+          );
+          expect(
+            review.removalNotice,
+            contains('Автоподключение при запуске отключится'),
+          );
+          await review.apply();
+          expect(client.profiles, hasLength(4));
+          expect(client.profiles.where((p) => p.favorite), isEmpty);
+          expect(client.settings['autoConnect'], isFalse);
         }, createHttpClient: (_) => SubscriptionHttp(response));
       },
     );

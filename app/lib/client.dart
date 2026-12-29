@@ -1574,7 +1574,7 @@ class VelumClient extends ChangeNotifier {
           }
           final saved = index < 0 ? subscriptions.last : subscriptions[index];
           _discovery[saved] = fetched.discoveryMessage;
-          _replaceSubscriptionProfiles(id, fetched.profiles);
+          _replaceSubscriptionProfiles(id, fetched.profiles, existing);
         },
         validate: () {
           index = subscriptions.indexWhere((s) => s.id == id);
@@ -1904,7 +1904,11 @@ class VelumClient extends ChangeNotifier {
         'Выберите сервер и включите автоподключение снова в настройках.';
   }
 
-  void _replaceSubscriptionProfiles(String id, List<Profile> replacements) {
+  void _replaceSubscriptionProfiles(
+    String id,
+    List<Profile> replacements,
+    Subscription? previousSource,
+  ) {
     final selection = profiles.elementAtOrNull(selected);
     var chosen = selection?.id;
     final previous = <String, Profile>{
@@ -1958,6 +1962,7 @@ class VelumClient extends ChangeNotifier {
       final matched = matchingVlessRows(
         profiles.where((p) => p.subscriptionId == id),
         replacements,
+        allowNewAliases: xray && previousSource?.importFormat?.isXray == true,
       );
       for (final entry in matched.entries) {
         if (!previous.containsKey(entry.key) &&
@@ -2169,6 +2174,23 @@ class VelumClient extends ChangeNotifier {
   // Both a second request and a change of format at the original URL can
   // produce a larger feed that no longer contains the user's selected server.
   // Run inside the write queue. Explicit review can approve such a change.
+  bool _ambiguousSelection(
+    Subscription current,
+    Subscription next,
+    List<Profile> incoming,
+  ) {
+    final row = profiles.elementAtOrNull(selected);
+    return row != null &&
+        row.subscriptionId == current.id &&
+        current.importFormat?.isXray == true &&
+        next.importFormat?.isXray == true &&
+        ambiguousXraySelection(
+          row,
+          profiles.where((p) => p.subscriptionId == current.id),
+          incoming,
+        );
+  }
+
   void _checkFeedTransition(
     Subscription current,
     Subscription next,
@@ -2177,6 +2199,9 @@ class VelumClient extends ChangeNotifier {
   }) {
     if (_losesAuto(current, next, incoming)) {
       throw const FormatException(missingProviderAutoMessage);
+    }
+    if (_ambiguousSelection(current, next, incoming)) {
+      throw const FormatException(ambiguousSelectionMessage);
     }
     final changingFormat = (current.importFormat?.isXray == true) !=
         (next.importFormat?.isXray == true);
@@ -2347,9 +2372,18 @@ class VelumClient extends ChangeNotifier {
       // Favourites and local names are merged separately during replacement.
       final counts = result.counts!;
       final age = Stopwatch()..start();
-      String notice() => replacement || result.profiles.isEmpty
-          ? autoConnectRemovalNotice(id)
-          : '';
+      bool selectionLost() => !replacement &&
+          _ambiguousSelection(source, result.subscription, result.profiles);
+      String notice() {
+        if (selectionLost()) {
+          return '\n\nНе удалось сопоставить выбранный сервер. '
+              'После замены выберите сервер заново.'
+              '${autoConnectRemovalNotice(id)}';
+        }
+        return replacement || result.profiles.isEmpty
+            ? autoConnectRemovalNotice(id)
+            : '';
+      }
       final removalNotice = notice();
       return SubscriptionReview(
         removalNotice: removalNotice,
@@ -2378,7 +2412,10 @@ class VelumClient extends ChangeNotifier {
                 profiles.insertAll(start, result.profiles);
                 _keepSelection(chosen, fallback: start);
               } else {
-                _replaceSubscriptionProfiles(id, result.profiles);
+                if (selectionLost() && settings['autoConnect'] == true) {
+                  settings = {...settings, 'autoConnect': false};
+                }
+                _replaceSubscriptionProfiles(id, result.profiles, source);
               }
             },
             changesSourcePolicy: () =>
@@ -2492,7 +2529,7 @@ class VelumClient extends ChangeNotifier {
           }
           subscriptions[index] = _keepSettings(fetched.subscription, current);
           _discovery[subscriptions[index]] = fetched.discoveryMessage;
-          _replaceSubscriptionProfiles(id, fetched.profiles);
+          _replaceSubscriptionProfiles(id, fetched.profiles, current);
         },
         validate: () {
           index = currentIndex();

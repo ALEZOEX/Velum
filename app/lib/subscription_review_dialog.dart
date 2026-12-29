@@ -496,6 +496,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                     child: Text(_counters(review)),
                   ),
                   if (review.routingNotice case final notice?) Text(notice),
+                  if (!review.shrinks && review.removalNotice.isNotEmpty)
+                    Text(review.removalNotice.trim()),
                   if (review.removesAuto)
                     const Text(providerAutoRemovalWarning),
                   if (review.autoGroups > 0 && !review.removesAuto)
