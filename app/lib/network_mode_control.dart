@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'arena_style.dart';
 import 'client.dart';
+import 'linux_install_hint.dart';
 
 /// Selects the configured network mode and explains its actual system effect.
 class NetworkModeControl extends StatelessWidget {
@@ -441,11 +442,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
         if (mounted) {
           setState(() {
             _loading = false;
-            _error =
-                'В целях безопасности Linux запрещает повышение привилегий для файлов из пользовательского каталога.\n\n'
-                'Выполните первоначальную установку в доверенный каталог /usr/local/lib/velum:\n'
-                'sudo ./scripts/install-linux-service.sh\n\n'
-                'После этого управление службой будет доступно прямо из интерфейса.';
+            _error = 'Для первой установки используйте команду из этого окна.';
           });
         }
       } else {
@@ -565,32 +562,6 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
                         height: 1.4,
                       ),
                     ),
-                    if (_error!.contains('sudo ./scripts/install-linux-service.sh'))
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            await Clipboard.setData(
-                              const ClipboardData(
-                                text: 'sudo ./scripts/install-linux-service.sh',
-                              ),
-                            );
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Команда скопирована в буфер.'),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(Icons.copy, size: 14),
-                          label: const Text('Скопировать команду'),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 32),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                          ),
-                        ),
-                      ),
                   ],
                 ),
               ),
@@ -677,12 +648,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
       'Попробуйте перезапустить службу.',
       style: TextStyle(fontSize: 12, height: 1.4),
     ),
-    LinuxServiceState.notInstalled => const Text(
-      'Для создания виртуального интерфейса velum0 (TUN) и перенаправления системного трафика '
-      'требуется системная служба Velum с правами CAP_NET_ADMIN.\n\n'
-      'Локальный прокси-режим (SOCKS5/HTTP на порту 2080) остаётся доступным и без службы.',
-      style: TextStyle(fontSize: 12, height: 1.4),
-    ),
+    LinuxServiceState.notInstalled => _installInstructions(),
     LinuxServiceState.checkError => const Text(
       'Не удалось получить статус от systemd. Проверьте, что systemd работает '
       'в качестве системы инициализации ОС.',
@@ -690,6 +656,30 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     ),
     null => const SizedBox.shrink(),
   };
+
+  late final _installCommand = linuxInstallCommand(Platform.resolvedExecutable);
+
+  Widget _installInstructions() {
+    final location = _installCommand.startsWith('(')
+        ? 'Откройте терминал'
+        : 'Откройте терминал в распакованной папке bundle или в корне исходников';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Для игр через TUN нужна служба Velum. Без неё локальный прокси '
+          'работает только для приложений, настроенных на него.\n\n'
+          'Используйте только проверенный комплект Velum. $location, '
+          'вставьте команду и подтвердите установку паролем sudo.',
+        ),
+        const SizedBox(height: 8),
+        SelectableText(_installCommand, style: const TextStyle(fontSize: 12)),
+        const SizedBox(height: 8),
+        const Text('После установки нажмите «Проверить службу», выберите TUN '
+            'и подключите профиль.'),
+      ],
+    );
+  }
 
   List<Widget> _buildActions() {
     if (_linuxState == null) {
@@ -762,25 +752,27 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
 
       case LinuxServiceState.notInstalled:
         actions.add(
-          FilledButton.icon(
+          TextButton(
+            onPressed: _loading ? null : _checkLinux,
+            child: const Text('Проверить службу'),
+          ),
+        );
+        // Keep the existing Polkit path for trusted installations.
+        actions.add(
+          TextButton(
             onPressed: _loading
                 ? null
                 : () => _runAction(
                       () => client.installLinuxService(),
                       'Служба Velum установлена и запущена.',
                     ),
-            icon: const Icon(Icons.download, size: 16),
-            label: const Text('Установить службу'),
+            child: const Text('Установить через Polkit'),
           ),
         );
         actions.add(
-          TextButton.icon(
+          FilledButton.icon(
             onPressed: () async {
-              await Clipboard.setData(
-                const ClipboardData(
-                  text: 'sudo ./scripts/install-linux-service.sh',
-                ),
-              );
+              await Clipboard.setData(ClipboardData(text: _installCommand));
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text('Команда скопирована.')),
