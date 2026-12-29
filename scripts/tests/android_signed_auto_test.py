@@ -60,6 +60,11 @@ class SignedAutoTest(unittest.TestCase):
                                      reveal=e.reveal, shell=e.shell, tap=e.tap, ui=e.ui))
         self.enterContext(patch.dict(lab.SUB, pick_file=e.pick, app_screens=e.screens))
         self.enterContext(patch.dict(lab.PREP, guard=e.guard, system_ui=e.system, confirm=e.confirm))
+        e.warm.return_value = nullcontext()
+        e.greeting.return_value = b'\x05\x00\nNC=0'
+        self.enterContext(patch.dict(lab.PREP, prepare_uplinks=e.prepare))
+        self.enterContext(patch.dict(lab.PREP['LOCK'], direct_tcp=e.greeting))
+        self.enterContext(patch.dict(lab.VPN.PEER, route_peer=e.warm))
         self.enterContext(patch.dict(lab.SIGNED, candidate=e.candidate))
         self.enterContext(patch.dict(lab.UPGRADE, guard=e.installed, install=e.install, launch=e.launch))
         self.enterContext(patch.dict(lab.LAB, tunnels=e.tunnels, uplinks=e.uplinks, active=e.active,
@@ -113,11 +118,34 @@ class SignedAutoTest(unittest.TestCase):
         e.peer.assert_not_called()
         e.install.assert_not_called()
 
+    def test_empty_guest_must_receive_a_greeting_before_install(self):
+        for result in (b'', b'\x05\x00\nNC=1', b'nc: connect: No route to host\nNC=1', b'\nNC=0'):
+            self.e.greeting.return_value = result
+            with self.subTest(result=result), self.assertRaisesRegex(Failure, 'guest SOCKS greeting'):
+                lab.run(self.args)
+        self.e.install.assert_not_called()
+        self.e.listener.assert_not_called()
+        self.e.peer.assert_not_called()
+
+    def test_hosted_preflight_cannot_change_or_skip_guest_guard(self):
+        self.args.hosted = True
+        self.e.prepare.side_effect = Failure('no path')
+        with self.assertRaisesRegex(Failure, 'no path'):
+            lab.run(self.args)
+        self.e.prepare.assert_called_once_with(disposable_local=False)
+        self.e.guard.assert_called_once_with(disposable_local=False)
+        self.e.install.assert_not_called()
+
     def test_real_row_and_tcp_taps_restart_then_traffic(self):
         lab.run(self.args)
         e = self.e
         e.guard.assert_called_once_with(disposable_local=True)
         e.candidate.assert_called_once_with(self.args)
+        e.prepare.assert_called_once_with(disposable_local=True)
+        e.greeting.assert_called_once_with()
+        actions = [item[0] for item in e.mock_calls
+                   if item[0] in ('guard', 'candidate', 'warm', 'prepare', 'greeting', 'listener', 'install')]
+        self.assertEqual(actions, ['guard', 'candidate', 'warm', 'prepare', 'greeting', 'listener', 'install'])
         e.listener.assert_called_once_with(('127.0.0.1', 19081))
         e.peer.assert_called_once_with(('127.0.0.1', 19080), lab.APPS['SCOPE']['Observer'])
         e.install.assert_called_once_with(self.args.apk, 19009, replace=False)

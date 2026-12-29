@@ -173,6 +173,14 @@ def run(args):
     PREP['guard'](disposable_local=not args.hosted)
     apk, code = SIGNED['candidate'](args)
     require(peer.isolated(), 'Expected private loopback')
+    # AOSP can report a Wi-Fi association without any usable default route.
+    # Prove reachability while the guest is still empty. This temporary peer
+    # is gone before either observed accept queue is opened.
+    with VPN.PEER['route_peer']():
+        PREP['prepare_uplinks'](disposable_local=not args.hosted)
+        require(PREP['LOCK']['direct_tcp']() == b'\x05\x00\nNC=0',
+                'Missing guest SOCKS greeting before Auto')
+    print('PASS isolated TCP path before installing Velum', flush=True)
     # Leave both accept queues observable until the explicit VPN phase.
     with socket.create_server((peer.HOST, OTHER_PORT)) as outside, \
             peer.Server(peer.SOCKS, APPS['SCOPE']['Observer']) as server:
