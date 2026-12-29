@@ -37,7 +37,8 @@ class LinuxDesktopSubscriptionTest(unittest.TestCase):
         digests = [hashlib.sha256(row['uri'].partition('#')[0].encode()).hexdigest()
                    for row in profiles]
         self.sub = dict(id='lab', title='VelumLab', url=URL, importFormat='xray', fullXray=True,
-                        autoTransports=digests, suggestedRouting=LAB['PROVIDER']['expected_policy']('epicgames'))
+                        autoTransports=digests, autoTitle='VelumLab | Авто',
+                        suggestedRouting=LAB['PROVIDER']['expected_policy']('epicgames'))
         self.state = dict(version=2, selected=0, profiles=profiles, subscriptions=[self.sub],
                           settings=dict(routeMode='global', routeProfile='Основной', rules=[],
                                         routeProfiles=[], dns='https://1.1.1.1/dns-query', directDns='local'))
@@ -62,6 +63,7 @@ class LinuxDesktopSubscriptionTest(unittest.TestCase):
             (self.sub, 'fullXray', False),
             (self.state, 'subscriptions', [self.sub, self.sub]),
             (self.sub, 'autoTransports', self.sub['autoTransports'][:-1]),
+            (self.sub, 'autoTitle', 'Other'),
             (self.sub['suggestedRouting'], 'rules', self.sub['suggestedRouting']['rules'][1:]),
             (self.state['profiles'][0], 'subscriptionId', 'other'),
             (self.state['profiles'][185], 'uri',

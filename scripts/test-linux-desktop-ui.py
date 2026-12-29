@@ -780,6 +780,9 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False):
             see('North001')
         with window(desktop, GLib, binary, diagnostic) as (app, refresh, see, press):
             see('North001')
+            see(lab['LAB']['GROUP'])
+            see('Проверить и выбрать')
+            print('Observed named provider Auto and its selection control on Home', flush=True)
             require(matches(config, url, approved=True) and lab['inventory'](True)
                     and lab['idle'](), 'unexpected state after restart')
             print('Verified RU, Epic Games, explicit approval and GUI restart, VPN off', flush=True)

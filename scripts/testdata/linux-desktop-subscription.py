@@ -8,10 +8,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 PROVIDER = runpy.run_path(str(Path(__file__).parents[1] / 'test-android-provider-routing.py'))
 POLICY = PROVIDER['expected_policy']('epicgames')
+GROUP = 'VelumLab | Авто'
 
 
 def responses():
-    return PROVIDER['responses']('epicgames')
+    short, (status, data, header) = PROVIDER['responses']('epicgames')
+    rows = json.loads(data)
+    rows[0]['remarks'] = GROUP
+    return short, (status, json.dumps(rows, ensure_ascii=False, indent=2).encode(), header)
 
 
 def _expected():
@@ -57,6 +61,7 @@ def matches(path, url, *, approved=False, links=LINKS):
             and sub['suggestedRouting'] == POLICY
             and (sub.get('approvedRouting') == POLICY if approved else 'approvedRouting' not in sub)
             and isinstance(members, list) and len(members) == len(links)
+            and sub.get('autoTitle') == GROUP
             and set(members) == expected
             and isinstance(rows, list) and len(rows) == len(links)
             and all(row['subscriptionId'] == sub['id'] and row['uri'] == link
