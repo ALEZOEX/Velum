@@ -117,6 +117,11 @@ void main() {
       expect(t.getSize(row).height, greaterThanOrEqualTo(48));
       // The selected connection moves above the feed on narrow screens.
       // Compare with the first independent server inside the expanded group.
+      await t.ensureVisible(row);
+      await t.pumpAndSettle();
+      final scroll = Scrollable.of(t.element(row)).position;
+      final rowY = t.getTopLeft(row).dy + scroll.pixels;
+      final rowScroll = scroll.pixels;
       final first = find.byKey(ObjectKey(client.profiles[1]));
       await t.dragUntilVisible(
         first,
@@ -124,10 +129,9 @@ void main() {
         const Offset(0, -180),
       );
       await t.pumpAndSettle();
-      expect(
-        t.getTopLeft(row).dy,
-        lessThan(t.getTopLeft(first).dy),
-      );
+      expect(rowY, lessThan(t.getTopLeft(first).dy + scroll.pixels));
+      scroll.jumpTo(rowScroll);
+      await t.pumpAndSettle();
       await tap(t, row);
       expect(
         find.text('Серверов в группе Auto провайдера · 2'),
