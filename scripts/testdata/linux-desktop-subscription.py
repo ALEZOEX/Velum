@@ -71,15 +71,16 @@ SETTINGS = dict(routeMode='global', routeProfile='Основной', rules=[], r
                 dns='https://1.1.1.1/dns-query', directDns='local')
 
 
-def matches(path, url, *, approved=False, links=LINKS):
+def matches(path, url, *, approved=False, links=LINKS, auto_probe=False):
     """Check a fresh lab store, including the per-provider approval boundary."""
     try:
         state = json.loads(path.read_bytes())
         sub, = state['subscriptions']
         rows = state['profiles']
         members = sub['autoTransports']
-        expected = DIGESTS if links is LINKS else {
-            hashlib.sha256(link.partition('#')[0].encode()).hexdigest() for link in links}
+        candidates = links[:-1] if auto_probe else links
+        expected = DIGESTS if candidates is LINKS else {
+            hashlib.sha256(link.partition('#')[0].encode()).hexdigest() for link in candidates}
         settings = state['settings']
         return (
             isinstance(sub['id'], str) and bool(sub['id'])
@@ -89,7 +90,7 @@ def matches(path, url, *, approved=False, links=LINKS):
             and sub['importFormat'] == 'xray' and not sub.get('unsupportedRouting')
             and sub['suggestedRouting'] == POLICY
             and (sub.get('approvedRouting') == POLICY if approved else 'approvedRouting' not in sub)
-            and isinstance(members, list) and len(members) == len(links)
+            and isinstance(members, list) and len(members) == len(candidates)
             and sub.get('autoTitle') == GROUP
             and set(members) == expected
             and isinstance(rows, list) and len(rows) == len(links)
