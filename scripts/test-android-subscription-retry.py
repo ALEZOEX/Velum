@@ -50,7 +50,7 @@ def submitted_field(nodes, labels):
     return None
 
 
-def screen(target, *context, absent=(), timeout=30, submitting=False):
+def screen(target, *context, absent=(), timeout=30, submitting=False, trace_preview=False):
     observed = set()
     details = set()
     start = time.monotonic()
@@ -74,6 +74,11 @@ def screen(target, *context, absent=(), timeout=30, submitting=False):
                     kind = attr if attr in ('text', 'hint', 'content-desc') else 'other'
                     raise LAB['Failure'](
                         f'Private fixture data exposed in Android UI ({stage}, {kind}, {category})')
+        if trace_preview:
+            frames += 1
+            probes = ('Проверить ответ', 'Полный список Xray', 'Проверить', 'Проверяем…',
+                      *SUMMARY, 'Сохранить', COMPARE, REASON)
+            details.add(''.join('1' if label in labels else '0' for label in probes))
         if target == RETRY:
             frames += 1
             if frames == 1:
@@ -101,6 +106,10 @@ def screen(target, *context, absent=(), timeout=30, submitting=False):
               + (','.join(sorted(details)) or 'no frames'), flush=True)
         raise LAB['Failure']('Missing retry notice (action/reason/count/selected/power): '
                              + (','.join(sorted(observed)) or 'no frames'))
+    if trace_preview:
+        print(f'Readable preview frames: {frames}. '
+              'Exact(title/full/check/busy/count/import/SNI/transports/format/save/compare/503): '
+              + (','.join(sorted(details)) or 'no frames'), flush=True)
     raise LAB['Failure']('Missing retry control or context for ' + target)
 
 
@@ -160,7 +169,14 @@ def exercise(server, short, full, *, after_notice=False):
     # With one pending step AutomaticProvider accepts only /velum?format=xray.
     server.steps.append(full)
     tap(check)
-    reveal(screen(*SUMMARY, timeout=60))
+    try:
+        summary = screen(*SUMMARY, timeout=60, trace_preview=after_notice)
+    except LAB['Failure']:
+        if after_notice:
+            print(f'Preview fixture pending={len(server.steps)} '
+                  f'unexpected={int(bool(server.unexpected))}', flush=True)
+        raise
+    reveal(summary)
     save = screen('Сохранить')
     consumed(server)
     require(compact(short) == before, 'Preview modified the four saved servers')

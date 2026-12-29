@@ -176,8 +176,10 @@ class RetryTests(unittest.TestCase):
                [node('Проверить ответ')]] if after_notice else []),
             [node('Полный список Xray')],
             [node('Проверить')],
-            [node('Ранее — 4 · Получено — 193\nК импорту — 193 · Дубликаты — 0\n'
-                  'С SNI — 193\nTCP — 97 · XHTTP — 96\nФормат — JSON Xray')],
+            *([[node('Проверить'), node('private-marker')], [node('Проверяем…')],
+               [node(lab.SUMMARY[0])], list(map(node, lab.SUMMARY[1:]))]
+              if fault == 'split preview' else [[node('Ранее — 4 · Получено — 193\nК импорту — 193 · Дубликаты — 0\n'
+                  'С SNI — 193\nTCP — 97 · XHTTP — 96\nФормат — JSON Xray')]]),
             [node('Сохранить')],
             *([[node('VPN'), review, saved], [vpn, review]] if after_notice else []),
             [node('Серверы'), node('North001'), node('Подключить VPN')],
@@ -241,6 +243,15 @@ class RetryTests(unittest.TestCase):
                       'extra discovery'):
             with self.subTest(fault=fault), self.assertRaises(Failure):
                 self.simulate(fault, after_notice=True)
+
+    def test_card_preview_timeout_reports_only_safe_state_without_retapping(self):
+        with patch('builtins.print') as output, self.assertRaisesRegex(Failure, 'Missing retry control'):
+            self.simulate('split preview', after_notice=True)
+        log = str(output.call_args_list)
+        self.assertIn('Readable preview frames: 9', log)
+        self.assertIn('000001111000,000010000000,000100000000,001000000000', log)
+        self.assertIn('Preview fixture pending=0 unexpected=0', log)
+        self.assertNotIn('private-marker', log)
 
     def test_unexpected_requests_early_writes_and_wrong_group_fail(self):
         for fault, message in [('automatic', 'HTTPS'), ('refetch', 'HTTPS'), ('early', 'Preview'),
