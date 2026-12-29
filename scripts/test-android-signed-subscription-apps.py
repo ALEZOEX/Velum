@@ -43,7 +43,7 @@ def backup():
                            profiles=profiles, subscriptions=sources)).encode()
 
 
-def reveal(label):
+def reveal(label, *, full_row=False):
     # Flutter ListTiles can merge the title and subtitle. Restrict each
     # gesture to the current app's largest visible scrollable container.
     swipes = 0
@@ -51,12 +51,20 @@ def reveal(label):
         matches = [node for node in nodes if label in SUB['label_lines'](node)]
         if matches:
             require(len(matches) == 1, 'Ambiguous subscription action')
-            return matches[0]
-        if swipes >= 7:
-            break
+            if not full_row:
+                return matches[0]
         regions = [tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))
                    for node in nodes if node.get('scrollable') == 'true']
         regions = [(b - t, (l + r) // 2, t, b) for l, t, r, b in regions if b - t >= 240]
+        if matches:
+            # UiAutomator can already report a title at the lower edge,
+            # even though its measurement is still below the viewport.
+            bounds = re.fullmatch(r'\[\d+,\d+\]\[\d+,(\d+)\]', matches[0].get('bounds', ''))
+            require(bounds is not None, 'Missing subscription row bounds')
+            if not regions or int(bounds[1]) < max(regions)[3]:
+                return matches[0]
+        if swipes >= 7:
+            break
         if regions:
             height, x, top, bottom = max(regions)
             shell(f'input swipe {x} {bottom - height // 4} {x} {top + height // 4} 450')
@@ -64,13 +72,14 @@ def reveal(label):
     raise LAB['Failure']('Cannot reveal ' + label)
 
 
-def restore_fixture():
+def restore_fixture(*, data=None, first=GAME):
+    """Import one synthetic backup into this fresh, guarded guest."""
     SIGNED_VPN.UPGRADE['guard'](installed=True)
     name = f'vl-{secrets.token_hex(6)}.json'
     path = '/sdcard/Download/' + name
     shell(f'umask 077; set -C; : > {path}')
     try:
-        shell(f'cat >> {path}', data=backup())
+        shell(f'cat >> {path}', data=backup() if data is None else data)
         shell('am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE '
               f'-d file://{path} >/dev/null')
         tap(ui('Настройки', 'Добавить сервер', unique=True, timeout=90))
@@ -81,7 +90,7 @@ def restore_fixture():
         ui('Резервная копия восстановлена', timeout=60)
         shell('input keyevent BACK')
         tap(ui('VPN', unique=True, timeout=60))
-        ui(GAME, 'Подключить VPN', timeout=60)
+        ui(first, 'Подключить VPN', timeout=60)
     finally:
         SIGNED_VPN.UPGRADE['guard'](installed=True)
         shell(f'rm -f {path} && test ! -e {path}')
