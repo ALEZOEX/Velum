@@ -186,6 +186,32 @@ class DesktopUITest(unittest.TestCase):
         self.assertEqual(ui.snapshot(desktop, 7), [(own, ui.ADD, ['tap'])])
         other.get_name.assert_not_called()
 
+    def test_dialog_transition_requires_stable_target_and_never_replays_action(self):
+        class TransportError(Exception):
+            code = 42
+
+        glib = Mock(Error=TransportError)
+        glib.MainContext.default.return_value.iteration.return_value = False
+        stale, current = Mock(), Mock()
+        current.do_action.side_effect = TransportError('private field')
+        server = (Mock(), 'South002', [])
+        prompt = (Mock(), 'delete prompt', [])
+        old = (stale, 'settings', ['tap'])
+        new = (current, 'settings', ['press'])
+        screens = [[server, prompt, old], [old], [server, old], [server, new], [server, new]]
+        with (
+            patch.object(ui, 'process') as process,
+            patch.object(ui, 'snapshot', side_effect=screens) as snapshot,
+            patch.object(ui.time, 'sleep'),
+            self.assertRaisesRegex(ui.Failure, '^AT-SPI action after dialog code 42$'),
+        ):
+            process.return_value.__enter__.return_value.poll.return_value = None
+            with ui.window(Mock(), glib, 'velum', False) as (_, _, _, press):
+                press('settings', closed='delete prompt', visible='South002')
+        stale.do_action.assert_not_called()
+        current.do_action.assert_called_once_with(0)
+        self.assertEqual(snapshot.call_count, len(screens))
+
     def test_ambiguous_or_partial_action_is_not_clicked(self):
         button = Mock()
         rows = [(button, ui.SAVE, ['tap']), (button, ui.ADD, ['focus'])]

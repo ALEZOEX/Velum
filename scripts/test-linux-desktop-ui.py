@@ -320,14 +320,41 @@ def window(desktop, GLib, binary, diagnostic, env=None):
         def see(label, timeout=15):
             return wait(app, label, lambda: find(refresh(), label), timeout=timeout)
 
-        def press(label, timeout=15):
-            node, index = wait(app, label, lambda: find(refresh(), label, True), timeout=timeout)
-            require(node.do_action(index), 'failed action ' + label)
+        def press(label, timeout=15, *, closed=None, visible=None):
+            nonlocal latest
+
+            def target():
+                rows = refresh()
+                if closed and find(rows, closed):
+                    return None
+                if visible and not find(rows, visible):
+                    return None
+                return find(rows, label, True)
+
+            previous = None
+
+            def ready():
+                nonlocal previous
+                candidate = target()
+                if closed and candidate != previous:
+                    previous = candidate
+                    return None
+                return candidate
+
+            node, index = wait(app, label, ready, timeout=timeout)
+            # A transport error can follow successful delivery. Never replay it.
+            try:
+                accepted = node.do_action(index)
+            except GLib.Error as err:
+                latest = None
+                phase = 'action after dialog' if closed else 'action'
+                raise Failure(f'AT-SPI {phase} code {int(err.code)}') from None
+            require(accepted, 'failed action ' + label)
 
         try:
             yield app, refresh, see, press
         except Exception:
-            if diagnostic:
+            if diagnostic and latest is not None:
                 diagnose(latest)
             raise
 
@@ -815,13 +842,16 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False):
             print('Verified direct app after restart and restored provider policy', flush=True)
             if traffic:
                 check_app_traffic(probe, 'provider', app, see, press, config, lab)
+            prompt = f'Серверов к удалению · {len(lab["LAB"]["LINKS"])}'
+            server = 'South002' if traffic else 'North001'
             for confirm in (False, True):
-                press('Настройки подписки')
+                press('Настройки подписки', closed=prompt if confirm else 'Сохранить',
+                      visible=server)
                 press('Удалить подписку')
-                see(f'Серверов к удалению · {len(lab["LAB"]["LINKS"])}')
+                see(prompt)
                 press(CONFIRM if confirm else 'Отмена')
                 if not confirm:
-                    see('South002' if traffic else 'North001')
+                    see(server)
                     require(matches(config, url, approved=True), 'cancel removed subscription')
             wait(app, 'delete subscription', lambda: stored(config, False))
             require(lab['inventory'](True) and lab['idle'](), 'unexpected state after deletion')
