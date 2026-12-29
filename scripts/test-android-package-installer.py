@@ -1,7 +1,7 @@
 """Cancel, then accept a signed preview upgrade through AOSP Files and PackageInstaller.
 
-python3 -IB scripts/test-android-package-installer.py --disposable --preview 9
---previous preview8.apk --apk preview9.apk (use --preview 8 for 7 -> 8).
+python3 -IB scripts/test-android-package-installer.py --disposable --preview 10
+--previous preview9.apk --apk preview10.apk (registered pairs from 7 -> 8).
 
 Use trusted x86_64 splits in a fresh unlocked English AOSP 34 VelumLab in the
 private local namespaces of test-android-prepare-ci.py or use --hosted --official
@@ -28,10 +28,11 @@ FIRST, LAST = REFRESH['FIRST'], REFRESH['LAST']
 FILES = 'com.android.documentsui'
 INSTALLER = 'com.android.packageinstaller'
 PROMPT = 'Do you want to update this app?'
+INSTALLER_PREVIEWS = tuple(n for n in SIGNED['PAIRS'] if n >= 8)
 
 
 def verified_pair(previous, current, preview, *, official):
-    require(preview in (8, 9), 'Expected target preview 8 or 9')
+    require(preview in INSTALLER_PREVIEWS, 'Expected a registered target preview from 8 onwards')
     for path in (previous, current):
         REFRESH['CHECK']['check_apk'](path, release=True, abi='x86_64')
     return SIGNED['verify_adjacent'](previous, current, preview, official=official)
@@ -172,7 +173,7 @@ def installer_parser():
     parser.add_argument('--disposable', action='store_true', required=True)
     parser.add_argument('--previous', type=Path, required=True)
     parser.add_argument('--apk', type=Path, required=True)
-    parser.add_argument('--preview', type=int, choices=(8, 9), required=True)
+    parser.add_argument('--preview', type=int, choices=INSTALLER_PREVIEWS, required=True)
     parser.add_argument('--official', action='store_true',
                         help='Require the published Velum certificate on both APKs')
     parser.add_argument('--hosted', action='store_true',

@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import unittest
 from argparse import Namespace
+from itertools import product
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
@@ -44,8 +45,8 @@ class PackageInstallerTests(unittest.TestCase):
 
     def set_pair(self, preview):
         self.args.preview = preview
-        self.version = 18998 + preview
-        self.target = self.version + 1
+        self.version = lab.SIGNED['CANDIDATES'][preview - 1][1]
+        self.target = lab.SIGNED['CANDIDATES'][preview][1]
         self.e.release.side_effect = [(self.version, b'a'), (self.target, b'a')]
 
     def wait(self, predicate, seconds, message):
@@ -197,7 +198,9 @@ class PackageInstallerTests(unittest.TestCase):
         self.e.guard.assert_not_called()
 
     def test_official_local_and_hosted(self):
-        for preview, hosted in [(8, False), (8, True), (9, True)]:
+        previews = sorted(n for n in lab.SIGNED['PAIRS'] if n >= 8)
+        self.assertIn(10, previews)
+        for preview, hosted in product(previews, (False, True)):
             with self.subTest(preview=preview, hosted=hosted):
                 flags = ['--hosted'] if hosted else []
                 args = lab.installer_parser().parse_args([
@@ -212,6 +215,13 @@ class PackageInstallerTests(unittest.TestCase):
                 self.e.guard.assert_called_once_with(disposable_local=not hosted)
                 self.assertEqual(self.version, self.target)
                 self.assertEqual([c.args[1] for c in self.e.confirm.call_args_list], ['Cancel', 'Update'])
+
+    def test_unregistered_or_incompatible_preview_before_apk_or_guest_access(self):
+        for preview in (0, 7, max(lab.SIGNED['PAIRS']) + 1):
+            with self.subTest(preview=preview):
+                with self.assertRaises(Failure):
+                    lab.verified_pair(self.old, self.new, preview, official=True)
+        self.assertFalse(self.e.mock_calls)
 
     def test_bad_pair_before_guest_access(self):
         for old, new, signer in [(19007, 19008, b'b'), (19007, 19007, b'a'), (19006, 19008, b'a')]:
