@@ -128,101 +128,118 @@ void main() {
     );
   }
 
-  for (final android in [true, false]) {
-    test(
-      'implicit TCP refresh preserves selection and discovers Auto (android=$android)',
-      () async {
-        final dir = await Directory.systemTemp.createTemp('velum-tcp-');
-        addTearDown(() => dir.delete(recursive: true));
-        final client = android
-            ? VelumClient.android(
-                directory: dir,
-                request: (_, _) => fail('Unexpected platform call'),
-              )
-            : VelumClient(
-                directory: dir,
-                daemonRequest: (_, _) => fail('Unexpected daemon call'),
-              );
-        addTearDown(client.dispose);
-        final calls = <String>[];
-        var named = false;
-        await HttpOverrides.runZoned(
-          () async {
-            await client.importText(subscriptionTestUrl);
-            expect(client.profiles, hasLength(4));
-            await client.select(2);
-            await client.toggleFavorite(2);
-            await client.rename(2, 'Home');
-            named = true;
-            await client.updateSubscription(client.subscriptions.single.id);
-          },
-          createHttpClient: (_) =>
-              ExpandedSubscriptionHttp(_compact, _full, calls, title: named),
-        );
-        expect(calls, ['compact', 'compact', 'full']);
-        final source = client.subscriptions.single;
-        expect(source.fullXray, isTrue);
-        expect(client.profiles, hasLength(181));
-        final selected = client.profiles[client.selected];
-        expect(selected.name, 'Home');
-        expect(selected.sni, 'front-2.invalid');
-        expect(client.profiles.where((p) => p.favorite).single, same(selected));
-        expect(
-          client.providerAutoCandidates(source).map((p) => p.sni),
-          unorderedEquals(List.generate(181, (i) => 'front-$i.invalid')),
-        );
-        expect(source.suggestedRouting?.rules.first['action'], 'direct');
-        expect(source.approvedRouting, isNull);
-      },
-    );
-  }
+  final aliases = base64.encode(
+    utf8.encode(
+      [
+        _link(0, '&flow=').replaceFirst('sni=', 'server_name='),
+        _link(1, '&type=tcp').replaceFirst('sni=', 'PEER='),
+        _link(2, '&headerType=none').replaceFirst('sni=', 'serverName='),
+        _link(3, '&encryption=none').replaceFirst('sni=', 'SNI='),
+      ].join('\n'),
+    ),
+  );
 
-  for (final android in [true, false]) {
-    test(
-      'a hidden TCP server stays out of Auto across a change at the original URL (android=$android)',
-      () async {
-        final dir = await Directory.systemTemp.createTemp('velum-tcp-hidden-');
-        addTearDown(() => dir.delete(recursive: true));
-        final c = android
-            ? VelumClient.android(
-                directory: dir,
-                request: (_, _) => fail('Unexpected service call'),
-              )
-            : VelumClient(
-                directory: dir,
-                daemonRequest: (_, _) => fail('Unexpected service call'),
-              );
-        c.state = 'disconnected';
-        addTearDown(c.dispose);
-        var body = _compact;
-        await HttpOverrides.runZoned(() async {
-          await c.importText(subscriptionTestUrl);
-          final id = c.subscriptions.single.id;
-          await c.select(2);
-          await c.hideSubscriptionProfile(c.profiles.first);
-          expect(c.profiles, hasLength(3));
-          body = _full;
-          await c.updateSubscription(id);
-          final source = c.subscriptions.single;
-          expect(c.profiles, hasLength(180));
-          expect(c.profiles[c.selected].sni, 'front-2.invalid');
-          expect(c.providerAutoCandidates(source), hasLength(180));
-          expect(
-            c.profiles.map((p) => p.sni),
-            isNot(contains('front-0.invalid')),
+  for (final (variant, compact) in [
+    ('defaults', _compact),
+    ('aliases', aliases),
+  ]) {
+    for (final android in [true, false]) {
+      test(
+        'implicit TCP $variant refresh preserves selection and discovers Auto (android=$android)',
+        () async {
+          final dir = await Directory.systemTemp.createTemp('velum-tcp-');
+          addTearDown(() => dir.delete(recursive: true));
+          final client = android
+              ? VelumClient.android(
+                  directory: dir,
+                  request: (_, _) => fail('Unexpected platform call'),
+                )
+              : VelumClient(
+                  directory: dir,
+                  daemonRequest: (_, _) => fail('Unexpected daemon call'),
+                );
+          addTearDown(client.dispose);
+          final calls = <String>[];
+          var named = false;
+          await HttpOverrides.runZoned(
+            () async {
+              await client.importText(subscriptionTestUrl);
+              expect(client.profiles, hasLength(4));
+              await client.select(2);
+              await client.toggleFavorite(2);
+              await client.rename(2, 'Home');
+              named = true;
+              await client.updateSubscription(client.subscriptions.single.id);
+            },
+            createHttpClient: (_) =>
+                ExpandedSubscriptionHttp(compact, _full, calls, title: named),
           );
-          await c.resetHiddenServers(source);
-          await c.updateSubscription(id);
-          expect(c.profiles, hasLength(181));
+          expect(calls, ['compact', 'compact', 'full']);
+          final source = client.subscriptions.single;
+          expect(source.fullXray, isTrue);
+          expect(client.profiles, hasLength(181));
+          final selected = client.profiles[client.selected];
+          expect(selected.name, 'Home');
+          expect(selected.sni, 'front-2.invalid');
           expect(
-            c.providerAutoCandidates(c.subscriptions.single),
-            hasLength(181),
+            client.profiles.where((p) => p.favorite).single,
+            same(selected),
           );
-        }, createHttpClient: (_) => SubscriptionHttp(body));
-      },
-    );
+          expect(
+            client.providerAutoCandidates(source).map((p) => p.sni),
+            unorderedEquals(List.generate(181, (i) => 'front-$i.invalid')),
+          );
+          expect(source.suggestedRouting?.rules.first['action'], 'direct');
+          expect(source.approvedRouting, isNull);
+        },
+      );
+      test(
+        'a hidden TCP server ($variant) stays out of Auto across a change at the original URL (android=$android)',
+        () async {
+          final dir = await Directory.systemTemp.createTemp(
+            'velum-tcp-hidden-',
+          );
+          addTearDown(() => dir.delete(recursive: true));
+          final c = android
+              ? VelumClient.android(
+                  directory: dir,
+                  request: (_, _) => fail('Unexpected service call'),
+                )
+              : VelumClient(
+                  directory: dir,
+                  daemonRequest: (_, _) => fail('Unexpected service call'),
+                );
+          c.state = 'disconnected';
+          addTearDown(c.dispose);
+          var body = compact;
+          await HttpOverrides.runZoned(() async {
+            await c.importText(subscriptionTestUrl);
+            final id = c.subscriptions.single.id;
+            await c.select(2);
+            await c.hideSubscriptionProfile(c.profiles.first);
+            expect(c.profiles, hasLength(3));
+            body = _full;
+            await c.updateSubscription(id);
+            final source = c.subscriptions.single;
+            expect(c.profiles, hasLength(180));
+            expect(c.profiles[c.selected].sni, 'front-2.invalid');
+            expect(c.providerAutoCandidates(source), hasLength(180));
+            expect(
+              c.profiles.map((p) => p.sni),
+              isNot(contains('front-0.invalid')),
+            );
+            await c.resetHiddenServers(source);
+            await c.updateSubscription(id);
+            expect(c.profiles, hasLength(181));
+            expect(
+              c.providerAutoCandidates(c.subscriptions.single),
+              hasLength(181),
+            );
+          }, createHttpClient: (_) => SubscriptionHttp(body));
+        },
+      );
+    }
   }
-
   test(
     'live discovery preserves the active URI inside provider Auto',
     () async {

@@ -54,6 +54,17 @@ class ExpandedTests(unittest.TestCase):
                 self.assertEqual(urlsplit(links[i - 1]).fragment, row['remarks'])
         self.assertEqual(json.loads(self.reordered[1]), [auto, *reversed(rows)])
 
+    def test_wire_aliases_have_exactly_the_four_original_tls_identities(self):
+        code, wire, header = lab.compact_aliases(self.short)
+        self.assertEqual((code, header), (200, None))
+        links = base64.b64decode(wire, validate=True).decode().splitlines()
+        originals = base64.b64decode(self.short[1], validate=True).decode().splitlines()
+        for i, key in enumerate(('serverName', 'peer', 'SNI', 'server_name')):
+            self.assertIn(f'&{key}=front{i + 1}.invalid', links[i])
+            restored = links[i].replace(f'&{key}=', '&sni=')
+            self.assertEqual(restored.replace('&flow=&', '&'), originals[i])
+        self.assertIn('&flow=&peer=', links[1])
+
     def saved(self):
         links = base64.b64decode(self.short[1]).decode().splitlines()
         rows = [dict(uri=line, id=i) for i, line in enumerate(links)]

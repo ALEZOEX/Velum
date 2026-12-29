@@ -42,6 +42,7 @@ func TestParseXHTTP(t *testing.T) {
 
 func TestXHTTPProfile_AndroidConfig(t *testing.T) {
 	for _, tc := range []struct{ name, query, security, sni, pin string }{
+		{"compact alias with empty flow", "security=tls&serverName=tls.invalid&flow=", "tls", "tls.invalid", "192.0.2.3"},
 		{"default SNI", "security=tls", "tls", "origin.invalid", "192.0.2.1"},
 		{"peer", "security=tls&peer=peer.invalid", "tls", "peer.invalid", "2001:db8::1"},
 		{"explicit SNI", "security=tls&sni=tls.invalid&peer=peer.invalid", "tls", "tls.invalid", "192.0.2.2"},

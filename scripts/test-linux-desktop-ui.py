@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import runpy
+import select
 from pathlib import Path
 import socket
 import subprocess
@@ -715,19 +716,41 @@ def check_app_traffic(peer, mode, app, see, press, config, lab):
     print('Verified GTK-controlled TUN, two processes and disconnect:', mode, flush=True)
 
 
-def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, original_json=False):
+@contextmanager
+def auto_control(fixture):
+    """Confirm the excluded profile really accepts TCP, without contacting any provider."""
+    require(os.getpid() == 1 and os.environ.get('XDG_RUNTIME_DIR') == '/run/ui',
+            'expected private subscription traffic lab')
+    target = (fixture['DIRECT'], fixture['OUTSIDE_PORT'])
+    with socket.socket() as listener:
+        listener.settimeout(3)
+        listener.bind(target)
+        listener.listen(8)
+        with socket.create_connection(target, timeout=3) as check:
+            received, source = listener.accept()
+            received.close()
+            require(source == check.getsockname(), 'wrong Auto control connection')
+        yield listener
+        require(not select.select([listener], [], [], 0)[0], 'excluded server received TCP traffic')
+
+
+def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, original_json=False,
+                 auto_probe=False):
     """Run the packaged GUI and daemon against a single isolated provider."""
     lab = runpy.run_path(str(LIBRARY.with_name('linux-desktop-https.py')))
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
     matches = lab['LAB']['matches']
     url = lab['URL']
     live_feed = None
+    control = nullcontext()
     if traffic:
         require(Path('/dev/net/tun').is_char_device(), 'private TUN is required for traffic')
         fixture = runpy.run_path(str(LIBRARY.with_name('linux-desktop-traffic.py')))
         public, private = fixture['identities'](binary)
-        links, live_feed = fixture['live_feed'](lab['LAB'], public)
-        matches = partial(matches, links=links)
+        links, live_feed = fixture['live_feed'](lab['LAB'], public, auto_probe=auto_probe)
+        matches = partial(matches, links=links, auto_probe=auto_probe)
+        if auto_probe:
+            control = auto_control(fixture)
         peer = fixture['traffic'](binary, links[1], Path(PROBE), private)
     else:
         require(not Path('/dev/net/tun').exists(), 'desktop UI test requires a masked TUN device')
@@ -743,7 +766,7 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
         first_launch(desktop, GLib, binary, diagnostic, lab['get'])
 
     with lab['peers'](catalog, before_listen=None if traffic else offline_start,
-                      live_feed=live_feed) as geo, peer as probe, process(
+                      live_feed=live_feed) as geo, peer as probe, control as witness, process(
             binary.parent / 'bin' / 'velumd', '--tun',
             '--token-file', os.environ['VELUM_TOKEN_FILE']) as daemon:
         wait(daemon, 'console daemon', lab['idle'])
@@ -796,8 +819,19 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
             require(lab['idle'](), 'mode selection connected VPN')
             print('Selected TUN without connecting', flush=True)
             if traffic:
-                press_titled_row(app, refresh, 'South002')
-                wait(app, 'select second server', lambda: json.loads(config.read_bytes())['selected'] == 1)
+                if auto_probe:
+                    require(json.loads(config.read_bytes())['selected'] == 0,
+                            'selection changed before Auto')
+                    press('Проверить и выбрать')
+                else:
+                    press_titled_row(app, refresh, 'South002')
+                wait(app, 'select second server', lambda: json.loads(config.read_bytes())['selected'] == 1,
+                     timeout=35 if auto_probe else 15)
+                if auto_probe:
+                    require(not select.select([witness], [], [], 0)[0], 'Auto probed outside the group')
+                    require(matches(config, url, approved=True), 'Auto altered the approved subscription')
+                    print('Verified provider Auto selected South002 from 186 members, excluded peer untouched',
+                          flush=True)
                 require(lab['idle'](), 'selecting an idle server connected the VPN')
             press('Настройки подписки', timeout=35)
             see('Ссылка подписки')
@@ -885,7 +919,10 @@ def main():
                         help='serve Xray directly at the exact signed lab URL without a title header')
     parser.add_argument('--subscription-traffic', action='store_true',
                         help='connect from GTK and verify application routing inside private namespaces')
+    parser.add_argument('--subscription-auto', action='store_true',
+                        help='select the live member via the provider Auto button before testing traffic')
     args = parser.parse_args()
+    require(not args.subscription_auto or args.subscription_traffic, 'Auto requires the traffic lab')
     check_isolation()
     catalog = args.subscription_catalog
     require(not args.subscription_traffic or catalog is not None, 'traffic requires a subscription catalog')
@@ -919,7 +956,8 @@ def main():
                     exercise(Atspi.get_desktop(0), GLib, binary, args.diagnostic)
                 else:
                     subscription(Atspi.get_desktop(0), GLib, binary, args.diagnostic, catalog,
-                                 traffic=args.subscription_traffic, original_json=args.subscription_original_json)
+                                 traffic=args.subscription_traffic, original_json=args.subscription_original_json,
+                                 auto_probe=args.subscription_auto)
             finally:
                 Atspi.exit()
 

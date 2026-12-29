@@ -79,6 +79,41 @@ class _Feed extends ExpandedSubscriptionHttp {
 }
 
 void main() {
+  test('only one unambiguous SNI alias and empty flow match Xray', () {
+    final full = parseSubscription(_full, fullXray: true);
+    final original = utf8.decode(base64.decode(_compact('')));
+    bool accepted(String sni) {
+      final rows = original.replaceFirst('sni=front-0.invalid', sni);
+      return isExpandedFeed(parseSubscription(rows), full);
+    }
+
+    for (final key in ['serverName', 'server_name', 'sNi', 'peer', 's%6ei']) {
+      expect(accepted('$key=front-0.invalid'), isTrue, reason: key);
+    }
+    expect(accepted('sni=front-0.invalid&flow='), isTrue);
+    for (final other in [
+      'serverName=other.invalid',
+      'server_name=',
+      'peer=front-0.invalid&sni=other.invalid',
+      'sni=front-0.invalid&serverName=front-0.invalid',
+      'sni=front-0.invalid&peer=ignored.invalid',
+      'peer=front-0.invalid&peer=front-0.invalid',
+      'serverName=front-0.invalid&flow=xtls-rprx-vision',
+      'sni=front-0.invalid&flow=&flow=',
+      'sni=front-0.invalid&Flow=',
+      'SN%C4%B0=front-0.invalid',
+    ]) {
+      expect(accepted(other), isFalse, reason: other);
+    }
+    final link = _link(0, '');
+    final alias = link.replaceFirst('sni=', 'serverName=');
+    expect(
+      parseProfile(alias).providerDigest,
+      isNot(parseProfile(link).providerDigest),
+    );
+    expect(parseProfile(alias).uri, alias);
+  });
+
   test('XHTTP defaults preserve every label and all non-default fields', () {
     final full = parseSubscription(_full, fullXray: true);
     bool expands(String first) =>

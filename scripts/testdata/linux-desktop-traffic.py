@@ -39,7 +39,34 @@ def identities(binary):
     return keys['PublicKey'], keys['PrivateKey']
 
 
-def live_feed(lab, public):
+OUTSIDE_PORT = 18443
+
+
+def _auto_witnesses(auto, rows, links, compact):
+    # All but one member refuse TCP. The reachable control is deliberately
+    # outside the provider selector and must receive zero attempts.
+    require(len(rows) == len(links) == 187 and len(compact) == 4, 'changed Auto fixture')
+    last = auto['outbounds'].pop(len(rows) - 1)
+    require(last['tag'] == 'node-partner-187', 'wrong control removed from Auto')
+    for index, row in enumerate(rows):
+        if index == 1:  # Existing XHTTP/REALITY listener, South002.
+            continue
+        outside = index == len(rows) - 1
+        host, port = (DIRECT, OUTSIDE_PORT) if outside else ('192.0.2.1', 18444)
+        targets = [row['outbounds'][0]]
+        if not outside:
+            targets.append(auto['outbounds'][index])
+        for node in targets:
+            endpoint, = node['settings']['vnext']
+            require((endpoint['address'], endpoint['port']) == ('192.0.2.1', 443),
+                    'unexpected endpoint in offline Auto fixture')
+            endpoint.update(address=host, port=port)
+        links[index] = links[index].replace('@192.0.2.1:443?', f'@{host}:{port}?')
+        if index < len(compact):
+            compact[index] = compact[index].replace('@192.0.2.1:443?', f'@{host}:{port}?')
+
+
+def live_feed(lab, public, *, auto_probe=False):
     # Xray uses its own CA set. Keep the synthetic TLS profiles as-is except
     # for the actual lab endpoint, authenticated using ephemeral REALITY keys.
     # Update the compact link, the standalone JSON and the Auto member alike.
@@ -67,9 +94,15 @@ def live_feed(lab, public):
     short = urlsplit(compact[3])
     fields = dict(parse_qsl(short.query, strict_parsing=True))
     fields.update(mode='auto', path='/')
-    compact[3] = short._replace(query=urlencode(fields)).geturl()
+    # Keep the canonical URI for comparison with the saved Xray profile.
+    # Only the HTTPS compact response uses the alternative TLS spelling.
+    wire = dict(fields, flow='')
+    wire['serverName'] = wire.pop('sni')
+    compact[3] = short._replace(query=urlencode(wire)).geturl()
     del fields['mode'], fields['path']
     links[3] = short._replace(query=urlencode(fields)).geturl()
+    if auto_probe:
+        _auto_witnesses(auto, rows, links, compact)
     return links, ((200, base64.b64encode('\n'.join(compact).encode()), None),
                    (200, json.dumps([auto, *rows], indent=2, ensure_ascii=False).encode(), None))
 
