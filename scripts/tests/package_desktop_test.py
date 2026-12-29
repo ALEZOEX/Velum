@@ -163,6 +163,7 @@ class PackageTest(unittest.TestCase):
                 self.assertIn('docs/README.md', docs)
                 self.assertIn('docs/help/geo-quickstart-ru.md', docs)
                 self.assertIn('docs/help/desktop-games-ru.md', docs)
+                self.assertIn('docs/help/android-apps-ru.md', docs)
                 self.assertIn('docs/help/arch-start-ru.md', docs)
                 self.assertEqual(docs['docs/linux.md'], (ROOT / 'docs/linux.md').read_bytes())
                 self.assertIn('docs/windows-owner-lab.md', docs)
@@ -170,6 +171,7 @@ class PackageTest(unittest.TestCase):
                 self.assertIn('docs/adr/0007-offline-geo.md', docs)
                 self.assertIn('docs/adr/0008-android-updates.md', docs)
                 self.assertIn('docs/adr/0010-linux-process-routing.md', docs)
+                self.assertIn('docs/adr/0011-android-subscription-apps.md', docs)
                 self.assertEqual({name for name in docs if name.startswith('docs/examples/')},
                                  examples | {'docs/examples/routing/README.md'})
                 for name in examples:
