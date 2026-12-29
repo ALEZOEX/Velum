@@ -16,6 +16,7 @@ import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
 import 'server_transport.dart';
 import 'subscription_agent.dart';
+import 'subscription_metadata.dart' show providerAnnouncement;
 import 'subscription_privacy.dart' show profileFileTooLargeMessage;
 import 'subscription_review_dialog.dart';
 import 'xray_subscription.dart' show safeXrayFailure;
@@ -2267,6 +2268,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                   icon: const Icon(Icons.refresh),
                   label: Text(updating ? 'Обновление…' : 'Обновить'),
                 ),
+                _ProviderMessage(key: ObjectKey(sub), source: sub),
                 if (sub.hiddenServers.isNotEmpty) ...[
                   Text('Скрыто серверов · ${sub.hiddenServers.length}'),
                   TextButton.icon(
@@ -2508,4 +2510,49 @@ class _EmptyList extends StatelessWidget {
       ),
     ),
   );
+}
+
+
+// Disclosure belongs to one immutable subscription revision. ObjectKey keeps
+// the address and the message out of key diagnostics.
+class _ProviderMessage extends StatefulWidget {
+  const _ProviderMessage({required super.key, required this.source});
+
+  final Subscription source;
+
+  @override
+  State<_ProviderMessage> createState() => _ProviderMessageState();
+}
+
+class _ProviderMessageState extends State<_ProviderMessage> {
+  bool expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final message = providerAnnouncement(widget.source.announceText);
+    if (message.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          expanded: expanded,
+          child: TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size.square(48),
+              padding: EdgeInsets.zero,
+            ),
+            onPressed: () => setState(() => expanded = !expanded),
+            child: Row(
+              children: [
+                const Expanded(child: Text('Сообщение провайдера')),
+                Icon(expanded ? Icons.expand_less : Icons.expand_more),
+              ],
+            ),
+          ),
+        ),
+        if (expanded) SelectionContainer.disabled(child: Text(message)),
+      ],
+    );
+  }
 }
