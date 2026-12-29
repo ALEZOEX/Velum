@@ -59,6 +59,7 @@ LABELS = (LOCAL_START, LOCAL_READY, XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST,
           'Ожидание ссылки', 'Не удалось распознать данные', 'Добавить провайдера',
           'HTTPS-подписка', 'Правила подписки', 'Принять правила', 'Геобаз готово',
           'Загрузка геобаз', 'Повторить загрузку', 'VelumLab', 'North001', 'Подписки',
+          'Обновить подписку', 'Подписка обновлена', 'SouthAlias', 'South002',
           'Настройки подписки', 'Локальный прокси', 'Весь трафик · TUN', 'Системный туннель TUN',
           APPLICATIONS, 'Выбрать файл', 'Удалить подписку', 'Напрямую', 'Обход',
           'Выбранные', 'Сохранить', 'Серверов к удалению', CONSENT, PROBE, 'Open File',
@@ -688,10 +689,10 @@ def first_launch(desktop, GLib, binary, diagnostic, get):
         raise Failure('GUI daemon did not release process, API and runtime')
 
 
-def check_app_traffic(peer, mode, app, see, press, config, lab):
+def check_app_traffic(peer, mode, app, see, press, config, lab, *, selected=1):
     """Prove the saved choice was used by a connection made from the GUI."""
     data = json.loads(config.read_bytes())
-    require(data['selected'] == 1 and data['profiles'][1]['name'] == 'South002'
+    require(data['selected'] == selected and data['profiles'][selected]['name'] == 'South002'
             and app_mode(config, mode), 'unexpected test profile or app policy')
     see('Системный туннель TUN')
     require(lab['idle'](), 'VPN started before explicit connect')
@@ -735,11 +736,13 @@ def auto_control(fixture):
 
 
 def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, original_json=False,
-                 auto_probe=False):
+                 auto_probe=False, alias_refresh=False):
     """Run the packaged GUI and daemon against a single isolated provider."""
     lab = runpy.run_path(str(LIBRARY.with_name('linux-desktop-https.py')))
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
     matches = lab['LAB']['matches']
+    count = len(lab['LAB']['LINKS'])
+    selected = 1
     url = lab['URL']
     live_feed = None
     control = nullcontext()
@@ -747,11 +750,12 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
         require(Path('/dev/net/tun').is_char_device(), 'private TUN is required for traffic')
         fixture = runpy.run_path(str(LIBRARY.with_name('linux-desktop-traffic.py')))
         public, private = fixture['identities'](binary)
-        links, live_feed = fixture['live_feed'](lab['LAB'], public, auto_probe=auto_probe)
+        links, live_feed = fixture['live_feed'](lab['LAB'], public, auto_probe=auto_probe,
+                                                alias_refresh=alias_refresh)
         matches = partial(matches, links=links, auto_probe=auto_probe)
         if auto_probe:
             control = auto_control(fixture)
-        peer = fixture['traffic'](binary, links[1], Path(PROBE), private)
+        peer = fixture['traffic'](binary, links[1], Path(PROBE), private, alias_refresh=alias_refresh)
     else:
         require(not Path('/dev/net/tun').exists(), 'desktop UI test requires a masked TUN device')
         with open(PROBE, 'xb') as file:
@@ -833,7 +837,32 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
                     print('Verified provider Auto selected South002 from 186 members, excluded peer untouched',
                           flush=True)
                 require(lab['idle'](), 'selecting an idle server connected the VPN')
-            press('Настройки подписки', timeout=35)
+            if alias_refresh:
+                require(matches(config, url, approved=True), 'unexpected state before refresh')
+                previous, = json.loads(config.read_bytes())['subscriptions']
+                updated, reply = fixture['alias_response'](links, live_feed[1])
+                # AutomaticProvider expects format=xray for a single pending step.
+                require(not geo.provider.steps and not geo.provider.unexpected, 'premature refresh')
+                geo.provider.steps.append(reply)
+                press('Обновить подписку')
+                see('Подписка обновлена', timeout=35)
+                require(not geo.provider.steps and not geo.provider.unexpected, 'wrong refresh request')
+                matches = partial(matches, links=updated, alias_refresh=True)
+                selected, count = 2, len(updated)
+                saved = json.loads(config.read_bytes())
+                current, = saved['subscriptions']
+                require(current['id'] == previous['id'], 'unexpected subscription replacement')
+                require(len(saved['profiles']) == count, 'unexpected alias count after refresh')
+                require(type(saved['selected']) is int, 'invalid selection after refresh')
+                require(saved['selected'] == selected,
+                        f"wrong selection after alias refresh: index {saved['selected']}, expected {selected}")
+                require(matches(config, url, approved=True), 'unexpected Auto, XHTTP settings or routing')
+                require(lab['inventory'](True) and lab['idle'](), 'unexpected Geo or VPN state after refresh')
+                press('Отмена')  # Dismiss the optional TCP check.
+                see('SouthAlias')
+                see('South002')
+                print('Verified South002 moved from row 2 to 3, 188 profiles and 187 Auto transports', flush=True)
+            press('Настройки подписки', timeout=35, closed='Подписка обновлена' if alias_refresh else None)
             see('Ссылка подписки')
             print('Subscription settings opened on Home', flush=True)
             see('Приложения для этой подписки')
@@ -856,7 +885,7 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
             require(matches(config, url, approved=True) and app_mode(config, 'direct')
                     and lab['idle'](), 'unexpected policy after second restart')
             if traffic:
-                check_app_traffic(probe, 'direct', app, see, press, config, lab)
+                check_app_traffic(probe, 'direct', app, see, press, config, lab, selected=selected)
             press('Настройки подписки')
             press_titled_row(app, refresh, APPLICATIONS)
             see(PROBE)
@@ -872,7 +901,7 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
                     'selected-only changed provider approval or connected VPN')
             print('Verified explicit consent for selected-only mode', flush=True)
             if traffic:
-                check_app_traffic(probe, 'only', app, see, press, config, lab)
+                check_app_traffic(probe, 'only', app, see, press, config, lab, selected=selected)
             press('Настройки подписки')
             press_titled_row(app, refresh, APPLICATIONS)
             see(PROBE)
@@ -882,8 +911,8 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
             require(matches(config, url, approved=True), 'reset lost the approved policy')
             print('Verified direct app after restart and restored provider policy', flush=True)
             if traffic:
-                check_app_traffic(probe, 'provider', app, see, press, config, lab)
-            prompt = f'Серверов к удалению · {len(lab["LAB"]["LINKS"])}'
+                check_app_traffic(probe, 'provider', app, see, press, config, lab, selected=selected)
+            prompt = f'Серверов к удалению · {count}'
             server = 'South002' if traffic else 'North001'
             for confirm in (False, True):
                 press('Настройки подписки', closed=prompt if confirm else 'Сохранить',
@@ -921,7 +950,12 @@ def main():
                         help='connect from GTK and verify application routing inside private namespaces')
     parser.add_argument('--subscription-auto', action='store_true',
                         help='select the live member via the provider Auto button before testing traffic')
+    parser.add_argument('--subscription-alias-refresh', action='store_true',
+                        help='refresh full Xray with an alias and explicit XHTTP defaults before traffic')
     args = parser.parse_args()
+    require(not args.subscription_alias_refresh or (args.subscription_traffic and not args.subscription_auto
+                                                    and not args.subscription_original_json),
+            'alias refresh requires the traffic lab without Auto probing or original JSON')
     require(not args.subscription_auto or args.subscription_traffic, 'Auto requires the traffic lab')
     check_isolation()
     catalog = args.subscription_catalog
@@ -957,7 +991,7 @@ def main():
                 else:
                     subscription(Atspi.get_desktop(0), GLib, binary, args.diagnostic, catalog,
                                  traffic=args.subscription_traffic, original_json=args.subscription_original_json,
-                                 auto_probe=args.subscription_auto)
+                                 auto_probe=args.subscription_auto, alias_refresh=args.subscription_alias_refresh)
             finally:
                 Atspi.exit()
 

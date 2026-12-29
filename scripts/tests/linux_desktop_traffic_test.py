@@ -1,9 +1,11 @@
 """Static and mocked checks only. No listener or namespace is created."""
 import base64
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qsl, urlsplit
@@ -52,6 +54,50 @@ class TrafficTest(unittest.TestCase):
             stream = outbound['streamSettings']
             self.assertEqual(stream['xhttpSettings'], dict(host='edge.invalid'))
             self.assertEqual(stream['tlsSettings']['serverName'], values['sni'])
+
+    def test_alias_refresh_preserves_endpoint_and_requires_updated_selection(self):
+        links, (first, full) = lab.live_feed(BASE, PUBLIC, alias_refresh=True)
+        self.assertEqual(base64.b64decode(first[1]).decode().splitlines()[1], links[1])
+        cfg = lab.server_config(links[1], 'fixture', alias_refresh=True)
+        self.assertEqual(cfg['inbounds'][0]['streamSettings']['xhttpSettings'],
+                         dict(mode='auto', path='/', host='edge.invalid'))
+        updated, reply = lab.alias_response(links, full)
+        before, *old = json.loads(full[1])
+        after, *new = json.loads(reply[1])
+        self.assertEqual(len(old), 187)
+        self.assertEqual(len(new), 188)
+        self.assertEqual(new[1], dict(new[2], remarks='SouthAlias'))
+        self.assertEqual(new[2]['remarks'], 'South002')
+        for outbound in (old[1]['outbounds'][0], before['outbounds'][1]):
+            settings = outbound['streamSettings']['xhttpSettings']
+            self.assertEqual(settings, dict(host='edge.invalid'))
+            settings.update(mode='auto', path='/')
+        self.assertEqual(before, after)
+        self.assertEqual(old, new[:1] + new[2:])
+        self.assertEqual(updated[2], links[1].replace('&host=', '&mode=auto&path=%2F&host='))
+        self.assertNotEqual(updated[2], links[1])
+        self.assertEqual(updated[1], updated[2].replace('#South002', '#SouthAlias'))
+        url = BASE['PROVIDER']['HTTPS']['URL']
+        digests = {hashlib.sha256(link.partition('#')[0].encode()).hexdigest() for link in updated}
+        self.assertEqual(len(digests), 187)
+        sub = dict(id='lab', title='VelumLab', url=url, importFormat='xray', fullXray=True,
+                   autoTitle=BASE['GROUP'], autoTransports=sorted(digests),
+                   suggestedRouting=BASE['POLICY'], approvedRouting=BASE['POLICY'])
+        profiles = [dict(subscriptionId='lab', name=row['remarks'], uri=link)
+                    for row, link in zip(new, updated, strict=True)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'profiles.json'
+
+            def matches(selected):
+                path.write_text(json.dumps(dict(subscriptions=[sub], profiles=profiles,
+                                                selected=selected, settings=BASE['SETTINGS'])))
+                return BASE['matches'](path, url, links=updated, approved=True, alias_refresh=True)
+
+            self.assertTrue(matches(2))
+            self.assertFalse(matches(1))
+            self.assertFalse(matches(0))
+            sub['autoTransports'][0] = hashlib.sha256(links[1].partition('#')[0].encode()).hexdigest()
+            self.assertFalse(matches(2))
 
     def test_auto_has_one_live_member_and_one_reachable_but_unlisted_server(self):
         links, (first, full) = lab.live_feed(BASE, PUBLIC, auto_probe=True)
