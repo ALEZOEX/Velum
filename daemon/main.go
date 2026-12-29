@@ -387,6 +387,13 @@ func selectedProcess(value, goos string) bool {
 		return len(value) > 4 && strings.EqualFold(filepath.Ext(value), ".exe") &&
 			!strings.ContainsAny(value, `/\:*?"<>|`)
 	}
+	// Match the Linux picker and stored app policy. A path such as
+	// /proc/self/exe cannot identify the selected executable across processes.
+	root, _, _ := strings.Cut(strings.TrimPrefix(value, "/"), "/")
+	switch root {
+	case "proc", "dev", "sys":
+		return false
+	}
 	return filepath.IsAbs(value) && value != "/" && filepath.Clean(value) == value && !strings.Contains(value, `\`)
 }
 
