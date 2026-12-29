@@ -104,19 +104,20 @@ void main() {
         ),
       );
 
-      // Let real filesystem operations advance between frames, including the
-      // final Navigator.pop after a successful write.
+      // The file flush and rename run on the host's clock. A fixed number of
+      // simulated frames can finish well before a write on a busy runner.
+      // Wait for the operation that owns the write, then settle navigation.
       Future<void> waitFor(Finder target) async {
-        for (
-          var frame = 0;
-          frame < 100 && (target.evaluate().isEmpty || client.busy);
-          frame++
-        ) {
-          await t.runAsync(() => directory.stat());
-          await t.pump(const Duration(milliseconds: 16));
+        final elapsed = Stopwatch()..start();
+        while (client.profileSelectionLocked || client.busy) {
+          if (elapsed.elapsed > const Duration(seconds: 20)) {
+            fail('The real storage operation did not finish before $target.');
+          }
+          await t.runAsync(() => Future<void>.delayed(Duration.zero));
+          await t.pump();
         }
         await t.pumpAndSettle();
-        expect(client.busy, isFalse);
+        expect(client.profileSelectionLocked || client.busy, isFalse);
         expect(target, findsWidgets);
       }
 

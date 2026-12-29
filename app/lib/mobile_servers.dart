@@ -2256,6 +2256,26 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                     ),
                   ],
                 ),
+                const SizedBox(height: 8),
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  onPressed: updating ? null : () => _refresh(context, sub),
+                  icon: const Icon(Icons.refresh),
+                  label: Text(updating ? 'Обновление…' : 'Обновить'),
+                ),
+                if (sub.hiddenServers.isNotEmpty) ...[
+                  Text('Скрыто серверов · ${sub.hiddenServers.length}'),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                    ),
+                    onPressed: updating ? null : () => _restore(context, sub),
+                    icon: const Icon(Icons.visibility_outlined),
+                    label: const Text('Вернуть все при следующем обновлении'),
+                  ),
+                ],
                 Tooltip(
                   message: 'Настройки подписки',
                   child: ListTile(
@@ -2281,26 +2301,6 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                   client: client,
                   source: sub,
                   showNextStep: true,
-                ),
-                if (sub.hiddenServers.isNotEmpty) ...[
-                  Text('Скрыто серверов · ${sub.hiddenServers.length}'),
-                  TextButton.icon(
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size.square(48),
-                    ),
-                    onPressed: updating ? null : () => _restore(context, sub),
-                    icon: const Icon(Icons.visibility_outlined),
-                    label: const Text('Вернуть все при следующем обновлении'),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  onPressed: updating ? null : () => _refresh(context, sub),
-                  icon: const Icon(Icons.refresh),
-                  label: Text(updating ? 'Обновление…' : 'Обновить'),
                 ),
                 if (canReview) ...[
                   const SizedBox(height: 8),
