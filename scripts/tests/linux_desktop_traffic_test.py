@@ -51,6 +51,27 @@ class TrafficTest(unittest.TestCase):
             self.assertEqual(stream['xhttpSettings'], dict(host='edge.invalid'))
             self.assertEqual(stream['tlsSettings']['serverName'], values['sni'])
 
+    def test_auto_has_one_live_member_and_one_reachable_but_unlisted_server(self):
+        links, (first, full) = lab.live_feed(BASE, PUBLIC, auto_probe=True)
+        self.assertEqual(len(links), 187)
+        self.assertEqual(links[1], LINK)
+        self.assertEqual([urlsplit(link).port for link in links].count(443), 1)
+        self.assertEqual([urlsplit(link).port for link in links].count(18444), 185)
+        self.assertEqual(urlsplit(links[-1]).hostname, lab.DIRECT)
+        self.assertEqual(urlsplit(links[-1]).port, lab.OUTSIDE_PORT)
+        auto, *rows = json.loads(full[1])
+        proxies = [o for o in auto['outbounds'] if o['protocol'] == 'vless']
+        self.assertEqual([o['tag'] for o in proxies][-1], 'node-partner-186')
+        self.assertEqual(len(proxies), 186)
+        for link, row in zip(links, rows, strict=True):
+            uri = urlsplit(link)
+            endpoint, = row['outbounds'][0]['settings']['vnext']
+            self.assertEqual((uri.hostname, uri.port), (endpoint['address'], endpoint['port']))
+        for outbound, row in zip(proxies, rows[:-1], strict=True):
+            self.assertEqual(outbound['settings'], row['outbounds'][0]['settings'])
+        self.assertEqual([urlsplit(s).port for s in base64.b64decode(first[1]).decode().splitlines()],
+                         [18444, 443, 18444, 18444])
+
     def test_south_reality_transport_and_only_echo_destination(self):
         for name in ('ECHO', 'CLIENT'):
             compile(getattr(lab, name), name, 'exec')

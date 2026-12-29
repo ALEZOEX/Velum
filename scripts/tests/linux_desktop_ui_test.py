@@ -276,6 +276,13 @@ class DesktopUITest(unittest.TestCase):
         guard.assert_called_once_with()
         child.assert_not_called()
 
+    def test_auto_requires_the_isolated_traffic_case(self):
+        argv = ['lab', '--bundle', '/tmp/bundle', '--subscription-auto']
+        with patch.object(ui.sys, 'argv', argv), patch.object(ui, 'process') as child, \
+                self.assertRaisesRegex(ui.Failure, 'traffic lab'):
+            ui.main()
+        child.assert_not_called()
+
     def test_gui_route_probe_needs_selected_profile_and_active_tun(self):
         path = self.root / 'profiles.json'
         store = dict(selected=0, profiles=[{}, dict(name='South002')], subscriptions=[{}])
