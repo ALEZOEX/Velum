@@ -10,8 +10,8 @@ set -euo pipefail
     exit 2
 }
 case "${1:-}" in
-    guard|resolved|unguarded-split|split-recovery|boot|desktop-ui) mode=$1 ;;
-    *) echo 'Expected guard, resolved, unguarded-split, split-recovery, boot or desktop-ui.' >&2; exit 2 ;;
+    guard|resolved|unguarded-split|split-recovery|boot|polkit|desktop-ui) mode=$1 ;;
+    *) echo 'Expected guard, resolved, unguarded-split, split-recovery, boot, polkit or desktop-ui.' >&2; exit 2 ;;
 esac
 [[ $# == 1 ]]
 cd "${GITHUB_WORKSPACE:?}"
@@ -117,6 +117,22 @@ fi
 # The Python wrapper validates every .deb against its embedded SHA-256
 # before copying it into the seed. No Debian package runs on the runner.
 pool=https://deb.debian.org/debian/pool/main
+if [[ $mode == polkit ]]; then
+    command -v dart >/dev/null
+    mkdir "$work/polkit"
+    fetch "$pool/p/policykit-1/pkexec_126-2_amd64.deb" "$work/polkit/pkexec.deb" 2000000
+    status=0
+    python3 -IB scripts/test-linux-systemd-vm.py --image "$work/$image" \
+        --polkit-package "dist/$archive" --polkit-debs "$work/polkit" --polkit-update \
+        --log "$work/guest.log" || status=$?
+    check_image
+    if [[ $status != 0 && -f $work/guest.log ]]; then
+        # The guest redacts terminal data. Only expose fixed failure categories.
+        LC_ALL=C grep -aoE '^(VM controller child exit: -?[0-9]+|GUEST_EXIT:[0-9]+|VELUM_SYSTEMD_RESULT:\{"success": false, "error": "[a-zA-Z]+", "line": [0-9]+\})' \
+            "$work/guest.log" | tail -15 || true
+    fi
+    exit "$status"
+fi
 mkdir "$work/nft"
 while read -r name path; do
     fetch "$pool/$path" "$work/nft/$name.deb" 2000000

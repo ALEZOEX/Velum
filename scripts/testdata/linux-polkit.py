@@ -1,5 +1,6 @@
 """Destructive test of the packaged helper via real pkexec, only in the NIC-less VM."""
 import errno
+import filecmp
 import http.client
 import platform
 import json
@@ -12,6 +13,7 @@ import runpy
 import secrets
 import select
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -46,7 +48,7 @@ def admin_choice(prompt):
     return choices[0]
 
 
-def dialogue(fd, action, password):
+def dialogue(fd, action, password, *, interrupt_pid=None):
     # Never relay terminal contents (including PAM output) to the serial log.
     deadline = time.monotonic() + 50
     output = b''
@@ -65,7 +67,7 @@ def dialogue(fd, action, password):
         output += block
         if len(output) > 65536 or time.monotonic() >= deadline:
             raise RuntimeError('Unexpected pkexec output or duration')
-        if password is None:
+        if password is None and interrupt_pid is None:
             continue
         prompt = re.sub(rb'\x1b\[[0-9;]*m', b'', output).replace(b'\r', b'')
         if not selected and b'Choose identity to authenticate as' in prompt:
@@ -76,8 +78,19 @@ def dialogue(fd, action, password):
                     or not (selected or re.search(rb'Authenticating as: (?:.*\()?velumtest\)?\s*$', prompt, re.M))
                     or termios.tcgetattr(fd)[3] & termios.ECHO):
                 raise RuntimeError('Unexpected Polkit action, identity or echo mode')
-            os.write(fd, password + b'\n')
+            if interrupt_pid is not None:
+                # The foreground PTY group contains the controller and its
+                # inherited-stdio pkexec. Interrupt only this disposable group.
+                if interrupt_pid <= 1 or os.tcgetpgrp(fd) != interrupt_pid:
+                    raise RuntimeError('Unexpected foreground group')
+                os.killpg(interrupt_pid, signal.SIGINT)
+            else:
+                os.write(fd, password + b'\n')
             sent = True
+    if interrupt_pid is not None:
+        if not sent or b'AUTHENTICATION COMPLETE' in output:
+            raise RuntimeError('Expected interruption during authentication')
+        return 'interrupted'
     if password is None:
         # Only log a fixed diagnostic category. The raw text can contain
         # details from the privileged helper if authorization was cached.
@@ -109,14 +122,16 @@ def dialogue(fd, action, password):
         raise RuntimeError('No successful interactive authentication')
 
 
-def invoke(user, command, action, password=None, *, probe=None):
+def invoke(user, command, action, password=None, *, probe=None, interrupt=False, wait=None):
     """Keep an ordinary parent process alive as the Polkit subject for each request."""
     assert user.pw_uid != 0 and user.pw_name == USER
     trusted(command[0])
     trusted(command[0].parent / 'linux_service_installer.py')
-    print('VM pkexec:', action, 'interactive' if password else 'no agent',
-          command[1] if action == ACTION else 'bootstrap', flush=True)
-    if password is None:
+    if interrupt:
+        assert action == ACTION and command[1:] == ['restart'] and password is None and callable(wait)
+    method = 'interrupt' if interrupt else 'interactive' if password else 'no agent'
+    print('VM pkexec:', action, method, command[1] if action == ACTION else 'bootstrap', flush=True)
+    if password is None and not interrupt:
         # Keep this denial independent of controller behavior and PTY fallback.
         args = ['/usr/bin/python3', '-I', '-c',
                 'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))',
@@ -141,13 +156,18 @@ def invoke(user, command, action, password=None, *, probe=None):
         finally:
             os._exit(125)
     try:
-        diagnostic = dialogue(fd, action, password)
+        diagnostic = dialogue(fd, action, password, interrupt_pid=pid if interrupt else None)
     finally:
         os.close(fd)
         _, status = os.waitpid(pid, 0)
         print('VM controller child exit:', os.waitstatus_to_exitcode(status), flush=True)
     code = os.waitstatus_to_exitcode(status)
-    if password is None:
+    if interrupt:
+        # Either SIGINT reaches the Dart parent directly, or it propagates
+        # the interrupted child's status (including -2 as an unsigned byte).
+        assert diagnostic == 'interrupted' and code in (-signal.SIGINT, 126, 130, 254)
+        wait(lambda: group_finished(pid))
+    elif password is None:
         print('VM pkexec without agent:', diagnostic, 'exit', code, flush=True)
         assert diagnostic in ('not-authorized', 'no-agent'), 'Missing Polkit denial'
         assert code == 127
@@ -156,7 +176,7 @@ def invoke(user, command, action, password=None, *, probe=None):
     return code
 
 
-def check_service(vm, user, token):
+def check_service(vm, user, token, *, invalid=b'0' * 64):
     installed = vm.CONFIG / 'token'
     assert stat.S_IMODE(installed.lstat().st_mode) == 0o600
     trusted(installed, executable=False)
@@ -180,7 +200,7 @@ def check_service(vm, user, token):
             client.close()
 
     vm.wait(lambda: status(token) == 200)
-    rejected = status(b'0' * 64)
+    rejected = status(invalid)
     assert rejected == 401
     assert {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}
     return rejected
@@ -192,6 +212,33 @@ def check_stopped(vm):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
         client.settimeout(3)
         assert client.connect_ex(('127.0.0.1', 27841)) == errno.ECONNREFUSED
+
+
+def group_finished(pid):
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def check_payload(vm, bundle):
+    assert vm.run('systemctl', 'is-enabled', 'velum.service') == 'enabled'
+    pid = int(vm.run('systemctl', 'show', '-p', 'MainPID', '--value', 'velum.service'))
+    assert pid > 1 and Path(f'/proc/{pid}/exe').samefile(vm.BASE / 'velumd')
+    for name in ('velumd', 'sing-box', 'xray'):
+        trusted(vm.BASE / name)
+        assert filecmp.cmp(bundle / 'bin' / name, vm.BASE / name, shallow=False)
+
+
+def check_removed(vm):
+    link = vm.UNIT.parent / 'multi-user.target.wants/velum.service'
+    assert not link.exists() and not link.is_symlink()
+    assert vm.run('systemctl', 'show', '-p', 'LoadState', '--value', 'velum.service') == 'not-found'
+    check_stopped(vm)
+    vm.wait(lambda: ACTION not in vm.run('pkaction').splitlines())
+    assert not list(vm.BASE.parent.glob('.velum-*-*'))
+    assert not list(vm.CONFIG.parent.glob('.velum-recovery-*'))
 
 
 def test_polkit(vm):
@@ -227,6 +274,8 @@ def test_polkit(vm):
         return data
 
     token = read_user_token()
+    update = (vm.BUNDLE.parent / 'polkit-update').is_file()
+    evidence = {}
     passed = []
     helper = vm.BASE / 'velum-service-control'
     options = ['--token-file', original]
@@ -253,6 +302,13 @@ def test_polkit(vm):
     assert unchanged
     check_service(vm, user, token)
     passed.append('installed-restart-denied-without-agent')
+    if update:
+        check_payload(vm, bundle)
+        evidence['interruptExit'] = invoke(user, [helper, 'restart'], ACTION, probe=probe,
+                                           interrupt=True, wait=vm.wait)
+        assert vm.invocation() == before
+        check_service(vm, user, token)
+        passed.append('installed-restart-interrupted-at-password')
     authenticate([helper, 'stop'])
     check_stopped(vm)
     passed.append('installed-stop-authenticated')
@@ -268,10 +324,27 @@ def test_polkit(vm):
     passed.append('installed-restart-authenticated')
 
     before = vm.invocation()
+    if update:
+        # Rotate only the disposable user's file, using the packaged generator.
+        old_token = token
+        vm.run(*as_user, '-c', 'import os,sys; os.unlink(sys.argv[1])', original)
+        vm.run(*as_user, bundle / 'scripts/init-client.py')
+        token = read_user_token()
+        assert token != old_token
+        check_service(vm, user, old_token, invalid=token)
     authenticate([helper, 'install', *options])
     assert vm.invocation() != before
     rejected = check_service(vm, user, token)
     passed.append('installed-reinstall-authenticated')
+    if update:
+        check_payload(vm, bundle)
+        evidence['oldTokenStatus'] = check_service(vm, user, token, invalid=old_token)
+        passed.append('updated-token-revoked-old-access')
+        before = vm.invocation()
+        authenticate([helper, 'restart'])
+        assert vm.invocation() != before
+        check_service(vm, user, token, invalid=old_token)
+        passed.append('updated-restart-authenticated')
     authenticate([helper, 'stop'])
     check_stopped(vm)
     passed.append('installed-stop-before-uninstall')
@@ -279,7 +352,11 @@ def test_polkit(vm):
     assert not any(path.exists() or path.is_symlink() for path in (vm.BASE, vm.CONFIG, vm.UNIT, vm.POLICY))
     assert read_user_token() == token
     passed.append('installed-uninstall-preserves-user-token')
-    return dict(mode='polkit-package', pkexec='real', agent='text', action=ACTION, xray=True,
+    if update:
+        check_removed(vm)
+        passed.append('removed-unit-policy-and-api')
+    return dict(mode='polkit-update' if update else 'polkit-package', **evidence,
+                pkexec='real', agent='text', action=ACTION, xray=True,
                 controller='LinuxServiceController',
                 passed=passed, deniedExit=denied, invalidTokenStatus=rejected)
 
