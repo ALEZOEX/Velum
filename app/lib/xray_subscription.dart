@@ -42,7 +42,7 @@ String _transport(String uri) {
   return fragment < 0 ? uri : uri.substring(0, fragment);
 }
 
-typedef _Details = ({
+typedef XraySubscriptionMetadata = ({
   List<String> links,
   int autoGroups,
   Set<String> autoTransports,
@@ -61,10 +61,10 @@ xraySubscriptionDetails(Object? decoded) {
   );
 }
 
-_Details xraySubscriptionMetadata(Object? decoded) =>
+XraySubscriptionMetadata xraySubscriptionMetadata(Object? decoded) =>
     _xrayLinks(decoded, serversOnly: true);
 
-_Details _xrayLinks(Object? decoded, {required bool serversOnly}) {
+XraySubscriptionMetadata _xrayLinks(Object? decoded, {required bool serversOnly}) {
   var autoTitle = '';
   final rows = decoded is List ? decoded : [decoded];
   if (rows.isEmpty || rows.length > _limit) throw _countError;

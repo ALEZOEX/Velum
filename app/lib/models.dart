@@ -402,7 +402,7 @@ class Subscription {
     this.fullXray = false,
     this.originalOnly = false,
     this.autoTransports = const {},
-    String autoTitle = '',
+    this._autoTitle = '',
     this.suggestedRouting,
     this.routingNotice,
     this.approvedRouting,
@@ -424,7 +424,7 @@ class Subscription {
     this.supportUrl,
     this.webpageUrl,
     this.announceText,
-  }) : _autoTitle = autoTitle;
+  });
   final String id;
   final String url;
   final String title;

@@ -65,7 +65,6 @@ void main() {
       'https://edge.invalid',
       'key=hidden',
       '00000000-0000-4000-8000-000000000001',
-      'Auto\n',
       'Auto\u202e',
       'Я ' * 60,
     ]) {
@@ -73,5 +72,9 @@ void main() {
       expect(result.autoTransports, isNotEmpty);
       expect(result.autoTitle, isEmpty);
     }
+  });
+
+  test('control characters still reject the entire invalid record', () {
+    expect(() => _parse('Auto\n'), throwsFormatException);
   });
 }
