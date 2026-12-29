@@ -13,12 +13,12 @@
 +	// A late response can target a reused port even when its new owner
 +	// has only contacted a different destination.
 +	if c.lookup != nil {
-+		if c.lookup(c.key.source, c.key.destination) != c.owner || (c.valid != nil && !c.valid()) {
++		if c.lookup(c.key.source, c.key.destination) != c.owner || c.owner == (ownerID{}) || (c.valid != nil && !c.valid()) {
 +			buffer.Release()
 +			return io.ErrClosedPipe
 +		}
-+		// Unknown owners have no validator. An in-flight reply may still
-+		// arrive after eviction and must not reach a replacement socket.
++		// Two failed lookups do not identify a socket. Even a known
++		// socket can lose its session while a reply is in flight.
 +		select {
 +		case <-c.doneChan:
 +			buffer.Release()

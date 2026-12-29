@@ -270,6 +270,29 @@ func (w *replyProbe) WritePacket(b *buf.Buffer, _ M.Socksaddr) error {
 	return nil
 }
 
+func TestVelumUDPUnknownReplyBeforeEviction(t *testing.T) {
+	h := &leaseProbe{
+		created: make(chan *natConn, 1),
+		lookup:  func(netip.AddrPort, netip.AddrPort) ownerID { return ownerID{} },
+		lease: func(ctx context.Context, id ownerID) (context.Context, func() bool) {
+			return context.WithValue(ctx, snapshotKey{}, id), nil
+		},
+	}
+	var writer replyProbe
+	s := New(h, func(_, _ M.Socksaddr, _ any) (bool, context.Context, N.PacketWriter, N.CloseHandlerFunc) {
+		return true, context.Background(), &writer, nil
+	}, time.Minute, true)
+	defer s.Purge()
+	src := M.SocksaddrFromNetIP(netip.MustParseAddrPort("192.0.2.1:1234"))
+	dst := M.SocksaddrFromNetIP(netip.MustParseAddrPort("192.0.2.2:53"))
+	s.NewPacket([][]byte{[]byte("ambiguous")}, src, dst, nil)
+	first := h.next(t)
+	readProbe(t, first, "ambiguous")
+	if err := first.WritePacket(buf.New(), dst); err != io.ErrClosedPipe || writer.writes != 0 {
+		t.Fatal("two missing owner observations allowed a reply")
+	}
+}
+
 func TestVelumUDPClosedUnknown(t *testing.T) {
 	for _, guarded := range []bool{false, true} {
 		h := &leaseProbe{created: make(chan *natConn, 2)}
