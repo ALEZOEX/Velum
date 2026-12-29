@@ -1544,6 +1544,7 @@ class VelumClient extends ChangeNotifier {
           originalOnly: reset ? false : fullXray == null ? null : !fullXray,
         ),
         discover: fullXray == null,
+        adding: existing == null,
       );
       if (_closing) return;
       late final int index;
@@ -1651,6 +1652,7 @@ class VelumClient extends ChangeNotifier {
   >
   _fetchSubscription(
     Subscription subscription, {
+    bool adding = false,
     bool preview = false,
     bool discover = false,
     String? replacing,
@@ -1778,6 +1780,9 @@ class VelumClient extends ChangeNotifier {
               ? subscription.title
               : _cleanTitle(name, encodedHeader: true),
           lastUpdated: DateTime.now().toUtc(),
+          intervalMinutes: adding
+              ? suggestedUpdateMinutes(header('profile-update-interval'))
+              : null,
           // A parsed 200 replaces the whole usage snapshot. Missing or
           // invalid fields and nonpositive expiry mean unknown. Failed
           // responses (including unsolicited 304) keep the old timestamp

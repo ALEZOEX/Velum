@@ -210,6 +210,14 @@ String? _routingHeader(HttpHeaders headers) {
   }
 }
 
+/// The provider suggests whole hours. It cannot turn on background requests.
+/// Seven days is the same upper bound as the user-editable setting.
+int? suggestedUpdateMinutes(String? raw) {
+  if (raw == null || !RegExp(r'^[1-9][0-9]{0,2}$').hasMatch(raw)) return null;
+  final hours = int.parse(raw);
+  return hours <= 168 ? hours * 60 : null;
+}
+
 /// The caller owns [client] and closes it on completion or shutdown.
 /// [detectXray] allows large JSON candidates on unmodified provider URLs.
 /// The caller must validate them as Xray before accepting oversized feeds.
@@ -291,6 +299,7 @@ Future<({String body, Map<String, String> headers})> fetchSubscriptionResponse(
     for (final name in const [
       'subscription-userinfo',
       'profile-title',
+      'profile-update-interval',
       'support-url',
       'profile-web-page-url',
       'announce',
