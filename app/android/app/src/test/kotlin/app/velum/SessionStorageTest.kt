@@ -52,6 +52,7 @@ fun main() {
     overlappingStops()
     disconnectWithoutService()
     removeStoppedWireGuard()
+    removeStoppedSource()
 }
 
 private fun removeStoppedWireGuard() {
@@ -326,5 +327,81 @@ private fun uncertainWriteFailure() {
             disk.beforeRead = {}
             check(disk.read() == before && disk.clears == 0 && disk.draft == null)
         }
+    }
+}
+
+private fun removeStoppedSource() {
+    val target = "0123456789abcdef"
+    val other = "fedcba9876543210"
+    fun message(source: String) = """{"source":"$source"}"""
+    check(forgetTarget(message(target)) == target)
+    check(forgetTarget(message("all")) == "all")
+    for (invalid in listOf(
+        null, mapOf("source" to target), message("local"), message("ALL"), message(""),
+        message(target.uppercase()), message(target + "0"), message(target) + "{}",
+        """{"source":"all","source":"$target"}""", """{"source":"all","extra":0}""",
+        """{"source":1234567890123456}"""
+    )) check(runCatching { forgetTarget(invalid) }.isFailure)
+
+    val gate = SourceGate()
+    check(gate.acquire() && !gate.acquire())
+    gate.release()
+    check(gate.acquire() && !gate.acquire())
+    gate.release()
+
+    val uri = "vless://fixture"
+    val legacy = """{"uri":"$uri"}"""
+    val saved = """{"uri":"$uri","profileSource":"$target","androidAppScope":{"mode":"only","identities":{"test.app":"10123:synthetic"}}}"""
+    val disk = MemorySession(saved)
+    fun remove(source: String = target) = disk.forgetSource(source) { true }
+    check(AndroidSession.parse(checkNotNull(disk.read())).apps?.mode == "only")
+    remove(other)
+    check(disk.value == saved && disk.clears == 0)
+    remove()
+    remove()
+    check(disk.clears == 1)
+    var failedRestore = false
+    check(readRestoreRequest(disk::read, { true }) { failedRestore = true } == null && failedRestore)
+
+    for (body in listOf(legacy, """{"uri":"$uri","profileSource":"local"}""")) {
+        disk.value = body
+        remove()
+        check(disk.value == body)
+    }
+    disk.value = """{"profileSource":"$other","profileSource":"$target"}"""
+    check(runCatching { remove() }.isFailure && disk.clears == 1)
+    remove("all")
+    check(disk.value == null && disk.clears == 2)
+
+    disk.value = saved
+    val generation = SessionGeneration()
+    val id = generation.advance()
+    disk.beforeRead = { generation.advance() }
+    check(runCatching { disk.forgetSource(target) { generation.current == id } }.isFailure)
+    check(disk.value == saved && disk.clears == 2)
+    disk.beforeRead = { throw IOException() }
+    check(runCatching { remove() }.isFailure && disk.clears == 2)
+    disk.beforeRead = {}
+    disk.erase = {}
+    check(runCatching { remove() }.isFailure && disk.value == saved)
+
+    val request = SessionRequest(saved, uri, target)
+    for (state in listOf("disconnected", "error")) {
+        val session = Snapshot(state)
+        check(canForgetSource("all", session, false, null, null))
+        check(!canForgetSource(target, session, true, null, null))
+        check(!canForgetSource(target, session, false, null, request))
+        check(!canForgetSource(target, session, false, session, null))
+    }
+    for (state in listOf("connecting", "disconnecting", "reconnecting", "unknown")) {
+        check(!canForgetSource(other, Snapshot(state), false, null, null))
+    }
+    for (source in listOf(target, other, "local", null)) {
+        val accepted = SessionRequest(legacy, uri, source)
+        val running = Snapshot("running", identity = accepted.identity)
+        check(canForgetSource(target, running, true, running, accepted) == (source == other || source == "local"))
+        check(!canForgetSource("all", running, true, running, accepted))
+        check(!canForgetSource(target, running, true, running, request))
+        check(!canForgetSource(target, running, true, null, accepted))
     }
 }
