@@ -220,6 +220,16 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           trailing: NetworkModeControl(client: client, compact: true),
           accent: true,
         ),
+        if (client.supportsLinuxService)
+          row(
+            Icons.dns_outlined,
+            'Служба Velum',
+            client.tunAllowed
+                ? 'Проверить состояние или обновить службу'
+                : 'Установить или запустить службу для TUN',
+            trailing: chevron(),
+            onTap: () => NetworkModeControl.showServiceDialog(context, client),
+          ),
         row(
           Icons.bolt_outlined,
           'Автоподключение',

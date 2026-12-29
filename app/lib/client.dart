@@ -408,6 +408,13 @@ class VelumClient extends ChangeNotifier {
   bool get _linuxDesktop =>
       Platform.isLinux && !androidVpn && !usesWindowsService;
 
+  bool get supportsLinuxService => _linuxDesktop;
+
+  // The dialog can stay open across API polls and tray commands. Recheck
+  // at dispatch, even if an action was enabled when the dialog opened.
+  bool get linuxServiceReadOnly =>
+      _closing || _disposed || _selecting || protectionMayBeActive || disconnecting;
+
   static bool _supportsLinuxTunUdpLease(Map<String, dynamic> data) {
     final version = data['linuxTunUdpLeaseVersion'];
     return version is int && version == 2;
@@ -4209,6 +4216,7 @@ class VelumClient extends ChangeNotifier {
     final snapshot = activeProfile;
     final originalExclusions = exclusions;
     if (_consoleChanging ||
+        _serviceChanging ||
         (androidVpn && (busy || (connect && _editingAndroidRecovery)))) {
       return _connectionWork;
     }
@@ -4770,6 +4778,11 @@ class VelumClient extends ChangeNotifier {
     }
     if (_serviceChanging) {
       throw const FormatException('Подождите завершения операции со службой.');
+    }
+    if (linuxServiceReadOnly) {
+      throw const FormatException(
+        'Завершите текущую операцию, отключите VPN и системный прокси Velum.',
+      );
     }
     _serviceChanging = true;
     notifyListeners();
