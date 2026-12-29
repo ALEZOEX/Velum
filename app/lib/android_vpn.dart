@@ -121,6 +121,12 @@ Future<Map<String, dynamic>> _request(
           data['mode'] is String? &&
           data['error'] is String? &&
           data['activeProfile'] is String? &&
+          (!data.containsKey('requestCommitted') ||
+              (method == 'connect' &&
+                  data['requestCommitted'] == true &&
+                  data['state'] == 'reconnecting' &&
+                  data['scopeInvalid'] != true &&
+                  (data['activeProfile'] as String?)?.isNotEmpty == true)) &&
           data['verified'] is bool? &&
           data['latencyMs'] is int? &&
           (!data.containsKey('activeSource') ||

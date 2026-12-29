@@ -79,12 +79,13 @@ class VelumVpnService : VpnService() {
         fun readyForUpdate(): Boolean = checks.idle && pending == null && owner?.tunnel == null &&
             owner?.active == null && visibleSession().state == "disconnected"
 
-        private fun encodeStatus(current: Snapshot): String {
+        private fun encodeStatus(current: Snapshot, connectReply: Boolean = false): String {
             val now = SystemClock.elapsedRealtime()
             return JSONObject().apply {
                 put("state", current.state)
                 put("error", current.error)
                 put("mode", "tun")
+                if (current.confirmsRetry(connectReply)) put("requestCommitted", true)
                 if (current.scopeInvalid) put("scopeInvalid", true)
                 put("tunAllowed", true)
                 put("serviceMode", "android")
@@ -909,7 +910,8 @@ class VelumVpnService : VpnService() {
             }
             if (reply != null) {
                 main.post(connectReply(accepted, message, current = { canConnect(id) },
-                    snapshot = { visibleSession() }, status = { encodeStatus(it) }, success = reply::success,
+                    snapshot = { visibleSession() }, status = { encodeStatus(it, connectReply = true) },
+                    success = reply::success,
                     failure = { reply.error("vpn_error", it, null) }))
             }
         }
