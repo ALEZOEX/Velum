@@ -201,10 +201,10 @@ class DesktopUITest(unittest.TestCase):
         rows = [(node, f'Other\n{ui.APPLICATIONS}', ['tap']),
                 (node, ui.APPLICATIONS + '?', ['tap']),
                 (node, ui.APPLICATIONS + '\nОбход · по одобренным правилам', ['focus', 'tap'])]
-        ui.press_app_editor(app, lambda: rows)
+        ui.press_titled_row(app, lambda: rows, ui.APPLICATIONS)
         node.do_action.assert_called_once_with(1)
         with self.assertRaises(ui.Failure):
-            ui.press_app_editor(app, lambda: rows + rows)
+            ui.press_titled_row(app, lambda: rows + rows, ui.APPLICATIONS)
         node.do_action.assert_called_once()
 
     @patch.object(ui.subprocess, 'run')

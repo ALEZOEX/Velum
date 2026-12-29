@@ -57,7 +57,8 @@ LABELS = (LOCAL_START, LOCAL_READY, XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST,
           'Настройки подписки', 'Локальный прокси', 'Весь трафик · TUN', 'Системный туннель TUN',
           APPLICATIONS, 'Выбрать файл', 'Удалить подписку', 'Напрямую', 'Обход',
           'Выбранные', 'Сохранить', 'Серверов к удалению', CONSENT, PROBE, 'Open File',
-          'Open', 'Cancel', 'VelumProbe', 'Location', 'Search', 'Home')
+          'Open', 'Cancel', 'VelumProbe', 'Location', 'Search', 'Home',
+          'Настройки', 'Служба Velum', 'Управление службой Linux', 'Ошибка проверки systemd')
 
 
 class Failure(Exception):
@@ -395,15 +396,15 @@ def exercise(desktop, GLib, binary, diagnostic):
                 print('Selected ' + target + ' among 194 profiles', flush=True)
 
 
-def press_app_editor(app, refresh):
+def press_titled_row(app, refresh, title):
     # GTK exposes the ListTile as "title\ncurrent policy". Only the first
     # line identifies the tile. Neither a subtitle nor a partial title does.
     def tile():
         return find([(node, name.partition('\n')[0], actions)
-                     for node, name, actions in refresh()], APPLICATIONS, True)
+                     for node, name, actions in refresh()], title, True)
 
-    node, index = wait(app, 'app policy editor', tile)
-    require(node.do_action(index), 'app policy editor action failed')
+    node, index = wait(app, title, tile)
+    require(node.do_action(index), 'failed action ' + title)
 
 
 def pick_probe(app, refresh):
@@ -721,7 +722,7 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
             see('Ссылка подписки')
             print('Subscription settings opened on Home', flush=True)
             see('Приложения для этой подписки')
-            press_app_editor(app, refresh)
+            press_titled_row(app, refresh, APPLICATIONS)
             press('Напрямую')
             press('Выбрать файл')
             pick_probe(app, refresh)
@@ -740,7 +741,7 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
             require(matches(config, url, approved=True) and app_mode(config, 'direct')
                     and lab['idle'](), 'unexpected policy after second restart')
             press('Настройки подписки')
-            press_app_editor(app, refresh)
+            press_titled_row(app, refresh, APPLICATIONS)
             see(PROBE)
             press('Выбранные')
             see('выбранные приложения идут через VPN, остальной TCP и UDP — напрямую.')
@@ -754,7 +755,7 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
                     'selected-only changed provider approval or connected VPN')
             print('Verified explicit consent for selected-only mode', flush=True)
             press('Настройки подписки')
-            press_app_editor(app, refresh)
+            press_titled_row(app, refresh, APPLICATIONS)
             see(PROBE)
             press('Обход')
             press('Сохранить')
@@ -772,6 +773,16 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
             wait(app, 'delete subscription', lambda: stored(config, False))
             require(lab['inventory'](True) and lab['idle'](), 'unexpected state after deletion')
             print('Verified cancellation and single-action subscription removal, VPN off', flush=True)
+            # /run is private. The packaged app must open its status dialog
+            # even if TUN is available but the host's systemd is unreachable.
+            require(not Path('/run/systemd/system').exists(), 'unexpected system manager')
+            press('Настройки')
+            press_titled_row(app, refresh, 'Служба Velum')
+            see('Управление службой Linux')
+            see('Ошибка проверки systemd')
+            press('Закрыть')
+            require(lab['idle'](), 'opening service settings changed VPN state')
+            print('Verified Linux service settings without access to systemd', flush=True)
 
 
 def main():
