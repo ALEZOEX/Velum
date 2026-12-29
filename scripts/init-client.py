@@ -58,7 +58,7 @@ def prepare(home):
             token = open_at(parent, 'token', os.O_RDONLY | os.O_NONBLOCK)
             info = os.fstat(token)
             if (not os.path.samestat(entry, info) or not stat.S_ISREG(info.st_mode)
-                    or info.st_uid != uid or info.st_nlink != 1 or info.st_mode & 0o7000):
+                    or info.st_uid != uid or info.st_nlink != 1 or info.st_mode & 0o7022):
                 raise ValueError('Unsafe token file')
             check_acl(token)
             data = os.read(token, 258).strip()

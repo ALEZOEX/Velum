@@ -73,6 +73,12 @@ class ClientInit(unittest.TestCase):
 
     def test_invalid_data_and_writable_parent(self):
         self.folder.mkdir(parents=True)
+        self.token.write_bytes(b'Z' * 64)
+        self.token.chmod(0o666)
+        self.invoke()
+        self.assertEqual(self.token.read_bytes(), b'Z' * 64)
+        self.assertEqual(stat.S_IMODE(self.token.stat().st_mode), 0o666)
+        self.token.chmod(0o600)
         self.token.write_bytes(b'Z' * 258)
         self.invoke()
         self.assertEqual(self.token.read_bytes(), b'Z' * 258)
