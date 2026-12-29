@@ -9,7 +9,7 @@ on:
       linux_vm:
         description: 'Test Linux archive offline (Debian VM or isolated desktop, without publishing)'
         type: choice
-        options: ['off', guarded, split-diagnostic, split-recovery, boot, desktop-ui, recovery-suite]
+        options: ['off', guarded, split-diagnostic, split-recovery, boot, polkit, desktop-ui, recovery-suite]
         default: 'off'
       linux_preview:
         description: 'Build the numbered Linux preview with recovery-suite. Never publish.'
@@ -248,7 +248,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(inputs.linux_vm == 'split-diagnostic' && '["unguarded-split"]' || inputs.linux_vm == 'split-recovery' && '["split-recovery"]' || inputs.linux_vm == 'boot' && '["boot"]' || inputs.linux_vm == 'recovery-suite' && '["guard", "resolved", "split-recovery", "boot"]' || '["guard", "resolved"]') }}
+        case: >-
+          ${{ fromJSON(
+          inputs.linux_vm == 'split-diagnostic' && '["unguarded-split"]' ||
+          inputs.linux_vm == 'split-recovery' && '["split-recovery"]' ||
+          inputs.linux_vm == 'boot' && '["boot"]' ||
+          inputs.linux_vm == 'polkit' && '["polkit"]' ||
+          inputs.linux_vm == 'recovery-suite' && '["guard", "resolved", "split-recovery", "boot", "polkit"]' ||
+          '["guard", "resolved"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -257,6 +264,15 @@ jobs:
         with:
           name: desktop-linux
           path: dist
+      - name: Test the Polkit fixture without starting a guest
+        if: matrix.case == 'polkit'
+        run: python3 -IB -m unittest discover -s scripts/tests -p 'linux_polkit*_test.py'
+      - name: Provide Dart for the Linux service controller probe
+        if: matrix.case == 'polkit'
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
       - name: Check archive and require a hosted KVM runner
         run: |
           set -euo pipefail
@@ -267,7 +283,7 @@ jobs:
           sudo apt-get -qy --no-install-recommends install qemu-system-x86 qemu-utils genisoimage acl
           sudo setfacl -m "u:$(id -u):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
-      - name: Exercise the exact packaged service and WireGuard in an offline guest
+      - name: Exercise the packaged Linux service in an offline guest
         run: bash scripts/test-linux-archive-ci.sh "${{ matrix.case }}"
 
   # The native Windows build and the cross-build are not byte-identical.
