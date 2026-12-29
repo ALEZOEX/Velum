@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
@@ -143,6 +144,38 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('review modes fit a 320 dp screen at double text scale', (
+    tester,
+  ) async {
+    await mount(tester, sub);
+    await tap(tester, review);
+    const modes = [
+      'Автоматически',
+      'Только исходная ссылка',
+      'Полный список Xray',
+    ];
+    for (final name in [...modes, modes.first]) {
+      final chip = find.widgetWithText(ChoiceChip, name);
+      await tap(tester, chip);
+      expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
+      expect(tester.getSize(chip).height, greaterThanOrEqualTo(48));
+      expect(tester.getRect(chip).left, greaterThanOrEqualTo(0));
+      expect(tester.getRect(chip).right, lessThanOrEqualTo(320));
+      final label = tester.renderObject<RenderParagraph>(find.text(name));
+      expect(label.didExceedMaxLines, isFalse, reason: name);
+      expect(
+        tester
+            .widgetList<ChoiceChip>(find.byType(ChoiceChip))
+            .where((choice) => choice.selected),
+        hasLength(1),
+      );
+      expect(client.requests, isEmpty);
+      expect(tester.takeException(), isNull);
+    }
+    await tap(tester, find.text('Отмена'));
+    expect(client.saves, 0);
+  });
 
   testWidgets('VLESS in another source or an opt-out never prefills Xray', (
     t,
