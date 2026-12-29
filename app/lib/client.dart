@@ -1667,6 +1667,7 @@ class VelumClient extends ChangeNotifier {
         subscription.fullXray ? xraySubscriptionSource(source) : source,
         subscription.userAgent,
         fullXray: subscription.fullXray,
+        detectXray: !subscription.fullXray,
       );
       var discovered = false;
       var routingHeader = response.headers['routing'];
