@@ -69,9 +69,13 @@ Future<void> reviewSubscription(
     saved = await _showSubscriptionReview(
       context,
       customAgent: source.userAgent != defaults.userAgent,
-      fullXray: source.originalOnly
+      fullXray: source.fullXray || preferFullXray
+          ? true
+          : source.originalOnly
           ? false
-          : (source.fullXray || preferFullXray ? true : null),
+          : null,
+      existing: true,
+      hasQuery: Uri.tryParse(source.url)?.hasQuery ?? false,
       previousResult: source.error.isEmpty
           ? client.discoveryMessage(source)
           : [
@@ -82,7 +86,7 @@ Future<void> reviewSubscription(
                   source.declinedReply != null)
                 source.declinedReply!.summary,
             ].join('\n'),
-      fetch: (agent, fullXray) {
+      fetch: (agent, fullXray, reset) {
         final current = revision;
         if (current == null) {
           throw const FormatException(
@@ -93,6 +97,7 @@ Future<void> reviewSubscription(
           current,
           userAgent: agent,
           fullXray: fullXray,
+          resetSourceFormat: reset,
         );
       },
     );
@@ -118,7 +123,7 @@ Future<bool> showSubscriptionReview(
   required bool customAgent,
 }) async => _showSubscriptionReview(
   context,
-  fetch: (agent, mode) => fetch(agent, mode!),
+  fetch: (agent, mode, _) => fetch(agent, mode!),
   fullXray: fullXray,
   previousResult: previousResult,
   customAgent: customAgent,
@@ -126,8 +131,10 @@ Future<bool> showSubscriptionReview(
 
 Future<bool> _showSubscriptionReview(
   BuildContext context, {
-  required Future<SubscriptionReview> Function(String?, bool?) fetch,
+  required Future<SubscriptionReview> Function(String?, bool?, bool) fetch,
   required bool? fullXray,
+  bool existing = false,
+  bool hasQuery = false,
   String? previousResult,
   required bool customAgent,
 }) async =>
@@ -135,6 +142,8 @@ Future<bool> _showSubscriptionReview(
       context: context,
       builder: (_) => _ReviewDialog(
         fetch: fetch,
+        existing: existing,
+        hasQuery: hasQuery,
         previousResult: previousResult,
         customAgent: customAgent,
         fullXray: fullXray,
@@ -145,15 +154,19 @@ Future<bool> _showSubscriptionReview(
 class _ReviewDialog extends StatefulWidget {
   const _ReviewDialog({
     required this.fetch,
+    required this.existing,
+    required this.hasQuery,
     required this.previousResult,
     required this.customAgent,
     required this.fullXray,
   });
 
-  final Future<SubscriptionReview> Function(String?, bool?) fetch;
+  final Future<SubscriptionReview> Function(String?, bool?, bool) fetch;
   final String? previousResult;
   final bool? fullXray;
   final bool customAgent;
+  final bool existing;
+  final bool hasQuery;
 
   @override
   State<_ReviewDialog> createState() => _ReviewDialogState();
@@ -173,9 +186,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
   final _copyFeedbackKey = GlobalKey();
   SubscriptionReview? _review;
   String _agent = '';
-  // An untouched unchecked box preserves automatic discovery. Explicitly
-  // unchecking it opts out, even after editing the agent or retrying.
   late bool? _fullXray = widget.fullXray;
+  bool _reset = false;
   String? _error;
   bool _fetching = false;
   bool _saving = false;
@@ -189,10 +201,13 @@ class _ReviewDialogState extends State<_ReviewDialog> {
     super.dispose();
   }
 
-  void _edit(String value, {bool? fullXray}) {
+  void _edit(String value, {bool? fullXray, bool reset = false}) {
     setState(() {
       _agent = value;
-      _fullXray = fullXray ?? _fullXray;
+      if (reset || fullXray != null) {
+        _fullXray = fullXray;
+        _reset = reset;
+      }
       _revision++;
       _review?.discard();
       _review = null;
@@ -233,7 +248,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
       _error = null;
     });
     try {
-      final result = await widget.fetch(agent, _fullXray);
+      final result = await widget.fetch(agent, _fullXray, _reset);
       if (!mounted || !route.isActive || revision != _revision) {
         result.discard();
         return;
@@ -427,6 +442,38 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                   '${widget.customAgent ? 'ранее заданный' : 'стандартный'} User-Agent.',
                   style: theme.textTheme.bodySmall,
                 ),
+                if (widget.existing) ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Автоматически'),
+                        selected: _fullXray == null,
+                        onSelected: _saving
+                            ? null
+                            : (_) => _edit(_agent, reset: true),
+                      ),
+                      ChoiceChip(
+                        label: const Text('Только исходная ссылка'),
+                        selected: _fullXray == false,
+                        onSelected: _saving
+                            ? null
+                            : (_) => _edit(_agent, fullXray: false),
+                      ),
+                    ],
+                  ),
+                  if (_fullXray == null)
+                    Text(
+                      _reset
+                          ? 'Velum проверит исходную ссылку и при подходящих условиях запросит Xray вторым запросом.'
+                          : 'Обычная проверка запрашивает исходную ссылку. Для повторного поиска Xray нажмите «Автоматически».',
+                    ),
+                  if (_fullXray == false)
+                    const Text(
+                      'Velum запросит исходную ссылку без поиска Xray.',
+                    ),
+                ],
                 CheckboxListTile(
                   value: _fullXray ?? false,
                   controlAffinity: ListTileControlAffinity.leading,
@@ -443,6 +490,11 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                       ? null
                       : (value) => _edit(_agent, fullXray: value),
                 ),
+                if (widget.hasQuery && _fullXray == true)
+                  const Text(
+                    'Параметр format=xray может нарушить подпись ссылки. '
+                    'Провайдер может отклонить запрос.',
+                  ),
                 OutlinedButton(
                   style: buttonStyle,
                   onPressed: _fetching || review != null ? null : _check,
@@ -461,7 +513,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                     child: Text(_counters(review)),
                   ),
                   if (review.routingNotice case final notice?) Text(notice),
-                  if (review.removesAuto) const Text(providerAutoRemovalWarning),
+                  if (review.removesAuto)
+                    const Text(providerAutoRemovalWarning),
                   if (review.autoGroups > 0 && !review.removesAuto)
                     const Text(
                       'Серверы из групп «Авто» учтены без повторов. '

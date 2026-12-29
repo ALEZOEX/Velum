@@ -26,7 +26,8 @@ void main() {
       ))!;
       addTearDown(client.dispose);
       final calls = <String>[];
-      const link = 'trojan://synthetic@edge.invalid:443#Node';
+      const link =
+          'vless://00000000-0000-4000-8000-000000000001@edge.invalid:443#Node';
       Future<void> serve(Future<void> Function() action) async {
         await tester.runAsync(
           () => HttpOverrides.runZoned(
@@ -49,6 +50,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       if (optOut) {
+        expect(find.text('Автоматически'), findsOneWidget);
         for (var i = 0; i < 2; i++) {
           await tester.ensureVisible(find.text('Полный список Xray'));
           await tester.pumpAndSettle();
@@ -73,10 +75,75 @@ void main() {
       expect(find.byType(Dialog), findsNothing);
       await saved;
       expect(client.subscriptions.single.originalOnly, optOut);
-      expect(calls, ['compact', 'compact']);
+      expect(calls, ['compact', 'full', 'compact']);
       await reimport();
       expect(client.subscriptions.single.originalOnly, optOut);
-      expect(calls, ['compact', 'compact', 'compact']);
+      expect(calls, [
+        'compact',
+        'full',
+        'compact',
+        'compact',
+        if (!optOut) 'full',
+      ]);
+      if (!optOut) return;
+      final original = client.subscriptions.single;
+      final signed = Subscription(
+        id: original.id,
+        title: original.title,
+        originalOnly: true,
+        url: '$subscriptionTestUrl?token=private',
+      );
+      client.subscriptions[0] = signed;
+      final cancelled = reviewSubscription(
+        context,
+        client,
+        signed,
+        preferFullXray: true,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(find.textContaining('подпись ссылки'), findsOneWidget);
+      expect(find.textContaining('private'), findsNothing);
+      await tester.ensureVisible(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      await cancelled;
+      expect(client.subscriptions.single, same(signed));
+      expect(calls, hasLength(4));
+      client.subscriptions[0] = original;
+      final resumed = reviewSubscription(context, client, original);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'Только исходная ссылка'),
+            )
+            .selected,
+        isTrue,
+      );
+      await tester.ensureVisible(find.text('Автоматически'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Автоматически'));
+      await tester.pumpAndSettle();
+      expect(client.subscriptions.single.originalOnly, isTrue);
+      expect(calls, hasLength(4));
+      for (final label in ['Проверить', 'Сохранить']) {
+        final button = tester.widget<ButtonStyleButton>(
+          find.ancestor(
+            of: find.text(label),
+            matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+          ),
+        );
+        await serve(() async {
+          await Function.apply(button.onPressed!, const []);
+        });
+        await tester.pumpAndSettle();
+        expect(client.subscriptions.single.originalOnly, label == 'Проверить');
+      }
+      await resumed;
+      expect(client.subscriptions.single.fullXray, isFalse);
+      expect(calls.skip(4), ['compact', 'full']);
     });
   }
 }
