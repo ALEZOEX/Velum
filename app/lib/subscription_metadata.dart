@@ -63,8 +63,7 @@ String? _text(String? raw) {
 
 /// Discovery and the saved name must agree about the same provider title.
 String? providerTitle(String? raw) {
-  var title = _text(raw);
-  if (title == null) return null;
+  var title = _text(raw) ?? '';
   if (title.contains('%')) {
     try {
       title = Uri.decodeComponent(title).trim();
@@ -86,5 +85,5 @@ String providerAnnouncement(String? raw) {
   if (value == null || _controls.hasMatch(value)) return '';
   final chars = value.characters;
   if (chars.length <= 200) return value;
-  return chars.take(199).toString().trimRight() + '…';
+  return '${chars.take(199).toString().trimRight()}…';
 }
