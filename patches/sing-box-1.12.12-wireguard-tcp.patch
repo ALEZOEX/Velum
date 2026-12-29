@@ -1,0 +1,80 @@
+--- a/transport/wireguard/device_stack_gonet.go
++++ b/transport/wireguard/device_stack_gonet.go
+@@ -22,4 +22,7 @@
+-func DialTCPWithBind(ctx context.Context, s *stack.Stack, localAddr, remoteAddr tcpip.FullAddress, network tcpip.NetworkProtocolNumber) (*gonet.TCPConn, error) {
+-	// Create TCP endpoint, then connect.
+-	var wq waiter.Queue
+-	ep, err := s.NewEndpoint(tcp.ProtocolNumber, network, &wq)
++// Keep the first port reserved until Bind chooses the replacement. Close
++// the old endpoint before the next Connect, even when allocation fails.
++func bindStackTCP(s *stack.Stack, network tcpip.NetworkProtocolNumber, local tcpip.FullAddress, wq *waiter.Queue, previous tcpip.Endpoint) (tcpip.Endpoint, error) {
++	if previous != nil {
++		defer previous.Close()
++	}
++	ep, err := s.NewEndpoint(tcp.ProtocolNumber, network, wq)
+@@ -27,0 +31,20 @@
++	}
++	if local != (tcpip.FullAddress{}) {
++		if err = ep.Bind(local); err != nil {
++			ep.Close()
++			return nil, fmt.Errorf("ep.Bind(%+v) = %s", local, err)
++		}
++	}
++	return ep, nil
++}
++
++func DialTCPWithBind(ctx context.Context, s *stack.Stack, localAddr, remoteAddr tcpip.FullAddress, network tcpip.NetworkProtocolNumber) (*gonet.TCPConn, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	var previous tcpip.Endpoint
++	for {
++	var wq waiter.Queue
++	ep, bindErr := bindStackTCP(s, network, localAddr, &wq, previous)
++	if bindErr != nil {
++		return nil, bindErr
+@@ -37,4 +60,3 @@
+-	select {
+-	case <-ctx.Done():
+-		return nil, ctx.Err()
+-	default:
++	if err := ctx.Err(); err != nil {
++		ep.Close()
++		return nil, err
+@@ -42,5 +64,10 @@
+-
+-	// Bind before connect if requested.
+-	if localAddr != (tcpip.FullAddress{}) {
+-		if err = ep.Bind(localAddr); err != nil {
+-			return nil, fmt.Errorf("ep.Bind(%+v) = %s", localAddr, err)
++	err := ep.Connect(remoteAddr)
++	if _, ok := err.(*tcpip.ErrConnectStarted); ok {
++		// A fresh stack can reuse a tuple still held by the peer. Allow
++		// normal SYN retransmits, then try one other ephemeral source port
++		// within the original deadline, before exposing a stream to callers.
++		var retry <-chan time.Time
++		if previous == nil && localAddr.Port == 0 && localAddr != (tcpip.FullAddress{}) {
++			timer := time.NewTimer(3500 * time.Millisecond)
++			defer timer.Stop()
++			retry = timer.C
+@@ -48,4 +74,0 @@
+-	}
+-
+-	err = ep.Connect(remoteAddr)
+-	if _, ok := err.(*tcpip.ErrConnectStarted); ok {
+@@ -56,0 +80,8 @@
++		case <-retry:
++			// A simultaneous completion (including a refusal) wins.
++			select {
++			case <-notifyCh:
++			default:
++				previous = ep
++				continue
++			}
+@@ -58,0 +90,4 @@
++		if cause := ctx.Err(); cause != nil {
++			ep.Close()
++			return nil, cause
++		}
+@@ -79,0 +115 @@
++}
