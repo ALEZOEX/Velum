@@ -148,7 +148,7 @@ void main() {
   testWidgets('review modes fit a 320 dp screen at double text scale', (
     tester,
   ) async {
-    await mount(tester, sub);
+    await mount(tester, sub.copyWith(lastUpdated: DateTime.utc(2026)));
     await tap(tester, review);
     const modes = [
       'Автоматически',
