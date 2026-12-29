@@ -26,8 +26,12 @@ class PolkitCITest(unittest.TestCase):
         matrix = {key: json.loads(value) for key, value in cases}
         self.assertEqual(matrix['polkit'], ['polkit'])
         self.assertEqual(matrix['process-routing'], ['process-routing'])
+        self.assertIn('dns-containment', choices)
+        self.assertEqual(matrix['dns-containment'], ['dns-containment'])
+        self.assertIn('elif [[ $mode == dns-containment ]]; then\n    options+=(--dns-containment-matrix)', SCRIPT)
         self.assertCountEqual(matrix['recovery-suite'],
-                              ['guard', 'resolved', 'split-recovery', 'boot', 'polkit', 'process-routing'])
+                              ['guard', 'resolved', 'split-recovery', 'dns-containment',
+                               'boot', 'polkit', 'process-routing'])
 
     def test_service_process_routing_uses_downloaded_archive(self):
         prefix, scenario = SCRIPT.split('if [[ $mode == process-routing ]]; then')

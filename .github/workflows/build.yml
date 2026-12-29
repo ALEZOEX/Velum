@@ -9,7 +9,7 @@ on:
       linux_vm:
         description: 'Test Linux archive offline (Debian VM or isolated desktop, without publishing)'
         type: choice
-        options: ['off', guarded, split-diagnostic, split-recovery, boot, polkit, process-routing, desktop-ui, recovery-suite]
+        options: ['off', guarded, split-diagnostic, split-recovery, dns-containment, boot, polkit, process-routing, desktop-ui, recovery-suite]
         default: 'off'
       linux_preview:
         description: 'Build the numbered Linux preview with recovery-suite. Never publish.'
@@ -253,10 +253,11 @@ jobs:
           ${{ fromJSON(
           inputs.linux_vm == 'split-diagnostic' && '["unguarded-split"]' ||
           inputs.linux_vm == 'split-recovery' && '["split-recovery"]' ||
+          inputs.linux_vm == 'dns-containment' && '["dns-containment"]' ||
           inputs.linux_vm == 'boot' && '["boot"]' ||
           inputs.linux_vm == 'polkit' && '["polkit"]' ||
           inputs.linux_vm == 'process-routing' && '["process-routing"]' ||
-          inputs.linux_vm == 'recovery-suite' && '["guard", "resolved", "split-recovery", "boot", "polkit", "process-routing"]' ||
+          inputs.linux_vm == 'recovery-suite' && '["guard", "resolved", "split-recovery", "dns-containment", "boot", "polkit", "process-routing"]' ||
           '["guard", "resolved"]') }}
     steps:
       - uses: actions/checkout@v4

@@ -10,8 +10,8 @@ set -euo pipefail
     exit 2
 }
 case "${1:-}" in
-    guard|resolved|unguarded-split|split-recovery|boot|polkit|process-routing|desktop-ui) mode=$1 ;;
-    *) echo 'Expected guard, resolved, unguarded-split, split-recovery, boot, polkit, process-routing or desktop-ui.' >&2; exit 2 ;;
+    guard|resolved|unguarded-split|split-recovery|dns-containment|boot|polkit|process-routing|desktop-ui) mode=$1 ;;
+    *) echo 'Expected guard, resolved, unguarded-split, split-recovery, dns-containment, boot, polkit, process-routing or desktop-ui.' >&2; exit 2 ;;
 esac
 [[ $# == 1 ]]
 cd "${GITHUB_WORKSPACE:?}"
@@ -179,6 +179,8 @@ if [[ $mode == unguarded-split ]]; then
     options+=(--probe-unguarded-split)
 elif [[ $mode == split-recovery ]]; then
     options+=(--split-recovery)
+elif [[ $mode == dns-containment ]]; then
+    options+=(--dns-containment-matrix)
 fi
 status=0
 python3 -IB scripts/test-linux-systemd-vm.py --image "$work/$image" \
