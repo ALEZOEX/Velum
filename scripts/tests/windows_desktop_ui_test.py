@@ -73,7 +73,9 @@ class DesktopUiTest(unittest.TestCase):
 
     def test_invalidated_tree_requires_fresh_probe_before_dispatch(self):
         view = VIEW.read_text(encoding='utf-8')
-        traversal, handler = view.split('catch (ArgumentException ex) when (ex.HResult == unchecked((int)0x80070057))')
+        traversal, handler = view.split('catch (ArgumentException ex)')
+        self.assertNotIn('when (', handler)
+        self.assertIn('if (ex.HResult != unchecked((int)0x80070057)) throw;', handler)
         self.assertIn('node.get_accChild(i)', traversal)
         self.assertIn('node.get_accState(Self)', traversal)
         self.assertIn('return false;', handler.split('catch (COMException')[0])

@@ -101,10 +101,12 @@ public sealed class WindowsFlutterView
                 state = flags;
             }
         }
-        catch (ArgumentException ex) when (ex.HResult == unchecked((int)0x80070057))
+        catch (ArgumentException ex)
         {
+            // Windows PowerShell 5.1 Add-Type uses the legacy C# compiler.
+            if (ex.HResult != unchecked((int)0x80070057)) throw;
             // MSAA can return E_INVALIDARG for a child removed since accChildCount.
-            // The CLR maps this HRESULT to ArgumentException, not COMException.
+            // The CLR maps this HRESULT to ArgumentException.
             Status = "MSAA traversal E_INVALIDARG at node " + count;
             return false;
         }
