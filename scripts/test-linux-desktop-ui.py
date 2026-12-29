@@ -849,9 +849,15 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
                 require(not geo.provider.steps and not geo.provider.unexpected, 'wrong refresh request')
                 matches = partial(matches, links=updated, alias_refresh=True)
                 selected, count = 2, len(updated)
-                current, = json.loads(config.read_bytes())['subscriptions']
-                require(current['id'] == previous['id'] and matches(config, url, approved=True)
-                        and lab['inventory'](True) and lab['idle'](), 'wrong selection, Auto or routing after refresh')
+                saved = json.loads(config.read_bytes())
+                current, = saved['subscriptions']
+                require(current['id'] == previous['id'], 'unexpected subscription replacement')
+                require(len(saved['profiles']) == count, 'unexpected alias count after refresh')
+                require(type(saved['selected']) is int, 'invalid selection after refresh')
+                require(saved['selected'] == selected,
+                        f"wrong selection after alias refresh: index {saved['selected']}, expected {selected}")
+                require(matches(config, url, approved=True), 'unexpected Auto, XHTTP settings or routing')
+                require(lab['inventory'](True) and lab['idle'](), 'unexpected Geo or VPN state after refresh')
                 press('Отмена')  # Dismiss the optional TCP check.
                 see('SouthAlias')
                 see('South002')
