@@ -79,6 +79,13 @@ not make the check atomic with socket reuse. See the [Linux socket diagnostic in
 and the kernel's [TCP](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/inet_diag.c)
 and [UDP](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/udp_diag.c) handlers.
 
+[The Linux pre-match patch](sing-box-1.12.12-linux-prematch.patch) omits a
+discarded process lookup only for a TUN with no legacy inbound options
+and an unconditional sniff as its first rule. The actual TCP route still
+looks up the process and UDP uses the packet's captured owner. Verify
+conditional sniff, early reject, FakeIP and DNS metadata handling on every
+core upgrade.
+
 Use the Linux desktop `--test` command for socket reply fixtures. Run
 `scripts/test-linux-network.py` in the isolated CI VM to exercise two
 different programs sharing a source port. Recheck both before retiring this
