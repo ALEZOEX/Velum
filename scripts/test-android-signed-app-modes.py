@@ -7,11 +7,13 @@ Scope Lab stands in for a game. The second UID is the Android shell.
 Discard the AVD and pcap on any exit.
 """
 from contextlib import contextmanager
+import hashlib
 from pathlib import Path
 import runpy
 import secrets
 import signal
 import subprocess
+import tempfile
 import zipfile
 import zlib
 
@@ -58,6 +60,29 @@ def change_mode(previous, mode, uid):
     ui('Подключить VPN', SIGNED_VPN.NAME, unique=True)
 
 
+@contextmanager
+def shell_probe(uid):
+    # AOSP 34 toybox nc accepts -p on outbound connections but the live
+    # Wi-Fi capture shows a different ephemeral source port. Bind once
+    # and read it from the sending socket, just like the app control.
+    APP['check_guest'](uid)
+    require(shell('id -u').strip() == b'2000', 'Expected Android shell UID')
+    builder = Path(__file__).resolve().parent / 'tests' / 'android-scope-lab' / 'build.py'
+    with tempfile.TemporaryDirectory(prefix='scope-shell-') as tmp:
+        dex = Path(tmp) / 'probe.dex'
+        runpy.run_path(str(builder))['build'](dex, shell_probe=True)
+        digest = hashlib.sha256(dex.read_bytes()).hexdigest().encode()
+        remote = '/data/local/tmp/velum-shell-' + secrets.token_hex(16) + '.dex'
+        shell(f'test ! -e {remote} && test ! -L {remote}')
+        try:
+            LAB['adb']('push', str(dex), remote, timeout=30)
+            actual = shell(f'chmod 400 {remote} && sha256sum {remote}')
+            require(actual.split() == [digest, remote.encode()], 'Shell probe copy mismatch')
+            yield remote
+        finally:
+            shell(f'rm -f {remote} && test ! -e {remote}')
+
+
 def only_selected(server, stream, uid, strict):
     # In Only the usual shell control itself MUST bypass VPN. Bracket
     # shell traffic with independent successful responses to the app UID.
@@ -70,17 +95,13 @@ def only_selected(server, stream, uid, strict):
         LAB['active'](SIGNED_VPN.NAME)
         return server.nonce
 
-    with connected(uid):
+    with shell_probe(uid) as dex, connected(uid):
         start = app_control()
-        require(shell('id -u').strip() == b'2000', 'Expected Android shell UID')
-        expected = set()
-        for family, address in zip((4, 6), SCOPE['BOTH'], strict=True):
-            port = 20000 + secrets.randbelow(10000)
-            expected.add((family, port))
-            # Bind a fresh source port to correlate the shell with this SYN.
-            result = shell(f"toybox nc -p {port} -w 4 {address} 18080; echo status=$?",
-                           data=b'GET / HTTP/1.0\r\n\r\n', timeout=12)
-            require(result.strip() == b'status=1', 'Unexpected shell connection or nc status')
+        result = shell(f'CLASSPATH={dex} app_process / app.velum.scopelab.ShellProbe',
+                       timeout=20).strip()
+        require(result.startswith(b'uid=2000 '), 'Unexpected probe UID')
+        ports = SCOPE['probe'].source_ports(result.removeprefix(b'uid=2000 '), 'deny')
+        expected = {(4, ports[0]), (6, ports[1])}
         end = app_control()
     observed = SCOPE['boundary'](stream, controls=(start, end))
     require(server.hits[offset:] == SCOPE['BOTH'] * 2, 'Unexpected Only SOCKS traffic')

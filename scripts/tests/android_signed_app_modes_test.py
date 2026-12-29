@@ -53,7 +53,8 @@ class AppModesTest(unittest.TestCase):
         self.enterContext(patch.object(lab['SCOPE']['probe'], 'check', e.probe))
         e.probe.side_effect = self.probe
         e.boundary.return_value = DUAL
-        self.enterContext(patch('secrets.randbelow', side_effect=[123, 456]))
+        self.enterContext(patch.dict(lab['only_selected'].__globals__,
+                                     shell_probe=lambda uid: nullcontext('/lab/probe.dex')))
         e.shell.side_effect = self.shell
 
     def probe(self, nonce, expect, *, expected_uid):
@@ -64,8 +65,8 @@ class AppModesTest(unittest.TestCase):
     def shell(self, command, **kwargs):
         if command == 'id -u':
             return b'2000'
-        if command.startswith('toybox nc'):
-            return b'status=1'
+        if command.startswith('CLASSPATH='):
+            return b'uid=2000 v4=NO_CONNECT:20123 v6=NO_CONNECT:20456'
         return b''
 
     def test_only_requires_fresh_control_replies_and_matching_ports(self):
@@ -73,9 +74,8 @@ class AppModesTest(unittest.TestCase):
         start, end = self.e.boundary.call_args.kwargs['controls']
         self.assertNotEqual(start, end)
         self.assertEqual(end, self.server.nonce)
-        commands = [c.args[0] for c in self.e.shell.call_args_list if c.args[0].startswith('toybox nc')]
-        self.assertEqual(commands, [f'toybox nc -p {port} -w 4 {addr} 18080; echo status=$?'
-                                    for port, addr in zip((20123, 20456), lab['SCOPE']['BOTH'], strict=True)])
+        commands = [c.args[0] for c in self.e.shell.call_args_list if c.args[0].startswith('CLASSPATH=')]
+        self.assertEqual(commands, ['CLASSPATH=/lab/probe.dex app_process / app.velum.scopelab.ShellProbe'])
         self.assertEqual(self.e.check.call_args_list, [call(UID)] * 2)
 
     def test_missing_ipv6_fails_strict(self):
@@ -93,15 +93,22 @@ class AppModesTest(unittest.TestCase):
             lab['only_selected'](self.server, None, UID, False)
 
     def test_successful_shell_connect_fails_before_capture_and_disconnects(self):
-        self.e.shell.side_effect = lambda cmd, **kw: b'status=0' if cmd.startswith('toybox nc') else self.shell(cmd)
-        with self.assertRaisesRegex(Failure, 'Unexpected shell connection'):
+        self.e.shell.side_effect = lambda cmd, **kw: (b'uid=2000 v4=OK:20123 v6=NO_CONNECT:20456'
+                                                       if cmd.startswith('CLASSPATH=') else self.shell(cmd))
+        with self.assertRaisesRegex(lab['vpn'].Failure, 'Expected deny'):
             lab['only_selected'](self.server, None, UID, False)
         self.e.boundary.assert_not_called()
         self.e.ui.assert_any_call('Отключить VPN', 'VelumLab', unique=True)
 
+    def test_shell_uid_is_validated_even_if_ports_match(self):
+        self.e.shell.side_effect = lambda cmd, **kw: self.shell(cmd).replace(b'uid=2000 ', b'uid=10001 ')
+        with self.assertRaisesRegex(Failure, 'probe UID'):
+            lab['only_selected'](self.server, None, UID, True)
+        self.e.boundary.assert_not_called()
+
     def test_shell_socks_hit_rejected(self):
         def leak(command, **kwargs):
-            if command.startswith('toybox nc'):
+            if command.startswith('CLASSPATH='):
                 self.server.hits.append(lab['vpn'].IPV4)
             return self.shell(command, **kwargs)
 

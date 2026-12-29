@@ -11,7 +11,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 
 
-def build(output):
+def build(output, *, shell_probe=False):
     sdk = Path(os.environ.get('ANDROID_HOME') or os.environ['ANDROID_SDK_ROOT']).resolve()
     tools = sdk / 'build-tools/36.0.0'
     android = sdk / 'platforms/android-36/android.jar'
@@ -26,13 +26,18 @@ def build(output):
             subprocess.run(args, cwd=folder, env=options, check=True, timeout=60, stdin=subprocess.DEVNULL)
 
         run('javac', '--release', '17', '-classpath', android, '-d', 'classes',
-            HERE / 'ProbeActivity.java', HERE / 'FixtureHttp.java')
+            HERE / ('ShellProbe.java' if shell_probe else 'ProbeActivity.java'), HERE / 'FixtureHttp.java')
         run('javac', '--release', '17', '-classpath', 'classes', '-d', 'tests', HERE / 'FixtureHttpTest.java')
         run('java', '-classpath', 'classes:tests', 'app.velum.scopelab.FixtureHttpTest')
-        run(tools / 'aapt2', 'link', '-I', android, '--manifest', HERE / 'AndroidManifest.xml',
-            '-o', 'unsigned.apk')
         run(tools / 'd8', '--lib', android, '--min-api', '26', '--output', '.',
             *sorted((folder / 'classes').rglob('*.class')))
+        if shell_probe:
+            # Only these two repository sources may run as the emulator
+            # shell. Do not load code from either caller-supplied APK.
+            os.link(folder / 'classes.dex', output)
+            return
+        run(tools / 'aapt2', 'link', '-I', android, '--manifest', HERE / 'AndroidManifest.xml',
+            '-o', 'unsigned.apk')
         with zipfile.ZipFile(folder / 'unsigned.apk', 'a', zipfile.ZIP_DEFLATED) as apk:
             apk.write(folder / 'classes.dex', 'classes.dex')
         run(tools / 'zipalign', '4', 'unsigned.apk', 'aligned.apk')
