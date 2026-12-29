@@ -341,24 +341,58 @@ void main() {
     },
   );
 
+  Future<VelumClient> reload() async {
+    final restored = VelumClient(
+      directory: store.parent,
+      daemonRequest: client.daemonRequest,
+      proxyManager: UnsupportedSystemProxyManager(
+        configDirectory: store.parent,
+        reason: 'Isolated test',
+      ),
+    );
+    addTearDown(() async {
+      await restored.shutdown();
+      restored.dispose();
+    });
+    await restored.initialize();
+    return restored;
+  }
+
+  test('a mis-cased app field cannot restore direct exceptions', () async {
+    client.settings['autoConnect'] = true;
+    await client.setSourceApps(getSource(), choice(SourceAppMode.only));
+    final input = (await store.readAsString()).replaceFirst(
+      '"sourceApps":',
+      '"SourceApps":',
+    );
+    expect(input, contains('"SourceApps":'));
+    await store.writeAsString(input);
+    final restored = await reload();
+    expect(restored.profiles, isEmpty);
+    expect(restored.message, contains('выбор приложений'));
+    expect(connects, isEmpty);
+    expect(await store.readAsString(), input);
+  });
+
+  test('ambiguous backup fields leave the active selection intact', () async {
+    await client.setSourceApps(getSource(), choice(SourceAppMode.only));
+    final before = await store.readAsString();
+    final backup = client.exportBackup().replaceFirst(
+      '{',
+      '{"settings":{},',
+    );
+    await expectLater(client.restoreBackup(backup), throwsFormatException);
+    expect(getSource().sourceApps.mode, SourceAppMode.only);
+    expect(await store.readAsString(), before);
+    expect(connects, isEmpty);
+  });
+
   test(
     'local restart keeps the choice, portable restore cannot authorize it',
     () async {
       await client.setSourceApps(getSource(), choice(SourceAppMode.only));
       final data = jsonDecode(store.readAsStringSync()) as Map<String, dynamic>;
-      final restored = VelumClient(
-        directory: store.parent,
-        daemonRequest: client.daemonRequest,
-        proxyManager: UnsupportedSystemProxyManager(
-          configDirectory: store.parent,
-          reason: 'Isolated test',
-        ),
-      );
-      addTearDown(() async {
-        await restored.shutdown();
-        restored.dispose();
-      });
-      await restored.initialize();
+      final restored = await reload();
       expect(restored.subscriptions.single.sourceApps.mode, SourceAppMode.only);
       expect(restored.subscriptions.single.sourceApps.processes, [app]);
       await restored.restoreBackup(
