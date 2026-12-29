@@ -412,6 +412,11 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
       _loading = true;
       _error = null;
     });
+    // A terminal install can finish between the client's periodic API polls.
+    if (_linuxState != null) {
+      await client.refresh();
+      if (!mounted) return;
+    }
     final s = await client.checkLinuxServiceState();
     if (mounted) {
       setState(() {
@@ -660,6 +665,13 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   late final _installCommand = linuxInstallCommand(Platform.resolvedExecutable);
 
   Widget _installInstructions() {
+    if (client.ownsLinuxConsole) {
+      return const Text(
+        'Локальный режим занимает порт службы. Закройте это окно, отключите '
+        'соединение и нажмите «Остановить локальный режим» на главном экране. '
+        'Затем снова откройте инструкцию для TUN.',
+      );
+    }
     final location = _installCommand.startsWith('(')
         ? 'Откройте терминал'
         : 'Откройте терминал в распакованной папке bundle или в корне исходников';
@@ -692,6 +704,18 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     }
 
     final actions = <Widget>[];
+
+    if (_linuxState == LinuxServiceState.unavailable ||
+        _linuxState == LinuxServiceState.installedStopped ||
+        (_linuxState == LinuxServiceState.notInstalled &&
+            !client.ownsLinuxConsole)) {
+      actions.add(
+        TextButton(
+          onPressed: _loading ? null : _checkLinux,
+          child: const Text('Проверить службу'),
+        ),
+      );
+    }
 
     switch (_linuxState!) {
       case LinuxServiceState.installedStopped:
@@ -751,12 +775,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
         break;
 
       case LinuxServiceState.notInstalled:
-        actions.add(
-          TextButton(
-            onPressed: _loading ? null : _checkLinux,
-            child: const Text('Проверить службу'),
-          ),
-        );
+        if (client.ownsLinuxConsole) break;
         // Keep the existing Polkit path for trusted installations.
         actions.add(
           TextButton(
