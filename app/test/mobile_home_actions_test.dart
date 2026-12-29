@@ -301,7 +301,8 @@ void main() {
   ) async {
     client.state = 'running';
     client.status = {'activeProfile': client.profiles[1].fingerprint};
-    await client.refresh();
+    // The test client and its first status future predate the widget clock.
+    await t.runAsync(client.refresh);
     await mount(t);
     expect(client.activeProfileMismatch, isTrue);
     expect(find.text('Проверить HTTPS'), findsNothing);
