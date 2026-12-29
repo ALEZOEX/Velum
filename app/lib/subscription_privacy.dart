@@ -1,6 +1,10 @@
 import 'models.dart';
 import 'xray_subscription.dart' show safeXrayFailure;
 
+const missingProviderAutoMessage =
+    'В новом ответе нет доступной группы «Авто». Прежний список сохранён. '
+    'Проверьте ответ подписки перед заменой.';
+
 const profileFileTooLargeMessage =
     'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.';
 
@@ -9,6 +13,7 @@ const profileFileTooLargeMessage =
 String? safeSubscriptionReviewMessage(String message) {
   const known = {
     profileFileTooLargeMessage,
+    missingProviderAutoMessage,
     'Нет серверов',
     'Подписка изменилась.',
     'Подписка или её настройки изменились. Откройте проверку заново.',

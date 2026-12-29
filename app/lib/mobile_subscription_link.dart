@@ -310,6 +310,7 @@ class _SubscriptionLinkState extends State<_SubscriptionLink> {
                     : widget.sub.sourceApps.mode != SourceAppMode.provider)
                   const Text('Локальный выбор приложений сбросится.'),
               ],
+              if (result.removesAuto) const Text(providerAutoRemovalWarning),
               if (result.removalNotice.isNotEmpty)
                 Text(result.removalNotice.trim()),
               FilledButton(onPressed: replace, child: const Text('Заменить')),

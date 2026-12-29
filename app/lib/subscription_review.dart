@@ -1,5 +1,8 @@
 import 'models.dart';
 
+const providerAutoRemovalWarning =
+    'Если сохранить этот список, группа «Авто» исчезнет из подписки.';
+
 /// Only these aggregates may reach the comparison UI. The downloaded rows
 /// stay in a single-use callback, never in the log, clipboard or saved state.
 class SubscriptionReview {

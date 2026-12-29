@@ -1572,6 +1572,9 @@ class VelumClient extends ChangeNotifier {
           if (current != null) {
             final warning = _subscriptionShrinkWarning(id, fetched.profiles.length);
             if (warning != null) throw FormatException(warning);
+            if (_losesAuto(current, fetched.subscription)) {
+              throw const FormatException(missingProviderAutoMessage);
+            }
             if (fetched.discovered) _checkDiscoveredRows(id, fetched.profiles);
           } else if (subscriptions.length >= 100) {
             throw const FormatException('Лимит — 100 подписок.');
@@ -2292,6 +2295,7 @@ class VelumClient extends ChangeNotifier {
         format: result.subscription.importFormat!,
         userAgentChanged: source.userAgent != request.userAgent,
         autoGroups: result.autoGroups,
+        removesAuto: _losesAuto(source, result.subscription),
         onApply: () async {
           await _mutate(
             () {
@@ -2337,6 +2341,12 @@ class VelumClient extends ChangeNotifier {
       attempt._finish();
     }
   }
+
+  // Removing the Auto row does not necessarily reduce the server count.
+  // Never reuse its old members with a new response. A deliberate review
+  // can accept the new provider list without Auto.
+  bool _losesAuto(Subscription previous, Subscription next) =>
+      previous.autoTransports.isNotEmpty && next.autoTransports.isEmpty;
 
   // Check inside the write queue. Only a reviewed HTTPS response may
   // remove rows by reducing the saved count, even after a manual refresh.
@@ -2406,6 +2416,10 @@ class VelumClient extends ChangeNotifier {
           index = currentIndex();
           if (index >= 0) {
             _checkSubscriptionCapacity(id, fetched.profiles.length);
+            if (_losesAuto(subscriptions[index], fetched.subscription) &&
+                _subscriptionShrinkWarning(id, fetched.profiles.length) == null) {
+              throw const FormatException(missingProviderAutoMessage);
+            }
             if (fetched.discovered) _checkDiscoveredRows(id, fetched.profiles);
           }
         },
