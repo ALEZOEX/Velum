@@ -24,6 +24,7 @@ class ModeClient extends VelumClient {
   }
 
   int serviceChecks = 0;
+  bool supportsProcessRules = false;
   bool installed = false;
   bool localConsole = false;
 
@@ -37,7 +38,12 @@ class ModeClient extends VelumClient {
   Future<void> refresh() async {
     if (installed) {
       state = 'disconnected';
-      status = {'tunAllowed': true};
+      status = {
+        'tunAllowed': true,
+        'serviceMode': 'systemd',
+        'linuxTunUdpLeaseVersion': 2,
+        if (supportsProcessRules) 'linuxServiceOwnerVersion': 1,
+      };
       notifyListeners();
     }
   }
@@ -297,6 +303,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.serviceChecks, 2);
     expect(find.text('Служба активна: TUN готов'), findsOneWidget);
+    expect(find.text(VelumClient.linuxServiceOwnerNotice), findsOneWidget);
     expect(find.text('Перезапустить службу'), findsNothing);
     final copy = find.text('Скопировать команду');
     var failCopy = true;
@@ -345,6 +352,13 @@ void main() {
     );
     expect(clipboard.single, isNot(contains('velum-service-control')));
     expect(client.serviceChecks, 2);
+    client.supportsProcessRules = true;
+    await tester.tap(find.text('Проверить службу'));
+    await tester.pumpAndSettle();
+    expect(client.serviceChecks, 3);
+    expect(find.text(VelumClient.linuxServiceOwnerNotice), findsNothing);
+    expect(find.textContaining('поддерживает правила для приложений'), findsOneWidget);
+    expect(find.text('Команда скопирована.'), findsNothing);
     expect(find.text('Закрыть'), findsOneWidget);
     await tester.tap(find.text('Закрыть'));
     await tester.pump();

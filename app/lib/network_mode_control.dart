@@ -674,9 +674,15 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   }
 
   Widget _buildStatusDescription(ColorScheme colors) => switch (_linuxState) {
-    LinuxServiceState.running => const Text(
-      'Системная служба velum.service запущена и готова направлять сетевой трафик через интерфейс TUN.',
-      style: TextStyle(fontSize: 12, height: 1.4),
+    LinuxServiceState.running => ListenableBuilder(
+      listenable: client,
+      builder: (context, _) => Text(
+        client.status['serviceMode'] == 'systemd' && client.tunAllowed
+            ? client.tunProcessUpdateNotice ??
+                'Служба поддерживает правила для приложений в TUN.'
+            : 'Системная служба velum.service запущена.',
+        style: const TextStyle(fontSize: 12, height: 1.4),
+      ),
     ),
     LinuxServiceState.installedStopped => const Text(
       'Служба зарегистрирована в systemd, но сейчас остановлена. '
@@ -735,8 +741,8 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
               _copyCommandButton(),
               const SizedBox(height: 8),
               const Text(
-                'Подтвердите установку паролем sudo. После успешной установки '
-                'закройте это окно и снова откройте его для проверки службы.',
+                'Если терминал запросит пароль, введите его там. '
+                'После успешной установки нажмите «Проверить службу».',
               ),
             ],
           );
@@ -818,7 +824,8 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     final actions = <Widget>[];
     final readOnly = _loading || client.linuxServiceReadOnly;
 
-    if (_linuxState == LinuxServiceState.unavailable ||
+    if (_linuxState == LinuxServiceState.running ||
+        _linuxState == LinuxServiceState.unavailable ||
         _linuxState == LinuxServiceState.installedStopped ||
         (_linuxState == LinuxServiceState.notInstalled &&
             !client.ownsLinuxConsole)) {
