@@ -8,6 +8,18 @@
 
 ### Linux preview.2
 
+[Опубликованы пять архивов и SHA256SUMS](https://github.com/ALEZOEX/Velum/releases/tag/linux-v0.1.0-alpha.6-preview.2).
+Все шесть файлов повторно скачали с GitHub без авторизации. SHA-256 каждого
+совпал с локальным файлом. На `main` прошли
+[Checks](https://github.com/ALEZOEX/Velum/actions/runs/52577675511),
+[Build](https://github.com/ALEZOEX/Velum/actions/runs/52577675395),
+[Android](https://github.com/ALEZOEX/Velum/actions/runs/52577675536) и
+[Windows runtime](https://github.com/ALEZOEX/Velum/actions/runs/52577675377).
+В изолированной сети на Linux прошли тесты, `-race` и `vet` в `daemon` и
+`mobile` с [флагами Android](android.md#сборка-для-разработчиков).
+Собрали демон для Linux и Windows amd64. Для Windows дополнительно
+выполнили `vet` и скомпилировали тестовый исполняемый файл.
+
 Сборка [`1d00fff`](https://github.com/ALEZOEX/Velum/commit/1d00fff6d4d7a05714c24c954aae0a93cdd5e6c4)
 исправила ссылки в комплекте. Отдельно проверили конечные архивы из
 [Build](https://github.com/ALEZOEX/Velum/actions/runs/52573039044).

@@ -26,8 +26,24 @@ NDK 28.2.13676358 и совместимый JDK. Настройте `ANDROID_HOM
 scripts/build-android-core.sh --test
 scripts/build-android-core.sh
 (cd app && flutter pub get && flutter build apk --debug --target-platform android-arm64,android-x64)
-(cd mobile && go test -race -tags with_utls,with_gvisor,with_quic,with_clash_api ./...)
 ```
+
+Для быстрой проверки мобильного пакета на Linux используйте те же флаги,
+что и в [Android CI](../.github/workflows/android.yml). Без них тестовое
+ядро не включает QUIC, uTLS и Clash API.
+
+```sh
+(
+  cd mobile || exit 1
+  tags=with_utls,with_gvisor,with_quic,with_clash_api,with_wireguard
+  go test -mod=readonly -tags "$tags" ./... &&
+    go vet -mod=readonly -tags "$tags" ./... &&
+    go test -mod=readonly -tags "$tags" -race ./...
+)
+```
+
+Проверка с изменениями Velum в sing-box выполняется отдельно командой
+`scripts/build-android-core.sh --test` из корня проекта.
 
 Скрипт собирает обе библиотеки libvelum.so с закреплёнными sing-box 1.12.12 и Xray 26.10.31. Специальный флаг линковщика применяется только в Android-сборке из-за обращения libbox к os.checkPidfdOnce. При обновлении Go или ядра повторно проверьте [исходный build_libbox](https://github.com/SagerNet/sing-box/blob/v1.12.12/cmd/internal/build_libbox/main.go). APK лежит в `app/build/app/outputs/flutter-apk/app-debug.apk`. Ставьте только в одноразовый эмулятор с явным serial.
 
