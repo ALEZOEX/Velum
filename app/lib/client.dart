@@ -3078,10 +3078,10 @@ class VelumClient extends ChangeNotifier {
         // The choice belongs to this device. Even a backup without a
         // revision must not silently revert an approved local update.
         final restored = document['settings'] as Map<String, dynamic>;
-        // A portable backup does not carry approval of a provider's routes
-        // or this phone's app identities. Require review before a boot or
-        // restart could connect with a different set of direct exclusions.
-        if (androidVpn) restored['autoConnect'] = false;
+        // A portable backup cannot authorize a provider's routes or local
+        // app identities. Auto-connecting with the restored global exclusions
+        // could send traffic directly before the user reviews the new policy.
+        restored['autoConnect'] = false;
         restored.remove('geoRevision');
         if (geoRevision.override case final version?) {
           restored['geoRevision'] = version;
