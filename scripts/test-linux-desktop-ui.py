@@ -753,6 +753,9 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
         links, live_feed = fixture['live_feed'](lab['LAB'], public, auto_probe=auto_probe,
                                                 alias_refresh=alias_refresh)
         matches = partial(matches, links=links, auto_probe=auto_probe)
+        if alias_refresh:
+            live_feed = lab['LAB']['alias_feed'](lab, live_feed)
+            matches = partial(matches, inline_metadata=True)
         if auto_probe:
             control = auto_control(fixture)
         peer = fixture['traffic'](binary, links[1], Path(PROBE), private, alias_refresh=alias_refresh)
