@@ -2494,11 +2494,13 @@ class VelumClient extends ChangeNotifier {
         _keepSelection(chosen);
       },
       changesSourcePolicy: () => source?.approvedRouting != null,
-      forgetAndroidSource: source == null ? null : _sourceMarker(id),
+      // The serialized write can run after startup loads a source that is
+      // not visible at the time the command is enqueued.
+      forgetAndroidSource: _sourceMarker(id),
       validate: () {
         if (isActiveSubscription(id) ||
             _pendingSession ||
-            (androidVpn && _profileCommandInFlight) ||
+            (androidVpn && (busy || connecting || disconnecting)) ||
             (!androidVpn &&
                 (_pendingProfileFingerprint != null ||
                     source?.approvedRouting != null &&

@@ -24,7 +24,12 @@ void main() {
       final client = (await tester.runAsync(
         () async => VelumClient.android(
           directory: directory,
-          request: (_, _) => fail('Unexpected platform call'),
+          request: (method, body) async {
+            expect(method, 'forgetSource');
+            expect(remove, isTrue);
+            expect(body!['source'], matches(RegExp(r'^[a-f0-9]{16}$')));
+            return {'forgotten': true};
+          },
         ),
       ))!;
       addTearDown(client.dispose);

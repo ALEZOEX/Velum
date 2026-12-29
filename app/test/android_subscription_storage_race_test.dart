@@ -43,7 +43,13 @@ void main() {
   VelumClient open() {
     final client = VelumClient.android(
       directory: directory,
-      request: (_, _) async => {'state': 'disconnected'},
+      request: (method, body) async {
+        if (method == 'forgetSource') {
+          expect(body!['source'], matches(RegExp(r'^[a-f0-9]{16}$')));
+          return {'forgotten': true};
+        }
+        return {'state': 'disconnected'};
+      },
     );
     addTearDown(() async {
       await client.shutdown();

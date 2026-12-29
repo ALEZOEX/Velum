@@ -147,6 +147,7 @@ void main() {
       final instance = VelumClient.android(
         directory: directory,
         request: (method, body) async {
+          if (method == 'forgetSource') return {'forgotten': true};
           if (method == 'connect') attempts.add(body!['uri'] as String);
           return {'state': 'disconnected'};
         },
