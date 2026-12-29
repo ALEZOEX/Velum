@@ -54,6 +54,28 @@ WINDOWS_V2_SUPPORT = (
 FD = b'json:"file_descriptor,omitempty"'
 
 
+class PreviewLinksTest(unittest.TestCase):
+    def test_linux_quick_start_links_follow_the_registered_preview(self):
+        script = (ROOT / 'scripts/build-linux-preview.sh').read_text(encoding='utf-8')
+        base, = re.findall(r'^base=(\d+\.\d+\.\d+-alpha\.\d+)$', script, re.M)
+        number, = re.findall(r'^number=([1-9]\d*)$', script, re.M)
+        tag = f'linux-v{base}-preview.{number}'
+        releases = 'https://github.com/ALEZOEX/Velum/releases/'
+        links = {
+            'README.md': {f'tag/{tag}'},
+            'docs/linux.md': {f'tag/{tag}'},
+            'docs/help/arch-start-ru.md': {
+                f'download/{tag}/velum-linux-arch-x64.tar.gz',
+                f'download/{tag}/SHA256SUMS',
+            },
+        }
+        for path, expected in links.items():
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text(encoding='utf-8')
+                actual = re.findall(re.escape(releases) + r'((?:download|tag)/linux-v[^)\s]+)', text)
+                self.assertEqual(set(actual), expected)
+
+
 class PackageTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
