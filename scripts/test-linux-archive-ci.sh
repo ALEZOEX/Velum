@@ -20,10 +20,11 @@ archive=velum-linux-x64.tar.gz
 (cd dist && sha256sum "$archive" | cmp - "$archive.sha256")
 if [[ $mode == desktop-ui ]]; then
     # Each pass owns its descendants, display, config, network and mounts.
-    # The second pass serves the pinned files on isolated loopback only.
-    for scenario in local subscription; do
-        timeout --kill-after=10s 180s unshare --user --map-root-user --mount --net --pid \
-            --fork --mount-proc --kill-child=KILL env -i PATH=/usr/bin:/bin \
+    # Keep both no-TUN passes. Only the third pass exercises a live tunnel
+    # to another private netns. No device is opened until isolation is proven.
+    for scenario in local subscription traffic; do
+        timeout --kill-after=10s 240s unshare --user --map-root-user --mount --net --pid \
+            --fork --mount-proc --kill-child=KILL env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
             HOME=/tmp/home XDG_RUNTIME_DIR=/run/ui VELUM_CONFIG_DIR=/tmp/config \
             VELUM_TOKEN_FILE=/run/ui/token bash -seu -- "$archive" "$scenario" <<'DESKTOP'
@@ -31,10 +32,15 @@ test "$$" = 1
 test "$HOST_NET" != "$(readlink /proc/self/ns/net)"
 test "$HOST_MNT" != "$(readlink /proc/self/ns/mnt)"
 mount --make-rprivate /
-if test -d /dev/net; then
-    mount -t tmpfs -o size=32k,mode=0700 tmpfs /dev/net
+if test "$2" = traffic; then
+    test -c /dev/net/tun
+    test "$(ip -o link | wc -l)" = 1
+else
+    if test -d /dev/net; then
+        mount -t tmpfs -o size=32k,mode=0700 tmpfs /dev/net
+    fi
+    test ! -e /dev/net/tun
 fi
-test ! -e /dev/net/tun
 mount -t tmpfs -o size=32m,mode=0700 tmpfs /run
 mount -t tmpfs -o size=768m,mode=1777 tmpfs /tmp
 umask 077
@@ -44,6 +50,7 @@ tar --no-same-owner -xzf "dist/$1" -C /tmp
 case "$2" in
     local) set -- ;;
     subscription) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" ;;
+    traffic) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-traffic ;;
     *) exit 2 ;;
 esac
 exec /usr/bin/python3 -IB scripts/test-linux-desktop-ui.py --bundle /tmp/bundle --diagnostic "$@"
