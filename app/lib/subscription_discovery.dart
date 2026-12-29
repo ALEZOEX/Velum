@@ -130,7 +130,7 @@ bool isExpandedFeed(
   SubscriptionImport full, {
   bool hasRoutingProposal = false,
 }) {
-  if (full.format != SubscriptionFormat.xray) return false;
+  if (!full.format.isXray) return false;
   final before = compact.profiles.length;
   final after = full.profiles.length;
   // Auto and a validated set of shared rules can both add information

@@ -429,6 +429,18 @@ jobs:
         with:
           flutter-version: '3.47.9'
           channel: stable
+      # Reuse the clean build's Gradle dependencies. Nine simultaneous
+      # Maven downloads can hit HTTP 429. Never save a guest's lab state.
+      - id: gradle-home
+        if: startsWith(matrix.scenario, 'subscription-')
+        run: echo "home=$HOME/.gradle" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: startsWith(matrix.scenario, 'subscription-')
+        with:
+          path: |
+            ${{ steps.gradle-home.outputs.home }}/caches
+            ${{ steps.gradle-home.outputs.home }}/wrapper
+          key: setup-java-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || runner.arch }}-gradle-${{ hashFiles('app/android/**/*.gradle.kts', 'app/android/gradle.properties', 'app/android/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Build a subscription fixture only for this guest
         if: startsWith(matrix.scenario, 'subscription-')
         env:

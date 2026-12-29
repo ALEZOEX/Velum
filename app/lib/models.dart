@@ -173,8 +173,17 @@ class Profile {
   String get rawProviderDigest =>
       sha256.convert(utf8.encode(providerUri)).toString();
 
-  String get providerDigest {
-    final identity = vlessSubscriptionIdentity(providerUri);
+  String get providerDigest => _providerDigest(false);
+
+  // The provider may switch between VLESS links and JSON on the same URL.
+  // Keep the label, credentials, SNI and every non-default transport option.
+  String get hiddenProviderDigest => _providerDigest(true);
+
+  String _providerDigest(bool defaults) {
+    final identity = vlessSubscriptionIdentity(
+      providerUri,
+      compareXrayDefaults: defaults,
+    );
     if (identity == null) return rawProviderDigest;
     final (fields, name) = identity;
     return sha256.convert(utf8.encode(jsonEncode([fields, name]))).toString();

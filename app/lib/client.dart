@@ -1692,6 +1692,7 @@ class VelumClient extends ChangeNotifier {
         response.body,
         subscription.id,
         hiddenServers: subscription.hiddenServers,
+        previousXray: subscription.importFormat?.isXray,
         preview: preview,
         fullXray: subscription.fullXray,
       );
@@ -1924,8 +1925,9 @@ class VelumClient extends ChangeNotifier {
       return groups;
     }
 
-    final format = subscriptions.firstWhere((s) => s.id == id).importFormat;
-    final xray = format?.isXray == true;
+    final feedIndex = subscriptions.indexWhere((s) => s.id == id);
+    final feed = subscriptions[feedIndex];
+    final xray = feed.importFormat?.isXray == true;
     final incoming = replacements.map((p) => p.uri).toSet();
     final unmatched = Map.of(previous)
       ..removeWhere((uri, _) => incoming.contains(uri));
@@ -2120,6 +2122,26 @@ class VelumClient extends ChangeNotifier {
         lastChecked: old.lastChecked,
       );
     }).toList();
+    // A live desktop URI must keep its exact daemon fingerprint. Bind the
+    // provider's membership to the row we actually keep, but only after an
+    // unambiguous transport and label match. Other aliases may still use the
+    // provider spelling. Do not retain memberships removed by this refresh.
+    if (liveEquivalent != null && feed.autoTransports.isNotEmpty) {
+      final i = next.indexWhere((p) => identical(p, liveEquivalent));
+      if (i >= 0) {
+        final offered = _transportDigest(replacements[i]);
+        final kept = _transportDigest(next[i]);
+        if (kept != offered && feed.autoTransports.contains(offered)) {
+          final hashes = {...feed.autoTransports, kept};
+          if (!next.any((p) => _transportDigest(p) == offered)) {
+            hashes.remove(offered);
+          }
+          final updated = feed.copyWith(autoTransports: hashes);
+          subscriptions[feedIndex] = updated;
+          _discovery[updated] = _discovery[feed];
+        }
+      }
+    }
     final insertion = profiles.indexWhere((p) => p.subscriptionId == id);
     profiles.removeWhere((p) => p.subscriptionId == id);
     if (profiles.length + next.length > maxProfiles) {
@@ -2176,6 +2198,7 @@ class VelumClient extends ChangeNotifier {
   // The server screen repaints during every probe. Profile instances are
   // immutable, and this weak cache cannot keep removed credentials alive.
   static final _transportDigests = Expando<String>();
+  static final _autoKeys = Expando<String>();
 
   String _transportDigest(Profile profile) => _transportDigests[profile] ??=
       subscriptionTransportDigest(profile.providerUri);
@@ -2188,9 +2211,16 @@ class VelumClient extends ChangeNotifier {
     for (final p in profiles) {
       if (p.subscriptionId != source.id) continue;
       final digest = _transportDigest(p);
-      if (source.autoTransports.contains(digest) &&
-          (!unique.containsKey(digest) || profiles.elementAtOrNull(selected) == p)) {
-        unique[digest] = p;
+      if (!source.autoTransports.contains(digest)) continue;
+      // Deduplicate only *after* exact membership validation. The selected
+      // live URI and another label can use different spellings of TCP defaults.
+      final key = _autoKeys[p] ??= vlessSubscriptionIdentity(
+            p.providerUri,
+            compareXrayDefaults: true,
+          )?.$1 ??
+          digest;
+      if (!unique.containsKey(key) || profiles.elementAtOrNull(selected) == p) {
+        unique[key] = p;
       }
     }
     return unique.values.toList(growable: false);
@@ -2739,12 +2769,12 @@ class VelumClient extends ChangeNotifier {
       () {
         // Follow equivalent spellings only when this provider has one
         // matching row. Otherwise hide just the literal row the user chose.
-        final digest = profile.providerDigest;
+        final digest = profile.hiddenProviderDigest;
         final ambiguous = profiles.any(
           (p) =>
               !identical(p, profile) &&
               p.subscriptionId == profile.subscriptionId &&
-              p.providerDigest == digest,
+              p.hiddenProviderDigest == digest,
         );
         subscriptions[index] = source!.copyWith(
           hiddenServers: {

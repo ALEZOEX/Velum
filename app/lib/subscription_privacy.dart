@@ -5,6 +5,10 @@ const missingProviderAutoMessage =
     'В новом ответе нет доступной группы «Авто». Прежний список сохранён. '
     'Проверьте ответ подписки перед заменой.';
 
+const unmatchedHiddenMessage =
+    'Изменился формат подписки. Не удалось сопоставить все скрытые серверы. '
+    'Чтобы получить список заново, сначала верните скрытые серверы.';
+
 const profileFileTooLargeMessage =
     'Файл профилей больше 4 МБ. Уменьшите число правил или профилей.';
 
@@ -14,6 +18,7 @@ String? safeSubscriptionReviewMessage(String message) {
   const known = {
     profileFileTooLargeMessage,
     missingProviderAutoMessage,
+    unmatchedHiddenMessage,
     'Нет серверов',
     'Подписка изменилась.',
     'Подписка или её настройки изменились. Откройте проверку заново.',

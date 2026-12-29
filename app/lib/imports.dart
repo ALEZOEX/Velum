@@ -322,11 +322,12 @@ SubscriptionImport parseSubscription(
   }
   final large = bytes > maxImportBytes;
   final payload = fullXray || large ? input.trim() : unwrapImport(input);
-  if (fullXray && !_isJson(payload)) {
-    throw const FormatException(
-      'Провайдер не вернул JSON Xray. Проверьте поддержку полного списка.',
-    );
-  }
+  const missingJson = FormatException(
+    'Провайдер не вернул JSON Xray. Проверьте поддержку полного списка.',
+  );
+  // The provider can wrap either HTTPS representation in Base64. A user
+  // selecting an Xray file still has to supply a literal JSON document.
+  if (fullXray && !detectXray && !_isJson(payload)) throw missingJson;
   var autoGroups = 0;
   Set<String> autoTransports = const {};
   var autoTitle = '';
@@ -340,6 +341,7 @@ SubscriptionImport parseSubscription(
       ? decodeSubscriptionSections(payload, maxProfiles)
       : [payload.trimRight()];
   final json = _isJson(sections.first);
+  if (fullXray && !json) throw missingJson;
   if (large && !json) {
     throw const FormatException('Подписка больше 1 МБ.');
   }

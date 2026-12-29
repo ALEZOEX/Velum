@@ -46,7 +46,11 @@ void main() {
     expect(find.textContaining('Серверы · 1 ·'), findsOneWidget);
     await tap(find.text('Видны не все серверы?'));
     expect(
-      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      tester
+          .widget<ChoiceChip>(
+            find.widgetWithText(ChoiceChip, 'Полный список Xray'),
+          )
+          .selected,
       isTrue,
     );
     await tap(find.text('Отмена'));
