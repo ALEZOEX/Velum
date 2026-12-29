@@ -17,6 +17,7 @@ from unittest.mock import Mock, call, patch
 
 scripts = Path(__file__).resolve().parents[1]
 wrapper = runpy.run_path(str(scripts / 'test-linux-systemd-vm.py'))
+recovery = runpy.run_path(str(scripts / 'testdata/linux-systemd-recovery.py'))
 guard_guest = runpy.run_path(str(scripts / 'testdata/linux-guard-recovery.py'))
 resolved = runpy.run_path(str(scripts / 'testdata/linux-resolved-recovery.py'))
 
@@ -30,6 +31,48 @@ class RecoveryVMTest(unittest.TestCase):
         self.packages = self.root / 'nft-debs'
         self.read = wrapper['read_result']
         self.stage = partial(wrapper['stage_debs'], pins=wrapper['NFT_DEBS'])
+
+    def test_process_routing_requires_every_receipt_and_source(self):
+        receipts = wrapper['PROCESS_ROUTING']
+        self.assertEqual(len(set(receipts)), 20)
+        self.assertIn('direct-probe-tcp-198.18.0.1', receipts)
+        self.assertIn('only-control-udp-198.18.0.1', receipts)
+        self.assertIn('only-probe-udp-198.19.0.2', receipts)
+        proof = dict(success=True, mode='tun-recovery', xray=False)
+
+        def marker(**extra):
+            return 'VELUM_SYSTEMD_RESULT:' + json.dumps({**proof, **extra}) + '\n'
+
+        ok = 'GUEST_EXIT:0\n'
+        complete = marker(processRouting=receipts)
+        self.log.write_text(complete + ok)
+        self.assertEqual(self.read(self.log, 'tun-recovery', False), dict(proof, processRouting=receipts))
+        wrong = ['direct-probe-tcp-198.19.0.2', *receipts[1:]]
+        for log in (marker() + ok, marker(processRouting=wrong) + ok, ok + complete,
+                    marker(processRouting=receipts[:-1]) + ok, marker(processRouting=receipts * 2) + ok):
+            self.log.write_text(log)
+            with self.assertRaises(SystemExit):
+                self.read(self.log, 'tun-recovery', False)
+
+    def test_process_policies_keep_the_control_distinct(self):
+        probe = Path('/home/velumtest/velum-probe')
+        request = partial(recovery['process_request'], 'ss://fixture', probe)
+        for mode, value, action, fallback in [('direct', str(probe), 'direct', 'proxy'),
+                                               ('name', probe.name, 'direct', 'proxy'),
+                                               ('only', str(probe), 'proxy', 'direct')]:
+            body = request(mode)
+            self.assertIs(body['requireLinuxTunUdpLease'], True)
+            self.assertEqual(body['requireLinuxTunUdpLeaseVersion'], 2)
+            self.assertIs(body.get('requireProcessRouteGuard', False), mode == 'only')
+            self.assertEqual(body['settings']['rules'], [
+                dict(type='process', value=value, action=action),
+                dict(type='protocol', value='tcp', action=fallback),
+                dict(type='protocol', value='udp', action=fallback)])
+        self.assertEqual(request('excluded')['exclusions'], ['198.19.0.2/32'])
+        self.assertEqual(request('proxy')['settings']['rules'], [
+            dict(type='protocol', value=p, action='proxy') for p in ('tcp', 'udp')])
+        for script in ('OWNER_ECHO', 'OWNER_CLIENT'):
+            compile(recovery[script], script, 'exec')
 
     def test_only_pinned_bytes_enter_seed(self):
         data = b'fixture'

@@ -98,14 +98,15 @@ class PolkitVMTest(unittest.TestCase):
                 wrapper['read_result'](self.log, 'polkit-package', True)
 
     def test_mocked_gui_evidence_required(self):
-        proof = dict(success=True, mode='gui-package', xray=True, pkexec='mocked', passed=[
+        proof = dict(success=True, mode='gui-package', xray=True, pkexec='mocked',
+                     processRouting=wrapper['PROCESS_ROUTING'], passed=[
             'refused-untrusted-install', 'bootstrap-install', 'installed-status', 'installed-stop',
             'installed-start', 'installed-restart', 'installed-install', 'refused-untrusted-start',
             'installed-uninstall',
         ])
         self.log.write_text(marker(proof))
         self.assertEqual(wrapper['read_result'](self.log, 'gui-package', True), proof)
-        for changes in [dict(pkexec='real'), dict(passed=[]), dict(passed=proof['passed'][:-1]),
+        for changes in [dict(processRouting=[]), dict(pkexec='real'), dict(passed=[]), dict(passed=proof['passed'][:-1]),
                         dict(passed=proof['passed'][::-1]), dict(passed=PROOF['passed'])]:
             self.log.write_text(marker({**proof, **changes}))
             with self.subTest(changes=changes), self.assertRaises(SystemExit):
