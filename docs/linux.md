@@ -8,7 +8,7 @@
 
 ## Где скачать
 
-Скачайте из одного [выпуска Linux preview.2](https://github.com/ALEZOEX/Velum/releases/tag/linux-v0.1.0-alpha.6-preview.2)
+Скачайте из одного [выпуска Linux preview.3](https://github.com/ALEZOEX/Velum/releases/tag/linux-v0.1.0-alpha.6-preview.3)
 архив для своего дистрибутива и файл `SHA256SUMS`. Сохраните оба файла в пустую папку.
 Для Arch см. [пошаговую инструкцию](help/arch-start-ru.md).
 Общий архив `velum-linux-x64.tar.gz` собран на Ubuntu x86_64.

@@ -1,8 +1,8 @@
 # Android
 
-## Установка preview.10
+## Установка preview.11
 
-Откройте [Android preview.10 на GitHub](https://github.com/ALEZOEX/Velum/releases/tag/android-v0.1.0-alpha.6-preview.10).
+Откройте [Android preview.11 на GitHub](https://github.com/ALEZOEX/Velum/releases/tag/android-v0.1.0-alpha.6-preview.11).
 Для большинства современных телефонов подходит APK `arm64-v8a`. Пакет
 `x86_64` предназначен для устройств с этой архитектурой и эмуляторов.
 Отключите VPN в Velum и установите APK поверх предыдущей версии.
@@ -13,7 +13,7 @@
 [Проверка обновления на телефоне](help/android-field-ru.md) ·
 [Серверы и правила подписки](help/subscription-count-ru.md) ·
 [Игры и приложения для каждой подписки](help/android-apps-ru.md) ·
-[Результаты испытаний](verification.md#android-preview10).
+[Результаты испытаний](verification.md#android-preview11).
 
 ## Сборка для разработчиков
 

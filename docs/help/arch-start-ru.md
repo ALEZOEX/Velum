@@ -1,8 +1,8 @@
 # Первый запуск Velum на Arch Linux x86_64
 
-Скачайте [архив Arch](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.2/velum-linux-arch-x64.tar.gz)
-и [SHA256SUMS](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.2/SHA256SUMS)
-из Linux preview.2 в одну пустую папку. Для правил по приложениям нужна совместимая
+Скачайте [архив Arch](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.3/velum-linux-arch-x64.tar.gz)
+и [SHA256SUMS](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.3/SHA256SUMS)
+из Linux preview.3 в одну пустую папку. Для правил по приложениям нужна совместимая
 служба из этого же архива. [Инструкция для артефактов CI](../linux.md#где-скачать)
 отличается именем архива и файлом суммы.
 
@@ -27,7 +27,7 @@ Bash, Python 3 и устройства `/dev/net/tun`. Перед включен
 их работу. Если вы запускали локальный прокси Velum, отключитесь и нажмите
 «Остановить локальный режим» на главном экране.
 
-В preview.2 откройте «Настройки» → «Соединение» → «Служба Velum».
+В preview.3 откройте «Настройки» → «Соединение» → «Служба Velum».
 Для архива из «Загрузок» нажмите «Скопировать команду», сверьте путь к
 `bundle`, выполните команду в терминале и вернитесь к кнопке «Проверить службу».
 «Установить через Polkit» доступна в доверенном каталоге администратора.
