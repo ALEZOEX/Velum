@@ -120,6 +120,8 @@ jobs:
           python3 -IB scripts/tests/android_signed_app_update_test.py
           python3 -IB scripts/tests/android_signed_dns_overlap_test.py
           python3 -IB scripts/tests/android_signed_app_scope_test.py
+          python3 -IB scripts/tests/android_signed_app_modes_test.py
+          python3 -IB scripts/tests/android_signed_subscription_apps_test.py
           python3 -IB scripts/tests/android_signed_app_change_test.py
           python3 -IB scripts/tests/android_signed_camera_test.py
       - name: Check routing witnesses and Vision controls without ADB
