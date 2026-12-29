@@ -1727,10 +1727,26 @@ class VelumClient extends ChangeNotifier {
             // The compact response is authoritative for account metadata.
             // Optional discovery must not replace the original title, usage
             // or support links with malformed or contradictory values.
+            final compactHeader = response.headers['routing'];
+            final compactOnly = rules.routing == null &&
+                !rules.unsupportedRouting &&
+                compactHeader != null &&
+                resolveSubscriptionRouting(
+                  header: compactHeader,
+                  embedded: null,
+                  embeddedUnsupported: false,
+                ).routing != null;
             feed = candidate;
             // Routing belongs to the accepted server list, even when only
             // the compact response supplied account metadata.
-            expandedPolicy = rules;
+            expandedPolicy = compactOnly
+                ? (
+                    routing: null,
+                    unsupportedRouting: false,
+                    notice: 'Правила из заголовка короткого списка пропущены. '
+                        'Полный список Xray пришёл без правил.',
+                  )
+                : rules;
             discovered = true;
             subscription = subscription.copyWith(fullXray: true);
             discoveryMessage = 'Найден и сохранён расширенный список Xray.';
