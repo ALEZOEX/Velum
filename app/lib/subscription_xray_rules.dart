@@ -101,17 +101,42 @@ String? _balancer(List groups, Map<String, String> protocols) {
   }
   final name = _tag(group['tag']);
   final selectors = group['selector'];
-  if (selectors is! List || selectors.length != 1) _unsupported();
-  final prefix = _tag(selectors.single);
-  var matched = false;
-  for (final entry in protocols.entries) {
-    if (!entry.key.startsWith(prefix)) continue;
-    if (entry.value != 'vless') _unsupported();
-    matched = true;
+  if (selectors is! List ||
+      selectors.isEmpty ||
+      selectors.length > protocols.length) {
+    _unsupported();
   }
-  if (!matched ||
-      group.containsKey('fallbacktag') &&
-          protocols[group['fallbacktag']] != 'vless') {
+  // With separate own/partner prefixes require a single leastPing pool.
+  // Every selector must contribute, and each VLESS tag must match exactly
+  // once. Preserve the existing single-selector policy for older feeds.
+  final multiple = selectors.length > 1;
+  if (multiple) {
+    if (!group.containsKey('strategy')) _unsupported();
+    // Reject invalid Auto metadata even if a malformed tag matches it.
+    for (final tag in [name, ...selectors]) {
+      if (tag is! String ||
+          tag.contains(RegExp(r'[\x00-\x1f\x7f]')) ||
+          tag.runes.any((r) => r >= 0xd800 && r <= 0xdfff)) {
+        _unsupported();
+      }
+    }
+  }
+  final matched = <String>{};
+  for (final selector in selectors) {
+    final prefix = _tag(selector);
+    final before = matched.length;
+    for (final entry in protocols.entries) {
+      if (!entry.key.startsWith(prefix)) continue;
+      if (entry.value != 'vless' || !matched.add(entry.key)) _unsupported();
+    }
+    if (matched.length == before) _unsupported();
+  }
+  if (multiple &&
+      matched.length != protocols.values.where((p) => p == 'vless').length) {
+    _unsupported();
+  }
+  if (group.containsKey('fallbacktag') &&
+      protocols[group['fallbacktag']] != 'vless') {
     _unsupported();
   }
   return name;
@@ -165,7 +190,10 @@ List<RouteRule> _policy(Object? raw) {
     if (index == rules.length - 1) {
       // Velum appends direct exclusions after profile rules. Preserve the
       // provider's explicit catch-all before they can take effect.
-      if (rule['network'] != 'tcp,udp' || action != 'proxy') _unsupported();
+      if (!const ['tcp,udp', 'udp,tcp'].contains(rule['network']) ||
+          action != 'proxy') {
+        _unsupported();
+      }
       for (final transport in ['tcp', 'udp']) {
         result.add(_checked(action, 'protocol', transport));
       }
