@@ -35,7 +35,7 @@ case "$scenario" in
     wireguard|vision|signed-wireguard) test -x bin/sing-box ;;
     xhttp) test -x bin/sing-box; test -x bin/xray ;;
     scope|signed-app-modes|signed-subscription-apps) test -x "${JAVA_HOME:?}/bin/javac" ;;
-    signed-upgrade|signed-expanded|signed-lockdown|signed-revoke|signed-installer) ;;
+    signed-upgrade|signed-expanded|signed-auto|signed-lockdown|signed-revoke|signed-installer) ;;
     signed-geo) test -s "$RUNNER_TEMP/geo-export/velum-geo-bundle.json" ;;
     signed-xhttp) test -x bin/sing-box; test -x bin/xray ;;
     subscription-retry|subscription-card|subscription-home|subscription-batch|subscription-expanded|subscription-management|subscription-live|subscription-geo|subscription-geo-auto)
@@ -210,6 +210,9 @@ if [[ "$SCENARIO" == signed-* ]]; then
             ;;
         signed-upgrade)
             python3 -uIB scripts/test-android-signed-refresh.py --disposable --migration --official "${args[@]}"
+            ;;
+        signed-auto)
+            python3 -uIB scripts/test-android-signed-auto.py --disposable --official --hosted "${args[@]}"
             ;;
         signed-expanded)
             python3 -uIB scripts/test-android-signed-expanded.py --disposable --official --hosted "${args[@]}"

@@ -63,6 +63,22 @@ class UpgradeAssetTests(unittest.TestCase):
         self.assertIn('test-android-signed-refresh.py --disposable --migration --official', source)
         self.assertNotIn('GH_TOKEN', source)
 
+    def test_named_auto_uses_its_own_signed_guest_and_trusted_pair(self):
+        workflow = (ROOT / '.github/workflows/android.yml').read_text()
+        scenario = workflow.split('      scenario:\n', 1)[1].split('      upgrade:', 1)[0]
+        self.assertIn('signed-auto', scenario.split('options: [', 1)[1].split(']', 1)[0].split(', '))
+        for block in ('Prepare stock AOSP', 'Verify one scenario on a fresh isolated Android 14 guest'):
+            gate = workflow.split('- name: ' + block, 1)[1].split('esac', 1)[0]
+            self.assertRegex(gate, r'\|signed-auto(?:\||\))')
+        source = (ROOT / 'scripts/test-android-archive-ci.sh').read_text()
+        check = source.split('case "$scenario" in', 1)[1].split('esac', 1)[0]
+        self.assertIn('|signed-auto|', check)
+        stage = source.split('args=(--preview ', 1)[1]
+        branch = stage.split('signed-auto)\n', 1)[1].split(';;', 1)[0]
+        self.assertIn('test-android-signed-auto.py --disposable --official --hosted "${args[@]}"', branch)
+        self.assertNotIn('SUBSCRIPTION_APK', branch)
+        self.assertNotIn('debug.apk', branch)
+
     def test_signed_routing_uses_two_disposable_guests_and_separate_probe(self):
         workflow = (ROOT / '.github/workflows/android.yml').read_text()
         matrix = workflow.split("inputs.scenario == 'signed-routing' && '", 1)[1].split("'", 1)[0]
