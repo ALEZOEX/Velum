@@ -1,0 +1,26 @@
+--- a/route/rule/rule_default.go
++++ b/route/rule/rule_default.go
+@@ -50,0 +51,6 @@
++func (r *DefaultRule) VelumUnconditionalSniff() bool {
++	// Match returns true immediately for an empty allItems slice.
++	_, sniff := r.action.(*RuleActionSniff)
++	return sniff && !r.invert && len(r.allItems) == 0
++}
++
+--- a/route/route.go
++++ b/route/route.go
+@@ -276,0 +277,10 @@
++// PreMatch discards its metadata at the first matching sniff. Keep owner
++// lookup for legacy inbound options: actionResolve can pass it to DNS rules.
++func (r *Router) velumSkipPreMatchOwner(metadata *adapter.InboundContext) bool {
++	if metadata.InboundType != C.TypeTun || metadata.InboundOptions != (option.InboundOptions{}) || len(r.rules) == 0 {
++		return false
++	}
++	first, ok := r.rules[0].(*R.DefaultRule)
++	return ok && first.VelumUnconditionalSniff()
++}
++
+@@ -284 +294,2 @@
+-	if r.processSearcher != nil && metadata.ProcessInfo == nil {
++	if r.processSearcher != nil && metadata.ProcessInfo == nil &&
++		(!preMatch || !r.velumSkipPreMatchOwner(metadata)) {
