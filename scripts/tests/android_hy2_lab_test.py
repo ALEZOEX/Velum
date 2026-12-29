@@ -162,6 +162,10 @@ class HysteriaLabTest(unittest.TestCase):
         overlay = builder.stage(root)
         self.assertTrue((root / 'scripts/dns_transport_compat.py').is_file())
         self.assertTrue((root / 'scripts/wireguard_compat.py').is_file())
+        for module in ('android-xray/session.go', 'android-singbox/pool.go'):
+            with self.subTest(module=module):
+                source = Path(builder.ROOT) / 'scripts' / module
+                self.assertEqual((root / 'scripts' / module).read_bytes(), source.read_bytes())
         original = root / 'mobile/config.go'
         replacement = Path(json.loads(overlay.read_text())['Replace'][str(original)])
         self.assertNotIn('velum-hy2-lab-ca.pem', original.read_text())

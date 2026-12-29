@@ -137,6 +137,8 @@ def android_pool_lifetime(box):
     # A reset only sees published clients. Bind the physical dial to the
     # service context, including cleartext gRPC, never to one probe.
     http = box / 'transport/v2rayhttp'
+    # copytree preserves the read-only module directory in this private copy.
+    http.chmod(0o700)
     source = Path(__file__).resolve().with_name('android-singbox') / 'pool.go'
     with (http / 'velum_pool.go').open('xb') as dest:
         dest.write(source.read_bytes())
