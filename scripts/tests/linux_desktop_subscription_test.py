@@ -82,9 +82,16 @@ class LinuxDesktopSubscriptionTest(unittest.TestCase):
             request.do_GET()
             self.assertTrue(server.unexpected)
             self.assertEqual(len(server.steps), 2)
-            self.sub.update(url=url, title='10.0.2.2')
+            self.sub.update(url=url, title='10.0.2.2', fullXray=True)
+            self.path.write_text(json.dumps(self.state))
+            self.assertFalse(LAB['matches'](self.path, url))
+            del self.sub['fullXray']
             self.path.write_text(json.dumps(self.state))
             self.assertTrue(LAB['matches'](self.path, url))
+            self.sub['originalOnly'] = True
+            self.path.write_text(json.dumps(self.state))
+            self.assertFalse(LAB['matches'](self.path, url))
+            del self.sub['originalOnly']
 
     def test_review(self):
         self.assertTrue(self.matches())

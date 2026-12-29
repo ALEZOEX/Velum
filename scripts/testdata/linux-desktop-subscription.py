@@ -84,7 +84,9 @@ def matches(path, url, *, approved=False, links=LINKS):
         return (
             isinstance(sub['id'], str) and bool(sub['id'])
             and sub['url'] == url and sub['title'] == ('10.0.2.2' if url == ORIGINAL_URL else 'VelumLab')
-            and sub['fullXray'] is True and sub['importFormat'] == 'xray' and not sub.get('unsupportedRouting')
+            and sub.get('fullXray', False) is (url != ORIGINAL_URL)
+            and sub.get('originalOnly', False) is False
+            and sub['importFormat'] == 'xray' and not sub.get('unsupportedRouting')
             and sub['suggestedRouting'] == POLICY
             and (sub.get('approvedRouting') == POLICY if approved else 'approvedRouting' not in sub)
             and isinstance(members, list) and len(members) == len(links)

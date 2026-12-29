@@ -48,7 +48,7 @@ class DesktopArchiveTest(unittest.TestCase):
         self.assertLess(prefix.index('sha256sum "$archive"'), prefix.index('unshare --user'))
         self.assertIn('--map-root-user --mount --net --pid', prefix)
         self.assertIn('--fork --mount-proc --kill-child=KILL env -i', prefix)
-        self.assertLess(prefix.index('for scenario in local subscription traffic; do'),
+        self.assertLess(prefix.index('for scenario in local subscription original traffic; do'),
                         prefix.index('unshare --user'))
         self.assertIn('bash -seu -- "$archive" "$scenario"', prefix)
         setup, launch = body.split('tar --no-same-owner -xzf "dist/$1" -C /tmp')
@@ -66,6 +66,8 @@ class DesktopArchiveTest(unittest.TestCase):
         self.assertEqual(launch.count('--subscription-traffic'), 1)
         self.assertIn('test-linux-desktop-ui.py --bundle /tmp/bundle', launch)
         self.assertIn('subscription) set -- --subscription-catalog "$PWD/.velum-geo-source/geo"', launch)
+        self.assertIn('original) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-original-json ;;', launch)
+        self.assertEqual(launch.count('--subscription-original-json'), 1)
         self.assertIn('local) set -- ;;', launch)
         self.assertIn('--diagnostic "$@"', launch)
         self.assertNotIn('sudo', body)
