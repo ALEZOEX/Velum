@@ -13,6 +13,7 @@ spec = importlib.util.spec_from_file_location(
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
 Failure = lab.LAB['Failure']
+REVEAL = lab.APPS['reveal']
 RESULT = 'Выбран лучший · TCP · <1 мс'
 FAILED = 'Последний замер TCP · нет соединения'
 
@@ -162,6 +163,19 @@ class SignedAutoTest(unittest.TestCase):
         self.e.screens.side_effect = [[screen(lab.WINNER, RESULT)]]
         with self.assertRaisesRegex(Failure, 'premature'):
             lab.home(lab.WINNER)
+
+    def test_scroll_past_clipped_server_title_before_checking_measurement(self):
+        # Android can expose the row's label while only 10 px are visible
+        # and its separate TCP measurement has not entered the viewport.
+        panel = {'scrollable': 'true', 'bounds': '[0,252][720,904]'}
+        clipped = {'content-desc': '№2 · VelumClosed\nSOCKS5', 'bounds': '[24,894][696,904]'}
+        shown = dict(clipped, bounds='[24,568][696,672]')
+        speed = {'content-desc': FAILED, 'bounds': '[348,573][553,650]', 'enabled': 'true'}
+        first = [[panel, clipped], [panel, shown, speed]]
+        self.e.screens.side_effect = [iter(first), [[panel, shown, speed]]]
+        with patch.dict(lab.APPS, reveal=REVEAL), patch.dict(REVEAL.__globals__, shell=self.e.shell):
+            lab.failed_member()
+        self.e.shell.assert_called_once_with('input swipe 360 741 360 415 450')
 
     def test_closed_member_must_have_a_failed_measurement(self):
         self.e.screens.side_effect = [[[{'text': '№2 · VelumClosed\nSOCKS5 · ' + FAILED}]],
