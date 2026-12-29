@@ -33,20 +33,25 @@ Map<String, dynamic> _profile(
 
 void main() {
   for (final android in [true, false]) {
+    Future<VelumClient> freshClient() async {
+      final dir = await Directory.systemTemp.createTemp('velum-rename-');
+      addTearDown(() => dir.delete(recursive: true));
+      final client = android
+          ? VelumClient.android(
+              directory: dir,
+              request: (_, _) => fail('Unexpected platform call'),
+            )
+          : VelumClient(
+              directory: dir,
+              daemonRequest: (_, _) => fail('Unexpected daemon call'),
+            );
+      addTearDown(client.dispose);
+      return client;
+    }
+
     for (final order in ['first', 'last', 'legacy']) {
       test('Literal percent alias $order (android=$android)', () async {
-        final dir = await Directory.systemTemp.createTemp('velum-rename-');
-        addTearDown(() => dir.delete(recursive: true));
-        final client = android
-            ? VelumClient.android(
-                directory: dir,
-                request: (_, _) => fail('Unexpected platform call'),
-              )
-            : VelumClient(
-                directory: dir,
-                daemonRequest: (_, _) => fail('Unexpected daemon call'),
-              );
-        addTearDown(client.dispose);
+        final client = await freshClient();
         final escaped = _profile('North%201', 'b.invalid');
         final original = _profile('North 1', 'b.invalid', defaults: true);
         var response = jsonEncode([_profile('North 1', 'b.invalid')]);
@@ -76,43 +81,27 @@ void main() {
       });
     }
 
-    test(
-      'A lost neighbouring label cannot turn a literal percent into a migration (android=$android)',
-      () async {
-        final directory = await Directory.systemTemp.createTemp('velum-label-');
-        addTearDown(() => directory.delete(recursive: true));
-        final client = android
-            ? VelumClient.android(
-                directory: directory,
-                request: (_, _) => fail('Unexpected platform call'),
-              )
-            : VelumClient(
-                directory: directory,
-                daemonRequest: (_, _) => fail('Unexpected daemon call'),
-              );
-        addTearDown(client.dispose);
-        var reply = '';
-        await HttpOverrides.runZoned(() async {
-          final literal = _profile('North%201', 'b.invalid');
-          final space = _profile('North 1', 'b.invalid');
-          for (final literalAlreadySaved in [false, true]) {
-            final url = '$subscriptionTestUrl?case=$literalAlreadySaved';
-            reply = jsonEncode([
-              space,
-              if (literalAlreadySaved)
-                _profile('North%201', 'b.invalid', defaults: true)
-              else
-                _profile('Missing', 'b.invalid'),
-            ]);
-            await client.importText(url);
-            final id = client.subscriptions.last.id;
-            final i = client.profiles.indexWhere((p) => p.subscriptionId == id);
-            await client.select(i);
-            await client.toggleFavorite(i);
+    for (final literalAlreadySaved in [false, true]) {
+      test(
+        'Percent migration needs unclaimed labels (existing=$literalAlreadySaved, android=$android)',
+        () async {
+          final client = await freshClient();
+          var reply = jsonEncode([
+            _profile('North 1', 'b.invalid'),
+            if (literalAlreadySaved)
+              _profile('North%201', 'b.invalid', defaults: true)
+            else
+              _profile('Missing', 'b.invalid'),
+          ]);
+          await HttpOverrides.runZoned(() async {
+            await client.importText(subscriptionTestUrl);
+            final id = client.subscriptions.single.id;
+            await client.select(0);
+            await client.toggleFavorite(0);
             await client.saveSettings({'autoConnect': true});
-            final saved = client.profiles[i];
+            final saved = client.profiles.first;
             reply = jsonEncode([
-              literal,
+              _profile('North%201', 'b.invalid'),
               if (literalAlreadySaved)
                 _profile('Replacement', 'b.invalid')
               else
@@ -129,29 +118,18 @@ void main() {
             expect(client.profiles[client.selected].favorite, isTrue);
             expect(client.settings['autoConnect'], isTrue);
             expect(
-              client.subscriptions.last.error,
+              client.subscriptions.single.error,
               contains('сопоставить выбранный сервер'),
             );
-          }
-        }, createHttpClient: (_) => SubscriptionHttp(reply));
-      },
-    );
+          }, createHttpClient: (_) => SubscriptionHttp(reply));
+        },
+      );
+    }
 
     test(
       'Changing Xray defaults with new aliases must not redirect the selected server (android=$android)',
       () async {
-        final dir = await Directory.systemTemp.createTemp('velum-rename-');
-        addTearDown(() => dir.delete(recursive: true));
-        final client = android
-            ? VelumClient.android(
-                directory: dir,
-                request: (_, _) => fail('Unexpected platform call'),
-              )
-            : VelumClient(
-                directory: dir,
-                daemonRequest: (_, _) => fail('Unexpected daemon call'),
-              );
-        addTearDown(client.dispose);
+        final client = await freshClient();
         final a = _profile('First', 'a.invalid');
         var response = jsonEncode([a, _profile('Selected', 'b.invalid')]);
         await HttpOverrides.runZoned(() async {
