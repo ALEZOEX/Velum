@@ -203,6 +203,7 @@ jobs:
           /usr/bin/python3 -IB scripts/tests/linux_desktop_archive_test.py
           /usr/bin/python3 -IB scripts/tests/linux_desktop_subscription_test.py
           /usr/bin/python3 -IB scripts/tests/linux_desktop_https_test.py
+          /usr/bin/python3 -IB scripts/tests/linux_desktop_traffic_test.py
           /usr/bin/python3 -IB scripts/tests/android_geo_auto_test.py
       - name: Read the active catalog revision for the isolated desktop feed
         id: catalog

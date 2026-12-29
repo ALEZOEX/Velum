@@ -28,7 +28,8 @@ class DesktopSubscriptionTest(unittest.TestCase):
             raise RuntimeError('stop before constructing any servers')
 
         with patch.object(lab, 'snapshot', return_value=({}, {})), \
-                patch.object(lab, 'prepare', side_effect=lambda: order.append('lo')), \
+                patch.object(lab, 'prepare', side_effect=lambda *, traffic: order.append(
+                    'tun' if traffic else 'lo')), \
                 self.assertRaisesRegex(RuntimeError, 'stop before constructing'):
             with lab.peers(Path('/unused'), before_listen=verify_start):
                 self.fail('unexpected network listener')

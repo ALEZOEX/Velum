@@ -8,10 +8,14 @@ XDG_RUNTIME_DIR, VELUM_CONFIG_DIR and a synthetic VELUM_TOKEN_FILE on them.
 The caller owns isolation and teardown. No desktop or bus is reused.
 Requires Xvfb, GTK 3, dbus-daemon, AT-SPI and PyGObject. The subscription
 pass also needs xdotool for GTK's native chooser and a masked /dev/net/tun.
+Run --subscription-traffic separately with a TUN device in an equally
+isolated user, PID, mount and network namespace. The two passes cover
+different device conditions.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
+from functools import partial
 import importlib.util
 import json
 import os
@@ -656,21 +660,60 @@ def first_launch(desktop, GLib, binary, diagnostic, get):
         raise Failure('GUI daemon did not release process, API and runtime')
 
 
-def subscription(desktop, GLib, binary, diagnostic, catalog):
-    """Run the actual console daemon and release GUI without enabling TUN."""
+def check_app_traffic(peer, mode, app, see, press, config, lab):
+    """Prove the saved choice was used by a connection made from the GUI."""
+    data = json.loads(config.read_bytes())
+    require(data['selected'] == 1 and data['profiles'][1]['name'] == 'South002'
+            and app_mode(config, mode), 'unexpected test profile or app policy')
+    see('Системный туннель TUN')
+    require(lab['idle'](), 'VPN started before explicit connect')
+    press('Подключить')
+    see('Отключить', timeout=35)
+    status = lab['get']('status')
+    require(status.get('state') == 'running' and status.get('mode') == 'tun'
+            and status.get('engine') == 'sing-box+xray', 'wrong running engine or mode')
+    try:
+        peer.check(mode)
+    except Exception:
+        log = json.dumps(lab['get']('logs')).lower()
+        flags = ('not allowed', 'connection refused', 'failed to dial', 'timeout', 'x509',
+                 'certificate', 'no such host', 'connection reset', 'no route', 'not found',
+                 'unexpected status', 'eof', 'failed to fetch', 'broken pipe', 'unsupported')
+        print('Transport diagnostics', [word for word in flags if word in log], flush=True)
+        raise
+    press('Отключить')
+    wait(app, 'disconnect', lab['idle'], timeout=35)
+    see('Подключить')
+    peer.clean()
+    print('Verified GTK-controlled TUN, two processes and disconnect:', mode, flush=True)
+
+
+def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False):
+    """Run the packaged GUI and daemon against a single isolated provider."""
     lab = runpy.run_path(str(LIBRARY.with_name('linux-desktop-https.py')))
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
     matches = lab['LAB']['matches']
     url = lab['URL']
-    require(not Path('/dev/net/tun').exists(), 'desktop UI test requires a masked TUN device')
-    with open(PROBE, 'xb') as file:
-        file.write(Path('/usr/bin/true').read_bytes())
-    Path(PROBE).chmod(0o700)
+    live_feed = None
+    if traffic:
+        require(Path('/dev/net/tun').is_char_device(), 'private TUN is required for traffic')
+        fixture = runpy.run_path(str(LIBRARY.with_name('linux-desktop-traffic.py')))
+        public, private = fixture['identities'](binary)
+        links, live_feed = fixture['live_feed'](lab['LAB'], public)
+        matches = partial(matches, links=links)
+        peer = fixture['traffic'](binary, links[1], Path(PROBE), private)
+    else:
+        require(not Path('/dev/net/tun').exists(), 'desktop UI test requires a masked TUN device')
+        with open(PROBE, 'xb') as file:
+            file.write(Path('/usr/bin/true').read_bytes())
+        Path(PROBE).chmod(0o700)
+        peer = nullcontext()
 
     def offline_start():
         first_launch(desktop, GLib, binary, diagnostic, lab['get'])
 
-    with lab['peers'](catalog, before_listen=offline_start) as geo, process(
+    with lab['peers'](catalog, before_listen=None if traffic else offline_start,
+                      live_feed=live_feed) as geo, peer as probe, process(
             binary.parent / 'bin' / 'velumd', '--tun',
             '--token-file', os.environ['VELUM_TOKEN_FILE']) as daemon:
         wait(daemon, 'console daemon', lab['idle'])
@@ -718,6 +761,10 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
             see('Системный туннель TUN')
             require(lab['idle'](), 'mode selection connected VPN')
             print('Selected TUN without connecting', flush=True)
+            if traffic:
+                press_titled_row(app, refresh, 'South002')
+                wait(app, 'select second server', lambda: json.loads(config.read_bytes())['selected'] == 1)
+                require(lab['idle'](), 'selecting an idle server connected the VPN')
             press('Настройки подписки', timeout=35)
             see('Ссылка подписки')
             print('Subscription settings opened on Home', flush=True)
@@ -737,9 +784,11 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
                     'saving an app replaced the approved policy or connected VPN')
             print('Saved direct app via native GTK picker after consent', flush=True)
         with window(desktop, GLib, binary, diagnostic) as (app, refresh, see, press):
-            see('North001')
+            see('South002' if traffic else 'North001')
             require(matches(config, url, approved=True) and app_mode(config, 'direct')
                     and lab['idle'](), 'unexpected policy after second restart')
+            if traffic:
+                check_app_traffic(probe, 'direct', app, see, press, config, lab)
             press('Настройки подписки')
             press_titled_row(app, refresh, APPLICATIONS)
             see(PROBE)
@@ -754,6 +803,8 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
             require(matches(config, url, approved=True) and lab['idle'](),
                     'selected-only changed provider approval or connected VPN')
             print('Verified explicit consent for selected-only mode', flush=True)
+            if traffic:
+                check_app_traffic(probe, 'only', app, see, press, config, lab)
             press('Настройки подписки')
             press_titled_row(app, refresh, APPLICATIONS)
             see(PROBE)
@@ -762,13 +813,15 @@ def subscription(desktop, GLib, binary, diagnostic, catalog):
             wait(app, 'return to provider rules', lambda: app_mode(config, 'provider'))
             require(matches(config, url, approved=True), 'reset lost the approved policy')
             print('Verified direct app after restart and restored provider policy', flush=True)
+            if traffic:
+                check_app_traffic(probe, 'provider', app, see, press, config, lab)
             for confirm in (False, True):
                 press('Настройки подписки')
                 press('Удалить подписку')
                 see(f'Серверов к удалению · {len(lab["LAB"]["LINKS"])}')
                 press(CONFIRM if confirm else 'Отмена')
                 if not confirm:
-                    see('North001')
+                    see('South002' if traffic else 'North001')
                     require(matches(config, url, approved=True), 'cancel removed subscription')
             wait(app, 'delete subscription', lambda: stored(config, False))
             require(lab['inventory'](True) and lab['idle'](), 'unexpected state after deletion')
@@ -791,9 +844,12 @@ def main():
     parser.add_argument('--diagnostic', action='store_true', help='show allowlisted AT-SPI metadata')
     parser.add_argument('--subscription-catalog', type=Path,
                         help='exercise isolated HTTPS with a pinned local Geo snapshot')
+    parser.add_argument('--subscription-traffic', action='store_true',
+                        help='connect from GTK and verify application routing inside private namespaces')
     args = parser.parse_args()
     check_isolation()
     catalog = args.subscription_catalog
+    require(not args.subscription_traffic or catalog is not None, 'traffic requires a subscription catalog')
     if catalog is not None:
         require(os.getpid() == 1, 'subscription test must be the namespace init')
         catalog = catalog.resolve(strict=True)
@@ -822,7 +878,8 @@ def main():
                 if catalog is None:
                     exercise(Atspi.get_desktop(0), GLib, binary, args.diagnostic)
                 else:
-                    subscription(Atspi.get_desktop(0), GLib, binary, args.diagnostic, catalog)
+                    subscription(Atspi.get_desktop(0), GLib, binary, args.diagnostic, catalog,
+                                 traffic=args.subscription_traffic)
             finally:
                 Atspi.exit()
 
