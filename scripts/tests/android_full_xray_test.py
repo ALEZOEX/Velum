@@ -19,6 +19,23 @@ spec.loader.exec_module(lab)
 Failure = lab.LAB['Failure']
 
 
+class SourceScrollTests(unittest.TestCase):
+    def test_swipe_uses_the_app_viewport_and_never_targets_an_ambiguous_list(self):
+        labels = lambda n: n.get('lines', [])
+        title = dict(lines=[lab.HTTPS['TITLE']], enabled='true', bounds='[82,200][226,240]')
+        action = dict(lines=['Обновить'], enabled='true', bounds='[60,280][660,392]')
+        region = dict(scrollable='true', bounds='[0,140][720,1040]')
+        keyboard = dict(scrollable='true', bounds='[0,1040][720,1280]')
+        with patch.dict(lab.X, label_lines=labels), patch.object(lab, 'shell') as shell:
+            lab.reveal_details([title, action, region, keyboard])
+            shell.assert_called_once_with('input swipe 360 890 360 220 600')
+            shell.reset_mock()
+            for others in ([], [keyboard], [region, region], [dict(region, bounds='bad')]):
+                with self.subTest(others=others), self.assertRaises(Failure):
+                    lab.reveal_details([title, action, *others])
+            shell.assert_not_called()
+
+
 class FullTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

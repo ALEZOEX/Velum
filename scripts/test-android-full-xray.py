@@ -11,6 +11,7 @@ import argparse
 import base64
 import json
 from pathlib import Path
+import re
 import runpy
 import subprocess
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
@@ -131,8 +132,22 @@ def reveal_details(nodes):
         require(len(found) == 1, 'Expected one source card')
         return LAB['control_center'](found[0])
 
-    x, start = center('Обновить')
-    _, end = center(HTTPS['TITLE'])
+    # Refresh is next to the header. Its distance from the title no
+    # longer measures the amount of the card that can be scrolled.
+    x, button = center('Обновить')
+    title_x, end = center(HTTPS['TITLE'])
+    regions = []
+    for node in nodes:
+        if node.get('scrollable') != 'true':
+            continue
+        bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+        if bounds:
+            left, top, right, bottom = map(int, bounds.groups())
+            if left < min(title_x, x) and max(title_x, x) < right and top < end < button < bottom:
+                regions.append((top, bottom))
+    require(len(regions) == 1, 'Expected one source list enclosing the title and refresh')
+    top, bottom = regions[0]
+    start = bottom - (bottom - top) // 6
     require(start > end, 'Unexpected source card layout')
     shell(f'input swipe {x} {start} {x} {end} 600')
 
