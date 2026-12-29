@@ -162,6 +162,7 @@ void main() {
         _profile(0),
         _profile(1),
       ]);
+      c.state = 'disconnected';
       var reply = group(0);
       await HttpOverrides.runZoned(() async {
         await c.importText(subscriptionTestUrl);
