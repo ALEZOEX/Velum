@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../app"
 base=0.1.0-alpha.6
 # Keep quick-start links pinned to the last public, multi-distro bundle.
 # Local and CI candidates may advance independently before publication.
-published=3
+published=5
 number=6
 if ((number < published)); then
   echo 'Linux candidate predates the public preview.' >&2

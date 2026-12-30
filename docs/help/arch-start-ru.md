@@ -1,10 +1,12 @@
 # Первый запуск Velum на Arch Linux x86_64
 
-Скачайте [архив Arch](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.3/velum-linux-arch-x64.tar.gz)
-и [SHA256SUMS](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.3/SHA256SUMS)
-из Linux preview.3 в одну пустую папку. Для правил по приложениям нужна совместимая
-служба из этого же архива. [Инструкция для артефактов CI](../linux.md#где-скачать)
-отличается именем архива и файлом суммы.
+Скачайте [архив Arch](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.5/velum-linux-arch-x64.tar.gz)
+и [SHA256SUMS](https://github.com/ALEZOEX/Velum/releases/download/linux-v0.1.0-alpha.6-preview.5/SHA256SUMS)
+из Linux preview.5 в одну пустую папку. Для правил по приложениям нужна совместимая
+служба из этого же архива.
+Для [Kill Switch](../linux-guard.md) обновите GUI и системную службу из того же выпуска.
+
+SHA-256 архива Arch preview.5 — `34221542cfc9e74726e8f0c1663ec19ce6b8ff54d1079a6a636776bd72cd17e9`.
 
 **Первый запуск.** Нужны Python 3, GTK 3, Xi, X11, EGL и OpenGL ES 2, включая `libGLESv2.so.2`. Если Velum уже запущен, завершите своё подключение и закройте его окно через «Выход». Откройте терминал в папке загрузки и проверьте состояние службы и сумму архива.
 
@@ -27,7 +29,7 @@ Bash, Python 3 и устройства `/dev/net/tun`. Перед включен
 их работу. Если вы запускали локальный прокси Velum, отключитесь и нажмите
 «Остановить локальный режим» на главном экране.
 
-В preview.3 откройте «Настройки» → «Соединение» → «Служба Velum».
+В preview.5 откройте «Настройки» → «Соединение» → «Служба Velum».
 Для архива из «Загрузок» нажмите «Скопировать команду», сверьте путь к
 `bundle`, выполните команду в терминале и вернитесь к кнопке «Проверить службу».
 «Установить через Polkit» доступна в доверенном каталоге администратора.
