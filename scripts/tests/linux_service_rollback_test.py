@@ -67,8 +67,10 @@ class RollbackTest(unittest.TestCase):
         self.restore = Mock()
         adapter = patch.multiple(
             installer, Directory=directory, os=Mock(), subprocess=Mock(run=run),
-            read_file=Mock(return_value=(b'a' * 64, 0o600)),
+            read_file=Mock(side_effect=lambda path, **kw: (
+                b'#!/usr/bin/python3 -IS\n' if Path(path).name == installer.GUARD else b'a' * 64, 0o600)),
             tree=Mock(return_value=(Mock(), {name: (b'', 0o755) for name in installer.NAMES - {'manifest.json'}})),
+            guard_lease=Mock(), require_guard_disabled=Mock(),
             verify_owner_path=Mock(), require_tun_cleanup=Mock(), RecoveryBackup=Mock(), clear_recovery=Mock(),
             restore_tree=self.restore, ready=Mock(), socket=MagicMock(), secrets=Mock(token_hex=lambda _: 'fixture'))
         adapter.start()

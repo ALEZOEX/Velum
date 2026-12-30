@@ -24,7 +24,11 @@ OWNER_SERVICE = 'velum-owner.service'
 OWNER_SOCKET = 'velum-owner.socket'
 OWNER_PATH = Path('/run/velum-owner/lookup.sock')
 POLICY = Path('/usr/share/polkit-1/actions/app.velum.service.policy')
-NAMES = {'velumd', 'sing-box', 'xray', 'install-service.sh',
+GUARD = 'velum_guard.py'
+GUARD_RUN = Path('/run/velum-guard')
+# Exact service-only policy from the pre-manifest shell installer.
+LEGACY_POLICY_SHA256 = '14c385980bce324c0e820b8dc7a6e805f05a84b719995e56183d975e703a2ff9'
+NAMES = {GUARD, 'velumd', 'sing-box', 'xray', 'install-service.sh',
          'uninstall-service.sh', 'velum-service-control',
          'linux_service_installer.py', 'app.velum.service.policy', 'manifest.json'}
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C', 'LC_ALL': 'C'}
@@ -110,6 +114,12 @@ class Directory:
     def close(self):
         os.close(self.fd)
 
+    def names(self):
+        # Refresh the directory cursor after publishing through this handle.
+        # On btrfs the first listing may otherwise predate the staged files.
+        os.lseek(self.fd, 0, os.SEEK_SET)
+        return set(os.listdir(self.fd))
+
     def exists(self, name, *, directory=None):
         try:
             info = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
@@ -182,7 +192,7 @@ class RecoveryBackup:
 
     def discard(self):
         check_info(os.fstat(self.directory.fd), self.directory.path, (0,), directory=True, private=True)
-        names = set(os.listdir(self.directory.fd))
+        names = self.directory.names()
         if not names <= self.names:
             raise InstallError(f'Unknown files in recovery backup: {self.directory.path}')
         for name in names:
@@ -204,13 +214,15 @@ def tree(path):
     """Validate every object; never walk/delete unknown descendants."""
     directory = Directory(path)
     try:
-        names = set(os.listdir(directory.fd))
+        names = directory.names()
         if not names <= NAMES:
             raise InstallError(f'Unrecognized files in {path}: {sorted(names - NAMES)}; nothing will be removed')
         snapshots = {name: directory.snapshot(name) for name in names}
         for name, (_, mode) in snapshots.items():
             if name not in ('manifest.json', 'app.velum.service.policy') and not mode & 0o111:
                 raise InstallError(f'Installed executable has no execute permission: {path / name}')
+        if GUARD in names and 'manifest.json' not in names:
+            raise InstallError('Refusing to replace an unowned Kill Switch helper')
         if 'manifest.json' in snapshots:
             manifest = json.loads(snapshots['manifest.json'][0])
             hashes = manifest['files']
@@ -232,7 +244,7 @@ def verified_files(parent, name, directory, expected, *, partial=False):
         raise InstallError(f'Missing or replaced service directory: {path}')
     check_info(os.fstat(directory.fd), path, (0,), directory=True)
     check_acl(directory.fd, path)
-    names = set(os.listdir(directory.fd))
+    names = directory.names()
     if (not names <= expected.keys() or (not partial and names != expected.keys())
             or any(directory.snapshot(child) != expected[child] for child in names)):
         raise InstallError(f'Service files changed during transaction: {path}')
@@ -341,6 +353,7 @@ def layout(script):
         'velumd': root / 'bin/velumd', 'sing-box': root / 'bin/sing-box', 'xray': root / 'bin/xray',
         'install-service.sh': folder / 'install-linux-service.sh',
         'uninstall-service.sh': folder / 'uninstall-linux-service.sh',
+        GUARD: folder / 'linux-guard' / GUARD,
         'linux_service_installer.py': folder / 'linux_service_installer.py',
         'velum-service-control': root / 'packaging/linux/velum-service-control',
         'app.velum.service.policy': root / 'packaging/linux/app.velum.service.policy',
@@ -393,7 +406,7 @@ SystemCallFilter=~ptrace process_vm_readv process_vm_writev
     }
 
 
-def unit_bytes(xray, interface, *, legacy=False, cache=True, owner_uid=None):
+def unit_bytes(xray, interface, *, legacy=False, cache=True, owner_uid=None, guard=True):
     dependencies = environment = ''
     if owner_uid is not None:
         dependencies = 'Requires=velum-owner.socket\nAfter=velum-owner.socket\n'
@@ -402,7 +415,8 @@ def unit_bytes(xray, interface, *, legacy=False, cache=True, owner_uid=None):
     # legacy is for exact comparison with pre-recovery units only.
     hooks = '' if legacy else ('ExecStartPre=/usr/local/lib/velum/velumd --recover-tun\n'
                                'ExecStopPost=/usr/local/lib/velum/velumd --recover-tun\n')
-    runtime = 'velum' if legacy else ('velum velum-tun\n'
+    guard_dir = ' velum-guard' if guard and owner_uid is not None else ''
+    runtime = 'velum' if legacy else (f'velum velum-tun{guard_dir}\n'
                                       '# Preserve the ownership journal across service SIGKILL/restart.\n'
                                       'RuntimeDirectoryPreserve=yes')
     extra = (' --xray /usr/local/lib/velum/xray' if xray else '')
@@ -457,7 +471,10 @@ def owned_unit(snapshot):
     owner = re.search(r'^Environment=VELUM_OWNER_UID=([1-9][0-9]{0,9})$', text, re.M)
     if owner:
         uid = int(owner[1])
-        return uid < 2**32 - 1 and uid != 65535 and snapshot[0] == unit_bytes(xray, interface, owner_uid=uid)
+        return uid < 2**32 - 1 and uid != 65535 and snapshot[0] in (
+            unit_bytes(xray, interface, owner_uid=uid),
+            unit_bytes(xray, interface, owner_uid=uid, guard=False),
+        )
     return snapshot[0] in (
         unit_bytes(xray, interface),
         unit_bytes(xray, interface, cache=False),
@@ -512,6 +529,70 @@ def replace_units(units, before, after, attempted, *, rollback=False):
         else:
             units.write(name, *snapshot)
     check_units(units, after)
+
+
+def guard_lease():
+    # Serialize with guard enable and daemon TUN acquisition through publication,
+    # rollback and removal. Stop/recovery do not need this namespace lock.
+    lease = open('/proc/self/ns/net', 'rb', buffering=0)
+    try:
+        if not os.path.samestat(os.fstat(lease.fileno()), os.stat('/proc/1/ns/net')):
+            raise InstallError('Service changes require the system network namespace')
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise InstallError('Velum Kill Switch or TUN change in progress; retry later') from error
+        return lease
+    except BaseException:
+        lease.close()
+        raise
+
+
+def require_guard_disabled(installed):
+    # The helper writes a private journal before any nft mutation and leaves
+    # nft-used until reboot. Never clean up or interpret a pending journal here.
+    used = False
+    try:
+        directory = Directory(GUARD_RUN)
+    except FileNotFoundError:
+        pass
+    else:
+        try:
+            if stat.S_IMODE(os.fstat(directory.fd).st_mode) != 0o700:
+                raise InstallError('Unsafe Velum Kill Switch runtime directory')
+            names = directory.names()
+            if names - {'nft-used'}:
+                raise InstallError('Unresolved Velum Kill Switch state; recover and disable it before changing the service')
+            if 'nft-used' in names:
+                if read_file(GUARD_RUN / 'nft-used', private=True, limit=0) != (b'', 0o600):
+                    raise InstallError('Unexpected Velum Kill Switch marker')
+                used = True
+        finally:
+            directory.close()
+    if not installed and not used:
+        return
+    try:
+        listing = subprocess.run(['nft', '-jan', 'list', 'tables', 'inet'], env=ENV,
+                                 capture_output=True, timeout=5, check=True)
+    except FileNotFoundError:
+        if not used:
+            return  # nft is optional on systems which have never enabled the guard.
+        raise InstallError('Restore nft to verify the Velum Kill Switch before changing the service') from None
+    except subprocess.SubprocessError as error:
+        raise InstallError('Cannot verify Velum Kill Switch state with nft') from error
+    try:
+        entries = json.loads(listing.stdout)['nftables']
+        if (listing.stderr or not isinstance(entries, list) or not entries
+                or set(entries[0]) != {'metainfo'} or not isinstance(entries[0]['metainfo'], dict)):
+            raise ValueError
+        for item in entries[1:]:
+            table = item['table']
+            if set(item) != {'table'} or table['family'] != 'inet' or not isinstance(table['name'], str) or not table['name']:
+                raise ValueError
+            if table['name'] == 'velum_guard':
+                raise InstallError('Velum Kill Switch table still present; recover and disable it first')
+    except (ValueError, KeyError, TypeError) as error:
+        raise InstallError('Cannot verify Velum Kill Switch state from nft listing') from error
 
 
 def require_tun_cleanup():
@@ -583,12 +664,14 @@ def transact(args, script):
         if old_token and (not old_unit or old_token[1] != 0o600):
             raise InstallError('Existing system token is not a private Velum service token')
         if old_policy:
-            expected_policy = (old_tree or {}).get('app.velum.service.policy')
+            expected_policy = (old_tree or {}).get(POLICY.name)
             if expected_policy is None:
-                # Legacy installer stored the original policy only in /usr/share.
-                expected_policy = read_file(layout(script)['app.velum.service.policy'],
-                                            owners=(0, args.uid), source=True)
-            if old_policy[0] != expected_policy[0]:
+                # The shell installer stored the service-only policy in /usr/share.
+                owned = (old_tree and 'manifest.json' not in old_tree
+                         and hashlib.sha256(old_policy[0]).hexdigest() == LEGACY_POLICY_SHA256)
+            else:
+                owned = old_policy[0] == expected_policy[0]
+            if not owned:
                 raise InstallError('Existing Polkit policy is not managed by this installer')
 
         if old_units[OWNER_SOCKET] and args.action != 'status':
@@ -604,6 +687,9 @@ def transact(args, script):
             if args.action == 'stop':
                 require_tun_cleanup()
             return
+
+        handles.append(guard_lease())
+        require_guard_disabled(GUARD in (old_tree or {}))
 
         if args.action == 'uninstall':
             if not old_unit and old_tree is None and not old_token and not old_policy:
@@ -677,10 +763,13 @@ def transact(args, script):
         for name, path in sources.items():
             try:
                 payload[name] = read_file(path, owners=(0,) if installed_source else (0, args.uid),
-                                          executable=name != 'app.velum.service.policy', source=not installed_source)
+                                          executable=name != POLICY.name and (installed_source or name != GUARD),
+                                          source=not installed_source)
             except FileNotFoundError:
                 if name != 'xray':
                     raise
+        if not payload[GUARD][0].startswith(b'#!/usr/bin/python3 -IS\n'):
+            raise InstallError('Kill Switch helper requires an isolated Python interpreter')
         if old_tree and 'xray' in old_tree and 'xray' not in payload:
             raise InstallError('Xray companion is installed but absent from update; refusing to silently remove XHTTP support')
         token, _ = read_file(args.token_file, owners=(args.uid,), private=True, source=True, limit=257)

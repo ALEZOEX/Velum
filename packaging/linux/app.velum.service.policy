@@ -18,4 +18,15 @@
     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/lib/velum/velum-service-control</annotate>
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
+
+  <action id="app.velum.guard.control">
+    <description>Manage the Velum VPN Kill Switch</description>
+    <message>Authentication is required to manage the Velum network lock. This can block network access for the entire computer.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/lib/velum/velum_guard.py</annotate>
+  </action>
 </policyconfig>

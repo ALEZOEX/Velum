@@ -438,6 +438,7 @@ def main():
         'bin/velumd': args.daemon,
         'scripts/install-linux-service.sh': ROOT / 'scripts/install-linux-service.sh',
         'scripts/uninstall-linux-service.sh': ROOT / 'scripts/uninstall-linux-service.sh',
+        'scripts/linux-guard/velum_guard.py': ROOT / 'scripts/linux-guard/velum_guard.py',
         'scripts/linux_service_installer.py': ROOT / 'scripts/linux_service_installer.py',
         'packaging/linux/velum-service-control': ROOT / 'packaging/linux/velum-service-control',
         'packaging/linux/app.velum.service.policy': ROOT / 'packaging/linux/app.velum.service.policy',

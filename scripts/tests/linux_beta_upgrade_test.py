@@ -1,5 +1,9 @@
 """Offline Linux service transactions with inert preview payloads."""
+import hashlib
 import importlib.util
+import json
+import subprocess
+import xml.etree.ElementTree as ET
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,7 +41,11 @@ class BetaUpgradeTest(unittest.TestCase):
         service.verify_owner_path = Mock()
         service.service_state = Mock(return_value=(True, True))
         service.require_tun_cleanup = Mock()
-        service.subprocess = Mock()
+        self.guard_lease = service.guard_lease
+        service.guard_lease = Mock()
+        service.GUARD_RUN = self.root / 'velum-guard'
+        service.subprocess = SimpleNamespace(run=Mock(side_effect=FileNotFoundError),
+                                             SubprocessError=subprocess.SubprocessError)
         token = self.root / 'client/token'
         token.parent.mkdir()
         token.write_bytes(b'a' * 64 + b'\n')
@@ -50,7 +58,8 @@ class BetaUpgradeTest(unittest.TestCase):
         script = root / 'scripts/linux_service_installer.py'
         for name, path in self.service.layout(script).items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f'{version} {name}')
+            header = '#!/usr/bin/python3 -IS\n' if name == self.service.GUARD else ''
+            path.write_text(f'{header}{version} {name}')
             path.chmod(0o644 if name.endswith('.policy') else 0o755)
         return script
 
@@ -75,14 +84,134 @@ class BetaUpgradeTest(unittest.TestCase):
         self.assertEqual(profile.read_bytes(), b'{"name":"saved"}')
         self.assertEqual(extra.read_bytes(), b'keep')
         self.assertEqual(self.args.token_file.read_bytes(), b'a' * 64 + b'\n')
-        service.subprocess.run.assert_not_called()
+        self.assertEqual(service.subprocess.run.call_count, 2)
+        for call in service.subprocess.run.call_args_list:
+            self.assertEqual(call.args[0], ['nft', '-jan', 'list', 'tables', 'inet'])
 
+
+    def test_busy_guard_lease_preserves_installed_helper_and_service(self):
+        service = self.service
+        bundle = self.bundle('new')
+        service.transact(self.args, bundle)
+        service.systemctl.reset_mock()
+        service.guard_lease = self.guard_lease
+        namespace = self.root / 'namespace'
+        namespace.touch()
+        service.open = lambda path, *args, **kwargs: open(namespace, *args, **kwargs)
+        service.os = SimpleNamespace(**vars(os))
+        service.os.stat = lambda path, **kw: os.stat(namespace if path == '/proc/1/ns/net' else path, **kw)
+        with namespace.open('rb') as guard:
+            service.fcntl.flock(guard, service.fcntl.LOCK_EX | service.fcntl.LOCK_NB)
+            for action in ('install', 'uninstall'):
+                self.args.action = action
+                with self.assertRaisesRegex(service.InstallError, 'in progress'):
+                    service.transact(self.args, bundle)
+        service.systemctl.assert_not_called()
+        self.assertTrue((service.BASE / service.GUARD).exists())
+
+    def test_guard_action_requires_active_admin_each_time(self):
+        policy = Path(__file__).resolve().parents[2] / 'packaging/linux/app.velum.service.policy'
+        root = ET.parse(policy).getroot()
+        guard, = root.findall("action[@id='app.velum.guard.control']")
+        self.assertEqual({element.tag: element.text for element in guard.find('defaults')},
+                         {'allow_any': 'no', 'allow_inactive': 'no', 'allow_active': 'auth_admin'})
+        annotation, = guard.findall('annotate')
+        self.assertEqual(annotation.get('key'), 'org.freedesktop.policykit.exec.path')
+        self.assertEqual(annotation.text, '/usr/local/lib/velum/velum_guard.py')
+        self.assertEqual([a.text for a in root.findall('action/annotate')
+                          if a.get('key') == annotation.get('key') and a.text == annotation.text],
+                         [annotation.text])
+
+    def test_previous_owner_unit_upgrade_and_guard_rollback(self):
+        service = self.service
+        old, new = self.bundle('old'), self.bundle('new')
+        service.transact(self.args, old)
+        guard = service.BASE / service.GUARD
+        guard.unlink()
+        manifest = service.BASE / 'manifest.json'
+        data = json.loads(manifest.read_bytes())
+        del data['files'][service.GUARD]
+        manifest.write_text(json.dumps(data))
+        old_unit = service.unit_bytes(True, 'lo', owner_uid=1000, guard=False)
+        service.UNIT.write_bytes(old_unit)
+        self.args.interface = None
+        source = service.layout(new)[service.GUARD]
+        source.chmod(0o644)
+        safe_source = source.read_bytes()
+        source.write_bytes(b'#!/usr/bin/python3\n')
+        with self.assertRaisesRegex(service.InstallError, 'isolated Python'):
+            service.transact(self.args, new)
+        self.assertFalse(guard.exists())
+        source.write_bytes(safe_source)
+        def fail_reload(command, *args):
+            if command == 'daemon-reload':
+                service.systemctl.side_effect = None
+                raise OSError('injected reload failure')
+        service.ready = Mock()
+        service.systemctl.side_effect = fail_reload
+        with self.assertRaisesRegex(OSError, 'injected reload'):
+            service.transact(self.args, new)
+        self.assertFalse(guard.exists())
+        self.assertEqual(json.loads(manifest.read_bytes()), data)
+        self.assertEqual(service.UNIT.read_bytes(), old_unit)
+        self.assertEqual(service.POLICY.read_bytes(), service.layout(old)[service.POLICY.name].read_bytes())
+        service.transact(self.args, new)
+        self.assertEqual(guard.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(guard.read_bytes(), source.read_bytes())
+        self.assertEqual(json.loads(manifest.read_bytes())['files'][service.GUARD],
+                         hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertEqual(service.UNIT.read_bytes(), service.unit_bytes(True, 'lo', owner_uid=1000))
+        guard.write_bytes(b'changed')
+        with self.assertRaisesRegex(service.InstallError, 'differs from ownership manifest'):
+            service.transact(self.args, new)
+        manifest.unlink()
+        with self.assertRaisesRegex(service.InstallError, 'unowned Kill Switch'):
+            service.transact(self.args, new)
+
+    def test_guard_state_blocks_update_and_uninstall_before_stop(self):
+        service = self.service
+        bundle = self.bundle('new')
+        service.transact(self.args, bundle)
+        service.systemctl.reset_mock()
+        service.GUARD_RUN.mkdir(mode=0o700)
+        journal = service.GUARD_RUN / 'net-1-2.json'
+        journal.write_bytes(b'unknown journal')
+        for action in ('install', 'uninstall'):
+            self.args.action = action
+            with self.assertRaisesRegex(service.InstallError, 'Unresolved Velum Kill Switch'):
+                service.transact(self.args, bundle)
+        self.assertEqual(journal.read_bytes(), b'unknown journal')
+        journal.unlink()
+        marker = service.GUARD_RUN / 'nft-used'
+        marker.touch(mode=0o600)
+        with self.assertRaisesRegex(service.InstallError, 'Restore nft'):
+            service.transact(self.args, bundle)
+        service.subprocess.run.side_effect = subprocess.TimeoutExpired('nft', 5)
+        with self.assertRaisesRegex(service.InstallError, 'Cannot verify'):
+            service.transact(self.args, bundle)
+        service.subprocess.run.side_effect = None
+        service.subprocess.run.return_value = SimpleNamespace(stdout=b'{}', stderr=b'')
+        with self.assertRaisesRegex(service.InstallError, 'Cannot verify'):
+            service.transact(self.args, bundle)
+        marker.unlink()
+        tables = [{'metainfo': {}}, {'table': {'family': 'inet', 'name': 'velum_guard'}}]
+        service.subprocess.run.return_value.stdout = json.dumps({'nftables': tables})
+        with self.assertRaisesRegex(service.InstallError, 'table still present'):
+            service.transact(self.args, bundle)
+        service.systemctl.assert_not_called()
+        self.assertTrue((service.BASE / service.GUARD).exists())
+        tables[1]['table']['name'] = 'another'
+        service.subprocess.run.return_value.stdout = json.dumps({'nftables': tables})
+        service.transact(self.args, bundle)
+        self.assertFalse(service.BASE.exists())
 
     def test_owner_socket_activation_and_sandbox(self):
         service = self.service
         service.transact(self.args, self.bundle('new'))
         main = service.UNIT.read_text().splitlines()
-        for line in ('Environment=VELUM_OWNER_UID=1000', 'Requires=velum-owner.socket',
+        for line in ('RuntimeDirectory=velum velum-tun velum-guard', 'RuntimeDirectoryMode=0700',
+                     'RuntimeDirectoryPreserve=yes', 'ProtectSystem=strict',
+                     'Environment=VELUM_OWNER_UID=1000', 'Requires=velum-owner.socket',
                      'After=velum-owner.socket', 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW',
                      'AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW'):
             self.assertIn(line, main)
@@ -194,6 +323,7 @@ class BetaUpgradeTest(unittest.TestCase):
         helpers = [service.UNIT.parent / name for name in ('velum-owner.service', 'velum-owner.socket')]
         for helper in helpers:
             helper.unlink()
+        (service.BASE / service.GUARD).unlink()
         (service.BASE / 'manifest.json').unlink()
         def fail_reload(*args, **kwargs):
             if args[0] == 'daemon-reload':
