@@ -928,6 +928,30 @@ class _ConnectionState extends State<_Connection> {
     final alternatives = ready && client.profiles.length > 1;
     final feed = alternatives || ready && profile.subscriptionId != null;
 
+    void openRoutes() {
+      showModalBottomSheet<void>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: ListenableBuilder(
+              listenable: client,
+              builder: (_, _) => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  MobileRouting(client: client),
+                  MobileVpnApps(client: client, showScope: true),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     Widget home(
       Widget actions,
       bool busy, [
@@ -1151,12 +1175,16 @@ class _ConnectionState extends State<_Connection> {
         },
       );
       final favorites = client.profiles.any((p) => p.favorite);
+      final routes = feed && client.androidVpn;
+      final icons =
+          MediaQuery.sizeOf(context).width <
+          MediaQuery.textScalerOf(context).scale(favorites ? 360 : 290);
       return Column(
         children: [
           Expanded(
             child: AbsorbPointer(absorbing: _feedMoved, child: connection),
           ),
-          if (alternatives || favorites)
+          if (alternatives || favorites || routes)
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
@@ -1172,7 +1200,30 @@ class _ConnectionState extends State<_Connection> {
                       label: Text('Все серверы · ${client.profiles.length}'),
                     ),
                   ),
-                if (favorites)
+                if (routes)
+                  if (icons)
+                    IconButton(
+                      tooltip: 'Маршруты',
+                      onPressed: openRoutes,
+                      icon: const Icon(Icons.alt_route_rounded),
+                    )
+                  else
+                    TextButton(
+                      onPressed: openRoutes,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size.square(48),
+                      ),
+                      child: const Text('Маршруты'),
+                    ),
+                if (favorites && routes && icons)
+                  IconButton(
+                    tooltip: 'Избранное',
+                    onPressed: client.profileSelectionLocked
+                        ? null
+                        : pickFavorite,
+                    icon: const Icon(Icons.star),
+                  )
+                else if (favorites)
                   Flexible(
                     child: TextButton.icon(
                       style: TextButton.styleFrom(

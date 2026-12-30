@@ -23,16 +23,18 @@ class MobileRouting extends StatelessWidget {
   final bool inline;
   final Widget? review;
 
+  static Subscription? selectedSource(VelumClient client) {
+    final id = client.profiles.elementAtOrNull(client.selected)?.subscriptionId;
+    return id == null
+        ? null
+        : client.subscriptions.where((s) => s.id == id).firstOrNull;
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: client,
     builder: (context, _) {
-      final id = client.profiles
-          .elementAtOrNull(client.selected)
-          ?.subscriptionId;
-      final source = id == null
-          ? null
-          : client.subscriptions.where((s) => s.id == id).firstOrNull;
+      final source = selectedSource(client);
       if (source == null ||
           (source.approvedRouting == null &&
               source.suggestedRouting == null &&

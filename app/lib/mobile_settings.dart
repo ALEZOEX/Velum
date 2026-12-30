@@ -63,7 +63,11 @@ class MobileSettings extends StatelessWidget {
     }
   }
 
-  Widget badge(BuildContext context, String icon, {bool enabled = true}) {
+  static Widget badge(
+    BuildContext context,
+    String icon, {
+    bool enabled = true,
+  }) {
     final colors = Theme.of(context).colorScheme;
     final tint = enabled ? colors.primary : Theme.of(context).disabledColor;
     return Container(
@@ -157,37 +161,7 @@ class MobileSettings extends StatelessWidget {
       children: [
         section('Маршрутизация VPN', [
           MobileRouting(client: client),
-          if (client.androidVpn)
-            ListTile(
-              leading: badge(
-                context,
-                'AppWindow',
-                enabled: !client.running && !client.profileSelectionLocked,
-              ),
-              title: const Text('Приложения VPN'),
-              enabled: !client.running && !client.profileSelectionLocked,
-              subtitle: Text(
-                client.running || client.profileSelectionLocked
-                    ? 'Сначала отключите VPN'
-                    : 'Выбрать приложения на этом устройстве',
-              ),
-              trailing: const ArenaGlyph('ChevronRight', size: 20),
-              onTap: () async {
-                final saved = await Navigator.push<bool>(
-                  context,
-                  MaterialPageRoute(builder: (_) => const MobileAppScope()),
-                );
-                if (saved == true && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Выбор сохранён для следующего подключения.',
-                      ),
-                    ),
-                  );
-                }
-              },
-            ),
+          if (client.androidVpn) MobileVpnApps(client: client),
         ]),
         section('Подключение', [
           SwitchListTile(
@@ -361,4 +335,53 @@ Future<void> showMobileLogs(BuildContext context, VelumClient client) async {
       ),
     ),
   );
+}
+
+class MobileVpnApps extends StatelessWidget {
+  const MobileVpnApps({
+    super.key,
+    required this.client,
+    this.showScope = false,
+  });
+  final VelumClient client;
+  final bool showScope;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = !client.running && !client.profileSelectionLocked;
+    final source = MobileRouting.selectedSource(client);
+    final custom =
+        source?.approvedRouting != null && source!.androidApps.custom;
+    final scope = custom
+        ? 'Общий выбор не действует для этой подписки. Откройте «Правила подписки» → «Приложения для этой подписки».'
+        : 'Общий выбор для серверов без своего списка';
+    return ListTile(
+      leading: MobileSettings.badge(context, 'AppWindow', enabled: enabled),
+      title: const Text('Приложения VPN'),
+      enabled: enabled,
+      subtitle: Text(
+        [
+          if (showScope || custom) scope,
+          if (!enabled)
+            'Сначала отключите VPN'
+          else if (!showScope && !custom)
+            'Выбрать приложения на этом устройстве',
+        ].join('\n'),
+      ),
+      trailing: const ArenaGlyph('ChevronRight', size: 20),
+      onTap: () async {
+        final saved = await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(builder: (_) => const MobileAppScope()),
+        );
+        if (saved == true && context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Выбор сохранён для следующего подключения.'),
+            ),
+          );
+        }
+      },
+    );
+  }
 }
