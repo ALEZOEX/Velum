@@ -1166,6 +1166,14 @@ class _ConnectionState extends State<_Connection> {
                     status(compact: feed && alternatives),
                   ],
                 );
+          // Keep the first import in reach above the orb on small phones.
+          final importFirst =
+              needsProfile &&
+              !offline &&
+              !pending &&
+              !split &&
+              box.maxHeight < 460 &&
+              MediaQuery.textScalerOf(context).scale(14) > 18;
           final top = ConstrainedBox(
             constraints: BoxConstraints(minHeight: feed ? 0 : box.maxHeight),
             child: Padding(
@@ -1188,7 +1196,7 @@ class _ConnectionState extends State<_Connection> {
                           ? MainAxisAlignment.start
                           : MainAxisAlignment.center,
                       children: [
-                        control,
+                        importFirst ? summary : control,
                         SizedBox(
                           height: feed
                               ? (compact && liftSelection ? 4 : 8)
@@ -1196,7 +1204,7 @@ class _ConnectionState extends State<_Connection> {
                               ? 12
                               : 24,
                         ),
-                        summary,
+                        importFirst ? control : summary,
                       ],
                     ),
             ),
