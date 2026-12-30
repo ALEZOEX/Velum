@@ -121,7 +121,7 @@ void main() {
         expect(target, findsWidgets);
       }
 
-      final rules = find.text('Правила подписки').first;
+      final rules = find.text('Правила подписки');
       Future<void> review() async {
         await t.scrollUntilVisible(
           rules,
@@ -155,6 +155,12 @@ void main() {
       await t.pageBack();
       await t.pumpAndSettle();
       await tab('Подписки');
+      await tap(
+        find.byWidgetPredicate(
+          (w) => w is Text && w.semanticsLabel == 'Управление · games',
+        ),
+      );
+      expect(find.text('Подписка'), findsOneWidget);
       await review();
       await tap(find.text('Принять правила'));
       await waitFor(find.textContaining('Сохранены правила подписки'));
