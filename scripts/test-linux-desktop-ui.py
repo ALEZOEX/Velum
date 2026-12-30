@@ -38,7 +38,11 @@ FIELD = 'Ссылка или WireGuard .conf'
 PREVIEW = 'новых профилей — 1 из 1'
 XRAY_PREVIEW = 'JSON Xray · новых профилей — 194 из 194'
 DETAILS = 'Параметры сервера'
-INSPECTOR = 'Профиль JSON'
+INSPECTOR = 'Показать JSON'
+HIDE_ACCESS = 'Скрыть данные доступа'
+COPY_JSON = 'Копировать JSON'
+COPY_SNI = 'Скопировать SNI'
+SNI_COPIED = 'SNI скопирован'
 DELETE = 'Удалить сервер'
 PROMPT = 'Удалить сервер?'
 CONFIRM = 'Продолжить'
@@ -55,6 +59,7 @@ CONSENT = 'Согласен на прямой выход в обход VPN. Он
 PROBE = '/tmp/home/VelumProbe'
 LABELS = (LOCAL_START, LOCAL_READY, XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST, SECOND,
           ADD, SAVE, FIELD, PREVIEW, DETAILS, INSPECTOR, DELETE, PROMPT, CONFIRM, NAME,
+          HIDE_ACCESS, COPY_JSON, COPY_SNI, SNI_COPIED,
           'Отмена', 'Закрыть импорт', PASTE, 'Серверы', 'Подключить', 'Мои серверы', 'VLESS', 'TCP', 'TLS',
           'Ожидание ссылки', 'Не удалось распознать данные', 'Добавить провайдера',
           'HTTPS-подписка', 'Правила подписки', 'Принять правила', 'Геобаз готово',
@@ -361,6 +366,14 @@ def window(desktop, GLib, binary, diagnostic, env=None):
             raise
 
 
+def check_private_inspector(rows):
+    require(find(rows, INSPECTOR, True) and find(rows, 'ui.invalid'),
+            'expected hidden credentials and the fixture SNI')
+    require(not find(rows, HIDE_ACCESS) and not find(rows, COPY_JSON)
+            and not find(rows, URI.split('@')[0].removeprefix('vless://')),
+            'unexpected credential disclosure in server details')
+
+
 def exercise(desktop, GLib, binary, diagnostic):
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
     library = load_library()
@@ -400,6 +413,20 @@ def exercise(desktop, GLib, binary, diagnostic):
                     diagnose(refresh())
                 press(DETAILS)
                 see(INSPECTOR)
+                check_private_inspector(refresh())
+                clipboard = isolated_clipboard()
+                try:
+                    press(COPY_SNI)
+                    see(SNI_COPIED)
+                    require(clipboard.wait_for_text() == 'ui.invalid', 'wrong SNI clipboard content')
+                finally:
+                    clipboard.clear()
+                press(INSPECTOR)
+                see(COPY_JSON)
+                press(HIDE_ACCESS)
+                see(INSPECTOR)
+                check_private_inspector(refresh())
+                print('Copied only SNI, revealed and hid JSON in server details', flush=True)
                 if diagnostic:
                     diagnose(refresh())
                 press(DELETE)

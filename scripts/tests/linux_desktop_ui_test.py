@@ -365,6 +365,16 @@ class DesktopUITest(unittest.TestCase):
             ui.profile_action(rows + [action], ui.SECOND, ui.FIRST)
         target.do_action.assert_not_called()
 
+    def test_private_inspector_rejects_leaked_data_and_missing_sni(self):
+        inspector = (Mock(), ui.INSPECTOR, ['tap'])
+        sni = (Mock(), 'ui.invalid', [])
+        ui.check_private_inspector([inspector, sni])
+        for rows in ([inspector], [sni], [inspector, sni, (Mock(), ui.COPY_JSON, [])],
+                     [inspector, sni, (Mock(), ui.HIDE_ACCESS, [])],
+                     [inspector, sni, (Mock(), ui.URI, [])]):
+            with self.assertRaises(ui.Failure):
+                ui.check_private_inspector(rows)
+
     def test_round_trip_then_library_selection_across_restarts(self):
         config = Path(self.env['VELUM_CONFIG_DIR'])
         config.mkdir()
@@ -433,12 +443,16 @@ class DesktopUITest(unittest.TestCase):
                 'preview': [(Mock(), ui.PREVIEW, []), button(ui.SAVE, 'saved')],
                 'saved': [name],
                 'reopened': [name, button(ui.DETAILS, 'inspector')],
-                'inspector': [name, button(ui.DELETE, 'confirm'), (Mock(), ui.INSPECTOR, [])],
+                'inspector': [name, button(ui.DELETE, 'confirm'), button(ui.INSPECTOR, 'json'),
+                              (Mock(), 'ui.invalid', []), button(ui.COPY_SNI, 'copied')],
+                'copied': [(Mock(), ui.SNI_COPIED, []), button(ui.INSPECTOR, 'json')],
+                'json': [(Mock(), ui.COPY_JSON, []), button(ui.HIDE_ACCESS, 'inspector')],
                 'confirm': [name, (Mock(), ui.PROMPT, []), button(ui.CONFIRM, 'empty')],
                 'empty': [(Mock(), ui.SAVE, [])],
             }[state[0]]
 
         clipboard = Mock(set_text=lambda text, size: events.append(text))
+        clipboard.wait_for_text.return_value = 'ui.invalid'
         glib = Mock()
         glib.MainContext.default.return_value.iteration.return_value = False
         with (
@@ -451,10 +465,11 @@ class DesktopUITest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             ui.exercise(Mock(), glib, 'velum', False)
-        self.assertEqual(clipboard.clear.call_count, 2)
+        self.assertEqual(clipboard.clear.call_count, 3)
         self.assertEqual(events, ['launch', ui.ADD, 'fixture-json', ui.PASTE,
                                   ui.URI, ui.PASTE, ui.SAVE,
-                                  'launch', ui.DETAILS, ui.DELETE, ui.CONFIRM,
+                                  'launch', ui.DETAILS, ui.COPY_SNI, ui.INSPECTOR, ui.HIDE_ACCESS,
+                                  ui.DELETE, ui.CONFIRM,
                                   'seed', 'launch', ui.PROVIDER, ui.FIRST,
                                   'launch', ui.PROVIDER, ui.SECOND])
         self.assertEqual(selected, [ui.SECOND])
