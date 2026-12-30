@@ -1,6 +1,6 @@
 ﻿# Windows PowerShell 5.1, after packaging and checking the release ZIP.
-# Run only in the Build desktop job on a disposable interactive hosted runner.
-param([switch]$ConfirmDisposable)
+# The private owner candidate has a separate, explicit job and fixed archive.
+param([switch]$ConfirmDisposable, [switch]$OwnerCandidate)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -8,18 +8,34 @@ $ErrorActionPreference = 'Stop'
 if (!$ConfirmDisposable -or [Environment]::OSVersion.Platform -ne 'Win32NT' -or
     $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
-    $env:GITHUB_WORKFLOW -cne 'Build' -or $env:GITHUB_JOB -cne 'desktop' -or
-    $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+    $env:GITHUB_REF -cne 'refs/heads/main' -or
     !$env:RUNNER_TEMP -or ![Environment]::UserInteractive -or
     [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
-    throw 'Refusing GUI probe outside an interactive disposable Windows Build job with -ConfirmDisposable.'
+    throw 'Refusing GUI probe outside an interactive disposable Windows job with -ConfirmDisposable.'
+}
+
+if ($OwnerCandidate) {
+    if ($env:GITHUB_WORKFLOW -cne 'Windows owner lab' -or $env:GITHUB_JOB -cne 'owner-lab' -or
+        $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:VELUM_OWNER_VM -cne 'disposable-hosted' -or
+        $env:VELUM_OWNER_RELEASE_CANDIDATE -cne 'true' -or $env:VELUM_OWNER_UDP_REUSE -cne 'true' -or
+        $env:VELUM_OWNER_LEGACY_CACHE -cne 'false' -or !$env:VELUM_OWNER_UI_SHA256 -or
+        $env:VELUM_OWNER_UI_SHA256 -cnotmatch '^[0-9a-f]{64}$') {
+        throw 'Expected the verified, private Windows owner v2 candidate.'
+    }
+    $archive = Join-Path $env:RUNNER_TEMP 'velum-package\velum-windows-x64.zip'
+} else {
+    if ($env:GITHUB_WORKFLOW -cne 'Build' -or $env:GITHUB_JOB -cne 'desktop' -or
+        $env:GITHUB_EVENT_NAME -cne 'push') {
+        throw 'Expected the ordinary Windows desktop Build job.'
+    }
+    $archive = (Resolve-Path -LiteralPath "$PSScriptRoot\..\dist\velum-windows-x64.zip").Path
 }
 
 Add-Type -Path (Join-Path $PSScriptRoot 'testdata\WindowsFlutterView.cs') `
     -ReferencedAssemblies 'System.dll','Accessibility.dll'
-$archive = (Resolve-Path -LiteralPath "$PSScriptRoot\..\dist\velum-windows-x64.zip").Path
 $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-if ([IO.File]::ReadAllText("$archive.sha256").Trim() -cne "$digest  velum-windows-x64.zip" -or
+if (($OwnerCandidate -and $digest -cne $env:VELUM_OWNER_UI_SHA256) -or
+    [IO.File]::ReadAllText("$archive.sha256").Trim() -cne "$digest  velum-windows-x64.zip" -or
     (Get-Process -Name velum,velumd -ErrorAction SilentlyContinue) -or
     (Get-Service -Name Velum -ErrorAction SilentlyContinue)) {
     throw 'Expected a verified Windows ZIP without an existing Velum instance or service.'
@@ -90,8 +106,14 @@ try {
     # Only the verified ZIP produced in this job. Keep the executable
     # directory separate from the child's disposable configuration.
     $release = Join-Path $dir 'package'
-    python -IB -m zipfile -e $archive $release
-    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the Windows ZIP' }
+    $archiveHandle = [IO.File]::Open($archive, 'Open', 'Read', 'Read')
+    try {
+        if ((Get-FileHash -InputStream $archiveHandle -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest) {
+            throw 'Windows ZIP changed before extraction'
+        }
+        python -IB -m zipfile -e $archive $release
+        if ($LASTEXITCODE -ne 0) { throw 'Could not extract the Windows ZIP' }
+    } finally { $archiveHandle.Dispose() }
     $exe = Join-Path $release 'velum.exe'
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing packaged GUI' }
     Write-Host "Testing velum-windows-x64.zip SHA256 $digest"
@@ -103,6 +125,18 @@ try {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.UseShellExecute = $false
     $start.WorkingDirectory = $release
+    if ($OwnerCandidate) {
+        # The GUI never needs workflow credentials, control files or lab flags.
+        $start.EnvironmentVariables.Clear()
+        foreach ($key in 'SystemRoot','WINDIR','SystemDrive','OS','ProgramData','ProgramFiles',
+                          'PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS') {
+            $value = [Environment]::GetEnvironmentVariable($key)
+            if ($value) { $start.EnvironmentVariables[$key] = $value }
+        }
+        $start.EnvironmentVariables['PATH'] = [Environment]::SystemDirectory
+        $start.EnvironmentVariables['TEMP'] = $dir
+        $start.EnvironmentVariables['TMP'] = $dir
+    }
     foreach ($key in 'HOME','USERPROFILE','APPDATA','LOCALAPPDATA','VELUM_CONFIG_DIR') {
         $start.EnvironmentVariables[$key] = $dir
     }
@@ -137,13 +171,23 @@ try {
     }
     Assert-VelumSelection 50
 } finally {
-    if ($null -ne $app) {
-        if (!$app.HasExited) {
-            $app.Kill()
-            if (!$app.WaitForExit(5000)) { throw 'Velum cleanup timed out' }
+    try {
+        if ($null -ne $app) {
+            try {
+                if (!$app.HasExited) {
+                    $app.Kill()
+                    if (!$app.WaitForExit(5000)) { throw 'Velum cleanup timed out' }
+                }
+            } finally { $app.Dispose() }
         }
-        $app.Dispose()
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
+}
+if ($OwnerCandidate) {
+    if ((Test-Path -LiteralPath $dir) -or
+        (Get-Process -Name velum,velumd -ErrorAction SilentlyContinue) -or
+        (Get-Service -Name Velum -ErrorAction SilentlyContinue)) {
+        throw 'Incomplete candidate GUI cleanup'
     }
-    Remove-Item -LiteralPath $dir -Recurse -Force
+    Write-Output "VELUM_OWNER_UI_ZIP $digest"
 }
 Write-Output 'VELUM_WINDOWS_UI_SELECTION_AND_EXIT_OK'
