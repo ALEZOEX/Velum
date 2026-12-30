@@ -5,6 +5,8 @@ Use the private namespaces, paths and loopback addresses of the local
 test-android-prepare-ci.py lab, with an unlocked guest and port 19080 free.
 Run python3 -IB scripts/test-android-signed-vpn.py --disposable --previous
 alpha5.apk --apk candidate.apk --ndk "$NDK" [--preview [2]]. Supply trusted APKs.
+For beta.2 append --text-disconnect to require the visible home button
+«Отключить» and verify that Android removes the tunnel after the tap.
 Only the candidate is installed. Discard the AVD on any exit. The built-in
 SOCKS peer replies locally and never forwards requests.
 """
@@ -73,16 +75,16 @@ def configure_dns():
 
 
 def exercise(snapshot, traffic, *, data=b'socks5://10.0.2.2:19080#VelumLab',
-             preview='Ссылки · новых профилей — 1 из 1'):
+             preview='Ссылки · новых профилей — 1 из 1', text_disconnect=False):
     print('STEP launch signed VPN app', flush=True)
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     tap(ui('Добавить сервер или подписку', 'Добавить сервер', unique=True, timeout=90))
     print('STEP import VPN fixture', flush=True)
     SUB['import_file'](data=data, first=NAME, preview=preview)
-    exercise_imported(snapshot, traffic)
+    exercise_imported(snapshot, traffic, text_disconnect=text_disconnect)
 
 
-def exercise_imported(snapshot, traffic):
+def exercise_imported(snapshot, traffic, *, text_disconnect=False):
     configure_dns()
     UPGRADE['guard'](installed=True)
     print('STEP connect VPN', flush=True)
@@ -104,8 +106,14 @@ def exercise_imported(snapshot, traffic):
         require(current == identity and all(a > b for a, b in zip(after, before, strict=True)),
                 'VPN changed or TUN counters did not advance in both directions')
     finally:
-        print('STEP disconnect VPN', flush=True)
-        tap(ui('Отключить VPN', NAME, unique=True))
+        if text_disconnect:
+            print('STEP disconnect VPN via home text button', flush=True)
+            button = ui('Отключить', 'Отключить VPN', NAME, unique=True)
+            require(button.get('clickable') == 'true', 'Home disconnect button is not clickable')
+            tap(button)
+        else:
+            print('STEP disconnect VPN', flush=True)
+            tap(ui('Отключить VPN', NAME, unique=True))
         ui('VPN выключен', 'Подключить VPN')
         LAB['expect_tunnels'](0)
         UPGRADE['guard'](installed=True)
@@ -127,7 +135,7 @@ def run_probe(args, *, source, peer_factory, traffic):
         shell(f'umask 077; set -C; : > {path}')
         try:
             shell(f'cat >> {path} && chmod 700 {path}', data=probe.read_bytes())
-            exercise(snapshot, traffic)
+            exercise(snapshot, traffic, text_disconnect=getattr(args, 'text_disconnect', False))
         finally:
             LAB['isolation']()
             LAB['emulator']()
@@ -146,6 +154,8 @@ def run(args):
 if __name__ == '__main__':
     parser = SIGNED['SIGNED']['signed_parser'](__doc__)
     parser.add_argument('--ndk', type=Path, required=True)
+    parser.add_argument('--text-disconnect', action='store_true',
+                        help='Require the home Отключить text button (beta.2) and verify TUN removal')
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], ROUTES['LAB']['Failure'],

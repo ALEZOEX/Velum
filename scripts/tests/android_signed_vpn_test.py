@@ -89,10 +89,49 @@ class SignedVpnTest(unittest.TestCase):
                 self.assertGreater(self.hits[protocol, host, 18080], 0)
         for kind in ('A', 'AAAA'):
             self.assertGreater(self.hits[kind, 'route.test'], 0)
+        e.tap.assert_called_with({'text': 'Отключить VPN'})
         e.tunnels.assert_called_once_with(0)
         self.assertEqual(e.installed.call_args_list, [call(installed=True)] * 2)
         for invocation in e.shell.call_args_list:
             self.assertNotRegex(invocation.args[0], 'run-as|pm grant|appops|settings put')
+
+    def test_text_disconnect_taps_only_button_and_rejects_lingering_tun(self):
+        self.args.text_disconnect = True
+        self.e.tunnels.side_effect = Failure('still active')
+        wait = lab.LAB['wait_ui']
+        dump = """<hierarchy>
+            <node package="app.velum" content-desc="Отключить VPN" clickable="true"/>
+            <node package="app.velum" content-desc="VelumLab"/>
+            <node package="app.velum" content-desc="Отключить" clickable="true"/>
+        </hierarchy>"""
+
+        def lookup(name, *args, **kwargs):
+            if name == 'Отключить':
+                with patch.dict(wait.__globals__, shell=lambda _: dump):
+                    return wait(name, *args, **kwargs)
+            return {'text': name}
+
+        self.e.ui.side_effect = lookup
+        with self.assertRaisesRegex(Failure, 'still active'):
+            lab.run(self.args)
+        self.assertEqual(lab.LAB['label'](self.e.tap.call_args.args[0]),
+                         'Отключить')
+        self.e.ui.assert_called_with('VPN выключен', 'Подключить VPN')
+        self.e.tunnels.assert_called_once_with(0)
+
+    def test_missing_text_button_never_falls_back_to_orb(self):
+        self.args.text_disconnect = True
+
+        def lookup(name, *args, **kwargs):
+            if name == 'Отключить':
+                raise Failure('missing text button')
+            return {'text': name}
+
+        self.e.ui.side_effect = lookup
+        with self.assertRaisesRegex(Failure, 'missing text button'):
+            lab.run(self.args)
+        self.e.ui.assert_called_with('Отключить', 'Отключить VPN', lab.NAME, unique=True)
+        self.assertNotIn(call({'text': 'Отключить VPN'}), self.e.tap.call_args_list)
 
     def test_subscription_routing_pushes_apps_below_settings_viewport(self):
         self.check_settings_scroll('Подключение')
