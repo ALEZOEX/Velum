@@ -133,7 +133,7 @@ void main() {
         for (var i = 30; i > 6; i--)
           {
             'tag_name': i.isEven
-                ? 'v0.1.0-alpha.$i'
+                ? 'linux-v0.1.0-alpha.6-preview.$i'
                 : 'android-v0.1.0-alpha.7-preview.$i',
             'draft': false,
             'prerelease': true,
@@ -187,7 +187,7 @@ void main() {
         abi: 'arm64-v8a',
         strict: true,
       ),
-      throwsFormatException,
+      throwsA(isA<AndroidReleasePageFull>()),
     );
   });
 

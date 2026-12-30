@@ -237,7 +237,11 @@ class AndroidUpdates extends ChangeNotifier {
     } catch (e) {
       if (!_cancelled) {
         _backoff();
-        if (e is IncompleteAndroidRelease) {
+        if (e is AndroidReleasePageFull) {
+          error =
+              'В последних $androidReleasePageSize выпусках нет APK вашей или более новой версии. '
+              'Проверьте список выпусков Velum на GitHub.';
+        } else if (e is IncompleteAndroidRelease) {
           error =
               'В выпуске нет проверенного APK для этого устройства. '
               'Повторите проверку позже.';

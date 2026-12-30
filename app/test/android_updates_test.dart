@@ -375,6 +375,60 @@ void main() {
     },
   );
 
+  test(
+    'a full catalog containing this preview does not trigger retries',
+    () async {
+      os.preference = UpdateMode.notify;
+      final entries = jsonDecode(_catalog(6, 5)) as List;
+      entries.addAll(
+        List.generate(
+          androidReleasePageSize - 1,
+          (i) => {
+            'tag_name': 'linux-v0.1.0-alpha.6-preview.$i',
+            'draft': false,
+            'prerelease': true,
+            'assets': [],
+          },
+        ),
+      );
+      http.data = jsonEncode(entries);
+      await updates.resume();
+      expect(updates.error, isNull);
+      expect(updates.note, contains('списке'));
+      expect(os.checkedAt, os.now.millisecondsSinceEpoch);
+      os.now = os.now.add(const Duration(minutes: 16));
+      await updates.resume();
+      expect(http.requests, 1);
+      expect(offers, 0);
+    },
+  );
+
+  test('a crowded unrelated catalog preserves the verified update', () async {
+    await manual();
+    await updates.download();
+    final checked = os.checkedAt;
+    os.now = os.now.add(const Duration(days: 1));
+    http.data = jsonEncode(
+      List.generate(
+        androidReleasePageSize,
+        (i) => {
+          'tag_name': 'linux-v0.1.0-alpha.6-preview.$i',
+          'draft': false,
+          'prerelease': true,
+          'assets': [],
+        },
+      ),
+    );
+    await updates.check();
+    expect(updates.error, contains('$androidReleasePageSize'));
+    expect(os.checkedAt, checked);
+    expect(os.available?.version, _next);
+    expect(updates.ready, isTrue);
+    expect(updates.release?.version, _next);
+    expect(file('candidate.apk').readAsBytesSync(), [1, 2, 3]);
+    expect(http.downloads, 1);
+  });
+
   test('malformed catalogs do not count as a successful daily check', () async {
     os.preference = UpdateMode.notify;
     http.data = '<invalid catalog>';

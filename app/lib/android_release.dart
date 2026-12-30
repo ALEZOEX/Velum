@@ -124,6 +124,11 @@ class IncompleteAndroidRelease implements Exception {
   const IncompleteAndroidRelease();
 }
 
+/// A full catalog can displace an entire release channel.
+class AndroidReleasePageFull implements Exception {
+  const AndroidReleasePageFull();
+}
+
 /// Stable installations follow stable releases. Alpha and beta installations
 /// also accept later prereleases. Only preview installs follow Android previews.
 AndroidRelease? newestAndroidRelease(
@@ -158,19 +163,20 @@ AndroidRelease? newestAndroidRelease(
   }
   var best = installed;
   var incomplete = false;
+  var includesCurrent = false;
   AndroidRelease? result;
   for (final item in releases) {
     if (item is! Map || item['draft'] != false) continue;
     final tag = item['tag_name'];
     if (tag is! String) continue;
     final version = _Version.fromTag(tag);
-    if (version == null ||
-        item['prerelease'] != !version.stable ||
-        !installed.accepts(version)) {
+    if (version == null || item['prerelease'] != !version.stable) continue;
+    final assets = item['assets'];
+    if (version.text == installed.text) {
+      includesCurrent = counts[tag] == 1 && _apk(assets, version, abi) != null;
       continue;
     }
-    if (version.compareTo(best) <= 0) continue;
-    final assets = item['assets'];
+    if (!installed.accepts(version) || version.compareTo(best) <= 0) continue;
     final apk = counts[tag] == 1 ? _apk(assets, version, abi) : null;
     if (apk != null) {
       best = version;
@@ -182,9 +188,13 @@ AndroidRelease? newestAndroidRelease(
     }
   }
   if (result == null && incomplete) throw const IncompleteAndroidRelease();
-  // A full page alone cannot establish that the channel is up to date.
-  if (strict && result == null && releases.length >= androidReleasePageSize) {
-    throw const FormatException('Possibly truncated release catalog');
+  // Once there are 100 releases, even a current install gets a full page.
+  // Distinguish that case from a channel missing from our window.
+  if (strict &&
+      result == null &&
+      !includesCurrent &&
+      releases.length >= androidReleasePageSize) {
+    throw const AndroidReleasePageFull();
   }
   return result;
 }
