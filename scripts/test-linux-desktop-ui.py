@@ -847,6 +847,10 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
                 require(type(baseline['selected']) is int and baseline['selected'] == 1,
                         'expected South002 before port refresh')
 
+                # Only the initial compact response carries usage metadata.
+                # A successful full refresh replaces the entire usage snapshot.
+                matches = partial(matches, inline_metadata=False)
+
                 def refresh_provider(reply, *, closed=None):
                     # AutomaticProvider expects format=xray for a single pending step.
                     require(not geo.provider.steps and not geo.provider.unexpected, 'premature refresh')
@@ -854,6 +858,11 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
                     press('Обновить подписку', timeout=35, closed=closed)
                     see('Подписка обновлена', timeout=35)
                     require(not geo.provider.steps and not geo.provider.unexpected, 'wrong refresh request')
+                    refreshed, = json.loads(config.read_bytes())['subscriptions']
+                    require(refreshed['intervalMinutes'] == 720 and refreshed['autoUpdate'] is False,
+                            'subscription update preferences changed during refresh')
+                    require(all(refreshed.get(k) is None for k in ('upload', 'download', 'total', 'expires')),
+                            'stale usage from the initial compact reply')
 
                 rotated, response = fixture['port_response'](links, live_feed[1])
                 closed = None
