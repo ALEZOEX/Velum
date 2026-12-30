@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'connection_guard.dart';
 import 'desktop_source_apps.dart';
 import 'subscription_metadata.dart';
 import 'desktop_subscription_delete.dart';
@@ -1146,6 +1147,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
 
   Widget _orb() => Column(
     children: [
+      if (client.supportsGuardJournal) ConnectionGuard(client: client),
       const SizedBox(height: 4),
       if (running) ...[
         ArenaTraffic(client: client),
