@@ -9,7 +9,15 @@ import 'fixtures/subscription_http.dart';
 
 const _id = '00000000-0000-4000-8000-000000000001';
 const _count = 204;
-const _members = 180;
+const _members = 202;
+
+// Two synthetic gRPC nodes sit outside the compact TCP/XHTTP subset. The last
+// four entries mix the two common transports across the Auto boundary.
+String _transport(int i) => switch (i) {
+  < 2 => 'grpc',
+  < 7 || 200 || 202 => 'tcp',
+  _ => 'xhttp',
+};
 
 Map<String, Object> _record(int? node) => {
   'remarks': node == null ? 'Test | Auto' : 'Node $node',
@@ -20,7 +28,14 @@ Map<String, Object> _record(int? node) => {
         'protocol': 'vless',
         'settings': {'address': 'edge.invalid', 'port': 443, 'id': _id},
         'streamSettings': {
-          'network': 'tcp',
+          'network': _transport(i),
+          if (_transport(i) == 'xhttp') 'xhttpSettings': {'path': '/edge'},
+          if (_transport(i) == 'grpc')
+            'grpcSettings': {
+              'serviceName': 'stream',
+              'authority': 'name$i.invalid',
+              'multiMode': false,
+            },
           'security': 'tls',
           'tlsSettings': {'serverName': 'name$i.invalid'},
         },
@@ -60,7 +75,8 @@ void main() {
       utf8.encode(
         [
           for (var i = _count - 4; i < _count; i++)
-            'vless://$_id@edge.invalid:443?security=tls&type=tcp&sni=name$i.invalid#Node%20$i',
+            'vless://$_id@edge.invalid:443?security=tls&type=${_transport(i)}&sni=name$i.invalid'
+                '${_transport(i) == 'xhttp' ? '&path=%2Fedge' : ''}#Node%20$i',
         ].join('\n'),
       ),
     );
@@ -76,6 +92,11 @@ void main() {
       final source = client.subscriptions.single;
       expect(client.profiles[client.selected].id, expandedId);
       expect(source.title, 'Primary');
+      expect(source.fullXray, isTrue);
+      expect(
+        client.profiles.map((p) => Uri.parse(p.uri).queryParameters['type']),
+        List.generate(_count, _transport),
+      );
       expect(source.autoTitle, 'Test | Auto');
       expect(
         client.providerAutoCandidates(source).map((p) => p.sni),
