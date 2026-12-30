@@ -133,6 +133,11 @@ func (req ConnectRequest) ruleDigest() string {
 	return hex.EncodeToString(sum[:])
 }
 
+type guardHandover interface {
+	io.Closer
+	bind(context.Context) error
+}
+
 type service struct {
 	geoDir                                               string
 	lifecycleOnce                                        sync.Once
@@ -633,8 +638,12 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 			return err
 		}
 	}
-	if tun || s.tunActive {
-		guard, guardErr := prepareTUNGuard(opCtx, req, activeInterface, s.cmd != nil)
+	var guard guardHandover
+	// A service switching to proxy mode must not report a usable proxy
+	// underneath a TUN-only lock, including while no core is running.
+	if tun || s.tunActive || s.killSwitchVersion() != 0 {
+		var guardErr error
+		guard, guardErr = prepareTUNGuard(opCtx, req, activeInterface, s.cmd != nil)
 		if guardErr != nil {
 			return fmt.Errorf("TUN guard: %w", guardErr)
 		}
@@ -757,6 +766,11 @@ func (s *service) connectRequest(req ConnectRequest) (result error) {
 		}
 		if err = validateEndpointPhysicalRoute(req.endpoint.IP, activeInterface); err != nil {
 			return err
+		}
+	}
+	if managedTUN && guard != nil {
+		if err = guard.bind(opCtx); err != nil {
+			return fmt.Errorf("TUN guard: %w", err)
 		}
 	}
 	s.mu.Lock()
@@ -1221,6 +1235,7 @@ func (s *service) statusView() map[string]any {
 		"linuxTunUdpLease":         leaseVersion != 0,
 		"linuxTunUdpLeaseVersion":  leaseVersion,
 		"linuxServiceOwnerVersion": serviceOwnerVersion,
+		"linuxKillSwitchVersion":   s.killSwitchVersion(),
 		"profileSourceSupported":   true, "activeSource": s.activeSource,
 		"activeRuleDigest": ruleDigest, "connectionPending": pending,
 		"endpoint": s.endpoint.status(), "state": state, "error": message, "mode": mode,
@@ -1266,6 +1281,10 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Неверный токен службы"})
 		return
 	}
+	if r.URL.Path == "/v1/guard/plan" {
+		s.handleGuardPlan(w, r)
+		return
+	}
 	if r.URL.Path == "/v1/guard" || r.URL.Path == "/v1/guard/verify" {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
@@ -1277,7 +1296,7 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"state": state, "filter": filter})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"state": tunGuardJournalState()})
+		_ = json.NewEncoder(w).Encode(guardJournalResponse())
 		return
 	}
 	if r.URL.Path == "/v1/routes" && r.Method == http.MethodGet {

@@ -19,6 +19,7 @@ import (
 // An observation never edits live routes or core config. Only an explicit/new
 // controlled connection may replace a pin through the F2 lifecycle.
 type endpointPin struct {
+	guardChecksum                 string
 	Host                          string
 	IP                            netip.Addr
 	Answers                       []netip.Addr
@@ -151,6 +152,9 @@ func (s *service) prepareEndpoint(ctx context.Context, req ConnectRequest) (*end
 	s.mu.Unlock()
 	if req.Settings.Interface != "" {
 		iface = req.Settings.Interface
+	}
+	if pin, err := approvedGuardEndpoint(req, iface, host); err != nil || pin != nil {
+		return pin, err
 	}
 	var answer endpointAnswer
 	ip, ipErr := netip.ParseAddr(host)

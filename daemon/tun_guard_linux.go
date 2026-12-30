@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The CLI alone owns the independent guard and its private journal.
+// The administrative helper owns the independent guard and its private journal.
 // The TUN supervisor's socket-owned resolver filter is a separate table.
 // Keep keys in ASCII order to match velum_guard.py:journal_bytes (v2).
 type guardSelection struct {
@@ -37,6 +37,7 @@ type guardPolicy struct {
 	Neighbor  netip.Addr      `json:"neighbor,omitzero"`
 	Nonce     string          `json:"nonce"`
 	Port      uint16          `json:"port"`
+	Profile   string          `json:"profile,omitempty"`
 	Protocol  string          `json:"protocol"`
 	Source    netip.Addr      `json:"source,omitzero"`
 	Tun       *guardSelection `json:"tun"`
@@ -66,7 +67,7 @@ func guardGlobal6(addr netip.Addr) bool {
 }
 
 func (p guardPolicy) valid() bool {
-	if !guardInterface.MatchString(p.Interface) || p.Interface == "velum0" || p.Interface == "lo" || p.Index <= 0 || p.Index > 0x7fffffff ||
+	if p.Profile != "" && !guardHex(p.Profile, 64) || !guardInterface.MatchString(p.Interface) || p.Interface == "velum0" || p.Interface == "lo" || p.Index <= 0 || p.Index > 0x7fffffff ||
 		!guardHex(p.Nonce, 32) || (p.Protocol != "tcp" && p.Protocol != "udp") {
 		return false
 	}
@@ -151,35 +152,26 @@ func readTUNGuard(namespace, boot string) (*guardRecord, error) {
 	return parseTUNGuard(data, namespace, boot)
 }
 
-// The guard pins a numeric remote transport, never an application's
-// destination, a local XHTTP bridge or a DNS answer that could rotate.
+// A manually selected guard still requires a literal server IP. Managed
+// sessions additionally bind the exact pre-resolved profile, including SNI.
 func (p guardPolicy) matchesRequest(req ConnectRequest, iface string) bool {
-	if req.endpoint == nil || req.endpoint.IP != p.Endpoint || iface != p.Interface {
+	if req.Settings.Mode == "proxy" || req.endpoint == nil || req.endpoint.IP != p.Endpoint || iface != p.Interface {
 		return false
 	}
 	out, err := endpointOutbound(req.URI)
 	if err != nil {
 		return false
 	}
+	network, port, ok := guardTransport(out)
+	if !ok || port != p.Port || network != p.Protocol {
+		return false
+	}
 	server, _ := out["server"].(string)
 	address, err := netip.ParseAddr(server)
-	if err != nil || address != p.Endpoint || out["server_port"] != int(p.Port) {
-		return false
+	if p.Profile == "" {
+		return err == nil && address == p.Endpoint
 	}
-	network := "tcp"
-	switch out["type"] {
-	case "wireguard", "hysteria2":
-		network = "udp"
-	case "vless":
-		if transport, ok := out["xhttp_network"].(string); ok {
-			network = transport
-		}
-	case "trojan", "vmess", "http", "socks", "shadowsocks":
-		// Only the TCP path is covered. Separate UDP relays stay blocked.
-	default:
-		return false
-	}
-	return network == p.Protocol
+	return p.Profile == guardProfile(req.URI) && (err != nil || address.Unmap() == p.Endpoint)
 }
 
 func (p guardPolicy) matchesRoute(route netlink.Route) bool {
@@ -225,7 +217,7 @@ func (p guardPolicy) validatePath() error {
 // lock even before the first journal exists. Otherwise enable could run
 // between reading an empty slot and acquiring the next TUN lease.
 // Neither side waits for a lock. Disconnect never requires this lease.
-func prepareTUNGuard(ctx context.Context, req ConnectRequest, iface string, replacing bool) (io.Closer, error) {
+func prepareTUNGuard(ctx context.Context, req ConnectRequest, iface string, replacing bool) (guardHandover, error) {
 	if replacing && req.endpoint != nil {
 		if _, err := tunResolverUID(); err != nil {
 			return nil, err
@@ -239,31 +231,37 @@ func prepareTUNGuard(ctx context.Context, req ConnectRequest, iface string, repl
 	if err != nil {
 		return nil, err
 	}
-	if err = unix.Flock(int(lock.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		lock.Close()
 		return nil, errors.New("фильтр занят, повторите подключение после завершения настройки")
 	}
-	if err = validateGuardRequest(ctx, ns, req, iface, replacing); err != nil {
+	r, err := readTUNGuard(ns, tunBoot())
+	if err == nil {
+		err = validateGuardRequest(ctx, r, req, iface, replacing)
+	}
+	if err != nil {
 		lock.Close()
 		return nil, err
 	}
-	return lock, nil
+	return &guardStartup{File: lock, record: r}, nil
 }
 
-func validateGuardRequest(ctx context.Context, ns string, req ConnectRequest, iface string, replacing bool) error {
-	r, err := readTUNGuard(ns, tunBoot())
-	if err != nil || r == nil {
-		return err
+func validateGuardRequest(ctx context.Context, r *guardRecord, req ConnectRequest, iface string, replacing bool) error {
+	if req.endpoint != nil && req.endpoint.guardChecksum != "" && (r == nil || req.endpoint.guardChecksum != r.Checksum) {
+		return errors.New("Kill Switch изменился во время подготовки, повторите подключение")
+	}
+	if r == nil {
+		return nil
 	}
 	p := r.Active.Policy
-	if !p.matchesRequest(req, iface) {
+	if !p.matchesRequest(req, iface) || p.Profile != "" && req.endpoint.guardChecksum != r.Checksum {
 		return errors.New("режим, адрес, порт, транспорт или интерфейс не совпадают с настройками защиты. Для смены сервера отключите VPN и обновите настройки фильтра")
 	}
-	if err = p.validatePath(); err != nil {
+	if err := p.validatePath(); err != nil {
 		return err
 	}
 	if replacing {
-		if _, err = tunGuardGroups(r, nil); err != nil {
+		if _, err := tunGuardGroups(r, nil); err != nil {
 			return err
 		}
 	}
