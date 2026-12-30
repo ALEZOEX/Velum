@@ -54,6 +54,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text(label), findsOneWidget);
         expect(
+          find.textContaining('нет GeoIP и GeoSite'),
+          block ? findsNothing : findsOneWidget,
+        );
+        expect(
           find.textContaining('Не хватает геобаз'),
           block ? findsOneWidget : findsNothing,
         );
