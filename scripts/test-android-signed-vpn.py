@@ -5,8 +5,9 @@ Use the private namespaces, paths and loopback addresses of the local
 test-android-prepare-ci.py lab, with an unlocked guest and port 19080 free.
 Run python3 -IB scripts/test-android-signed-vpn.py --disposable --previous
 alpha5.apk --apk candidate.apk --ndk "$NDK" [--preview [2]]. Supply trusted APKs.
-For beta.2 append --text-disconnect to require the visible home button
-«Отключить» and verify that Android removes the tunnel after the tap.
+For beta.1 → beta.2 supply beta1.apk as --previous and append
+--preview 14 --official --text-disconnect. This checks both signing
+certificates, the visible «Отключить» button and Android tunnel removal.
 Only the candidate is installed. Discard the AVD on any exit. The built-in
 SOCKS peer replies locally and never forwards requests.
 """
@@ -151,11 +152,16 @@ def run(args):
     print(f'PASS signed versionCode={code} TCP/UDP IPv4+IPv6, DNS A+AAAA, disconnected', flush=True)
 
 
-if __name__ == '__main__':
-    parser = SIGNED['SIGNED']['signed_parser'](__doc__)
+def vpn_parser():
+    parser = SIGNED['SIGNED']['signed_parser'](__doc__, allow_official=True)
     parser.add_argument('--ndk', type=Path, required=True)
     parser.add_argument('--text-disconnect', action='store_true',
                         help='Require the home Отключить text button (beta.2) and verify TUN removal')
+    return parser
+
+
+if __name__ == '__main__':
+    parser = vpn_parser()
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], ROUTES['LAB']['Failure'],
