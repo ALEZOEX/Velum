@@ -47,7 +47,8 @@ class ArenaServers extends StatefulWidget {
 
 class _ArenaServersState extends State<ArenaServers> {
   static const _rowExtent = 72.0;
-  final _selectedHeader = GlobalKey();
+  GlobalKey _selectedHeader = GlobalKey();
+  (String?, bool)? _headerGroup;
   final search = TextEditingController();
   final searchFocus = FocusNode();
   final scroll = ScrollController();
@@ -467,6 +468,12 @@ class _ArenaServersState extends State<ArenaServers> {
       ];
       _selectedRow = -1;
       final source = _selectedSource;
+      // Filtered and full groups have separate semantics subtrees. Never
+      // reparent a header across those subtrees during a filter change.
+      if (_headerGroup != (source, filtering)) {
+        _headerGroup = (source, filtering);
+        _selectedHeader = GlobalKey();
+      }
       if (source != null) {
         for (final group in groups) {
           if (group.$1 == source) {
