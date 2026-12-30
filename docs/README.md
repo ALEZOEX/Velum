@@ -12,7 +12,7 @@
 - [Android · установка геобаз и выбор профиля](help/geo-quickstart-ru.md)
 - [Примеры профилей Geo](examples/routing/README.md) · [Установка нескольких геобаз из одного файла](adr/0007-offline-geo.md)
 - [Фильтр Linux](linux-guard.md) · [DNS во время TUN](adr/0012-linux-resolver-filter.md) · [Стенд Windows WFP](windows-guard.md) · [Испытания Epic Games Launcher](epic-games-windows.md)
-- [Установить Android preview.11](android.md#установка-preview11) · [Обновление Velum из приложения](android.md#обновление-в-приложении) · [Как проверяется APK](adr/0008-android-updates.md)
+- [Установить Android preview.12](android.md#установка-preview12) · [Обновление Velum из приложения](android.md#обновление-в-приложении) · [Как проверяется APK](adr/0008-android-updates.md)
 - [Диагностика Android и Lockdown](android-protection.md) · [Сканирование QR](android-qr.md)
 - [Работа с исходниками](development.md) · [Сборка, установка и выпуск](releasing.md)
 - Linux — [служба](linux-service.md), [владение TUN](linux-tun-ownership.md), [проверка systemd](linux-systemd-recovery.md), [проверка распакованного GUI](linux-gui-vm.md), [direct CIDR](linux-direct-cidr.md), [смена адреса сервера](dynamic-endpoint.md)

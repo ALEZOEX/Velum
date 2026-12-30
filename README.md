@@ -4,7 +4,7 @@
 
 Текущая разработка ведётся в `main`. Проект остаётся на стадии alpha. [Документация](docs/README.md) · [Что проверено по ОС](docs/feature-matrix.md) · [План](docs/roadmap.md) · [Установка desktop](docs/packaging.md) · [Android](docs/android.md).
 
-**[Скачать Android preview.11](https://github.com/ALEZOEX/Velum/releases/tag/android-v0.1.0-alpha.6-preview.11)** · [Как обновиться без удаления профилей](docs/help/android-field-ru.md) · [Что делать, если видны только четыре сервера](docs/help/subscription-count-ru.md).
+**[Скачать Android preview.12](https://github.com/ALEZOEX/Velum/releases/tag/android-v0.1.0-alpha.6-preview.12)** · [Как обновиться без удаления профилей](docs/help/android-field-ru.md) · [Что делать, если видны только четыре сервера](docs/help/subscription-count-ru.md).
 
 **[Скачать Linux preview.3](https://github.com/ALEZOEX/Velum/releases/tag/linux-v0.1.0-alpha.6-preview.3)** · [Установка на Arch](docs/help/arch-start-ru.md) · [Направить игры в обход VPN](docs/help/desktop-games-ru.md).
 

@@ -86,15 +86,15 @@
 | [Список без ограничения в четыре альтернативы, сворачивание групп и управление источником с главной](design.md#главная-android) | Оба, список на главной | — | — | T, Flutter, 193 сервера и две одноимённые группы |
 | [Правила из заголовка routing](adr/0009-subscription-policy.md) без автоматического включения | H,I, часть форматов | T, разбор | I | T, Flutter, выбор между ответами и отказ при несовместимых данных |
 | Перекрытие прямого выхода игры правилами подписки | ? | T, [превью и подтверждение во Flutter](help/desktop-games-ru.md#выберите-правила), после preview.4 | T, модель имени процесса, без Wintun | — |
-| [Приложения для одной подписки](help/desktop-games-ru.md) | ? | T, [три режима через GTK и systemd в Debian](verification.md#29-декабря-2026--владелец-приложения-в-службе-linux), IPv4 TCP и UDP | P, TUN блокирует правила процессов без подтверждения [версии 2](windows-owner-lab.md) | T, [отдельный выбор](help/android-apps-ru.md) в [подписанном APK preview.10](verification.md#android-preview10), два UID, TCP IPv4 и IPv6 |
+| [Приложения для одной подписки](help/desktop-games-ru.md) | ? | T, [три режима через GTK и systemd в Debian](verification.md#29-декабря-2026--владелец-приложения-в-службе-linux), IPv4 TCP и UDP | P, TUN блокирует правила процессов без подтверждения [версии 2](windows-owner-lab.md) | T, [отдельный выбор](help/android-apps-ru.md) через «Маршруты» в [preview.12](verification.md#android-preview12), два UID и две подписки, TCP IPv4 и IPv6 |
 | [Отбор по HTTPS и проверка активного прокси](help/subscription-count-ru.md) | ? | — | — | T, Android 14 x86_64, тестовый сертификат, SOCKS5 |
 | Подготовка, выбор и возврат [версии GeoIP и GeoSite](geodata.md) | ? | T, TCP, UDP и HTTP Host в netns | I | I, отдельно проверен код загрузчика Go |
 | Ручной TCP-замер активного удалённого сервера при работающем VPN | ? | — | — | T, подписанный APK в AVD, один прямой замер и HTTP через тот же TUN |
-| [Обновление из приложения](adr/0008-android-updates.md), добровольная автоматическая загрузка APK | ? | N | N | T, [оба APK preview.11 из GitHub](verification.md#android-preview11), отдельная проверка установки в AVD. Обновление с preview.10 вручную |
+| [Обновление из приложения](adr/0008-android-updates.md), добровольная автоматическая загрузка APK | ? | N | N | T, [оба APK preview.12 из GitHub](verification.md#android-preview12), отдельная проверка установки в AVD. Обновление с preview.10 вручную |
 | Настройки подписки, интервал и User-Agent | ? | I | I | T, виджет |
 | Замер TCP при отключённом VPN, сортировка результатов | ? | T, Flutter | I | T, Flutter и два адреса в AVD |
 | Фильтр приложений через VpnService | ? | — | — | T, в AVD проверены трафик второго UID, исключение и возврат в VPN по IPv4 и IPv6 |
-| SNI при VLESS Vision и XHTTP Reality | H,I | T, ClientHello и HTTP | I | T, Vision в конфигурации, XHTTP по [ClientHello и HTTP в AVD](android-xhttp.md), [смена сети и DNS в preview.11](verification.md#android-preview11) |
+| SNI при VLESS Vision и XHTTP Reality | H,I | T, ClientHello и HTTP | I | T, Vision в конфигурации, XHTTP по [ClientHello и HTTP в AVD](android-xhttp.md), [смена сети и DNS в preview.12](verification.md#android-preview12) |
 | Поиск по SNI, транспорту и порту среди 188 профилей | ? | T, Flutter | I | T, переход из карточки подписки, выбор по SNI и перезапуск AVD |
 | Различение регионов с одинаковыми заголовками по вложенным именам | ? | T, Dart | I | T, Flutter и временное хранилище |
 | Подтверждение сокращения списка после проверки | ? | T, Flutter | I | T, Flutter, включая устаревшие ответы |
@@ -115,7 +115,7 @@
 | Системный выбор файла в правиле процесса | ? | T, проверка ELF | T, имя .exe в тестах | — |
 | Импорт crypt1, TV Relay | ? | N | N | N |
 | [Профили в собранном приложении](verification.md#28-декабря-2026--окно-windows-и-выбор-сервера) | ? | T, Xvfb, импорт и повторный запуск | T, выбор и сохранение через MSAA на Server 2025 | T, выбор на AOSP 34 x86_64 |
-| [Поиск новых Android preview](adr/0008-android-updates.md) | ? | — | — | T, [из preview.11 на внутреннюю сборку](verification.md#android-preview11), AOSP 34 x86_64 |
+| [Поиск новых Android preview](adr/0008-android-updates.md) | ? | — | — | T, [из preview.11 в preview.12](verification.md#android-preview12), загрузчик на Linux, установка в AOSP 34 x86_64 |
 | [Обновление через Files и PackageInstaller](verification.md#android-preview9) | ? | — | — | T, отмена и установка на AOSP 34 x86_64, ARM64 не проверен |
 | Установка, запуск, остановка, удаление | ? | T, [systemd, текстовый и графический Polkit](verification.md#linux-preview3) | T, SCM с фикстурой | T, подписанный APK в AVD |
 | Повторная установка и откат | ? | T | P | — |
