@@ -178,7 +178,9 @@ void main() {
     expect(find.text('№3 North'), findsOneWidget);
     await tester.tap(find.byTooltip('Сортировка · Исходный порядок'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('По задержке TCP'));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'По задержке TCP'),
+    );
     await tester.pumpAndSettle();
     await search(tester, '№18');
     expect(find.text('Найдено 1 из 190'), findsOneWidget);
@@ -200,6 +202,19 @@ void main() {
     expect(client.activations, [187]);
     expect(client.selected, 187);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('literal number signs in provider titles remain searchable', (
+    tester,
+  ) async {
+    client.profiles.addAll([
+      const Profile('socks5://192.0.2.1:8080', 'Berlin №7', id: 'a'),
+      const Profile('socks5://192.0.2.2:8080', 'Paris', id: 'b'),
+    ]);
+    await mount(tester);
+    await search(tester, 'berlin №7');
+    expect(find.text('Berlin №7'), findsOneWidget);
+    expect(find.text('Найдено 1 из 2'), findsOneWidget);
   });
 
   testWidgets('188 equal names and endpoints stay distinct and build lazily', (

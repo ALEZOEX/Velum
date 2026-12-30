@@ -33,6 +33,7 @@ Color _smallInk(ColorScheme color, bool acid) => acid
     : color.isDark
     ? const Color(0xffd8ccf0)
     : color.onSurfaceVariant;
+
 ButtonStyle arenaSmallButtonStyle(ColorScheme color, {bool acid = false}) {
   return IconButton.styleFrom(
     backgroundColor: acid

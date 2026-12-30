@@ -194,25 +194,67 @@ void main() {
 
     await openSort('Исходный порядок');
     expect(westFirst(), isTrue);
-    await tester.tap(find.text('По имени'));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'По имени'),
+    );
     await tester.pumpAndSettle();
     expect(westFirst(), isFalse);
     await openSort('По имени');
-    await tester.tap(find.text('По задержке TCP'));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'По задержке TCP'),
+    );
     await tester.pumpAndSettle();
     expect(westFirst(), isTrue);
+    expect(find.text('Проверить задержку TCP'), findsOneWidget);
     client.profiles[1] = client.profiles[1].copyWith(latencyMs: 43);
     client.notifyListeners();
     await tester.pumpAndSettle();
     expect(westFirst(), isFalse);
+    expect(find.text('Проверить задержку TCP'), findsNothing);
     await openSort('По задержке TCP');
-    await tester.tap(find.text('Исходный порядок'));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Исходный порядок'),
+    );
     await tester.pumpAndSettle();
     expect(westFirst(), isTrue);
     expect(client.batches, isEmpty);
     expect(client.activations, isEmpty);
     expect(client.profiles.map((profile) => profile.id), ['west', 'east']);
   });
+
+  testWidgets(
+    'unmeasured order offers a manual TCP probe of visible rows only',
+    (tester) async {
+      client.profiles
+        ..clear()
+        ..addAll([
+          const Profile('socks5://192.0.2.1:443', 'West', id: 'w'),
+          const Profile('socks5://192.0.2.2:443', 'East', id: 'e'),
+          const Profile('hy2://fake@192.0.2.3:443', 'East UDP', id: 'u'),
+        ]);
+      await mount(tester);
+      await tester.enterText(field, 'East');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Сортировка · Исходный порядок'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(CheckedPopupMenuItem<String>, 'По задержке TCP'),
+      );
+      await tester.pumpAndSettle();
+      expect(client.batches, isEmpty);
+      await tester.tap(find.text('Проверить задержку TCP'));
+      await tester.pump();
+      expect(client.batches.single, [1]);
+      expect(find.text('Проверить задержку TCP'), findsNothing);
+      client.replies.complete({1: null});
+      await tester.pumpAndSettle();
+      expect(find.text('TCP · нет ответов'), findsOneWidget);
+      expect(client.activations, isEmpty);
+      await tester.enterText(field, 'UDP');
+      await tester.pumpAndSettle();
+      expect(find.text('Проверить задержку TCP'), findsNothing);
+    },
+  );
 
   testWidgets('cached WireGuard time cannot outrank a TCP reply', (
     tester,
@@ -240,7 +282,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Сортировка · Исходный порядок'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('По задержке TCP'));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'По задержке TCP'),
+    );
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('Proxy')).dy,

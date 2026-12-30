@@ -375,9 +375,29 @@ class _ArenaServersState extends State<ArenaServers> {
       );
     }
     final measured = _measured;
-    if (measured == null) return const SizedBox.shrink();
-    final checked = entries.where((e) => measured[e.$2] == true).toList();
-    if (checked.isEmpty) return const SizedBox.shrink();
+    final checked = measured == null
+        ? const <(int, Profile)>[]
+        : entries.where((e) => measured[e.$2] == true).toList();
+    if (checked.isEmpty) {
+      if (_probeGroup == null &&
+          sort == 'ping' &&
+          entries.any((e) => e.$2.tcpProbeSupported) &&
+          !entries.any(
+            (e) => e.$2.tcpProbeSupported && e.$2.latencyMs != null,
+          )) {
+        return Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
+            onPressed: _activating
+                ? null
+                : () => act(() => _probe(entries, null)),
+            icon: const ArenaGlyph('Zap'),
+            label: const Text('Проверить задержку TCP'),
+          ),
+        );
+      }
+      return const SizedBox.shrink();
+    }
     final answered = checked.where((e) => e.$2.latencyMs != null).toList();
     if (answered.isEmpty) {
       return const Text('TCP · нет ответов', style: TextStyle(fontSize: 12));
@@ -474,9 +494,10 @@ class _ArenaServersState extends State<ArenaServers> {
         }
         return terms.isEmpty ||
             terms.every(
-              (term) => term.startsWith('№')
-                  ? numbers[profile] != null && term == '№${numbers[profile]}'
-                  : _details(profile).searchText.contains(term),
+              (term) =>
+                  _details(profile).searchText.contains(term) ||
+                  numbers.containsKey(profile) &&
+                      term == '№${numbers[profile]}',
             );
       }).toList();
       int tcpTime(Profile profile) =>
