@@ -29,7 +29,7 @@ def home(selected=None, *rows):
              node('', scrollable='true', bounds='[0,100][600,1100]'), *rows]
     if selected:
         nodes.extend([node('VPN выключен'), node('Подключить VPN', clickable='true'),
-                      node(f'North{selected:03}\nVLESS · TCP · REALITY\nSNI · front{selected}.invalid')])
+                      node(f"{'North' if selected % 2 else 'South'}{selected:03}\nVLESS · TCP · REALITY\nSNI · front{selected}.invalid")])
     return nodes
 
 
@@ -130,6 +130,55 @@ class SignedExpandedTests(unittest.TestCase):
             call.screens(), call.tap(stable), call.screens(), call.guard(installed=True),
             call.shell('am force-stop app.velum'), call.shell('pidof app.velum || true'),
             call.launch('North007'), call.screens(), call.guard(installed=True)])
+
+    def test_recent_requires_official_beta_two(self):
+        for official, preview in [(False, 14), (True, 13)]:
+            self.args.recent = True
+            self.args.official = official
+            self.args.preview = preview
+            with self.assertRaisesRegex(Failure, 'official'):
+                lab.run(self.args)
+            self.assertFalse(self.events.mock_calls)
+        self.args.preview = 14
+        self.events.candidate.return_value = (self.args.apk, 29000)
+        with self.assertRaisesRegex(Failure, 'beta.1'):
+            lab.run(self.args)
+        self.events.install.assert_not_called()
+
+    def test_recent_returns_clears_and_restores_picker_selection(self):
+        args = Namespace(disposable=True, previous=self.args.previous, apk=self.args.apk,
+                         official=True, recent=True, preview=14, hosted=False)
+        e = self.events
+        e.candidate.return_value = (args.apk, 29001)
+        shortcut = node(lab.RECENT, clickable='true')
+        clear = node(lab.CLEAR, clickable='true')
+        previous = node('South192\nДобавлен вручную', clickable='true')
+        returned = node('North193\nДобавлен вручную', clickable='true')
+        e.screens.return_value = iter([
+            home(193, shortcut), [node(lab.RECENT), clear, previous],
+            home(192, shortcut), [node(lab.RECENT), clear, returned],
+            home(192, shortcut), home(192), home(192)])
+        with patch.object(lab, 'home_selection') as scroll:
+            lab.run(args)
+        scroll.assert_called_once_with()
+        self.assertEqual(e.tap.call_args_list[-7:-3], [
+            call(shortcut), call(previous), call(shortcut), call(clear)])
+        self.assertEqual(e.launch.call_args_list[-1], call('South192'))
+        self.assertEqual(e.ui.call_args_list.count(call('Профилей 1 из 193')), 4)
+
+    def test_recent_rejects_wrong_or_ambiguous_sheet_and_failed_clear(self):
+        shortcut = node(lab.RECENT, clickable='true')
+        clear = node(lab.CLEAR, clickable='true')
+        previous = node('South192\nДобавлен вручную', clickable='true')
+        for bad in [[previous, previous], [node('South192')], [node('North193')]]:
+            self.events.screens.return_value = iter([home(193, shortcut), [node(lab.RECENT), clear, *bad]])
+            with self.assertRaisesRegex(Failure, 'Missing recent'):
+                lab.recent_selection()
+            self.events.tap.assert_called_once_with(shortcut)
+            self.events.tap.reset_mock()
+        self.events.screens.return_value = iter([home(192, shortcut)])
+        with self.assertRaises(Failure):
+            lab.home_screen(192, cleared=True)
 
     def test_alpha_version_code_does_not_enable_preview_probe(self):
         self.args.preview = 0

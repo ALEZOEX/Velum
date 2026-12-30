@@ -6,6 +6,7 @@ alpha5.apk --apk candidate.apk --preview 9 in a fresh isolated English AOSP
 34 x86_64 VelumLab as in test-android-preserve.py. Only the candidate is
 installed. With --hosted, preview.9+ also exercises empty import shortcuts in
 the fresh private Xvfb guest, including an empty clipboard and camera denial.
+Add --recent --official --preview 14 for the beta.2 session history check.
 No network, CA, private storage inspection or VPN. Discard the AVD.
 """
 from pathlib import Path
@@ -41,15 +42,17 @@ def restart(selected):
     UPGRADE['launch'](selected)
 
 
-def home_screen(selected=None):
+def home_screen(selected=None, *, cleared=False):
     # Check the card and the off state in one dump. A numbered list item
     # (or SNI from a different node) is not evidence of the selection.
     for nodes in SUB['app_screens']():
         labels = [LAB['label'](node) for node in nodes]
         if any(labels.count(label) != 1 for label in ('VPN', 'Все серверы · 193')):
             continue
+        if cleared and (RECENT in labels or CLEAR in labels):
+            continue
         if selected is not None:
-            name = f'North{selected:03}'
+            name = 'South192' if selected == 192 else f'North{selected:03}'
             if any(labels.count(label) != 1 for label in (name, 'VPN выключен', 'Подключить VPN')):
                 continue
             power = nodes[labels.index('Подключить VPN')]
@@ -110,12 +113,50 @@ def home_selection():
     home_screen(number)
 
 
+RECENT = 'Недавние серверы'
+CLEAR = 'Очистить список недавних'
+
+
+def recent_selection():
+    # The preceding restart seeded South192. The picker then selected North193.
+    # Return through the sheet and verify that the previous choice changes too.
+    for current, previous, action in [(193, 'South192', 'South192'), (192, 'North193', CLEAR)]:
+        nodes = home_screen(current)
+        buttons = [node for node in nodes if LAB['label'](node) == RECENT]
+        require(len(buttons) == 1 and buttons[0].get('clickable') == 'true',
+                'Missing or ambiguous recent servers shortcut')
+        tap(buttons[0])
+        for frame in SUB['app_screens']():
+            labels = [LAB['label'](node) for node in frame]
+            if any(labels.count(label) != 1 for label in (RECENT, CLEAR, previous)):
+                continue
+            row = frame[labels.index(previous)]
+            target = frame[labels.index(action)]
+            if ('Добавлен вручную' in SUB['label_lines'](row)
+                    and target.get('clickable') == 'true' and target.get('enabled') == 'true'):
+                tap(target)
+                break
+        else:
+            raise LAB['Failure']('Missing recent server or clear action')
+    # Require the toolbar, full count, current SNI and VPN state after dismissal.
+    home_screen(192, cleared=True)
+    restart('South192')
+    home_screen(192, cleared=True)
+    SIGNED['choose']('South192', 'front193.invalid', 'North193', 'front193.invalid',
+                     'VLESS · TCP · REALITY', check_count=True, total=193)
+
+
 def run(args):
     require(args.disposable, 'Requires --disposable')
+    recent = getattr(args, 'recent', False)
+    if recent:
+        require(args.official and args.preview == 14, '--recent requires --official --preview 14')
     if args.hosted:
         require(args.official, 'Hosted shortcut checks require an official APK')
         PREP['guard']()
     apk, code = GEO['candidate'](args)
+    if recent:
+        require(code > 29000, '--recent requires a candidate newer than beta.1')
     UPGRADE['install'](apk, code, replace=False)
     shell('am start -W -n app.velum/.MainActivity', timeout=45)
     if args.hosted and args.preview >= 9 and code >= 19008:
@@ -139,6 +180,9 @@ def run(args):
     choose('South192', 'front193.invalid', 'North193', 'front193.invalid',
            'VLESS · TCP · REALITY', check_count=True, total=193)
     if args.preview >= 9 and code >= 19008:
+        if recent:
+            recent_selection()
+            print('PASS recent servers return and clear, 193 profiles retained, VPN off', flush=True)
         home_selection()
         print('PASS scrolled home selection and restart, VPN off', flush=True)
     UPGRADE['guard'](installed=True)
@@ -148,6 +192,8 @@ def run(args):
 
 def expanded_parser():
     parser = SIGNED['signed_parser'](__doc__, allow_official=True)
+    parser.add_argument('--recent', action='store_true',
+                        help='Check beta.2 recent servers with --official --preview 14.')
     parser.add_argument('--hosted', action='store_true',
                         help='Require the hosted disposable AVD with a private empty Xvfb clipboard.')
     return parser
