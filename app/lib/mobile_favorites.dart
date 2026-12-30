@@ -23,7 +23,7 @@ Future<Profile?> showFavoriteServers(BuildContext context, VelumClient client) {
           listenable: client,
           builder: (context, _) {
             final numbers = duplicateProfileNumbers(client.profiles);
-            final names = mobileSourceLabels(client.subscriptions);
+            final names = subscriptionLabels(client.subscriptions);
             final current =
                 client.profiles.isEmpty || client.activeProfileMismatch
                 ? null

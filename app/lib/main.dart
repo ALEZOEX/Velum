@@ -24,6 +24,8 @@ import 'arena_import.dart';
 import 'arena_logs.dart';
 import 'arena_inspector.dart';
 import 'arena_icons.dart';
+import 'subscription_agent.dart';
+import 'subscription_labels.dart';
 import 'subscription_privacy.dart';
 import 'subscription_review_dialog.dart';
 import 'tray_service.dart';
@@ -1099,13 +1101,12 @@ class _HomeState extends State<Home> {
               selected: subscriptionFilter == null,
               onSelected: (_) => setState(() => subscriptionFilter = null),
             ),
-            ...client.subscriptions.map(
-              (s) => ChoiceChip(
-                label: Text(s.title),
+            for (final (s, label) in labeledSubscriptions(client.subscriptions))
+              ChoiceChip(
+                label: Text(label),
                 selected: subscriptionFilter == s.id,
                 onSelected: (_) => setState(() => subscriptionFilter = s.id),
               ),
-            ),
           ],
         ),
       ],
@@ -1419,7 +1420,7 @@ class _HomeState extends State<Home> {
         actionLabel: 'Добавить подписку',
         onAction: openImport,
       ),
-    for (final s in client.subscriptions)
+    for (final (s, label) in labeledSubscriptions(client.subscriptions))
       Padding(
         padding: const EdgeInsets.only(bottom: 24),
         child: Column(
@@ -1429,7 +1430,7 @@ class _HomeState extends State<Home> {
               children: [
                 Expanded(
                   child: Text(
-                    s.title,
+                    label,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleMedium
@@ -1578,9 +1579,14 @@ class _HomeState extends State<Home> {
   ];
   Future<void> subscriptionSettings(String id) async {
     final s = client.subscriptions.firstWhere((s) => s.id == id);
-    final name = TextEditingController(text: s.title);
-    final userAgent = TextEditingController(text: s.userAgent);
-    final interval = TextEditingController(text: '${s.intervalMinutes}');
+    final initialName = safeSubscriptionTitle(s);
+    final initialAgent = sensitiveSubscriptionText(s.userAgent)
+        ? ''
+        : s.userAgent;
+    var name = initialName;
+    var userAgent = initialAgent;
+    final form = GlobalKey<FormState>();
+    var interval = '${s.intervalMinutes}';
     var auto = s.autoUpdate;
     final result = await showDialog<bool>(
       context: context,
@@ -1590,33 +1596,62 @@ class _HomeState extends State<Home> {
           content: SizedBox(
             width: 430,
             child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: name,
-                    decoration: const InputDecoration(labelText: 'Название'),
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: userAgent,
-                    decoration: const InputDecoration(labelText: 'User-Agent'),
-                  ),
-                  const SizedBox(height: 12),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Автообновление'),
-                    value: auto,
-                    onChanged: (v) => setDialog(() => auto = v),
-                  ),
-                  TextField(
-                    controller: interval,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Интервал в минутах',
+              child: Form(
+                key: form,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextFormField(
+                      initialValue: name,
+                      onChanged: (value) => name = value,
+                      validator: (_) =>
+                          name.trim().isEmpty ||
+                              name.trim().length > 200 ||
+                              sensitiveSubscriptionText(name)
+                          ? 'Введите имя до 200 символов без ссылок и ключей.'
+                          : null,
+                      decoration: const InputDecoration(
+                        labelText: 'Название',
+                        errorMaxLines: 3,
+                      ),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      initialValue: userAgent,
+                      onChanged: (value) => userAgent = value,
+                      validator: (_) => userAgent == initialAgent
+                          ? null
+                          : validateSubscriptionAgent(userAgent),
+                      decoration: const InputDecoration(
+                        labelText: 'User-Agent',
+                        errorMaxLines: 3,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Автообновление'),
+                      value: auto,
+                      onChanged: (v) => setDialog(() => auto = v),
+                    ),
+                    TextFormField(
+                      initialValue: interval,
+                      onChanged: (value) => interval = value,
+                      keyboardType: TextInputType.number,
+                      validator: (_) {
+                        final minutes = int.tryParse(interval.trim());
+                        return minutes == null ||
+                                minutes < 15 ||
+                                minutes > 10080
+                            ? 'Укажите от 15 до 10 080 минут.'
+                            : null;
+                      },
+                      decoration: const InputDecoration(
+                        labelText: 'Интервал в минутах',
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1626,27 +1661,28 @@ class _HomeState extends State<Home> {
               child: const Text('Отмена'),
             ),
             FilledButton(
-              onPressed: () => Navigator.pop(context, true),
+              onPressed: () {
+                if (!form.currentState!.validate()) return;
+                Navigator.pop(context, true);
+              },
               child: const Text('Сохранить'),
             ),
           ],
         ),
       ),
     );
-    if (result == true) {
+    if (result == true && mounted) {
+      final minutes = int.parse(interval.trim());
       await action(
         () => client.configureSubscription(
           id,
-          title: name.text,
-          userAgent: userAgent.text,
-          autoUpdate: auto,
-          intervalMinutes: int.tryParse(interval.text) ?? 60,
+          title: name.trim() == initialName ? null : name.trim(),
+          userAgent: userAgent == initialAgent ? null : userAgent,
+          autoUpdate: auto == s.autoUpdate ? null : auto,
+          intervalMinutes: minutes == s.intervalMinutes ? null : minutes,
         ),
       );
     }
-    name.dispose();
-    userAgent.dispose();
-    interval.dispose();
   }
 
   List<Widget> logsPage() => [

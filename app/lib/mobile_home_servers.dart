@@ -70,7 +70,7 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
     // can reuse the sanitized titles and their order-dependent ordinals.
     if (listEquals(subscriptions, widget.client.subscriptions)) return;
     subscriptions = List.of(widget.client.subscriptions, growable: false);
-    names = mobileSourceLabels(subscriptions);
+    names = subscriptionLabels(subscriptions);
     sources = {for (final source in subscriptions) source.id: source};
   }
 
