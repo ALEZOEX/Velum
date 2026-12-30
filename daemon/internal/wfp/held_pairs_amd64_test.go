@@ -3,9 +3,12 @@
 package wfp
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +26,7 @@ type heldPair struct {
 	network string
 	tx, rx  net.Conn
 	close   func()
+	recheck bool
 }
 
 func openHeldPair(t *testing.T, network string) heldPair {
@@ -127,6 +131,38 @@ func (p heldPair) check(o streamObservation, from netip.AddrPort, payload []byte
 		return d.check(p.source, payload, denied)
 	}
 	return o.check(payload, denied, reset, abort)
+}
+
+// A matched drop does not rule out delivery on a later retransmission.
+// Check the receive queue again after the control runs, without another send.
+func (p heldPair) checkQuiet() error {
+	if err := p.rx.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		return err
+	}
+	var buf [1]byte
+	n, err := p.rx.Read(buf[:])
+	// A zero-length UDP datagram also counts as delivery.
+	if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		return fmt.Errorf("expected held socket to remain quiet, read %d bytes (%v)", n, err)
+	}
+	return nil
+}
+
+func TestHeldLateDelivery(t *testing.T) {
+	for _, network := range []string{"tcp4", "udp4"} {
+		t.Run(network, func(t *testing.T) {
+			p := openHeldPair(t, network)
+			if err := p.checkQuiet(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.tx.Write([]byte("late")); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.checkQuiet(); err == nil {
+				t.Fatal("late delivery accepted after initial timeout")
+			}
+		})
+	}
 }
 
 // This exercises the actual sockets and repeated transfers without WFP.
