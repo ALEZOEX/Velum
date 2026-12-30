@@ -92,6 +92,36 @@ class SignedSubscriptionApps(unittest.TestCase):
         self.assertEqual(self.e.tap.call_args_list[-2:], [call(field), call(row)])
         self.e.ui.assert_called_with(CONTROL, 'Подключить VPN', unique=True)
 
+    def test_home_routes_checks_selected_subscription_before_approval(self):
+        for name, title in ((GAME, 'games'), (CONTROL, 'control')):
+            with self.subTest(name=name):
+                self.e.reset_mock()
+                self.e.ui.side_effect = lambda target, *args, **kwargs: target
+                self.e.reveal.return_value = {'enabled': 'true'}
+                lab['approve'](name, home_routes=True)
+                self.e.assert_has_calls([
+                    call.ui('Маршруты', name, 'Подключить VPN', unique=True),
+                    call.tap('Маршруты'),
+                    call.reveal(lab['RULES']),
+                    call.tap(self.e.reveal.return_value),
+                    call.ui('Закрыть', lab['RULES'], title, unique=True),
+                    call.reveal('Принять правила'),
+                ])
+                self.e.shell.assert_called_once_with('input keyevent BACK')
+
+    def test_wrong_home_provider_stops_before_app_selection(self):
+        def screen(target, *labels, **kwargs):
+            if target == 'Закрыть' and 'games' in labels:
+                raise Failure('wrong provider')
+            return target
+
+        self.e.ui.side_effect = screen
+        with self.assertRaisesRegex(Failure, 'wrong provider'):
+            lab['save'](INHERIT, DIRECT, UID, home_routes=True)
+        self.e.reveal.assert_called_once_with(lab['RULES'])
+        self.e.control.assert_not_called()
+        self.e.restart.assert_not_called()
+
     def test_back_from_reopened_picker_returns_to_review(self):
         self.e.ui.side_effect = lambda name, *args, **kwargs: name
         with patch.dict(lab['run'].__globals__, picker=self.e.picker):
@@ -107,7 +137,7 @@ class SignedSubscriptionApps(unittest.TestCase):
                 lab['save'](INHERIT, DIRECT, UID)
         self.e.ui.assert_any_call('Согласен, применить', 'Применить режим «Напрямую»?', unique=True)
         self.e.restart.assert_called_once_with(UID)
-        self.assertEqual(self.e.picker.call_args_list, [call(INHERIT), call(DIRECT)])
+        self.assertEqual(self.e.picker.call_args_list, [call(INHERIT, home_routes=False), call(DIRECT, home_routes=False)])
 
     def test_control_cold_start_checks_saved_source_before_connection(self):
         with patch.dict(lab['run'].__globals__, choose=self.e.choose):
@@ -183,8 +213,8 @@ class SignedSubscriptionApps(unittest.TestCase):
             lab['exercise'](self.server, None, UID, True)
         self.assertEqual(self.e.choose.call_args_list, [call(GAME, CONTROL), call(CONTROL, GAME)])
         self.assertEqual(self.e.save.call_args_list, [
-            call(INHERIT, DIRECT, UID), call(DIRECT, INHERIT, UID),
-            call(INHERIT, DIRECT, UID), call(DIRECT, ONLY, UID), call(ONLY, INHERIT, UID)])
+            call(INHERIT, DIRECT, UID, home_routes=False), call(DIRECT, INHERIT, UID, home_routes=False),
+            call(INHERIT, DIRECT, UID, home_routes=False), call(DIRECT, ONLY, UID, home_routes=False), call(ONLY, INHERIT, UID, home_routes=False)])
         self.e.only.assert_called_once_with(self.server, None, UID, True)
         self.assertEqual(self.e.connected.call_args_list[-2:], [call(UID, CONTROL), call(UID, GAME)])
         self.assertEqual(self.e.active.call_args_list, [call(CONTROL), call(GAME)])
