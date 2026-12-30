@@ -365,7 +365,8 @@ class DesktopUITest(unittest.TestCase):
             ui.profile_action(rows + [action], ui.SECOND, ui.FIRST)
         target.do_action.assert_not_called()
 
-    def test_private_inspector_rejects_leaked_data_and_missing_sni(self):
+    @patch.object(ui, 'accessible_text', return_value='')
+    def test_private_inspector_rejects_leaked_data_and_missing_sni(self, _read):
         inspector = (Mock(), ui.INSPECTOR, ['tap'])
         sni = (Mock(), 'ui.invalid', [])
         ui.check_private_inspector([inspector, sni])
@@ -373,6 +374,15 @@ class DesktopUITest(unittest.TestCase):
                      [inspector, sni, (Mock(), ui.HIDE_ACCESS, [])],
                      [inspector, sni, (Mock(), ui.URI, [])]):
             with self.assertRaises(ui.Failure):
+                ui.check_private_inspector(rows)
+
+    def test_selectable_value_can_have_an_empty_accessible_name(self):
+        inspector = (Mock(), ui.INSPECTOR, ['tap'])
+        node = Mock()
+        rows = [inspector, (node, '', [])]
+        with patch.object(ui, 'accessible_text', side_effect=['', 'ui.invalid', '', ui.URI]):
+            ui.check_private_inspector(rows)
+            with self.assertRaisesRegex(ui.Failure, 'unexpected credential disclosure'):
                 ui.check_private_inspector(rows)
 
     def test_round_trip_then_library_selection_across_restarts(self):
@@ -461,6 +471,7 @@ class DesktopUITest(unittest.TestCase):
             patch.dict(ui.os.environ, self.env),
             patch.object(ui, 'process', fake_process),
             patch.object(ui, 'snapshot', screen),
+            patch.object(ui, 'accessible_text', return_value=''),
             patch.object(ui.time, 'sleep', side_effect=AssertionError('unexpected wait')),
             contextlib.redirect_stdout(io.StringIO()),
         ):

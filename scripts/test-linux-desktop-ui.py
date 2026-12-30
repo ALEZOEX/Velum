@@ -366,11 +366,22 @@ def window(desktop, GLib, binary, diagnostic, env=None):
             raise
 
 
+def accessible_text(node):
+    if node.get_text_iface() is None:
+        return ''
+    from gi.repository import Atspi
+    return Atspi.Text.get_text(node, 0, -1) or ''
+
+
 def check_private_inspector(rows):
-    require(find(rows, INSPECTOR, True) and find(rows, 'ui.invalid'),
+    # Flutter exposes SelectableText values through AT-SPI Text, and can
+    # leave the accessible name empty. Never log the text, even on failure.
+    values = [value for node, name, _ in rows for value in (name, accessible_text(node))]
+    require(find(rows, INSPECTOR, True) and any('ui.invalid' in v for v in values),
             'expected hidden credentials and the fixture SNI')
+    credential = URI.split('@')[0].removeprefix('vless://')
     require(not find(rows, HIDE_ACCESS) and not find(rows, COPY_JSON)
-            and not find(rows, URI.split('@')[0].removeprefix('vless://')),
+            and all(credential not in v for v in values),
             'unexpected credential disclosure in server details')
 
 
