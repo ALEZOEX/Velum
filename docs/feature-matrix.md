@@ -38,7 +38,7 @@
 | Подъём после перезагрузки с восстановлением профиля | ? | P | P | T, Always-on в AVD с сохранённой сессией |
 | Android Always-on и Lockdown | ? | — | — | T, API 34, отказ в прямом TCP и UDP, отзыв разрешения |
 | Самостоятельный перезапуск после аварии приложения | ? | — | — | T, на API 34 после SIGKILL и am crash в отдельных прогонах, см. [журнал](verification.md) |
-| Независимый kill switch Velum | ? | T, [ручная утилита nftables](linux-guard.md), до перезагрузки | P, [WFP](windows-guard.md) проверен для одной тестовой программы на Server 2025 | N, системный Lockdown отдельно |
+| Независимый kill switch Velum | ? | T, [GUI, Polkit и nftables](linux-guard.md) с preview.5, до перезагрузки | P, [WFP](windows-guard.md) проверен для одной тестовой программы на Server 2025 | N, системный Lockdown отдельно |
 | [Один домен физической сети через VPN DNS](linux-guard.md#домен-физической-сети-через-vpn) | ? | T, явный выбор с активным фильтром, Debian KVM | — | — |
 | [Блокировка физического DNS у systemd-resolved](linux-systemd-recovery.md#verification-record) | ? | T, с фильтром в Debian VM, TCP и UDP на 53 и 853 | — | — |
 | [Блокировка выхода resolved к DNS отдельной зоны без постоянного фильтра](adr/0012-linux-resolver-filter.md) | ? | T, Debian 13.8, после preview.1. Для частных имён возможен тайм-аут A и AAAA | — | — |

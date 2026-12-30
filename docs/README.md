@@ -11,7 +11,7 @@
 - [Редактор маршрутов](routing.md) · [Happ и INCY](routing-exchange.md) · [Обновление геобаз](geodata.md) · [Порядок применения](adr/0005-route-policy.md) · [Процессы Linux](adr/0010-linux-process-routing.md)
 - [Android · установка геобаз и выбор профиля](help/geo-quickstart-ru.md)
 - [Примеры профилей Geo](examples/routing/README.md) · [Установка нескольких геобаз из одного файла](adr/0007-offline-geo.md)
-- [Фильтр Linux](linux-guard.md) · [DNS во время TUN](adr/0012-linux-resolver-filter.md) · [Стенд Windows WFP](windows-guard.md) · [Испытания Epic Games Launcher](epic-games-windows.md)
+- [Kill Switch на Linux](linux-guard.md) · [Как устроена блокировка](adr/0013-linux-managed-guard.md) · [DNS во время TUN](adr/0012-linux-resolver-filter.md) · [Стенд Windows WFP](windows-guard.md) · [Испытания Epic Games Launcher](epic-games-windows.md)
 - [Установить Android preview.12](android.md#установка-preview12) · [Обновление Velum из приложения](android.md#обновление-в-приложении) · [Как проверяется APK](adr/0008-android-updates.md)
 - [Диагностика Android и Lockdown](android-protection.md) · [Сканирование QR](android-qr.md)
 - [Работа с исходниками](development.md) · [Сборка, установка и выпуск](releasing.md)

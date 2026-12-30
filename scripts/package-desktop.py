@@ -233,7 +233,7 @@ def files_for(target, bundle, binaries):
                  'docs/adr/0007-offline-geo.md', 'docs/adr/0008-android-updates.md',
                  'docs/adr/0009-subscription-policy.md', 'docs/adr/0010-linux-process-routing.md',
                  'docs/adr/0011-android-subscription-apps.md',
-                 'docs/adr/0012-linux-resolver-filter.md',
+                 'docs/adr/0012-linux-resolver-filter.md', 'docs/adr/0013-linux-managed-guard.md',
                  'docs/examples/routing/README.md',
                  'docs/examples/routing/ru-direct.json',
                  'docs/examples/routing/games-proxy-ru-direct.json',

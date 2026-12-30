@@ -2,7 +2,7 @@
 
 Открытый VPN/прокси-клиент: Flutter + Go + sing-box 1.12.12. Лицензия исходников Velum — GPL-3.0-or-later.
 
-Текущая разработка ведётся в `main`. Проект остаётся на стадии alpha. [Документация](docs/README.md) · [Что проверено по ОС](docs/feature-matrix.md) · [План](docs/roadmap.md) · [Установка desktop](docs/packaging.md) · [Android](docs/android.md).
+Текущая разработка ведётся в `main`. На Android и Linux открыт бета-тест. Windows пока на стадии alpha. [Документация](docs/README.md) · [Что проверено по ОС](docs/feature-matrix.md) · [План](docs/roadmap.md) · [Установка desktop](docs/packaging.md) · [Android](docs/android.md).
 
 **[Скачать Android preview.12](https://github.com/ALEZOEX/Velum/releases/tag/android-v0.1.0-alpha.6-preview.12)** · [Как обновиться без удаления профилей](docs/help/android-field-ru.md) · [Что делать, если видны только четыре сервера](docs/help/subscription-count-ru.md).
 
@@ -61,6 +61,11 @@ cd ..
 ## TUN на Linux
 
 Для управления TUN из GUI используйте [инструкцию службы](docs/linux-service.md). Установку выполняйте из проверенного пакета с защищёнными путями. GUI работает от обычного пользователя. Сборка для Linux включает FD-адаптер и gVisor. Подмена ядра стандартной сборкой может нарушить управление интерфейсом. После аварии systemd использует журнал Velum. При конфликте с чужими ресурсами [восстановление](docs/linux-tun-ownership.md) останавливается.
+
+В Linux preview.5 управление [Kill Switch](docs/linux-guard.md) доступно
+в «Настройки» → «Соединение». Блокировка сохраняется при сбое службы
+и после отключения VPN до явной разблокировки или перезагрузки Linux.
+При включённой защите **прямые исключения для игр не работают**.
 
 ## Проверки
 

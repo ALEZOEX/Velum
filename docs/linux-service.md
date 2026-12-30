@@ -98,6 +98,7 @@ sudo ./scripts/uninstall-linux-service.sh
 | Общий модуль | `scripts/linux_service_installer.py` | `/usr/local/lib/velum/linux_service_installer.py` |
 | Удаление | `scripts/uninstall-linux-service.sh` | `/usr/local/lib/velum/uninstall-service.sh` |
 | Управление | `packaging/linux/velum-service-control` | `/usr/local/lib/velum/velum-service-control` |
+| Kill Switch | `scripts/linux-guard/velum_guard.py` | `/usr/local/lib/velum/velum_guard.py` |
 | Polkit policy | `packaging/linux/app.velum.service.policy` | `/usr/local/lib/velum/app.velum.service.policy` и `/usr/share/polkit-1/actions/app.velum.service.policy` |
 | Бинарники | `bin/velumd`, `bin/sing-box`, необязательный `bin/xray` | В том же каталоге, что установленный установщик |
 
@@ -107,6 +108,14 @@ sudo ./scripts/uninstall-linux-service.sh
 Установленная копия сама содержит полный набор для повторной установки;
 поиск `/usr/local/lib/bin` больше не используется. Python 3, Bash, GNU stat,
 systemd и Polkit — системные зависимости, не встраиваемые в bundle.
+
+Для [Kill Switch](linux-guard.md) нужны также nftables и iproute2. Сам
+фильтр при установке не включается. Действие Polkit `app.velum.guard.control`
+доступно активному локальному сеансу. Каждое изменение требует
+подтверждения администратора. Установщик сохраняет каталог восстановления
+`/run/velum-guard` между запусками службы. Обновление и удаление службы
+требуют предварительно снять блокировку. При потере журнала или наличии
+неизвестной таблицы фильтра не пытайтесь очистить её автоматически.
 
 GUI вызывает абсолютный `/usr/bin/pkexec` с установленным
 `/usr/local/lib/velum/velum-service-control install --token-file <фактический путь>`.
