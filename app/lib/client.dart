@@ -88,6 +88,10 @@ enum GuardJournal { absent, pinned, selected, stale, unconfirmed }
 
 enum GuardFilter { match, mismatch, unavailable, unconfirmed, journalChanged }
 
+typedef GuardReading = ({GuardJournal state, bool managed});
+const unknownGuard = (state: GuardJournal.unconfirmed, managed: false);
+typedef GuardResult = ({GuardReading reading, GuardFilter filter, bool confirmed});
+
 enum LinuxServiceState {
   notInstalled,
   installedStopped,
@@ -3885,7 +3889,7 @@ class VelumClient extends ChangeNotifier {
         throw const FormatException('Служба не подтвердила установку.');
       }
       // Guard errors must never be applied as a daemon connection status.
-      if ((path == 'guard' || path == 'guard/verify') &&
+      if ((path == 'guard' || path.startsWith('guard/')) &&
           response.statusCode != HttpStatus.ok) {
         throw const FormatException('Диагностика фильтра недоступна.');
       }
@@ -4221,21 +4225,125 @@ class VelumClient extends ChangeNotifier {
     return null;
   }
 
-  Future<GuardJournal> guardJournal() async {
-    if (!supportsGuardJournal) return GuardJournal.unconfirmed;
+  bool get supportsKillSwitch =>
+      supportsGuardJournal &&
+      _linuxDesktop &&
+      status['linuxKillSwitchVersion'] is int &&
+      status['linuxKillSwitchVersion'] == 1 &&
+      state != 'offline';
+
+  bool get _guardIdle =>
+      supportsKillSwitch &&
+      !linuxServiceReadOnly &&
+      !_consoleChanging &&
+      state == 'disconnected';
+
+  bool get canChangeGuard => _guardIdle && !_serviceChanging;
+
+  bool get canPlanGuard =>
+      tunAllowed &&
+      settings['mode'] == 'tun' &&
+      profiles.elementAtOrNull(selected)?.uri.isNotEmpty == true;
+
+  Future<GuardJournal> guardJournal() async => (await readGuard()).state;
+
+  Future<GuardReading> readGuard() async {
+    if (!supportsGuardJournal) return unknownGuard;
     final session = diagnosticSession;
     try {
       final data = await _request('guard');
-      if (session != diagnosticSession) return GuardJournal.unconfirmed;
-      if (data.length == 1) {
+      if (session != diagnosticSession) return unknownGuard;
+      final managed = data['managed'] == true;
+      if (data.length == (managed ? 2 : 1)) {
         for (final value in GuardJournal.values) {
-          if (value.name == data['state']) return value;
+          if (value.name == data['state'] &&
+              (!managed || (value != GuardJournal.absent &&
+                  value != GuardJournal.unconfirmed))) {
+            return (state: value, managed: managed);
+          }
         }
       }
     } catch (_) {
       // Older daemons may not support this endpoint. Never expose raw errors.
     }
-    return GuardJournal.unconfirmed;
+    return unknownGuard;
+  }
+
+  /// Keep profile credentials on the authenticated API. The helper receives
+  /// only the exact numeric endpoint and full URI digest the user approved.
+  Future<GuardResult?> changeGuard(
+    GuardAction action,
+    GuardReading before, {
+    required bool Function() current,
+    required Future<bool> Function(LinuxGuardPlan?) confirm,
+  }) async {
+    final session = diagnosticSession;
+    final enable = action == GuardAction.enable;
+    final uri = profiles.elementAtOrNull(selected)?.uri;
+    final uplink = settings['interface'] as String? ?? '';
+    bool valid({bool dispatch = false}) =>
+        current() &&
+        session == diagnosticSession &&
+        _guardIdle &&
+        _serviceChanging == dispatch &&
+        switch (action) {
+          GuardAction.enable =>
+            before.state == GuardJournal.absent &&
+                canPlanGuard &&
+                profiles.elementAtOrNull(selected)?.uri == uri &&
+                (settings['interface'] ?? '') == uplink,
+          GuardAction.disable => before.managed,
+          GuardAction.recover => before.state == GuardJournal.unconfirmed,
+        };
+    const stale = FormatException(
+      'Проверьте службу, подключение и выбранный профиль. Обновите данные.',
+    );
+    if (!valid()) throw stale;
+    LinuxGuardPlan? plan;
+    if (enable) {
+      try {
+        plan = LinuxGuardPlan.parse(
+          await _request('guard/plan', {
+            'uri': uri,
+            'settings': {'mode': 'tun', if (uplink.isNotEmpty) 'interface': uplink},
+          }),
+          profile: crypto.sha256.convert(utf8.encode(uri!)).toString(),
+          requestedInterface: uplink,
+        );
+      } catch (_) {
+        throw const FormatException(
+          'Не удалось определить адрес сервера и интерфейс. Проверьте профиль TUN и доступ к сети.',
+        );
+      }
+    }
+    if (!valid()) throw stale;
+    if (!await confirm(plan)) return null;
+    if (!valid()) throw stale;
+    await _readStatus();
+    if (!valid() || await readGuard() != before || !valid()) throw stale;
+    // Serialize the entire authorization prompt with service and tray actions.
+    var accepted = false;
+    await _changeLinuxService(() async {
+      try {
+        accepted = await _linuxServiceController.changeGuard(
+          action,
+          plan: plan,
+          current: () => valid(dispatch: true),
+        );
+      } catch (_) {
+        // A failed helper may have committed. Always re-read before retrying.
+      }
+    });
+    final after = await readGuard();
+    final filter = await verifyGuard(after.state);
+    final confirmed = accepted && session == diagnosticSession &&
+        switch (action) {
+          GuardAction.enable => after.managed && filter == GuardFilter.match,
+          GuardAction.disable => after.state == GuardJournal.absent,
+          GuardAction.recover =>
+            after.state == GuardJournal.absent || filter == GuardFilter.match,
+        };
+    return (reading: after, filter: filter, confirmed: confirmed);
   }
 
   Future<GuardFilter> verifyGuard(GuardJournal journal) async {

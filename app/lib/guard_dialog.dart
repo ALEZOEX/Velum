@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'linux_service.dart';
 
 class GuardDialog extends StatefulWidget {
   const GuardDialog({super.key, required this.client});
@@ -13,9 +14,11 @@ class GuardDialog extends StatefulWidget {
 
 class _GuardDialogState extends State<GuardDialog> {
   late (int, int) _session;
-  late Future<GuardJournal> _journal;
+  late Future<GuardReading> _journal;
   GuardFilter? _filter;
   bool _checking = false;
+  bool _working = false;
+  String? _notice;
 
   @override
   void initState() {
@@ -27,7 +30,8 @@ class _GuardDialogState extends State<GuardDialog> {
     _checking = false;
     _filter = null;
     _session = widget.client.diagnosticSession;
-    _journal = widget.client.guardJournal();
+    _journal = widget.client.readGuard();
+    _notice = null;
   }
 
   @override
@@ -57,13 +61,145 @@ class _GuardDialogState extends State<GuardDialog> {
     });
   }
 
+  static const _helper =
+      '/usr/bin/python3 -IS ${LinuxServiceController.guardScript}';
+  static const _rescue =
+      'Если служба недоступна, отключите VPN. В локальной консоли от root '
+      'проверьте состояние командой\n$_helper status\n'
+      'При незавершённой операции выполните\n$_helper recover\n'
+      'Чтобы разрешить прямой выход в сеть, выполните\n$_helper disable --confirm-unlock';
+
+  Future<bool> _confirm(GuardAction action, LinuxGuardPlan? plan) async {
+    final (title, text, accept) = switch (action) {
+      GuardAction.enable => (
+        'Заблокировать сеть на компьютере?',
+        'Вне VPN процессы root сохранят доступ к серверу ${plan!.endpoint} '
+            '(${plan.protocol.toUpperCase()}, порт ${plan.port}) через ${plan.interface}.\n\n'
+            'Прямые исключения, внешний DNS и DHCP перестанут работать. '
+            'Удалённый доступ, включая SSH, может сразу оборваться. '
+            'Включайте только с локальной консоли.\n\n'
+            'После включения подключите выбранный профиль TUN. '
+            'При отключении, сбое и выходе из Velum сеть останется заблокированной '
+            'до ручного отключения Kill Switch или перезагрузки Linux.\n\n$_rescue',
+        'Заблокировать сеть',
+      ),
+      GuardAction.disable => (
+        'Отключить Kill Switch?',
+        'Приложения смогут выходить в сеть напрямую, в том числе отправлять DNS-запросы без VPN.',
+        'Разрешить прямой доступ',
+      ),
+      GuardAction.recover => (
+        'Восстановить журнал?',
+        'Velum сверит незавершённую операцию с правилами nftables. '
+            'Сами правила не изменятся. Проверьте результат перед подключением.',
+        'Сверить и восстановить',
+      ),
+    };
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            scrollable: true,
+            title: Text(title),
+            content: SizedBox(width: 460, child: SelectableText(text)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(accept),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> _change(GuardAction action, GuardReading before) async {
+    if (_working || _checking || _session != widget.client.diagnosticSession) {
+      return;
+    }
+    final route = ModalRoute.of(context);
+    final journal = _journal;
+    bool current() =>
+        mounted && route?.isCurrent != false && journal == _journal;
+    setState(() {
+      _working = true;
+      _notice = null;
+    });
+    try {
+      final result = await widget.client.changeGuard(
+        action,
+        before,
+        current: current,
+        confirm: (plan) => _confirm(action, plan),
+      );
+      if (!current() || result == null) return;
+      setState(() {
+        _filter = result.filter;
+        _journal = Future.value(result.reading);
+        _notice = !result.confirmed
+            ? 'Изменение не подтверждено. Проверьте службу, права администратора и журнал.'
+            : switch (action) {
+                GuardAction.enable =>
+                  'Kill Switch включён. Подключите выбранный профиль TUN.',
+                GuardAction.disable => 'Kill Switch отключён.',
+                GuardAction.recover => 'Журнал сверен с правилами.',
+              };
+      });
+    } on FormatException catch (error) {
+      if (current()) setState(() => _notice = error.message);
+    } catch (_) {
+      if (current()) {
+        setState(() => _notice = 'Проверьте службу и обновите данные.');
+      }
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  Widget _controls(GuardReading reading) {
+    final client = widget.client;
+    if (!client.supportsKillSwitch) {
+      return const Text(
+        'Для управления Kill Switch запустите или обновите системную службу Velum.',
+      );
+    }
+    if (!reading.managed &&
+        reading.state != GuardJournal.absent &&
+        reading.state != GuardJournal.unconfirmed) {
+      return const Text(
+        'Фильтр настроен вручную. Управление доступно в консоли.',
+      );
+    }
+    if (!client.canChangeGuard) {
+      return const Text(
+        'Для изменения Kill Switch отключите VPN и дождитесь завершения операций.',
+      );
+    }
+    if (reading.state == GuardJournal.absent && !client.canPlanGuard) {
+      return const Text(
+        'Для включения выберите сервер и режим TUN с системной службой.',
+      );
+    }
+    final (action, label) = switch (reading.state) {
+      GuardJournal.absent => (GuardAction.enable, 'Включить Kill Switch'),
+      GuardJournal.unconfirmed => (GuardAction.recover, 'Восстановить журнал'),
+      _ => (GuardAction.disable, 'Отключить Kill Switch'),
+    };
+    return FilledButton(
+      onPressed: _working || _checking ? null : () => _change(action, reading),
+      child: Text(label),
+    );
+  }
+
   String _filterDescription() {
     if (_checking) return 'Сверяем таблицу nftables…';
     return switch (_filter) {
       GuardFilter.match =>
         'При последней сверке таблица nftables совпала с журналом.',
-      GuardFilter.mismatch =>
-        'При последней сверке таблица nftables отличалась от журнала. Приостановите настройку до выяснения причин.',
+      GuardFilter.mismatch => 'При последней сверке таблица nftables отличалась от журнала. Приостановите настройку до выяснения причин.',
       GuardFilter.unavailable =>
         'Сверка таблицы nftables недоступна. Попробуйте позже.',
       GuardFilter.unconfirmed =>
@@ -72,10 +208,17 @@ class _GuardDialogState extends State<GuardDialog> {
     };
   }
 
-  String _description(GuardJournal state) {
+  String _description(GuardReading reading) {
+    final state = reading.state;
+    if (reading.managed) {
+      return state == GuardJournal.selected
+          ? 'Kill Switch включён по журналу. Туннель выбран.'
+          : 'Kill Switch включён по журналу. Подключите закреплённый профиль TUN. При отключении VPN блокировка сохраняется.';
+    }
     final message = switch (state) {
       GuardJournal.absent => 'Для текущей сети в журнале нет записи.',
-      GuardJournal.pinned => 'Сервер закреплён в журнале. Туннель пока не выбран.',
+      GuardJournal.pinned =>
+        'Сервер закреплён в журнале. Туннель пока не выбран.',
       GuardJournal.selected =>
         'Туннель совпадает с записью. Маршруты Velum проверены.',
       GuardJournal.stale => 'Прежний туннель или сеанс изменился либо исчез. Даже при совпадении правил разрешение относится к прежнему туннелю.',
@@ -97,11 +240,12 @@ class _GuardDialogState extends State<GuardDialog> {
     builder: (context, _) {
       final changed = _session != widget.client.diagnosticSession;
       final journal = _journal;
-      return FutureBuilder<GuardJournal>(
+      return FutureBuilder<GuardReading>(
         future: changed ? null : journal,
         builder: (context, snapshot) {
           final loading = snapshot.connectionState == ConnectionState.waiting;
-          final state = snapshot.data ?? GuardJournal.unconfirmed;
+          final reading = snapshot.data ?? unknownGuard;
+          final state = reading.state;
           final canVerify =
               !changed &&
               !loading &&
@@ -110,13 +254,30 @@ class _GuardDialogState extends State<GuardDialog> {
               _filter != GuardFilter.journalChanged;
           return AlertDialog(
             scrollable: true,
-            title: const Text('Сетевой фильтр Linux'),
+            title: const Text('Kill Switch'),
             content: SizedBox(
               width: 410,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (!changed &&
+                      !loading &&
+                      _filter != GuardFilter.journalChanged) ...[
+                    if (_working)
+                      const Text('Проверяем параметры Kill Switch…')
+                    else
+                      _controls(reading),
+                    if (state == GuardJournal.absent &&
+                        widget.client.canChangeGuard &&
+                        widget.client.canPlanGuard)
+                      const Text(
+                        'Перед подтверждением служба определит IP сервера через текущую сеть.',
+                      ),
+                    if (_notice != null)
+                      Semantics(liveRegion: true, child: Text(_notice!)),
+                    const SizedBox(height: 12),
+                  ],
                   const Text(
                     'Блокировка трафика не проверялась. Совпадение правил '
                     'с журналом не подтверждает защиту сети.',
@@ -136,14 +297,14 @@ class _GuardDialogState extends State<GuardDialog> {
                           ? 'Читаем журнал…'
                           : _filter == GuardFilter.journalChanged
                           ? 'Состояние журнала изменилось. Обновите данные.'
-                          : _description(state),
+                          : _description(reading),
                       style: Theme.of(context).textTheme.titleSmall,
                     ),
                   ),
                   const SizedBox(height: 16),
                   if (canVerify) ...[
                     TextButton(
-                      onPressed: _checking
+                      onPressed: _checking || _working
                           ? null
                           : () {
                               if (journal == _journal) _verify(state);
@@ -162,12 +323,15 @@ class _GuardDialogState extends State<GuardDialog> {
                     const Text(
                       'Попросите администратора проверить правила nftables в локальной консоли командой velum_guard.py status.',
                     ),
+                  if (!loading &&
+                      (reading.managed || state == GuardJournal.unconfirmed))
+                    const SelectableText(_rescue),
                 ],
               ),
             ),
             actions: [
               TextButton(
-                onPressed: loading
+                onPressed: loading || _working
                     ? null
                     : () {
                         if (journal == _journal) {

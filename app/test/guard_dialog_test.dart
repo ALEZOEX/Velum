@@ -45,7 +45,7 @@ void main() {
         ),
       ),
     );
-    final row = find.text('Сетевой фильтр Linux');
+    final row = find.text('Kill Switch');
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();
     expect(requests, isEmpty);

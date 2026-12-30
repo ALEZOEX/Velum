@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 typedef LinuxCommandRunner = Future<ProcessResult> Function(
@@ -6,6 +7,64 @@ typedef LinuxCommandRunner = Future<ProcessResult> Function(
 );
 
 enum LinuxInstallMode { polkit, terminal, unsafe }
+
+enum GuardAction { enable, disable, recover }
+
+/// Only checked, non-secret fields may cross the Polkit boundary.
+final class LinuxGuardPlan {
+  const LinuxGuardPlan._(
+    this.profile,
+    this.interface,
+    this.endpoint,
+    this.protocol,
+    this.port,
+  );
+
+  final String profile, interface, endpoint, protocol;
+  final int port;
+
+  factory LinuxGuardPlan.parse(
+    Map<String, dynamic> reply, {
+    required String profile,
+    required String requestedInterface,
+  }) {
+    final name = reply['interface'];
+    final endpoint = reply['endpoint'];
+    final protocol = reply['protocol'];
+    final port = reply['port'];
+    if (reply.length != 5 ||
+        reply['profile'] != profile ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(profile) ||
+        name is! String ||
+        !RegExp(r'^[a-zA-Z][a-zA-Z0-9_.-]{0,14}$').hasMatch(name) ||
+        name == 'lo' ||
+        name == 'velum0' ||
+        (requestedInterface.isNotEmpty && requestedInterface != name) ||
+        endpoint is! String ||
+        !RegExp(r'^[0-9a-f:.]{2,45}$').hasMatch(endpoint) ||
+        protocol is! String ||
+        (protocol != 'tcp' && protocol != 'udp') ||
+        port is! int ||
+        port < 1 ||
+        port > 65535 ||
+        const {53, 67, 68, 853, 5353, 5355}.contains(port)) {
+      throw const FormatException('Некорректные параметры Kill Switch.');
+    }
+    final address = InternetAddress.tryParse(endpoint);
+    if (address == null ||
+        address.isLoopback ||
+        address.isLinkLocal ||
+        address.isMulticast ||
+        address.rawAddress.first == 0 ||
+        (address.type == InternetAddressType.IPv4 &&
+            address.rawAddress.first >= 224) ||
+        (address.type == InternetAddressType.IPv6 &&
+            (port == 546 || port == 547))) {
+      throw const FormatException('Некорректный адрес Kill Switch.');
+    }
+    return LinuxGuardPlan._(profile, name, endpoint, protocol, port);
+  }
+}
 
 /// Resolves only explicit, trusted service entry points before Polkit executes
 /// them. The privileged installer independently validates files and their data.
@@ -75,6 +134,7 @@ class LinuxServiceController {
           (owner != 0 && owner != user) ||
           mode == null ||
           (mode & 0x12) != 0 ||
+          (last && name == guardScript && (mode & 0xe40) != 0x40) ||
           (mode & 0xf000) != (last ? 0x8000 : 0x4000) ||
           (last && ((executable && (mode & 0x49) == 0) || links != 1))) {
         throw FormatException(
@@ -99,6 +159,52 @@ class LinuxServiceController {
     } on ProcessException catch (error) {
       throw FormatException('Ошибка запуска Polkit: ${error.message}');
     }
+  }
+
+  static const guardScript = '$installedDirectory/velum_guard.py';
+
+  Future<bool> changeGuard(
+    GuardAction action, {
+    required LinuxGuardPlan? plan,
+    required bool Function() current,
+  }) async {
+    if ((action == GuardAction.enable) != (plan != null)) return false;
+    await _checkTrustedFile(guardScript);
+    await _checkTrustedFile('/usr/bin/pkexec');
+    if (!current()) return false;
+    final result = await _runner('/usr/bin/pkexec', [
+      guardScript,
+      action.name,
+      if (plan != null) ...[
+        '--confirm-network-lock',
+        '--profile',
+        plan.profile,
+        '--interface',
+        plan.interface,
+        '--endpoint',
+        plan.endpoint,
+        '--protocol',
+        plan.protocol,
+        '--port',
+        '${plan.port}',
+      ],
+      if (action == GuardAction.disable) '--confirm-unlock',
+    ]);
+    if (result.exitCode != 0) return false;
+    final data = jsonDecode(result.stdout as String);
+    if (data is! Map<String, dynamic>) return false;
+    return switch (action) {
+      GuardAction.enable =>
+        data['state'] == 'locked' &&
+            data['managed'] == true &&
+            data['interface'] == plan!.interface &&
+            data['endpoint'] == plan.endpoint &&
+            data['protocol'] == plan.protocol &&
+            data['port'] == plan.port,
+      GuardAction.disable => data['state'] == 'disabled',
+      GuardAction.recover =>
+        data['state'] == 'locked' || data['state'] == 'disabled',
+    };
   }
 
   Future<ProcessResult> control(String action) async {
