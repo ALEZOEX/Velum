@@ -36,6 +36,10 @@ class UpdateTest(unittest.TestCase):
         self.log = self.root / 'log'
 
     def test_isolated_ci_mode_requires_real_polkit(self):
+        self.launch()
+        self.launch(upgrade=True)
+
+    def launch(self, upgrade=False):
         image = self.root / 'image'
         image.touch()
         archive = self.root / 'package'
@@ -43,17 +47,31 @@ class UpdateTest(unittest.TestCase):
         (self.root / 'pkexec.deb').write_bytes(b'deb')
         args = ['vm', '--image', str(image), '--log', str(self.log), '--polkit-update']
 
+        proof = PROOF
+        extra = []
+        legacy = self.root / 'old'
+        legacy.write_bytes(b'old')
+        digest = hashlib.sha256(b'old').hexdigest()
+        if upgrade:
+            extra = ['--upgrade-from', str(legacy), '--upgrade-from-sha256', digest]
+            proof = dict(PROOF, upgradeFromSha256=digest, passed=[
+                *PROOF['passed'][:6], 'bundle-upgrade-pkexec', *PROOF['passed'][6:]])
+
         def fake(cmd, **kwargs):
             if cmd[0] == 'dart':
                 Path(cmd[-1]).touch()
             elif cmd[0] == 'genisoimage':
                 seed = Path(cmd[-1])
+                if upgrade:
+                    self.assertEqual((seed / 'bundle/legacy.tar.gz').read_bytes(), b'old')
+                else:
+                    self.assertFalse((seed / 'bundle/legacy.tar.gz').exists())
                 self.assertTrue((seed / 'polkit-update').is_file())
                 self.assertEqual((seed / 'bundle/velum-linux-x64.tar.gz').read_bytes(), b'archive')
                 self.assertEqual((seed / 'polkit-debs/pkexec.deb').read_bytes(), b'deb')
             elif cmd[0] == 'qemu-system-x86_64':
                 self.assertEqual(cmd[cmd.index('-nic') + 1], 'none')
-                kwargs['stdout'].write(result(PROOF) + 'GUEST_EXIT:0\n')
+                kwargs['stdout'].write(result(proof) + 'GUEST_EXIT:0\n')
             else:
                 self.assertEqual(cmd[0], 'qemu-img')
 
@@ -63,9 +81,28 @@ class UpdateTest(unittest.TestCase):
             with patch('sys.argv', args + ['--gui-package', str(archive)]), self.assertRaises(SystemExit):
                 wrapper['main']()
             run.assert_not_called()
-            with patch('sys.argv', args + ['--polkit-package', str(archive), '--polkit-debs', str(self.root)]):
+            package = ['--polkit-package', str(archive), '--polkit-debs', str(self.root)]
+            if upgrade:
+                for invalid in [args[:-1] + package + extra, args + package + extra[:2],
+                                args + package + extra[:-1] + ['0' * 64],
+                                args + package + extra + ['--polkit-package', str(legacy)]]:
+                    with patch('sys.argv', invalid), self.assertRaises(SystemExit):
+                        wrapper['main']()
+                    run.assert_not_called()
+            with patch('sys.argv', args + package + extra):
                 wrapper['main']()
             self.assertEqual(run.call_count, 4)
+
+    def test_upgrade_requires_pinned_digest_and_separate_reinstall(self):
+        digest = hashlib.sha256(b'old').hexdigest()
+        steps = [*PROOF['passed'][:6], 'bundle-upgrade-pkexec', *PROOF['passed'][6:]]
+        proof = dict(PROOF, upgradeFromSha256=digest, passed=steps)
+        for data, pin in [(PROOF, digest), (proof, None), (proof, '0' * 64),
+                          (dict(proof, passed=PROOF['passed']), digest),
+                          (dict(proof, passed=steps[:7] + steps[8:]), digest)]:
+            self.log.write_text(result(data) + 'GUEST_EXIT:0\n')
+            with self.subTest(data=data, pin=pin), self.assertRaises(SystemExit):
+                wrapper['read_result'](self.log, 'polkit-update', True, upgrade_sha256=pin)
 
     def test_rejects_partial_or_ambiguous_evidence(self):
         ok = 'GUEST_EXIT:0\n'

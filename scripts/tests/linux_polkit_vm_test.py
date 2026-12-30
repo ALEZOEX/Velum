@@ -149,6 +149,21 @@ class PolkitVMTest(unittest.TestCase):
                                     call.setuid(1001), call.execve(probe, [probe, '--polkit', operation, *command],
                                     {**guest['ENV'], 'HOME': user.pw_dir, 'USER': 'velumtest'})])
 
+    def test_upgrade_calls_new_installer_as_ordinary_user_via_pkexec(self):
+        invoke = guest['invoke']
+        user = Mock(pw_name='velumtest', pw_uid=1001, pw_gid=1002, pw_dir='/home/velumtest')
+        command = [Path('/opt/Velum QA/bundle/scripts/install-linux-service.sh'), '--token-file', Path('/home/token')]
+        child = Mock()
+        child._exit.side_effect = SystemExit
+        with (patch.dict(invoke.__globals__, trusted=Mock(), os=child, termios=Mock()),
+              patch('pty.fork', return_value=(0, 7)), redirect_stdout(io.StringIO()), self.assertRaises(SystemExit)):
+            invoke(user, command, guest['BOOTSTRAP'], b'fixture')
+        child.assert_has_calls([call.setgid(1002), call.setuid(1001), call.execve(
+            '/usr/bin/python3', ['/usr/bin/python3', '-I', '-c',
+                                 'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))',
+                                 guest['PKEXEC'], *command],
+            {**guest['ENV'], 'HOME': user.pw_dir, 'USER': 'velumtest'})])
+
     def test_requires_disposable_guest_first(self):
         vm = Mock()
         vm.require_disposable_vm.side_effect = RuntimeError('refused')

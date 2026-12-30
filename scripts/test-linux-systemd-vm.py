@@ -307,6 +307,9 @@ def read_result(log, mode, xray, isolate_time=False, upgrade_sha256=None, udp_se
         if len(rows) != 8 or 'udpSeries' in result:
             raise SystemExit(f'Expected eight separate UDP rows, inspect {log}')
         result['udpSeries'] = dict(rows)
+    polkit_steps = POLKIT_UPDATE_SCENARIOS if mode == 'polkit-update' else POLKIT_SCENARIOS
+    if mode == 'polkit-update' and upgrade_sha256:
+        polkit_steps = [*polkit_steps[:6], 'bundle-upgrade-pkexec', *polkit_steps[6:]]
     if (result.get('success') is not True or result.get('mode') != mode
             or udp_series and (mode != 'gui-package' or not valid_udp_series(result.get('udpSeries')))
             or result.get('xray') is not xray
@@ -325,15 +328,17 @@ def read_result(log, mode, xray, isolate_time=False, upgrade_sha256=None, udp_se
                                          if upgrade_sha256 else GUI_SCENARIOS)
                 or result.get('upgradeFromSha256') != upgrade_sha256 or result.get('pkexec') != 'mocked')
             or mode == 'polkit-update' and (
-                set(result) != {'success', 'mode', 'xray', 'passed', 'controller', 'agent', 'action', 'pkexec',
+                set(result) != ({'success', 'mode', 'xray', 'passed', 'controller', 'agent', 'action', 'pkexec',
                                 'deniedExit', 'invalidTokenStatus', 'interruptExit', 'oldTokenStatus'}
+                                | ({'upgradeFromSha256'} if upgrade_sha256 else set()))
+                or result.get('upgradeFromSha256') != upgrade_sha256
                 or lines.index(results[0]) > lines.index(exits[0])
                 or type(result.get('interruptExit')) is not int or result['interruptExit'] not in (-2, 126, 130, 254)
                 or type(result.get('oldTokenStatus')) is not int or result['oldTokenStatus'] != 401)
             or mode in ('polkit-package', 'polkit-update') and (
                 result.get('controller') != 'LinuxServiceController'
                 or type(result.get('deniedExit')) is not int or type(result.get('invalidTokenStatus')) is not int
-                or result.get('passed') != (POLKIT_UPDATE_SCENARIOS if mode == 'polkit-update' else POLKIT_SCENARIOS)
+                or result.get('passed') != polkit_steps
                 or result.get('pkexec') != 'real'
                 or result.get('agent') != 'text' or result.get('action') != 'app.velum.service.control'
                 or result.get('deniedExit') != 127 or result.get('invalidTokenStatus') != 401)
@@ -356,7 +361,7 @@ def main():
     mode.add_argument('--core', type=Path, help='Statically built pinned FD core for TUN recovery')
     mode.add_argument('--gui-package', type=Path, help='Test the GUI controller with a trusted Linux tar.gz and mocked pkexec')
     parser.add_argument('--udp-series', action='store_true', help='Measure repeated UDP4/6 echoes with --gui-package')
-    parser.add_argument('--upgrade-from', type=Path, help='Trusted preview.1 Linux tar.gz for --gui-package')
+    parser.add_argument('--upgrade-from', type=Path, help='Trusted source Linux tar.gz for --gui-package or --polkit-update')
     parser.add_argument('--upgrade-from-sha256', help='Required trusted SHA-256 of --upgrade-from')
     mode.add_argument('--polkit-package', type=Path,
                       help='Test the GUI controller with real text authentication, a trusted archive and --polkit-debs')
@@ -396,9 +401,9 @@ def main():
     if args.udp_series and not args.gui_package:
         parser.error('--udp-series requires --gui-package')
     if args.upgrade_from or args.upgrade_from_sha256 is not None:
-        if not (args.gui_package and args.upgrade_from and args.upgrade_from.is_file()
+        if not ((args.gui_package or args.polkit_update) and args.upgrade_from and args.upgrade_from.is_file()
                 and re.fullmatch('[0-9a-f]{64}', args.upgrade_from_sha256 or '')):
-            parser.error('Use --gui-package with a regular --upgrade-from file and --upgrade-from-sha256 (64 lowercase hex digits)')
+            parser.error('Use --gui-package or --polkit-update with a regular --upgrade-from file and --upgrade-from-sha256 (64 lowercase hex digits)')
     if args.core and not args.daemon:
         parser.error('--core requires --daemon')
     if not args.core and (args.daemon or args.xray):

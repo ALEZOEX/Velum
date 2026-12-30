@@ -1,6 +1,7 @@
 """Destructive test of the packaged helper via real pkexec, only in the NIC-less VM."""
 import errno
 import filecmp
+import hashlib
 import http.client
 import platform
 import json
@@ -147,7 +148,13 @@ def invoke(user, command, action, password=None, *, probe=None, interrupt=False,
         assert action == ACTION and command[1:] == ['restart'] and password is None and callable(wait)
     method = 'interrupt' if interrupt else 'interactive' if password else 'no agent'
     print('VM pkexec:', action, method, command[1] if action == ACTION else 'bootstrap', flush=True)
-    if password is None and not interrupt:
+    if action == BOOTSTRAP and probe is None:
+        # The installed controller can only reinstall its own payload. Run
+        # the new trusted bundle installer explicitly for a terminal upgrade.
+        assert password and command[0].name == 'install-linux-service.sh'
+        args = ['/usr/bin/python3', '-I', '-c',
+                'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))', PKEXEC, *command]
+    elif password is None and not interrupt:
         # Keep this denial independent of controller behavior and PTY fallback.
         args = ['/usr/bin/python3', '-I', '-c',
                 'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))',
@@ -238,6 +245,23 @@ def group_finished(pid):
     return False
 
 
+def stage_probe(vm, bundle):
+    probe = bundle / 'gui-qa'
+    assert not probe.exists() and not probe.is_symlink()
+    shutil.copy(vm.BUNDLE / 'gui-qa', probe)
+    trusted(probe)
+    return probe
+
+
+def check_controls(vm, bundle):
+    helper = vm.BASE / 'velum-service-control'
+    for installed, source in [(helper, bundle / 'packaging/linux/velum-service-control'),
+                              (vm.POLICY, bundle / 'packaging/linux/app.velum.service.policy'),
+                              (vm.BASE / 'linux_service_installer.py', bundle / 'scripts/linux_service_installer.py')]:
+        trusted(installed, executable=installed != vm.POLICY)
+        assert installed.read_bytes() == source.read_bytes()
+
+
 def check_payload(vm, bundle):
     assert vm.run('systemctl', 'is-enabled', 'velum.service') == 'enabled'
     pid = int(vm.run('systemctl', 'show', '-p', 'MainPID', '--value', 'velum.service'))
@@ -268,18 +292,18 @@ def test_polkit(vm):
     trusted(PKEXEC)
     assert PKEXEC.stat().st_mode & stat.S_ISUID
     bundle = vm.unpack_package(vm.BUNDLE / 'velum-linux-x64.tar.gz')
-    probe = bundle / 'gui-qa'
-    assert not probe.exists() and not probe.is_symlink()
-    shutil.copy(vm.BUNDLE / 'gui-qa', probe)
-    trusted(probe)
+    archive = vm.BUNDLE / 'legacy.tar.gz'
+    legacy = vm.unpack_package(archive, Path('/opt/Velum Legacy')) if archive.is_file() else None
+    initial = legacy or bundle
+    probe = stage_probe(vm, initial)
     vm.run('useradd', '--create-home', '--groups', 'sudo', USER)
     user = pwd.getpwnam(USER)
     password = secrets.token_hex(24).encode()
     subprocess.run(['/usr/sbin/chpasswd'], input=USER.encode() + b':' + password + b'\n',
                    env=ENV, capture_output=True, check=True, timeout=15)
     as_user = ['/usr/sbin/runuser', '-u', USER, '--', '/usr/bin/python3', '-I']
-    trusted(bundle / 'scripts/init-client.py', executable=False)
-    vm.run(*as_user, bundle / 'scripts/init-client.py')
+    trusted(initial / 'scripts/init-client.py', executable=False)
+    vm.run(*as_user, initial / 'scripts/init-client.py')
     original = Path(user.pw_dir) / '.config/velum/token'
 
     def read_user_token():
@@ -299,12 +323,8 @@ def test_polkit(vm):
     def authenticate(command, action=ACTION):
         invoke(user, command, action, password, probe=probe)
 
-    authenticate([bundle / 'scripts/install-linux-service.sh', *options], BOOTSTRAP)
-    for installed, source in [(helper, bundle / 'packaging/linux/velum-service-control'),
-                              (vm.POLICY, bundle / 'packaging/linux/app.velum.service.policy'),
-                              (vm.BASE / 'linux_service_installer.py', bundle / 'scripts/linux_service_installer.py')]:
-        trusted(installed, executable=installed != vm.POLICY)
-        assert installed.read_bytes() == source.read_bytes()
+    authenticate([initial / 'scripts/install-linux-service.sh', *options], BOOTSTRAP)
+    check_controls(vm, initial)
     vm.wait(lambda: ACTION in vm.run('pkaction', check=False).splitlines())
     check_service(vm, user, token)
     passed.append('bootstrap-pkexec')
@@ -319,7 +339,7 @@ def test_polkit(vm):
     check_service(vm, user, token)
     passed.append('installed-restart-denied-without-agent')
     if update:
-        check_payload(vm, bundle)
+        check_payload(vm, initial)
         evidence['interruptExit'] = invoke(user, [helper, 'restart'], ACTION, probe=probe,
                                            interrupt=True, wait=vm.wait)
         assert vm.invocation() == before
@@ -340,6 +360,20 @@ def test_polkit(vm):
     passed.append('installed-restart-authenticated')
 
     before = vm.invocation()
+    if legacy:
+        assert update
+        with archive.open('rb') as stream:
+            evidence['upgradeFromSha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        assert not filecmp.cmp(initial / 'bin/velumd', bundle / 'bin/velumd', shallow=False)
+        invoke(user, [bundle / 'scripts/install-linux-service.sh', *options], BOOTSTRAP, password)
+        probe = stage_probe(vm, bundle)
+        trusted(bundle / 'scripts/init-client.py', executable=False)
+        check_controls(vm, bundle)
+        assert vm.invocation() != before
+        check_service(vm, user, token)
+        check_payload(vm, bundle)
+        passed.append('bundle-upgrade-pkexec')
+        before = vm.invocation()
     if update:
         # Rotate only the disposable user's file, using the packaged generator.
         old_token = token

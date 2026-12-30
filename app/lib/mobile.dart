@@ -1175,7 +1175,9 @@ class _ConnectionState extends State<_Connection> {
         },
       );
       final favorites = client.profiles.any((p) => p.favorite);
-      final routes = feed && client.androidVpn;
+      // A single subscription server already has routing directly beneath
+      // it. Keep the extra shortcut in the existing multi-server toolbar.
+      final routes = alternatives && client.androidVpn;
       final icons =
           MediaQuery.sizeOf(context).width <
           MediaQuery.textScalerOf(context).scale(favorites ? 360 : 290);
@@ -1184,11 +1186,20 @@ class _ConnectionState extends State<_Connection> {
           Expanded(
             child: AbsorbPointer(absorbing: _feedMoved, child: connection),
           ),
-          if (alternatives || favorites || routes)
+          if (alternatives || favorites)
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                if (alternatives)
+                if (routes && favorites && icons)
+                  IconButton(
+                    tooltip: 'Все серверы · ${client.profiles.length}',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                    ),
+                    onPressed: widget.onServers,
+                    icon: const Icon(Icons.search),
+                  )
+                else if (alternatives)
                   Flexible(
                     child: TextButton.icon(
                       style: TextButton.styleFrom(
@@ -1204,6 +1215,9 @@ class _ConnectionState extends State<_Connection> {
                   if (icons)
                     IconButton(
                       tooltip: 'Маршруты',
+                      style: IconButton.styleFrom(
+                        minimumSize: const Size.square(48),
+                      ),
                       onPressed: openRoutes,
                       icon: const Icon(Icons.alt_route_rounded),
                     )
@@ -1215,15 +1229,7 @@ class _ConnectionState extends State<_Connection> {
                       ),
                       child: const Text('Маршруты'),
                     ),
-                if (favorites && routes && icons)
-                  IconButton(
-                    tooltip: 'Избранное',
-                    onPressed: client.profileSelectionLocked
-                        ? null
-                        : pickFavorite,
-                    icon: const Icon(Icons.star),
-                  )
-                else if (favorites)
+                if (favorites)
                   Flexible(
                     child: TextButton.icon(
                       style: TextButton.styleFrom(
