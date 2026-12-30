@@ -4936,11 +4936,7 @@ class VelumClient extends ChangeNotifier {
       encoded,
     ]);
     if (result.exitCode != 0) {
-      throw FormatException(
-        'Установка службы отменена или завершилась с ошибкой '
-        '(код ${result.exitCode}). Для UAC нужна та же учётная запись Windows. '
-        'Проверьте подтверждение и журнал Windows.',
-      );
+      throw windowsServiceInstallError(result.exitCode);
     }
   }
 

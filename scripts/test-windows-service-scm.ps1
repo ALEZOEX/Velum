@@ -121,7 +121,8 @@ function Invoke-Installer([string]$action, [bool]$success, [string]$binary = $da
   $output = & $binary @arguments 2>&1
   $code = $LASTEXITCODE
   Assert-DesktopData
-  if ($gui -and !$success -and ($code -ne 1 -or ($output -join ' ') -match 'S-1-[0-9]+-')) {
+  $expectedRefusal = if ($gui -and $action -ceq $foreignGUI) { 0x20564C01 } else { 1 }
+  if ($gui -and !$success -and ($code -ne $expectedRefusal -or ($output -join ' ') -match 'S-1-[0-9]+-')) {
     throw 'Unexpected GUI refusal exit code or disclosure of a SID.'
   }
   $label = if ($gui) { 'gui-install' } else { $action }
