@@ -25,6 +25,7 @@ class Revoke(unittest.TestCase):
         self.probes = []
         self.server = Mock()
         self.network, self.pid, self.mode = '101', b'123', b'allow'
+        self.resume_labels = ['Подключить VPN', 'VPN выключен', 'VelumLab']
         self.replacement = '102'
         self.forget_mode = b'ignore'
         self.guest = Mock(return_value=GUEST)
@@ -42,7 +43,16 @@ class Revoke(unittest.TestCase):
         self.enterContext(patch.dict(lab.PREP['LAB'], tap=lambda node: self.tap(node['text'])))
         self.enterContext(patch.object(lab, 'shell', side_effect=self.shell))
         self.enterContext(patch.object(lab, 'tap', side_effect=self.tap))
-        self.enterContext(patch.object(lab, 'ui', side_effect=lambda *labels, **kw: labels[0]))
+        self.enterContext(patch.object(lab, 'ui', side_effect=self.ui))
+
+    def ui(self, *labels, **kwargs):
+        if self.events[-2:] == ['FORGET', START]:
+            matcher = lab.LAB['wait_ui']
+            with patch.dict(matcher.__globals__, shell=self.resume_dump), \
+                    patch.object(matcher.__globals__['time'], 'monotonic', side_effect=[0, 1, 16]), \
+                    patch.object(matcher.__globals__['time'], 'sleep'):
+                return matcher(*labels, **kwargs)
+        return labels[0]
 
     def wait(self, predicate, seconds, message):
         lab.require(predicate(), message)
@@ -54,7 +64,7 @@ class Revoke(unittest.TestCase):
         if command == STOP:
             self.pid = b''
         elif command == START:
-            self.pid = b'124'
+            self.pid = self.pid or b'124'
         else:
             self.assertEqual(command, 'am start -W -a android.settings.VPN_SETTINGS')
         return b''
@@ -97,13 +107,43 @@ class Revoke(unittest.TestCase):
 
     def test_explicit_regrant_after_cold_start_and_cancel(self):
         self.exercise()
-        self.assertEqual(self.events[1:], ['Velum', 'Forget VPN', 'FORGET', STOP, START,
+        self.assertEqual(self.events[1:], ['Velum', 'Forget VPN', 'FORGET', START, STOP, START,
                                           'Подключить VPN', 'CANCEL', 'Подключить VPN',
                                           'OK', 'Отключить VPN'])
         self.assertEqual([(network, addr) for network, addr, _ in self.probes],
                          [(net, lab.LAB[key]) for net in ('101', '102') for key in ('IPV4', 'IPV6')])
         self.assertEqual(len({nonce for _, _, nonce in self.probes}), 4)
         self.guest.assert_called_with('normal', 19007)
+
+    def resume_dump(self, command):
+        self.assertIn('uiautomator dump', command)
+        self.assertEqual(self.events[-2:], ['FORGET', START])
+        nodes = ''.join(f'<node package="app.velum" content-desc="{label}"/>'
+                        for label in self.resume_labels)
+        return f'<hierarchy>{nodes}</hierarchy>'.encode()
+
+    def test_resume_requires_consistent_home_screen_before_force_stop(self):
+        # Exercise the actual LAB matcher against a frozen accessibility tree.
+        for labels in [['Отключить VPN', 'Туннель запущен', 'VelumLab'],
+                       ['Подключить VPN', 'VelumLab'], ['Подключить VPN', 'VPN выключен'],
+                       [*self.resume_labels, 'Соединение проверено'],
+                       [*self.resume_labels, 'Отключить VPN']]:
+            self.events.clear()
+            self.network, self.mode = '101', b'allow'
+            with self.subTest(labels=labels), patch.object(self, 'resume_labels', labels), \
+                    self.assertRaisesRegex(Failure, 'Timed out'):
+                self.exercise()
+            self.assertNotIn(STOP, self.events)
+
+    def test_resume_rejects_process_restart_regrant_or_new_tunnel(self):
+        for field, value, reason in [('pid', b'999', 'restarted'), ('mode', b'allow', 'revoked VPN'),
+                                     ('network', '102', 'revoked VPN')]:
+            self.events.clear()
+            self.pid, self.network, self.mode = b'123', '101', b'allow'
+            with self.subTest(field=field), patch.object(lab, 'ui', side_effect=lambda *args, **kw:
+                    setattr(self, field, value)), self.assertRaisesRegex(Failure, reason):
+                self.exercise()
+            self.assertEqual(self.events[-2:], ['FORGET', START])
 
     def test_disposable_lab_and_signed_preview_required_before_install(self):
         args = Namespace(disposable=True, preview=8, hosted=False, official=False)

@@ -71,8 +71,15 @@ def exercise(server, original, code):
     previous = REC['traffic'](server, original[1])
     forget(original, code, previous)
 
-    # Prove Android released the tunnel before stopping the app. A force-stop
-    # alone would also remove a working tunnel but leave permission intact.
+    # A cold start could hide stale Flutter state in the original process.
+    require(REC['process']() == previous[0], 'Velum exited during Forget')
+    shell('am start -W -n app.velum/.MainActivity', timeout=45)
+    ui('Подключить VPN', 'VPN выключен', 'VelumLab', unique=True, timeout=15,
+       absent=('Отключить VPN', 'Туннель запущен', 'Соединение проверено',
+               'Подключение…', 'Повторное подключение…', 'Туннель приостановлен'))
+    revoked(original, code)
+    require(REC['process']() == previous[0], 'Velum restarted on resume')
+    print('PASS original process showed VelumLab disconnected after Forget', flush=True)
     shell(LOCK['STOP_COMMANDS']['force-stop'])
     LOCK['wait_until'](lambda: not REC['process'](), 15, 'Velum did not stop')
     revoked(original, code)
