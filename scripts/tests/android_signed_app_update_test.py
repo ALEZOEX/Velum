@@ -26,7 +26,8 @@ class AppUpdateTests(unittest.TestCase):
         self.enterContext(patch('builtins.print'))
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict('os.environ', TMPDIR=str(root)))
-        self.args = Namespace(disposable=True, previous=root / 'old.apk', apk=root / 'new.apk')
+        self.args = Namespace(disposable=True, from_preview=5, to_preview=0,
+                              previous=root / 'old.apk', apk=root / 'new.apk')
         self.args.previous.write_bytes(b'old')
         self.args.apk.write_bytes(APK)
         e = self.e = Mock()
@@ -108,6 +109,31 @@ class AppUpdateTests(unittest.TestCase):
                 'version': '0.1.0-alpha.6', 'size': len(expected),
                 'sha256': hashlib.sha256(expected).hexdigest(), 'abi': 'x86_64'})
 
+    def test_adjacent_private_preview_uses_registered_metadata_and_installed_code(self):
+        self.args.from_preview = 11
+        self.args.to_preview = 12
+        self.version = 19010
+        self.e.release.side_effect = [(19010, b'key'), (19011, b'key')]
+        self.e.confirm.side_effect = lambda _, action: setattr(
+            self, 'version', 19011 if action == 'Update' else 19010)
+        with patch.dict(lab.CANDIDATES, {12: ('0.1.0-alpha.6-preview.12', 19011)}):
+            lab.run(self.args)
+        self.e.install.assert_called_once_with(self.args.previous, 19010, replace=False)
+        self.assertEqual(self.e.release.call_args_list, [
+            call(self.args.previous, '0.1.0-alpha.6-preview.11'),
+            call(self.args.apk, '0.1.0-alpha.6-preview.12')])
+        writes = [c for c in self.e.shell.call_args_list if c.args[0].startswith('su ')]
+        self.assertEqual(len(writes), 3)
+        for write in writes:
+            self.assertIn('"version": "0.1.0-alpha.6-preview.12"', write.args[0])
+
+    def test_invalid_registration_or_skipped_preview_fails_before_lab(self):
+        for source, target in [(4, 5), (5, 7), (11, 9999), (9999, 0), (10, 10), (11, 10)]:
+            self.args.from_preview, self.args.to_preview = source, target
+            with self.subTest(source=source, target=target), self.assertRaises(Failure):
+                lab.run(self.args)
+            self.assertFalse(self.e.mock_calls)
+
     def test_disposable_required(self):
         self.args.disposable = False
         with self.assertRaises(Failure):
@@ -140,7 +166,7 @@ class AppUpdateTests(unittest.TestCase):
     def test_update_without_user_consent_fails_before_confirmation(self):
         self.version = 24000
         with self.assertRaisesRegex(Failure, 'before system confirmation'):
-            lab.system_update(cancel=False)
+            lab.system_update(19004, cancel=False)
         self.e.confirm.assert_not_called()
 
     def test_silent_failure_after_confirmation_does_not_pass(self):
@@ -158,10 +184,10 @@ class AppUpdateTests(unittest.TestCase):
         self.version = 24000
         self.digest = '0' * 64
         with self.assertRaisesRegex(Failure, 'digest'):
-            lab.check_installed_apk(HASH)
+            lab.check_installed_apk(HASH, 24000)
         self.path = PATH + b'package:/other.apk\n'
         with self.assertRaisesRegex(Failure, 'base APK'):
-            lab.check_installed_apk(HASH)
+            lab.check_installed_apk(HASH, 24000)
 
 
 if __name__ == '__main__':
