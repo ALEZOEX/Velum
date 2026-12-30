@@ -11,7 +11,8 @@ For a newer updater, add --from-preview 11 to test a private alpha.6.
 Add --to-preview 12 instead of targeting alpha.6 once that adjacent preview
 is registered. Both paths use local signed files only.
 
-Use trusted releases and the local namespaces and paths of test-android-prepare-ci.py.
+Both APKs must carry the pinned Velum release certificate.
+Use the local namespaces and paths of test-android-prepare-ci.py.
 Only the initial APK is installed by adb. Guest su seeds the two private cache
 files while Velum is stopped. No downloads, test CA or VPN. Discard the
 entire AVD on any exit, including after enabling installs from Velum.
@@ -54,6 +55,7 @@ def verified_pair(previous, current, source, target):
     new, next_signer = SIGNED['release'](current, new_name)
     require((old, new) == (old_code, new_code), 'Unexpected signed update versions')
     require(signer == next_signer, 'Signing certificate mismatch')
+    require(signer == SIGNED['VELUM_SIGNER'], 'Unexpected Velum signing certificate')
     return old_code, new_code, new_name
 
 
