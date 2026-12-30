@@ -136,6 +136,19 @@ jobs:
       - name: Test the private ZIP, daemon capabilities and both Wintun policies
         if: inputs.release_candidate
         run: python -IB scripts/tests/windows_owner_package.py
+      - name: Check offline GUI selection and exit from the verified private ZIP
+        if: inputs.release_candidate
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          python -IB scripts/tests/windows_ui_fixture_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic profile checks failed' }
+          python -IB scripts/tests/windows_desktop_ui_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Offline desktop GUI checks failed' }
+          python -IB scripts/tests/windows_owner_ui_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Private ZIP isolation checks failed' }
+          python -IB scripts/tests/windows_owner_ui.py
+          if ($LASTEXITCODE -ne 0) { throw 'Owner candidate GUI probe failed' }
       - name: Verify dual-stack application routing and WireGuard on Wintun
         if: ${{ !inputs.release_candidate }}
         run: python -IB scripts/tests/windows_wireguard_tun.py --disposable-ci --windows-owner-lab
