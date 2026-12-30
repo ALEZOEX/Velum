@@ -58,11 +58,14 @@ FD = b'json:"file_descriptor,omitempty"'
 
 
 class PreviewLinksTest(unittest.TestCase):
-    def test_linux_quick_start_links_follow_the_registered_preview(self):
+    def test_linux_quick_start_links_follow_the_published_preview(self):
         script = (ROOT / 'scripts/build-linux-preview.sh').read_text(encoding='utf-8')
         base, = re.findall(r'^base=(\d+\.\d+\.\d+-alpha\.\d+)$', script, re.M)
         number, = re.findall(r'^number=([1-9]\d*)$', script, re.M)
-        tag = f'linux-v{base}-preview.{number}'
+        published, = re.findall(r'^published=([1-9]\d*)$', script, re.M)
+        self.assertLessEqual(int(published), int(number))
+        self.assertIn('VELUM_LINUX_PREVIEW=$number', script)
+        tag = f'linux-v{base}-preview.{published}'
         releases = 'https://github.com/ALEZOEX/Velum/releases/'
         links = {
             'README.md': {f'tag/{tag}'},
