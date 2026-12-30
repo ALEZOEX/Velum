@@ -13,10 +13,74 @@ import 'mobile_backup.dart';
 import 'mobile_diagnostics.dart';
 import 'mobile_updates.dart';
 
-class MobileSettings extends StatelessWidget {
-  const MobileSettings({super.key, required this.client, this.updates});
+class MobileSettings extends StatefulWidget {
+  const MobileSettings({
+    super.key,
+    required this.client,
+    this.updates,
+    this.onSubscriptions,
+  });
   final VelumClient client;
   final AndroidUpdates? updates;
+  final VoidCallback? onSubscriptions;
+
+  @override
+  State<MobileSettings> createState() => _MobileSettingsState();
+
+  static Widget badge(
+    BuildContext context,
+    String icon, {
+    bool enabled = true,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final tint = enabled ? colors.primary : Theme.of(context).disabledColor;
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: tint.withValues(alpha: .12),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ArenaGlyph(icon, size: 20, color: tint),
+    );
+  }
+}
+
+class _MobileSettingsState extends State<MobileSettings> {
+  VelumClient get client => widget.client;
+  final search = TextEditingController();
+  LocalHistoryEntry? history;
+  String query = '';
+
+  void filter(String input) {
+    if (input.isEmpty) {
+      history?.remove();
+      return;
+    }
+    if (history == null) {
+      history = LocalHistoryEntry(
+        impliesAppBarDismissal: false,
+        onRemove: () {
+          if (history == null) return;
+          history = null;
+          search.clear();
+          FocusScope.of(context).unfocus();
+          setState(() => query = '');
+        },
+      );
+      ModalRoute.of(context)!.addLocalHistoryEntry(history!);
+    }
+    setState(() => query = input.trim().toLowerCase().replaceAll('ё', 'е'));
+  }
+
+  @override
+  void dispose() {
+    final entry = history;
+    history = null;
+    entry?.remove();
+    search.dispose();
+    super.dispose();
+  }
 
   Future<void> save(BuildContext context, String key, Object value) async {
     await runMobileAction(context, () => client.saveSettings({key: value}));
@@ -63,24 +127,6 @@ class MobileSettings extends StatelessWidget {
     }
   }
 
-  static Widget badge(
-    BuildContext context,
-    String icon, {
-    bool enabled = true,
-  }) {
-    final colors = Theme.of(context).colorScheme;
-    final tint = enabled ? colors.primary : Theme.of(context).disabledColor;
-    return Container(
-      width: 36,
-      height: 36,
-      decoration: BoxDecoration(
-        color: tint.withValues(alpha: .12),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: ArenaGlyph(icon, size: 20, color: tint),
-    );
-  }
-
   Widget appearance(
     BuildContext context,
     String title,
@@ -95,7 +141,7 @@ class MobileSettings extends StatelessWidget {
     };
     final value = options.firstWhere((item) => item.$1 == selected).$2;
     return ListTile(
-      leading: badge(context, icon),
+      leading: MobileSettings.badge(context, icon),
       title: Text(title),
       subtitle: Text(value, textAlign: TextAlign.end),
       trailing: const ArenaGlyph('ChevronRight', size: 20),
@@ -128,89 +174,82 @@ class MobileSettings extends StatelessWidget {
         .split(RegExp(r'[,\n]'))
         .where((entry) => entry.trim().isNotEmpty)
         .length;
-    Widget section(String title, List<Widget> items) => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
-          child: Semantics(
-            header: true,
-            child: Text(
-              title,
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: theme.colorScheme.primary,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ),
-        MobileCard(
-          child: Column(
-            children: [
-              for (int i = 0; i < items.length; i++) ...[
-                if (i != 0) const Divider(indent: 16, endIndent: 16),
-                items[i],
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-      ],
-    );
-    final connection = Column(
-      children: [
-        section('Маршрутизация VPN', [
-          MobileRouting(client: client),
-          if (client.androidVpn) MobileVpnApps(client: client),
-        ]),
-        section('Подключение', [
-          SwitchListTile(
-            secondary: badge(context, 'Power'),
-            title: const Text('Подключаться при запуске'),
-            subtitle: client.androidVpn
-                ? const Text(
-                    'Если VPN выключен, Velum попробует подключиться '
-                    'к выбранному серверу. '
-                    'При возврате из фона обновится только статус. '
-                    'Блокировку без VPN включает Android.',
-                  )
-                : null,
-            value: client.settings['autoConnect'] == true,
-            onChanged: (value) => save(context, 'autoConnect', value),
-          ),
-          if (client.androidVpn)
-            ListTile(
-              leading: badge(context, 'Activity'),
-              title: const Text('Диагностика соединения'),
-              subtitle: const Text('Состояние VPN и счётчики трафика'),
-              trailing: const ArenaGlyph('ChevronRight', size: 20),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => MobileDiagnostics(client: client),
+    final terms = query.split(RegExp(r'\s+'));
+    bool matches(String words) =>
+        terms.every(words.toLowerCase().replaceAll('ё', 'е').contains);
+    var found = false;
+    Widget section(
+      String title,
+      List<(String, Widget)> entries, {
+      Widget? footer,
+    }) {
+      final items = [
+        for (final (keywords, item) in entries)
+          if (matches('$title $keywords')) item,
+      ];
+      if (items.isEmpty) return const SizedBox.shrink();
+      found = true;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+            child: Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: theme.colorScheme.primary,
+                  fontWeight: FontWeight.bold,
                 ),
               ),
             ),
-        ]),
-        AndroidProtection(client: client),
-      ],
-    );
-    final other = Column(
-      children: [
-        section('Сеть', [
+          ),
+          MobileCard(
+            child: Column(
+              children: [
+                for (int i = 0; i < items.length; i++) ...[
+                  if (i != 0) const Divider(indent: 16, endIndent: 16),
+                  items[i],
+                ],
+              ],
+            ),
+          ),
+          ?footer,
+          const SizedBox(height: 12),
+        ],
+      );
+    }
+
+    const games = 'игры игровые готовые режимы';
+    const geo = 'гео геобазы geoip geosite каталог';
+    const presets = '$games $geo';
+    final protection =
+        client.androidVpn &&
+        matches(
+          'Защита Android Kill Switch killswitch блокировка без VPN постоянный VPN настройки VPN в Android если VPN не восстановился',
+        );
+    final network = section(
+      'Сеть',
+      [
+        (
+          'IPv6',
           SwitchListTile(
-            secondary: badge(context, 'Globe'),
+            secondary: MobileSettings.badge(context, 'Globe'),
             title: const Text('IPv6'),
             value: client.settings['ipv6'] == true,
             onChanged: (value) => save(context, 'ipv6', value),
           ),
-          for (final (key, title, icon) in [
-            ('dns', 'Сервер DNS', 'Server'),
-            ('mtu', 'MTU', 'ArrowDownUp'),
-            ('exclusions', 'Напрямую без VPN', 'GitBranch'),
-          ])
+        ),
+        for (final (key, title, icon) in [
+          ('dns', 'Сервер DNS', 'Server'),
+          ('mtu', 'MTU', 'ArrowDownUp'),
+          ('exclusions', 'Напрямую без VPN', 'GitBranch'),
+        ])
+          (
+            '$title ${key == "exclusions" ? "домены сети исключения CIDR обход" : ""}',
             ListTile(
-              leading: badge(context, icon),
+              leading: MobileSettings.badge(context, icon),
               title: Text(title),
               subtitle: Text(
                 key == 'exclusions'
@@ -224,59 +263,214 @@ class MobileSettings extends StatelessWidget {
               trailing: const ArenaGlyph('Edit3', size: 19),
               onTap: () => editNetwork(context, key, title),
             ),
-        ]),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-          child: Text(
-            'Изменения сети применятся при следующем подключении.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
+          ),
+      ],
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+        child: Text(
+          'Изменения сети применятся при следующем подключении.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
-        if (client.androidVpn)
-          section('Данные', [
-            ListTile(
-              leading: badge(context, 'FolderOpen'),
-              title: const Text('Резервная копия'),
-              subtitle: const Text('Восстановить профили и настройки'),
-              trailing: const ArenaGlyph('ChevronRight', size: 20),
-              onTap: () {
-                if (ModalRoute.of(context)?.isCurrent == false) return;
-                Navigator.push(
+      ),
+    );
+    final source = MobileRouting.selectedSource(client);
+    final hasSubscriptionRules =
+        source != null &&
+        (source.approvedRouting != null ||
+            source.suggestedRouting != null ||
+            source.unsupportedRouting);
+    final locked =
+        client.busy ||
+        client.running ||
+        client.connecting ||
+        client.disconnecting;
+    final connection = Column(
+      children: [
+        section(
+          'Маршрутизация VPN',
+          [
+            (
+              'Профили маршрутизации $presets правила ${hasSubscriptionRules ? 'подписки' : ''}',
+              MobileRouting(client: client),
+            ),
+            if (client.androidVpn)
+              (
+                'Приложения VPN выбор приложений',
+                MobileVpnApps(client: client),
+              ),
+          ],
+          footer: query.isNotEmpty && matches(presets)
+              ? Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Text(
+                    [
+                      if (source?.approvedRouting != null)
+                        'Раскройте «Общий профиль для остальных серверов».',
+                      if (!matches(geo) && locked)
+                        '«Готовые режимы» для игр доступны после отключения VPN, когда завершатся текущие операции.'
+                      else if (!matches(geo))
+                        'Для игр откройте «Готовые режимы» в профилях маршрутизации.',
+                      if (!matches(games)) 'Для GeoIP и GeoSite откройте «Геобазы» в профилях маршрутизации.',
+                    ].join(' '),
+                  ),
+                )
+              : null,
+        ),
+        section('Подключение', [
+          (
+            'Подключаться при запуске автозапуск автоподключение',
+            SwitchListTile(
+              secondary: MobileSettings.badge(context, 'Power'),
+              title: const Text('Подключаться при запуске'),
+              subtitle: client.androidVpn
+                  ? const Text(
+                      'Если VPN выключен, Velum попробует подключиться '
+                      'к выбранному серверу. '
+                      'При возврате из фона обновится только статус. '
+                      'Блокировку без VPN включает Android.',
+                    )
+                  : null,
+              value: client.settings['autoConnect'] == true,
+              onChanged: (value) => save(context, 'autoConnect', value),
+            ),
+          ),
+          if (client.androidVpn)
+            (
+              'Диагностика соединения трафик состояние VPN',
+              ListTile(
+                leading: MobileSettings.badge(context, 'Activity'),
+                title: const Text('Диагностика соединения'),
+                subtitle: const Text('Состояние VPN и счётчики трафика'),
+                trailing: const ArenaGlyph('ChevronRight', size: 20),
+                onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute<void>(
-                    builder: (_) => MobileBackup(client: client),
+                    builder: (_) => MobileDiagnostics(client: client),
                   ),
-                );
-              },
+                ),
+              ),
+            ),
+        ]),
+        if (protection) ...[
+          if (query.isNotEmpty)
+            const Text(
+              'Kill Switch в Android — блокировка соединений без VPN.',
+            ),
+          AndroidProtection(client: client),
+        ],
+      ],
+    );
+    final showVersion = matches('Velum версия');
+    final showUpdate =
+        widget.updates != null && matches('Обновление Velum версия');
+    final other = Column(
+      children: [
+        network,
+        if (client.androidVpn)
+          section('Данные', [
+            (
+              'Резервная копия восстановить профили и настройки бэкап',
+              ListTile(
+                leading: MobileSettings.badge(context, 'FolderOpen'),
+                title: const Text('Резервная копия'),
+                subtitle: const Text('Восстановить профили и настройки'),
+                trailing: const ArenaGlyph('ChevronRight', size: 20),
+                onTap: () {
+                  if (ModalRoute.of(context)?.isCurrent == false) return;
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => MobileBackup(client: client),
+                    ),
+                  );
+                },
+              ),
             ),
           ]),
         section('Оформление', [
-          appearance(context, 'Режим темы', 'theme', const [
-            ('system', 'Системная'),
-            ('dark', 'Тёмная'),
-            ('light', 'Светлая'),
-          ]),
-          appearance(context, 'Тема', 'themeId', [
-            for (final item in ArenaSettings.palettes) (item.$1, item.$2),
-          ]),
-          appearance(context, 'Фон', 'patternId', ArenaSettings.patterns),
+          (
+            'Режим темы светлая тёмная системная',
+            appearance(context, 'Режим темы', 'theme', const [
+              ('system', 'Системная'),
+              ('dark', 'Тёмная'),
+              ('light', 'Светлая'),
+            ]),
+          ),
+          (
+            'Тема цвет палитра',
+            appearance(context, 'Тема', 'themeId', [
+              for (final item in ArenaSettings.palettes) (item.$1, item.$2),
+            ]),
+          ),
+          (
+            'Фон узор',
+            appearance(context, 'Фон', 'patternId', ArenaSettings.patterns),
+          ),
         ]),
-        if (updates case final owner?) ...[
+        if (widget.updates case final owner? when showUpdate) ...[
           MobileCard(
             child: MobileUpdateEntry(client: client, updates: owner),
           ),
           const SizedBox(height: 12),
         ],
-        Text('Velum v$appVersion', style: theme.textTheme.bodySmall),
+        if (showVersion)
+          Text('Velum v$appVersion', style: theme.textTheme.bodySmall),
       ],
     );
+    final subscriptions =
+        query.isNotEmpty &&
+        widget.onSubscriptions != null &&
+        matches('Подписки провайдер источники');
+    final empty =
+        !found && !subscriptions && !protection && !showVersion && !showUpdate;
     return LayoutBuilder(
       builder: (context, box) => SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        child: box.maxWidth >= 720
-            ? Row(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: search,
+              onChanged: filter,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              autocorrect: false,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => FocusScope.of(context).unfocus(),
+              decoration: InputDecoration(
+                hintText: 'Поиск настроек',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: history == null
+                    ? null
+                    : IconButton(
+                        tooltip: 'Очистить поиск',
+                        onPressed: () => filter(''),
+                        icon: const Icon(Icons.clear),
+                      ),
+              ),
+            ),
+            if (subscriptions)
+              ListTile(
+                title: const Text('Управление подписками'),
+                subtitle: const Text('Перейти на вкладку «Подписки»'),
+                trailing: const ArenaGlyph('ChevronRight', size: 20),
+                onTap: widget.onSubscriptions,
+              ),
+            if (empty)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    'Ничего не найдено. Попробуйте «сеть» или «игры».',
+                  ),
+                ),
+              ),
+            if (box.maxWidth >= 720 && query.isEmpty)
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(child: connection),
@@ -284,7 +478,12 @@ class MobileSettings extends StatelessWidget {
                   Expanded(child: other),
                 ],
               )
-            : Column(children: [connection, other]),
+            else ...[
+              connection,
+              other,
+            ],
+          ],
+        ),
       ),
     );
   }
