@@ -22,8 +22,15 @@ class _Visit {
   int index;
 
   static final _digests = Expando<Digest>();
-  static Digest _digest(Profile profile) =>
-      _digests[profile] ??= sha256.convert(utf8.encode(profile.uri));
+  static Digest _digest(Profile profile) {
+    // Import keeps a provider row's ID through an unambiguous label change.
+    // Compare the entire transport, including SNI and credentials. Old rows
+    // without an ID still need the label to distinguish aliases.
+    final stable = profile.id.isNotEmpty && profile.subscriptionId != null;
+    return _digests[profile] ??= sha256.convert(
+      utf8.encode(stable ? profile.uri.split('#').first : profile.uri),
+    );
+  }
 
   bool _matches(Profile p) =>
       p.id == id && p.subscriptionId == source && _digest(p) == digest;

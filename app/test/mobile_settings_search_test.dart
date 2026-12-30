@@ -87,7 +87,15 @@ void main() {
     await tester.tap(find.byTooltip('Очистить поиск'));
     await tester.pumpAndSettle();
     expect(find.text('Сеть'), findsOneWidget);
-    await search('подписки');
+    for (final query in [
+      'управление подписками',
+      'подписка',
+      'ссылка подписки',
+      'подписки',
+    ]) {
+      await search(query);
+      expect(find.text('Управление подписками'), findsOneWidget, reason: query);
+    }
     await tester.tap(find.text('Управление подписками'));
     await tester.pumpAndSettle();
     expect(subscriptions, isTrue);

@@ -113,6 +113,44 @@ void main() {
     },
   );
 
+  test('Recent servers survive a label change but disappear on SNI change', () {
+    final recent = MobileRecentServers(client);
+    addTearDown(recent.dispose);
+    final original = client.profiles.first;
+    client.commit(2);
+    final renamed = original.copyWith(
+      name: 'Новое название',
+      uri: '${original.uri}#new',
+    );
+    client.profiles[0] = renamed;
+    client.notifyListeners();
+    expect(recent.previous, [renamed]);
+    client.profiles[0] = renamed.copyWith(
+      uri: renamed.uri.replaceFirst('front-0.invalid', 'changed.invalid'),
+    );
+    client.notifyListeners();
+    expect(recent.previous, isEmpty);
+  });
+
+  test('Without a stable id, labels still distinguish two aliases', () {
+    final original = client.profiles[0];
+    client.profiles[0] = Profile(
+      '${original.uri}#A',
+      'A',
+      subscriptionId: 'first',
+    );
+    final recent = MobileRecentServers(client);
+    addTearDown(recent.dispose);
+    client.commit(2);
+    client.profiles[0] = Profile(
+      '${original.uri}#B',
+      'B',
+      subscriptionId: 'first',
+    );
+    client.notifyListeners();
+    expect(recent.previous, isEmpty);
+  });
+
   final history = find.byTooltip('Недавние серверы');
   final sheet = find.byKey(const ValueKey('recent-servers'));
   Finder inside(Finder target) => find.descendant(of: sheet, matching: target);

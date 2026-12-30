@@ -457,11 +457,13 @@ class _MobileSettingsState extends State<MobileSettings> {
           Text('Velum v$appVersion', style: theme.textTheme.bodySmall),
       ],
     );
+    const manageSubscriptions = 'Управление подписками';
     final subscriptions =
         query.isNotEmpty &&
         widget.onSubscriptions != null &&
         matches(
-          'Подписки подписку провайдер источники обновить удалить изменить ссылку адрес',
+          '$manageSubscriptions Подписки подписка подписку провайдер '
+          'источники обновить удалить изменить ссылка ссылку адрес',
         );
     final empty =
         !found && !subscriptions && !protection && !showVersion && !showUpdate;
@@ -494,7 +496,7 @@ class _MobileSettingsState extends State<MobileSettings> {
             ),
             if (subscriptions)
               ListTile(
-                title: const Text('Управление подписками'),
+                title: const Text(manageSubscriptions),
                 subtitle: const Text('Перейти на вкладку «Подписки»'),
                 trailing: const ArenaGlyph('ChevronRight', size: 20),
                 onTap: widget.onSubscriptions,
