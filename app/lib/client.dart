@@ -1944,6 +1944,7 @@ class VelumClient extends ChangeNotifier {
     final feedIndex = subscriptions.indexWhere((s) => s.id == id);
     final feed = subscriptions[feedIndex];
     final xray = feed.importFormat?.isXray == true;
+    final refreshingXray = xray && previousSource?.importFormat?.isXray == true;
     final incoming = replacements.map((p) => p.uri).toSet();
     final unmatched = Map.of(previous)
       ..removeWhere((uri, _) => incoming.contains(uri));
@@ -1953,24 +1954,28 @@ class VelumClient extends ChangeNotifier {
     // Keep that URI only for an unambiguous equivalent VLESS row. Never
     // extend this to host, SNI or other configuration changes below.
     Profile? liveEquivalent;
+    void moveEquivalent(String uri, Profile old) {
+      if (previous.containsKey(uri) ||
+          moved.containsKey(uri) ||
+          unmatched.remove(old.providerUri) == null) {
+        return;
+      }
+      moved[uri] = old;
+      if (!androidVpn && (running || connecting) && _matchesActiveSource(old)) {
+        liveEquivalent = old;
+      }
+    }
+
     // Query order and escaping can change in either direction between
     // Xray and links. Require the same fields and all original labels.
     if (unmatched.isNotEmpty) {
       final matched = matchingVlessRows(
         profiles.where((p) => p.subscriptionId == id),
         replacements,
-        allowNewAliases: xray && previousSource?.importFormat?.isXray == true,
+        allowNewAliases: refreshingXray,
       );
       for (final entry in matched.entries) {
-        if (!previous.containsKey(entry.key) &&
-            unmatched.remove(entry.value.providerUri) != null) {
-          moved[entry.key] = entry.value;
-          if (!androidVpn &&
-              (running || connecting) &&
-              _matchesActiveSource(entry.value)) {
-            liveEquivalent = entry.value;
-          }
-        }
+        moveEquivalent(entry.key, entry.value);
       }
     }
     // Reserve equivalent rows before a literal %XX alias can claim the
@@ -2006,11 +2011,15 @@ class VelumClient extends ChangeNotifier {
     // old preferences can safely follow the replacement.
     if (xray && unmatched.isNotEmpty) {
       // Count all aliases by decoded endpoint, even those already assigned
-      // by exact URI. A rename may reorder fields but not change their bytes.
+      // by exact URI. Within Xray use the same normalized transport keys as
+      // ambiguousXraySelection. A format change still needs byte-equal fields.
       Map<String, Profile?> uniqueVless(Iterable<Profile> rows) {
         final targets = <String, Profile?>{};
         for (final p in rows) {
-          final key = vlessSubscriptionIdentity(p.providerUri)?.$1;
+          final key = vlessSubscriptionIdentity(
+            p.providerUri,
+            compareXrayDefaults: refreshingXray,
+          )?.$1;
           if (key == null) continue;
           targets[key] = targets.containsKey(key) ? null : p;
         }
@@ -2029,9 +2038,11 @@ class VelumClient extends ChangeNotifier {
       for (final entry in uniqueVless(replacements).entries) {
         final p = entry.value;
         final old = links[entry.key];
-        if (p != null &&
-            old != null &&
-            !previous.containsKey(p.uri) &&
+        if (p == null || old == null) continue;
+        if (refreshingXray) {
+          moveEquivalent(p.uri, old);
+        } else if (!previous.containsKey(p.uri) &&
+            !moved.containsKey(p.uri) &&
             rawFields(p) == rawFields(old) &&
             unmatched.remove(old.providerUri) != null) {
           moved[p.uri] = old;
