@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/network_mode_control.dart';
+import 'package:velum/windows_service_install.dart';
 
 class _WindowsClient extends VelumClient {
   _WindowsClient(DaemonRequest request)
@@ -60,9 +61,9 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
-    client.installation.completeError(const FormatException('UAC отменён'));
+    client.installation.completeError(windowsServiceInstallError(0x20564C02));
     await tester.pumpAndSettle();
-    expect(find.text('UAC отменён'), findsOneWidget);
+    expect(find.textContaining('Запрос UAC отменён'), findsOneWidget);
     expect(
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNotNull,
@@ -90,14 +91,13 @@ void main() {
     await poll;
     await tester.pumpAndSettle();
     expect(client.tunAllowed, isTrue);
-    const rejected = 'Для UAC нужна та же учётная запись Windows.';
-    client.installation.completeError(const FormatException(rejected));
+    client.installation.completeError(windowsServiceInstallError(0x20564C01));
     await tester.pumpAndSettle();
 
     expect(requests, ['status']);
     expect(client.launches, 1);
     expect(client.tunAllowed, isTrue);
-    expect(find.text(rejected), findsOneWidget);
+    expect(find.textContaining('другая учётная запись'), findsOneWidget);
     expect(find.text('Установить службу'), findsOneWidget);
     expect(find.text('Проверить доступ'), findsNothing);
     expect(find.byType(SnackBar), findsNothing);

@@ -7,6 +7,25 @@ import 'package:velum/windows_service_install.dart';
 void main() {
   const path = r"C:\O’Connor\Тест Alice's $tmp\velumd.exe";
 
+  test('Only the private installer codes diagnose UAC outcomes', () {
+    final mismatch = windowsServiceInstallError(0x20564C01).message;
+    expect(mismatch, contains('другая учётная запись'));
+    expect(mismatch, contains('текущего пользователя Windows'));
+    expect(mismatch, contains('Локальный прокси'));
+    expect(mismatch, isNot(contains('администратор')));
+    expect(mismatch, isNot(contains('S-1-')));
+    expect(
+      windowsServiceInstallError(0x20564C02).message,
+      contains('Запрос UAC отменён'),
+    );
+    for (final code in [1, 5, 37, 1223, -1]) {
+      final message = windowsServiceInstallError(code).message;
+      expect(message, contains('(код $code)'));
+      expect(message, isNot(contains('другая учётная запись')));
+      expect(message, isNot(contains('Запрос UAC отменён')));
+    }
+  });
+
   test('RunAs binds GUI installation to the initial SID before elevation', () {
     final script = windowsServiceInstallScript(path);
     final read = script.indexOf(
@@ -48,7 +67,9 @@ function Start-Process {
   }
   [Console]::WriteLine('launch')
   switch ($env:VELUM_TEST_OUTCOME) {
-    'cancel' { throw 'Simulated cancellation' }
+    'cancel' { throw [ComponentModel.Win32Exception]::new(1223) }
+    'denied' { throw [ComponentModel.Win32Exception]::new(5) }
+    'untyped' { throw 'Simulated cancellation 1223' }
     'unknown' { return [pscustomobject]@{ ExitCode = $null } }
     default { return [pscustomobject]@{ ExitCode = [int]$env:VELUM_TEST_OUTCOME } }
   }
@@ -61,7 +82,11 @@ function Start-Process {
       for (final (outcome, code) in [
         ('0', 0),
         ('37', 37),
-        ('cancel', 1),
+        ('1223', 1223),
+        ('${0x20564C01}', 0x20564C01),
+        ('cancel', 0x20564C02),
+        ('denied', 1),
+        ('untyped', 1),
         ('unknown', 1),
       ]) {
         final result = await Process.run(

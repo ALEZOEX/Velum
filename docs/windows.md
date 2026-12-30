@@ -380,6 +380,20 @@ action before setup, file creation and SCM operations. The supplied value never
 selects a token reader. The ACL policy still derives the reader from the
 installer token. Older daemons reject this unknown action.
 
+For a different caller and installer account, the daemon returns the
+application-defined Windows exit code `0x20564C01`. The GUI explains that
+consent must come from the current user and suggests the local proxy for
+configured applications if elevation is unavailable. It never asks users
+to run the GUI as administrator. Invalid arguments, SID lookup failures and
+other setup errors do not report an account mismatch.
+
+When the launch exception exposes Win32 `ERROR_CANCELLED` (1223), the
+PowerShell helper returns `0x20564C02` for cancellation. A numeric installer
+exit of 1223 is not a launch exception. If PowerShell drops the native
+error, or an older installer returns 1, the GUI keeps the generic
+cancellation or failure message and exit code. No localized exception
+text, SID or token is needed to select the message.
+
 This check prevents accidental installation under another account through
 the updated GUI. It cannot authenticate a GUI to a malicious administrator,
 secure the distribution directory, delegate to a standard user or protect the
@@ -396,7 +410,7 @@ simulated outcomes do not exercise an interactive UAC prompt.
 The SCM test calls `gui-install:<SID>` directly under the elevated runner's
 process token. It supplies the SID of a temporary standard account on a
 clean VM, with an existing service running and stopped, and after uninstall
-with the recovery token retained. Each case must return the identity error
+with the recovery token retained. Each case must return `0x20564C01` and the identity error
 without changing the installation tree or SCM state. A missing SID or an
 explicit service account must also fail on a clean VM.
 
@@ -428,7 +442,10 @@ without elevation, consent behavior or a working TUN connection.
 On a clean disposable Windows 11 snapshot, record service absence and the
 initial state of ProgramData/Velum without reading token contents. Test UAC
 cancellation and then supply another administrator's credentials from a
-standard account. Require an error in the GUI, no service and no new files.
+standard account. Require a cancellation or generic failure for the first
+case and `В UAC выбрана другая учётная запись` for the second. Both must
+leave the service absent and create no installation files. The new exit
+codes and interactive messages still need Windows runtime confirmation.
 Separately test consent from a split-token administrator. Require one prompt,
 a running service, an authenticated GUI status, and access denied to a second
 ordinary account. Repeat the status check without elevation.

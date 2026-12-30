@@ -48,7 +48,6 @@ func TestServiceGUIRetainedTokenReader(t *testing.T) {
 func TestServiceGUIUpdateRollbackErrors(t *testing.T) {
 	const caller = "S-1-5-21-100-200-300-1001"
 	const other = "S-1-5-21-100-200-300-500"
-	const identityError = "GUI service installation requires elevation of the same Windows account"
 	startErr := errors.New("service failed to start")
 	rollbackErr := errors.New("service deletion failed")
 	for _, tc := range []struct {
@@ -79,8 +78,12 @@ func TestServiceGUIUpdateRollbackErrors(t *testing.T) {
 				})
 			})
 			if tc.actual != caller || tc.lookupErr != nil {
-				if len(calls) != 0 || err == nil || err.Error() != identityError {
-					t.Fatalf("expected generic identity refusal before installation, steps = %v", calls)
+				want := "GUI service installation requires elevation of the same Windows account"
+				if tc.lookupErr != nil {
+					want = "cannot verify GUI service installation account"
+				}
+				if len(calls) != 0 || err == nil || err.Error() != want {
+					t.Fatalf("expected identity refusal before installation, steps = %v", calls)
 				}
 				return
 			}

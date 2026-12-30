@@ -26,9 +26,14 @@ const (
 
 func runServiceAction(action string, cfg daemonConfig, account string) error {
 	if strings.HasPrefix(action, guiInstallPrefix) {
-		return installForGUI(action, account, currentUserSID, func() error {
+		err := installForGUI(action, account, currentUserSID, func() error {
 			return installService(cfg, "")
 		})
+		if errors.Is(err, errGUIAccountMismatch) {
+			log.Print(errGUIAccountMismatch)
+			os.Exit(guiAccountMismatchExit)
+		}
+		return err
 	}
 	switch action {
 	case "install":
