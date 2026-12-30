@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_settings.dart';
 import 'package:velum/client.dart';
@@ -12,6 +14,13 @@ import 'package:velum/linux_service.dart';
 void main() {
   if (!Platform.isLinux) return;
   const uri = 'vless://synthetic-secret@vpn.example:443';
+  final generation = 'a' * 64;
+  final replacement = 'b' * 64;
+  final managed = {
+    'state': 'pinned',
+    'managed': true,
+    'generation': generation,
+  };
   final digest = sha256.convert(utf8.encode(uri)).toString();
   final plan = {
     'profile': digest,
@@ -26,8 +35,18 @@ void main() {
   late List<String> requests;
   late bool safe;
   late String filter;
+  late String? receiptGeneration;
+  Completer<void>? polkit;
+  Completer<void>? refresh;
+  bool replaceDuringVerify = false;
+  bool cleanupFails = false;
 
   setUp(() async {
+    polkit = null;
+    refresh = null;
+    replaceDuringVerify = false;
+    cleanupFails = false;
+    receiptGeneration = generation;
     commands = [];
     requests = [];
     safe = true;
@@ -50,6 +69,15 @@ void main() {
           });
           return reply;
         }
+        if (path == 'disconnect') {
+          expect(body, isEmpty);
+          status['state'] = cleanupFails ? 'error' : 'disconnected';
+          return {...status};
+        }
+        if (path == 'guard' && refresh != null) await refresh!.future;
+        if (path == 'guard/verify' && replaceDuringVerify) {
+          reading['generation'] = replacement;
+        }
         expect(body, isNull);
         return switch (path) {
           'status' => {...status},
@@ -69,16 +97,21 @@ void main() {
             return ProcessResult(1, 0, '0 $mode 1', '');
           }
           commands.add([exe, ...args]);
+          if (polkit != null) await polkit!.future;
           final enable = args[1] == 'enable';
-          reading = enable
-              ? {'state': 'pinned', 'managed': true}
-              : {'state': 'absent'};
+          reading = enable ? {...managed} : {'state': 'absent'};
           return ProcessResult(
             1,
             0,
             jsonEncode(
               enable
-                  ? {...plan, 'state': 'locked', 'managed': true}
+                  ? {
+                      ...plan,
+                      'state': 'locked',
+                      'managed': true,
+                      if (receiptGeneration != null)
+                        'generation': receiptGeneration,
+                    }
                   : {'state': 'disabled'},
             ),
             '',
@@ -105,24 +138,146 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> openSettings(WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ArenaSettings(
+            client: client,
+            onRouting: () {},
+            onLogs: () {},
+            onSubscriptions: () {},
+            advancedSettings: const SizedBox(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<GuardResult?> enable() => client.changeGuard(
+    GuardAction.enable,
+    (state: GuardJournal.absent, managed: false, generation: null),
+    current: () => true,
+    confirm: (_) async => true,
+  );
+
+  testWidgets(
+    'Polkit keeps the dialog open and the old settings badge stays hidden on refresh',
+    (tester) async {
+      reading = {...managed};
+      await openSettings(tester);
+      await tap(tester, 'Kill Switch');
+      await tap(tester, 'Отключить Kill Switch');
+      polkit = Completer<void>();
+      await tap(tester, 'Разрешить прямой доступ');
+      expect(commands.single.last, generation);
+      expect(commands.single.join(' '), isNot(contains('synthetic-secret')));
+      await tester.tapAt(const Offset(2, 2));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(GuardDialog), findsOneWidget);
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, 'Закрыть'))
+            .onPressed,
+        isNull,
+      );
+      polkit!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Kill Switch отключён.'), findsOneWidget);
+      refresh = Completer<void>();
+      await tap(tester, 'Закрыть');
+      expect(
+        find.textContaining('блокировка сохраняется без VPN'),
+        findsNothing,
+      );
+      refresh!.complete();
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('блокировка сохраняется без VPN'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets('new generation during unlock prompt invalidates consent', (
+    tester,
+  ) async {
+    reading = {...managed};
+    await open(tester);
+    await tap(tester, 'Отключить Kill Switch');
+    reading['generation'] = replacement;
+    await tap(tester, 'Разрешить прямой доступ');
+    expect(commands, isEmpty);
+    expect(find.textContaining('Обновите данные'), findsOneWidget);
+    expect(find.textContaining(replacement), findsNothing);
+  });
+
+  testWidgets('failed cleanup cannot unlock before a successful disconnect', (
+    tester,
+  ) async {
+    reading = {...managed};
+    // Create the connection queue within the widget's fake async zone.
+    client = VelumClient(daemonRequest: client.daemonRequest);
+    addTearDown(client.dispose);
+    status['state'] = 'error';
+    await client.refresh();
+    cleanupFails = true;
+    await open(tester);
+    await tap(tester, 'Завершить отключение');
+    expect(requests, containsAllInOrder(['disconnect', 'status', 'guard']));
+    expect(find.text('Отключить Kill Switch'), findsNothing);
+    cleanupFails = false;
+    await tap(tester, 'Завершить отключение');
+    expect(find.text('Отключить Kill Switch'), findsOneWidget);
+    expect(commands, isEmpty);
+  });
+
+  test('missing or malformed generations never authorize unlock', () async {
+    for (final value in [null, 1, 'a' * 63, 'A' * 64, 'x' * 64]) {
+      reading = {
+        'state': 'pinned',
+        'managed': true,
+        if (value != null) 'generation': value,
+      };
+      final before = await client.readGuard();
+      expect(before, unknownGuard);
+      await expectLater(
+        client.changeGuard(
+          GuardAction.disable,
+          before,
+          current: () => true,
+          confirm: (_) async => fail('Unexpected confirmation'),
+        ),
+        throwsFormatException,
+      );
+    }
+    expect(commands, isEmpty);
+  });
+
+  test(
+    'replacement during verify and stale receipts never confirm activation',
+    () async {
+      replaceDuringVerify = true;
+      final result = await enable();
+      expect(result?.confirmed, isFalse);
+      expect(result?.filter, GuardFilter.journalChanged);
+      replaceDuringVerify = false;
+      for (final value in [null, 'A' * 64, replacement]) {
+        reading = {'state': 'absent'};
+        receiptGeneration = value;
+        expect((await enable())?.confirmed, isFalse);
+      }
+    },
+  );
+
   testWidgets(
     'settings show the managed lock without a tunnel or nft polling',
     (tester) async {
-      reading = {'state': 'pinned', 'managed': true};
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ArenaSettings(
-              client: client,
-              onRouting: () {},
-              onLogs: () {},
-              onSubscriptions: () {},
-              advancedSettings: const SizedBox(),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+      reading = {...managed};
+      await openSettings(tester);
       expect(
         find.textContaining('блокировка сохраняется без VPN'),
         findsOneWidget,
@@ -174,7 +329,7 @@ void main() {
       '--port',
       '443',
     ]);
-    expect(requests.last, 'guard/verify');
+    expect(requests.reversed.take(2), ['guard', 'guard/verify']);
     expect(find.textContaining('совпала с журналом'), findsOneWidget);
     expect(find.textContaining('allow-tun'), findsNothing);
     await tap(tester, 'Отключить Kill Switch');
@@ -185,6 +340,8 @@ void main() {
       LinuxServiceController.guardScript,
       'disable',
       '--confirm-unlock',
+      '--generation',
+      generation,
     ]);
     expect(requests.last, 'guard');
     expect(find.text('Kill Switch отключён.'), findsOneWidget);
@@ -205,7 +362,7 @@ void main() {
     reading = {'state': 'pinned'};
     await open(tester);
     expect(find.text('Отключить Kill Switch'), findsNothing);
-    reading['managed'] = true;
+    reading = {...managed};
     client.state = 'running';
     await tap(tester, 'Обновить');
     expect(find.text('Отключить Kill Switch'), findsNothing);
@@ -232,13 +389,6 @@ void main() {
     ]);
   });
 
-  Future<GuardResult?> enable() => client.changeGuard(
-    GuardAction.enable,
-    (state: GuardJournal.absent, managed: false),
-    current: () => true,
-    confirm: (_) async => true,
-  );
-
   test(
     'untrusted path and mismatched rules cannot confirm activation',
     () async {
@@ -248,7 +398,7 @@ void main() {
       safe = true;
       filter = 'mismatch';
       expect((await enable())?.confirmed, isFalse);
-      expect(requests.last, 'guard/verify');
+      expect(requests.reversed.take(2), ['guard', 'guard/verify']);
     },
   );
 

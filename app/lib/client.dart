@@ -88,8 +88,16 @@ enum GuardJournal { absent, pinned, selected, stale, unconfirmed }
 
 enum GuardFilter { match, mismatch, unavailable, unconfirmed, journalChanged }
 
-typedef GuardReading = ({GuardJournal state, bool managed});
-const unknownGuard = (state: GuardJournal.unconfirmed, managed: false);
+typedef GuardReading = ({
+  GuardJournal state,
+  bool managed,
+  String? generation,
+});
+const unknownGuard = (
+  state: GuardJournal.unconfirmed,
+  managed: false,
+  generation: null,
+);
 typedef GuardResult = ({GuardReading reading, GuardFilter filter, bool confirmed});
 
 enum LinuxServiceState {
@@ -4254,12 +4262,18 @@ class VelumClient extends ChangeNotifier {
       final data = await _request('guard');
       if (session != diagnosticSession) return unknownGuard;
       final managed = data['managed'] == true;
-      if (data.length == (managed ? 2 : 1)) {
+      final generation = data['generation'];
+      if (managed && !validGuardGeneration(generation)) return unknownGuard;
+      if (data.length == (managed ? 3 : 1)) {
         for (final value in GuardJournal.values) {
           if (value.name == data['state'] &&
               (!managed || (value != GuardJournal.absent &&
                   value != GuardJournal.unconfirmed))) {
-            return (state: value, managed: managed);
+            return (
+              state: value,
+              managed: managed,
+              generation: generation as String?,
+            );
           }
         }
       }
@@ -4292,7 +4306,8 @@ class VelumClient extends ChangeNotifier {
                 canPlanGuard &&
                 profiles.elementAtOrNull(selected)?.uri == uri &&
                 (settings['interface'] ?? '') == uplink,
-          GuardAction.disable => before.managed,
+          GuardAction.disable =>
+            before.managed && validGuardGeneration(before.generation),
           GuardAction.recover => before.state == GuardJournal.unconfirmed,
         };
     const stale = FormatException(
@@ -4317,17 +4332,22 @@ class VelumClient extends ChangeNotifier {
       }
     }
     if (!valid()) throw stale;
+    if (action == GuardAction.disable &&
+        (await readGuard() != before || !valid())) {
+      throw stale;
+    }
     if (!await confirm(plan)) return null;
     if (!valid()) throw stale;
     await _readStatus();
     if (!valid() || await readGuard() != before || !valid()) throw stale;
     // Serialize the entire authorization prompt with service and tray actions.
-    var accepted = false;
+    GuardReceipt? receipt;
     await _changeLinuxService(() async {
       try {
-        accepted = await _linuxServiceController.changeGuard(
+        receipt = await _linuxServiceController.changeGuard(
           action,
           plan: plan,
+          generation: before.generation,
           current: () => valid(dispatch: true),
         );
       } catch (_) {
@@ -4335,15 +4355,30 @@ class VelumClient extends ChangeNotifier {
       }
     });
     final after = await readGuard();
-    final filter = await verifyGuard(after.state);
-    final confirmed = accepted && session == diagnosticSession &&
+    final filter = await verifyGuardReading(after);
+    final confirmed = receipt != null && session == diagnosticSession &&
         switch (action) {
-          GuardAction.enable => after.managed && filter == GuardFilter.match,
+          GuardAction.enable =>
+            after.managed &&
+                after.generation == receipt?.generation &&
+                filter == GuardFilter.match,
           GuardAction.disable => after.state == GuardJournal.absent,
           GuardAction.recover =>
             after.state == GuardJournal.absent || filter == GuardFilter.match,
         };
     return (reading: after, filter: filter, confirmed: confirmed);
+  }
+
+  // /verify reports only the journal state. A replacement can have the
+  // same state, so bracket the comparison with the managed record identity.
+  Future<GuardFilter> verifyGuardReading(GuardReading reading) async {
+    final session = diagnosticSession;
+    final result = await verifyGuard(reading.state);
+    if (reading.managed &&
+        (await readGuard() != reading || session != diagnosticSession)) {
+      return GuardFilter.journalChanged;
+    }
+    return result;
   }
 
   Future<GuardFilter> verifyGuard(GuardJournal journal) async {

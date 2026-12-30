@@ -40,15 +40,16 @@ class _GuardDialogState extends State<GuardDialog> {
     if (oldWidget.client != widget.client) _load();
   }
 
-  Future<void> _verify(GuardJournal state) async {
+  Future<void> _verify(GuardReading reading) async {
     if (_checking || _session != widget.client.diagnosticSession) return;
     final route = ModalRoute.of(context);
     final journal = _journal;
     setState(() {
       _checking = true;
+      _notice = null;
       _filter = null;
     });
-    final result = await widget.client.verifyGuard(state);
+    final result = await widget.client.verifyGuardReading(reading);
     if (!mounted ||
         route?.isActive == false ||
         journal != _journal ||
@@ -149,7 +150,12 @@ class _GuardDialogState extends State<GuardDialog> {
               };
       });
     } on FormatException catch (error) {
-      if (current()) setState(() => _notice = error.message);
+      if (current()) {
+        setState(() {
+          _load();
+          _notice = error.message;
+        });
+      }
     } catch (_) {
       if (current()) {
         setState(() => _notice = 'Проверьте службу и обновите данные.');
@@ -159,11 +165,45 @@ class _GuardDialogState extends State<GuardDialog> {
     }
   }
 
+  Future<void> _finishDisconnect() async {
+    final client = widget.client;
+    if (_working ||
+        _checking ||
+        client.busy ||
+        client.state != 'error' ||
+        _session != client.diagnosticSession) {
+      return;
+    }
+    setState(() => _working = true);
+    try {
+      await client.disconnect();
+      await client.refresh();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _working = false;
+          _load();
+          if (!client.canChangeGuard) {
+            _notice = 'Отключение не подтверждено. Проверьте состояние службы.';
+          }
+        });
+      }
+    }
+  }
+
   Widget _controls(GuardReading reading) {
     final client = widget.client;
     if (!client.supportsKillSwitch) {
       return const Text(
         'Для управления Kill Switch запустите или обновите системную службу Velum.',
+      );
+    }
+    if (client.state == 'error') {
+      return FilledButton(
+        onPressed: _working || _checking || client.busy
+            ? null
+            : _finishDisconnect,
+        child: const Text('Завершить отключение'),
       );
     }
     if (!reading.managed &&
@@ -244,7 +284,9 @@ class _GuardDialogState extends State<GuardDialog> {
         future: changed ? null : journal,
         builder: (context, snapshot) {
           final loading = snapshot.connectionState == ConnectionState.waiting;
-          final reading = snapshot.data ?? unknownGuard;
+          final reading = snapshot.connectionState == ConnectionState.done
+              ? snapshot.data ?? unknownGuard
+              : unknownGuard;
           final state = reading.state;
           final canVerify =
               !changed &&
@@ -252,99 +294,102 @@ class _GuardDialogState extends State<GuardDialog> {
               state != GuardJournal.absent &&
               state != GuardJournal.unconfirmed &&
               _filter != GuardFilter.journalChanged;
-          return AlertDialog(
-            scrollable: true,
-            title: const Text('Kill Switch'),
-            content: SizedBox(
-              width: 410,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (!changed &&
-                      !loading &&
-                      _filter != GuardFilter.journalChanged) ...[
-                    if (_working)
-                      const Text('Проверяем параметры Kill Switch…')
-                    else
-                      _controls(reading),
-                    if (state == GuardJournal.absent &&
-                        widget.client.canChangeGuard &&
-                        widget.client.canPlanGuard)
-                      const Text(
-                        'Перед подтверждением служба определит IP сервера через текущую сеть.',
-                      ),
-                    if (_notice != null)
-                      Semantics(liveRegion: true, child: Text(_notice!)),
-                    const SizedBox(height: 12),
-                  ],
-                  const Text(
-                    'Блокировка трафика не проверялась. Совпадение правил '
-                    'с журналом не подтверждает защиту сети.',
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'После перезагрузки Linux фильтр Velum нужно включить '
-                    'вручную. Запуск VPN сам по себе его не включает.',
-                  ),
-                  const SizedBox(height: 16),
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      changed
-                          ? 'Подключение изменилось. Обновите данные.'
-                          : loading
-                          ? 'Читаем журнал…'
-                          : _filter == GuardFilter.journalChanged
-                          ? 'Состояние журнала изменилось. Обновите данные.'
-                          : _description(reading),
-                      style: Theme.of(context).textTheme.titleSmall,
+          return PopScope(
+            canPop: !_working,
+            child: AlertDialog(
+              scrollable: true,
+              title: const Text('Kill Switch'),
+              content: SizedBox(
+                width: 410,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (!changed &&
+                        !loading &&
+                        _filter != GuardFilter.journalChanged) ...[
+                      if (_working)
+                        const Text('Проверяем параметры Kill Switch…')
+                      else
+                        _controls(reading),
+                      if (state == GuardJournal.absent &&
+                          widget.client.canChangeGuard &&
+                          widget.client.canPlanGuard)
+                        const Text(
+                          'Перед подтверждением служба определит IP сервера через текущую сеть.',
+                        ),
+                      if (_notice != null)
+                        Semantics(liveRegion: true, child: Text(_notice!)),
+                      const SizedBox(height: 12),
+                    ],
+                    const Text(
+                      'Блокировка трафика не проверялась. Совпадение правил '
+                      'с журналом не подтверждает защиту сети.',
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  if (canVerify) ...[
-                    TextButton(
-                      onPressed: _checking || _working
-                          ? null
-                          : () {
-                              if (journal == _journal) _verify(state);
-                            },
-                      child: const Text('Сверить фильтр'),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'После перезагрузки Linux фильтр Velum нужно включить '
+                      'вручную. Запуск VPN сам по себе его не включает.',
                     ),
+                    const SizedBox(height: 16),
                     Semantics(
                       liveRegion: true,
-                      child: Text(_filterDescription()),
+                      child: Text(
+                        changed
+                            ? 'Подключение изменилось. Обновите данные.'
+                            : loading
+                            ? 'Читаем журнал…'
+                            : _filter == GuardFilter.journalChanged
+                            ? 'Состояние журнала изменилось. Обновите данные.'
+                            : _description(reading),
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
                     ),
+                    const SizedBox(height: 16),
+                    if (canVerify) ...[
+                      TextButton(
+                        onPressed: _checking || _working
+                            ? null
+                            : () {
+                                if (journal == _journal) _verify(reading);
+                              },
+                        child: const Text('Сверить фильтр'),
+                      ),
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(_filterDescription()),
+                      ),
+                    ],
+                    if ((!canVerify && !loading) ||
+                        _filter == GuardFilter.mismatch ||
+                        _filter == GuardFilter.unavailable ||
+                        _filter == GuardFilter.unconfirmed)
+                      const Text(
+                        'Попросите администратора проверить правила nftables в локальной консоли командой velum_guard.py status.',
+                      ),
+                    if (!loading &&
+                        (reading.managed || state == GuardJournal.unconfirmed))
+                      const SelectableText(_rescue),
                   ],
-                  if ((!canVerify && !loading) ||
-                      _filter == GuardFilter.mismatch ||
-                      _filter == GuardFilter.unavailable ||
-                      _filter == GuardFilter.unconfirmed)
-                    const Text(
-                      'Попросите администратора проверить правила nftables в локальной консоли командой velum_guard.py status.',
-                    ),
-                  if (!loading &&
-                      (reading.managed || state == GuardJournal.unconfirmed))
-                    const SelectableText(_rescue),
-                ],
+                ),
               ),
+              actions: [
+                TextButton(
+                  onPressed: loading || _working
+                      ? null
+                      : () {
+                          if (journal == _journal) {
+                            setState(_load);
+                          }
+                        },
+                  child: const Text('Обновить'),
+                ),
+                TextButton(
+                  onPressed: _working ? null : () => Navigator.pop(context),
+                  child: const Text('Закрыть'),
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: loading || _working
-                    ? null
-                    : () {
-                        if (journal == _journal) {
-                          setState(_load);
-                        }
-                      },
-                child: const Text('Обновить'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Закрыть'),
-              ),
-            ],
           );
         },
       );

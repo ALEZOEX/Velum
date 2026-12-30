@@ -10,6 +10,11 @@ enum LinuxInstallMode { polkit, terminal, unsafe }
 
 enum GuardAction { enable, disable, recover }
 
+bool validGuardGeneration(Object? value) =>
+    value is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(value);
+
+typedef GuardReceipt = ({String? generation});
+
 /// Only checked, non-secret fields may cross the Polkit boundary.
 final class LinuxGuardPlan {
   const LinuxGuardPlan._(
@@ -163,15 +168,19 @@ class LinuxServiceController {
 
   static const guardScript = '$installedDirectory/velum_guard.py';
 
-  Future<bool> changeGuard(
+  Future<GuardReceipt?> changeGuard(
     GuardAction action, {
     required LinuxGuardPlan? plan,
+    required String? generation,
     required bool Function() current,
   }) async {
-    if ((action == GuardAction.enable) != (plan != null)) return false;
+    if ((action == GuardAction.enable) != (plan != null)) return null;
+    if (action == GuardAction.disable && !validGuardGeneration(generation)) {
+      return null;
+    }
     await _checkTrustedFile(guardScript);
     await _checkTrustedFile('/usr/bin/pkexec');
-    if (!current()) return false;
+    if (!current()) return null;
     final result = await _runner('/usr/bin/pkexec', [
       guardScript,
       action.name,
@@ -188,15 +197,20 @@ class LinuxServiceController {
         '--port',
         '${plan.port}',
       ],
-      if (action == GuardAction.disable) '--confirm-unlock',
+      if (action == GuardAction.disable) ...[
+        '--confirm-unlock',
+        '--generation',
+        generation!,
+      ],
     ]);
-    if (result.exitCode != 0) return false;
+    if (result.exitCode != 0) return null;
     final data = jsonDecode(result.stdout as String);
-    if (data is! Map<String, dynamic>) return false;
-    return switch (action) {
+    if (data is! Map<String, dynamic>) return null;
+    final accepted = switch (action) {
       GuardAction.enable =>
         data['state'] == 'locked' &&
             data['managed'] == true &&
+            validGuardGeneration(data['generation']) &&
             data['interface'] == plan!.interface &&
             data['endpoint'] == plan.endpoint &&
             data['protocol'] == plan.protocol &&
@@ -205,6 +219,12 @@ class LinuxServiceController {
       GuardAction.recover =>
         data['state'] == 'locked' || data['state'] == 'disabled',
     };
+    if (!accepted) return null;
+    return (
+      generation: action == GuardAction.enable
+          ? data['generation'] as String
+          : null,
+    );
   }
 
   Future<ProcessResult> control(String action) async {
