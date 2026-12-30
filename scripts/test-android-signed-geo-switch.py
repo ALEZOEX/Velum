@@ -60,12 +60,17 @@ def prepare(new):
 
 
 def switch(source, target, *, cancel=False):
+    print('STEP open live routing editor', flush=True)
     editor()
+    print('STEP select current profile row', flush=True)
     tap(CATALOG['control'](source, 'Выбор профиля · 3'))
+    print('STEP select target profile', flush=True)
     tap(ui(target, 'Выбор профиля', source, unique=True))
+    print('STEP cancel switch' if cancel else 'STEP confirm switch', flush=True)
     title = f'Переключить на «{target}»?'
     button = ui('Переподключиться', title, 'Отмена', unique=True)
     tap(ui('Отмена', title, unique=True) if cancel else button)
+    print('STEP verify selected profile', flush=True)
     CATALOG['control'](source if cancel else target, 'Выбор профиля · 3')
     shell('input keyevent BACK')
     tap(ui('VPN', 'Профили маршрутизации', unique=True))
@@ -119,6 +124,7 @@ def session(snapshot, markers, accepted, start, target):
     UPGRADE['launch'](VPN['NAME'])
     tap(ui('Подключить VPN', VPN['NAME'], unique=True))
     LAB['active'](VPN['NAME'])
+    failure = None
     try:
         identity, _ = ROUTES['connection']()
         check(snapshot, markers, accepted, identity, start)
@@ -131,11 +137,22 @@ def session(snapshot, markers, accepted, start, target):
         if target == LOCAL:
             switch(LOCAL, GEO, cancel=True)
             check(snapshot, markers, accepted, identity, LOCAL, cancelled=True)
+    except Exception as error:
+        failure = error
+        raise
     finally:
-        tap(ui('Отключить VPN', VPN['NAME'], unique=True))
-        ui('VPN выключен', 'Подключить VPN')
-        LAB['expect_tunnels'](0)
-        UPGRADE['guard'](installed=True)
+        try:
+            tap(ui('Отключить VPN', VPN['NAME'], unique=True))
+            ui('VPN выключен', 'Подключить VPN')
+            LAB['expect_tunnels'](0)
+            UPGRADE['guard'](installed=True)
+        except Exception as cleanup:
+            if failure is None:
+                raise
+            # The editor may still obscure Home. Report the first failing
+            # assertion and always discard this guest after a cleanup error.
+            print('FAIL VPN cleanup also failed', type(cleanup).__name__, flush=True)
+            raise failure from cleanup
 
 
 def run(args):
