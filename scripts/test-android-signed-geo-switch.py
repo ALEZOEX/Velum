@@ -7,6 +7,9 @@ test-android-signed-geo-revision.py. No forwarding. Discard the AVD on exit.
 
 python3 -IB scripts/test-android-signed-geo-switch.py --disposable
 --previous alpha5.apk --apk candidate.apk --preview 8 --ndk "$NDK" --snapshots DIR
+
+For consecutive published previews use --previous preview10.apk
+--apk preview11.apk --preview 11 --official to check the pinned signer on both.
 """
 from contextlib import ExitStack
 import json
@@ -162,9 +165,7 @@ def run(args):
 
 
 if __name__ == '__main__':
-    parser = SIGNED['SIGNED']['signed_parser'](__doc__)
-    for option in ('--ndk', '--snapshots'):
-        parser.add_argument(option, type=Path, required=True)
+    parser = REV['snapshot_parser'](__doc__)
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], REV['PRESET']['LAB']['Failure'],

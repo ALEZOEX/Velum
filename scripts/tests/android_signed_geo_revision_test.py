@@ -76,6 +76,20 @@ class SignedRevisionTests(unittest.TestCase):
         self.hits[protocol, address, port] += 1
         return b'DATA\n' + payload
 
+    def test_published_pair_keeps_certificate_checks_enabled(self):
+        parser = lab.snapshot_parser('Velum')
+        paths = ['--disposable', '--previous', 'old.apk', '--apk', 'new.apk',
+                 '--snapshots', 'snapshots', '--ndk', 'ndk']
+        args = parser.parse_args([*paths, '--preview', '11', '--official'])
+        self.assertTrue(args.official)
+        self.assertEqual(args.preview, 11)
+        self.assertEqual(args.previous, Path('old.apk'))
+        self.assertEqual(args.apk, Path('new.apk'))
+        self.assertEqual(args.snapshots, Path('snapshots'))
+        local = parser.parse_args([*paths, '--preview', '8'])
+        self.assertFalse(local.official)
+        self.assertEqual(local.preview, 8)
+
     def test_signed_flow_checks_damage_cancel_activation_and_rollback(self):
         lab.run(self.args)
         e = self.e

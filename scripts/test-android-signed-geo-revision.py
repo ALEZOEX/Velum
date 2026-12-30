@@ -10,6 +10,9 @@ Discard the AVD and namespaces on exit. Only the signed candidate is installed.
 python3 -IB scripts/test-android-signed-geo-revision.py --disposable
 --previous alpha5.apk --apk candidate.apk --preview 8 --ndk "$NDK"
 --snapshots DIR (containing both REVISION/geo/geoip/ru.json files).
+
+For consecutive published previews use --previous preview10.apk
+--apk preview11.apk --preview 11 --official to check the pinned signer on both.
 """
 from contextlib import ExitStack, contextmanager
 import hashlib
@@ -203,10 +206,15 @@ def run(args):
     print(f'PASS signed versionCode={code} GeoIP RU offline opt-in and rollback, disconnected', flush=True)
 
 
-if __name__ == '__main__':
-    parser = SIGNED['SIGNED']['signed_parser'](__doc__)
+def snapshot_parser(description):
+    parser = SIGNED['SIGNED']['signed_parser'](description, allow_official=True)
     for option in ('--ndk', '--snapshots'):
         parser.add_argument(option, type=Path, required=True)
+    return parser
+
+
+if __name__ == '__main__':
+    parser = snapshot_parser(__doc__)
     try:
         run(parser.parse_args())
     except (LAB['Failure'], SIGNED['LAB']['Failure'], PRESET['LAB']['Failure'], ROUTES['LAB']['Failure'],
