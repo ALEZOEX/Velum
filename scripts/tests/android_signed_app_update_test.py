@@ -128,7 +128,7 @@ class AppUpdateTests(unittest.TestCase):
             self.assertIn('"version": "0.1.0-alpha.6-preview.12"', write.args[0])
 
     def test_invalid_registration_or_skipped_preview_fails_before_lab(self):
-        for source, target in [(4, 5), (5, 7), (11, 9999), (9999, 0), (10, 10), (11, 10)]:
+        for source, target in [(4, 5), (5, 7), (10, 11), (11, 9999), (9999, 0), (10, 10), (11, 10)]:
             self.args.from_preview, self.args.to_preview = source, target
             with self.subTest(source=source, target=target), self.assertRaises(Failure):
                 lab.run(self.args)

@@ -4,6 +4,9 @@
 python3 -IB scripts/test-android-signed-app-update.py --disposable --previous
 preview5-with-updater.apk --apk private-alpha6.apk
 
+For a registered adjacent pair add --from-preview N --to-preview N+1.
+Only preview.11 and later can install a subsequent preview in-app.
+
 For a newer updater, add --from-preview 11 to test a private alpha.6.
 Add --to-preview 12 instead of targeting alpha.6 once that adjacent preview
 is registered. Both paths use local signed files only.
@@ -41,6 +44,7 @@ def verified_pair(previous, current, source, target):
     require(source in CANDIDATES and source >= 5, 'Expected preview.5 or later with updater')
     require(target in CANDIDATES and target in (0, source + 1),
             'Expected alpha.6 or the next registered preview')
+    require(target == 0 or source >= 11, 'In-app preview updates require preview.11 or later')
     old_name, old_code = CANDIDATES[source]
     new_name, new_code = CANDIDATES[target]
     require(old_code < new_code, 'Expected an increasing version code')
