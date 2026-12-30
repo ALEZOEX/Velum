@@ -6,6 +6,7 @@ Scope Lab APK of test-android-signed-app-scope.py. Discard guest and capture
 on every exit. The two offline subscriptions share one loopback-only SOCKS5
 server. Their suggested rules require explicit in-app approval.
 """
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -106,19 +107,35 @@ def choose(current, target):
     ui(target, 'Подключить VPN', unique=True)
 
 
-def open_review(name):
+def open_review(name, *, home_routes=False):
+    if home_routes:
+        tap(ui('Маршруты', name, 'Подключить VPN', unique=True))
+        tap(reveal(RULES))
+        ui('Закрыть', RULES, {GAME: 'games', CONTROL: 'control'}[name], unique=True)
+        return
     tap(ui('Настройки', name, 'Подключить VPN', unique=True))
     tap(reveal(RULES))
     ui('Закрыть', RULES, unique=True)
 
 
-def approve(name):
-    open_review(name)
+def return_home(home_routes):
+    if home_routes:
+        SUB['control'](RULES)
+        shell('input keyevent BACK')
+    else:
+        tap(ui('VPN', 'Настройки', unique=True))
+
+
+def approve(name, *, home_routes=False):
+    open_review(name, home_routes=home_routes)
     action = reveal('Принять правила')
     require(action.get('enabled') == 'true', 'Fixture proposal unavailable')
     tap(action)
     SUB['control'](RULES, 'Сохранены правила подписки')
-    tap(ui('VPN', unique=True))
+    if home_routes:
+        return_home(True)
+    else:
+        tap(ui('VPN', unique=True))
     ui('Подключить VPN', name)
 
 
@@ -130,15 +147,15 @@ def check_summary(mode):
     return row
 
 
-def picker(mode):
-    open_review(GAME)
+def picker(mode, *, home_routes=False):
+    open_review(GAME, home_routes=home_routes)
     tap(check_summary(mode))
     ui('Приложения подписки')
     SCOPE['control'](mode)
 
 
-def save(previous, mode, uid):
-    picker(previous)
+def save(previous, mode, uid, *, home_routes=False):
+    picker(previous, home_routes=home_routes)
     tap(SCOPE['control'](previous))
     tap(SCOPE['control'](mode))
     if mode != INHERIT:
@@ -150,14 +167,14 @@ def save(previous, mode, uid):
     tap(ui('Согласен, применить', f'Применить режим «{mode}»?', unique=True))
     SUB['control'](RULES, 'Сохранены правила подписки')
     MODES['restart'](uid)
-    picker(mode)
+    picker(mode, home_routes=home_routes)
     if mode != INHERIT:
         require(SCOPE['find_probe']().get('checked') == 'true', 'Package lost after restart')
         SCOPE['control']('Выбрано 1 из 128')
     shell('input keyevent BACK')
     # Leaving the picker without saving keeps the review dialog open.
     tap(ui('Закрыть', unique=True))
-    tap(ui('VPN', 'Настройки', unique=True))
+    return_home(home_routes)
     ui(GAME, 'Подключить VPN')
 
 
@@ -179,7 +196,7 @@ def verify_inherited(server, stream, uid, name):
             'Unexpected traffic after inherited mode disconnect')
 
 
-def verify_control(server, stream, uid):
+def verify_control(server, stream, uid, *, home_routes=False):
     choose(GAME, CONTROL)
     # The shared restart helper always expects GAME. Check the home screen
     # and the selected subscription's review before opening any server list.
@@ -189,11 +206,11 @@ def verify_control(server, stream, uid):
     shell(MODES['START'], timeout=45)
     ui(CONTROL, 'Подключить VPN', unique=True, timeout=90)
     APP['check_guest'](uid)
-    open_review(CONTROL)
+    open_review(CONTROL, home_routes=home_routes)
     ui('control', 'Выбрана одобренная вами версия', RULES, unique=True)
     check_summary(INHERIT)
     tap(ui('Закрыть', unique=True))
-    tap(ui('VPN', 'Настройки', unique=True))
+    return_home(home_routes)
     ui(CONTROL, 'Подключить VPN', unique=True)
     verify_inherited(server, stream, uid, CONTROL)
     choose(CONTROL, GAME)
@@ -201,28 +218,30 @@ def verify_control(server, stream, uid):
     print('PASS second subscription still tunnels the same UID over IPv4+IPv6', flush=True)
 
 
-def exercise(server, stream, uid, strict, *, transfer=False):
+def exercise(server, stream, uid, strict, *, transfer=False, home_routes=False):
+    change = partial(save, home_routes=home_routes)
+
     def session(phase, expected_uid):
         if phase == 'initial':
             return APP['session'](phase, expected_uid)
         if phase == 'excluded':
-            save(INHERIT, DIRECT, expected_uid)
+            change(INHERIT, DIRECT, expected_uid)
         else:
-            save(DIRECT, INHERIT, expected_uid)
+            change(DIRECT, INHERIT, expected_uid)
         return MODES['connected'](expected_uid)
 
     SCOPE['exercise'](server, stream, uid, session=session, require_ipv6_direct=strict)
-    save(INHERIT, DIRECT, uid)
-    verify_control(server, stream, uid)
+    change(INHERIT, DIRECT, uid)
+    verify_control(server, stream, uid, home_routes=home_routes)
     if transfer:
         MODES['verify_delivery'](server, stream, uid, app_direct=True)
     offset = len(server.hits)
-    save(DIRECT, ONLY, uid)
+    change(DIRECT, ONLY, uid)
     MODES['only_selected'](server, stream, uid, strict)
     if transfer:
         require(server.hits[offset:] == SCOPE['BOTH'] * 2, 'Late SOCKS traffic before delivery')
         MODES['verify_delivery'](server, stream, uid, app_direct=False)
-    save(ONLY, INHERIT, uid)
+    change(ONLY, INHERIT, uid)
     expected = SCOPE['BOTH'] * (4 if transfer else 2) + [vpn.IPV4, *SCOPE['BOTH'], vpn.IPV6]
     verify_inherited(server, stream, uid, GAME)
     require(not SCOPE['boundary'](stream), 'Late direct traffic during cleanup')
@@ -238,19 +257,22 @@ def run(args):
         SIGNED_VPN.UPGRADE['install'](apk, code, replace=False)
         shell('am start -W -n app.velum/.MainActivity', timeout=45)
         restore_fixture()
-        approve(GAME)
+        approve(GAME, home_routes=args.home_routes)
         choose(GAME, CONTROL)
-        approve(CONTROL)
+        approve(CONTROL, home_routes=args.home_routes)
         choose(CONTROL, GAME)
         SIGNED_VPN.UPGRADE['guard'](installed=True)
         uid = APP['install_probe'](probe)
         APP['check_guest'](uid)
-        exercise(server, stream, uid, args.require_ipv6_direct, transfer=args.direct_transfer)
+        exercise(server, stream, uid, args.require_ipv6_direct, transfer=args.direct_transfer,
+                 home_routes=args.home_routes)
     print(f'PASS signed versionCode={code} subscription app modes, disconnected', flush=True)
 
 
 if __name__ == '__main__':
     parser = MODES['app_parser'](__doc__)
+    parser.add_argument('--home-routes', action='store_true',
+                        help='Open subscription rules via the Android Home Маршруты button')
     signal.signal(signal.SIGTERM, vpn.interrupt)
     try:
         run(parser.parse_args())
