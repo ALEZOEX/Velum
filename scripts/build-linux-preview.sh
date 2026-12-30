@@ -3,7 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../app"
 base=0.1.0-alpha.6
-number=4
+# Keep quick-start links pinned to the last public, multi-distro bundle.
+# Local and CI candidates may advance independently before publication.
+published=3
+number=5
+if ((number < published)); then
+  echo 'Linux candidate predates the public preview.' >&2
+  exit 1
+fi
 version=$(sed -nE 's/^version: ([^+ ]+)\+[1-9][0-9]*$/\1/p' pubspec.yaml)
 if [[ "$version" != "$base" ]]; then
   echo 'Register a new Linux preview for this app version.' >&2
