@@ -164,6 +164,30 @@ class SwitchTests(unittest.TestCase):
             (('vpn', 'tun0'), (2, 2)), (('other', 'tun0'), (3, 3))]
         self.fail_with('', 'VPN network')
 
+    def test_cleanup_on_another_screen_does_not_hide_switch_failure(self):
+        def blocked(text, *args, **kwargs):
+            if text == 'Переподключиться':
+                raise Failure('profile confirmation missing')
+            if text == 'Отключить VPN':
+                raise Failure('home not visible')
+            return text
+
+        self.e.ui.side_effect = blocked
+        with self.assertRaisesRegex(Failure, 'profile confirmation missing'):
+            lab.run(self.args)
+        self.assertIn(call('Отключить VPN', 'VelumLab', unique=True),
+                      self.e.ui.call_args_list)
+
+    def test_disconnect_failure_still_fails_successful_switch(self):
+        def blocked(text, *args, **kwargs):
+            if text == 'Отключить VPN':
+                raise Failure('cannot disconnect')
+            return text
+
+        self.e.ui.side_effect = blocked
+        with self.assertRaisesRegex(Failure, 'cannot disconnect'):
+            lab.run(self.args)
+
     def test_untrusted_candidate_stops_before_sinks_or_install(self):
         self.e.candidate.side_effect = Failure('signature')
         with self.assertRaisesRegex(Failure, 'signature'):

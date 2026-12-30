@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +35,9 @@ void main() {
       client.profiles.add(server);
       client.settings['routeProfiles'] = [candidate.toJson()];
       await client.refresh();
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -42,7 +46,15 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text(defaultRouteProfile));
+      // A screen reader or UI driver taps the profile's reported centre.
+      // It must land on the picker even while the mode switch is disabled.
+      final name = find.text(defaultRouteProfile);
+      final tile = find.ancestor(of: name, matching: find.byType(ListTile));
+      final node = tester.getSemantics(name);
+      expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+      expect(node.label.split('\n'), contains('Выбор профиля · 2'));
+      expect(node.rect.size, tester.getSize(tile));
+      await tester.tapAt(tester.getCenter(tile));
       await tester.pumpAndSettle();
       await tester.tap(find.text(candidate.name));
       await tester.pumpAndSettle();
