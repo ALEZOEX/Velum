@@ -22,8 +22,8 @@ CANDIDATES = {
     9: ('0.1.0-alpha.6-preview.9', 19008),
     10: ('0.1.0-alpha.6-preview.10', 19009),
     11: ('0.1.0-alpha.6-preview.11', 19010),
-    # Code 19011 was used for the private PackageInstaller test only.
-    12: ('0.1.0-alpha.6-preview.12', 19012),
+    # 19011 and 19012 were used by private upgrade and routing candidates.
+    12: ('0.1.0-alpha.6-preview.12', 19013),
 }
 
 
