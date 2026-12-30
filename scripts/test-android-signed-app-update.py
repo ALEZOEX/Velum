@@ -7,6 +7,7 @@ preview5-with-updater.apk --apk private-alpha6.apk
 For a registered adjacent pair add --from-preview N --to-preview N+1.
 Only preview.11 and later can install a subsequent preview in-app.
 Use --from-preview 12 --to-preview 13 for preview.12 -> official beta.1.
+Use --from-preview 13 --to-preview 14 for beta.1 -> official beta.2.
 
 For a newer updater, add --from-preview 11 to test a private alpha.6.
 Add --to-preview 12 instead of targeting alpha.6 once that adjacent preview
@@ -43,7 +44,7 @@ INSTALLER = 'com.android.packageinstaller'
 
 
 def verified_pair(previous, current, source, target):
-    require(source in CANDIDATES and 5 <= source < SIGNED['PREVIEWS']['BETA_SLOT'],
+    require(source in CANDIDATES and source >= 5,
             'Expected preview.5 or later with updater')
     require(target in CANDIDATES and target in (0, source + 1),
             'Expected alpha.6 or the next registered build')
@@ -210,7 +211,7 @@ if __name__ == '__main__':
     parser.add_argument('--from-preview', type=int, default=5,
                         help='Installed preview with updater (default 5)')
     parser.add_argument('--to-preview', type=int, default=0,
-                        help='Next registration (13 for beta.1, default 0 for alpha.6)')
+                        help='Next registration (13 for beta.1, 14 for beta.2, default 0 for alpha.6)')
     try:
         run(parser.parse_args())
     except (LAB['Failure'], PREP['LAB']['Failure'], PREP['PEER']['Failure']) as error:

@@ -152,6 +152,18 @@ class PackageInstallerTests(unittest.TestCase):
         self.assertTrue(all(c.kwargs['check_count'] for c in e.choose.call_args_list))
         self.assertIn(f'rm -f /sdcard/Download/{name}', e.shell.call_args.args[0])
 
+    def test_beta1_to_beta2_cancel_restart_retry(self):
+        self.set_pair(14)
+        self.args.official = True
+        signer = lab.SIGNED['VELUM_SIGNER']
+        self.e.release.side_effect = [(29000, signer), (34000, signer)]
+        lab.run(self.args)
+        self.e.install.assert_called_once_with(self.old, 29000, replace=False)
+        self.assertEqual(self.e.release.call_args_list, [
+            call(self.old, '0.1.0-beta.1'), call(self.new, '0.1.0-beta.2')])
+        self.assertEqual([c.args[1] for c in self.e.confirm.call_args_list], ['Cancel', 'Update'])
+        self.assertEqual(self.version, 34000)
+
     def test_preview_7_to_8_settings_for_files(self):
         self.set_pair(8)
         self.e.ui.return_value = {'text': 'Settings'}

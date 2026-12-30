@@ -86,9 +86,10 @@ def verify(args):
     old, old_name, signer = release(tools, previous)
     new, name, next_signer = release(tools, candidate)
     require(next_signer == signer, 'Signing certificate mismatch')
-    beta = args.preview == PREVIEWS['BETA_SLOT']
-    label = 'beta.1' if beta else f'preview.{args.preview}'
-    expected = PREVIEWS['CANDIDATES'][args.preview][0] if beta else f'0.1.0-alpha.6-{label}'
+    beta = args.preview in PREVIEWS['BETA_SLOTS']
+    expected = (PREVIEWS['CANDIDATES'][args.preview][0] if beta
+                else f'0.1.0-alpha.6-preview.{args.preview}')
+    label = expected.split('-')[-1]
     require(0 < args.preview and name == expected.encode()
             and old < new == args.code, 'Unexpected preview or version codes')
     if args.official or beta:
@@ -122,7 +123,8 @@ def main():
     parser.add_argument('--previous', type=Path, required=True, help='trusted previous signed ARM64 APK')
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--sha256', required=True, help='trusted candidate APK SHA-256')
-    parser.add_argument('--preview', type=int, required=True, help='alpha.6 preview number or 13 for official beta.1')
+    parser.add_argument('--preview', type=int, required=True,
+                        help='alpha.6 preview number or 13 for beta.1, 14 for beta.2')
     parser.add_argument('--code', type=int, required=True, help='expected ARM64 versionCode')
     parser.add_argument('--official', action='store_true',
                         help='require adjacent registered ARM64 builds and the published Velum certificate')

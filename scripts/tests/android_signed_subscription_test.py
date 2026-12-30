@@ -80,6 +80,26 @@ class SignedSubscriptionTests(unittest.TestCase):
             with self.assertRaisesRegex(Failure, 'Unexpected Velum signing certificate'):
                 check(args.previous, args.apk, args.preview, **kwargs)
 
+    def test_beta2_pins_signer_and_requires_beta1_for_adjacent_updates(self):
+        args = signed.signed_parser('test').parse_args([
+            '--disposable', '--previous', str(self.args.previous), '--apk', str(self.args.apk),
+            '--preview', '14'])
+        beta1 = self.new.replace(b'alpha.6', b'beta.1').replace(b'24000', b'29000')
+        beta2 = self.new.replace(b'alpha.6', b'beta.2').replace(b'24000', b'34000')
+        official = CERT.replace(b'ab' * 32, signed.VELUM_SIGNER)
+        for old, code in [(self.old, 14000), (beta1, 29000)]:
+            check = signed.verify_pair if code == 14000 else signed.verify_adjacent
+            kwargs = {} if code == 14000 else {'official': False}
+            self.tools.side_effect = [old, official, beta2, official]
+            self.assertEqual(check(args.previous, args.apk, args.preview, **kwargs), (code, 34000))
+            self.tools.side_effect = [old, CERT, beta2, CERT]
+            with self.assertRaisesRegex(Failure, 'Unexpected Velum signing certificate'):
+                check(args.previous, args.apk, args.preview, **kwargs)
+        preview12 = self.new.replace(b'alpha.6', b'alpha.6-preview.12').replace(b'24000', b'19013')
+        self.tools.side_effect = [preview12, official, beta2, official]
+        with self.assertRaises(Failure):
+            signed.verify_adjacent(args.previous, args.apk, args.preview, official=True)
+
     def test_rejects_invalid_preview_options(self):
         parser = signed.signed_parser('test')
         base = ['--disposable', '--previous', 'old.apk', '--apk', 'new.apk']

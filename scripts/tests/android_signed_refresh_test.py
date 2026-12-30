@@ -124,10 +124,10 @@ class SignedRefreshTests(unittest.TestCase):
         e.control.assert_called_with('Extra5', 'SNI · extra5.invalid', 'В избранном')
 
     def test_migration_only_seeds_the_old_release(self):
-        self.check_migration(8, SEVENTH, EIGHTH, 19006)
+        self.check_migration(8, SEVENTH, EIGHTH, 19006, 19007)
 
     def test_migration_from_eight_to_nine(self):
-        self.check_migration(9, EIGHTH, NINTH, 19007)
+        self.check_migration(9, EIGHTH, NINTH, 19007, 19008)
 
     def test_official_pair_does_not_accept_two_identically_resigned_apks(self):
         self.args.official = True
@@ -142,11 +142,17 @@ class SignedRefreshTests(unittest.TestCase):
         self.assertEqual(self.events.install.call_args_list, [
             call(self.args.previous, 19007, replace=False), call(self.args.apk, 19008, replace=True)])
 
-    def check_migration(self, target, previous, current, code):
+    def test_official_migration_beta1_to_beta2(self):
+        previous = OLD.replace(b'19000', b'29000').replace(b'alpha.6-preview.1', b'beta.1')
+        current = OLD.replace(b'19000', b'34000').replace(b'alpha.6-preview.1', b'beta.2')
+        self.check_migration(14, previous, current, 29000, 34000, official=True)
+
+    def check_migration(self, target, previous, current, code, next_code, *, official=False):
         args = lab.refresh_parser().parse_args([
             '--disposable', '--previous', str(self.args.previous), '--apk', str(self.args.apk),
-            '--preview', str(target), '--migration'])
-        self.tools.side_effect = [previous, CERT, current, CERT]
+            '--preview', str(target), '--migration'] + (['--official'] if official else []))
+        cert = CERT.replace(b'ab' * 32, lab.VELUM_SIGNER) if official else CERT
+        self.tools.side_effect = [previous, cert, current, cert]
         e = self.events
         self.enterContext(patch.dict(lab.SIGNED, control=e.control))
         self.enterContext(patch.dict(lab.MANAGEMENT, screen=e.screen))
@@ -154,7 +160,7 @@ class SignedRefreshTests(unittest.TestCase):
         self.enterContext(patch.dict(lab.PROBE['GEO'], exercise_selection=e.exercise))
         lab.run(args)
         self.assertEqual(e.install.call_args_list, [
-            call.install(args.previous, code, replace=False), call.install(args.apk, code + 1, replace=True)])
+            call.install(args.previous, code, replace=False), call.install(args.apk, next_code, replace=True)])
         self.assertEqual(e.import_file.call_count, 2)
         groups, extra = [json.loads(c.kwargs['data']) for c in e.import_file.call_args_list]
         self.assertEqual(sum(len(row['outbounds']) for row in groups), 188)
@@ -174,7 +180,7 @@ class SignedRefreshTests(unittest.TestCase):
                          call.control('Extra5', 'SNI · extra5.invalid', 'В избранном'),
                          call.editor(1, home=lab.LAST), call.profile(e.profile.call_args.args[0]),
                          call.editor(2, home=lab.LAST),
-                         call.install(args.apk, code + 1, replace=True), call.launch(lab.LAST),
+                         call.install(args.apk, next_code, replace=True), call.launch(lab.LAST),
                          call.ui('Избранное', lab.LAST, unique=True), call.control('Extra5'),
                          call.ui('Профилей 1 из 193'), call.editor(2, home=lab.LAST),
                          call.exercise('MigrationLab', 2, home=lab.LAST)]:
