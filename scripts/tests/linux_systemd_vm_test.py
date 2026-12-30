@@ -1023,7 +1023,7 @@ class ResolvedWireTest(unittest.TestCase):
         return struct.pack('=IH', len(payload) + 20, kind) + bytes(14) + payload
 
     def test_tcp_trace_requires_this_guard_network_packet_and_drop(self):
-        matcher = resolved['matches_tcp_drop']
+        matcher = resolved['matches_probe_drop']
         ip = bytes.fromhex('450000280000400040060000c6120001c6120002')
         syn = struct.pack('!HH', 30102, 53) + bytes(8) + b'\x50\x02' + bytes(6)
         fields = {1: b'velum_guard\0', 2: b'output\0', 4: struct.pack('!I', 1), 6: b'abcd', 8: ip, 9: syn,
@@ -1032,7 +1032,7 @@ class ResolvedWireTest(unittest.TestCase):
         packet = self.trace_packet
 
         def check(data, pending=None):
-            return matcher(data, 14, '198.18.0.2', 30102, 53, set() if pending is None else pending)
+            return matcher(data, 14, '198.18.0.2', 'tcp', 30102, 53, set() if pending is None else pending)
 
         data = packet(fields.items())
         self.assertTrue(check(data))
@@ -1065,8 +1065,44 @@ class ResolvedWireTest(unittest.TestCase):
             with self.subTest(field=key):
                 self.assertFalse(check(packet({**fields, key: bad}.items())))
 
+    def test_udp_probe_requires_its_own_drop_from_the_selected_chain(self):
+        observe = resolved['observe_probe']
+        table = 'velum_dns_' + 'a2' * 16
+        ipv4 = bytes.fromhex('4500002b0000400040110000c6120001c6120002')
+        ipv6 = bytes.fromhex('6000000000171140') + bytes(16) + bytes.fromhex('fd000018' + '00' * 11 + '02')
+        for index, ip, sport, dport in [(0, ipv4, 30100, 53), (5, ipv6, 30105, 853)]:
+            udp = struct.pack('!HHHH', sport, dport, 23, 0)
+            fields = {1: b'velum_guard\0', 2: b'output\0', 4: struct.pack('!I', 1), 6: b'abcd',
+                      8: ip, 9: udp, 12: struct.pack('!I', 14), 16: bytes(4)}
+            rule = {k: v for k, v in fields.items() if k != 16}
+            rule[4] = struct.pack('!I', 3)
+            policy = {k: v for k, v in fields.items() if k not in (8, 9, 12)}
+            session = {**rule, 1: table.encode() + b'\0', 2: b'out\0', 5: struct.pack('=HH', 8, 1) + bytes(4)}
+
+            def drops(*messages, name=None):
+                with (patch('socket.socket') as create, patch('socket.if_nametoindex', return_value=14),
+                      patch.dict(observe.__globals__, probe_result=lambda *args: errno.EPERM)):
+                    events = create.return_value.__enter__.return_value
+                    events.recvmsg.side_effect = [(self.trace_packet(m.items()), [], 0, (0, 0))
+                                                  for m in messages] + [BlockingIOError()]
+                    return observe('f2uplink', 992, index, name)[1]
+
+            self.assertEqual(drops(fields), 1)
+            self.assertEqual(drops(rule, policy, policy), 1)
+            self.assertEqual(drops(rule, {**policy, 6: b'xxxx'}), 0)
+            self.assertEqual(drops(session, name=table), 1)
+            self.assertEqual(drops(fields, name=table), 0)
+            self.assertEqual(drops(session), 0)
+            protocol = 9 if index == 0 else 6
+            for key, bad in [(1, b'other\0'), (2, b'out\0'), (8, ip[:-1] + b'\3'),
+                             (8, ip[:protocol] + b'\6' + ip[protocol + 1:]),
+                             (9, b'xx' + udp[2:]), (9, udp[:2] + b'xx' + udp[4:]),
+                             (9, udp[:4] + bytes(4)), (9, udp[:-1]), (12, bytes(4)), (16, bytes(3) + b'\1')]:
+                with self.subTest(index=index, key=key, bad=bad):
+                    self.assertEqual(drops({**fields, key: bad}), 0)
+
     def test_session_trace_requires_exact_rule_drop_and_syn_in_one_message(self):
-        matcher = resolved['matches_tcp_drop']
+        matcher = resolved['matches_probe_drop']
         table = 'velum_dns_' + 'a2' * 16
         verdict = struct.pack('=HH', 8, 1) + bytes(4)
         ipv4 = bytes.fromhex('450000280000400040060000c6120001c6120002')
@@ -1077,7 +1113,7 @@ class ResolvedWireTest(unittest.TestCase):
                       6: b'abcd', 8: ip, 9: syn, 12: struct.pack('!I', 14)}
 
             def check(attrs, name=table):
-                return matcher(self.trace_packet(attrs.items()), 14, host, sport, dport, {b'abcd'}, name)
+                return matcher(self.trace_packet(attrs.items()), 14, host, 'tcp', sport, dport, {b'abcd'}, name)
 
             self.assertTrue(check(fields))
             self.assertFalse(check(fields, None))
@@ -1097,15 +1133,14 @@ class ResolvedWireTest(unittest.TestCase):
 
     def test_each_of_eight_refusals_needs_matching_counters(self):
         probe = resolved['probe_sockets']
-        vm = SimpleNamespace(run=lambda *args: None)
         probes = resolved['PROBES']
 
-        def verify(error, attempts, wire=0, cases=probes, tcp=None, table=None):
+        def verify(error, attempts, wire=0, cases=probes, tcp=None, table=None, udp_drops=None):
             def observed(link, uid, i, session_table):
                 self.assertEqual(session_table, table)
                 if cases[i][1] == 'tcp':
                     return (error, int(error == errno.EPERM)) if tcp is None else (tcp[0], tcp[2])
-                return error, 0
+                return error, int(error == errno.EPERM) if udp_drops is None else udp_drops
 
             def count(i):
                 return tcp[1] if tcp and cases[i][1] == 'tcp' else attempts
@@ -1114,7 +1149,13 @@ class ResolvedWireTest(unittest.TestCase):
                             for i in range(len(cases)) for after in (False, True))
             with patch.dict(probe.__globals__, observe_probe=observed, counts=lambda vm: next(counters),
                             PROBES=cases), redirect_stdout(io.StringIO()):
-                return probe(vm, 'f2uplink', 992, table)
+                vm = Mock()
+                result = probe(vm, 'f2uplink', 992, table)
+                rules = [c.args for c in vm.run.call_args_list if c.args[:3] == ('nft', 'add', 'rule')]
+                self.assertEqual(len(rules), len(cases))
+                for rule in rules:
+                    self.assertEqual(rule[-4:], ('meta', 'nftrace', 'set', '1'))
+                return result
 
         for error, attempts in [(errno.EPERM, 1), (errno.ENETUNREACH, 0)]:
             self.assertEqual(set(verify(error, attempts)), set(probes))
@@ -1125,6 +1166,9 @@ class ResolvedWireTest(unittest.TestCase):
             verify(errno.EPERM, 1, tcp=(errno.ETIMEDOUT, 2, 1), table=table)
         with self.assertRaises(RuntimeError):
             verify(errno.EPERM, 1, wire=1, table=table)
+        for error, attempts, drops in [(errno.EPERM, 1, 0), (errno.EPERM, 1, 2), (errno.ENETUNREACH, 0, 1)]:
+            with self.subTest(error=error, drops=drops), self.assertRaises(AssertionError):
+                verify(error, attempts, udp_drops=drops)
         for tcp in [(errno.ETIMEDOUT, 2, 1), (errno.ETIMEDOUT, 0, 0), (errno.ETIMEDOUT, 1, 0),
                     (errno.EPERM, 1, 0), (0, 2, 2), (errno.ECONNREFUSED, 2, 2)]:
             with self.subTest(tcp=tcp), self.assertRaises(AssertionError):
