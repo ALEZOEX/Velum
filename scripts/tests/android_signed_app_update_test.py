@@ -15,6 +15,7 @@ spec = importlib.util.spec_from_file_location(
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
 Failure = lab.LAB['Failure']
+SIGNER = lab.SIGNED['VELUM_SIGNER']
 APK = b'PK\x03\x04offline-candidate'
 HASH = hashlib.sha256(APK).hexdigest()
 PATH = b'package:/data/app/~~abc==/app.velum-xyz==/base.apk\n'
@@ -31,7 +32,7 @@ class AppUpdateTests(unittest.TestCase):
         self.args.previous.write_bytes(b'old')
         self.args.apk.write_bytes(APK)
         e = self.e = Mock()
-        e.release.side_effect = [(19004, b'key'), (24000, b'key')]
+        e.release.side_effect = [(19004, SIGNER), (24000, SIGNER)]
         self.enterContext(patch.dict(lab.REFRESH['CHECK'], check_apk=e.check))
         self.enterContext(patch.dict(lab.SIGNED, release=e.release, choose=e.choose))
         self.enterContext(patch.dict(lab.PREP, guard=e.guard, local_avd=e.avd,
@@ -113,7 +114,7 @@ class AppUpdateTests(unittest.TestCase):
         self.args.from_preview = 11
         self.args.to_preview = 12
         self.version = 19010
-        self.e.release.side_effect = [(19010, b'key'), (19011, b'key')]
+        self.e.release.side_effect = [(19010, SIGNER), (19011, SIGNER)]
         self.e.confirm.side_effect = lambda _, action: setattr(
             self, 'version', 19011 if action == 'Update' else 19010)
         with patch.dict(lab.CANDIDATES, {12: ('0.1.0-alpha.6-preview.12', 19011)}):
@@ -141,17 +142,27 @@ class AppUpdateTests(unittest.TestCase):
         self.assertFalse(self.e.mock_calls)
 
     def test_untrusted_or_unexpected_pair_rejected_before_lab(self):
-        for old, new, key in [(19003, 24000, b'a'), (19004, 19005, b'a'), (19004, 24000, b'b')]:
-            self.e.release.side_effect = [(old, b'a'), (new, key)]
+        for old, new, key in [(19003, 24000, SIGNER), (19004, 19005, SIGNER),
+                              (19004, 24000, b'b' * 64)]:
+            self.e.release.side_effect = [(old, SIGNER), (new, key)]
             with self.subTest(old=old, new=new, key=key), self.assertRaises(Failure):
                 lab.run(self.args)
             self.e.guard.assert_not_called()
             self.e.install.assert_not_called()
 
+    def test_matching_foreign_signers_rejected_before_lab(self):
+        foreign = b'a' * 64
+        self.e.release.side_effect = [(19004, foreign), (24000, foreign)]
+        with self.assertRaisesRegex(Failure, 'Unexpected Velum signing certificate'):
+            lab.run(self.args)
+        self.e.guard.assert_not_called()
+        self.e.install.assert_not_called()
+        self.e.shell.assert_not_called()
+
     def test_guard_failure_prevents_privileged_guest_commands(self):
         for guard in (self.e.guard, self.e.isolation, self.e.avd, self.e.guest):
             guard.side_effect = Failure('guard')
-            self.e.release.side_effect = [(19004, b'a'), (24000, b'a')]
+            self.e.release.side_effect = [(19004, SIGNER), (24000, SIGNER)]
             with self.subTest(guard=guard), self.assertRaisesRegex(Failure, 'guard'):
                 lab.run(self.args)
             self.assertFalse(any(c.args[0].startswith('su ') for c in self.e.shell.call_args_list))
