@@ -128,6 +128,9 @@ func guardJournalResponse() map[string]any {
 	data := map[string]any{"state": state}
 	if record != nil && record.Active.Policy.Profile != "" {
 		data["managed"] = true
+		// The receipt and profile remain private. Any replacement or new
+		// TUN lease changes this opaque generation before the Polkit check.
+		data["generation"] = record.Checksum
 	}
 	return data
 }

@@ -638,8 +638,21 @@ def check_managed_guard(start_daemon, api, established, baseline):
         assert len(profile) == 64 and bytes.fromhex(profile).hex() == profile
         assert (plan['endpoint'], plan['protocol'], plan['port'], plan['interface']) == (ENDPOINT, 'udp', 8443, 'lab0')
         options = ['--interface', 'lab0', *ENABLE[1:], '--profile', profile]
-        assert system_guard('enable', '--confirm-network-lock', *options)['state'] == 'locked'
-        assert api('guard') == {'state': 'pinned', 'managed': True}
+        locked = system_guard('enable', '--confirm-network-lock', *options)
+        assert locked['state'] == 'locked'
+        generation = locked['generation']
+        assert len(generation) == 64 and bytes.fromhex(generation).hex() == generation
+        assert api('guard') == {'state': 'pinned', 'managed': True, 'generation': generation}
+        # A fresh lock may have exactly the same endpoint, profile and state.
+        # An outstanding authorization for the old lock must not apply to it.
+        assert system_guard('disable', '--confirm-unlock', '--generation', generation) == {'state': 'disabled'}
+        replacement = system_guard('enable', '--confirm-network-lock', *options)['generation']
+        assert replacement != generation
+        previous = table(SYSTEM_TABLE)
+        system_guard('disable', '--confirm-unlock', '--generation', generation, reject=True)
+        assert table(SYSTEM_TABLE) == previous
+        assert api('guard') == {'state': 'pinned', 'managed': True, 'generation': replacement}
+        generation = replacement
         blocked_paths(established)
         root = Path('/run/guard-root')
         (root / 'etc/hosts').unlink()
@@ -662,7 +675,10 @@ def check_managed_guard(start_daemon, api, established, baseline):
         assert api('connect', request)['state'] == 'running'
         for phase in ('connected', 'reconnected', 'restored'):
             assert system_guard('status')['tunPresent']
-            assert api('guard') == {'state': 'selected', 'managed': True}
+            previous = generation
+            generation = system_guard('status')['generation']
+            assert previous != generation
+            assert api('guard') == {'state': 'selected', 'managed': True, 'generation': generation}
             assert api('guard/verify') == {'state': 'selected', 'filter': 'match'}
             assert network.http_proof(ORIGIN, phase)['peer'] == ORIGIN
             assert network.http_proof(ORIGIN6, phase)['peer'] == ORIGIN6
@@ -709,7 +725,7 @@ def check_managed_guard(start_daemon, api, established, baseline):
         assert not system_guard('status')['tunPresent']
     finally:
         network.stop(daemon)
-    assert system_guard('disable') == {'state': 'disabled'}
+    assert system_guard('disable', '--confirm-unlock', '--generation', generation) == {'state': 'disabled'}
     assert table('foreign_lab') == foreign
     assert network.http_proof(ORIGIN, 'managed-off')['peer'] == '198.18.0.1'
     assert network.http_proof(ORIGIN6, 'managed-off')['peer'] == 'fd00:18::1'
