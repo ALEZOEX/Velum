@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import 'client.dart';
 import 'desktop_subscription_refresh.dart';
@@ -45,6 +46,9 @@ class ArenaServers extends StatefulWidget {
 }
 
 class _ArenaServersState extends State<ArenaServers> {
+  static const _rowExtent = 72.0;
+  GlobalKey _selectedHeader = GlobalKey();
+  (String?, bool)? _headerGroup;
   final search = TextEditingController();
   final searchFocus = FocusNode();
   final scroll = ScrollController();
@@ -73,6 +77,8 @@ class _ArenaServersState extends State<ArenaServers> {
       findShortcut ??= ShortcutRegistry.of(context).addAll({
         const SingleActivator(LogicalKeyboardKey.keyF, control: true):
             VoidCallbackIntent(_focusSearch),
+        const SingleActivator(LogicalKeyboardKey.keyJ, control: true):
+            VoidCallbackIntent(_showSelected),
       });
     }
   }
@@ -84,6 +90,49 @@ class _ArenaServersState extends State<ArenaServers> {
     searchFocus.dispose();
     scroll.dispose();
     super.dispose();
+  }
+
+  bool get _hasSelection =>
+      client.selected >= 0 &&
+      client.selected < client.profiles.length &&
+      !client.activeProfileMismatch;
+
+  String? get _selectedSource => _hasSelection
+      ? client.profiles[client.selected].subscriptionId ?? 'standalone'
+      : null;
+
+  int _selectedRow = -1;
+
+  void _showSelected() {
+    final source = _selectedSource;
+    if (source == null) return;
+    searchFocus.unfocus();
+    setState(() {
+      if (_selectedRow < 0) {
+        _clearFilters();
+      }
+      collapsed.remove(source);
+      collapsedResults.remove(source);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scroll.hasClients || _selectedRow < 0) return;
+      // The group header is laid out even when the lazy row is far offscreen.
+      final header =
+          _selectedHeader.currentContext?.findRenderObject() as RenderBox?;
+      if (header == null) return;
+      final start = RenderAbstractViewport.of(header)
+          .getOffsetToReveal(header, 0)
+          .offset;
+      final position = scroll.position;
+      final center =
+          start + header.size.height + (_selectedRow + .5) * _rowExtent;
+      scroll.jumpTo(
+        (center - position.viewportDimension / 2).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+    });
   }
 
   void _focusSearch() {
@@ -101,11 +150,17 @@ class _ArenaServersState extends State<ArenaServers> {
     _focusSearch();
   }
 
-  void _resetFilters() {
+  void _clearFilters() {
     filter = 'Все';
     subscriptionId = null;
     transport = null;
-    _clearSearch();
+    search.clear();
+    collapsedResults.clear();
+  }
+
+  void _resetFilters() {
+    setState(_clearFilters);
+    _focusSearch();
   }
 
   Widget _filterSummary(List<(int, Profile)> list, bool filtering) {
@@ -371,7 +426,8 @@ class _ArenaServersState extends State<ArenaServers> {
       final folded = filtering ? collapsedResults : collapsed;
       final list = client.profiles.indexed.where((entry) {
         final profile = entry.$2;
-        if (subscriptionId != null && profile.subscriptionId != subscriptionId) {
+        if (subscriptionId != null &&
+            profile.subscriptionId != subscriptionId) {
           return false;
         }
         if (filter != 'Все' &&
@@ -410,6 +466,24 @@ class _ArenaServersState extends State<ArenaServers> {
             list.where((e) => e.$2.subscriptionId == null).toList(),
           ),
       ];
+      _selectedRow = -1;
+      final source = _selectedSource;
+      // Filtered and full groups have separate semantics subtrees. Never
+      // reparent a header across those subtrees during a filter change.
+      if (_headerGroup != (source, filtering)) {
+        _headerGroup = (source, filtering);
+        _selectedHeader = GlobalKey();
+      }
+      if (source != null) {
+        for (final group in groups) {
+          if (group.$1 == source) {
+            _selectedRow = group.$3.indexWhere(
+              (entry) => entry.$1 == client.selected,
+            );
+            break;
+          }
+        }
+      }
       final result =
           terms.isNotEmpty &&
               list.length == 1 &&
@@ -479,47 +553,62 @@ class _ArenaServersState extends State<ArenaServers> {
             ],
           ),
           const SizedBox(height: 14),
-          SizedBox(
-            height: 38,
-            child: TextField(
-              controller: search,
-              focusNode: searchFocus,
-              textInputAction: TextInputAction.search,
-              onChanged: (_) {
-                scroll.jumpTo(0);
-                setState(collapsedResults.clear);
-              },
-              onSubmitted: (value) {
-                if (result != null && value.trim().toLowerCase() == query) {
-                  _activate(result);
-                }
-              },
-              style: const TextStyle(fontSize: 12),
-              decoration: InputDecoration(
-                hintText: 'Поиск серверов...',
-                suffixIcon: search.text.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: 'Очистить поиск',
-                        padding: EdgeInsets.zero,
-                        onPressed: _clearSearch,
-                        icon: const ArenaGlyph('X'),
-                      ),
-                prefixIconConstraints: const BoxConstraints.tightFor(
-                  width: 40,
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
                   height: 38,
-                ),
-                prefixIcon: const Padding(
-                  padding: EdgeInsets.all(11),
-                  child: ArenaGlyph('Search'),
-                ),
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
+                  child: TextField(
+                    controller: search,
+                    focusNode: searchFocus,
+                    textInputAction: TextInputAction.search,
+                    onChanged: (_) {
+                      scroll.jumpTo(0);
+                      setState(collapsedResults.clear);
+                    },
+                    onSubmitted: (value) {
+                      if (result != null &&
+                          value.trim().toLowerCase() == query) {
+                        _activate(result);
+                      }
+                    },
+                    style: const TextStyle(fontSize: 12),
+                    decoration: InputDecoration(
+                      hintText: 'Поиск серверов...',
+                      suffixIcon: search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Очистить поиск',
+                              padding: EdgeInsets.zero,
+                              onPressed: _clearSearch,
+                              icon: const ArenaGlyph('X'),
+                            ),
+                      prefixIconConstraints: const BoxConstraints.tightFor(
+                        width: 40,
+                        height: 38,
+                      ),
+                      prefixIcon: const Padding(
+                        padding: EdgeInsets.all(11),
+                        child: ArenaGlyph('Search'),
+                      ),
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
+              if (_hasSelection)
+                IconButton(
+                  tooltip: _selectedRow < 0
+                      ? 'К выбранному серверу (Ctrl+J) — сбросить фильтры'
+                      : 'К выбранному серверу (Ctrl+J)',
+                  onPressed: _showSelected,
+                  icon: const Icon(Icons.my_location, size: 18),
+                ),
+            ],
           ),
           if (client.profiles.isNotEmpty)
             Padding(
@@ -726,6 +815,7 @@ class _ArenaServersState extends State<ArenaServers> {
     final total = sub?.total;
     final closed = folded.contains(group.$1);
     final header = Column(
+      key: _selectedSource == group.$1 ? _selectedHeader : null,
       children: [
         Row(
           children: [
@@ -874,7 +964,7 @@ class _ArenaServersState extends State<ArenaServers> {
               SliverToBoxAdapter(child: header),
               if (!closed)
                 SliverFixedExtentList.builder(
-                  itemExtent: 72,
+                  itemExtent: _rowExtent,
                   itemCount: group.$3.length,
                   itemBuilder: (_, index) {
                     final entry = group.$3[index];
