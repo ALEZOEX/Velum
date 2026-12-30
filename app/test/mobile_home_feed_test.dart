@@ -461,7 +461,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.byKey(ObjectKey(client.profiles[2])).hitTestable(),
+      find.byKey(ObjectKey(client.profiles[5])).hitTestable(),
       findsOneWidget,
     );
     expect(find.byKey(ObjectKey(client.profiles.last)), findsNothing);

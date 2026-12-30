@@ -231,6 +231,7 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
           minimumSize: const Size.square(48),
           padding: const EdgeInsets.symmetric(horizontal: 6),
           textStyle: theme.labelMedium,
+          foregroundColor: colors.onSurfaceVariant,
         ),
         onPressed: toggleAll,
         child: Text(label),
@@ -288,6 +289,13 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
             : null,
         child: ListTile(
           key: ObjectKey(row),
+          shape: last
+              ? null
+              : Border(
+                  bottom: BorderSide(
+                    color: colors.onSurface.withValues(alpha: .07),
+                  ),
+                ),
           contentPadding: const EdgeInsets.only(left: 14, right: 6),
           horizontalTitleGap: 10,
           minLeadingWidth: 20,
@@ -362,12 +370,7 @@ class _MobileHomeServersState extends State<MobileHomeServers> {
                   children: [
                     if (widget.selectedTile case final tile?)
                       Ink(
-                        decoration: BoxDecoration(
-                          border: Border(
-                            left: BorderSide(color: colors.primary, width: 4),
-                          ),
-                          color: colors.primary.withValues(alpha: .115),
-                        ),
+                        color: colors.primary.withValues(alpha: .115),
                         child: Semantics(selected: true, child: tile),
                       ),
                     widget.footer,

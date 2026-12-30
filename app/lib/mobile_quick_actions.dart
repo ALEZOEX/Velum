@@ -609,7 +609,10 @@ class _MobileQuickActionsState extends State<MobileQuickActions> {
       onPressed: onTap,
       style: TextButton.styleFrom(
         minimumSize: compact ? const Size.square(48) : const Size(64, 54),
-        backgroundColor: colors.primary.withValues(alpha: .08),
+        foregroundColor: compact ? colors.onSurface : null,
+        backgroundColor: compact
+            ? colors.surfaceContainerHigh
+            : colors.primary.withValues(alpha: .08),
         padding: EdgeInsets.symmetric(
           horizontal: compact
               ? 2

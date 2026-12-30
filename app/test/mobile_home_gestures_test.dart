@@ -112,7 +112,7 @@ void main() {
     await mount(t, client);
     final power = find.byKey(const ValueKey('arena-power'));
     expect(t.getSemantics(power).label, 'Подключить VPN');
-    final prompt = find.widgetWithText(TextButton, 'Нажмите для подключения');
+    final prompt = find.widgetWithText(FilledButton, 'Подключить');
     expect(t.getSize(prompt).shortestSide, greaterThanOrEqualTo(48));
     expect(
       t.getSemantics(prompt).getSemanticsData().hasAction(SemanticsAction.tap),

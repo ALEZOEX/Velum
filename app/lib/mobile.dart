@@ -19,6 +19,7 @@ import 'mobile_latency.dart';
 import 'mobile_source_commands.dart';
 import 'mobile_profile_info.dart';
 import 'mobile_quick_actions.dart';
+import 'mobile_recent_servers.dart';
 import 'mobile_servers.dart';
 import 'mobile_settings.dart';
 import 'mobile_routing.dart';
@@ -185,6 +186,7 @@ class _HomeState extends State<_Home> {
   ];
 
   int page = 0;
+  late final MobileRecentServers recent;
   _ImportReceipt? _receipt;
   final homeFeed = ScrollController(keepScrollOffset: false);
   PageStorageBucket serverView = PageStorageBucket();
@@ -196,6 +198,7 @@ class _HomeState extends State<_Home> {
   @override
   void initState() {
     super.initState();
+    recent = MobileRecentServers(client);
     if (!client.androidVpn || !Platform.isAndroid) return;
     final owner = updates = AndroidUpdates(onOffer: _offerUpdate);
     updateLifecycle = AppLifecycleListener(
@@ -236,6 +239,7 @@ class _HomeState extends State<_Home> {
 
   @override
   void dispose() {
+    recent.dispose();
     homeFeed.dispose();
     updateLifecycle?.dispose();
     updates?.dispose();
@@ -351,11 +355,18 @@ class _HomeState extends State<_Home> {
           icon: const ArenaGlyph('Terminal', size: 22),
           onPressed: () => showMobileLogs(context, client),
         ),
-        IconButton.filled(
-          tooltip: 'Добавить сервер или подписку',
-          icon: ArenaGlyph('Plus', size: 22, color: palette.onPrimary),
-          onPressed: openImport,
-        ),
+        if (page == 0)
+          IconButton(
+            tooltip: 'Добавить сервер или подписку',
+            icon: ArenaGlyph('Plus', size: 26, color: palette.primary),
+            onPressed: openImport,
+          )
+        else
+          IconButton.filled(
+            tooltip: 'Добавить сервер или подписку',
+            icon: ArenaGlyph('Plus', size: 22, color: palette.onPrimary),
+            onPressed: openImport,
+          ),
       ],
     ),
   );
@@ -432,6 +443,7 @@ class _HomeState extends State<_Home> {
         3 => MobileSettings(client: client, updates: updates),
         _ => _Connection(
           client: client,
+          recent: recent,
           emptyActions: importShortcuts(),
           feed: homeFeed,
           onServers: openServers,
@@ -607,6 +619,7 @@ class _ImportReceiptState extends State<_ImportReceipt>
 class _Connection extends StatefulWidget {
   const _Connection({
     required this.client,
+    required this.recent,
     required this.emptyActions,
     required this.feed,
     required this.onServers,
@@ -614,6 +627,7 @@ class _Connection extends StatefulWidget {
   });
 
   final VelumClient client;
+  final MobileRecentServers recent;
   final Widget emptyActions;
   final ScrollController feed;
   final void Function([String? sourceId]) onServers;
@@ -660,6 +674,19 @@ class _ConnectionState extends State<_Connection> {
     final profile = await showFavoriteServers(context, client);
     if (!mounted || profile == null || client.profileSelectionLocked) return;
     await choose(profile, favoriteOnly: true);
+  }
+
+  Future<void> pickRecent() async {
+    if (client.profileSelectionLocked || _doubleTap != null) return;
+    final recent = widget.recent;
+    final profile = await recent.pick(context);
+    if (!mounted) return;
+    if (profile == null) {
+      // Clearing history only changes this page, not the VPN client.
+      setState(() {});
+      return;
+    }
+    if (recent.previous.contains(profile)) await choose(profile);
   }
 
   Future<void> choose(Profile profile, {bool favoriteOnly = false}) async {
@@ -868,6 +895,24 @@ class _ConnectionState extends State<_Connection> {
                 ? theme.bodySmall?.copyWith(color: colors.onSurfaceVariant)
                 : TextStyle(color: colors.onSurfaceVariant),
           ),
+        ] else if (!pending && !offline && !canStop && !needsProfile) ...[
+          const SizedBox(height: 8),
+          Center(
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(168, 48),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                textStyle: theme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              onPressed: usePower,
+              child: const Text('Подключить', textAlign: TextAlign.center),
+            ),
+          ),
         ] else if (!pending)
           TextButton(
             style: TextButton.styleFrom(
@@ -881,9 +926,7 @@ class _ConnectionState extends State<_Connection> {
                   ? 'Нажмите, чтобы повторить проверку'
                   : client.connecting
                   ? 'Нажмите, чтобы остановить подключение'
-                  : active
-                  ? 'Нажмите для отключения'
-                  : 'Нажмите для подключения',
+                  : 'Нажмите для отключения',
               textAlign: TextAlign.center,
             ),
           ),
@@ -967,7 +1010,7 @@ class _ConnectionState extends State<_Connection> {
               // Prioritize the SNI over the decorative icon on small phones.
               leading: MediaQuery.sizeOf(context).width < 360
                   ? null
-                  : ArenaGlyph('Server', size: 22, color: colors.primary),
+                  : Icon(Icons.check_circle_rounded, color: colors.primary),
               title: Text(
                 mobileProfileTitle(profile),
                 maxLines: 2,
@@ -1082,14 +1125,12 @@ class _ConnectionState extends State<_Connection> {
                   ),
                 )
               : details;
+          // Keep the connection controls in place as a tunnel starts. The
+          // remaining height belongs to the provider and its server list.
           final compact =
               !split &&
               box.maxWidth >= 300 &&
-              (box.maxHeight < 500 ||
-                  (feed &&
-                      alternatives &&
-                      (box.maxHeight < (active ? 740 : 570) ||
-                          MediaQuery.textScalerOf(context).scale(14) > 18)));
+              (box.maxHeight < 500 || feed && alternatives);
           final orb = SizedBox.square(
             dimension: compact
                 ? (box.maxHeight * .16).clamp(84.0, 136.0)
@@ -1175,11 +1216,12 @@ class _ConnectionState extends State<_Connection> {
         },
       );
       final favorites = client.profiles.any((p) => p.favorite);
+      final hasRecent = alternatives && widget.recent.previous.isNotEmpty;
       // A single subscription server already has routing directly beneath
       // it. Keep the extra shortcut in the existing multi-server toolbar.
       final routes = alternatives && client.androidVpn;
       final icons =
-          MediaQuery.sizeOf(context).width <
+          MediaQuery.sizeOf(context).width - (hasRecent ? 48 : 0) <
           MediaQuery.textScalerOf(context).scale(favorites ? 360 : 290);
       return Column(
         children: [
@@ -1210,6 +1252,35 @@ class _ConnectionState extends State<_Connection> {
                       icon: const Icon(Icons.search, size: 20),
                       label: Text('Все серверы · ${client.profiles.length}'),
                     ),
+                  ),
+                if (hasRecent &&
+                    !favorites &&
+                    MediaQuery.sizeOf(context).width >=
+                        380 * MediaQuery.textScalerOf(context).scale(14) / 14)
+                  Tooltip(
+                    message: 'Недавние серверы',
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size.square(48),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: client.profileSelectionLocked
+                          ? null
+                          : pickRecent,
+                      icon: const Icon(Icons.history_rounded, size: 20),
+                      label: const Text('Недавние'),
+                    ),
+                  )
+                else if (hasRecent)
+                  IconButton(
+                    tooltip: 'Недавние серверы',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                    ),
+                    onPressed: client.profileSelectionLocked
+                        ? null
+                        : pickRecent,
+                    icon: const Icon(Icons.history_rounded),
                   ),
                 if (routes)
                   if (icons)
