@@ -379,6 +379,10 @@ class _ReviewState extends State<_Review> {
           ),
           if (geo != null) ...[
             Text(geo.label),
+            if (geo.total == 0)
+              const Text(
+                'В этих правилах нет GeoIP и GeoSite, поэтому для них Velum ничего не скачивает.',
+              ),
             if (geo.missing > 0) Text('Не хватает геобаз · ${geo.missing}'),
           ],
           if (counts.containsKey('direct'))
