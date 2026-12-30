@@ -33,7 +33,8 @@ class DesktopUITest(unittest.TestCase):
             return [(1, title, []) for title in titles]
 
         top = rows('North001', 'South002')
-        search = rows('North001', 'Сбросить фильтры')
+        search = rows('North001', 'Сбросить фильтры') + [
+            (1, 'К выбранному серверу (Ctrl+J) — сбросить фильтры', ['tap'])]
         deep = rows('North099', 'South100', 'North101')
 
         def run(result, selected=99, connected=False):
@@ -58,6 +59,9 @@ class DesktopUITest(unittest.TestCase):
         with patch.object(ui, 'wait', once):
             with self.assertRaisesRegex(ui.Failure, r'Ctrl\+J'):
                 run(top)
+            search.pop()
+            with self.assertRaisesRegex(ui.Failure, 'no accessible action'):
+                run(deep)
 
     @patch.object(ui.os, 'readlink')
     @patch.object(Path, 'iterdir', autospec=True)

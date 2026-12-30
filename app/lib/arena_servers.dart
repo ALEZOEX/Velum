@@ -648,8 +648,8 @@ class _ArenaServersState extends State<ArenaServers> {
                 ),
               ),
               if (_hasSelection)
-                IconButton(
-                  tooltip: _selectedRow < 0
+                arenaLabeledIconButton(
+                  label: _selectedRow < 0
                       ? 'К выбранному серверу (Ctrl+J) — сбросить фильтры'
                       : 'К выбранному серверу (Ctrl+J)',
                   onPressed: _showSelected,

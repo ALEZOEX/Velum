@@ -524,8 +524,11 @@ def check_server_jump(app, refresh, config, idle):
     desktop_x('windowfocus', '--sync', win)
     choose(99, 'South100')
     search('North001')
-    require(not find(refresh(), 'South100') and selected(99, 'South100') and idle(),
+    filtered_rows = refresh()
+    require(not find(filtered_rows, 'South100') and selected(99, 'South100') and idle(),
             'search did not hide the selected server or changed VPN state')
+    require(find(filtered_rows, 'К выбранному серверу (Ctrl+J) — сбросить фильтры', True),
+            'no accessible action to reveal the selected server')
     require(desktop_x('getwindowfocus') == win, 'Velum lost focus before Ctrl+J')
     desktop_x('key', 'ctrl+j')
     wait(app, 'Ctrl+J restoring row 100 and its neighbours', restored)

@@ -62,6 +62,8 @@ void main() {
     await tester.enterText(find.byType(TextField), 'absent');
     await tester.pumpAndSettle();
     expect(target, findsNothing);
+    const reveal = 'К выбранному серверу (Ctrl+J) — сбросить фильтры';
+    expect(find.bySemanticsLabel(reveal), findsOneWidget);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
