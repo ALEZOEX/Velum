@@ -306,17 +306,22 @@ def service_clients(vm, bundle, original):
     return api, guard, ready
 
 
-def connect(api, profile, ip, *, interface=None):
+def wireguard_request(api, profile, ip, *, interface=None):
     authority = ip + ':51820'
     conf = profile(ip)
     assert api('wireguard', {'config': conf}) == {'endpoint': authority}
     encoded = base64.urlsafe_b64encode(conf.encode()).decode().rstrip('=')
     uri = 'wireguard://' + authority + '/' + encoded
-    active = hashlib.sha256(uri.encode()).hexdigest()[:16]
     settings = {'mode': 'tun', 'ipv6': True}
     if interface:
         settings['interface'] = interface
-    status = api('connect', {'uri': uri, 'settings': settings})
+    return {'uri': uri, 'settings': settings}
+
+
+def connect(api, profile, ip, *, interface=None):
+    request = wireguard_request(api, profile, ip, interface=interface)
+    active = hashlib.sha256(request['uri'].encode()).hexdigest()[:16]
+    status = api('connect', request)
     assert status['activeProfile'] == active and status['state'] == 'running'
 
 
@@ -349,6 +354,53 @@ def verify_guard(vm, api, state, *, connected=False):
     if observed == {'state': state, 'filter': 'unavailable'}:
         raise AssertionError(f'Service could not inspect the guard filter ({state})')
     assert observed == {'state': state, 'filter': expected}, f'Expected guard {state}/{expected}'
+
+
+def refuse_uninstall(vm, ready):
+    before = journal_snapshot([vm.BASE / 'velum_guard.py', vm.UNIT, vm.POLICY, *GUARD_RUNTIME.glob('net-*.json')])
+    service = vm.invocation()
+    refused = subprocess.run([vm.BASE / 'uninstall-service.sh'], capture_output=True, text=True, timeout=30)
+    assert refused.returncode != 0 and 'Kill Switch' in refused.stderr, refused
+    assert journal_snapshot(before) == before and vm.invocation() == service and ready()
+
+
+def test_managed(vm, api, ready, profile):
+    helper = vm.BASE / 'velum_guard.py'
+
+    def installed(*args):
+        return json.loads(vm.run(sys.executable, '-I', '-S', helper, *args))
+
+    ip = ENDPOINTS[1]
+    request = wireguard_request(api, profile, ip, interface=UPLINK)
+    plan = api('guard/plan', request)
+    assert (plan['interface'], plan['protocol'], plan['endpoint'], plan['port']) == (UPLINK, 'udp', ip, 51820)
+    assert len(bytes.fromhex(plan['profile'])) == 32
+    state = installed('enable', '--confirm-network-lock', '--interface', UPLINK, '--protocol', 'udp',
+                      '--endpoint', ip, '--port', '51820', '--profile', plan['profile'])
+    assert state['state'] == 'locked' and not state['tunPresent']
+    blocked(ENDPOINTS[0])
+    for attempt in range(2):
+        assert api('connect', request)['state'] == 'running'
+        verify_guard(vm, api, 'selected', connected=True)
+        assert installed('status')['tunPresent']
+        tunnel_proof()
+        blocked(ENDPOINTS[0])
+        if attempt == 0:
+            previous = vm.invocation()
+            vm.kill_cgroup()
+            vm.wait(lambda: not vm.TUN.exists())
+            blocked(ENDPOINTS[0])
+            vm.wait(lambda: vm.invocation() != previous and ready())
+            blocked(ENDPOINTS[0])
+    assert api('disconnect', {})['state'] == 'disconnected'
+    vm.wait(ready)
+    blocked(ENDPOINTS[0])
+    refuse_uninstall(vm, ready)
+    blocked(ENDPOINTS[0])
+    assert installed('disable')['state'] == 'disabled'
+    verify_guard(vm, api, 'absent')
+    vm.run(vm.BASE / 'uninstall-service.sh')
+    assert not any(path.exists() for path in (vm.BASE, vm.CONFIG, vm.UNIT, vm.POLICY))
 
 
 def test_guard(vm, bundle):
@@ -402,16 +454,18 @@ def test_guard(vm, bundle):
                 vm.wait(ready)
                 verify_guard(vm, api, 'stale')
                 results.append('systemd-guard-verify-read-only-across-sessions')
-                vm.run(vm.BASE / 'uninstall-service.sh')
-                assert not any(path.exists() for path in (vm.BASE, vm.CONFIG, vm.UNIT, vm.POLICY))
+                refuse_uninstall(vm, ready)
+                verify_guard(vm, api, 'stale')
                 blocked()
             assert vm.snapshot() == baseline and foreign() == nft
         assert guard('disable')['state'] == 'disabled'
         assert guard('status')['state'] == 'disabled'
+        test_managed(vm, api, ready, profile)
+        results.append('managed-wireguard-sigkill-restart-reconnect-http-udp-ipv4-ipv6-dns')
         proof(ENDPOINTS[0], ENDPOINTS[0])
         proof('fd00:18::2', 'fd00:18::2')
         assert vm.snapshot() == baseline and foreign() == nft
-        results.append('lock-survived-uninstall-explicit-unlock-and-foreign-resources')
+        results.append('uninstall-refused-until-explicit-unlock-and-foreign-resources')
     return {'mode': 'guard-package', 'passed': results, 'xray': True}
 
 
