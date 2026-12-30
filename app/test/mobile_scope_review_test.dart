@@ -51,7 +51,22 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  Future<void> revealReviewRow(WidgetTester t, Finder target) async {
+    final list = find
+        .descendant(
+          of: find.byType(BottomSheet),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await t.scrollUntilVisible(target, 120, scrollable: list, maxScrolls: 15);
+    await t.pumpAndSettle();
+  }
+
   Future<void> tap(WidgetTester t, Finder target) async {
+    if (target.evaluate().isEmpty &&
+        find.byType(BottomSheet).evaluate().isNotEmpty) {
+      await revealReviewRow(t, target);
+    }
     if (target.hitTestable().evaluate().isEmpty) {
       await Scrollable.ensureVisible(t.element(target), alignment: .5);
       await t.pumpAndSettle();
@@ -76,8 +91,9 @@ void main() {
         'mode': 'except',
         'identities': {'org.old': '1:first', 'org.new': '2:second'},
       });
-      await tap(t, find.text('Вне VPN: 2'));
-      expect(find.text('org.new'), findsOneWidget);
+      await tap(t, find.byTooltip('Проверить изменения. Вне VPN: 2'));
+      await revealReviewRow(t, find.text('org.new'));
+      expect(find.text('org.new').hitTestable(), findsOneWidget);
       expect(find.text('Поставлены отметки'), findsOneWidget);
       await t.binding.handlePopRoute();
       await t.pumpAndSettle();
@@ -88,9 +104,9 @@ void main() {
       await t.binding.handlePopRoute();
       await t.pumpAndSettle();
       await tap(t, find.text('Продолжить выбор'));
-      await tap(t, find.text('Вне VPN: 2'));
+      await tap(t, find.byTooltip('Проверить изменения. Вне VPN: 2'));
       await tap(t, find.text('Сбросить правки'));
-      expect(find.text('Вне VPN: 1'), findsOneWidget);
+      expect(find.byTooltip('Проверить изменения. Вне VPN: 1'), findsOneWidget);
       await t.pageBack();
       await t.pumpAndSettle();
       expect(find.text('Открыть'), findsOneWidget);

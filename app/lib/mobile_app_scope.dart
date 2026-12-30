@@ -876,7 +876,9 @@ class _MobileAppScopeState extends State<MobileAppScope> {
 
   Widget saveActions(BuildContext context) => Row(
     children: [
-      if (MediaQuery.viewInsetsOf(context).bottom > 0)
+      if (MediaQuery.viewInsetsOf(context).bottom > 0 ||
+          MediaQuery.sizeOf(context).width <
+              MediaQuery.textScalerOf(context).scale(14) * 16)
         IconButton(
           tooltip: 'Проверить изменения. $selectionLabel',
           icon: const Icon(Icons.fact_check_outlined),
