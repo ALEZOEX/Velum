@@ -109,8 +109,7 @@ void main() {
                       ...plan,
                       'state': 'locked',
                       'managed': true,
-                      if (receiptGeneration != null)
-                        'generation': receiptGeneration,
+                      'generation': ?receiptGeneration,
                     }
                   : {'state': 'disabled'},
             ),
@@ -237,11 +236,7 @@ void main() {
 
   test('missing or malformed generations never authorize unlock', () async {
     for (final value in [null, 1, 'a' * 63, 'A' * 64, 'x' * 64]) {
-      reading = {
-        'state': 'pinned',
-        'managed': true,
-        if (value != null) 'generation': value,
-      };
+      reading = {'state': 'pinned', 'managed': true, 'generation': ?value};
       final before = await client.readGuard();
       expect(before, unknownGuard);
       await expectLater(
