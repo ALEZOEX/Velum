@@ -51,7 +51,11 @@ void main() {
           ),
         ),
       );
-      final remove = find.text('Удалить подписку').first;
+      await tester.tap(find.text('Управление').first);
+      await tester.pumpAndSettle();
+      expect(find.text('А'), findsOneWidget);
+      expect(find.text('Б'), findsNothing);
+      final remove = find.text('Удалить подписку');
       await tester.ensureVisible(remove);
       await tester.pumpAndSettle();
       expect(find.textContaining('отключите VPN'), findsWidgets);
@@ -105,6 +109,10 @@ void main() {
       expect(client.subscriptions.single.id, 'b');
       expect(client.profiles.map((p) => p.id), ['3', '4']);
       expect(client.settings['autoConnect'], isFalse);
+      await tester.tap(find.text('Назад к подпискам'));
+      await tester.pumpAndSettle();
+      expect(find.text('Б'), findsOneWidget);
+      expect(find.text('А'), findsNothing);
     },
   );
 

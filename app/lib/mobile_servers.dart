@@ -49,8 +49,9 @@ Future<bool?> _openSourcePage(
   BuildContext context,
   VelumClient client,
   String id,
-  _SourcePage page,
-) {
+  _SourcePage page, {
+  bool fromSubscriptions = false,
+}) {
   FocusScope.of(context).unfocus();
   return Navigator.of(context).push<bool>(
     MaterialPageRoute(
@@ -80,6 +81,7 @@ Future<bool?> _openSourcePage(
                 _SourcePage.subscription => MobileSubscriptions(
                   client: client,
                   sourceId: id,
+                  fromSubscriptions: fromSubscriptions,
                   onSelected: selected,
                   onImport: onImport,
                 ),
@@ -770,8 +772,11 @@ class _MobileServersState extends State<MobileServers>
             active ? Icons.stop_circle_outlined : Icons.auto_awesome,
             color: enabled ? Theme.of(context).colorScheme.primary : null,
           ),
-          title: Text(source.autoTitle.isEmpty ? 'Авто' : source.autoTitle,
-              maxLines: 2, overflow: TextOverflow.ellipsis),
+          title: Text(
+            source.autoTitle.isEmpty ? 'Авто' : source.autoTitle,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1507,12 +1512,14 @@ class MobileSubscriptions extends StatefulWidget {
     this.emptyActions,
     this.onSelected,
     this.sourceId,
+    this.fromSubscriptions = false,
   });
   final VelumClient client;
   final VoidCallback onImport;
   final VoidCallback? onSelected;
   final Widget? emptyActions;
   final String? sourceId;
+  final bool fromSubscriptions;
 
   @override
   State<MobileSubscriptions> createState() => _MobileSubscriptionsState();
@@ -1691,6 +1698,12 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
   final _search = TextEditingController();
   final _scroll = ScrollController();
   _SubscriptionBatch? _batch;
+  // A replacement may reuse an ID. Only the exact checked revisions qualify.
+  Set<Subscription>? _selection;
+
+  bool _available(Subscription sub) =>
+      !client.updatingSubscriptions.contains(sub.id) &&
+      hasSubscriptionLink(sub);
 
   @override
   void initState() {
@@ -1710,6 +1723,11 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
     }
     if (client != oldWidget.client || widget.sourceId != oldWidget.sourceId) {
       _batch = null;
+      _selection = null;
+    } else if (client.subscriptions.length < 2) {
+      _selection = null;
+    } else {
+      _selection?.retainAll(client.subscriptions.where(_available));
     }
   }
 
@@ -1738,7 +1756,11 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
   Future<void> _refreshBatch(List<Subscription> targets) async {
     if (_batch != null || targets.isEmpty) return;
     final batch = _SubscriptionBatch(targets.length);
-    setState(() => _batch = batch);
+    setState(() {
+      _batch = batch;
+      _selection = null;
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
     var updated = 0;
     // Keep the tap's scope. Skip rows edited or refreshed while waiting.
     for (final (index, sub) in targets.indexed) {
@@ -1973,7 +1995,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
     if (id != null && !client.subscriptions.any((s) => s.id == id)) {
       return _EmptyList(
         title: 'Подписка удалена',
-        action: 'Назад к серверам',
+        action: widget.fromSubscriptions
+            ? 'Назад к подпискам'
+            : 'Назад к серверам',
         onImport: () => Navigator.pop(context),
       );
     }
@@ -2010,29 +2034,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
               color: colors.surface,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-                child: TextField(
-                  key: const PageStorageKey('subscription-search'),
-                  controller: _search,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  textInputAction: TextInputAction.search,
-                  onChanged: (_) => _filter(),
-                  decoration: InputDecoration(
-                    hintText:
-                        MediaQuery.sizeOf(context).width <
-                            MediaQuery.textScalerOf(context).scale(16) * 21
-                        ? 'Поиск'
-                        : 'Поиск подписок',
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: _search.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: 'Очистить поиск',
-                            icon: const Icon(Icons.close),
-                            onPressed: () => _filter(clear: true),
-                          ),
-                  ),
-                ),
+                child: _selection == null
+                    ? _searchBar(rows)
+                    : _selectionBar(rows),
               ),
             ),
           ),
@@ -2051,6 +2055,84 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
     );
   }
 
+  Widget _searchBar(List<Subscription> rows) => Row(
+    children: [
+      Expanded(
+        child: TextField(
+          key: const PageStorageKey('subscription-search'),
+          controller: _search,
+          autocorrect: false,
+          enableSuggestions: false,
+          textInputAction: TextInputAction.search,
+          onChanged: (_) => _filter(),
+          decoration: InputDecoration(
+            hintText:
+                MediaQuery.sizeOf(context).width <
+                    MediaQuery.textScalerOf(context).scale(16) * 21
+                ? 'Поиск'
+                : 'Поиск подписок',
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: _search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Очистить поиск',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => _filter(clear: true),
+                  ),
+          ),
+        ),
+      ),
+      if (_batch == null && rows.where(_available).length > 1)
+        IconButton(
+          tooltip: 'Выбрать подписки для обновления',
+          onPressed: () {
+            FocusScope.of(context).unfocus();
+            setState(() => _selection = Set.identity());
+          },
+          icon: const Icon(Icons.checklist),
+        ),
+    ],
+  );
+
+  Widget _selectionBar(List<Subscription> rows) {
+    final selection = _selection!;
+    final compact =
+        MediaQuery.sizeOf(context).width <
+        MediaQuery.textScalerOf(context).scale(16) * 22;
+    final targets = rows
+        .where((s) => selection.contains(s) && _available(s))
+        .toList();
+    final label = 'Обновить выбранные (${targets.length})';
+    return Row(
+      children: [
+        IconButton(
+          tooltip: 'Отменить выбор',
+          onPressed: () => setState(() => _selection = null),
+          icon: const Icon(Icons.close),
+        ),
+        Expanded(
+          child: FilledButton(
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.square(48),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            ),
+            onPressed: targets.isEmpty
+                ? null
+                : () {
+                    if (identical(_selection, selection)) {
+                      _refreshBatch(targets);
+                    }
+                  },
+            child: Text(
+              compact ? 'Обновить (${targets.length})' : label,
+              semanticsLabel: label,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _overview(
     List<Subscription> rows,
     Map<String, int> counts,
@@ -2064,13 +2146,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
     final hiddenErrors =
         client.subscriptions.where((s) => s.error.isNotEmpty).length -
         failed.length;
-    final available = rows
-        .where(
-          (s) =>
-              !client.updatingSubscriptions.contains(s.id) &&
-              hasSubscriptionLink(s),
-        )
-        .toList();
+    final available = rows.where(_available).toList();
     final pending = available.where((s) => s.error.isNotEmpty).toList();
     final filtered = _search.text.trim().isNotEmpty;
     final refreshLabel = filtered
@@ -2085,7 +2161,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
       children: [
         if (rows.isEmpty)
           const Text('Ничего не найдено')
-        else
+        else if (_selection == null)
           Wrap(
             spacing: 12,
             children: [
@@ -2123,7 +2199,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
               icon: const Icon(Icons.stop_circle_outlined),
               label: const Text('Остановить после текущей'),
             ),
-        ] else
+        ] else if (_selection == null)
           Wrap(
             spacing: 8,
             children: [
@@ -2164,13 +2240,14 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
       );
   }
 
-  Future<void> _showServers(Subscription sub) async {
+  Future<void> _showSource(Subscription sub, _SourcePage page) async {
     final source = client;
     final selected = await _openSourcePage(
       context,
       source,
       sub.id,
-      _SourcePage.servers,
+      page,
+      fromSubscriptions: true,
     );
     if (!mounted || source != client || selected == null) return;
     if (selected) {
@@ -2178,6 +2255,178 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
     } else {
       widget.onImport();
     }
+  }
+
+  List<Widget> _status(Subscription sub, int count, DateTime now) {
+    final colors = Theme.of(context).colorScheme;
+    final expires = sub.expires?.toLocal();
+    final expired = expires?.isAfter(now) == false;
+    final used = sub.usedBytes;
+    final limit = sub.total;
+    return [
+      if (sub.error.isNotEmpty)
+        Text(_failure(sub.error, count), style: TextStyle(color: colors.error)),
+      if (sub.declinedReply case final reply?) Text(reply.summary),
+      if (sub.lastUpdated case final updated?)
+        Text(
+          sub.error.isEmpty
+              ? 'Обновлено ${arenaDate(updated.toLocal())}'
+              : 'Последнее успешное обновление · ${arenaDate(updated.toLocal())}',
+        ),
+      if (used != null && limit != null && limit > 0) ...[
+        const SizedBox(height: 12),
+        Text(
+          used >= limit
+              ? 'Лимит исчерпан'
+              : 'Осталось ${arenaBytes(limit - used)}',
+          style: TextStyle(
+            color: used >= limit ? colors.error : colors.primary,
+          ),
+        ),
+        Text('${arenaBytes(used)} / ${arenaBytes(limit)}'),
+        const SizedBox(height: 6),
+        LinearProgressIndicator(
+          value: (used / limit).clamp(0, 1),
+          semanticsLabel: 'Использовано по подписке',
+          borderRadius: BorderRadius.circular(4),
+          minHeight: 6,
+        ),
+        const SizedBox(height: 8),
+      ] else ...[
+        if (used != null)
+          Text('Использовано · ${arenaBytes(used)}')
+        else if ((sub.upload ?? -1) >= 0)
+          Text('Отправлено · ${arenaBytes(sub.upload)}')
+        else if ((sub.download ?? -1) >= 0)
+          Text('Получено · ${arenaBytes(sub.download)}'),
+        if (limit != null && limit > 0) Text('Лимит · ${arenaBytes(limit)}'),
+      ],
+      if (expires != null)
+        Text(
+          expired
+              ? 'Срок истёк · ${arenaDate(expires)}'
+              : expires.difference(now).inDays == 0
+              ? 'Менее суток · до ${arenaDate(expires)}'
+              : 'До ${arenaDate(expires)}',
+          style: expired ? TextStyle(color: colors.error) : null,
+        ),
+    ];
+  }
+
+  Widget _compactCard(
+    Subscription sub,
+    String name,
+    Widget header,
+    Widget refresh,
+    List<Widget> status,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final updating = client.updatingSubscriptions.contains(sub.id);
+    final selection = _selection;
+    final checked = selection?.contains(sub) ?? false;
+    final available = _available(sub);
+    final active = isActive(sub);
+    final selected =
+        client.profiles.elementAtOrNull(client.selected)?.subscriptionId ==
+        sub.id;
+
+    return MobileCard(
+      key: ValueKey(sub.id),
+      selected: selection == null ? active || selected : checked,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            header,
+            if (selection != null)
+              CheckboxListTile(
+                value: checked,
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  available
+                      ? 'Выбрать'
+                      : updating
+                      ? 'Обновление…'
+                      : 'Обновление недоступно',
+                  semanticsLabel: available
+                      ? 'Выбрать для обновления · $name'
+                      : null,
+                ),
+                onChanged: !available
+                    ? null
+                    : (value) => setState(() {
+                        if (value == true) {
+                          selection.add(sub);
+                        } else {
+                          selection.remove(sub);
+                        }
+                      }),
+              )
+            else
+              OverflowBar(
+                alignment: MainAxisAlignment.spaceBetween,
+                spacing: 8,
+                overflowSpacing: 4,
+                children: [
+                  refresh,
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    onPressed: () => _showSource(sub, _SourcePage.subscription),
+                    label: Text(
+                      'Управление',
+                      semanticsLabel: 'Управление · $name',
+                    ),
+                    icon: const Icon(Icons.tune),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 6),
+            DefaultTextStyle(
+              style: Theme.of(context).textTheme.bodySmall!
+                  .copyWith(color: colors.onSurfaceVariant),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 10,
+                    children: [
+                      if (active || selected)
+                        Text(
+                          active ? 'В сеансе VPN' : 'Выбран сервер',
+                          style: TextStyle(color: colors.primary),
+                        ),
+                      Text(
+                        sub.autoUpdate
+                            ? 'Авто · ${sub.intervalMinutes} мин.'
+                            : 'Обновление вручную',
+                      ),
+                      if (sub.hiddenServers.isNotEmpty)
+                        Text('Скрыто серверов · ${sub.hiddenServers.length}'),
+                    ],
+                  ),
+                  ...status,
+                ],
+              ),
+            ),
+            if (selection == null &&
+                sub.error.isNotEmpty &&
+                hasSubscriptionLink(sub))
+              TextButton.icon(
+                style: TextButton.styleFrom(minimumSize: const Size.square(48)),
+                icon: const Icon(Icons.fact_check_outlined),
+                label: const Text('Проверить ответ подписки'),
+                onPressed: updating
+                    ? null
+                    : () => reviewSubscription(context, client, sub),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _cards(
@@ -2195,9 +2444,52 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
       itemBuilder: (_, index) {
         final sub = rows[index];
         final count = counts[sub.id]!;
-        final expires = sub.expires?.toLocal();
-        final expired = expires?.isAfter(now) == false;
         final updating = client.updatingSubscriptions.contains(sub.id);
+        final header = OverflowBar(
+          alignment: MainAxisAlignment.spaceBetween,
+          spacing: 12,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ArenaGlyph('Layers', size: 22, color: colors.primary),
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Text(
+                    names[sub.id]!,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                alignment: Alignment.centerLeft,
+                minimumSize: const Size.square(48),
+                padding: EdgeInsets.zero,
+              ),
+              onPressed: count == 0
+                  ? null
+                  : () => _showSource(sub, _SourcePage.servers),
+              label: Text('Серверы · $count'),
+              iconAlignment: IconAlignment.end,
+              icon: count == 0
+                  ? null
+                  : const Icon(Icons.chevron_right, size: 20),
+            ),
+          ],
+        );
+        final refresh = FilledButton.tonalIcon(
+          style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+          onPressed: updating ? null : () => _refresh(context, sub),
+          icon: const Icon(Icons.refresh),
+          label: Text(updating ? 'Обновление…' : 'Обновить'),
+        );
+        final status = _status(sub, count, now);
+        if (widget.sourceId == null && client.subscriptions.length > 1) {
+          return _compactCard(sub, names[sub.id]!, header, refresh, status);
+        }
         final canReview = _canReview(sub, count);
         // The import notice is transient. Only this exact source revision can
         // explain why optional Xray discovery kept the compact response.
@@ -2217,8 +2509,6 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
         final reviewLabel = offerXray
             ? 'Сравнить с полным списком Xray'
             : 'Проверить ответ подписки';
-        final used = sub.usedBytes;
-        final limit = sub.total;
         return MobileCard(
           key: ValueKey(sub.id),
           child: Padding(
@@ -2226,48 +2516,9 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                OverflowBar(
-                  alignment: MainAxisAlignment.spaceBetween,
-                  spacing: 12,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ArenaGlyph('Layers', size: 22, color: colors.primary),
-                        const SizedBox(width: 12),
-                        Flexible(
-                          child: Text(
-                            names[sub.id]!,
-                            style: Theme.of(context).textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ],
-                    ),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        alignment: Alignment.centerLeft,
-                        minimumSize: const Size.square(48),
-                        padding: EdgeInsets.zero,
-                      ),
-                      onPressed: count == 0 ? null : () => _showServers(sub),
-                      label: Text('Серверы · $count'),
-                      iconAlignment: IconAlignment.end,
-                      icon: count == 0
-                          ? null
-                          : const Icon(Icons.chevron_right, size: 20),
-                    ),
-                  ],
-                ),
+                header,
                 const SizedBox(height: 8),
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  onPressed: updating ? null : () => _refresh(context, sub),
-                  icon: const Icon(Icons.refresh),
-                  label: Text(updating ? 'Обновление…' : 'Обновить'),
-                ),
+                refresh,
                 _ProviderMessage(key: ObjectKey(sub), source: sub),
                 if (sub.hiddenServers.isNotEmpty) ...[
                   Text('Скрыто серверов · ${sub.hiddenServers.length}'),
@@ -2352,56 +2603,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
                 if (isActive(sub))
                   const Text('Чтобы удалить эту подписку, отключите VPN.'),
                 const SizedBox(height: 12),
-                if (sub.error.isNotEmpty)
-                  Text(
-                    _failure(sub.error, count),
-                    style: TextStyle(color: colors.error),
-                  ),
-                if (sub.declinedReply case final reply?) Text(reply.summary),
-                if (sub.lastUpdated case final updated?)
-                  Text(
-                    sub.error.isEmpty
-                        ? 'Обновлено ${arenaDate(updated.toLocal())}'
-                        : 'Последнее успешное обновление · ${arenaDate(updated.toLocal())}',
-                  ),
-                if (used != null && limit != null && limit > 0) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    used >= limit
-                        ? 'Лимит исчерпан'
-                        : 'Осталось ${arenaBytes(limit - used)}',
-                    style: TextStyle(
-                      color: used >= limit ? colors.error : colors.primary,
-                    ),
-                  ),
-                  Text('${arenaBytes(used)} / ${arenaBytes(limit)}'),
-                  const SizedBox(height: 6),
-                  LinearProgressIndicator(
-                    value: (used / limit).clamp(0, 1),
-                    semanticsLabel: 'Использовано по подписке',
-                    borderRadius: BorderRadius.circular(4),
-                    minHeight: 6,
-                  ),
-                  const SizedBox(height: 8),
-                ] else ...[
-                  if (used != null)
-                    Text('Использовано · ${arenaBytes(used)}')
-                  else if ((sub.upload ?? -1) >= 0)
-                    Text('Отправлено · ${arenaBytes(sub.upload)}')
-                  else if ((sub.download ?? -1) >= 0)
-                    Text('Получено · ${arenaBytes(sub.download)}'),
-                  if (limit != null && limit > 0)
-                    Text('Лимит · ${arenaBytes(limit)}'),
-                ],
-                if (expires != null)
-                  Text(
-                    expired
-                        ? 'Срок истёк · ${arenaDate(expires)}'
-                        : expires.difference(now).inDays == 0
-                        ? 'Менее суток · до ${arenaDate(expires)}'
-                        : 'До ${arenaDate(expires)}',
-                    style: expired ? TextStyle(color: colors.error) : null,
-                  ),
+                ...status,
                 if (sub.fullXray) const Text('Источник · полный список Xray'),
                 if (_importResult(sub) case final result?) ...[
                   const SizedBox(height: 8),
@@ -2511,7 +2713,6 @@ class _EmptyList extends StatelessWidget {
     ),
   );
 }
-
 
 // Disclosure belongs to one immutable subscription revision. ObjectKey keeps
 // the address and the message out of key diagnostics.
