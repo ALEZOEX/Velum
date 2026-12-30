@@ -199,6 +199,20 @@ def check_owner_removed():
         assert run('systemctl', 'show', unit.name, '-p', 'LoadState', '--value') == 'not-found'
 
 
+def check_previous_owner(installer, manifest, user, unit):
+    """Derive expectations from the pinned input, never from leftover VM files."""
+    features = [marker in installer for marker in
+                (b'velum-owner.socket', b'velum-owner.service', b'VELUM_OWNER_UID=')]
+    if any(features):
+        assert all(features), 'Unrecognized owner support in upgrade source'
+        assert manifest['gui_gid'] == user.pw_gid
+        assert f'Environment=VELUM_OWNER_UID={user.pw_uid}\n' in unit
+        check_owner_socket()
+    else:
+        assert 'VELUM_OWNER_UID=' not in unit
+        check_owner_removed()
+
+
 # Commit each receipt in the private peer before replying. The client cannot
 # produce a passing result by reporting a local address or an old response.
 OWNER_DIRECT6, OWNER_GATEWAY6, OWNER_TARGET6 = 'fd00:18::1', 'fd00:18::2', 'fd00:19::2'
@@ -587,7 +601,8 @@ def test_gui_package(archive):
         run(legacy / 'scripts/install-linux-service.sh', '--user', user.pw_name, '--token-file', original)
         wait(lambda: ready(original))
         old = check_payload(legacy, user, original, original_bytes)
-        check_owner_removed()
+        check_previous_owner((legacy / 'scripts/linux_service_installer.py').read_bytes(),
+                             old, user, UNIT.read_text())
         results.append('legacy-install')
         run(*as_user, 'python3', bundle / 'scripts/init-client.py')
         run(bundle / 'scripts/install-linux-service.sh', '--user', user.pw_name, '--token-file', original)

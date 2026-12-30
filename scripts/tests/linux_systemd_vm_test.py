@@ -32,6 +32,27 @@ class RecoveryVMTest(unittest.TestCase):
         self.read = wrapper['read_result']
         self.stage = partial(wrapper['stage_debs'], pins=wrapper['NFT_DEBS'])
 
+    def test_pinned_upgrade_checks_both_generations_of_owner_support(self):
+        check = recovery['check_previous_owner']
+        removed, active = Mock(), Mock()
+        owner = b'velum-owner.socket velum-owner.service VELUM_OWNER_UID='
+        user = SimpleNamespace(pw_uid=1000, pw_gid=1001)
+        env = 'Environment=VELUM_OWNER_UID=1000\n'
+        with patch.dict(check.__globals__, check_owner_removed=removed, check_owner_socket=active):
+            check(b'previous installer', {}, user, '')
+            removed.assert_called_once_with()
+            active.assert_not_called()
+            check(owner, {'gui_gid': 1001}, user, env)
+            active.assert_called_once_with()
+            for source, gid, unit in [
+                (b'old', 1001, env), (b'velum-owner.socket', 1001, env),
+                (owner, 1000, env), (owner, 1001, env.replace('1000', '10002')),
+            ]:
+                with self.subTest(source=source, gid=gid, unit=unit), self.assertRaises(AssertionError):
+                    check(source, {'gui_gid': gid}, user, unit)
+            removed.assert_called_once_with()
+            active.assert_called_once_with()
+
     def test_udp_series_requires_gui_package(self):
         with (patch('sys.argv', ['wrapper', '--core', 'core', '--daemon', 'daemon', '--image', 'disk', '--log', str(self.log),
                                  '--udp-series']), patch('os.geteuid', return_value=1000),
