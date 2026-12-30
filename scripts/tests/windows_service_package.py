@@ -1,0 +1,234 @@
+"""Install only the Build job's verified Windows ZIP on an empty hosted VM."""
+import argparse
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import secrets
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import windows_runtime as runtime
+from windows_runtime import require
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+inspect = runpy.run_path(str(SCRIPTS / 'verify-windows-f12.py'))['inspect']
+IMAGES = ('velumd.exe', 'sing-box.exe', 'xray.exe')
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def scm_state():
+    # Query the service and the actual listener independently. A process name
+    # or a 200 on an occupied loopback port cannot identify the installed API.
+    return runtime.powershell(r"""
+        $service = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+        $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\Velum'
+        $event = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\Velum'
+        $images = @(Get-CimInstance Win32_Process -Filter "Name='velumd.exe' OR Name='sing-box.exe' OR Name='xray.exe' OR Name='velum.exe'")
+        $ports = @(Get-NetTCPConnection -State Listen | Where-Object LocalPort -eq 27841)
+        @{
+          registered = [bool]$service
+          key = Test-Path -LiteralPath $key
+          event = Test-Path -LiteralPath $event
+          running = ($service.State -eq 'Running' -and $service.StartName -eq 'LocalSystem' -and
+                     $service.StartMode -eq 'Auto' -and (Get-ItemPropertyValue -LiteralPath $key -Name Type) -eq 16 -and
+                     (Get-ItemPropertyValue -LiteralPath $key -Name DelayedAutoStart) -eq 1)
+          command = $service.PathName
+          process = [int]$service.ProcessId
+          images = @($images | ForEach-Object { @{ pid = [int]$_.ProcessId; path = $_.ExecutablePath } })
+          listeners = @($ports | ForEach-Object { "$($_.LocalAddress)|$($_.OwningProcess)" })
+        } | ConvertTo-Json -Depth 4 -Compress
+    """)
+
+
+def absent(state):
+    return (all(state[key] is False for key in ('registered', 'key', 'event'))
+            and state['images'] == [] and state['listeners'] == [])
+
+
+def check_host():
+    require(os.getenv('GITHUB_JOB') == 'windows-package-runtime'
+            and os.getenv('VELUM_SCM_VM') == 'disposable-hosted', 'Requires the hosted ZIP SCM case')
+    runtime.check_vm(from_package=True)
+    data = runtime.powershell("""
+        if ((Get-CimInstance Win32_OperatingSystem).Caption -notmatch 'Windows Server 2025') {
+            throw 'Windows Server 2025 required'
+        }
+        [Environment]::GetFolderPath('CommonApplicationData') | ConvertTo-Json
+    """)
+    parent = Path(data)
+    require(parent.is_absolute() and re.fullmatch('[a-zA-Z]:', parent.drive)
+            and parent.resolve(strict=True) == parent, 'Unexpected service data location')
+    inspect(parent, True)
+    root = parent / 'Velum'
+    try:
+        root.lstat()
+    except FileNotFoundError:
+        require(absent(scm_state()), 'Existing SCM objects, process or API listener')
+        return root
+    raise RuntimeError('Existing service tree')
+
+
+def check_images(directory, hashes):
+    inspect(directory, True)
+    require({p.name for p in directory.iterdir()} == set(IMAGES), 'Unexpected image directory')
+    for name in IMAGES:
+        path = directory / name
+        inspect(path)
+        require(digest(path) == hashes[name], 'Service executable mismatch')
+
+
+def check_service(root, state):
+    daemon, core, xray = (root / 'bin' / name for name in IMAGES)
+    command = subprocess.list2cmdline([daemon, '--service', 'run', '--core', core,
+                                      '--token-file', root / 'token', '--xray', xray])
+    pid = state['process']
+    require(all(state[key] is True for key in ('registered', 'key', 'event', 'running'))
+            and state['command'] == command and type(pid) is int and pid > 0
+            and state['images'] == [{'pid': pid, 'path': str(daemon)}]
+            and state['listeners'] == [f'{runtime.LOOPBACK}|{pid}'],
+            'Unexpected service registration, images or listener owner')
+
+
+def retained(root, installed):
+    # Only open token data after rejecting links, unexpected children and ACLs.
+    info = inspect(root, True)
+    expected = {'token', 'bin'} if installed else {'token'}
+    require({p.name for p in root.iterdir()} == expected, 'Unexpected service tree')
+    token = root / 'token'
+    file = inspect(token)
+    require(info.st_ino and file.st_ino and file.st_size == 65, 'Invalid service identities or token size')
+    helper = str(SCRIPTS / 'tests/windows_service_acl.ps1').replace("'", "''")
+    acl = runtime.powershell(f". '{helper}'\n" + r"""
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Velum'
+        $token = Join-Path $root 'token'
+        Assert-ACL $root $true $false -Quiet
+        Assert-ACL $token $false $true -Quiet
+        $bin = Join-Path $root 'bin'
+        if (Test-Path -LiteralPath $bin) {
+            Assert-ACL $bin $true $false -Quiet
+            foreach ($name in 'velumd.exe','sing-box.exe','xray.exe') {
+                Assert-ACL (Join-Path $bin $name) $false $false -Quiet
+            }
+        }
+        (Get-Acl -LiteralPath $token).Sddl | ConvertTo-Json
+    """)
+    require(isinstance(acl, str) and acl, 'Missing token ACL')
+    again = inspect(token)
+    require(os.path.samestat(again, file) and again.st_mtime_ns == file.st_mtime_ns
+            and again.st_size == file.st_size, 'Credential changed before verification')
+    value = token.read_bytes()
+    require(re.fullmatch(rb'[0-9a-f]{64}\n', value), 'Unexpected credential format')
+    # Never serialize or log this tuple, including failed comparisons.
+    return (info.st_dev, info.st_ino, file.st_dev, file.st_ino, file.st_mtime_ns, acl, value[:-1].decode('ascii'))
+
+
+def check_idle(token, state):
+    for headers in ({}, {'Authorization': 'Bearer ' + secrets.token_hex(32)}):
+        client = http.client.HTTPConnection(runtime.LOOPBACK, runtime.API_PORT, timeout=10)
+        try:
+            client.request('GET', '/v1/status', headers=headers)
+            require(client.getresponse().status == 401, 'Missing or wrong token was not rejected')
+        finally:
+            client.close()
+    require(scm_state() == state, 'Listener owner changed before API authentication')
+    status = runtime.api(token, 'status')
+    require(status.get('serviceMode') == 'windows-service' and status.get('state') == 'disconnected'
+            and status.get('engineState') == 'stopped' and status.get('connectionPending') is False
+            and status.get('tunAllowed') is False and status.get('xrayAvailable') is True,
+            'Expected the packaged service disconnected with Xray available and TUN disabled')
+
+
+def installer(directory, hashes, action):
+    check_images(directory, hashes)
+    # The shipped PowerShell wrapper enables TUN. Use sibling discovery in
+    # the packaged daemon instead. Never pass a credential on the command line.
+    subprocess.run([directory / IMAGES[0], '--service', action], cwd=directory,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   check=True, timeout=60)
+
+
+def exercise(root, directory, hashes, checks):
+    original = None
+    removed = False
+    try:
+        for phase in ('install', 'reinstall'):
+            if original is None:
+                require(check_host() == root, 'Changed service data location')
+            else:
+                require(absent(scm_state()) and retained(root, False) == original,
+                        'Unexpected service or changed recovery token before reinstall')
+            removed = False
+            installer(directory, hashes, 'install')
+            inspect(root, True)
+            check_images(root / 'bin', hashes)
+            state = scm_state()
+            check_service(root, state)
+            current = retained(root, True)
+            if original is None:
+                original = current
+            try:
+                require(original == current, 'Service identity or credential changed during reinstall')
+                check_idle(original[-1], state)
+                checks.append(f'{phase}: exact ZIP images, idle API with initial token and two HTTP 401 responses')
+            finally:
+                # Never stop an unknown or replaced service. The real uninstaller
+                # additionally pins the tree and rechecks SCM before deletion.
+                require(scm_state() == state and retained(root, True) == original, 'Service changed during check')
+                check_images(root / 'bin', hashes)
+                installer(directory, hashes, 'uninstall')
+                deadline = time.monotonic() + 30
+                while not absent(scm_state()):
+                    require(time.monotonic() < deadline, 'SCM, event source, process or listener survived removal')
+                    time.sleep(0.5)
+                require(retained(root, False) == original, 'Expected only the original protected token')
+                removed = True
+                checks.append(f'{phase}: verified uninstall with retained token')
+    finally:
+        # Never delete an unconfirmed partial install. The disposable VM is
+        # discarded on failure. No recursive cleanup or registry edits.
+        if removed:
+            require(absent(scm_state()) and retained(root, False) == original, 'Refusing fixture cleanup')
+            (root / 'token').unlink()
+            root.rmdir()
+
+
+def run():
+    root = check_host()
+    temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+    directory = temp / 'velum-windows-runtime'
+    evidence = {'case': 'scm', 'commit': os.environ['GITHUB_SHA'], 'passed': False, 'checks': []}
+    try:
+        evidence['archive_sha256'] = runtime.stage_packaged_engines(temp, include_xray=True)
+        hashes = {name: digest(directory / name) for name in IMAGES}
+        evidence['sha256'] = hashes
+        before = runtime.snapshot()
+        runtime.check_baseline(before)
+        try:
+            exercise(root, directory, hashes, evidence['checks'])
+            require(check_host() == root, 'Incomplete service cleanup')
+        finally:
+            runtime.wait_for_baseline(before)
+        evidence['checks'].append('service tree absent, final routes, DNS and test adapter match baseline')
+        evidence['passed'] = True
+    finally:
+        with (temp / 'velum-runtime-scm.json').open('x', encoding='utf-8') as output:
+            json.dump(evidence, output, indent=2)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--disposable-ci', required=True, action='store_true')
+    parser.add_argument('--from-package', required=True, action='store_true')
+    parser.parse_args()
+    run()
