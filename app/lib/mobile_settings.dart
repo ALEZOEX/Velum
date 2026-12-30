@@ -12,6 +12,45 @@ import 'mobile_app_scope.dart';
 import 'mobile_backup.dart';
 import 'mobile_diagnostics.dart';
 import 'mobile_updates.dart';
+import 'route_catalog_page.dart';
+
+/// The catalog opens directly from Settings and from the Home routes sheet.
+/// Reading the cached inventory here must not trigger a fetch or policy change.
+class MobileGeoCatalog extends StatelessWidget {
+  const MobileGeoCatalog({super.key, required this.client});
+
+  final VelumClient client;
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = client.datasets;
+    final installed = entries.where((entry) => entry.installed).length;
+    final updates = entries.where((entry) => entry.updateAvailable).length;
+    final issues = entries.where((entry) => entry.issue != null).length;
+    return ListTile(
+      leading: MobileSettings.badge(context, 'Globe'),
+      title: const Text('Геобазы'),
+      subtitle: Text(
+        [
+          'GeoIP и GeoSite',
+          if (entries.isNotEmpty) 'Установлено $installed из ${entries.length}',
+          if (updates > 0) 'Обновлений $updates',
+          if (issues > 0) 'С ошибками $issues',
+        ].join(' · '),
+      ),
+      trailing: const ArenaGlyph('ChevronRight', size: 20),
+      onTap: () {
+        FocusScope.of(context).unfocus();
+        Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => RouteCatalogPage(client: client),
+          ),
+        );
+      },
+    );
+  }
+}
 
 class MobileSettings extends StatefulWidget {
   const MobileSettings({
@@ -222,7 +261,7 @@ class _MobileSettingsState extends State<MobileSettings> {
     }
 
     const games = 'игры игровые готовые режимы';
-    const geo = 'гео геобазы geoip geosite каталог';
+    const geo = 'гео геобазы геофайлы geoip geosite каталог наборы';
     const presets = '$games $geo';
     final protection =
         client.androidVpn &&
@@ -300,19 +339,20 @@ class _MobileSettingsState extends State<MobileSettings> {
                 'Приложения VPN выбор приложений',
                 MobileVpnApps(client: client),
               ),
+            if (client.catalogAvailable)
+              ('$geo скачать обновить базы', MobileGeoCatalog(client: client)),
           ],
-          footer: query.isNotEmpty && matches(presets)
+          footer: query.isNotEmpty && matches(games)
               ? Padding(
                   padding: const EdgeInsets.all(8),
                   child: Text(
                     [
                       if (source?.approvedRouting != null)
                         'Раскройте «Общий профиль для остальных серверов».',
-                      if (!matches(geo) && locked)
+                      if (locked)
                         '«Готовые режимы» для игр доступны после отключения VPN, когда завершатся текущие операции.'
-                      else if (!matches(geo))
+                      else
                         'Для игр откройте «Готовые режимы» в профилях маршрутизации.',
-                      if (!matches(games)) 'Для GeoIP и GeoSite откройте «Геобазы» в профилях маршрутизации.',
                     ].join(' '),
                   ),
                 )
@@ -326,10 +366,8 @@ class _MobileSettingsState extends State<MobileSettings> {
               title: const Text('Подключаться при запуске'),
               subtitle: client.androidVpn
                   ? const Text(
-                      'Если VPN выключен, Velum попробует подключиться '
-                      'к выбранному серверу. '
-                      'При возврате из фона обновится только статус. '
-                      'Блокировку без VPN включает Android.',
+                      'Если VPN выключен, подключиться к выбранному серверу. '
+                      'При возврате из фона только обновить статус.',
                     )
                   : null,
               value: client.settings['autoConnect'] == true,
@@ -422,7 +460,9 @@ class _MobileSettingsState extends State<MobileSettings> {
     final subscriptions =
         query.isNotEmpty &&
         widget.onSubscriptions != null &&
-        matches('Подписки провайдер источники');
+        matches(
+          'Подписки подписку провайдер источники обновить удалить изменить ссылку адрес',
+        );
     final empty =
         !found && !subscriptions && !protection && !showVersion && !showUpdate;
     return LayoutBuilder(

@@ -8,6 +8,7 @@ import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
 import 'package:velum/mobile.dart';
 import 'package:velum/mobile_app_scope.dart';
+import 'package:velum/route_catalog_page.dart';
 import 'package:velum/route_profiles.dart';
 
 void main() {
@@ -29,9 +30,14 @@ void main() {
         return {'apps': [], 'mode': 'all', 'selected': []};
       });
       addTearDown(() => messenger.setMockMethodCallHandler(apps, null));
+      var catalogReads = 0;
       final client = VelumClient.android(
         directory: Directory('unused'),
-        request: (method, _) async => fail(method),
+        request: (method, body) async {
+          if (method != 'geodata' || body != null) fail(method);
+          catalogReads++;
+          return {'entries': []};
+        },
       )..state = 'disconnected';
       addTearDown(client.dispose);
       const rules = RouteProfile('Xray', 'rules', [
@@ -102,6 +108,17 @@ void main() {
       }
       await t.tap(routes);
       await t.pumpAndSettle();
+      expect(catalogReads, 0);
+      await tap(find.widgetWithText(ListTile, 'Геобазы'));
+      expect(find.byType(RouteCatalogPage), findsOneWidget);
+      expect(catalogReads, 1);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(client.selected, 0);
+      expect(
+        client.subscriptions.last.approvedRouting,
+        approved ? rules : null,
+      );
       final global = find.widgetWithText(ListTile, 'Приложения VPN');
       expect(
         find.textContaining('Общий выбор не действует для этой подписки'),

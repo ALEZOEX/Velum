@@ -991,6 +991,7 @@ class _ConnectionState extends State<_Connection> {
                 children: [
                   MobileRouting(client: client),
                   MobileVpnApps(client: client, showScope: true),
+                  if (client.catalogAvailable) MobileGeoCatalog(client: client),
                 ],
               ),
             ),

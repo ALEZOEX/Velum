@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_settings.dart';
+import 'package:velum/mobile.dart';
+import 'package:velum/route_catalog_page.dart';
 
 void main() {
   testWidgets('Settings search keeps Android actions and clears on Back', (
@@ -48,6 +50,18 @@ void main() {
     expect(find.textContaining('Геобазы'), findsOneWidget);
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
+    final catalog = find.widgetWithText(ListTile, 'Геобазы');
+    await tester.ensureVisible(catalog);
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    await tester.tap(catalog);
+    await tester.pumpAndSettle();
+    expect(find.byType(RouteCatalogPage), findsOneWidget);
+    expect(calls, ['geodata']);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'гео');
+    calls.clear();
     final profiles = find.text('Профили маршрутизации');
     await tester.ensureVisible(profiles);
     await tester.pumpAndSettle();
@@ -79,5 +93,30 @@ void main() {
     expect(subscriptions, isTrue);
     expect(calls, ['geodata']);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Searching for subscription removal opens the actual tab', (
+    t,
+  ) async {
+    final client = VelumClient.android(
+      directory: Directory('unused'),
+      request: (method, body) => fail(method),
+    )..state = 'disconnected';
+    addTearDown(client.dispose);
+    await t.pumpWidget(MobileApp(client: client));
+    final tabs = find.byType(NavigationDestination);
+    await t.tap(tabs.last);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'удалить подписку');
+    await t.pumpAndSettle();
+    await t.tap(find.text('Управление подписками'));
+    await t.pumpAndSettle();
+    int currentTab() =>
+        t.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex;
+    expect(currentTab(), 2);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(currentTab(), 0);
+    expect(t.takeException(), isNull);
   });
 }
