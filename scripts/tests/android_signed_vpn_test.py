@@ -16,6 +16,20 @@ Failure = lab.LAB['Failure']
 
 
 class SignedVpnTest(unittest.TestCase):
+    def test_beta_button_can_use_the_official_adjacent_pair(self):
+        argv = ['--disposable', '--previous', 'old.apk', '--apk', 'new.apk', '--ndk', 'ndk']
+        ordinary = lab.vpn_parser().parse_args(argv)
+        self.assertFalse(ordinary.official or ordinary.text_disconnect)
+        args = lab.vpn_parser().parse_args(argv + ['--preview', '14', '--official', '--text-disconnect'])
+        self.assertEqual(args.preview, 14)
+        self.assertTrue(args.official)
+        self.assertTrue(args.text_disconnect)
+        self.e.candidate.side_effect = Failure('certificate mismatch')
+        with self.assertRaisesRegex(Failure, 'certificate mismatch'):
+            lab.run(args)
+        self.e.candidate.assert_called_once_with(args)
+        self.e.install.assert_not_called()
+
     def setUp(self):
         for target in ('subprocess.Popen', 'socket.socket'):
             self.enterContext(patch(target, side_effect=AssertionError('Offline only')))
