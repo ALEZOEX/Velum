@@ -38,7 +38,7 @@ class AndroidUpdateHttp {
       _run(const Duration(seconds: 30), (transfer) async {
         final response = await transfer.get(
           Uri.https('api.github.com', '/repos/ALEZOEX/Velum/releases', {
-            'per_page': '20',
+            'per_page': androidReleasePageSize.toString(),
           }),
         );
         final bytes = BytesBuilder(copy: false);

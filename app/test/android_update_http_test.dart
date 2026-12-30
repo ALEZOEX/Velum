@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/android_release.dart';
 import 'package:velum/android_update_http.dart';
 
 const _asset =
@@ -118,13 +119,85 @@ void main() {
     ),
   );
 
+  test(
+    'ordinary alpha remains visible behind Linux and preview releases',
+    () async {
+      Map<String, Object> apk(String url) => {
+        'name': url.split('/').last,
+        'browser_download_url': url,
+        'digest': 'sha256:$_digest',
+        'size': 3,
+        'state': 'uploaded',
+      };
+      final entries = [
+        for (var i = 30; i > 6; i--)
+          {
+            'tag_name': i.isEven
+                ? 'v0.1.0-alpha.$i'
+                : 'android-v0.1.0-alpha.7-preview.$i',
+            'draft': false,
+            'prerelease': true,
+            'assets': [
+              if (i.isOdd)
+                apk(
+                  _asset
+                      .replaceFirst(
+                        'v0.1.0-alpha.6',
+                        'android-v0.1.0-alpha.7-preview.$i',
+                      )
+                      .replaceFirst('alpha.6.apk', 'alpha.7-preview.$i.apk'),
+                ),
+            ],
+          },
+        {
+          'tag_name': 'v0.1.0-alpha.6',
+          'draft': false,
+          'prerelease': true,
+          'assets': [apk(_asset)],
+        },
+      ];
+      final client = _Client([
+        _Reply(data: Stream.value(utf8.encode(jsonEncode(entries)))),
+      ]);
+      final body = await client.run(update.releases);
+      expect(client.urls.single, endsWith('?per_page=100'));
+      AndroidRelease? select(String installed) => newestAndroidRelease(
+        body,
+        installedVersion: installed,
+        abi: 'arm64-v8a',
+        strict: true,
+      );
+      expect(select('0.1.0-alpha.5')?.url.toString(), _asset);
+      expect(
+        select('0.1.0-alpha.6-preview.1')?.version,
+        '0.1.0-alpha.7-preview.29',
+      );
+      expect(select('0.0.9'), isNull);
+    },
+  );
+
+  test('a full page without a match cannot confirm a successful check', () {
+    final body = jsonEncode(
+      List.generate(100, (i) => {'tag_name': 'linux-$i'}),
+    );
+    expect(
+      () => newestAndroidRelease(
+        body,
+        installedVersion: '0.1.0',
+        abi: 'arm64-v8a',
+        strict: true,
+      ),
+      throwsFormatException,
+    );
+  });
+
   final fails = throwsA(isA<HttpException>());
 
   test('catalog uses a fixed endpoint and strict UTF-8', () async {
     final client = _Client([_Reply(data: Stream.value(utf8.encode('Ж')))]);
     expect(await client.run(update.releases), 'Ж');
     expect(client.urls, [
-      'https://api.github.com/repos/ALEZOEX/Velum/releases?per_page=20',
+      'https://api.github.com/repos/ALEZOEX/Velum/releases?per_page=100',
     ]);
     expect(client.closed, isTrue);
     for (final reply in [

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+const androidReleasePageSize = 100;
+
 class AndroidRelease {
   const AndroidRelease({
     required this.version,
@@ -180,6 +182,10 @@ AndroidRelease? newestAndroidRelease(
     }
   }
   if (result == null && incomplete) throw const IncompleteAndroidRelease();
+  // A full page alone cannot establish that the channel is up to date.
+  if (strict && result == null && releases.length >= androidReleasePageSize) {
+    throw const FormatException('Possibly truncated release catalog');
+  }
   return result;
 }
 

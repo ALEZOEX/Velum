@@ -232,7 +232,7 @@ class AndroidUpdates extends ChangeNotifier {
       _retryAt = null;
       _choose(next);
       if (next == null || (ready && newer == null)) {
-        note = 'Подходящих новых APK нет';
+        note = 'В проверенном списке нет более нового подходящего APK';
       }
     } catch (e) {
       if (!_cancelled) {
