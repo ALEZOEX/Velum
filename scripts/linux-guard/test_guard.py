@@ -248,10 +248,11 @@ def check_forced_uplink():
             with socket.socket(family, kind) as direct:
                 direct.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'lab0\0')
                 direct.settimeout(.2)
+                prefix = 'forced_' + ('ip_' if family == socket.AF_INET else 'ip6_')
                 if kind == socket.SOCK_STREAM:
-                    expect_drop(lambda: direct.connect((address, 8080)))
+                    expect_drop(lambda: direct.connect((address, 8080)), prefix + 'tcp_')
                 else:
-                    expect_drop(lambda: direct.sendto(b'direct', (address, 53)))
+                    expect_drop(lambda: direct.sendto(b'direct', (address, 53)), prefix + 'udp_')
 
 
 def check_stalled_core(daemon):
@@ -587,26 +588,82 @@ def check_session_change(api, journal):
     print('PASS kernel group check and reconnect with fresh authorization', flush=True)
 
 
+def installed_guard_root(folder, bindir):
+    """Run the actual installed helper in a private root, with no production test-path override."""
+    require_lab()
+    require_owner('mnt')
+    network.require_isolation(is_peer=False)
+    receipt_file()  # /run must be our private tmpfs.
+    root = Path('/run/guard-root')
+    root.mkdir(mode=0o755)
+    # Never write through a host bind mount. Resolve the test endpoint in
+    # a private /etc initially, then remove that mapping under the lock.
+    (root / 'etc').mkdir()
+    (root / 'etc/hosts').write_text(f'127.0.0.1 localhost\n{ENDPOINT} vpn.invalid\n')
+    for source in ('/proc', '/run', '/usr/bin', '/usr/sbin',
+                   '/usr/lib', '/usr/lib64', '/usr/share', '/bin', '/lib', '/lib64', '/sbin',
+                   str(folder), str(bindir)):
+        path = Path(source)
+        target = root / path.relative_to('/')
+        if path.is_symlink():
+            target.symlink_to(os.readlink(path))
+        elif path.is_dir():
+            target.mkdir(parents=True, mode=0o755)
+            run('mount', '--bind', source, str(target))
+    for device in ('null', 'zero', 'random', 'urandom', 'net/tun'):
+        target = root / 'dev' / device
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
+        run('mount', '--bind', '/dev/' + device, str(target))
+    helper = root / 'usr/local/lib/velum/velum_guard.py'
+    helper.parent.mkdir(parents=True)
+    with helper.open('xb') as f:
+        f.write((HERE / 'velum_guard.py').read_bytes())
+    helper.chmod(0o755)
+    return root
+
+
 def check_managed_guard(start_daemon, api, established, baseline):
     require_lab()
     require_owner('mnt')
     network.require_isolation(is_peer=False)
     foreign = table('foreign_lab')
-    request = {'uri': f'hy2://velum-local-test@{ENDPOINT}:8443?sni=localhost',
-               'settings': {'mode': 'tun', 'interface': 'lab0'}}
-    daemon = start_daemon()
+    request = {'uri': 'hy2://velum-local-test@vpn.invalid:8443?sni=localhost',
+               'settings': {'mode': 'tun', 'interface': 'lab0', 'reconnect': True}}
+    daemon = start_daemon(installed=True)
     try:
         wait_for(lambda: api('status'), daemon)
-        plan = api('guard/plan', request)
+        plan = api('guard/plan', {'uri': request['uri'], 'settings': {'mode': 'tun', 'interface': 'lab0'}})
         profile = plan['profile']
         assert len(profile) == 64 and bytes.fromhex(profile).hex() == profile
         assert (plan['endpoint'], plan['protocol'], plan['port'], plan['interface']) == (ENDPOINT, 'udp', 8443, 'lab0')
         options = ['--interface', 'lab0', *ENABLE[1:], '--profile', profile]
         assert system_guard('enable', '--confirm-network-lock', *options)['state'] == 'locked'
+        assert api('guard') == {'state': 'pinned', 'managed': True}
+        blocked_paths(established)
+        root = Path('/run/guard-root')
+        (root / 'etc/hosts').unlink()
+        helper = root / 'usr/local/lib/velum/velum_guard.py'
+        # A failed bind after supervisor startup must roll back the new F2
+        # lease while the independent filter stays closed.
+        helper.chmod(0o600)
+        try:
+            api('connect', dict(request, settings={'mode': 'tun', 'interface': 'lab0'}))
+        except urllib.error.HTTPError as error:
+            assert error.code == 400 and 'Kill Switch' in json.load(error)['error']
+        else:
+            raise AssertionError('managed connection started without a trusted helper')
+        finally:
+            helper.chmod(0o755)
+        wait_for(lambda: network.routing_snapshot() == baseline)
+        assert api('status')['state'] != 'running'
+        assert api('guard/verify') == {'state': 'pinned', 'filter': 'match'}
         blocked_paths(established)
         assert api('connect', request)['state'] == 'running'
-        for phase in ('connected', 'reconnected'):
+        for phase in ('connected', 'reconnected', 'restored'):
             assert system_guard('status')['tunPresent']
+            assert api('guard') == {'state': 'selected', 'managed': True}
+            assert api('guard/verify') == {'state': 'selected', 'filter': 'match'}
             assert network.http_proof(ORIGIN, phase)['peer'] == ORIGIN
             assert network.http_proof(ORIGIN6, phase)['peer'] == ORIGIN6
             check_dns()
@@ -628,6 +685,23 @@ def check_managed_guard(start_daemon, api, established, baseline):
                 wait_for(lambda: network.routing_snapshot() == baseline)
                 blocked_paths(established)
                 assert api('connect', request)['state'] == 'running'
+            elif phase == 'reconnected':
+                core = client_core(daemon)
+                group = tun_group()
+                fd = os.pidfd_open(int(core.name))
+                try:
+                    if client_core(daemon) != core:
+                        raise RuntimeError('client core changed before signal')
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                finally:
+                    os.close(fd)
+                check_forced_uplink()
+                def recovered():
+                    status = api('status')
+                    return status['state'] == 'running' and status['reconnectAttempts'] == 1
+                wait_for(recovered, daemon)
+                assert tun_group() != group and client_core(daemon) != core
+                assert table('foreign_lab') == foreign
         daemon.kill()
         assert daemon.wait(timeout=8) == -9
         wait_for(lambda: network.routing_snapshot() == baseline)
@@ -639,7 +713,7 @@ def check_managed_guard(start_daemon, api, established, baseline):
     assert table('foreign_lab') == foreign
     assert network.http_proof(ORIGIN, 'managed-off')['peer'] == '198.18.0.1'
     assert network.http_proof(ORIGIN6, 'managed-off')['peer'] == 'fd00:18::1'
-    print('PASS managed guard: profile mismatch, TUN HTTP4/6 and DNS, disconnect, reconnect, SIGKILL and disable', flush=True)
+    print('PASS managed guard: pinned domain, failed bind, profile mismatch, HTTP4/6 and DNS, reconnect, core SIGKILL recovery, daemon SIGKILL and disable', flush=True)
 
 
 def check_system_guard(start_daemon, api, established, baseline):
@@ -875,6 +949,15 @@ def check_guard(folder, bindir):
             f'{{ type filter hook output priority {priority}; policy accept; }}')
         run('nft', 'add', 'rule', 'inet', 'guard_probe', chain, 'oifname', 'lab0',
             'meta', 'l4proto', '{ tcp, udp }', 'counter')
+        # QUIC ACKs to the allowed transport can interleave with a forced
+        # direct probe. Count the probed address family, protocol and port only.
+        for proto, address in [('ip', ORIGIN), ('ip6', ORIGIN6)]:
+            for transport, port in [('tcp', '8080'), ('udp', '53')]:
+                label = 'forced_' + proto + '_' + transport + '_' + chain
+                run('nft', 'add', 'chain', 'inet', 'guard_probe', label,
+                    f'{{ type filter hook output priority {priority}; policy accept; }}')
+                run('nft', 'add', 'rule', 'inet', 'guard_probe', label, 'oifname', 'lab0',
+                    proto, 'daddr', address, transport, 'dport', port, 'counter')
         run('nft', 'add', 'chain', 'inet', 'guard_probe', 'tun_' + chain,
             f'{{ type filter hook output priority {priority}; policy accept; }}')
         run('nft', 'add', 'rule', 'inet', 'guard_probe', 'tun_' + chain, 'oifname', 'velum0',
@@ -921,9 +1004,10 @@ def check_guard(folder, bindir):
             with network.HTTP.open(request, timeout=20) as response:
                 return json.load(response)
 
-        def start_daemon():
+        def start_daemon(installed=False):
+            prefix = ['chroot', str(installed_guard_root(folder, bindir))] if installed else []
             with (folder / 'daemon.log').open('a') as log:
-                return subprocess.Popen([str(bindir / 'velumd'), '--tun', '--interface', 'lab0',
+                return subprocess.Popen([*prefix, str(bindir / 'velumd'), '--tun', '--interface', 'lab0',
                                            '--core', str(network.CORE), '--token-file', str(token_file)],
                                           stdout=log, stderr=log, env=env)
 

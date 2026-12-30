@@ -372,7 +372,7 @@ def test_managed(vm, api, ready, profile):
 
     ip = ENDPOINTS[1]
     request = wireguard_request(api, profile, ip, interface=UPLINK)
-    plan = api('guard/plan', request)
+    plan = api('guard/plan', {'uri': request['uri'], 'settings': {'mode': 'tun', 'interface': UPLINK}})
     assert (plan['interface'], plan['protocol'], plan['endpoint'], plan['port']) == (UPLINK, 'udp', ip, 51820)
     assert len(bytes.fromhex(plan['profile'])) == 32
     state = installed('enable', '--confirm-network-lock', '--interface', UPLINK, '--protocol', 'udp',
