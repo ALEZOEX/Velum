@@ -17,7 +17,7 @@ REPO = 'ALEZOEX/Velum'
 def fetch(directory, reference, token):
     match = re.fullmatch(r'([1-9][0-9]{0,2}):([1-9][0-9]{0,17}):([a-f0-9]{64})', reference)
     if not match or int(match[1]) not in VERSIONS or int(match[1]) < 8:
-        raise ValueError('Expected registered preview number (8+), numeric asset ID and lowercase SHA-256')
+        raise ValueError('Expected registered build number (8+), numeric asset ID and lowercase SHA-256')
     number, asset, expected = int(match[1]), match[2], match[3]
     directory.mkdir(mode=0o700)
     # Accept only assets from this repository. Do not accept URLs or paths as inputs.
@@ -39,7 +39,7 @@ def fetch(directory, reference, token):
     # The offline installer checks both APKs again for the exact release, ABI,
     # versionCode, lack of lab assets and the pinned public signing certificate.
     (directory / 'preview').write_text(str(number), encoding='ascii')
-    print(f'Verified download SHA-256 {expected} for upgrade to preview.{number}')
+    print(f'Verified download SHA-256 {expected} for upgrade to {VERSIONS[number][0]}')
 
 
 if __name__ == '__main__':

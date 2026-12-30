@@ -57,6 +57,12 @@ jobs:
         run: |
           set -eu
           version=$(sed -nE 's/^version: ([^+ ]+)\+[1-9][0-9]*$/\1/p' app/pubspec.yaml)
+          # Android beta is signed separately. Desktop publication remains alpha-only.
+          if [ "$GITHUB_REF_NAME" = v0.1.0-beta.1 ]; then
+            base=$(awk '/^version: /{print $2}' app/pubspec.yaml)
+            android=$(python3 -IB scripts/android-preview-version.py "$base" --beta)
+            version=${android%+*}
+          fi
           test -n "$version" && test "$GITHUB_REF_NAME" = "v$version"
       - uses: actions/setup-go@v5
         with:

@@ -58,6 +58,27 @@ AndroidRelease? choose(
 
 void main() {
   const next = '0.1.0-alpha.6';
+  test('beta.1 reaches preview.12 and ordinary alpha.5 on both ABIs', () {
+    const beta = '0.1.0-beta.1';
+    const preview = '$next-preview.12';
+    final catalog = [release(beta), previewRelease(preview)];
+    for (final from in [preview, '0.1.0-alpha.5']) {
+      verification.verifyCatalogVisibility(jsonEncode(catalog), from, beta);
+      for (final abi in [arm, x64]) {
+        final update = choose(catalog, installed: from, abi: abi)!;
+        expect(
+          update.url.toString(),
+          '${base}v$beta/velum-android-$abi-beta.1.apk',
+        );
+        expect(
+          AndroidRelease.cached(update.metadata, from, abi)?.version,
+          beta,
+        );
+      }
+    }
+    expect(choose(catalog, installed: beta), isNull);
+  });
+
   test(
     'release check catches a displaced ordinary update on legacy clients',
     () {

@@ -17,7 +17,24 @@ class PreviewVersionTest(unittest.TestCase):
         self.assertIn(f'version: {name}+{code - 4000}',
                       (ROOT / 'app/pubspec.yaml').read_text().splitlines())
         actual = release['latest'](f'{name}+{code - 4000}')
-        self.assertEqual(actual, f'{cases[max(cases)][0]}+{cases[max(cases)][1] - 4000}')
+        self.assertEqual(actual, '0.1.0-alpha.6-preview.12+15013')
+        self.assertEqual(release['latest'](f'{name}+{code - 4000}', beta=True), '0.1.0-beta.1+25000')
+        self.assertEqual(cases[13], ('0.1.0-beta.1', 29000))
+
+    def test_beta_rejects_mismatched_release_and_registry(self):
+        release = runpy.run_path(str(SCRIPTS / 'android-preview-version.py'))
+        for invalid in ('0.1.0-alpha.7+20000', '0.1.0-beta.1+25000'):
+            with self.assertRaises(ValueError):
+                release['latest'](invalid, beta=True)
+        for key, entry in [(12, None), (13, None), (13, ('0.1.0-beta.1', 28999)),
+                           (13, ('0.1.0-alpha.6-preview.13', 29000))]:
+            cases = release['CANDIDATES'].copy()
+            if entry is None:
+                del cases[key]
+            else:
+                cases[key] = entry
+            with self.subTest(key=key, entry=entry), self.assertRaises(ValueError):
+                release['latest']('0.1.0-alpha.6+20000', cases, beta=True)
 
     def test_fail_closed_for_another_release_or_nonmonotonic_code(self):
         release = runpy.run_path(str(SCRIPTS / 'android-preview-version.py'))
@@ -38,6 +55,10 @@ class PreviewVersionTest(unittest.TestCase):
     def test_preview_remains_an_unsigned_opt_in(self):
         workflow = (ROOT / '.github/workflows/android.yml').read_text()
         self.assertIn('preview:', workflow)
+        self.assertIn('beta:', workflow)
+        self.assertIn('velum-android-beta-unsigned', workflow)
+        self.assertIn('scripts/android-preview-version.py "$version" --beta', workflow)
+        self.assertIn('[[ "$GITHUB_REF" == refs/heads/main && "$BUILD_PREVIEW" != true ]]', workflow)
         self.assertIn('python3 -IB scripts/android-preview-version.py', workflow)
         self.assertIn('velum-android-preview-unsigned', workflow)
         self.assertIn('contents: read', workflow)

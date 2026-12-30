@@ -17,6 +17,11 @@ fun main() {
     rejects { UpdatePolicy.abi(arrayOf("x86")) }
 
     val current = "0.1.0-alpha.6"
+    for (offset in listOf(2000L, 4000L)) {
+        UpdatePolicy.checkVersion("$current-preview.12", 15013 + offset, "0.1.0-beta.1", 25000 + offset)
+        UpdatePolicy.checkVersion("0.1.0-alpha.5", 10000 + offset, "0.1.0-beta.1", 25000 + offset)
+        rejects { UpdatePolicy.checkVersion("0.1.0-beta.1", 25000 + offset, "$current-preview.12", 30000 + offset) }
+    }
     fun update(target: String, code: Long = 24001) =
         UpdatePolicy.checkVersion(current, 24000, target, code)
     UpdatePolicy.checkVersion("$current-preview.5", 23004, current, 24000)

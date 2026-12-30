@@ -86,14 +86,17 @@ def verify(args):
     old, old_name, signer = release(tools, previous)
     new, name, next_signer = release(tools, candidate)
     require(next_signer == signer, 'Signing certificate mismatch')
-    require(0 < args.preview and name == f'0.1.0-alpha.6-preview.{args.preview}'.encode()
+    beta = args.preview == PREVIEWS['BETA_SLOT']
+    label = 'beta.1' if beta else f'preview.{args.preview}'
+    expected = PREVIEWS['CANDIDATES'][args.preview][0] if beta else f'0.1.0-alpha.6-{label}'
+    require(0 < args.preview and name == expected.encode()
             and old < new == args.code, 'Unexpected preview or version codes')
-    if args.official:
+    if args.official or beta:
         require(signer == PREVIEWS['VELUM_SIGNER'], 'Unexpected Velum signing certificate')
         for number, code, version in ((args.preview - 1, old, old_name), (args.preview, new, name)):
             registered = PREVIEWS['CANDIDATES'].get(number)
             require(number > 0 and registered and registered == (version.decode('ascii'), code + 2000),
-                    'Expected adjacent registered ARM64 previews')
+                    'Expected adjacent registered ARM64 builds')
     require(old_hash == digest(previous) and args.sha256.lower() == digest(candidate),
             'Local APK changed during verification')
     if args.phase == 'before':
@@ -103,7 +106,7 @@ def verify(args):
     else:
         require(args.phase == 'files', 'Unknown verification phase')
         print('Local APKs only. Device installation and traffic UNVERIFIED.')
-    print(f'{args.phase} OK arm64-v8a preview.{args.preview} {old} -> {new} signer=match')
+    print(f'{args.phase} OK arm64-v8a {label} {old} -> {new} signer=match')
     print(f'previous_sha256={old_hash} candidate_sha256={args.sha256.lower()}')
 
 
@@ -119,10 +122,10 @@ def main():
     parser.add_argument('--previous', type=Path, required=True, help='trusted previous signed ARM64 APK')
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--sha256', required=True, help='trusted candidate APK SHA-256')
-    parser.add_argument('--preview', type=int, required=True, help='alpha.6 preview number')
+    parser.add_argument('--preview', type=int, required=True, help='alpha.6 preview number or 13 for official beta.1')
     parser.add_argument('--code', type=int, required=True, help='expected ARM64 versionCode')
     parser.add_argument('--official', action='store_true',
-                        help='require adjacent registered ARM64 previews and the published Velum certificate')
+                        help='require adjacent registered ARM64 builds and the published Velum certificate')
     try:
         verify(parser.parse_args())
     except VerificationError as error:
