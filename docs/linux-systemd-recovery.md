@@ -71,6 +71,9 @@ ordinary user on a machine with KVM access.
 python3 -IB scripts/test-linux-systemd-vm.py --image "$IMAGE" \
   --polkit-package "$PACKAGE" --polkit-debs "$POLKIT" --log "$WORK/polkit.serial"
 python3 -IB scripts/test-linux-systemd-vm.py --image "$IMAGE" \
+  --guard-package "$PACKAGE" --nft-debs "$NFT" --guard-polkit \
+  --polkit-debs "$POLKIT" --log "$WORK/guard-polkit.serial"
+python3 -IB scripts/test-linux-systemd-vm.py --image "$IMAGE" \
   --guard-package "$PACKAGE" --nft-debs "$NFT" --guard-reboot --log "$WORK/reboot.serial"
 ```
 
@@ -80,6 +83,15 @@ and lets pkexec inherit a guest PTY for authentication. It covers install,
 stop, start, restart, reinstall and uninstall. A separate direct request
 without an agent must be denied without changing the running service.
 This does not exercise a graphical prompt or click Flutter buttons.
+
+The `guard-polkit` case uses a separate action (`app.velum.guard.control`).
+An inactive caller must receive a policy denial. The guest starts a local
+logind session on seat0 via PAM. The compiled Dart controller submits the
+plan to the installed helper. The test verifies two independent administrator
+prompts for enabling and releasing the lock, without adding Polkit rules or
+granting cached authorization. Between them it checks actual WireGuard
+traffic and kills the service cgroup before reconnecting.
+
 The reboot test requires two distinct guest boot IDs.
 It distinguishes persistence after a killed daemon from loss of the filter
 on a new boot. A foreign table must survive the reactivation attempt.
@@ -182,8 +194,11 @@ The guest checks new HTTP and UDP payloads over both address families,
 DNS A and AAAA interception, and explicit refusal of physical UDP sends
 to the test origins and DNS port. It kills the entire service cgroup, waits
 for an automatic restart, recovers the lock and switches to another peer IP.
-The retired peer must lose its UDP exception. Uninstall must leave the guard
-in place until explicit administrative unlock. The final physical probes,
+The retired peer must lose its UDP exception. The managed case then binds
+a fresh TUN without a manual allow command and checks the new session after
+a second crash. Uninstall must refuse while the lock is active, without
+stopping the service or changing the recovery helper. The guest must be able
+to uninstall after explicit unlock. The final physical probes,
 foreign nftables table, routes and policy rules are compared with the
 baseline. The guest does not test a reboot, desktop DNS integration or
 persistence of ephemeral firewall objects across a reboot.

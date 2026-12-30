@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 
 ACTION = 'app.velum.service.control'
+GUARD_ACTION = 'app.velum.guard.control'
 BOOTSTRAP = 'org.freedesktop.policykit.exec'
 PKEXEC = Path('/usr/bin/pkexec')
 USER = 'velumtest'
@@ -124,6 +125,8 @@ def dialogue(fd, action, password, *, interrupt_pid=None):
             (b'Unexpected interactive executable', 'controller-executable'),
             (b'Missing interactive terminal', 'controller-terminal'),
             (b'Missing interactive request', 'controller-not-invoked'),
+            (b'Missing active VM session', 'session-inactive'),
+            (b'Missing interactive guard receipt', 'guard-receipt'),
             (b'trusted-installer-required', 'installer-lookup'),
             ('Небезопасный путь'.encode(), 'path-rejected'),
             ('Ошибка запуска Polkit'.encode(), 'process-launch'),
@@ -147,7 +150,7 @@ def invoke(user, command, action, password=None, *, probe=None, interrupt=False,
     if interrupt:
         assert action == ACTION and command[1:] == ['restart'] and password is None and callable(wait)
     method = 'interrupt' if interrupt else 'interactive' if password else 'no agent'
-    print('VM pkexec:', action, method, command[1] if action == ACTION else 'bootstrap', flush=True)
+    print('VM pkexec:', action, method, 'bootstrap' if action == BOOTSTRAP else command[1], flush=True)
     if action == BOOTSTRAP and probe is None:
         # The installed controller can only reinstall its own payload. Run
         # the new trusted bundle installer explicitly for a terminal upgrade.
@@ -192,7 +195,10 @@ def invoke(user, command, action, password=None, *, probe=None, interrupt=False,
         wait(lambda: group_finished(pid))
     elif password is None:
         print('VM pkexec without agent:', diagnostic, 'exit', code, flush=True)
-        assert diagnostic in ('not-authorized', 'no-agent'), 'Missing Polkit denial'
+        if action == GUARD_ACTION:
+            assert diagnostic == 'not-authorized', 'Inactive sessions must not be offered authentication'
+        else:
+            assert diagnostic in ('not-authorized', 'no-agent'), 'Missing Polkit denial'
         assert code == 127
     else:
         assert code == 0, f'Unexpected pkexec exit {code}'
@@ -281,8 +287,7 @@ def check_removed(vm):
     assert not list(vm.CONFIG.parent.glob('.velum-recovery-*'))
 
 
-def test_polkit(vm):
-    vm.require_disposable_vm()
+def install_pkexec(vm):
     release = platform.freedesktop_os_release()
     assert release['ID'] == 'debian' and release['VERSION_ID'] == '13'
     deb = vm.BUNDLE.parent / 'polkit-debs/pkexec.deb'
@@ -291,6 +296,64 @@ def test_polkit(vm):
     vm.run('dpkg', '--install', deb)
     trusted(PKEXEC)
     assert PKEXEC.stat().st_mode & stat.S_ISUID
+
+
+def guard_client(vm, bundle):
+    """Only for the NIC-less guard VM, after require_disposable_vm and install."""
+    assert Path(__file__).resolve() == Path('/mnt/velum-f2/polkit-qa.py')
+    assert os.environ.get('VELUM_DISPOSABLE_VM') == '1' and os.geteuid() == 0
+    install_pkexec(vm)
+    probe = stage_probe(vm, bundle)
+    helper = vm.BASE / 'velum_guard.py'
+    trusted(helper)
+    assert helper.read_bytes() == (bundle / 'scripts/linux-guard/velum_guard.py').read_bytes()
+    vm.wait(lambda: GUARD_ACTION in vm.run('pkaction', check=False).splitlines())
+    vm.run('systemctl', 'stop', 'getty@tty1.service')
+    vm.run('usermod', '-aG', 'sudo', USER)
+    user = pwd.getpwnam(USER)
+    assert user.pw_uid != 0
+    password = secrets.token_hex(24).encode()
+    subprocess.run(['/usr/sbin/chpasswd'], input=USER.encode() + b':' + password + b'\n',
+                   env=ENV, capture_output=True, check=True, timeout=15)
+    # Give the unprivileged probe a controlling PTY for the text agent in a
+    # genuine logind session. Do not edit Polkit rules or grant cached access.
+    attach = ('import os, termios, fcntl, sys; '
+              'assert os.geteuid() != 0; '
+              'fcntl.ioctl(0, termios.TIOCSCTTY, 0); '
+              'os.execv(sys.argv[1], sys.argv[1:])')
+
+    def authorize(args, *, inactive=False):
+        assert args[0] in ('enable', 'disable')
+        command = [helper, *args]
+        if inactive:
+            return invoke(user, command, GUARD_ACTION)
+        master, slave = pty.openpty()
+        try:
+            termios.tcsetwinsize(slave, (24, 80))
+            os.fchown(slave, user.pw_uid, user.pw_gid)
+            proc = subprocess.Popen([
+                '/usr/bin/systemd-run', '--quiet', '--wait', '--pipe', '--collect',
+                '-p', 'User=' + USER, '-p', 'PAMName=login', '-p', 'TTYPath=/dev/tty1',
+                '-p', 'RuntimeMaxSec=55s', '-E', 'LC_ALL=C', '-E', 'TERM=dumb',
+                '/usr/bin/python3', '-I', '-c', attach, probe, '--polkit', 'guard-' + args[0], *command,
+            ], stdin=slave, stdout=slave, stderr=slave, env=ENV)
+            os.close(slave)
+            slave = None
+            with proc:
+                dialogue(master, GUARD_ACTION, password)
+                assert proc.wait(timeout=10) == 0, 'Guard controller did not verify the installed receipt'
+        finally:
+            if slave is not None:
+                os.close(slave)
+            os.close(master)
+        print('VM authenticated guard controller', args[0], flush=True)
+
+    return authorize
+
+
+def test_polkit(vm):
+    vm.require_disposable_vm()
+    install_pkexec(vm)
     bundle = vm.unpack_package(vm.BUNDLE / 'velum-linux-x64.tar.gz')
     archive = vm.BUNDLE / 'legacy.tar.gz'
     legacy = vm.unpack_package(archive, Path('/opt/Velum Legacy')) if archive.is_file() else None

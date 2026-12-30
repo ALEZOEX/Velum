@@ -10,8 +10,8 @@ set -euo pipefail
     exit 2
 }
 case "${1:-}" in
-    guard|resolved|unguarded-split|split-recovery|dns-containment|boot|polkit|process-routing|desktop-ui) mode=$1 ;;
-    *) echo 'Expected guard, resolved, unguarded-split, split-recovery, dns-containment, boot, polkit, process-routing or desktop-ui.' >&2; exit 2 ;;
+    guard|guard-polkit|resolved|unguarded-split|split-recovery|dns-containment|boot|polkit|process-routing|desktop-ui) mode=$1 ;;
+    *) echo 'Expected guard, guard-polkit, resolved, unguarded-split, split-recovery, dns-containment, boot, polkit, process-routing or desktop-ui.' >&2; exit 2 ;;
 esac
 [[ $# == 1 ]]
 cd "${GITHUB_WORKSPACE:?}"
@@ -141,10 +141,12 @@ fi
 # The Python wrapper validates every .deb against its embedded SHA-256
 # before copying it into the seed. No Debian package runs on the runner.
 pool=https://deb.debian.org/debian/pool/main
-if [[ $mode == polkit ]]; then
+if [[ $mode == polkit || $mode == guard-polkit ]]; then
     command -v dart >/dev/null
     mkdir "$work/polkit"
     fetch "$pool/p/policykit-1/pkexec_126-2_amd64.deb" "$work/polkit/pkexec.deb" 2000000
+fi
+if [[ $mode == polkit ]]; then
     status=0
     python3 -IB scripts/test-linux-systemd-vm.py --image "$work/$image" \
         --polkit-package "dist/$archive" --polkit-debs "$work/polkit" --polkit-update \
@@ -172,7 +174,9 @@ libnftables1 n/nftables/libnftables1_1.1.3-1_amd64.deb
 nftables n/nftables/nftables_1.1.3-1_amd64.deb
 PACKAGES
 options=()
-if [[ $mode != guard ]]; then
+if [[ $mode == guard-polkit ]]; then
+    options+=(--guard-polkit --polkit-debs "$work/polkit")
+elif [[ $mode != guard ]]; then
     mkdir "$work/resolved"
     fetch "$pool/s/systemd/systemd-resolved_257.13-1~deb13u1_amd64.deb" \
         "$work/resolved/systemd-resolved.deb" 2000000

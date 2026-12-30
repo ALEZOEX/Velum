@@ -97,6 +97,32 @@ class PolkitVMTest(unittest.TestCase):
             with self.subTest(proof=proof), self.assertRaises(SystemExit):
                 wrapper['read_result'](self.log, 'polkit-package', True)
 
+    def test_guard_requires_active_session_denial_and_both_authenticated_changes(self):
+        proof = dict(success=True, mode='guard-polkit', xray=True, pkexec='real', agent='text',
+                     controller='LinuxServiceController', action='app.velum.guard.control',
+                     deniedExit=127, session='local-active',
+                     passed=[*wrapper['GUARD_SCENARIOS'], 'inactive-denied-active-enable-unlock'])
+        self.log.write_text(marker(proof))
+        self.assertEqual(wrapper['read_result'](self.log, 'guard-polkit', True), proof)
+        for changes in (dict(pkexec='mocked'), dict(agent='none'), dict(action=guest['ACTION']),
+                        dict(controller='python'), dict(deniedExit=127.0), dict(deniedExit=0),
+                        dict(session='inactive'), dict(passed=proof['passed'][:-1]),
+                        dict(passed=proof['passed'][1:]), dict(mode='guard-package')):
+            self.log.write_text(marker({**proof, **changes}))
+            with self.subTest(changes=changes), self.assertRaises(SystemExit):
+                wrapper['read_result'](self.log, 'guard-polkit', True)
+
+    def test_guard_polkit_cannot_replace_the_regular_guard_or_other_modes(self):
+        base = self.args[:5] + ['--guard-package', str(self.archive), '--nft-debs', str(self.root)]
+        for args in (self.args + ['--guard-polkit'], base + ['--guard-polkit'],
+                     base + self.args[-2:], base + self.args[-2:] + ['--guard-polkit', '--guard-reboot'],
+                     base + self.args[-2:] + ['--guard-polkit', '--resolved-debs', str(self.root)]):
+            with (self.subTest(args=args), patch('os.geteuid', return_value=1000),
+                  patch('sys.argv', args), patch('subprocess.run') as run,
+                  redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                wrapper['main']()
+            run.assert_not_called()
+
     def test_mocked_gui_evidence_required(self):
         proof = dict(success=True, mode='gui-package', xray=True, pkexec='mocked',
                      processRouting=wrapper['PROCESS_ROUTING'], passed=[

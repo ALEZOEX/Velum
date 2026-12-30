@@ -30,6 +30,7 @@ Future<void> main(List<String> args) async {
   }
   final real = args.first == '--polkit';
   final action = real ? args[1] : args.first;
+  final guard = real && action.startsWith('guard-');
   var invoked = false;
 
   Future<ProcessResult> interactive(
@@ -49,6 +50,11 @@ Future<void> main(List<String> args) async {
       throw StateError('Missing interactive terminal');
     }
     invoked = true;
+    if (guard) {
+      // The guard controller validates the actual JSON receipt. pkexec's
+      // internal agent opens the controlling terminal for its own dialogue.
+      return Process.run(executable, arguments);
+    }
     final child = await Process.start(
       executable,
       arguments,
@@ -59,6 +65,52 @@ Future<void> main(List<String> args) async {
 
   final controller = LinuxServiceController(runner: real ? interactive : run);
   try {
+    if (guard) {
+      final session = await Process.run('/usr/bin/loginctl', [
+        'show-session',
+        'self',
+        '-p',
+        'Active',
+        '-p',
+        'Seat',
+        '-p',
+        'Remote',
+      ]);
+      final fields = LineSplitter.split(session.stdout as String).toSet();
+      if (session.exitCode != 0 ||
+          !fields.containsAll(['Active=yes', 'Seat=seat0', 'Remote=no'])) {
+        throw StateError('Missing active VM session');
+      }
+      final command = args.sublist(2);
+      final enabling = action == 'guard-enable';
+      if ((!enabling && action != 'guard-disable') ||
+          command.length != (enabling ? 13 : 5)) {
+        throw StateError('Unexpected guard command');
+      }
+      final plan = enabling
+          ? LinuxGuardPlan.parse(
+              {
+                'profile': command[4],
+                'interface': command[6],
+                'endpoint': command[8],
+                'protocol': command[10],
+                'port': int.parse(command[12]),
+              },
+              profile: command[4],
+              requestedInterface: command[6],
+            )
+          : null;
+      final receipt = await controller.changeGuard(
+        enabling ? GuardAction.enable : GuardAction.disable,
+        plan: plan,
+        generation: enabling ? null : command[4],
+        current: () => true,
+      );
+      if (!invoked || receipt == null) {
+        throw StateError('Missing interactive guard receipt');
+      }
+      return;
+    }
     final result = action == 'install'
         ? await controller.install(tokenFile: args.last)
         : await controller.control(action);

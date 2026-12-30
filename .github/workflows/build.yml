@@ -9,7 +9,7 @@ on:
       linux_vm:
         description: 'Test Linux archive offline (Debian VM or isolated desktop, without publishing)'
         type: choice
-        options: ['off', guarded, split-diagnostic, split-recovery, dns-containment, boot, polkit, process-routing, desktop-ui, recovery-suite]
+        options: ['off', guarded, guard-polkit, split-diagnostic, split-recovery, dns-containment, boot, polkit, process-routing, desktop-ui, recovery-suite]
         default: 'off'
       linux_preview:
         description: 'Build the numbered Linux preview with recovery-suite. Never publish.'
@@ -262,8 +262,9 @@ jobs:
           inputs.linux_vm == 'dns-containment' && '["dns-containment"]' ||
           inputs.linux_vm == 'boot' && '["boot"]' ||
           inputs.linux_vm == 'polkit' && '["polkit"]' ||
+          inputs.linux_vm == 'guard-polkit' && '["guard-polkit"]' ||
           inputs.linux_vm == 'process-routing' && '["process-routing"]' ||
-          inputs.linux_vm == 'recovery-suite' && '["guard", "resolved", "split-recovery", "dns-containment", "boot", "polkit", "process-routing"]' ||
+          inputs.linux_vm == 'recovery-suite' && '["guard", "guard-polkit", "resolved", "split-recovery", "dns-containment", "boot", "polkit", "process-routing"]' ||
           '["guard", "resolved"]') }}
     steps:
       - uses: actions/checkout@v4
@@ -274,10 +275,10 @@ jobs:
           name: desktop-linux
           path: dist
       - name: Test the Polkit fixture without starting a guest
-        if: matrix.case == 'polkit'
+        if: matrix.case == 'polkit' || matrix.case == 'guard-polkit'
         run: python3 -IB -m unittest discover -s scripts/tests -p 'linux_polkit*_test.py'
       - name: Provide Dart for the Linux service controller probe
-        if: matrix.case == 'polkit' || matrix.case == 'process-routing'
+        if: matrix.case == 'polkit' || matrix.case == 'process-routing' || matrix.case == 'guard-polkit'
         uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}

@@ -25,12 +25,15 @@ class PolkitCITest(unittest.TestCase):
         cases = re.findall(r"inputs.linux_vm == '([^']+)' && '(\[[^']+\])'", JOB)
         matrix = {key: json.loads(value) for key, value in cases}
         self.assertEqual(matrix['polkit'], ['polkit'])
+        self.assertIn('guard-polkit', choices)
+        self.assertEqual(matrix['guard-polkit'], ['guard-polkit'])
+        self.assertIn('if [[ $mode == guard-polkit ]]; then\n    options+=(--guard-polkit --polkit-debs "$work/polkit")\nelif [[ $mode != guard ]]; then', SCRIPT)
         self.assertEqual(matrix['process-routing'], ['process-routing'])
         self.assertIn('dns-containment', choices)
         self.assertEqual(matrix['dns-containment'], ['dns-containment'])
         self.assertIn('elif [[ $mode == dns-containment ]]; then\n    options+=(--dns-containment-matrix)', SCRIPT)
         self.assertCountEqual(matrix['recovery-suite'],
-                              ['guard', 'resolved', 'split-recovery', 'dns-containment',
+                              ['guard', 'guard-polkit', 'resolved', 'split-recovery', 'dns-containment',
                                'boot', 'polkit', 'process-routing'])
 
     def test_service_process_routing_uses_downloaded_archive(self):
@@ -52,6 +55,7 @@ class PolkitCITest(unittest.TestCase):
                         'uses: subosito/flutter-action@v2']:
             step, = [item for item in steps if command in item]
             self.assertIn("if: matrix.case == 'polkit'", step)
+            self.assertIn("matrix.case == 'guard-polkit'", step)
             self.assertLess(JOB.index(command), JOB.index('bash scripts/test-linux-archive-ci.sh "${{ matrix.case }}"'))
             if command.startswith('uses:'):
                 self.assertIn("if: matrix.case == 'polkit' || matrix.case == 'process-routing'", step)
@@ -83,7 +87,8 @@ class PolkitCITest(unittest.TestCase):
         self.assertIn('pool=https://deb.debian.org/debian/pool/main', prefix)
         self.assertIn('sha512sum -c -', prefix)
         scenario = scenario.split('\nfi\n')[0]
-        self.assertIn('fetch "$pool/p/policykit-1/pkexec_126-2_amd64.deb" "$work/polkit/pkexec.deb"', scenario)
+        shared = prefix.split('if [[ $mode == polkit || $mode == guard-polkit ]]; then')[1].split('\nfi\n')[0]
+        self.assertIn('fetch "$pool/p/policykit-1/pkexec_126-2_amd64.deb" "$work/polkit/pkexec.deb"', shared)
         self.assertIn('--polkit-package "dist/$archive" --polkit-debs "$work/polkit" --polkit-update', scenario)
         self.assertIn('|| status=$?\n    check_image', scenario)
         self.assertIn('exit "$status"', scenario)

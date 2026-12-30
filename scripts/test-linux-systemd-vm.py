@@ -344,6 +344,12 @@ def read_result(log, mode, xray, isolate_time=False, upgrade_sha256=None, udp_se
                 or result.get('agent') != 'text' or result.get('action') != 'app.velum.service.control'
                 or result.get('deniedExit') != 127 or result.get('invalidTokenStatus') != 401)
             or mode == 'guard-package' and result.get('passed') != GUARD_SCENARIOS
+            or mode == 'guard-polkit' and (
+                result.get('passed') != [*GUARD_SCENARIOS, 'inactive-denied-active-enable-unlock']
+                or result.get('controller') != 'LinuxServiceController' or result.get('pkexec') != 'real'
+                or result.get('action') != 'app.velum.guard.control' or result.get('agent') != 'text'
+                or type(result.get('deniedExit')) is not int or result['deniedExit'] != 127
+                or result.get('session') != 'local-active' or lines.index(results[0]) > lines.index(exits[0]))
             or mode in ('unguarded-matrix', 'dns-containment-matrix') and (
                 result.get('passed') != SPLIT_MATRIX_SCENARIOS
                 or type(result.get('directDNS')) is not int or result['directDNS'] != 0)
@@ -370,6 +376,8 @@ def main():
                         help='Interrupt a real prompt and rotate the client token during --polkit-package reinstall')
     parser.add_argument('--polkit-debs', type=Path, help='Directory with pinned Debian 13.8 pkexec.deb')
     mode.add_argument('--guard-package', type=Path, help='Exercise the packaged guard and WireGuard with real systemd')
+    parser.add_argument('--guard-polkit', action='store_true',
+                        help='Use real active-seat authorization for the GUI lock in --guard-package')
     parser.add_argument('--guard-reboot', action='store_true',
                         help='Check guard survival after SIGKILL and expiry on reboot with --guard-package')
     parser.add_argument('--nft-debs', type=Path, help='Directory with verified Debian nftables packages for --guard-package')
@@ -411,8 +419,10 @@ def main():
         parser.error('Package checks use only binaries from the archive')
     if args.polkit_update and not args.polkit_package:
         parser.error('--polkit-update requires --polkit-package')
-    if bool(args.polkit_debs) != bool(args.polkit_package):
-        parser.error('Use --polkit-package and --polkit-debs together')
+    if args.guard_polkit and (not args.guard_package or args.resolved_debs or args.guard_reboot):
+        parser.error('--guard-polkit requires --guard-package without resolver or reboot options')
+    if bool(args.polkit_debs) != bool(args.polkit_package or args.guard_polkit):
+        parser.error('Use --polkit-debs with --polkit-package or --guard-polkit')
     if bool(args.nft_debs) != bool(args.guard_package):
         parser.error('Use --guard-package and --nft-debs together')
     if args.guard_reboot and (not args.guard_package or args.resolved_debs):
@@ -450,9 +460,9 @@ def main():
         bundle['bin/xray'] = args.xray
     fixture = ROOT / 'scripts/testdata/linux-systemd-recovery.py'
     inputs = [image, fixture, *bundle.values()]
-    if args.gui_package or args.polkit_package:
+    if args.gui_package or args.polkit_debs:
         inputs.append(probe)
-    if args.polkit_package:
+    if args.polkit_debs:
         polkit_fixture = ROOT / 'scripts/testdata/linux-polkit.py'
         inputs.extend([polkit_fixture, args.polkit_debs / 'pkexec.deb'])
     if args.guard_package:
@@ -510,13 +520,14 @@ def main():
             (seed / 'udp-series').touch()
         shutil.copyfile(fixture, seed / 'recovery.py')
         entry = 'recovery.py'
-        if args.polkit_package:
+        if args.polkit_debs:
             stage_debs(args.polkit_debs, seed / 'polkit-debs', POLKIT_DEBS)
             if args.polkit_update:
                 (seed / 'polkit-update').touch()
-            entry = 'polkit-qa.py'
-            shutil.copyfile(polkit_fixture, seed / entry)
-        if args.gui_package or args.polkit_package:
+            if args.polkit_package:
+                entry = 'polkit-qa.py'
+            shutil.copyfile(polkit_fixture, seed / 'polkit-qa.py')
+        if args.gui_package or args.polkit_debs:
             subprocess.run(['dart', 'compile', 'exe', str(probe), '-o', str(seed / 'bundle/gui-qa')], check=True)
         (seed / 'meta-data').write_text('instance-id: velum-f2-systemd\nlocal-hostname: velum-f2-disposable\n')
         (seed / 'network-config').write_text('version: 2\nethernets: {}\n')
@@ -543,7 +554,7 @@ runcmd:
             # The NIC-less image waits for networking before cloud-init. The
             # resolver scenario then deliberately waits out negative lookups
             # across a peer outage, carrier loss and service restart.
-            timeout = 480 if args.resolved_debs or args.guard_reboot or args.upgrade_from else 240
+            timeout = 480 if args.resolved_debs or args.guard_reboot or args.guard_polkit or args.upgrade_from else 240
             if args.udp_series:
                 timeout += 70
             subprocess.run([
@@ -558,6 +569,8 @@ runcmd:
         print(json.dumps(read_guard_boot(args.log), indent=2))
         return
     expected = 'guard-package' if args.guard_package else 'gui-package' if args.gui_package else 'tun-recovery'
+    if args.guard_polkit:
+        expected = 'guard-polkit'
     if args.polkit_package:
         expected = 'polkit-update' if args.polkit_update else 'polkit-package'
     if args.resolved_debs:
