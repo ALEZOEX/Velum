@@ -19,11 +19,9 @@ internal object UpdatePolicy {
     fun abi(supported: Array<String>): String =
         requireNotNull(supported.firstOrNull { it == "arm64-v8a" || it == "x86_64" })
 
-    // Private previews precede their public release and are never update targets.
-    private fun versionParts(name: String, installed: Boolean): List<Int> {
+    private fun versionParts(name: String): List<Int> {
         require(name.length <= 64)
         val fields = requireNotNull(versionPattern.matchEntire(name)).groupValues
-        require(installed || fields[6].isEmpty())
         val stage = when (fields[4]) {
             "alpha" -> 0
             "beta" -> 1
@@ -31,14 +29,18 @@ internal object UpdatePolicy {
         }
         return listOf(
             fields[1].toInt(), fields[2].toInt(), fields[3].toInt(),
-            stage, fields[5].ifEmpty { "0" }.toInt(), if (fields[6].isEmpty()) 1 else 0,
+            stage, fields[5].ifEmpty { "0" }.toInt(),
+            // Every preview precedes its corresponding full release.
+            fields[6].toIntOrNull() ?: Int.MAX_VALUE,
         )
     }
 
     fun checkVersion(current: String, currentCode: Long, target: String, targetCode: Long) {
         require(currentCode > 0 && targetCode > currentCode)
-        val old = versionParts(current, installed = true)
-        val new = versionParts(target, installed = false)
+        val old = versionParts(current)
+        val new = versionParts(target)
+        // Only existing preview installations can receive previews.
+        require(old.last() != Int.MAX_VALUE || new.last() == Int.MAX_VALUE)
         // Stable installations follow stable releases even when the base version increases.
         require('-' in current || '-' !in target)
         val difference = requireNotNull(old.indices.firstOrNull { old[it] != new[it] })

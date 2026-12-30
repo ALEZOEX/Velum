@@ -34,6 +34,25 @@ fun main() {
     }
     UpdatePolicy.checkVersion("0.1.0", 1, "0.1.1", 2)
 
+    val preview = "$current-preview.9"
+    val next = "$current-preview.10"
+    UpdatePolicy.checkVersion(preview, 9, next, 10)
+    UpdatePolicy.checkVersion(next, 10, current, 11)
+    UpdatePolicy.checkVersion(next, 10, "0.1.0-alpha.7-preview.1", 11)
+    UpdatePolicy.checkVersion(next, 10, "0.1.0-beta.1-preview.0", 11)
+    UpdatePolicy.checkVersion("0.1.0-beta.1-preview.0", 11, "0.1.0-beta.1-preview.1", 12)
+    UpdatePolicy.checkVersion("$current-preview.999999999", 1, current, 2)
+    for (code in listOf(8L, 9L)) {
+        rejects { UpdatePolicy.checkVersion(preview, 9, next, code) }
+    }
+    for (target in listOf(next, preview, "0.1.0-alpha.5-preview.99", "$current-preview.011",
+                          "$current-preview.1000000000", "$current-preview.11+1")) {
+        rejects { UpdatePolicy.checkVersion(next, 10, target, 11) }
+    }
+    for (installed in listOf(current, "0.1.0-beta.1", "0.1.0", "$current-preview.09", "0.1.0-preview.1")) {
+        rejects { UpdatePolicy.checkVersion(installed, 1, "0.2.0-beta.1-preview.1", 2) }
+    }
+
     val cache = Files.createTempDirectory("update-policy").toFile()
     try {
         val dir = File(cache, "velum-updates")
