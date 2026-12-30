@@ -420,6 +420,7 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 	}
 	inbound := map[string]any{"type": "mixed", "tag": "local", "listen": "127.0.0.1", "listen_port": s.ProxyPort}
 	inbounds := []any{inbound}
+	var tunInbound map[string]any
 	if tun {
 		addresses := []string{"172.28.0.1/30"}
 		if s.IPv6 == nil || *s.IPv6 {
@@ -438,7 +439,7 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 				mtu = 1500
 			}
 		}
-		tunInbound := map[string]any{
+		tunInbound = map[string]any{
 			"type":           "tun",
 			"tag":            "tun",
 			"interface_name": tunName,
@@ -481,6 +482,9 @@ func BuildConfigForOS(out map[string]any, tun bool, interfaceName string, s Conn
 				// Do not silently let an invalid proxy/block rule fall through.
 				value := strings.TrimSpace(rule.Value)
 				if goos == "windows" {
+					// The daemon admits process rules only for owner v2.
+					// Avoid mixed/system TCP and its Windows firewall exception.
+					tunInbound["stack"] = "gvisor"
 					if strings.ContainsAny(value, `/\:*?"<>|`) || strings.HasSuffix(value, ".") {
 						return nil, errors.New("В Windows укажите имя процесса без пути, например Game.exe")
 					}

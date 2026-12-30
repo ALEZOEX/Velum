@@ -19,6 +19,9 @@ func TestWindowsProcessOwnerVersion(t *testing.T) {
 	}{
 		{"release", header + release + end, true},
 		{"revision", header + "Tags: velum_process_owner_v2,with_gvisor\nRevision: abcd\nCGO: enabled\n", true},
+		{"missing gVisor", header + "Tags: velum_process_owner_v2\n" + end, false},
+		{"wrong gVisor tag", header + "Tags: no_with_gvisor,velum_process_owner_v2\n" + end, false},
+		{"duplicate gVisor", header + "Tags: with_gvisor,with_gvisor,velum_process_owner_v2\n" + end, false},
 		{"v1", header + desktop + ",velum_process_owner_v1\n" + end, false},
 		{"mixed v1", header + "Tags: velum_process_owner_v1,velum_process_owner_v2\n" + end, false},
 		{"duplicate owner", header + "Tags: velum_process_owner_v2,velum_process_owner_v2\n" + end, false},
@@ -52,7 +55,7 @@ func ownerBuildInfo() *debug.BuildInfo {
 }
 
 func TestWindowsProcessOwnerRequiresBuildInfo(t *testing.T) {
-	const version = coreVersionLine + "\nEnvironment: go1.24.0 windows/amd64\nTags: velum_process_owner_v2\nCGO: disabled\n"
+	const version = coreVersionLine + "\nEnvironment: go1.24.0 windows/amd64\nTags: with_gvisor,velum_process_owner_v2\nCGO: disabled\n"
 	if hasWindowsProcessOwner(version, nil) {
 		t.Fatal("accepted tag with no build metadata")
 	}

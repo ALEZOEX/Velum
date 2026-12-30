@@ -1464,11 +1464,17 @@ func hasWindowsProcessOwner(version string, info *buildinfo.BuildInfo) bool {
 	if tail != "CGO: disabled\n" && tail != "CGO: enabled\n" {
 		return false
 	}
-	found := false
+	found, gvisor := false, false
 	for tag := range strings.SplitSeq(tags, ",") {
 		tag = strings.TrimSpace(tag)
 		if tag == "" || strings.ContainsAny(tag, " \t\r") || strings.HasSuffix(tag, "_lab") {
 			return false
+		}
+		if tag == "with_gvisor" {
+			if gvisor {
+				return false
+			}
+			gvisor = true
 		}
 		if strings.HasPrefix(tag, "velum_process_owner_") {
 			if found || tag != "velum_process_owner_v2" {
@@ -1477,7 +1483,7 @@ func hasWindowsProcessOwner(version string, info *buildinfo.BuildInfo) bool {
 			found = true
 		}
 	}
-	return found
+	return found && gvisor
 }
 
 func prepareDaemon(cfg daemonConfig) (*daemonRuntime, error) {
