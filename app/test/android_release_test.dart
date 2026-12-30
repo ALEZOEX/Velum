@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/android_release.dart';
 
+import '../tool/verify_android_release.dart' as verification;
+
 const arm = 'arm64-v8a';
 const x64 = 'x86_64';
 const base = 'https://github.com/ALEZOEX/Velum/releases/download/';
@@ -56,6 +58,71 @@ AndroidRelease? choose(
 
 void main() {
   const next = '0.1.0-alpha.6';
+  test(
+    'release check catches a displaced ordinary update on legacy clients',
+    () {
+      const from = '0.1.0-alpha.4';
+      const ordinary = '0.1.0-alpha.5';
+      const preview = '$next-preview.12';
+      final catalog = [
+        previewRelease(preview),
+        for (var i = 1; i <= 18; i++)
+          {'tag_name': 'linux-v$next-preview.$i', 'draft': false},
+        release(ordinary),
+      ];
+      verification.verifyCatalogVisibility(jsonEncode(catalog), from, ordinary);
+      catalog.insert(1, {
+        'tag_name': 'linux-v$next-preview.19',
+        'draft': false,
+      });
+      expect(choose(catalog, installed: from)?.version, ordinary);
+      verification.verifyCatalogVisibility(
+        jsonEncode(catalog),
+        '$next-preview.11',
+        preview,
+      );
+      expect(
+        () => verification.verifyCatalogVisibility(
+          jsonEncode(catalog),
+          from,
+          ordinary,
+        ),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'release check requires both ABIs and the same winner in each window',
+    () {
+      const from = '0.1.0-alpha.4';
+      const ordinary = '0.1.0-alpha.5';
+      final partial = release(ordinary)..['assets'] = [asset(ordinary)];
+      expect(
+        () => verification.verifyCatalogVisibility(
+          jsonEncode([partial]),
+          from,
+          ordinary,
+        ),
+        throwsA(isA<IncompleteAndroidRelease>()),
+      );
+      final catalog = [
+        release(ordinary),
+        for (var i = 1; i <= 19; i++)
+          {'tag_name': 'linux-v$next-preview.$i', 'draft': false},
+        release(next),
+      ];
+      expect(
+        () => verification.verifyCatalogVisibility(
+          jsonEncode(catalog),
+          from,
+          ordinary,
+        ),
+        throwsFormatException,
+      );
+    },
+  );
+
   test(
     'selects by numeric version and exact ABI across unordered releases',
     () {
