@@ -370,7 +370,18 @@ class RouteEcho(socketserver.BaseRequestHandler):
         if packet.startswith(b'share:'):
             with self.server.receipts.with_name('udp-share.log').open('a') as log:
                 print(packet.hex(), self.client_address[0], file=log)
-        sock.sendto(packet + self.client_address[0].encode('ascii'), self.client_address)
+        reply = packet + self.client_address[0].encode('ascii')
+        if packet.startswith(b'delayed:'):
+            # Confirm A's route while A is alive. Hold the second response on
+            # this same socket until B exclusively owns the former local port.
+            barrier = self.server.receipts.with_name(packet.hex())
+            sock.sendto(b'ready:' + reply, self.client_address)
+            wait_for(barrier.is_file)
+            if sock.sendto(reply, self.client_address) != len(reply):
+                raise RuntimeError('Short delayed UDP send')
+            barrier.with_suffix('.sent').touch()
+            return
+        sock.sendto(reply, self.client_address)
 
 
 def check_mixed_destinations(api, folder, baseline, geo=False, game_geosites=()):
@@ -964,7 +975,64 @@ with socket.socket(socket.AF_INET6 if ':' in target else socket.AF_INET, socket.
     return []
 
 
-def check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http, *, share_folder=None):
+def check_udp_delayed(folder, launcher, target, direct, *, selected):
+    require_isolation(is_peer=False)
+    v6 = ':' in target
+    family = socket.AF_INET6 if v6 else socket.AF_INET
+    destination = (target, 8080)
+    with socket.socket(family, socket.SOCK_DGRAM) as route:
+        route.connect(destination)
+        source = route.getsockname()[0]
+    port = 19105 + int(selected) + 2 * int(v6)
+    label = f'XHTTP UDP delayed IPv{6 if v6 else 4} {"only" if selected else "direct"}'
+    first, second = (target, direct) if selected else (direct, target)
+    nonce = 'delayed:' + secrets.token_hex(12)
+    barrier = folder / nonce.encode().hex()
+    probe = """
+import socket
+import sys
+
+source, port, target, nonce = sys.argv[1:]
+with socket.socket(socket.AF_INET6 if ':' in target else socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(4)
+    sock.bind((source, int(port)))
+    sock.connect((target, 8080))
+    sock.send(nonce.encode())
+    sys.stdout.buffer.write(sock.recv(256))
+"""
+    result = subprocess.run([str(launcher), '-I', '-S', '-c', probe, source, str(port), target, nonce],
+                            stdout=subprocess.PIPE, timeout=PROCESS_PROBE_TIMEOUT, check=True)
+    assert result.stdout == ('ready:' + nonce + first).encode(), f'{label}: wrong initial echo {result.stdout!r}'
+
+    # The launcher has exited. Use a new socket in the Python runner, with
+    # no shared descriptor or reuse flags. Sending first would evict A's
+    # cached flow, masking a missing owner check on the reply path.
+    with socket.socket(family, socket.SOCK_DGRAM) as sock:
+        sock.bind((source, port))
+        sock.connect(destination)
+        barrier.touch(exist_ok=False)
+        wait_for(barrier.with_suffix('.sent').is_file)
+
+        def expect_quiet():
+            sock.settimeout(1)
+            try:
+                reply = sock.recv(256)
+            except TimeoutError:
+                return
+            raise AssertionError(f'{label}: unexpected datagram on new socket {reply!r}')
+
+        expect_quiet()
+        fresh = b'fresh:' + secrets.token_bytes(12)
+        sock.settimeout(4)
+        sock.send(fresh)
+        reply = sock.recv(256)
+        assert reply == fresh + second.encode(), f'{label}: wrong fresh echo {reply!r}'
+        expect_quiet()
+    print(f'PASS {label}: {first} to {second}, no stale echo, fresh echo received', flush=True)
+
+
+def check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http, *,
+                              share_folder=None, delayed_folder=None):
     require_isolation(is_peer=False)
     # Both executables run identical requests. Only /proc/<pid>/exe differs.
     probe = """
@@ -1040,6 +1108,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     if share_folder is not None:
         reuse_errors += check_udp_share(share_folder, launcher, target, direct, selected=False)
         reuse_errors += check_udp_share(share_folder, launcher, 'fd00:19::2', 'fd00:18::1', selected=False)
+    if delayed_folder is not None:
+        check_udp_delayed(delayed_folder, launcher, target, direct, selected=False)
+        check_udp_delayed(delayed_folder, launcher, 'fd00:19::2', 'fd00:18::1', selected=False)
 
     # Removing the game exception must return both clients to the VPN
     # without an explicit proxy rule for the launcher.
@@ -1063,6 +1134,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     if share_folder is not None:
         reuse_errors += check_udp_share(share_folder, launcher, target, direct, selected=True)
         reuse_errors += check_udp_share(share_folder, launcher, 'fd00:19::2', 'fd00:18::1', selected=True)
+    if delayed_folder is not None:
+        check_udp_delayed(delayed_folder, launcher, target, direct, selected=True)
+        check_udp_delayed(delayed_folder, launcher, 'fd00:19::2', 'fd00:18::1', selected=True)
 
     # Valid ordinary rules, but a process ahead of the provider block could
     # bypass it. A guarded replacement must fail without restarting the TUN.
@@ -1097,7 +1171,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 
 
 def check_destination_rules(api, folder, baseline, datasets=None, import_geo_api=False, *, xhttp,
-                            example_profiles=False, geo_snapshots=None, udp_share=False):
+                            example_profiles=False, geo_snapshots=None, udp_share=False, udp_delayed=False):
     target, direct = '198.19.0.2', '198.18.0.1'
     other = '198.20.0.2'
     blocked = []
@@ -1289,7 +1363,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             udp(direct if fallback == 'direct' else target)
 
     check_xhttp_process_rules(api, xhttp, baseline, launcher, target, direct, blocked_http,
-                              share_folder=folder if udp_share else None)
+                              share_folder=folder if udp_share else None,
+                              delayed_folder=folder if udp_delayed else None)
 
     with policy('distinct processes sharing a TCP source port',
                 ('process', launcher.name, 'proxy'),
@@ -1669,7 +1744,7 @@ def check_reality_sni(folder, api, vision, xhttp, baseline):
 
 
 def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_geosites=(), *, import_geo_api=False,
-             example_profiles=False, dns_overlap=False, geo_snapshots=None, udp_share=False):
+             example_profiles=False, dns_overlap=False, geo_snapshots=None, udp_share=False, udp_delayed=False):
     require_isolation(is_peer=False)
     if {name for _, name in socket.if_nameindex()} != {'lo'}:
         raise RuntimeError('Refusing to change a nonempty network namespace')
@@ -1788,7 +1863,8 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
                 check_domain_dns(api, folder, geo=True)
             check_mixed_destinations(api, folder, baseline, geo=bool(datasets), game_geosites=game_geosites)
             check_destination_rules(api, folder, baseline, datasets, import_geo_api, xhttp=xhttp,
-                                    example_profiles=example_profiles, geo_snapshots=geo_snapshots, udp_share=udp_share)
+                                    example_profiles=example_profiles, geo_snapshots=geo_snapshots,
+                                    udp_share=udp_share, udp_delayed=udp_delayed)
             before_dns_rpf = reverse_path_drops()
             try:
                 check_domain_dns(api, folder)
@@ -1913,6 +1989,7 @@ def main(argv):
         return peer(Path(argv[1]))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--udp-delayed', action='store_true', help='check delayed XHTTP UDP replies after port reuse')
     parser.add_argument('--udp-share', action='store_true', help='check XHTTP routing for simultaneous UDP port owners')
     parser.add_argument('--dns-overlap', action='store_true', help='check concurrent UDP DNS over Hysteria2 across a query timeout')
     parser.add_argument('--sni-only', action='store_true', help='verify Reality ClientHello SNI and HTTP delivery for Vision and XHTTP')
@@ -1930,6 +2007,8 @@ def main(argv):
     parser.add_argument('--soak-cycles', type=int, metavar='N',
                         help='measure N connect, Vision to XHTTP switch and disconnect cycles in the isolated lab')
     args = parser.parse_args(argv)
+    if args.sni_only and args.udp_delayed:
+        parser.error('--udp-delayed cannot be combined with --sni-only')
     if args.sni_only and args.udp_share:
         parser.error('--udp-share cannot be combined with --sni-only')
     if args.sni_only and args.geo_snapshots:
@@ -1950,6 +2029,8 @@ def main(argv):
         options = {'import_geo_api': True} if args.import_geo_api else {}
         if args.geo_snapshots:
             options['geo_snapshots'] = args.geo_snapshots
+        if args.udp_delayed:
+            options['udp_delayed'] = True
         if args.udp_share:
             options['udp_share'] = True
         if args.dns_overlap:
@@ -1973,6 +2054,9 @@ def main(argv):
         timeout += 16 * API_TIMEOUT + 8 + 15 * PROCESS_PROBE_TIMEOUT
         # Two policies, two families, two UDP socket modes, three processes.
         timeout += 24 * PROCESS_PROBE_TIMEOUT
+    if args.udp_delayed:
+        command.append('--udp-delayed')
+        timeout += 4 * (PROCESS_PROBE_TIMEOUT + 8 + 6)  # A, send barrier, B's receive windows
     if args.udp_share:
         command.append('--udp-share')
         timeout += 4 * (8 + 2 * PROCESS_PROBE_TIMEOUT)  # A ready, B probe, A recovery
