@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../app"
 base=0.1.0-alpha.6
-number=3
+number=4
 version=$(sed -nE 's/^version: ([^+ ]+)\+[1-9][0-9]*$/\1/p' pubspec.yaml)
 if [[ "$version" != "$base" ]]; then
   echo 'Register a new Linux preview for this app version.' >&2
