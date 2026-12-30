@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,6 +22,43 @@ MOUNTS = """1 0 0:1 / / rw - ext4 root rw
 
 
 class DesktopUITest(unittest.TestCase):
+    @patch.object(ui, 'desktop_x', return_value='42')
+    def test_server_jump_requires_deep_rows_and_preserves_selection(self, command):
+        app = Mock(pid=42)
+        app.poll.return_value = None
+        config = Mock()
+        profiles = [{'name': 'North001'}] + [{}] * 98 + [{'name': 'South100'}]
+
+        def rows(*titles):
+            return [(1, title, []) for title in titles]
+
+        top = rows('North001', 'South002')
+        search = rows('North001', 'Сбросить фильтры')
+        deep = rows('North099', 'South100', 'North101')
+
+        def run(result, selected=99, connected=False):
+            config.read_bytes.side_effect = [
+                json.dumps(dict(selected=i, profiles=profiles)) for i in [0, 99, 99, selected, 0]]
+            refresh = Mock(side_effect=[top, rows('South100', 'Сбросить фильтры'),
+                                        search, search, result, search, top])
+            idle = Mock(side_effect=[True, True, True, not connected, True])
+            with contextlib.redirect_stdout(io.StringIO()):
+                ui.check_server_jump(app, refresh, config, idle)
+
+        run(deep)
+        self.assertIn(('key', 'ctrl+j'), [item.args for item in command.call_args_list])
+        with self.assertRaisesRegex(ui.Failure, 'changed selection'):
+            run(deep, selected=0)
+        with self.assertRaisesRegex(ui.Failure, 'connected VPN'):
+            run(deep, connected=True)
+        # Evaluate each predicate once, with no GUI polling in this offline test.
+        def once(app, label, predicate):
+            ui.require(predicate(), label)
+
+        with patch.object(ui, 'wait', once):
+            with self.assertRaisesRegex(ui.Failure, r'Ctrl\+J'):
+                run(top)
+
     @patch.object(ui.os, 'readlink')
     @patch.object(Path, 'iterdir', autospec=True)
     @patch.object(Path, 'read_text')

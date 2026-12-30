@@ -65,6 +65,7 @@ LABELS = (LOCAL_START, LOCAL_READY, XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST,
           'HTTPS-подписка', 'Правила подписки', 'Принять правила', 'Геобаз готово',
           'Загрузка геобаз', 'Повторить загрузку', 'VelumLab', 'North001', 'Подписки',
           'Обновить подписку', 'Подписка обновлена', 'SouthAlias', 'South002',
+          'North099', 'South100', 'North101', 'Избранное', 'Сбросить фильтры',
           'Настройки подписки', 'Локальный прокси', 'Весь трафик · TUN', 'Системный туннель TUN',
           APPLICATIONS, 'Выбрать файл', 'Удалить подписку', 'Напрямую', 'Обход',
           'Выбранные', 'Сохранить', 'Серверов к удалению', CONSENT, PROBE, 'Open File',
@@ -478,6 +479,64 @@ def press_titled_row(app, refresh, title):
     require(node.do_action(index), 'failed action ' + title)
 
 
+def desktop_x(*args, search=False):
+    result = subprocess.run(['/usr/bin/xdotool', *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=6, text=True)
+    if search and result.returncode == 1 and not result.stdout:
+        return None
+    require(result.returncode == 0, 'desktop input command failed')
+    return result.stdout.strip()
+
+
+def check_server_jump(app, refresh, config, idle):
+    def selected(index, title):
+        data = json.loads(config.read_bytes())
+        return data['selected'] == index and data['profiles'][index]['name'] == title
+
+    def search(title):
+        require(desktop_x('getwindowfocus') == win, 'Velum lost focus')
+        desktop_x('key', 'ctrl+f')
+        desktop_x('type', '--delay', '45', title.lower())
+
+        def filtered():
+            rows = refresh()
+            return (find(rows, title) and find(rows, 'Сбросить фильтры')
+                    and not find(rows, 'North099') and not find(rows, 'North101'))
+
+        wait(app, 'filtered list for ' + title, filtered)
+
+    def choose(index, title):
+        search(title)
+        desktop_x('key', 'Return')
+        wait(app, 'save ' + title, lambda: selected(index, title))
+        require(idle(), 'VPN active after selecting ' + title)
+
+    def restored():
+        rows = refresh()
+        return (find(rows, 'North099') and find(rows, 'South100') and find(rows, 'North101')
+                and not find(rows, 'Сбросить фильтры'))
+
+    require(selected(0, 'North001') and idle(), 'unexpected initial server or VPN state')
+    wait(app, 'initial server list', lambda: find(refresh(), 'South002'))
+    win = desktop_x('search', '--onlyvisible', '--all', '--pid', str(app.pid), '--name', '^Velum$')
+    require(win.isdecimal() and desktop_x('getwindowpid', win) == str(app.pid),
+            'non-unique or foreign Velum window')
+    desktop_x('windowfocus', '--sync', win)
+    choose(99, 'South100')
+    search('North001')
+    require(not find(refresh(), 'South100') and selected(99, 'South100') and idle(),
+            'search did not hide the selected server or changed VPN state')
+    require(desktop_x('getwindowfocus') == win, 'Velum lost focus before Ctrl+J')
+    desktop_x('key', 'ctrl+j')
+    wait(app, 'Ctrl+J restoring row 100 and its neighbours', restored)
+    require(selected(99, 'South100') and idle(), 'Ctrl+J changed selection or connected VPN')
+    print('Ctrl+J cleared search and restored rows 99–101, South100 still selected, VPN off', flush=True)
+    # Restore the original selection before the existing restart and traffic checks.
+    choose(0, 'North001')
+    desktop_x('key', 'ctrl+j')
+    wait(app, 'original list', lambda: find(refresh(), 'South002'))
+
+
 def pick_probe(app, refresh):
     # Only ever type into this GUI's own GTK dialog on the private Xvfb.
     # The selected executable is not started.
@@ -485,14 +544,7 @@ def pick_probe(app, refresh):
             and Path('/tmp/.X11-unix/X77').is_socket(),
             'expected a private subscription display')
 
-    def x(*args, search=False):
-        result = subprocess.run(['/usr/bin/xdotool', *args], stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=6, text=True)
-        if search and result.returncode == 1 and not result.stdout:
-            return None
-        require(result.returncode == 0, 'GTK picker command failed')
-        return result.stdout.strip()
-
+    x = desktop_x
     win = wait(app, 'native GTK file chooser',
                lambda: x('search', '--onlyvisible', '--all', '--pid', str(app.pid),
                          '--name', '^Open File$', search=True))
@@ -774,7 +826,7 @@ def auto_control(fixture):
 
 
 def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, original_json=False,
-                 auto_probe=False, alias_refresh=False):
+                 auto_probe=False, alias_refresh=False, jump=False):
     """Run the packaged GUI and daemon against a single isolated provider."""
     lab = runpy.run_path(str(LIBRARY.with_name('linux-desktop-https.py')))
     config = Path(os.environ['VELUM_CONFIG_DIR']) / 'profiles.json'
@@ -863,6 +915,15 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
             see('Системный туннель TUN')
             require(lab['idle'](), 'mode selection connected VPN')
             print('Selected TUN without connecting', flush=True)
+            if jump:
+                press('Серверы')
+                see('Избранное')
+                check_server_jump(app, refresh, config, lab['idle'])
+                press('Подключение')
+                see('Системный туннель TUN')
+                see('Проверить и выбрать')
+                require(matches(config, url, approved=True) and lab['idle'](),
+                        'unexpected state after leaving the server list')
             if traffic:
                 if auto_probe:
                     require(json.loads(config.read_bytes())['selected'] == 0,
@@ -1017,6 +1078,9 @@ def main():
     parser.add_argument('--diagnostic', action='store_true', help='show allowlisted AT-SPI metadata')
     parser.add_argument('--subscription-catalog', type=Path,
                         help='exercise isolated HTTPS with a pinned local Geo snapshot')
+    parser.add_argument('--subscription-jump', action='store_true',
+                        help='with --subscription-catalog, verify Ctrl+J clears search and restores '
+                             'South100 without selecting another server or connecting')
     parser.add_argument('--subscription-original-json', action='store_true',
                         help='serve Xray directly at the exact signed lab URL without a title header')
     parser.add_argument('--subscription-traffic', action='store_true',
@@ -1030,6 +1094,8 @@ def main():
                                                     and not args.subscription_original_json),
             'alias refresh requires the traffic lab without Auto probing or original JSON')
     require(not args.subscription_auto or args.subscription_traffic, 'Auto requires the traffic lab')
+    require(not args.subscription_jump or args.subscription_catalog is not None,
+            'server jump requires a subscription catalog')
     check_isolation()
     catalog = args.subscription_catalog
     require(not args.subscription_traffic or catalog is not None, 'traffic requires a subscription catalog')
@@ -1064,7 +1130,8 @@ def main():
                 else:
                     subscription(Atspi.get_desktop(0), GLib, binary, args.diagnostic, catalog,
                                  traffic=args.subscription_traffic, original_json=args.subscription_original_json,
-                                 auto_probe=args.subscription_auto, alias_refresh=args.subscription_alias_refresh)
+                                 auto_probe=args.subscription_auto, alias_refresh=args.subscription_alias_refresh,
+                                 jump=args.subscription_jump)
             finally:
                 Atspi.exit()
 
