@@ -108,6 +108,27 @@ class _ArenaSettingsState extends State<ArenaSettings> {
     widget.onAppearanceChanged?.call(patch);
   }
 
+  // Only read the journal on entry or after a dialog. Never poll nftables.
+  Future<GuardReading>? _guard;
+
+  void _readGuard() {
+    _guard = client.supportsKillSwitch ? client.readGuard() : null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _readGuard();
+  }
+
+  @override
+  void didUpdateWidget(ArenaSettings oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (client != oldWidget.client || client.supportsKillSwitch != (_guard != null)) {
+      _readGuard();
+    }
+  }
+
   String _systemProxySubtitle() {
     if (!client.systemProxySupported) {
       return 'Не поддерживается (${client.systemProxyEnvironment})';
@@ -242,14 +263,22 @@ class _ArenaSettingsState extends State<ArenaSettings> {
           accent: true,
         ),
         if (client.supportsGuardJournal)
-          row(
-            Icons.shield_outlined,
-            'Сетевой фильтр Linux',
-            'Журнал и сверка правил. Фильтр вручную включает администратор.',
-            trailing: chevron(),
-            onTap: () => showDialog<void>(
-              context: context,
-              builder: (_) => GuardDialog(client: client),
+          FutureBuilder<GuardReading>(
+            future: _guard,
+            builder: (context, snapshot) => row(
+              Icons.shield_outlined,
+              'Kill Switch',
+              snapshot.data?.managed == true
+                  ? 'Включён по журналу · блокировка сохраняется без VPN'
+                  : 'Блокировка сети при обрыве VPN · фильтр Linux',
+              trailing: chevron(),
+              onTap: () async {
+                await showDialog<void>(
+                  context: context,
+                  builder: (_) => GuardDialog(client: client),
+                );
+                if (mounted) setState(_readGuard);
+              },
             ),
           )
         else

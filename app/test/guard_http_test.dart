@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
+import 'package:velum/linux_service.dart';
 
 class _Token extends Fake implements File {
   // Windows probes the shared service token before reading its contents.
@@ -16,6 +17,8 @@ class _Token extends Fake implements File {
 
 class _Headers extends Fake implements HttpHeaders {
   String? authorization;
+  @override
+  ContentType? contentType;
 
   @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {
@@ -44,6 +47,11 @@ class _Request extends Fake implements HttpClientRequest {
 
   @override
   bool followRedirects = true;
+
+  Object? payload;
+
+  @override
+  void write(Object? object) => payload = jsonDecode(object as String);
 
   @override
   Future<HttpClientResponse> close() async => _Response(code);
@@ -76,6 +84,41 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  test('plan sends only the selected URI and TUN settings to the authenticated API', () async {
+    if (!Platform.isLinux) return;
+    final client = _Client()
+      ..state = 'disconnected'
+      ..status = {'linuxKillSwitchVersion': 1, 'tunAllowed': true}
+      ..settings['mode'] = 'tun'
+      ..profiles.add(const Profile('synthetic-uri', 'Server'));
+    addTearDown(client.dispose);
+    final http = _Http(500);
+    await expectLater(
+      IOOverrides.runZoned(
+        () => HttpOverrides.runZoned(
+          () => client.changeGuard(
+            GuardAction.enable,
+            (state: GuardJournal.absent, managed: false),
+            current: () => true,
+            confirm: (_) async => fail('Unexpected confirmation'),
+          ),
+          createHttpClient: (_) => http,
+        ),
+        createFile: (_) => _Token(),
+      ),
+      throwsFormatException,
+    );
+    expect(http.sent, ('POST', '/v1/guard/plan'));
+    expect(http.request.headers.authorization, 'Bearer synthetic');
+    expect(http.request.headers.contentType, ContentType.json);
+    expect(http.request.followRedirects, isFalse);
+    expect(http.request.payload, {
+      'uri': 'synthetic-uri',
+      'settings': {'mode': 'tun'},
+    });
+    expect(client.state, 'disconnected');
+  });
+
   test(
     'only HTTP 200 can verify a filter and errors never set VPN state',
     () async {
