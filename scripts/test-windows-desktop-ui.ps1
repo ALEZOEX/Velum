@@ -45,6 +45,7 @@ if (($OwnerCandidate -and $digest -cne $env:VELUM_OWNER_UI_SHA256) -or
 # connection button or retry an action after dispatch, even on a COM error.
 function Wait-VelumButton([string]$Label, [switch]$Selected, [switch]$Activate) {
     if ($Activate -and ($Selected -or $Label -cnotin @('Серверы','VelumFixtureB','Избранное',
+            'К выбранному серверу (Ctrl+J) — сбросить фильтры',
             'VelumFixtureC','Сбросить фильтры','VelumProvider1','Подключение'))) {
         throw 'Unexpected desktop action'
     }
@@ -152,6 +153,17 @@ try {
     Wait-VelumButton 'VelumFixtureB' -Activate
     Wait-VelumButton 'VelumFixtureB' -Selected
     Wait-VelumButton 'VelumFixtureA'
+    # Exercise the Ctrl+J action through its exact MSAA button, without
+    # sending keyboard input to the desktop. Favorites hides B. The action
+    # must restore the full list and reveal B without selecting C or A.
+    Wait-VelumButton 'Избранное' -Activate
+    Wait-VelumButton 'Избранное' -Selected
+    Wait-VelumButton 'VelumFixtureC'
+    Wait-VelumButton 'К выбранному серверу (Ctrl+J) — сбросить фильтры' -Activate
+    Wait-VelumButton 'Все' -Selected
+    Wait-VelumButton 'VelumFixtureB' -Selected
+    Wait-VelumButton 'VelumFixtureA'
+
     # C is the only favorite, initially outside the lazy viewport. Select
     # it in the filtered list, then find it again in the full second group.
     Wait-VelumButton 'Избранное' -Activate

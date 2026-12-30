@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/test-windows-desktop-ui.ps1'
 VIEW = ROOT / 'scripts/testdata/WindowsFlutterView.cs'
 SOURCE = SCRIPT.read_text(encoding='utf-8-sig')
+REVEAL = 'К выбранному серверу (Ctrl+J) — сбросить фильтры'
 POWERSHELL = shutil.which('powershell') or shutil.which('pwsh')
 
 
@@ -52,7 +53,7 @@ class DesktopUiTest(unittest.TestCase):
 
     def test_only_process_scoped_navigation_and_selection_are_invoked(self):
         view = VIEW.read_text(encoding='utf-8')
-        self.assertNotRegex(SOURCE + view, r'(?i)RootElement|SendKeys|SendInput|mouse_event|Clipboard|SetFocus')
+        self.assertNotRegex(SOURCE + view, r'(?i)RootElement|SendKeys|SendInput|keybd_event|mouse_event|Clipboard|SetFocus|PostMessage|SendMessage')
         self.assertIn('[WindowsFlutterView]::new($hwnd, $app.Id)', SOURCE)
         self.assertIn('owner != process', view)
         self.assertIn('VerifyOwner(parent);', view)
@@ -61,15 +62,39 @@ class DesktopUiTest(unittest.TestCase):
         self.assertIn('match != null) throw', view)
         self.assertEqual(view.count('.accDoDefaultAction('), 1)
         self.assertLess(view.rindex('VerifyOwner(view);'), view.index('.accDoDefaultAction('))
-        actions = ['Серверы', 'VelumFixtureB', 'Избранное', 'VelumFixtureC',
+        actions = ['Серверы', 'VelumFixtureB', 'Избранное', REVEAL, 'Избранное', 'VelumFixtureC',
                    'Сбросить фильтры', 'VelumProvider1', 'Подключение']
-        allowlist = SOURCE.split('$Label -cnotin @(')[1].split(')')[0]
-        self.assertEqual(re.findall(r"'([^']+)'", allowlist), actions)
+        allowlist = SOURCE.split('$Label -cnotin @(')[1].split('))) {')[0]
+        self.assertEqual(re.findall(r"'([^']+)'", allowlist), list(dict.fromkeys(actions)))
         self.assertEqual(re.findall(r"Wait-VelumButton '([^']+)' -Activate", SOURCE), actions)
         self.assertEqual(re.findall(r"Wait-VelumButton '([^']+)' -Selected", SOURCE),
-                         ['VelumFixtureA', 'VelumFixtureB', 'Избранное', 'VelumFixtureC', 'VelumFixtureC'])
+                         ['VelumFixtureA', 'VelumFixtureB', 'Избранное', 'Все', 'VelumFixtureB',
+                          'Избранное', 'VelumFixtureC', 'VelumFixtureC'])
         self.assertEqual(SOURCE.count("Wait-VelumButton 'Подключить'"), 2)
         self.assertTrue(SCRIPT.read_bytes().startswith(b'\xef\xbb\xbf'))  # Windows PowerShell 5.1
+
+    def test_reveal_resets_favorites_without_replacing_the_selection(self):
+        steps = [line.strip() for line in SOURCE.splitlines() if line.strip().startswith('Wait-VelumButton ')]
+        start = steps.index("Wait-VelumButton 'VelumFixtureB' -Selected")
+        end = steps.index("Wait-VelumButton 'VelumFixtureC' -Activate")
+        self.assertEqual(steps[start:end], [
+            "Wait-VelumButton 'VelumFixtureB' -Selected",
+            "Wait-VelumButton 'VelumFixtureA'",
+            "Wait-VelumButton 'Избранное' -Activate",
+            "Wait-VelumButton 'Избранное' -Selected",
+            "Wait-VelumButton 'VelumFixtureC'",
+            f"Wait-VelumButton '{REVEAL}' -Activate",
+            "Wait-VelumButton 'Все' -Selected",
+            "Wait-VelumButton 'VelumFixtureB' -Selected",
+            "Wait-VelumButton 'VelumFixtureA'",
+            "Wait-VelumButton 'Избранное' -Activate",
+            "Wait-VelumButton 'Избранное' -Selected",
+        ])
+        # The packaged probe invokes the button, not the physical shortcut.
+        servers = (ROOT / 'app/lib/arena_servers.dart').read_text(encoding='utf-8')
+        self.assertRegex(servers, r'LogicalKeyboardKey\.keyJ, control: true\):\s*VoidCallbackIntent\(_showSelected\)')
+        self.assertIn(f"'{REVEAL}'", servers)
+        self.assertRegex(servers, r"'К выбранному серверу \(Ctrl\+J\)',\s*onPressed: _showSelected,")
 
     def test_invalidated_tree_requires_fresh_probe_before_dispatch(self):
         view = VIEW.read_text(encoding='utf-8')
@@ -108,6 +133,10 @@ if (![WindowsFlutterView]::Matches('VelumProvider1', "VelumProvider1`n50")) { th
 if ([WindowsFlutterView]::Matches('VelumProvider1', 'VelumProvider10')) { throw 'Provider prefix' }
 if ([WindowsFlutterView]::Matches('VelumFixtureA', 'VelumFixtureAB')) { throw 'Prefix' }
 if ([WindowsFlutterView]::Matches('Серверы', 'Мои Серверы')) { throw 'Partial button' }
+$reveal = 'К выбранному серверу (Ctrl+J) — сбросить фильтры'
+if (![WindowsFlutterView]::Matches($reveal, $reveal)) { throw 'Exact reveal action' }
+if ([WindowsFlutterView]::Matches($reveal, 'К выбранному серверу (Ctrl+J)')) { throw 'Wrong reveal state' }
+if ([WindowsFlutterView]::Matches($reveal, "$reveal extra")) { throw 'Partial reveal action' }
 if (![WindowsFlutterView]::ExpectedState(2, $true)) { throw 'Selected' }
 if (![WindowsFlutterView]::ExpectedState(0, $false)) { throw 'Available' }
 if ([WindowsFlutterView]::ExpectedState(0, $true)) { throw 'Missing selection' }
