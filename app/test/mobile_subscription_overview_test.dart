@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/arena_style.dart';
 import 'package:velum/client.dart';
+import 'package:velum/mobile.dart';
 import 'package:velum/mobile_servers.dart';
 
 class _Client extends VelumClient {
@@ -432,6 +433,43 @@ void main() {
     expect(find.textContaining('private-'), findsNothing);
     expect(t.takeException(), isNull);
   });
+
+  testWidgets(
+    'Opening a provider stops a batch behind the actual detail page',
+    (t) async {
+      client.subscriptions.addAll([
+        north.copyWith(error: ''),
+        south.copyWith(error: ''),
+      ]);
+      await t.pumpWidget(MobileApp(client: client));
+      await t.pumpAndSettle();
+      await t.tap(
+        find.byWidgetPredicate(
+          (w) => w is NavigationDestination && w.label == 'Подписки',
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Обновить все (2)'));
+      await t.pumpAndSettle();
+      expect(client.requests, ['a']);
+      final manage = find.byWidgetPredicate(
+        (w) => w is Text && w.semanticsLabel == 'Управление · Юг',
+      );
+      await t.ensureVisible(manage);
+      await t.pumpAndSettle();
+      await t.tap(manage);
+      await t.pumpAndSettle();
+      expect(find.text('Подписка'), findsOneWidget);
+      client.responses.single.complete(true);
+      await t.pumpAndSettle();
+      expect(client.requests, ['a']);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('Обновить все (2)'), findsOneWidget);
+      expect(client.requests, ['a']);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets('an old queue cannot resume after opening and closing a source', (
     t,

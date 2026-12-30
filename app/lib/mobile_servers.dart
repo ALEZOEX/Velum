@@ -1741,9 +1741,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
   void _filter({bool clear = false}) {
     setState(() {
       if (clear) _search.clear();
-      // Changing scope must not send requests to now-hidden subscriptions.
-      final batch = _batch;
-      if (batch != null && batch.current < batch.total) batch.stopping = true;
+      _stopPendingRequests();
     });
     PageStorage.maybeOf(context)?.writeState(
       context,
@@ -1751,6 +1749,13 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
       identifier: (client, MobileSubscriptions),
     );
     if (_scroll.hasClients && _scroll.offset != 0) _scroll.jumpTo(0);
+  }
+
+  // Changing scope must not start requests for now-hidden providers.
+  // The current download still owns its response and finishes normally.
+  void _stopPendingRequests() {
+    final batch = _batch;
+    if (batch != null && batch.current < batch.total) batch.stopping = true;
   }
 
   Future<void> _refreshBatch(List<Subscription> targets) async {
@@ -2241,6 +2246,8 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
   }
 
   Future<void> _showSource(Subscription sub, _SourcePage page) async {
+    // Navigator.push keeps this list mounted behind the detail page.
+    if (_batch != null) setState(_stopPendingRequests);
     final source = client;
     final selected = await _openSourcePage(
       context,
