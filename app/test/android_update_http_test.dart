@@ -162,6 +162,27 @@ void main() {
     expect(apk.readAsStringSync(), 'abc');
   });
 
+  test('downloads only the canonical preview split through the same CDN', () async {
+    const url =
+        'https://github.com/ALEZOEX/Velum/releases/download/'
+        'android-v0.1.0-alpha.6-preview.11/velum-android-arm64-v8a-alpha.6-preview.11.apk';
+    final client = _Client([
+      _Reply(statusCode: 302, location: _cdn),
+      _Reply(contentLength: 3),
+    ]);
+    await expectLater(
+      download(client, url: url.replaceFirst('android-v', 'v')),
+      fails,
+    );
+    expect(client.urls, isEmpty);
+    await download(client, url: url);
+    expect(client.urls, [url, _cdn]);
+    expect(
+      File.fromUri(dir.uri.resolve('candidate.apk')).readAsStringSync(),
+      'abc',
+    );
+  });
+
   test('rejects invalid metadata before sending any request', () async {
     final client = _Client([]);
     await expectLater(download(client, url: '$_asset?token=fake'), fails);

@@ -179,6 +179,12 @@ class _UpdatesPageState extends State<_UpdatesPage> {
                               Text(
                                 'Установлена ${installed.version} · ${installed.abi}',
                               ),
+                            if (installed?.version.contains('-preview.') ??
+                                false)
+                              Text(
+                                'Поиск включает новые тестовые версии (preview).',
+                                style: theme.textTheme.bodySmall,
+                              ),
                             if (release != null)
                               Text(
                                 'Новая версия ${release.version} · ${(release.size / (1024 * 1024)).toStringAsFixed(1)} МБ',

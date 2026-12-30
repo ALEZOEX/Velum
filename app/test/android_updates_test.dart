@@ -15,9 +15,11 @@ const _installed = '0.1.0-alpha.6-preview.5';
 const _next = '0.1.0-alpha.6';
 const _abi = 'x86_64';
 
-String _catalog([int n = 6]) {
-  final name = 'velum-android-$_abi-alpha.$n.apk';
-  final tag = 'v0.1.0-alpha.$n';
+String _catalog([int n = 6, int? preview]) {
+  final suffix = preview == null ? 'alpha.$n' : 'alpha.$n-preview.$preview';
+  final name = 'velum-android-$_abi-$suffix.apk';
+  final prefix = preview == null ? 'v' : 'android-v';
+  final tag = '${prefix}0.1.0-$suffix';
   final digest = 'a' * 64;
   return jsonEncode([
     {
@@ -226,6 +228,32 @@ void main() {
     expect(updates.note, isNull);
     expect(updates.release?.version, _next);
     expect(os.available, same(updates.release));
+  });
+
+  test('preview checks, persists and revalidates the next split without installing', () async {
+    os.version = '$_next-preview.11';
+    http.data = _catalog(6, 12);
+    await updates.resume(openPage: true);
+    expect(http.requests, 0);
+    await updates.check();
+    expect(updates.release?.version, '$_next-preview.12');
+    expect(http.downloads, 0);
+    os.freeNetwork = true;
+    await updates.changeMode(UpdateMode.unmetered);
+    expect(updates.ready, isTrue);
+    expect(http.downloads, 1);
+    expect(os.verified, 1);
+    await relaunch();
+    expect(updates.ready, isTrue);
+    expect(os.verified, 2);
+    expect(
+      updates.release?.url.pathSegments.last,
+      'velum-android-$_abi-alpha.6-preview.12.apk',
+    );
+    expect(http.requests, 1);
+    expect(http.downloads, 1);
+    expect(os.installations, 0);
+    expect(os.permits, 0);
   });
 
   test('unmetered restart uses the last offer without installing', () async {
@@ -475,6 +503,7 @@ void main() {
     await tester.runAsync(() => updates.resume());
     await tester.pumpAndSettle();
     expect(find.text('Готово к установке'), findsOneWidget);
+    expect(find.textContaining('тестовые версии (preview)'), findsOneWidget);
     expect(find.text('Перед установкой отключите VPN.'), findsOneWidget);
     final install = find.widgetWithText(FilledButton, 'Установить');
     expect(tester.widget<FilledButton>(install).enabled, isFalse);

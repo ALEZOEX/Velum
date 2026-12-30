@@ -26,6 +26,24 @@ Map<String, Object> release(String version) => {
   'assets': [asset(version), asset(version, x64)],
 };
 
+Map<String, Object> previewRelease(String version) {
+  final tag = 'android-v$version';
+  final suffix = version.substring(version.indexOf('-') + 1);
+  return {
+    'tag_name': tag,
+    'draft': false,
+    'prerelease': true,
+    'assets': [
+      for (final abi in [arm, x64])
+        {
+          ...asset(version, abi),
+          'name': 'velum-android-$abi-$suffix.apk',
+          'browser_download_url': '$base$tag/velum-android-$abi-$suffix.apk',
+        },
+    ],
+  };
+}
+
 AndroidRelease? choose(
   List<Object> entries, {
   String installed = '0.1.0-alpha.5',
@@ -62,37 +80,118 @@ void main() {
     },
   );
 
-  test('public Android previews stay out of automatic updates', () {
-    const preview = '$next-preview.6';
-    const tag = 'android-v$preview';
-    final catalog = jsonEncode([
+  test('only preview installs receive public Android previews', () {
+    const current = '$next-preview.9';
+    const target = '$next-preview.10';
+    final entries = [
+      previewRelease(target),
+      previewRelease('$next-preview.8'),
+      release('0.1.0-alpha.5'),
+    ];
+    for (final abi in [arm, x64]) {
+      final apk = choose(entries, installed: current, abi: abi)!;
+      expect(apk.version, target);
+      expect(apk.abi, abi);
+      expect(
+        apk.url.toString(),
+        '${base}android-v$target/velum-android-$abi-alpha.6-preview.10.apk',
+      );
+      expect(isValidAndroidUpdateUrl(apk.url), isTrue);
+      expect(AndroidRelease.cached(apk.metadata, current, abi)?.url, apk.url);
+      expect(
+        choose(entries, installed: '0.1.0-alpha.4', abi: abi)?.version,
+        '0.1.0-alpha.5',
+      );
+      for (final from in [
+        '0.1.0-alpha.5',
+        '0.0.1-beta.1',
+        '0.0.1',
+        target,
+        '$next-preview.11',
+        '0.0.1-preview.1',
+      ]) {
+        expect(
+          choose([entries.first], installed: from, abi: abi),
+          isNull,
+          reason: from,
+        );
+        expect(
+          AndroidRelease.cached(apk.metadata, from, abi),
+          isNull,
+          reason: from,
+        );
+      }
+    }
+    expect(
+      choose([...entries, release(next)], installed: current)?.version,
+      next,
+    );
+    const later = '0.1.0-beta.1-preview.1';
+    expect(
+      choose([
+        release(next),
+        previewRelease(later),
+      ], installed: target)?.version,
+      later,
+    );
+    expect(choose([previewRelease(later)], installed: next), isNull);
+  });
+
+  test('rejects noncanonical preview tags, paths, drafts and duplicates', () {
+    const current = '$next-preview.9';
+    const target = '$next-preview.10';
+    final good = previewRelease(target);
+    final files = good['assets'] as List<Map<String, Object>>;
+    final url = files.first['browser_download_url'] as String;
+    for (final bad in [
+      url.replaceFirst('android-v', 'v'),
+      url.replaceFirst('android-v', 'linux-v'),
+      url.replaceFirst('github.com', 'github.com.invalid'),
+      url.replaceFirst('arm64-v8a', 'arm64'),
+      url.replaceFirst('-alpha.6-preview.10.apk', '-preview.10.apk'),
+      url.replaceFirst('preview.10/', 'preview.11/'),
+      '$url?x',
+      '$url#x',
+    ]) {
+      expect(isValidAndroidUpdateUrl(Uri.parse(bad)), isFalse, reason: bad);
+      expect(
+        choose([
+          {
+            ...good,
+            'assets': [
+              {...files.first, 'browser_download_url': bad},
+            ],
+          },
+        ], installed: current),
+        isNull,
+      );
+    }
+    for (final invalid in [
+      {...good, 'draft': true},
+      {...good, 'prerelease': false},
+      {...good, 'tag_name': 'v$target'},
+      {...good, 'tag_name': 'android-v$next'},
       {
-        'tag_name': tag,
-        'prerelease': true,
-        'draft': false,
+        ...good,
+        'assets': [files.first, files.first],
+      },
+      {
+        ...good,
+        'assets': [files.last],
+      },
+      {
+        ...good,
         'assets': [
-          for (final abi in [arm, x64])
-            {
-              ...asset(next, abi),
-              'name': 'velum-android-$abi-alpha.6-preview.6.apk',
-              'browser_download_url':
-                  '$base$tag/velum-android-$abi-alpha.6-preview.6.apk',
-            },
+          {...files.first, 'digest': null},
         ],
       },
-      release('0.1.0-alpha.5'),
-    ]);
-    for (final abi in [arm, x64]) {
-      AndroidRelease? update(String from) => newestAndroidRelease(
-        catalog,
-        installedVersion: from,
-        abi: abi,
-        strict: true,
-      );
-      expect(update('0.1.0-alpha.4')?.version, '0.1.0-alpha.5');
-      expect(update('0.1.0-alpha.5'), isNull);
-      expect(update(preview), isNull);
+      previewRelease('$next-preview.011'),
+      previewRelease('1.0.0-preview.12'),
+      previewRelease('$next-preview.1000000000'),
+    ]) {
+      expect(choose([invalid], installed: current), isNull);
     }
+    expect(choose([good, good], installed: current), isNull);
   });
 
   test('preview can advance to its numbered release, never downgrade', () {

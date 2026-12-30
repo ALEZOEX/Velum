@@ -36,11 +36,7 @@ class AndroidRelease {
     }
     final version = _Version.parse(data['version'] as String);
     final current = _Version.parse(installed);
-    if (version == null ||
-        version.preview ||
-        current == null ||
-        (current.stable && !version.stable) ||
-        version.compareTo(current) <= 0) {
+    if (version == null || current == null || !current.accepts(version)) {
       return null;
     }
     return _candidate(version, abi, data['size'], data['sha256']);
@@ -51,8 +47,8 @@ const _base = 'https://github.com/ALEZOEX/Velum/releases/download/';
 const _abis = {'arm64-v8a', 'x86_64'};
 const _number = r'(0|[1-9][0-9]{0,8})';
 final _pattern = RegExp(
-  '^$_number\\.$_number\\.$_number(?:(?:-(alpha|beta)\\.$_number))?'
-  '(?:-preview\\.$_number)?\$',
+  '^$_number\\.$_number\\.$_number(?:-(alpha|beta)\\.$_number'
+  '(?:-preview\\.$_number)?)?\$',
 );
 
 class _Version implements Comparable<_Version> {
@@ -73,11 +69,26 @@ class _Version implements Comparable<_Version> {
         _ => 2,
       },
       int.parse(match[5] ?? '0'),
-      match[6] == null ? 1 : 0,
+      // Full releases follow every permitted (at most nine digit) preview.
+      match[6] == null ? 1000000000 : int.parse(match[6]!),
     ], match[6] != null);
   }
 
   bool get stable => parts[3] == 2;
+
+  bool accepts(_Version target) =>
+      (preview || !target.preview) &&
+      (!stable || target.stable) &&
+      target.compareTo(this) > 0;
+
+  String get tag => preview ? 'android-v$text' : 'v$text';
+
+  static _Version? fromTag(String tag) {
+    final prefix = tag.startsWith('android-v') ? 'android-v' : 'v';
+    if (!tag.startsWith(prefix)) return null;
+    final parsed = parse(tag.substring(prefix.length));
+    return parsed?.tag == tag ? parsed : null;
+  }
 
   @override
   int compareTo(_Version other) {
@@ -91,23 +102,23 @@ class _Version implements Comparable<_Version> {
   // Split APKs use velum-android-<abi>-alpha.N.apk (likewise beta.N).
   // For future stable tags require the full X.Y.Z suffix.
   String filename(String abi) {
-    final suffix = stable ? text : text.split('-').last;
+    final suffix = stable ? text : text.substring(text.indexOf('-') + 1);
     return 'velum-android-$abi-$suffix.apk';
   }
 
-  String download(String abi) => '${_base}v$text/${filename(abi)}';
+  String download(String abi) => '$_base$tag/${filename(abi)}';
 }
 
 bool isValidAndroidUpdateUrl(Uri url) {
   final segments = url.pathSegments;
-  if (segments.length != 6 || !segments[4].startsWith('v')) return false;
-  final version = _Version.parse(segments[4].substring(1));
-  if (version == null || version.preview) return false;
+  if (segments.length != 6) return false;
+  final version = _Version.fromTag(segments[4]);
+  if (version == null) return false;
   return _abis.any((abi) => url.toString() == version.download(abi));
 }
 
 /// Stable installations follow stable releases. Alpha and beta installations
-/// also accept later prereleases. Only installed builds may carry -preview.N.
+/// also accept later prereleases. Only preview installs follow Android previews.
 AndroidRelease? newestAndroidRelease(
   String body, {
   required String installedVersion,
@@ -143,13 +154,11 @@ AndroidRelease? newestAndroidRelease(
   for (final item in releases) {
     if (item is! Map || item['draft'] != false) continue;
     final tag = item['tag_name'];
-    if (tag is! String || counts[tag] != 1 || !tag.startsWith('v')) continue;
-    final version = _Version.parse(tag.substring(1));
+    if (tag is! String || counts[tag] != 1) continue;
+    final version = _Version.fromTag(tag);
     if (version == null ||
-        version.preview ||
         item['prerelease'] != !version.stable ||
-        (installed.stable && !version.stable) ||
-        version.compareTo(installed) <= 0) {
+        !installed.accepts(version)) {
       continue;
     }
     if (version.compareTo(best) <= 0) continue;
