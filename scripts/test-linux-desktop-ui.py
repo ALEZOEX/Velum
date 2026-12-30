@@ -65,6 +65,7 @@ LABELS = (LOCAL_START, LOCAL_READY, XRAY_PREVIEW, IDLE, SOURCE, PROVIDER, FIRST,
           'HTTPS-подписка', 'Правила подписки', 'Принять правила', 'Геобаз готово',
           'Загрузка геобаз', 'Повторить загрузку', 'VelumLab', 'North001', 'Подписки',
           'Обновить подписку', 'Подписка обновлена', 'SouthAlias', 'South002',
+          'North099', 'South100', 'North101', 'Избранное', 'Сбросить фильтры',
           'Настройки подписки', 'Локальный прокси', 'Весь трафик · TUN', 'Системный туннель TUN',
           APPLICATIONS, 'Выбрать файл', 'Удалить подписку', 'Напрямую', 'Обход',
           'Выбранные', 'Сохранить', 'Серверов к удалению', CONSENT, PROBE, 'Open File',
@@ -915,7 +916,14 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
             require(lab['idle'](), 'mode selection connected VPN')
             print('Selected TUN without connecting', flush=True)
             if jump:
+                press('Серверы')
+                see('Избранное')
                 check_server_jump(app, refresh, config, lab['idle'])
+                press('Подключение')
+                see('Системный туннель TUN')
+                see('Проверить и выбрать')
+                require(matches(config, url, approved=True) and lab['idle'](),
+                        'unexpected state after leaving the server list')
             if traffic:
                 if auto_probe:
                     require(json.loads(config.read_bytes())['selected'] == 0,
