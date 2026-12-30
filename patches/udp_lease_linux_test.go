@@ -4,10 +4,12 @@ package process
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -55,9 +57,8 @@ func TestVelumUDPUnknownSnapshot(t *testing.T) {
 	}
 }
 
-// Exec the test binary as PID 1 in fresh PID and network namespaces with
-// private /proc and only lo up. No listener at the destination is needed.
-func BenchmarkVelumUDPLease(b *testing.B) {
+func requireIsolatedLoopback(b *testing.B) {
+	b.Helper()
 	if os.Getpid() != 1 {
 		b.Fatal("exec benchmark as PID 1 in isolated PID and network namespaces")
 	}
@@ -65,6 +66,70 @@ func BenchmarkVelumUDPLease(b *testing.B) {
 	if err != nil || len(ifaces) != 1 || ifaces[0].Flags&net.FlagLoopback == 0 {
 		b.Fatalf("expected isolated loopback only, got %v (%v)", ifaces, err)
 	}
+}
+
+// Keep both families populated: IPv4 lookups also check dual-stack IPv6
+// owners. Rotate unconnected sources and verify against the open FDs,
+// independently of inet_diag. No packets are sent.
+func BenchmarkVelumUDPTable(b *testing.B) {
+	requireIsolatedLoopback(b)
+	type source struct {
+		addr  netip.AddrPort
+		inode uint32
+	}
+	ctx := context.Background()
+	uid := uint32(os.Getuid())
+	for _, count := range []int{1, 128, 1024} {
+		b.Run(fmt.Sprintf("perFamily=%d", count), func(b *testing.B) {
+			var sources [2][]source
+			networks := []string{"udp4", "udp6"}
+			for family, network := range networks {
+				ip := net.IPv4(127, 0, 0, 1)
+				if network == "udp6" {
+					ip = net.IPv6loopback
+				}
+				for i := 0; i < count; i++ {
+					conn, err := net.ListenUDP(network, &net.UDPAddr{IP: ip})
+					if err != nil {
+						b.Fatalf("%s socket %d: %v", network, i, err)
+					}
+					defer conn.Close()
+					raw, err := conn.SyscallConn()
+					if err != nil {
+						b.Fatal(err)
+					}
+					var stat syscall.Stat_t
+					var statErr error
+					err = raw.Control(func(fd uintptr) { statErr = syscall.Fstat(int(fd), &stat) })
+					if err != nil || statErr != nil || stat.Ino == 0 || uint64(uint32(stat.Ino)) != stat.Ino {
+						b.Fatalf("socket inode=%d control=%v fstat=%v", stat.Ino, err, statErr)
+					}
+					addr := conn.LocalAddr().(*net.UDPAddr).AddrPort()
+					sources[family] = append(sources[family], source{addr, uint32(stat.Ino)})
+				}
+			}
+			for family, network := range networks {
+				sockets := sources[family]
+				peer := netip.AddrPortFrom(sockets[0].addr.Addr(), 443)
+				b.Run(network, func(b *testing.B) {
+					b.ReportAllocs()
+					for i := 0; i < b.N; i++ {
+						want := sockets[i%count]
+						inode, user, err := findSocketOwner(ctx, "udp", want.addr, peer)
+						if err != nil || inode != want.inode || user != uid {
+							b.Fatalf("%v: inode=%d uid=%d err=%v, want inode=%d uid=%d", want.addr, inode, user, err, want.inode, uid)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// Exec the test binary as PID 1 in fresh PID and network namespaces with
+// private /proc and only lo up. No listener at the destination is needed.
+func BenchmarkVelumUDPLease(b *testing.B) {
+	requireIsolatedLoopback(b)
 	for _, network := range []string{"udp4", "udp6"} {
 		b.Run(network, func(b *testing.B) {
 			addr := netip.MustParseAddr("127.0.0.1")
