@@ -24,7 +24,7 @@ func openHeldBatch(t *testing.T) heldBatch {
 	return heldBatch{openHeldPair(t, "tcp4"), openHeldPair(t, "udp4"), openHeldPair(t, "tcp6"), openHeldPair(t, "udp6")}
 }
 
-func (p heldPair) observe(t *testing.T, phase string, filters *nativePolicy) (string, error) {
+func (p *heldPair) observe(t *testing.T, phase string, filters *nativePolicy) (string, error) {
 	t.Helper()
 	payload := []byte("velum-held-" + phase + "-" + p.network)
 	since := eventStamp()
@@ -63,13 +63,15 @@ func (p heldPair) observe(t *testing.T, phase string, filters *nativePolicy) (st
 	if err := p.check(o, from, payload, denied, windows.WSAECONNRESET, windows.WSAECONNABORTED); err != nil {
 		return "unconfirmed", err
 	}
+	p.recheck = filters != nil && errors.Is(o.readErr, os.ErrDeadlineExceeded)
 	return result, nil
 }
 
 func (b heldBatch) exercise(t *testing.T, label string, filters *nativePolicy) {
 	t.Helper()
 	var results []string
-	for _, p := range b {
+	for i := range b {
+		p := &b[i]
 		result, err := p.observe(t, label, filters)
 		if err != nil {
 			t.Errorf("%s %s: %v", label, p.network, err)
@@ -176,6 +178,13 @@ func prepareHeld(t *testing.T, phase string, used map[heldTuple]bool) func() {
 		}
 		if err := errors.Join(scanner.Err(), cmd.Wait(), ctx.Err()); err != nil {
 			t.Fatalf("held control %s: %v", phase, err)
+		}
+		for _, p := range b {
+			if p.recheck {
+				if err := p.checkQuiet(); err != nil {
+					t.Errorf("%s %s after control: %v", phase, p.network, err)
+				}
+			}
 		}
 	}
 }
