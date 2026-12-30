@@ -68,6 +68,9 @@ class _GuardDialogState extends State<GuardDialog> {
       'Если служба недоступна, отключите VPN. В локальной консоли от root '
       'проверьте состояние командой\n$_helper status\n'
       'При незавершённой операции выполните\n$_helper recover\n'
+      'После восстановления повторите проверку командой\n$_helper status\n'
+      'Если правила не совпадают с журналом, остановитесь. '
+      'Не очищайте firewall.\n'
       'Чтобы разрешить прямой выход в сеть, выполните\n$_helper disable --confirm-unlock';
 
   Future<bool> _confirm(GuardAction action, LinuxGuardPlan? plan) async {
@@ -76,7 +79,8 @@ class _GuardDialogState extends State<GuardDialog> {
         'Заблокировать сеть на компьютере?',
         'Вне VPN процессы root сохранят доступ к серверу ${plan!.endpoint} '
             '(${plan.protocol.toUpperCase()}, порт ${plan.port}) через ${plan.interface}.\n\n'
-            'Прямые исключения, внешний DNS и DHCP перестанут работать. '
+            'Даже при работающем VPN фильтр заблокирует прямой трафик '
+            'приложений из списка исключений, внешний DNS и DHCP. '
             'Удалённый доступ, включая SSH, может сразу оборваться. '
             'Включайте только с локальной консоли.\n\n'
             'После включения подключите выбранный профиль TUN. '

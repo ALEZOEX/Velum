@@ -17,6 +17,28 @@ class _LinuxClient extends VelumClient {
 }
 
 void main() {
+  testWidgets('recovery requires a second check before unlocking', (
+    tester,
+  ) async {
+    final client = _LinuxClient((_, _) async => {'state': 'unconfirmed'});
+    addTearDown(client.dispose);
+    await tester.pumpWidget(MaterialApp(home: GuardDialog(client: client)));
+    await tester.pumpAndSettle();
+    final instructions = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data!;
+    expect(
+      instructions,
+      stringContainsInOrder([
+        ' status',
+        ' recover',
+        ' status',
+        'Если правила не совпадают с журналом, остановитесь',
+        ' disable --confirm-unlock',
+      ]),
+    );
+  });
+
   testWidgets('settings read the journal only on open and manual refresh', (
     tester,
   ) async {
