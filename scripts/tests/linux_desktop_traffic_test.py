@@ -94,6 +94,32 @@ class TrafficTest(unittest.TestCase):
         self.assertEqual(updated[2], links[1].replace('&host=', '&mode=auto&path=%2F&host='))
         self.assertNotEqual(updated[2], links[1])
         self.assertEqual(updated[1], updated[2].replace('#South002', '#SouthAlias'))
+        self.check_saved_refresh(links, updated, new, renamed=False)
+
+    def test_renamed_refresh_moves_unique_member_and_keeps_reality_sni(self):
+        links, (_, full) = lab.live_feed(BASE, PUBLIC, alias_refresh=True)
+        updated, reply = lab.alias_response(links, full, renamed=True)
+        before, *old = json.loads(full[1])
+        after, *new = json.loads(reply[1])
+        self.assertEqual(len(new), 187)
+        self.assertEqual(len(set(link.partition('#')[0] for link in updated)), 187)
+        self.assertEqual(before['outbounds'][1]['tag'], 'node-own-002')
+        before['outbounds'][1]['tag'] = 'node-renamed'
+        old[1]['remarks'] = 'SouthRenamed'
+        for outbound in (old[1]['outbounds'][0], before['outbounds'][1]):
+            stream = outbound['streamSettings']
+            self.assertEqual(stream['realitySettings']['serverName'], 'front2.invalid')
+            self.assertEqual(stream['xhttpSettings'], dict(host='edge.invalid'))
+            stream['xhttpSettings'].update(mode='auto', path='/')
+        old[1], old[2] = old[2], old[1]
+        self.assertEqual(before, after)
+        self.assertEqual(old, new)
+        self.assertEqual(updated[1], links[2])
+        self.assertEqual(updated[2], links[1].replace('&host=', '&mode=auto&path=%2F&host=')
+                         .replace('#South002', '#SouthRenamed'))
+        self.check_saved_refresh(links, updated, new, renamed=True)
+
+    def check_saved_refresh(self, links, updated, new, *, renamed):
         url = BASE['PROVIDER']['HTTPS']['URL']
         digests = {hashlib.sha256(link.partition('#')[0].encode()).hexdigest() for link in updated}
         self.assertEqual(len(digests), 187)
@@ -108,9 +134,16 @@ class TrafficTest(unittest.TestCase):
             def matches(selected):
                 path.write_text(json.dumps(dict(subscriptions=[sub], profiles=profiles,
                                                 selected=selected, settings=BASE['SETTINGS'])))
-                return BASE['matches'](path, url, links=updated, approved=True, alias_refresh=True)
+                return BASE['matches'](path, url, links=updated, approved=True,
+                                       alias_refresh=not renamed, renamed_refresh=renamed)
 
             self.assertTrue(matches(2))
+            profiles[2]['name'] = 'stale'
+            self.assertFalse(matches(2))
+            profiles[2]['name'] = new[2]['remarks']
+            profiles[2]['uri'] = links[1]
+            self.assertFalse(matches(2))
+            profiles[2]['uri'] = updated[2]
             self.assertFalse(matches(1))
             self.assertFalse(matches(0))
             sub['autoTransports'][0] = hashlib.sha256(links[1].partition('#')[0].encode()).hexdigest()

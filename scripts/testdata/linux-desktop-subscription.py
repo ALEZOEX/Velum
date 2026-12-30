@@ -86,7 +86,8 @@ SETTINGS = dict(routeMode='global', routeProfile='Основной', rules=[], r
                 dns='https://1.1.1.1/dns-query', directDns='local')
 
 
-def matches(path, url, *, approved=False, links=LINKS, auto_probe=False, alias_refresh=False, inline_metadata=False):
+def matches(path, url, *, approved=False, links=LINKS, auto_probe=False, alias_refresh=False,
+            renamed_refresh=False, inline_metadata=False):
     """Check a fresh lab store, including the per-provider approval boundary."""
     try:
         state = json.loads(path.read_bytes())
@@ -107,7 +108,8 @@ def matches(path, url, *, approved=False, links=LINKS, auto_probe=False, alias_r
         settings = state['settings']
         return (
             isinstance(sub['id'], str) and bool(sub['id'])
-            and (not alias_refresh or (state['selected'] == 2 and not sub.get('error')))
+            and (not (alias_refresh or renamed_refresh) or (type(state['selected']) is int
+                 and state['selected'] == 2 and not sub.get('error')))
             and sub['url'] == url and sub['title'] == ('10.0.2.2' if url == ORIGINAL_URL else 'VelumLab')
             and sub.get('fullXray', False) is (url != ORIGINAL_URL)
             and sub.get('originalOnly', False) is False

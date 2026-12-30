@@ -129,17 +129,31 @@ def port_response(links, full):
     return updated, (200, json.dumps([auto, *rows], ensure_ascii=False).encode(), None)
 
 
-def alias_response(links, full):
-    # Both names now share the explicit spelling. Keep just one Auto member.
+def alias_response(links, full, *, renamed=False):
+    # Explicit defaults for both the standalone row and the Auto transport.
     auto, *rows = json.loads(full[1])
     for outbound in (rows[1]['outbounds'][0], auto['outbounds'][1]):
         settings = outbound['streamSettings']['xhttpSettings']
         require(settings == dict(host='edge.invalid'), 'expected omitted XHTTP defaults')
         settings.update(mode='auto', path='/')
-    rows.insert(1, dict(rows[1], remarks='SouthAlias'))
     updated = links.copy()
     updated[1] = updated[1].replace('&host=', '&mode=auto&path=%2F&host=')
-    updated.insert(1, updated[1].partition('#')[0] + '#SouthAlias')
+    if renamed:
+        require(auto['outbounds'][1]['tag'] == 'node-own-002' and rows[1]['remarks'] == 'South002',
+                'unexpected Auto tag or selected server')
+        auto['outbounds'][1]['tag'] = 'node-renamed'
+        rows[1]['remarks'] = 'SouthRenamed'
+        updated[1] = updated[1].partition('#')[0] + '#SouthRenamed'
+        require(len(updated) == len(rows) == 187
+                and len({link.partition('#')[0] for link in updated}) == 187
+                and '&mode=auto&path=%2F&host=' in updated[1] and '&sni=front2.invalid&' in updated[1],
+                'renamed server must have a unique transport, explicit defaults and original SNI')
+        # Neither the first profile nor the old selected index may match.
+        rows[1], rows[2] = rows[2], rows[1]
+        updated[1], updated[2] = updated[2], updated[1]
+    else:
+        rows.insert(1, dict(rows[1], remarks='SouthAlias'))
+        updated.insert(1, updated[1].partition('#')[0] + '#SouthAlias')
     return updated, (200, json.dumps([auto, *rows], indent=2, ensure_ascii=False).encode(), None)
 
 
