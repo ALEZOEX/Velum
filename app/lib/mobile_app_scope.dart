@@ -261,6 +261,97 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     }
   }
 
+  String get selectionLabel => switch (mode) {
+    'only' => 'Через VPN: ${selected.length}',
+    'except' => 'Вне VPN: ${selected.length}',
+    _ => 'Изменения',
+  };
+
+  String scopeSummary(String? choice, int count) => switch (choice) {
+    'only' || 'except' when count == 0 =>
+      'Список пуст. Выберите хотя бы одно приложение.',
+    'only' => 'Через VPN: $count. Остальные вне VPN.',
+    'except' => 'Вне VPN: $count. Остальные через VPN.',
+    'all' when forSubscription => 'Общий выбор Android и правила провайдера.',
+    'all' => 'Все приложения через VPN.',
+    _ => 'Сохранённый выбор не удалось проверить.',
+  };
+
+  Future<void> reviewChanges() async {
+    if (saving || loading) return;
+    FocusScope.of(context).unfocus();
+    // Compare identities, even when a replacement has the same package name.
+    final removed = savedSelection.keys.where(
+      (name) => mode != savedMode || selected[name] != savedSelection[name],
+    );
+    final added = selected.keys.where(
+      (name) => mode != savedMode || savedSelection[name] != selected[name],
+    );
+    final restore = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(16),
+          children: [
+            Text('Изменения', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 12),
+            Text(
+              'Сохранено: ${scopeSummary(savedMode, savedSelection.length)}',
+            ),
+            Text('После сохранения: ${scopeSummary(mode, selected.length)}'),
+            if (drafts.entries.any(
+              (entry) => entry.key != mode && entry.value.isNotEmpty,
+            ))
+              const Text('Отметки из других режимов не сохранятся.'),
+            if (unavailable.isNotEmpty)
+              const Text('Есть изменившиеся или недоступные приложения.'),
+            for (final group in [
+              ('Сняты отметки', removed),
+              ('Поставлены отметки', added),
+            ])
+              if (group.$2.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(group.$1, style: Theme.of(context).textTheme.titleMedium),
+                for (final name in group.$2)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(apps[name]?.label ?? 'Недоступно'),
+                    subtitle: Text(name),
+                  ),
+              ],
+            if (changed) ...[
+              const SizedBox(height: 12),
+              const Text('Сброс отменит правки во всех режимах этого экрана.'),
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Сбросить правки'),
+              ),
+            ],
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('К выбору'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || restore != true || saving || loading) return;
+    setState(() {
+      mode = savedMode;
+      for (final draft in drafts.values) {
+        draft.clear();
+      }
+      drafts[mode]?.addAll(savedSelection);
+      searchField.clear();
+      filter = _Filter.all;
+      if (!needsRefresh) error = null;
+    });
+    if (scroll.hasClients) scroll.jumpTo(0);
+  }
+
   Future<void> confirmDiscard() async {
     final discard = await showDialog<bool>(
       context: context,
@@ -326,6 +417,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
               'Не удалось проверить сохранённый выбор. Возможно, приложение изменилось или удалено. Обновите список или укажите приложения заново.',
             ),
           DropdownButtonFormField<String>(
+            key: ValueKey(mode),
             isExpanded: true,
             isDense: false,
             itemHeight: null,
@@ -782,6 +874,43 @@ class _MobileAppScopeState extends State<MobileAppScope> {
     );
   }
 
+  Widget saveActions(BuildContext context) => Row(
+    children: [
+      if (MediaQuery.viewInsetsOf(context).bottom > 0)
+        IconButton(
+          tooltip: 'Проверить изменения. $selectionLabel',
+          icon: const Icon(Icons.fact_check_outlined),
+          onPressed: saving || loading ? null : reviewChanges,
+        )
+      else
+        Expanded(
+          child: Tooltip(
+            message: 'Проверить изменения',
+            child: TextButton.icon(
+              style: TextButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+              ),
+              icon: const Icon(Icons.fact_check_outlined),
+              label: Text(selectionLabel),
+              onPressed: saving || loading ? null : reviewChanges,
+            ),
+          ),
+        ),
+      const SizedBox(width: 8),
+      Expanded(
+        child: FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(48),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+          ),
+          onPressed: canSave ? save : null,
+          child: Text(saving ? 'Сохранение…' : 'Сохранить'),
+        ),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final warning =
@@ -849,13 +978,7 @@ class _MobileAppScopeState extends State<MobileAppScope> {
                               ),
                             ),
                           ),
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size.fromHeight(48),
-                          ),
-                          onPressed: canSave ? save : null,
-                          child: Text(saving ? 'Сохранение…' : 'Сохранить'),
-                        ),
+                        saveActions(context),
                       ],
                     ),
                   ),
