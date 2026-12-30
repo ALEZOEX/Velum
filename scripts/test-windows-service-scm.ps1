@@ -308,18 +308,20 @@ function Expect-Denied([string]$path, [uint32]$access) {
   if ($code -ne 5) { throw "Expected ERROR_ACCESS_DENIED, got $code for $path access=$access" }
 }
 
-function Assert-IdleService([bool]$withXray = $true) {
+function Assert-IdleService([bool]$withXray = $true, [switch]$guiTun) {
   $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
   if (-not $config -or $config.State -ne 'Running' -or $config.StartName -ne 'LocalSystem' -or
-      -not $config.PathName.StartsWith($imageArgument + ' ') -or $config.PathName -match '(^|\s)--tun(\s|$)') {
+      -not $config.PathName.StartsWith($imageArgument + ' ') -or ([bool]($config.PathName -match '(^|\s)--tun(\s|$)') -ne $guiTun.IsPresent)) {
     throw 'Unexpected SCM state, identity, path or TUN flag.'
   }
   # Reuse the initial Bearer header after every upgrade and downgrade.
   $response = Invoke-RestMethod -Uri 'http://127.0.0.1:27841/v1/status' -NoProxy -TimeoutSec 10 -Headers $headers
-  if ($response.state -ne 'disconnected' -or $response.engineState -ne 'stopped' -or $response.tunAllowed -or
+  if ($response.state -ne 'disconnected' -or $response.engineState -ne 'stopped' -or
+      $response.connectionPending -isnot [bool] -or $response.connectionPending -or
+      $response.tunAllowed -isnot [bool] -or $response.tunAllowed -ne $guiTun.IsPresent -or
       $response.serviceMode -ne 'windows-service' -or $response.xrayAvailable -isnot [bool] -or
       $response.xrayAvailable -ne $withXray) {
-    throw 'Expected an idle service with the requested companion configuration and no TUN.'
+    throw 'Expected an idle service with the requested companion and TUN capability.'
   }
   $denied = Invoke-WebRequest -Uri 'http://127.0.0.1:27841/v1/status' -NoProxy -TimeoutSec 10 -SkipHttpErrorCheck
   if ($denied.StatusCode -ne 401) { throw 'API accepted a missing Bearer token.' }
@@ -328,7 +330,7 @@ function Assert-IdleService([bool]$withXray = $true) {
   if ($denied.StatusCode -ne 401) { throw 'API accepted an unrelated Bearer token.' }
 }
 
-function Stop-ObservedService([string]$stage) {
+function Stop-ObservedService([string]$stage, [switch]$guiTun) {
   $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
   $servicePid = $config.ProcessId
   if ($config.State -ne 'Running' -or !$servicePid) { throw 'Expected a running service process.' }
@@ -343,7 +345,7 @@ function Stop-ObservedService([string]$stage) {
     $process = [Diagnostics.Process]::GetProcessById($servicePid)
     try {
       for ($round = 0; $round -le 10; $round++) {
-        if ($round -gt 0) { Assert-IdleService }
+        if ($round -gt 0) { Assert-IdleService -guiTun:$guiTun }
         if ($round % 5 -ne 0) { continue }
         $process.Refresh()
         $sample = "stage=$stage pid=$servicePid idleChecks=$round handles=$($process.HandleCount)" +
@@ -367,12 +369,18 @@ function Stop-ObservedService([string]$stage) {
   Pass "$stage SCM stopped and daemon PID $servicePid exited"
 }
 
-function Get-ConfiguredService([string]$interfaceName, [switch]$stopped) {
-  if (!$stopped) { Assert-IdleService }
+function Get-ConfiguredService([string]$interfaceName, [switch]$stopped, [switch]$guiTun) {
+  if (!$stopped) { Assert-IdleService -guiTun:$guiTun }
   $config = Get-CimInstance Win32_Service -Filter "Name='Velum'"
   if ($stopped -and $config.State -ne 'Stopped') { throw 'Expected the configured service to remain stopped.' }
-  $arguments = @($installed, '--service', 'run', '--core', $binaries[1], '--token-file', $tokenPath,
-                 '--xray', $binaries[2], '--interface', $interfaceName)
+  $arguments = @($installed, '--service', 'run', '--core', $binaries[1], '--token-file', $tokenPath)
+  if ($guiTun) {
+    if ($interfaceName) { throw 'Packaged GUI must not supply an interface override.' }
+    $arguments += @('--tun', '--xray', $binaries[2])
+  } else {
+    if (!$interfaceName) { throw 'Missing configured interface.' }
+    $arguments += @('--xray', $binaries[2], '--interface', $interfaceName)
+  }
   $expected = ($arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
   if ($config.PathName -cne $expected -or $config.StartMode -ne 'Auto' -or
       (Get-ItemPropertyValue -LiteralPath $serviceKey -Name DelayedAutoStart) -ne 1 -or
@@ -448,6 +456,64 @@ function Assert-RolledBack {
     Start-Sleep -Milliseconds 250
   } while ([DateTime]::UtcNow -lt $deadline)
   throw 'SCM registration or service process survived a failed start.'
+}
+
+# Only the disposable hosted job exercises the GUI's TUN capability flag.
+# Both engines are built from the version-only fixture. No connect request,
+# interactive elevation or running tunnel is part of this test.
+function Test-PackagedGUIUpdate([string]$binary, [hashtable]$engineHashes, [long]$lastWrite) {
+  if (!$DisposableVM -or $env:GITHUB_ACTIONS -cne 'true' -or
+      $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_JOB -cne 'daemon-windows-unit') {
+    throw 'Packaged GUI update requires the disposable hosted SCM job.'
+  }
+  Assert-ServiceAbsent
+  if ((Test-Path -LiteralPath $bin) -or (Test-Path -LiteralPath $eventSource) -or
+      @(Get-ChildItem -LiteralPath $root -Force).Count -ne 1) {
+    throw 'Expected only the retained token before the packaged GUI update.'
+  }
+  Assert-RetainedToken $lastWrite
+  Assert-InstallRefused $foreignGUI $binary $wrongIdentity -corePath '' -xrayPath '' -guiRefusalArgs @('--tun')
+  Assert-ServiceAbsent
+  Assert-RetainedToken $lastWrite
+  Expect-Denied $tokenPath 1
+
+  # No explicit engine paths. Use exactly the arguments constructed before
+  # RunAs in windows_service_install.dart, under the runner's actual SID.
+  $packageBin = Split-Path -Parent $binary
+  foreach ($target in $binaries) {
+    $sourceImage = Join-Path $packageBin (Split-Path -Leaf $target)
+    $expectedHash = if ($target -eq $installed) { $nextHash } else { $engineHashes[$target] }
+    if ((Get-FileHash -LiteralPath $sourceImage -Algorithm SHA256).Hash -cne $expectedHash) {
+      throw 'Packaged GUI update requires the verified staged images.'
+    }
+  }
+  $null = & $binary --service $ownGUI --tun 2>&1
+  $code = $LASTEXITCODE
+  Assert-DesktopData
+  if ($code -ne 0) { throw "Packaged GUI install failed with exit code $code." }
+  $initial = Get-ConfiguredService -guiTun
+  Assert-UpgradeTree $nextHash $false $engineHashes
+  Assert-RetainedToken $lastWrite
+  Expect-Denied $tokenPath 1
+  Assert-InstallRefused $ownGUI $binary $alreadyInstalled -corePath '' -xrayPath '' -guiRefusalArgs @('--tun')
+  if ((Get-ConfiguredService -guiTun) -cne $initial) { throw 'Repeat GUI request changed service settings.' }
+  Stop-ObservedService 'packaged-gui-update' -guiTun
+  Assert-UpgradeTree $nextHash $true $engineHashes
+  Assert-RetainedToken $lastWrite
+  Start-Service Velum
+  $service = Get-Service Velum
+  try { $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20)) } finally { $service.Dispose() }
+  if ((Get-ConfiguredService -guiTun) -cne $initial) { throw 'Restart changed GUI service settings.' }
+  Assert-RetainedToken $lastWrite
+  Assert-DesktopData
+  Invoke-Installer 'uninstall' $true $binary
+  Assert-ServiceAbsent
+  if ((Test-Path -LiteralPath $bin) -or (Test-Path -LiteralPath $eventSource)) {
+    throw 'Packaged GUI removal left images or event source behind.'
+  }
+  Assert-RetainedToken $lastWrite
+  Expect-Denied $tokenPath 1
+  Pass 'hosted GUI command restored service after removal, original token and ACLs survived restart, TUN capability advertised while disconnected'
 }
 
 function Test-ConfiguredUpgrade {
@@ -570,6 +636,12 @@ function Test-ConfiguredUpgrade {
     Assert-RetainedToken $lastWrite
     Expect-Denied $tokenPath 1
     Pass 'restored all three previous images with original SCM settings, protected token and authenticated idle API'
+
+    # The last installation was the previous build. Reinstall from the new
+    # package through the GUI action only after that old service is gone.
+    if ($env:GITHUB_ACTIONS -ceq 'true') {
+      Test-PackagedGUIUpdate $updatedDaemon $updatedHashes $lastWrite
+    }
   } finally {
     foreach ($path in @($updatedDaemon, $updatedCore, $updatedXray, $packageBin, $package)) {
       if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
@@ -667,7 +739,7 @@ try {
   $alreadyInstalled = 'service is already installed'
   if ($foreignGUI -ceq $ownGUI) { throw 'Expected two distinct Windows identities.' }
   # Call the daemon directly under the actual runner identity. No RunAs,
-  # simulated UAC prompt, TUN capability or service account switch.
+  # simulated UAC prompt or service account switch.
   Assert-InstallRefused $foreignGUI $daemon $wrongIdentity
   Assert-InstallRefused 'gui-install:' $daemon 'invalid GUI service installation request'
   Assert-InstallRefused $ownGUI $daemon 'invalid GUI service installation request' -guiRefusalArgs @('--service-account', 'LocalSystem')
