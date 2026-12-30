@@ -89,6 +89,30 @@ func TestHostedOwner(t *testing.T) {
 	t.Fatalf("WFP owner unexpectedly returned: %v", err)
 }
 
+// Start with an independently checked session. Then stage the complete
+// mutation in a second transaction and wait there for forced termination.
+func TestHostedInterruptedWriter(t *testing.T) {
+	var initial, mutation operation
+	var receipt string
+	switch os.Getenv("VELUM_WFP_CHILD") {
+	case "stage-publish":
+		initial, mutation, receipt = requireClean, publish, "WFP_PUBLISH_STAGED"
+	case "stage-remove":
+		initial, mutation, receipt = verify, removePublished, "WFP_REMOVE_STAGED"
+	default:
+		t.Fatal("interrupted writer requires a supervised launch")
+	}
+	var writeErr error
+	err := policySession(t.Context(), initial, func(s *nativePolicy) {
+		writer := beforeCommit{s, mutation, func() {
+			fmt.Println(receipt)
+			time.Sleep(90 * time.Second)
+		}}
+		writeErr = transact(t.Context(), writer, mutation)
+	})
+	t.Fatalf("interrupted WFP writer unexpectedly returned: %v", errors.Join(err, writeErr))
+}
+
 func checkDatagram(ip netip.Addr, payload []byte, filters *nativePolicy) error {
 	if !ip.IsLoopback() {
 		return errors.New("hosted datagrams require loopback")
@@ -280,21 +304,42 @@ func TestHostedOwnerRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lockedImage(t, path)
+	if lockedImage(t, path) != lockedImage(t, filepath.Join(filepath.Dir(path), controlName)) {
+		t.Fatal("hosted WFP probe and control differ")
+	}
 	if err := runPersistent(t.Context(), requireClean); err != nil {
 		t.Fatal(err)
 	}
+	registerHostedFallback(t)
+	killHostedChild(t, path, "TestHostedInterruptedWriter", "stage-publish", "WFP_PUBLISH_STAGED", nil)
+	if err := runPersistent(t.Context(), requireClean); err != nil {
+		t.Fatal(err)
+	}
+	checkHostedStage(t, "WFP_INTERRUPTED_PUBLISH_CLEAN", false)
 	killHostedOwner(t, path, nil)
 	fmt.Println("WFP_RECOVERY_OWNER_KILLED")
 	// The next process must still find the complete generation after an
 	// interrupted removal. Finish and close this session before launching it.
+	var original [objectCount]uint64
 	rollbackErr := errors.New("WFP removal rollback was skipped")
 	if err := policySession(t.Context(), verify, func(s *nativePolicy) {
+		original = s.ids
 		rollbackErr = exerciseRemovalRollback(t.Context(), s)
 	}); err != nil || rollbackErr != nil {
 		t.Fatal(errors.Join(err, rollbackErr))
 	}
-	t.Log("aborted removal after staging the first WFP filter deletion")
+	fmt.Println("WFP_PARTIAL_REMOVAL_ABORTED")
+	killHostedChild(t, path, "TestHostedInterruptedWriter", "stage-remove", "WFP_REMOVE_STAGED", nil)
+	if err := policySession(t.Context(), verify, func(s *nativePolicy) {
+		if s.ids != original {
+			t.Fatal("filter IDs changed after interrupted removal")
+		}
+		fmt.Println("WFP_PROBE", checkLoopback(t, s))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	control(t)
+	fmt.Println("WFP_INTERRUPTED_REMOVAL_BLOCKED")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "-test.run=^TestHostedRecoverPublished$", "-test.v")
@@ -305,6 +350,7 @@ func TestHostedOwnerRecovery(t *testing.T) {
 		t.Fatalf("independent recovery failed: %v, %s", err, out)
 	}
 	fmt.Println(receipts[0])
+	checkHostedStage(t, "WFP_RECOVERY_CONNECTIONS_RESTORED", false)
 }
 
 func TestHostedPersistentProbe(t *testing.T) {
@@ -324,6 +370,7 @@ func TestHostedPersistentProbe(t *testing.T) {
 	used := make(map[heldTuple]bool)
 	alive := prepareHeld(t, "ALIVE", used)
 	dead := prepareHeld(t, "DEAD", used)
+	registerHostedFallback(t)
 	killHostedOwner(t, path, func() {
 		checkHostedStage(t, "WFP_OWNER_ALIVE_BLOCKED", true)
 		alive()
@@ -336,7 +383,7 @@ func TestHostedPersistentProbe(t *testing.T) {
 	checkHostedStage(t, "WFP_CONNECTIONS_RESTORED", false)
 }
 
-func killHostedOwner(t *testing.T, path string, whileAlive func()) {
+func registerHostedFallback(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
 		// Give recovery its own time budget even if the entry check times out.
@@ -351,10 +398,19 @@ func killHostedOwner(t *testing.T, path string, whileAlive func()) {
 		}
 		fmt.Println("WFP_CLEAN_BEFORE_TEST_FALLBACK")
 	})
+}
+
+func killHostedOwner(t *testing.T, path string, whileAlive func()) {
+	t.Helper()
+	killHostedChild(t, path, "TestHostedOwner", "owner", ownerReady, whileAlive)
+}
+
+func killHostedChild(t *testing.T, path, test, role, receipt string, whileAlive func()) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "-test.run=^TestHostedOwner$", "-test.v")
-	cmd.Env = append(os.Environ(), "VELUM_WFP_CHILD=owner")
+	cmd := exec.CommandContext(ctx, path, "-test.run=^"+test+"$", "-test.v")
+	cmd.Env = append(os.Environ(), "VELUM_WFP_CHILD="+role)
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -372,7 +428,7 @@ func killHostedOwner(t *testing.T, path string, whileAlive func()) {
 	scanner := bufio.NewScanner(stdout)
 	ready := false
 	for scanner.Scan() {
-		if scanner.Text() == ownerReady {
+		if scanner.Text() == receipt {
 			ready = true
 			break
 		}
@@ -380,12 +436,12 @@ func killHostedOwner(t *testing.T, path string, whileAlive func()) {
 	}
 	if !ready {
 		if err := scanner.Err(); err != nil {
-			t.Fatalf("read WFP owner readiness: %v", err)
+			t.Fatalf("read WFP %s readiness: %v", role, err)
 		}
 		if err := errors.Join(cmd.Wait(), ctx.Err()); err != nil {
-			t.Fatalf("WFP owner exited before commit receipt: %v", err)
+			t.Fatalf("WFP %s exited before %s: %v", role, receipt, err)
 		}
-		t.Fatal("WFP owner exited without a commit receipt")
+		t.Fatalf("WFP %s exited without %s", role, receipt)
 	}
 	if whileAlive != nil {
 		whileAlive()
@@ -395,6 +451,6 @@ func killHostedOwner(t *testing.T, path string, whileAlive func()) {
 	}
 	var exit *exec.ExitError
 	if err = cmd.Wait(); !errors.As(err, &exit) || ctx.Err() != nil {
-		t.Fatalf("owner termination: %v", err)
+		t.Fatalf("%s termination: %v", role, errors.Join(err, ctx.Err()))
 	}
 }
