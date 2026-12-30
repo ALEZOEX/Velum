@@ -644,13 +644,17 @@ class InstallerTest(unittest.TestCase):
         for path in HELPERS:
             path.unlink()
         UNIT.write_bytes(installer.unit_bytes(True, 'lo', legacy=True))
+        (BASE / installer.GUARD).unlink()
         (BASE / 'manifest.json').unlink()
         (BASE / 'app.velum.service.policy').unlink()
+        POLICY.write_bytes(POLICY.read_bytes().split(b'\n  <action id="app.velum.guard.control">')[0]
+                           + b'</policyconfig>\n')
+        self.assertEqual(hashlib.sha256(POLICY.read_bytes()).hexdigest(), installer.LEGACY_POLICY_SHA256)
         self.invoke('--no-start')
         self.assertTrue((BASE / 'manifest.json').exists())
         unit = UNIT.read_text()
         self.assertIn(' --interface lo\n', unit)
-        self.assertIn('RuntimeDirectory=velum velum-tun\n', unit)
+        self.assertIn('RuntimeDirectory=velum velum-tun velum-guard\n', unit)
         self.assertIn('RuntimeDirectoryPreserve=yes\n', unit)
         for hook in ('ExecStartPre', 'ExecStopPost'):
             self.assertIn(f'{hook}=/usr/local/lib/velum/velumd --recover-tun\n', unit)
