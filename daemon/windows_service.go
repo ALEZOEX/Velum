@@ -135,12 +135,8 @@ func installService(cfg daemonConfig, account string) error {
 			if err := tree.verify(); err != nil {
 				return err
 			}
-			recovery := []mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}, {Type: mgr.ServiceRestart, Delay: 15 * time.Second}, {Type: mgr.ServiceRestart, Delay: 60 * time.Second}}
-			if err := created.SetRecoveryActions(recovery, 3600); err != nil {
-				return err
-			}
-			if err := created.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
-				return err
+			if err := configureServiceRecovery(created); err != nil {
+				return fmt.Errorf("configure Velum service recovery: %w", err)
 			}
 			if err := created.Start(); err != nil {
 				return fmt.Errorf("start verified service: %w", err)

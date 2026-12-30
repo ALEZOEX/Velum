@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -86,4 +88,51 @@ func (t *serviceTree) checkedServiceDeletion(s removalService) (func() error, er
 		}
 		return s.Delete()
 	}, nil
+}
+
+type recoveryService interface {
+	SetRecoveryActions([]mgr.RecoveryAction, uint32) error
+	SetRecoveryActionsOnNonCrashFailures(bool) error
+	RecoveryActions() ([]mgr.RecoveryAction, error)
+	ResetPeriod() (uint32, error)
+	RecoveryActionsOnNonCrashFailures() (bool, error)
+}
+
+// Use the newly created service handle throughout. A mismatch must enter
+// install rollback before the service starts, while the files are pinned.
+func configureServiceRecovery(s recoveryService) error {
+	const resetSeconds = 3600
+	want := []mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
+	}
+	if err := s.SetRecoveryActions(want, resetSeconds); err != nil {
+		return err
+	}
+	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+		return err
+	}
+	actions, err := s.RecoveryActions()
+	if err != nil {
+		return fmt.Errorf("read restart actions: %w", err)
+	}
+	if !slices.Equal(actions, want) {
+		return errors.New("unexpected SCM restart actions")
+	}
+	reset, err := s.ResetPeriod()
+	if err != nil {
+		return fmt.Errorf("read failure count reset period: %w", err)
+	}
+	if reset != resetSeconds {
+		return errors.New("unexpected SCM failure count reset period")
+	}
+	onFailure, err := s.RecoveryActionsOnNonCrashFailures()
+	if err != nil {
+		return fmt.Errorf("read non-crash recovery flag: %w", err)
+	}
+	if !onFailure {
+		return errors.New("SCM recovery on non-crash failures disabled")
+	}
+	return nil
 }
