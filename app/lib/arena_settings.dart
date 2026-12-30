@@ -110,6 +110,7 @@ class _ArenaSettingsState extends State<ArenaSettings> {
 
   // Only read the journal on entry or after a dialog. Never poll nftables.
   Future<GuardReading>? _guard;
+  bool _guardOpen = false;
 
   void _readGuard() {
     _guard = client.supportsKillSwitch ? client.readGuard() : null;
@@ -268,16 +269,28 @@ class _ArenaSettingsState extends State<ArenaSettings> {
             builder: (context, snapshot) => row(
               Icons.shield_outlined,
               'Kill Switch',
-              snapshot.data?.managed == true
+              !_guardOpen &&
+                      snapshot.connectionState == ConnectionState.done &&
+                      snapshot.data?.managed == true
                   ? 'Включён по журналу · блокировка сохраняется без VPN'
                   : 'Блокировка сети при обрыве VPN · фильтр Linux',
               trailing: chevron(),
               onTap: () async {
-                await showDialog<void>(
-                  context: context,
-                  builder: (_) => GuardDialog(client: client),
-                );
-                if (mounted) setState(_readGuard);
+                if (_guardOpen) return;
+                setState(() => _guardOpen = true);
+                try {
+                  await showDialog<void>(
+                    context: context,
+                    builder: (_) => GuardDialog(client: client),
+                  );
+                } finally {
+                  if (mounted) {
+                    setState(() {
+                      _guardOpen = false;
+                      _readGuard();
+                    });
+                  }
+                }
               },
             ),
           )

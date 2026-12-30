@@ -98,7 +98,7 @@ void main() {
         () => HttpOverrides.runZoned(
           () => client.changeGuard(
             GuardAction.enable,
-            (state: GuardJournal.absent, managed: false),
+            (state: GuardJournal.absent, managed: false, generation: null),
             current: () => true,
             confirm: (_) async => fail('Unexpected confirmation'),
           ),
