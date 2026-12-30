@@ -881,6 +881,9 @@ class _ArenaRoutingState extends State<ArenaRouting> {
     final active = profiles.active;
     final enabled = active.mode == 'rules';
     return Card(
+      // A disabled mode switch must not enlarge the profile picker's
+      // accessibility target to the entire card during a live session.
+      semanticContainer: false,
       margin: EdgeInsets.zero,
       color: colors.surfaceContainerLow,
       clipBehavior: Clip.antiAlias,
