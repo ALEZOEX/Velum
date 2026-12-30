@@ -167,6 +167,53 @@ void main() {
     expect(find.text('Лучший пинг TCP · 12 мс · East slow'), findsOneWidget);
   });
 
+  testWidgets('sorting is explicit and reversible without ping or activation', (
+    tester,
+  ) async {
+    client.profiles
+      ..clear()
+      ..addAll([
+        const Profile('socks5://192.0.2.1:443', 'West', id: 'west'),
+        const Profile('socks5://192.0.2.2:443', 'East', id: 'east'),
+      ]);
+    await mount(tester);
+    Future<void> openSort(String current) async {
+      await tester.tap(find.byTooltip('Сортировка · $current'));
+      await tester.pumpAndSettle();
+      final marked = tester
+          .widgetList<CheckedPopupMenuItem<String>>(
+            find.byType(CheckedPopupMenuItem<String>),
+          )
+          .where((row) => row.checked);
+      expect((marked.single.child as Text).data, current);
+    }
+
+    bool westFirst() =>
+        tester.getTopLeft(find.text('West')).dy <
+        tester.getTopLeft(find.text('East')).dy;
+
+    await openSort('Исходный порядок');
+    expect(westFirst(), isTrue);
+    await tester.tap(find.text('По имени'));
+    await tester.pumpAndSettle();
+    expect(westFirst(), isFalse);
+    await openSort('По имени');
+    await tester.tap(find.text('По задержке TCP'));
+    await tester.pumpAndSettle();
+    expect(westFirst(), isTrue);
+    client.profiles[1] = client.profiles[1].copyWith(latencyMs: 43);
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(westFirst(), isFalse);
+    await openSort('По задержке TCP');
+    await tester.tap(find.text('Исходный порядок'));
+    await tester.pumpAndSettle();
+    expect(westFirst(), isTrue);
+    expect(client.batches, isEmpty);
+    expect(client.activations, isEmpty);
+    expect(client.profiles.map((profile) => profile.id), ['west', 'east']);
+  });
+
   testWidgets('cached WireGuard time cannot outrank a TCP reply', (
     tester,
   ) async {
@@ -191,7 +238,9 @@ void main() {
     await mount(tester);
     await tester.tap(find.text('Избранное'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Сортировка'));
+    await tester.tap(find.byTooltip('Сортировка · Исходный порядок'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('По задержке TCP'));
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('Proxy')).dy,

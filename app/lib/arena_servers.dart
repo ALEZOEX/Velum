@@ -47,6 +47,11 @@ class ArenaServers extends StatefulWidget {
 
 class _ArenaServersState extends State<ArenaServers> {
   static const _rowExtent = 72.0;
+  static const _sortOptions = {
+    'none': 'Исходный порядок',
+    'ping': 'По задержке TCP',
+    'name': 'По имени',
+  };
   GlobalKey _selectedHeader = GlobalKey();
   (String?, bool)? _headerGroup;
   final search = TextEditingController();
@@ -204,6 +209,29 @@ class _ArenaServersState extends State<ArenaServers> {
   // status updates, without retaining removed subscription entries.
   _ServerDetails _details(Profile profile) =>
       details[profile] ??= _ServerDetails.fromProfile(profile);
+
+  Widget _sortMenu(ColorScheme colors) => SizedBox.square(
+    dimension: 36,
+    child: PopupMenuButton<String>(
+      tooltip: 'Сортировка · ${_sortOptions[sort]}',
+      style: arenaSmallButtonStyle(colors, acid: sort != 'none'),
+      icon: const ArenaGlyph('ArrowDownUp'),
+      padding: EdgeInsets.zero,
+      onSelected: (order) {
+        if (order == sort) return;
+        if (scroll.hasClients) scroll.jumpTo(0);
+        setState(() => sort = order);
+      },
+      itemBuilder: (_) => [
+        for (final option in _sortOptions.entries)
+          CheckedPopupMenuItem(
+            value: option.key,
+            checked: option.key == sort,
+            child: Text(option.value),
+          ),
+      ],
+    ),
+  );
 
   Widget _transportMenu(ColorScheme colors) => PopupMenuButton<String>(
     tooltip: 'Фильтр по транспорту',
@@ -523,18 +551,7 @@ class _ArenaServersState extends State<ArenaServers> {
                   ],
                 ),
               ),
-              if (client.profiles.isNotEmpty)
-                arenaSmallButton(
-                  'ArrowDownUp',
-                  'Сортировка',
-                  () => setState(
-                    () => sort = sort == 'none'
-                        ? 'ping'
-                        : sort == 'ping'
-                        ? 'name'
-                        : 'none',
-                  ),
-                ),
+              if (client.profiles.isNotEmpty) _sortMenu(colors),
               const SizedBox(width: 6),
               arenaSmallButton(
                 'RefreshCw',

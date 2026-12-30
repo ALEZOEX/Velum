@@ -28,6 +28,30 @@ class ArenaGlyph extends StatelessWidget {
   );
 }
 
+Color _smallInk(ColorScheme color, bool acid) => acid
+    ? color.primary
+    : color.isDark
+    ? const Color(0xffd8ccf0)
+    : color.onSurfaceVariant;
+ButtonStyle arenaSmallButtonStyle(ColorScheme color, {bool acid = false}) {
+  return IconButton.styleFrom(
+    backgroundColor: acid
+        ? color.primary.withValues(alpha: .14)
+        : color.isDark
+        ? const Color(0xa61a0e31)
+        : color.surfaceContainerLowest,
+    foregroundColor: _smallInk(color, acid),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: BorderSide(
+        color: acid
+            ? color.primary.withValues(alpha: .45)
+            : const Color(0x38a855f7),
+      ),
+    ),
+  );
+}
+
 Widget arenaSmallButton(
   String glyph,
   String tooltip,
@@ -40,33 +64,13 @@ Widget arenaSmallButton(
   child: Builder(
     builder: (context) {
       final color = Theme.of(context).colorScheme;
-      final ink = acid
-          ? color.primary
-          : color.isDark
-          ? const Color(0xffd8ccf0)
-          : color.onSurfaceVariant;
       return IconButton(
         onPressed: onTap,
         tooltip: tooltip,
         iconSize: 16,
         padding: EdgeInsets.zero,
-        style: IconButton.styleFrom(
-          backgroundColor: acid
-              ? color.primary.withValues(alpha: .14)
-              : color.isDark
-              ? const Color(0xa61a0e31)
-              : color.surfaceContainerLowest,
-          foregroundColor: ink,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(
-              color: acid
-                  ? color.primary.withValues(alpha: .45)
-                  : const Color(0x38a855f7),
-            ),
-          ),
-        ),
-        icon: ArenaGlyph(glyph, color: ink),
+        style: arenaSmallButtonStyle(color, acid: acid),
+        icon: ArenaGlyph(glyph, color: _smallInk(color, acid)),
       );
     },
   ),
