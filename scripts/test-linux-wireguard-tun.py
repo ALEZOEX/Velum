@@ -298,7 +298,15 @@ def isolated(long_outage, cycles):
             run(*net, "ip", *cmd.split())
         assert "src fd00:18::2" in run(*net, "ip", "-6", "route", "get", "fd00:18::1")
         wait(lambda: "tentative" not in run("ip", "-6", "addr", "show", "dev", "lab0"))
+        # Foreign policy immediately outside Velum's priority range. Keep
+        # these routes independent of lab0, whose addresses change in the switch tests.
+        original = lab["routing_snapshot"]()
+        for family, prefix in [("-4", "203.0.113.0/24"), ("-6", "2001:db8::/64")]:
+            run("ip", family, "route", "add", "blackhole", prefix, "table", "27842")
+            run("ip", family, "rule", "add", "priority", "27852", "to", prefix, "lookup", "27842")
         baseline = lab["routing_snapshot"]()
+        foreign = set(baseline) - set(original)
+        assert len(foreign) == 4
 
         def key():
             return [
@@ -888,27 +896,29 @@ def isolated(long_outage, cycles):
             if endpoint.startswith("["):
                 if long_outage:
                     check_long_outage()
-                before = snapshot()
-                os.kill(owned_core_pid(), signal.SIGKILL)
+                for attempt in (1, 2):
+                    before = snapshot()
+                    pid = owned_core_pid()
+                    os.kill(pid, signal.SIGKILL)
 
-                def restored(expected=fingerprint):
-                    current = api("status")
-                    return (
-                        current["state"] == "running"
-                        and current["activeProfile"] == expected
-                        and current["reconnectAttempts"] == 1
-                    )
+                    def restored(expected=fingerprint, count=attempt):
+                        current = api("status")
+                        return (
+                            current["state"] == "running"
+                            and current["activeProfile"] == expected
+                            and current["reconnectAttempts"] == count
+                        )
 
-                wait(restored, service)
-                proof(before=before)
-                print(
-                    "PASS automatic recovery after the isolated client core stopped",
-                    flush=True,
-                )
+                    wait(restored, service)
+                    assert owned_core_pid() != pid
+                    missing = foreign.difference(lab["routing_snapshot"]())
+                    assert not missing, ("Foreign policy lost during recovery", missing)
+                    proof(before=before)
+                    print(f"PASS core SIGKILL {attempt}/2: automatic recovery, IPv4/IPv6 HTTP and foreign policy", flush=True)
                 check_ipv6_handover(fingerprint)
             api("logs")
             assert not list(Path("/run").glob("velum*/config.json"))
-            api("disconnect", {})
+            assert api("disconnect", {})["state"] == "disconnected"
             wait(lambda: lab["routing_snapshot"]() == baseline, service)
             check_physical()
             print(
