@@ -520,3 +520,67 @@ func TestEndpointStopWaitsForXrayBeforeReleasingOwnedRoutes(t *testing.T) {
 		t.Fatal("stop did not reap Xray before route cleanup")
 	}
 }
+
+func TestEndpointRepeatedCrashExhaustsAutomaticRecovery(t *testing.T) {
+	for _, last := range []string{"DNS failure", "early exit"} {
+		t.Run(last, func(t *testing.T) {
+			s, pin := observedEndpoint(t)
+			s.desired = &ConnectRequest{URI: endpointTestURI(), Settings: ConnectionSettings{Reconnect: true}}
+			s.endpointLookup = func(context.Context, string) (endpointAnswer, error) {
+				return endpointAnswer{}, errors.New("DNS offline")
+			}
+			crash := func() {
+				t.Helper()
+				releases := 0
+				s.tunLife = endpointLifeline(func() error { releases++; return nil })
+				s.done = make(chan struct{})
+				pin.InterfaceSignature = "previous uplink"
+				s.observeEndpoint(t.Context())
+				if !pin.NeedsReconnect || releases != 0 || !s.tunActive {
+					t.Fatal("network loss must warn and retain the live TUN")
+				}
+				close(s.done)
+				s.inspectProcess()
+				if releases != 1 || s.state != "error" || s.cmd != nil || s.endpoint != nil || s.desired == nil {
+					t.Fatalf("failed crash cleanup: %v", s.statusView())
+				}
+			}
+			failDNS := func() {
+				t.Helper()
+				if s.reconnectAt.IsZero() {
+					t.Fatalf("lost retry after %d attempts", s.reconnectAttempts)
+				}
+				s.automaticReconnect(t.Context(), s.controlGeneration, *s.desired, s.reconnectAttempts+1)
+			}
+			crash()
+			if last == "early exit" {
+				for range 4 {
+					failDNS()
+				}
+			}
+			if s.reconnectAt.IsZero() {
+				t.Fatal("first crash did not lead to another attempt")
+			}
+			// Stub the successful TUN restart without touching the host's routes.
+			// The monitor keeps the attempt count until 30 seconds of stability.
+			restarted, next := observedEndpoint(t)
+			pin = next
+			s.cmd, s.done, s.endpoint, s.state, s.tunActive = restarted.cmd, nil, pin, "running", true
+			s.reconnectAt = time.Time{}
+			s.reconnectAttempts++
+			crash()
+			cause := "ядро неожиданно завершилось"
+			if last == "DNS failure" {
+				cause = "DNS offline"
+				for range 4 {
+					failDNS()
+				}
+			}
+			status := endpointRequest(s, "/v1/status", nil).Body.String()
+			if !s.reconnectAt.IsZero() || !strings.Contains(status, cause) || !strings.Contains(status, "вручную") {
+				t.Fatalf("expected exhausted retries with cause and manual recovery advice: %s", status)
+			}
+			assertSessionSnapshot(t, s, "error", "", "", true)
+		})
+	}
+}
