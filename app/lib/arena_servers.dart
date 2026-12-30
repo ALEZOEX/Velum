@@ -6,6 +6,7 @@ import 'client.dart';
 import 'desktop_subscription_refresh.dart';
 import 'arena_icons.dart';
 import 'arena_style.dart';
+import 'profile_numbers.dart';
 import 'profile_title.dart';
 import 'rotating_refresh.dart';
 import 'server_transport.dart';
@@ -335,7 +336,10 @@ class _ArenaServersState extends State<ArenaServers> {
         : _roundButton('Zap', tooltip, onTap, highlighted: onTap != null);
   }
 
-  Widget _probeSummary(List<(int, Profile)> entries) {
+  Widget _probeSummary(
+    List<(int, Profile)> entries,
+    Map<Profile, int> numbers,
+  ) {
     if (_checking) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 8),
@@ -361,7 +365,7 @@ class _ArenaServersState extends State<ArenaServers> {
       children: [
         Expanded(
           child: Text(
-            'Лучший пинг TCP · ${best.latencyMs} мс · ${safeProfileTitle(best)}',
+            'Лучший пинг TCP · ${best.latencyMs} мс · ${numberedProfileTitle(best, numbers)}',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 12),
@@ -416,6 +420,7 @@ class _ArenaServersState extends State<ArenaServers> {
     animation: client,
     builder: (context, _) {
       final colors = Theme.of(context).colorScheme;
+      final numbers = duplicateProfileNumbers(client.profiles);
       final query = search.text.trim().toLowerCase();
       final terms = query.isEmpty ? <String>[] : query.split(RegExp(r'\s+'));
       final filtering =
@@ -440,7 +445,11 @@ class _ArenaServersState extends State<ArenaServers> {
           return false;
         }
         return terms.isEmpty ||
-            terms.every(_details(profile).searchText.contains);
+            terms.every(
+              (term) => term.startsWith('№')
+                  ? numbers[profile] != null && term == '№${numbers[profile]}'
+                  : _details(profile).searchText.contains(term),
+            );
       }).toList();
       int tcpTime(Profile profile) =>
           profile.tcpProbeSupported ? profile.latencyMs ?? 999999 : 999999;
@@ -663,7 +672,7 @@ class _ArenaServersState extends State<ArenaServers> {
             ),
           if (client.profiles.isNotEmpty || filtering)
             _filterSummary(list, filtering),
-          if (_probeGroup == null) _probeSummary(list),
+          if (_probeGroup == null) _probeSummary(list, numbers),
           if (client.profiles.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 80),
@@ -714,7 +723,7 @@ class _ArenaServersState extends State<ArenaServers> {
                 key: ValueKey((group.$1, filtering)),
                 container: true,
                 explicitChildNodes: true,
-                sliver: _group(group, folded),
+                sliver: _group(group, folded, numbers),
               ),
         ],
         footer: [
@@ -805,6 +814,7 @@ class _ArenaServersState extends State<ArenaServers> {
   Widget _group(
     (String, String, List<(int, Profile)>) group,
     Set<String> folded,
+    Map<Profile, int> numbers,
   ) {
     final colors = Theme.of(context).colorScheme;
     final owner = client;
@@ -919,7 +929,7 @@ class _ArenaServersState extends State<ArenaServers> {
             ),
           ],
         ),
-        if (_probeGroup == group.$1) _probeSummary(group.$3),
+        if (_probeGroup == group.$1) _probeSummary(group.$3, numbers),
         if (total != null && total > 0)
           Padding(
             padding: const EdgeInsets.only(top: 10, bottom: 4),
@@ -971,7 +981,7 @@ class _ArenaServersState extends State<ArenaServers> {
                     return Padding(
                       key: ValueKey(entry.$2.id),
                       padding: const EdgeInsets.only(top: 8),
-                      child: _serverRow(entry),
+                      child: _serverRow(entry, numbers),
                     );
                   },
                 ),
@@ -1015,7 +1025,7 @@ class _ArenaServersState extends State<ArenaServers> {
       ),
     ),
   );
-  Widget _serverRow((int, Profile) entry) {
+  Widget _serverRow((int, Profile) entry, Map<Profile, int> numbers) {
     final colors = Theme.of(context).colorScheme;
     final profile = entry.$2;
     final chosen = entry.$1 == client.selected && !client.activeProfileMismatch;
@@ -1089,7 +1099,7 @@ class _ArenaServersState extends State<ArenaServers> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        safeProfileTitle(profile),
+                        numberedProfileTitle(profile, numbers),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(

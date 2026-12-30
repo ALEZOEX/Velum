@@ -12,12 +12,13 @@ import 'arena_icons.dart';
 import 'arena_style.dart';
 import 'arena_orb.dart';
 import 'arena_traffic.dart';
+import 'profile_numbers.dart';
 import 'profile_title.dart';
 import 'rotating_refresh.dart';
 import 'network_mode_control.dart';
 import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
-import 'mobile_source_labels.dart';
+import 'mobile_source_labels.dart' show mobileSourceLabels;
 import 'subscription_review_dialog.dart';
 
 enum _ProviderAction { review, link, routing, delete }
@@ -200,7 +201,9 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           owner == client &&
           applied &&
           owner.profiles.elementAtOrNull(owner.selected) == best) {
-        note('Auto · выбран ${safeProfileTitle(best)} · TCP ${replies[best]} мс');
+        note(
+          'Auto · выбран ${numberedProfileTitle(best, duplicateProfileNumbers(owner.profiles))} · TCP ${replies[best]} мс',
+        );
       }
     } finally {
       owner.removeListener(changed);
@@ -273,6 +276,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
         (p) => p.subscriptionId == null,
       );
       final current = _visibleProvider(hasStandalone);
+      final numbers = duplicateProfileNumbers(client.profiles);
       final visible = client.profiles
           .where((p) => p.subscriptionId == current?.id)
           .toList();
@@ -293,7 +297,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
             children: [
-              _orb(),
+              _orb(numbers),
               if (client.message.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
@@ -497,7 +501,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                         for (final profile in visible)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 8),
-                            child: _server(profile),
+                            child: _server(profile, numbers),
                           ),
                       ],
                     ],
@@ -838,7 +842,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
         ),
       );
 
-  Widget _server(Profile profile) {
+  Widget _server(Profile profile, Map<Profile, int> numbers) {
     final isSelected =
         selected?.id == profile.id && !client.activeProfileMismatch;
     final uri = Uri.tryParse(profile.uri);
@@ -879,7 +883,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        safeProfileTitle(profile),
+                        numberedProfileTitle(profile, numbers),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1142,10 +1146,12 @@ class _ArenaConnectionState extends State<ArenaConnection> {
     }
   }
 
-  String _activeTitle(Profile? profile) =>
-      profile == null ? 'Ядро запущено' : safeProfileTitle(profile);
+  String _activeTitle(Profile? profile, Map<Profile, int> numbers) =>
+      profile == null
+      ? 'Ядро запущено'
+      : numberedProfileTitle(profile, numbers);
 
-  Widget _orb() => Column(
+  Widget _orb(Map<Profile, int> numbers) => Column(
     children: [
       if (client.supportsGuardJournal) ConnectionGuard(client: client),
       const SizedBox(height: 4),
@@ -1183,7 +1189,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
             : running && client.activeProfileMismatch
             ? 'Активен другой профиль'
             : running
-            ? _activeTitle(selected)
+            ? _activeTitle(selected, numbers)
             : 'Нажмите для подключения',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
