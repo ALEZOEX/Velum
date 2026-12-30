@@ -81,7 +81,8 @@ API и сокет помощника. После удаления выполня
 
 ```bash
 flutter test --no-pub test/android_release_test.dart test/android_update_http_test.dart \
-  test/android_updates_test.dart test/mobile_home_actions_test.dart test/mobile_test.dart
+  test/android_updates_test.dart test/mobile_home_actions_test.dart test/mobile_test.dart \
+  test/mobile_home_routes_test.dart test/subscription_expanded_retention_test.dart
 ```
 
 Из корня проекта запустите `bash scripts/test-android-recovery.sh`.
@@ -98,15 +99,25 @@ API Android. Для проверки записи и восстановлени�
 удаляйте одноразовый стенд вместе с выданными в нём разрешениями.
 
 - [Обновление на месте](../scripts/test-android-signed-refresh.py) с
-  `--preview 5` устанавливает preview.5 поверх preview.4 и сверяет 188
-  тестовых профилей, поиск по SNI и выбор сервера.
+  `--official --preview 11 --migration` устанавливает preview.11 поверх
+  preview.10. Передайте их в `--apk` и `--previous` соответственно.
+  Проверьте 193 профиля, выбор, избранное, поиск по SNI и два правила.
 - [Системный установщик](../scripts/test-android-signed-app-update.py)
-  получает preview.5 в `--previous` и внутреннего кандидата alpha.6 в
-  `--apk`. Оба APK должны быть подписаны сертификатом выпуска. Стенд
-  помещает файлы в приватный кэш остановленного приложения внутри гостя.
-  Он проверяет две причины отказа, разрешение источника, отмену, установку,
-  SHA-256 установленного файла и сохранение профилей. Кандидата из этого
-  сценария не публикуют.
+  с `--from-preview 11 --to-preview 12` получает preview.11 в `--previous`
+  и внутреннего кандидата в `--apk`. Оба APK должны быть подписаны
+  закреплённым сертификатом Velum. Стенд помещает файл и метаданные в
+  приватный кэш остановленного приложения внутри гостя. Он проверяет две
+  причины отказа, разрешение источника, отмену, установку, SHA-256
+  установленного файла и сохранение профилей. Кандидата из этого сценария
+  не публикуют. Проверка загрузки из GitHub выполняется отдельно.
+- [Активация и откат GeoIP](../scripts/test-android-signed-geo-revision.py)
+  и [смена активного профиля](../scripts/test-android-signed-geo-switch.py)
+  принимают ту же пару официальных APK через `--official --preview 11`.
+  Нужны два проверенных набора в `--snapshots` и Android NDK в `--ndk`.
+  Три тестовых адреса из заголовка сценария должны быть локальны для
+  loopback внутри отдельного сетевого пространства без внешнего маршрута.
+  Сверяйте ответы локального сервера и прохождение через тестовый прокси
+  после отмены и активации. Для каждого сценария нужен отдельный AVD.
 - [Пинг активного сервера](../scripts/test-android-signed-active-ping.py)
   использует отдельный тестовый адрес `192.0.2.37/32` на loopback
   **только в изолированной сети стенда**. Ожидается одно пустое
