@@ -82,6 +82,19 @@ class SignedSubscriptionApps(unittest.TestCase):
         self.e.shell.assert_called_with(f'rm -f {path} && test ! -e {path}')
         self.assertEqual(self.e.guard.call_args_list, [call(installed=True)] * 2)
 
+    def test_summary_waits_for_the_measurement_below_the_fold(self):
+        viewport = {'scrollable': 'true', 'bounds': '[0,100][600,1100]'}
+        clipped = {'content-desc': lab['APPS'], 'bounds': '[0,1080][600,1100]'}
+        row = {'content-desc': lab['APPS'] + '\nНапрямую · вне VPN 1',
+               'bounds': '[0,580][600,720]'}
+        frames = [[viewport, clipped], [viewport, row]]
+        with patch.dict(lab['run'].__globals__, reveal=lab['reveal']), \
+                patch.dict(lab['SUB'], app_screens=lambda: frames):
+            self.assertIs(lab['check_summary'](DIRECT), row)
+            self.e.shell.assert_called_once_with('input swipe 300 850 300 350 450')
+            with self.assertRaisesRegex(Failure, 'Unexpected saved subscription mode'):
+                lab['check_summary'](ONLY)
+
     def test_choose_distinguishes_search_text_from_server(self):
         field = {'class': 'android.widget.EditText', 'text': CONTROL}
         row = {'content-desc': f'{CONTROL}\nSOCKS5\n10.0.2.2'}
@@ -149,7 +162,7 @@ class SignedSubscriptionApps(unittest.TestCase):
             call.ui(CONTROL, 'Подключить VPN', unique=True, timeout=90),
         ])
         self.e.ui.assert_any_call('control', 'Выбрана одобренная вами версия', lab['RULES'], unique=True)
-        self.e.reveal.assert_called_with(lab['APPS'])
+        self.e.reveal.assert_called_with(lab['APPS'], full_row=True)
 
     def test_control_rejects_leaked_selection_before_connecting(self):
         self.e.reveal.return_value = {'content-desc': lab['APPS'] + '\nНапрямую · вне VPN 1'}
