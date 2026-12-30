@@ -143,6 +143,29 @@ void main() {
     expect(client.choices, isEmpty);
   });
 
+  for (final verified in [true, false]) {
+    testWidgets('A visible disconnect action works once, verified=$verified', (
+      t,
+    ) async {
+      final client = _SwitchedWithWarning();
+      client.status['verified'] = verified;
+      await mount(t, client);
+      final stop = find.widgetWithText(OutlinedButton, 'Отключить');
+      expect(stop.hitTestable(), findsOneWidget);
+      expect(t.getSize(stop).shortestSide, greaterThanOrEqualTo(48));
+      expect(
+        find.text('Доступ в интернет не проверен'),
+        verified ? findsNothing : findsOneWidget,
+      );
+      await t.tap(stop);
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('arena-power')));
+      await t.pumpAndSettle();
+      expect(client.toggles, 1);
+      expect(client.choices, isEmpty);
+    });
+  }
+
   testWidgets('The unverified status and timer cannot disconnect a tunnel', (
     t,
   ) async {

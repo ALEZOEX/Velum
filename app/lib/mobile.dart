@@ -889,7 +889,7 @@ class _ConnectionState extends State<_Connection> {
         if (!pending &&
             !offline &&
             (active && !client.verified || needsProfile)) ...[
-          const SizedBox(height: 4),
+          if (!compact || !active) const SizedBox(height: 4),
           Text(
             needsProfile
                 ? 'Вставьте ссылку на сервер или подписку либо откройте файл с профилями.'
@@ -917,7 +917,7 @@ class _ConnectionState extends State<_Connection> {
               child: const Text('Подключить', textAlign: TextAlign.center),
             ),
           ),
-        ] else if (!pending)
+        ] else if (!pending && !active)
           TextButton(
             style: TextButton.styleFrom(
               minimumSize: const Size.square(48),
@@ -928,12 +928,41 @@ class _ConnectionState extends State<_Connection> {
             child: Text(
               offline
                   ? 'Нажмите, чтобы повторить проверку'
-                  : client.connecting
-                  ? 'Нажмите, чтобы остановить подключение'
-                  : 'Нажмите для отключения',
+                  : 'Нажмите, чтобы остановить подключение',
               textAlign: TextAlign.center,
             ),
           ),
+        if (active) ...[
+          if (!compact) const SizedBox(height: 12),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: compact ? 8 : 12,
+            runSpacing: 4,
+            children: [
+              if (client.uptimeSeconds >= 0 &&
+                  client.status['uptimeSeconds'] != null)
+                Text(
+                  arenaDuration(client.uptimeSeconds),
+                  semanticsLabel:
+                      'Время сеанса ${arenaDuration(client.uptimeSeconds)}',
+                  style: theme.titleMedium?.copyWith(
+                    fontFamily: 'ArenaMono',
+                    color: colors.primary,
+                  ),
+                ),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: colors.onSurface,
+                  minimumSize: const Size(108, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: usePower,
+                child: const Text('Отключить', textAlign: TextAlign.center),
+              ),
+            ],
+          ),
+        ],
         if (client.message.isNotEmpty) ...[
           const SizedBox(height: 12),
           Text(
@@ -941,29 +970,6 @@ class _ConnectionState extends State<_Connection> {
             textAlign: TextAlign.center,
             style: TextStyle(color: colors.error),
           ),
-        ],
-        if (active && client.uptimeSeconds >= 0) ...[
-          if (client.status['uptimeSeconds'] != null)
-            Padding(
-              padding: EdgeInsets.only(top: compact ? 4 : 12),
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                children: [
-                  ArenaGlyph('Clock', size: 16, color: colors.primary),
-                  Text(
-                    arenaDuration(client.uptimeSeconds),
-                    semanticsLabel:
-                        'Время сеанса ${arenaDuration(client.uptimeSeconds)}',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontFamily: 'ArenaMono',
-                      color: colors.primary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
         ],
       ],
     );
@@ -1164,7 +1170,7 @@ class _ConnectionState extends State<_Connection> {
             constraints: BoxConstraints(minHeight: feed ? 0 : box.maxHeight),
             child: Padding(
               padding: feed
-                  ? const EdgeInsets.only(top: 4)
+                  ? EdgeInsets.only(top: compact && liftSelection ? 0 : 4)
                   : const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: split
                   ? Row(
