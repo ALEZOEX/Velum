@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -137,5 +138,61 @@ func TestServiceRegistrationCheckedAgainBeforeDeletion(t *testing.T) {
 		} else if !errors.Is(del(), windows.ERROR_ACCESS_DENIED) || !service.deleted {
 			t.Fatal("unchanged registration did not reach Delete or lost its error")
 		}
+	}
+}
+
+type testRecoveryService struct {
+	actions   []mgr.RecoveryAction
+	reset     uint32
+	onFailure bool
+	readError error
+	change    func(*testRecoveryService)
+}
+
+func (s *testRecoveryService) SetRecoveryActions(a []mgr.RecoveryAction, reset uint32) error {
+	s.actions, s.reset = append([]mgr.RecoveryAction(nil), a...), reset
+	return nil
+}
+func (s *testRecoveryService) SetRecoveryActionsOnNonCrashFailures(enabled bool) error {
+	s.onFailure = enabled
+	if s.change != nil {
+		s.change(s)
+	}
+	return nil
+}
+func (s *testRecoveryService) RecoveryActions() ([]mgr.RecoveryAction, error) {
+	return s.actions, s.readError
+}
+func (s *testRecoveryService) ResetPeriod() (uint32, error) { return s.reset, nil }
+func (s *testRecoveryService) RecoveryActionsOnNonCrashFailures() (bool, error) {
+	return s.onFailure, nil
+}
+
+func TestServiceRecoveryReadback(t *testing.T) {
+	s := new(testRecoveryService)
+	if err := configureServiceRecovery(s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.actions) != 3 || s.reset != 3600 || !s.onFailure {
+		t.Fatalf("unexpected recovery settings: %+v", s)
+	}
+	for i, delay := range []time.Duration{5 * time.Second, 15 * time.Second, time.Minute} {
+		if s.actions[i].Type != mgr.ServiceRestart || s.actions[i].Delay != delay {
+			t.Fatalf("restart %d: %+v", i, s.actions[i])
+		}
+	}
+	for name, change := range map[string]func(*testRecoveryService){
+		"missing restart":    func(s *testRecoveryService) { s.actions = s.actions[:2] },
+		"wrong action":       func(s *testRecoveryService) { s.actions[1].Type = mgr.NoAction },
+		"wrong delay":        func(s *testRecoveryService) { s.actions[2].Delay++ },
+		"wrong reset period": func(s *testRecoveryService) { s.reset = 0 },
+		"crash only":         func(s *testRecoveryService) { s.onFailure = false },
+		"read denied":        func(s *testRecoveryService) { s.readError = windows.ERROR_ACCESS_DENIED },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if configureServiceRecovery(&testRecoveryService{change: change}) == nil {
+				t.Fatal("accepted inconsistent or unverifiable SCM recovery")
+			}
+		})
 	}
 }

@@ -132,13 +132,22 @@ jobs:
             throw 'Missing, unexpected or out-of-order WFP lifecycle evidence'
           }
           $observed | Set-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt"
-      - name: Recover a complete owned generation in a fresh process after owner death
+      - name: Interrupt WFP writers before commit and recover after owner death
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
-          & $probe '-test.v' '-test.timeout=2m' '-test.run=^TestHostedOwnerRecovery$' |
+          & $probe '-test.v' '-test.timeout=3m' '-test.run=^TestHostedOwnerRecovery$' |
             Tee-Object -Variable events
           $recovery = @($events -cmatch '^WFP_')
-          $expected = @('WFP_RECOVERY_OWNER_KILLED', 'WFP_OWNED_GENERATION_RECOVERED', 'WFP_CLEAN_BEFORE_TEST_FALLBACK')
+          $allowed = 'tcp4=connected udp4=delivered dns-udp4=delivered tcp6=connected udp6=delivered dns-udp6=delivered'
+          $blocked = 'tcp4=WSAEACCES udp4=blocked dns-udp4=blocked tcp6=WSAEACCES udp6=blocked dns-udp6=blocked'
+          $expected = @(
+            "WFP_PROBE $allowed", "WFP_CONTROL_CONNECTED $allowed", 'WFP_INTERRUPTED_PUBLISH_CLEAN'
+            'WFP_RECOVERY_OWNER_KILLED', 'WFP_PARTIAL_REMOVAL_ABORTED'
+            "WFP_PROBE $blocked", "WFP_CONTROL_CONNECTED $allowed", 'WFP_INTERRUPTED_REMOVAL_BLOCKED'
+            'WFP_OWNED_GENERATION_RECOVERED'
+            "WFP_PROBE $allowed", "WFP_CONTROL_CONNECTED $allowed", 'WFP_RECOVERY_CONNECTIONS_RESTORED'
+            'WFP_CLEAN_BEFORE_TEST_FALLBACK'
+          )
           if ($LASTEXITCODE -ne 0 -or ($recovery -join "`n") -cne ($expected -join "`n")) {
             throw 'Missing, unexpected or out-of-order owner recovery evidence'
           }
@@ -161,7 +170,7 @@ jobs:
           $probe = Join-Path $env:RUNNER_TEMP 'velum-wfp-probe.exe'
           $evidence = @(Get-Content -LiteralPath "$env:RUNNER_TEMP\wfp-stages.txt" -ErrorAction Stop)
           [ordered]@{
-            schema = 5
+            schema = 6
             commit = $env:GITHUB_SHA
             run = $env:GITHUB_RUN_ID
             attempt = $env:GITHUB_RUN_ATTEMPT

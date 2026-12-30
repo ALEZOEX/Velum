@@ -216,11 +216,13 @@ or event source. The test requires the following results.
   uninstall unchanged before the script removes its own test fixtures.
 
 The `windows-service-scm-results` artifact records successful checks for the
-tested commit. Only two requests expected to fail against an already running
-service include `--tun`. Every successful install omits it, and the script
-sends only idle status requests. It does not test migration between released
-versions, GUI profile data, interactive UAC, timed crash recovery, TUN or a
-live VPN.
+tested commit. In the hosted job a separate [GUI update case](#gui-elevation-and-token-ownership-f12)
+requires a successful installation with `--tun`. Both engines can only
+answer version queries. The script sends only idle status requests and
+checks that the desktop profile store and proxy journal retain their
+original contents and permissions. It does not test migration between
+released versions, interactive UAC, timed crash recovery, tunnel traffic
+or a live VPN.
 
 ## Service account and token
 
@@ -406,7 +408,22 @@ then checks the idle API with the original credentials. After removal, the
 test also uses a token whose DACL lacks the installer's read entry. Even a
 matching caller must leave that token untouched and `bin` absent. The
 fixture restores the original permissions and checks the token again.
-These tests use inert engines and never invoke the GUI or UAC.
+
+After the previous build has been restored and explicitly uninstalled,
+the hosted SCM job retries the staged package with the exact GUI arguments.
+It first requires an unchanged refusal for the foreign SID. The original
+installer's SID must then succeed with both adjacent engines. The test
+checks the registered command, delayed automatic startup, file hashes and
+permissions. A repeat install must leave the running service unchanged.
+Before and after a stop and restart, the original Bearer header must return
+`serviceMode=windows-service`, `tunAllowed=true`, `state=disconnected`,
+`engineState=stopped` and `connectionPending=false`. Missing or incorrect
+credentials must return HTTP 401. The token must retain its file ID, last
+write time, contents and security descriptor through final removal.
+
+This new hosted case awaits Windows runtime confirmation. It invokes the
+daemon directly with inert engines. It cannot establish GUI authentication
+without elevation, consent behavior or a working TUN connection.
 
 On a clean disposable Windows 11 snapshot, record service absence and the
 initial state of ProgramData/Velum without reading token contents. Test UAC
