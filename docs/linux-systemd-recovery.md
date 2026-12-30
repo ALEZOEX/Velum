@@ -258,12 +258,16 @@ the socket explicitly selects a physical device.
 The guest then runs eight unprivileged socket probes as `systemd-resolve`.
 Each uses `SO_BINDTODEVICE` and a distinct source port. An early
 `ENETUNREACH` requires zero attempts at the nft output hook. An `EPERM`
-requires one matching attempt before the guard. No packet may pass the guard.
+requires one matching attempt before the guard and one traced drop.
+No packet may pass the guard.
 TCP may retransmit SYNs even when local policy discarded the first one.
-For each SYN counted before the guard the guest requires a matching kernel
+For each UDP datagram or TCP SYN counted before the guard the guest
+requires a matching kernel
 [trace policy drop](https://github.com/torvalds/linux/blob/v6.12/net/netfilter/nf_tables_trace.c)
-in `inet velum_guard output`, with the same interface, destination and
-port pair. Only those verified TCP drops may explain a connect timeout.
+in `inet velum_guard output`, with the same interface, destination,
+transport protocol and port pair. For UDP the length must also match the
+probe. This distinguishes a guard drop from an unrelated filter returning
+`EPERM`. Only verified TCP drops may explain a connect timeout.
 Socket setup failure, any missing trace or a timeout alone fails the test.
 For a split stub query refused before the hook, the guest also requires a
 fresh stub request, proof of the specific route and socket failure and no
@@ -455,10 +459,12 @@ All eight device-bound probes used the resolver UID and ports 53 and 853.
 | Transport | Evidence in this run |
 |---|---|
 | IPv6 TCP and UDP | All four route lookups and sockets failed with `ENETUNREACH` before OUTPUT. |
-| IPv4 UDP | Both lookups selected the uplink. Both sends returned `EPERM` at the guard. |
+| IPv4 UDP | Both lookups selected the uplink. Both sends returned `EPERM` with an attempt before the guard and no observed egress. |
 | IPv4 TCP | Both lookups selected the uplink. Both connects timed out. The kernel traced a policy drop for all four SYNs including retransmissions. |
 
-No monitored DNS packets crossed the physical output hook while locked.
+This run predates the UDP trace requirement. It did not establish which
+chain dropped the UDP probes. No monitored DNS packets crossed the
+physical output hook while locked.
 The split name received no answer under the lock. After unlock all four
 physical control queries succeeded. This does not resolve the separate
 unguarded split-name failure described above.

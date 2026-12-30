@@ -25,6 +25,7 @@ CORP = 'corp.velum.example.org'
 TUN_DNS = ['172.28.0.2', 'fdfe:7665:6c75::2']
 CLOCK = 'systemd-timesyncd.service'
 PORT_BASE = 30100
+UDP_PROBE = b'velum-dns-probe'
 PROBES = tuple((host, proto, port) for host in (GLOBAL, SPLIT)
                for proto in ('udp', 'tcp') for port in (53, 853))
 ANSWERS = {
@@ -272,7 +273,7 @@ def bound_socket(link, index):
         sock.settimeout(2)
         try:
             if proto == 'udp':
-                sock.sendto(b'velum-dns-probe', (host, port))
+                sock.sendto(UDP_PROBE, (host, port))
             else:
                 sock.connect((host, port))
         except TimeoutError:
@@ -309,16 +310,16 @@ def probe_result(link, uid, index):
 
 
 # Linux UAPI netfilter/{nfnetlink,nf_tables}.h. Listen only in the
-# disposable guest, for a single source-port-scoped SYN test at a time.
+# disposable guest, for a single source-port-scoped probe at a time.
 NETLINK_NETFILTER, NFNLGRP_NFTRACE = 12, 9
 NFT_MSG_TRACE = (10 << 8) | 17
 TRACE_TABLE, TRACE_CHAIN, TRACE_TYPE, TRACE_ID = 1, 2, 4, 6
-TRACE_IP, TRACE_TCP, TRACE_OIF, TRACE_POLICY = 8, 9, 12, 16
+TRACE_IP, TRACE_TRANSPORT, TRACE_OIF, TRACE_POLICY = 8, 9, 12, 16
 TRACE_VERDICT, VERDICT_CODE = 5, 1
 SESSION_TABLE = r'velum_dns_[0-9a-f]{32}'
 
 
-def matches_tcp_drop(data, ifindex, host, sport, dport, pending, session_table=None):
+def matches_probe_drop(data, ifindex, host, proto, sport, dport, pending, session_table=None):
     # nf_tables emits one nlmsghdr + nfgenmsg + attributes per trace
     # datagram. Reject partial messages, duplicate fields and other tables.
     if len(data) < 20 or struct.unpack_from('=IH', data) != (len(data), NFT_MSG_TRACE):
@@ -352,21 +353,31 @@ def matches_tcp_drop(data, ifindex, host, sport, dport, pending, session_table=N
     # can carry the tuple while the subsequent policy has just the trace
     # ID. Consume it once, in order, within this one probe's subscription.
     policy = attrs.get(TRACE_TYPE) == struct.pack('!I', 1)
-    if not any(key in attrs for key in (TRACE_IP, TRACE_TCP, TRACE_OIF)):
+    if not any(key in attrs for key in (TRACE_IP, TRACE_TRANSPORT, TRACE_OIF)):
         if not policy:
             return False
         matched = identity in pending
         pending.discard(identity)
         return matched and attrs.get(TRACE_POLICY) == bytes(4)
     pending.discard(identity)
-    ip, tcp = attrs.get(TRACE_IP, b''), attrs.get(TRACE_TCP, b'')
+    ip, transport = attrs.get(TRACE_IP, b''), attrs.get(TRACE_TRANSPORT, b'')
+    if proto == 'tcp':
+        if len(transport) < 14 or transport[13] & 0x17 != 0x02:
+            return False
+        protocol = socket.IPPROTO_TCP
+    elif proto == 'udp':
+        if len(transport) < 8 or transport[4:6] != struct.pack('!H', 8 + len(UDP_PROBE)):
+            return False
+        protocol = socket.IPPROTO_UDP
+    else:
+        return False
     dst = ipaddress.ip_address(host)
     if dst.version == 4:
-        address = len(ip) >= 20 and ip[0] >> 4 == 4 and ip[9] == 6 and ip[16:20] == dst.packed
+        address = len(ip) >= 20 and ip[0] >> 4 == 4 and ip[9] == protocol and ip[16:20] == dst.packed
     else:
-        address = len(ip) >= 40 and ip[0] >> 4 == 6 and ip[6] == 6 and ip[24:40] == dst.packed
-    if (not address or attrs.get(TRACE_OIF) != struct.pack('!I', ifindex) or len(tcp) < 14
-            or tcp[:4] != struct.pack('!HH', sport, dport) or tcp[13] & 0x17 != 0x02):
+        address = len(ip) >= 40 and ip[0] >> 4 == 6 and ip[6] == protocol and ip[24:40] == dst.packed
+    if (not address or attrs.get(TRACE_OIF) != struct.pack('!I', ifindex)
+            or transport[:4] != struct.pack('!HH', sport, dport)):
         return False
     if session_table is not None:
         return True
@@ -377,8 +388,6 @@ def matches_tcp_drop(data, ifindex, host, sport, dport, pending, session_table=N
 
 def observe_probe(link, uid, index, session_table=None):
     host, proto, port = PROBES[index]
-    if proto != 'tcp':
-        return probe_result(link, uid, index), 0
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER) as events:
         events.bind((0, 1 << (NFNLGRP_NFTRACE - 1)))
         events.setblocking(False)
@@ -393,7 +402,7 @@ def observe_probe(link, uid, index, session_table=None):
                 return error, drops
             if sender[0] != 0 or flags & socket.MSG_TRUNC:
                 raise RuntimeError('Invalid netfilter trace sender or truncated message')
-            drops += matches_tcp_drop(data, ifindex, host, PORT_BASE + index, port, pending, session_table)
+            drops += matches_probe_drop(data, ifindex, host, proto, PORT_BASE + index, port, pending, session_table)
 
 
 def probe_sockets(vm, link, uid, session_table=None):
@@ -404,7 +413,7 @@ def probe_sockets(vm, link, uid, session_table=None):
         vm.run('nft', 'add', 'chain', 'inet', 'dns_probe', chain, '{ type filter hook output priority -10; }')
         vm.run('nft', 'add', 'rule', 'inet', 'dns_probe', chain, 'oifname', link, 'meta', 'skuid', str(uid),
                'ip6' if ':' in host else 'ip', 'daddr', host, proto, 'sport', str(PORT_BASE + index),
-               proto, 'dport', str(port), 'counter', *(['meta', 'nftrace', 'set', '1'] if proto == 'tcp' else []))
+               proto, 'dport', str(port), 'counter', 'meta', 'nftrace', 'set', '1')
         before = counts(vm)
         error, drops = observe_probe(link, uid, index, session_table)
         after = counts(vm)
@@ -412,12 +421,12 @@ def probe_sockets(vm, link, uid, session_table=None):
         sent = after['wire'] - before['wire']
         label = errno.errorcode.get(error, str(error))
         print('DNS bound socket', host, proto, port, label, 'attempts', attempted,
-              'matched SYN drops', drops, 'wire', sent, flush=True)
+              'matched SYN drops' if proto == 'tcp' else 'matched UDP drops', drops, 'wire', sent, flush=True)
         if sent != 0:
             raise RuntimeError(f'Physical DNS egress from resolver probe {PROBES[index]}')
         if (error, attempted, drops) == (errno.ENETUNREACH, 0, 0):
             blocked[PROBES[index]] = label
-        elif error == errno.EPERM and attempted == 1 and drops == int(proto == 'tcp'):
+        elif error == errno.EPERM and attempted == drops == 1:
             blocked[PROBES[index]] = label
         elif proto == 'tcp' and error == errno.ETIMEDOUT and attempted == drops and drops > 0:
             # An unanswered TCP connect is not proof of enforcement. Require
