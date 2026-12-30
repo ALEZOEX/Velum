@@ -1175,7 +1175,9 @@ class _ConnectionState extends State<_Connection> {
         },
       );
       final favorites = client.profiles.any((p) => p.favorite);
-      final routes = feed && client.androidVpn;
+      // A single subscription server already has routing directly beneath
+      // it. Keep the extra shortcut in the existing multi-server toolbar.
+      final routes = alternatives && client.androidVpn;
       final icons =
           MediaQuery.sizeOf(context).width <
           MediaQuery.textScalerOf(context).scale(favorites ? 360 : 290);
@@ -1184,11 +1186,11 @@ class _ConnectionState extends State<_Connection> {
           Expanded(
             child: AbsorbPointer(absorbing: _feedMoved, child: connection),
           ),
-          if (alternatives || favorites || routes)
+          if (alternatives || favorites)
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                if (alternatives && routes && favorites && icons)
+                if (routes && favorites && icons)
                   IconButton(
                     tooltip: 'Все серверы · ${client.profiles.length}',
                     style: IconButton.styleFrom(
