@@ -39,6 +39,13 @@ class UpgradeAssetTests(unittest.TestCase):
             fetch(self.out, f'9:123:{SHA}', 'unit')
         self.assertEqual(self.command.call_count, 2)
 
+    def test_beta_uses_the_published_preview12_as_previous(self):
+        fetch(self.out, f'13:123:{SHA}', 'unit')
+        previous = self.command.call_args_list[1]
+        self.assertEqual(previous.args[0][-1], 'https://github.com/ALEZOEX/Velum/releases/download/'
+                         'android-v0.1.0-alpha.6-preview.12/velum-android-x86_64-alpha.6-preview.12.apk')
+        self.assertEqual((self.out / 'preview').read_text(), '13')
+
     def test_bad_values_do_not_start_downloads(self):
         for value in ('', f'9:../fake:{SHA}', f'999:1:{SHA}', f'7:1:{SHA}', f'9:0:{SHA}',
                       f'9:1:{SHA}\n', f'9:1:{SHA[:-1]}', f'9:1:{SHA.upper()}'):

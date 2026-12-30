@@ -83,6 +83,21 @@ class DeviceTest(unittest.TestCase):
         self.previous_signer = self.signer = SIGNER.replace(b'c' * 64, DEVICE['PREVIEWS']['VELUM_SIGNER'])
         self.answers[VERSION] = 'package:app.velum versionCode:17008'
 
+    def test_beta_requires_registered_preview12_and_pinned_certificate_even_without_official(self):
+        self.official_pair()
+        self.argv[1] = 'files'
+        self.argv[9:] = ['13', '--code', '27000']
+        self.previous_info = INFO.replace(b'17007', b'17013').replace(b'preview.8', b'preview.12')
+        self.info = INFO.replace(b'17007', b'27000').replace(b'alpha.6-preview.8', b'beta.1')
+        self.assertIn('files OK arm64-v8a beta.1 17013 -> 27000', self.execute())
+        self.previous_info = INFO
+        with self.assertRaisesRegex(SystemExit, 'registered ARM64'):
+            self.execute()
+        self.previous_signer = self.signer = SIGNER
+        with self.assertRaisesRegex(SystemExit, 'Unexpected Velum signing certificate'):
+            self.execute()
+        self.assertFalse(self.commands)
+
     def test_official_upgrade(self):
         self.official_pair()
         self.assertIn('after OK arm64-v8a preview.9 17007 -> 17008', self.execute())

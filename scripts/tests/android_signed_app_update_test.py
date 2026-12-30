@@ -128,8 +128,26 @@ class AppUpdateTests(unittest.TestCase):
         for write in writes:
             self.assertIn('"version": "0.1.0-alpha.6-preview.12"', write.args[0])
 
+    def test_preview12_to_beta_uses_registered_metadata_and_installed_code(self):
+        self.args.from_preview = 12
+        self.args.to_preview = 13
+        self.version = 19013
+        self.e.release.side_effect = [(19013, SIGNER), (29000, SIGNER)]
+        self.e.confirm.side_effect = lambda _, action: setattr(
+            self, 'version', 29000 if action == 'Update' else 19013)
+        lab.run(self.args)
+        self.e.install.assert_called_once_with(self.args.previous, 19013, replace=False)
+        self.assertEqual(self.e.release.call_args_list, [
+            call(self.args.previous, '0.1.0-alpha.6-preview.12'),
+            call(self.args.apk, '0.1.0-beta.1')])
+        writes = [c for c in self.e.shell.call_args_list if c.args[0].startswith('su ')]
+        self.assertEqual(len(writes), 3)
+        for write in writes:
+            self.assertIn('"version": "0.1.0-beta.1"', write.args[0])
+
     def test_invalid_registration_or_skipped_preview_fails_before_lab(self):
-        for source, target in [(4, 5), (5, 7), (10, 11), (11, 9999), (9999, 0), (10, 10), (11, 10)]:
+        for source, target in [(11, 13), (13, 0), (4, 5), (5, 7), (10, 11),
+                               (11, 9999), (9999, 0), (10, 10), (11, 10)]:
             self.args.from_preview, self.args.to_preview = source, target
             with self.subTest(source=source, target=target), self.assertRaises(Failure):
                 lab.run(self.args)
