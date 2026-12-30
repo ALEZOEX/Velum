@@ -127,6 +127,7 @@ GUARD_SCENARIOS = [
     'lock-survived-cgroup-sigkill-and-restart',
     'wireguard-set-endpoint-http-udp-ipv4-ipv6-dns',
     'systemd-guard-verify-read-only-across-sessions',
+    'managed-wireguard-unapproved-reply-blocked',
     'managed-wireguard-sigkill-restart-reconnect-http-udp-ipv4-ipv6-dns',
     'uninstall-refused-until-explicit-unlock-and-foreign-resources',
 ]

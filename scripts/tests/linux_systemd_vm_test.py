@@ -322,12 +322,31 @@ class RecoveryVMTest(unittest.TestCase):
         self.assertEqual(self.read(self.log, 'guard-package', True), proof)
         old = proof['passed'].copy()
         old.remove('systemd-guard-verify-read-only-across-sessions')
-        for bad in (marker(passed=old) + ok, marker(passed=proof['passed'][:-1]) + ok, marker(mode='gui-package') + ok,
+        no_reply = proof['passed'].copy()
+        no_reply.remove('managed-wireguard-unapproved-reply-blocked')
+        for bad in (marker(passed=old) + ok, marker(passed=no_reply) + ok,
+                    marker(passed=proof['passed'][:-1]) + ok, marker(mode='gui-package') + ok,
                     marker(success=False) + ok, marker(xray=False) + ok, marker() * 2 + ok,
                     marker() + ok + 'GUEST_EXIT:1\n', marker(), ok):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 self.log.write_text(bad)
                 self.read(self.log, 'guard-package', True)
+
+    def test_wireguard_transport_counters_require_both_paths_and_preserve_endpoint_order(self):
+        counts = guard_guest['transport_counts']
+        def rule(chain, address, count):
+            return {'rule': {'chain': chain, 'expr': [
+                {'match': {'right': address}}, {'match': {'right': 51820}},
+                {'counter': {'packets': count}}]}}
+
+        old, approved = guard_guest['ENDPOINTS']
+        rules = [rule('before_guard', old, 4), rule('before_guard', approved, 1),
+                 rule('after_guard', old, 0), rule('after_guard', approved, 1)]
+        self.assertEqual(counts(rules), ([4, 1], [0, 1]))
+        for wrong in [[], rules[:-1], [*rules[:2], rules[3], rules[2]],
+                      rules[:-1] + [rule('after_guard', approved, False)]]:
+            with self.subTest(wrong=wrong), self.assertRaises(AssertionError):
+                counts(wrong)
 
     def test_guard_verification_requires_exact_service_evidence(self):
         verify = guard_guest['verify_guard']

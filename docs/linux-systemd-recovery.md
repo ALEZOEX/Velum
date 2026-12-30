@@ -194,9 +194,14 @@ The guest checks new HTTP and UDP payloads over both address families,
 DNS A and AAAA interception, and explicit refusal of physical UDP sends
 to the test origins and DNS port. It kills the entire service cgroup, waits
 for an automatic restart, recovers the lock and switches to another peer IP.
-The retired peer must lose its UDP exception. The managed case then binds
-a fresh TUN without a manual allow command and checks the new session after
-a second crash. Uninstall must refuse while the lock is active, without
+The retired peer must lose its UDP exception. The managed case deliberately
+makes the multihomed WireGuard peer reply from the retired address.
+Guest-only counters on both sides of the lock must see the approved
+handshake leave, a later send attempt to the retired IP and zero packets
+to that IP after filtering. A timeout alone cannot pass this test. After
+restoring the correct reply address, the guest reconnects with a fresh TUN
+without a manual allow command and checks the new session after a second
+crash. Uninstall must refuse while the lock is active, without
 stopping the service or changing the recovery helper. The guest must be able
 to uninstall after explicit unlock. The final physical probes,
 foreign nftables table, routes and policy rules are compared with the

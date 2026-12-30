@@ -364,6 +364,73 @@ def refuse_uninstall(vm, ready):
     assert journal_snapshot(before) == before and vm.invocation() == service and ready()
 
 
+def peer_reply_address(vm, ip):
+    # The wildcard WireGuard socket on a multihomed peer otherwise replies
+    # from its first IPv4 address, even for handshakes sent to the second.
+    assert ip in ENDPOINTS
+    vm.run('ip', '-n', PEER, 'route', 'replace', '198.18.0.1/32', 'dev', 'peer0', 'src', ip)
+    route = vm.run('ip', '-n', PEER, 'route', 'get', '198.18.0.1').split()
+    assert route[route.index('src') + 1] == ip
+
+
+def transport_counts(objects):
+    counters = {'before_guard': [], 'after_guard': []}
+    for item in objects:
+        if 'rule' not in item:
+            continue
+        rule = item['rule']
+        values = counters[rule['chain']]
+        # Refuse to swap the approved and unapproved observations.
+        expression = rule['expr']
+        assert expression[-3]['match']['right'] == ENDPOINTS[len(values)]
+        packets = expression[-1]['counter']['packets']
+        assert type(packets) is int and packets >= 0
+        values.append(packets)
+    assert all(len(values) == 2 for values in counters.values())
+    return counters['before_guard'], counters['after_guard']
+
+
+def test_unapproved_reply(vm, api, ready, request):
+    # Count the actual transport on either side of the priority-10 lock.
+    # No accept/drop rule. This is a private table inside the offline guest.
+    wrong, approved = ENDPOINTS
+    peer_reply_address(vm, wrong)
+    name = 'velum_qa_' + secrets.token_hex(8)
+    commands = [f'create table inet {name}']
+    chains = [('before_guard', 0), ('after_guard', 20)]
+    for chain, priority in chains:
+        commands.append(f'add chain inet {name} {chain} {{ type filter hook output priority {priority}; }}')
+        for address in ENDPOINTS:
+            commands.append(f'add rule inet {name} {chain} oifname "{UPLINK}" meta skuid 0 '
+                            f'ip daddr {address} udp dport 51820 counter')
+    subprocess.run(['nft', '-f', '-'], input='\n'.join(commands) + '\n', text=True, check=True)
+
+    def counts():
+        objects = json.loads(vm.run('nft', '-jan', 'list', 'table', 'inet', name))['nftables']
+        return transport_counts(objects)
+
+    try:
+        assert counts() == ([0, 0], [0, 0])
+        assert api('connect', request)['state'] == 'running'
+        verify_guard(vm, api, 'selected', connected=True)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            def observed():
+                client.sendto(b'/guard-test', ('10.77.0.1', 8081))
+                before, after = counts()
+                assert after[0] == 0, 'WireGuard followed an unapproved reply address outside the lock'
+                return before[0] > 0 and after[1] > 0
+
+            vm.wait(observed)
+        assert api('disconnect', {})['state'] == 'disconnected'
+        vm.wait(ready)
+        before, after = counts()
+        assert before[0] > 0 and after[0] == 0 and before[1] >= after[1] > 0
+        verify_guard(vm, api, 'stale')
+    finally:
+        vm.run('nft', 'delete', 'table', 'inet', name)
+        peer_reply_address(vm, approved)
+
+
 def test_managed(vm, api, ready, profile, authorize=None):
     helper = vm.BASE / 'velum_guard.py'
 
@@ -387,6 +454,7 @@ def test_managed(vm, api, ready, profile, authorize=None):
     assert state['state'] == 'locked' and not state['tunPresent']
     assert state['managed'] and api('guard')['generation'] == state['generation']
     blocked(ENDPOINTS[0])
+    test_unapproved_reply(vm, api, ready, request)
     for attempt in range(2):
         assert api('connect', request)['state'] == 'running'
         verify_guard(vm, api, 'selected', connected=True)
@@ -436,11 +504,7 @@ def test_guard(vm, bundle):
         baseline, nft = vm.snapshot(), foreign()
         verify_guard(vm, api, 'absent')
         for ip in ENDPOINTS:
-            # A wildcard peer socket can otherwise respond from the first
-            # address, which is deliberately no longer the permitted endpoint.
-            vm.run('ip', '-n', PEER, 'route', 'replace', '198.18.0.1/32', 'dev', 'peer0', 'src', ip)
-            route = vm.run('ip', '-n', PEER, 'route', 'get', '198.18.0.1')
-            assert 'src ' + ip in route
+            peer_reply_address(vm, ip)
             cmd = ['enable', '--confirm-network-lock'] if ip == ENDPOINTS[0] else ['set-endpoint']
             state = guard(*cmd, '--interface', UPLINK, '--protocol', 'udp', '--endpoint', ip, '--port', '51820')
             assert state['state'] == 'locked' and state['endpoint'] == ip and not state['tunPresent']
@@ -477,6 +541,7 @@ def test_guard(vm, bundle):
         assert guard('disable')['state'] == 'disabled'
         assert guard('status')['state'] == 'disabled'
         test_managed(vm, api, ready, profile, authorize)
+        results.append('managed-wireguard-unapproved-reply-blocked')
         results.append('managed-wireguard-sigkill-restart-reconnect-http-udp-ipv4-ipv6-dns')
         proof(ENDPOINTS[0], ENDPOINTS[0])
         proof('fd00:18::2', 'fd00:18::2')
