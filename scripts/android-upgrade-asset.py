@@ -10,7 +10,8 @@ import sys
 
 
 HERE = Path(__file__).parent
-VERSIONS = runpy.run_path(str(HERE / 'android-preview-version.py'))['CANDIDATES']
+REGISTRY = runpy.run_path(str(HERE / 'android-preview-version.py'))
+VERSIONS = REGISTRY['CANDIDATES']
 REPO = 'ALEZOEX/Velum'
 
 
@@ -31,7 +32,8 @@ def fetch(directory, reference, token):
             raise ValueError('Candidate asset SHA-256 differs from the offline signing result')
     previous = VERSIONS[number - 1][0]
     filename = f'velum-android-x86_64-{previous.removeprefix("0.1.0-")}.apk'
-    url = f'https://github.com/{REPO}/releases/download/android-v{previous}/{filename}'
+    tag = 'v' if number - 1 in REGISTRY['BETA_SLOTS'] else 'android-v'
+    url = f'https://github.com/{REPO}/releases/download/{tag}{previous}/{filename}'
     with (directory / 'previous.apk').open('xb') as out:
         subprocess.run(['curl', '-q', '--fail', '--location', '--silent', '--show-error',
                         '--proto', '=https', '--max-filesize', '200000000', url],

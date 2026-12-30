@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
       beta:
-        description: 'Build unsigned Android beta.1 on main for offline signing. Mutually exclusive with preview.'
+        description: 'Build unsigned Android beta.2 on main for offline signing. Mutually exclusive with preview.'
         type: boolean
         default: false
       avd:
@@ -23,7 +23,7 @@ on:
         options: [all, wireguard, xhttp, vision, scope, subscriptions, subscription-retry, subscription-card, subscription-home, subscription-batch, subscription-expanded, subscription-management, subscription-live, subscription-geo, subscription-geo-auto, signed-suite, signed-reliability, signed-device, signed-routing, signed-app-modes, signed-subscription-apps, signed-auto, signed-upgrade, signed-xhttp, signed-expanded, signed-geo, signed-lockdown, signed-wireguard, signed-revoke, signed-installer]
         default: all
       upgrade:
-        description: 'Signed scenarios only. Target registration (13 for beta.1), x86_64 asset ID and SHA-256 separated by colons.'
+        description: 'Signed scenarios only. Target registration (13 for beta.1, 14 for beta.2), x86_64 asset ID and SHA-256 separated by colons.'
         type: string
         default: ''
 

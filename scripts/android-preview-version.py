@@ -10,9 +10,9 @@ VELUM_SIGNER = b'e28cb6cd9c340531054bf448d7b60dc70228ff995283c3494a5d600bab9d5a8
 
 # (versionName, x86_64 versionCode). The Flutter split adds 4000 for x86_64
 # and 2000 for arm64-v8a. Zero is reserved for the upcoming desktop alpha.
-# The legacy --preview argument identifies a lab slot. Slot 13 is a full
-# beta with a regular v tag, never an alpha.6-preview.13.
-BETA_SLOT = 13
+# The legacy --preview argument identifies a lab slot. Betas use regular
+# v tags, never alpha.6-preview.13 or alpha.6-preview.14.
+BETA_SLOTS = (13, 14)
 CANDIDATES = {
     0: ('0.1.0-alpha.6', 24000),
     1: ('0.1.0-alpha.6-preview.1', 19000),
@@ -28,13 +28,14 @@ CANDIDATES = {
     11: ('0.1.0-alpha.6-preview.11', 19010),
     # 19011 and 19012 were used by private upgrade and routing candidates.
     12: ('0.1.0-alpha.6-preview.12', 19013),
-    BETA_SLOT: ('0.1.0-beta.1', 29000),
+    13: ('0.1.0-beta.1', 29000),
+    14: ('0.1.0-beta.2', 34000),
 }
 
 
-def latest(version, candidates=CANDIDATES, *, beta=False):
+def latest(version, candidates=CANDIDATES, *, beta=False, beta_tag=None):
     candidates = candidates.copy()
-    registered_beta = candidates.pop(BETA_SLOT, None)
+    betas = [candidates.pop(slot, None) for slot in BETA_SLOTS]
     if len(candidates) < 2 or sorted(candidates) != list(range(len(candidates))):
         raise ValueError('Missing preview or non-sequential registration')
     name, ceiling = candidates[0]
@@ -47,20 +48,30 @@ def latest(version, candidates=CANDIDATES, *, beta=False):
         if current != f'{name}-preview.{number}' or not previous < code < ceiling:
             raise ValueError('Invalid preview name or versionCode order')
         previous = code
-    if beta:
-        if (len(candidates) != BETA_SLOT or registered_beta != ('0.1.0-beta.1', 29000)
-                or name != '0.1.0-alpha.6' or registered_beta[1] < ceiling + 5000):
-            raise ValueError('Invalid Android beta registration')
-        current, code = registered_beta
+    if beta or beta_tag is not None:
+        if len(candidates) != BETA_SLOTS[0] or (name, ceiling) != ('0.1.0-alpha.6', 24000):
+            raise ValueError('Invalid Android beta base')
+        for number, entry in enumerate(betas, 1):
+            if entry != (f'0.1.0-beta.{number}', ceiling + 5000 * number):
+                raise ValueError('Invalid Android beta registration')
+        current, code = betas[-1]
+        if beta_tag is not None:
+            for current, code in betas:
+                if beta_tag == f'v{current}':
+                    break
+            else:
+                raise ValueError('Unknown Android beta tag')
     return f'{current}+{code - 4000}'
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument('version', help='version from pubspec.yaml')
-    parser.add_argument('--beta', action='store_true', help='Build beta.1 instead of the latest preview')
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument('--beta', action='store_true', help='Build the latest registered Android beta')
+    target.add_argument('--beta-tag', help='Check a specific registered beta tag for a tag build')
     args = parser.parse_args()
     try:
-        print(latest(args.version, beta=args.beta))
+        print(latest(args.version, beta=args.beta, beta_tag=args.beta_tag))
     except ValueError as exc:
         sys.exit(str(exc))

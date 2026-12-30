@@ -47,7 +47,7 @@ def signed_parser(description, *, allow_official=False):
     parser.add_argument('--preview', action=PreviewAction, nargs='?', default=0,
                         choices=[str(n) for n in CANDIDATES if n >= 2],
                         help='Use a private preview by number. Bare --preview requires preview.1 (19000). '
-                             '13 selects signed beta.1 (29000). Omit for alpha.6 (24000).')
+                             '13 selects signed beta.1 (29000), 14 beta.2 (34000). Omit for alpha.6 (24000).')
     if allow_official:
         parser.add_argument('--official', action='store_true',
                             help='Require --preview N (N >= 2), --previous preview N-1 and the '
@@ -62,7 +62,7 @@ def verify_adjacent(previous, current, preview, *, official):
     new, next_signer = release(current, new_version)
     require((old, new) == (old_code, new_code), 'Unexpected preview version codes')
     require(signer == next_signer, 'Signing certificate mismatch')
-    if official or preview == PREVIEWS['BETA_SLOT']:
+    if official or preview in PREVIEWS['BETA_SLOTS']:
         require(signer == VELUM_SIGNER, 'Unexpected Velum signing certificate')
     return old, new
 
@@ -73,7 +73,7 @@ def verify_pair(previous, current, preview):
     code, current_signer = release(current, version)
     require(old == 14000 and code == expected_code, 'Unexpected x86_64 version codes')
     require(signer == current_signer, 'Signing certificate mismatch')
-    if preview == PREVIEWS['BETA_SLOT']:
+    if preview in PREVIEWS['BETA_SLOTS']:
         require(signer == VELUM_SIGNER, 'Unexpected Velum signing certificate')
     return old, code
 
