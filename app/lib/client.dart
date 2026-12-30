@@ -2026,9 +2026,9 @@ class VelumClient extends ChangeNotifier {
         }
       }
 
-      // Providers can reuse labels across distinct TLS names. A host
-      // change requires a unique label/SNI pair in both snapshots and
-      // otherwise byte-identical Xray settings.
+      // Providers can reuse labels across distinct TLS names. Only one
+      // endpoint field may rotate for a unique label/SNI pair. Keep the
+      // remaining Xray settings byte-identical in both snapshots.
       Map<(String, String), Profile?> uniqueTargets(Iterable<Profile> rows) {
         final targets = <(String, String), Profile?>{};
         for (final p in rows) {
@@ -2052,12 +2052,17 @@ class VelumClient extends ChangeNotifier {
             !unmatched.containsKey(old.providerUri)) {
           continue;
         }
-        final uri = Uri.parse(p.uri);
-        if (old.uri.startsWith('vless://') &&
-            uri.host != old.server &&
-            uri.replace(host: old.server).toString() == old.providerUri) {
-          moved[p.uri] = old;
+        if (!old.uri.startsWith('vless://') || !p.uri.startsWith('vless://')) {
+          continue;
         }
+        final uri = Uri.parse(p.uri);
+        final prior = Uri.parse(old.providerUri);
+        if (!uri.hasPort || !prior.hasPort) continue;
+        final hostChanged = uri.host != prior.host;
+        final portChanged = uri.port != prior.port;
+        if (hostChanged == portChanged) continue;
+        final restored = uri.replace(host: prior.host, port: prior.port);
+        if (restored.toString() == old.providerUri) moved[p.uri] = old;
       }
     }
     // Until the service confirms a switch, either URI may own the session.

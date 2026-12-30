@@ -446,7 +446,12 @@ void main() {
       ('UUID', [row('North', host, user: '00000000-0000-4000-8000-000000000002')]),
       ('SNI', [row('North', host, sni: 'other.test')]),
       ('transport', [row('North', host, network: 'xhttp')]),
-      ('port', [row('North', host, port: 444)]),
+      ('host and port', [row('North', host, port: 444)]),
+      ('port and SNI', [row('North', '192.0.2.1', port: 444, sni: 'other.test')]),
+      ('ambiguous port', [
+        row('North', '192.0.2.1', port: 444),
+        row('North', '192.0.2.1', port: 445),
+      ]),
       ('ambiguous label', [row('North', host), row('North', '192.0.2.4')]),
     ]) {
       test('does not transfer preferences on changed $reason', () async {

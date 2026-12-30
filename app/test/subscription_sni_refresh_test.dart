@@ -6,14 +6,14 @@ import 'package:velum/client.dart';
 
 import 'fixtures/subscription_http.dart';
 
-String _rows(Iterable<int> indices, String address) => jsonEncode([
+String _rows(Iterable<int> indices, String address, int port) => jsonEncode([
   for (final i in indices)
     {
       'remarks': 'North',
       'protocol': 'vless',
       'settings': {
         'address': address,
-        'port': 443,
+        'port': port,
         'id': '00000000-0000-4000-8000-000000000001',
       },
       'streamSettings': {
@@ -25,9 +25,15 @@ String _rows(Iterable<int> indices, String address) => jsonEncode([
 ]);
 
 void main() {
-  for (final rotate in [false, true]) {
+  const first = '192.0.2.1';
+  for (final (next, port) in [
+    (first, 443),
+    ('192.0.2.2', 443),
+    (first, 8443),
+  ]) {
+    final rotate = next != first || port != 443;
     test(
-      'same-name Xray rows track preferences by SNI and live VPN by URI (rotate=$rotate)',
+      'same-name Xray rows track preferences by SNI and live VPN by URI ($next:$port)',
       () async {
         final directory = await Directory.systemTemp.createTemp('velum-sni-');
         addTearDown(() => directory.delete(recursive: true));
@@ -39,9 +45,7 @@ void main() {
           await client.shutdown();
           client.dispose();
         });
-        const first = '192.0.2.1';
-        final next = rotate ? '192.0.2.2' : first;
-        var body = _rows([0, 1], first);
+        var body = _rows([0, 1], first, 443);
         await HttpOverrides.runZoned(() async {
           await client.importText(subscriptionTestUrl);
           final id = client.subscriptions.single.id;
@@ -58,6 +62,7 @@ void main() {
             expect(selected.sni, 'front-1.invalid');
             expect(selected.name, 'Personal');
             expect(selected.server, next);
+            expect(Uri.parse(selected.uri).port, port);
             expect(selected.id, rotate ? isNot(original.id) : original.id);
             expect(client.running, isTrue);
             expect(client.activeProfile, original.fingerprint);
@@ -69,13 +74,13 @@ void main() {
           }
 
           final all = List.generate(188, (i) => i);
-          body = _rows(all.reversed, next);
+          body = _rows(all.reversed, next, port);
           await client.updateSubscription(id);
           check(188);
-          body = _rows(all, next);
+          body = _rows(all, next, port);
           await client.updateSubscription(id);
           check(188);
-          body = _rows([1, 0], next);
+          body = _rows([1, 0], next, port);
           final review = await client.previewSubscription(
             client.subscriptions.single,
           );
@@ -84,7 +89,7 @@ void main() {
           check(2);
 
           // Even the original IP and label cannot identify a different SNI.
-          body = _rows([2, 0], first);
+          body = _rows([2, 0], first, 443);
           await client.updateSubscription(id);
           expect(
             client.profiles.map((p) => p.sni),
