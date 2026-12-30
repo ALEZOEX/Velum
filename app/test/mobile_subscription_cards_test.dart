@@ -84,8 +84,12 @@ void main() {
   });
 
   late _Client client;
-  Future<void> mount(WidgetTester t, {double scale = 1}) async {
-    client = _Client();
+  Future<void> mount(
+    WidgetTester t, {
+    double scale = 1,
+    _Client? fixture,
+  }) async {
+    client = fixture ?? _Client();
     addTearDown(client.dispose);
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = scale == 1
@@ -108,6 +112,47 @@ void main() {
     await t.tap(target.hitTestable());
     await t.pumpAndSettle();
   }
+
+  testWidgets('Subscription cards show traffic and update modes without URLs', (
+    t,
+  ) async {
+    const gib = 1 << 30;
+    final demo = _Client();
+    demo.subscriptions
+      ..removeLast()
+      ..[0] = demo.subscriptions.first.copyWith(
+        title: 'Северное сияние',
+        upload: 2 * gib,
+        download: 16 * gib,
+        total: 100 * gib,
+      )
+      ..[1] = demo.subscriptions[1].copyWith(title: 'Балтика');
+    for (var i = 0; i < demo.subscriptions.length; i++) {
+      demo.subscriptions[i] = demo.subscriptions[i].copyWith(
+        lastUpdated: DateTime(2026, 12, 1, 3),
+      );
+    }
+    demo.profiles.removeRange(12, 188);
+    demo.profiles.removeLast();
+    await mount(t, fixture: demo);
+    expect(find.byType(TextField).hitTestable(), findsOneWidget);
+    expect(inCard('a', find.text('Обновление вручную')), findsOneWidget);
+    expect(inCard('b', find.text('Авто · 360 мин.')), findsOneWidget);
+    for (final action in ['Обновить', 'Управление']) {
+      expect(inCard('a', find.text(action)).hitTestable(), findsOneWidget);
+    }
+    for (final title in ['Северное сияние', 'Балтика']) {
+      expect(find.text(title).hitTestable(), findsOneWidget);
+    }
+    expect(find.textContaining('private-'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('private-')), findsNothing);
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byType(MobileApp),
+        matchesGoldenFile('goldens/mobile-subscription-cards.png'),
+      );
+    }
+  });
 
   testWidgets(
     'namesakes fit together and management edits the second source only',
