@@ -1,3 +1,4 @@
+#!/usr/bin/python3 -IS
 """Opt-in OUTPUT lock for an explicitly pinned Velum Linux TUN endpoint."""
 import argparse
 import fcntl
@@ -21,6 +22,9 @@ TUN_ROOT = Path('/run/velum-tun')
 ENV = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LC_ALL': 'C'}
 NS_GET_USERNS = 0xb701
 MAX_STATE = 16384
+INSTALLED = Path('/usr/local/lib/velum/velum_guard.py')
+# linux/nsfs.h, enum init_ns_ino
+INITIAL_INODES = {'pid': 0xEFFFFFFC, 'net': 0xEFFFFFF9}
 
 
 def require_owner(kind):
@@ -53,7 +57,20 @@ def private_dir(path):
         raise RuntimeError('unexpected runtime directory ACL')
 
 
-def preflight():
+def check_namespaces(binding):
+    for kind in (('net', 'pid') if binding else ('net', 'pid', 'mnt')):
+        current = os.stat('/proc/self/ns/' + kind)
+        try:
+            same = os.path.samestat(current, os.stat('/proc/1/ns/' + kind))
+        except PermissionError:
+            # velumd has no CAP_SYS_PTRACE to inspect PID 1. Its private
+            # mount namespace is expected under ProtectSystem=strict.
+            same = binding and current.st_ino == INITIAL_INODES[kind]
+        if not same:
+            raise RuntimeError('run from the local system console in the initial namespaces')
+
+
+def preflight(binding):
     if sys.platform != 'linux' or os.geteuid() != 0 or not sys.flags.isolated or not sys.flags.no_site:
         raise RuntimeError('run the trusted Linux administrator copy with python3 -I -S')
     for kind in ('net', 'mnt', 'pid'):
@@ -71,9 +88,7 @@ def preflight():
         info = path.lstat()
         if info.st_uid != 0 or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
             raise RuntimeError('use a trusted root-owned copy in a protected directory')
-    for kind in ('net', 'mnt'):
-        if not os.path.samefile('/proc/self/ns/' + kind, '/proc/1/ns/' + kind):
-            raise RuntimeError('run from the local system console in the initial namespaces')
+    check_namespaces(binding)
     run = Path('/run').lstat()
     if not stat.S_ISDIR(run.st_mode) or run.st_uid != 0 or run.st_mode & 0o022:
         raise RuntimeError('unsafe runtime directory')
@@ -163,14 +178,15 @@ def check_journal_state(record):
     if (pending['nonce'] == current['nonce'] or pending['index'] != current['index']
             or pending['interface'] != current['interface']):
         raise ValueError('invalid pending guard identity')
-    # Only allow-tun can produce a pending selection. Its transport is fixed.
+    # A managed transaction can only change the TUN binding or remove
+    # the guard. Recovery must never adopt a new transport or profile.
     old, new = current['tun'], pending['tun']
-    if new is not None:
+    if new is not None or 'profile' in current or 'profile' in pending:
         if pending != dict(current, nonce=pending['nonce'], tun=new):
-            raise ValueError('transport changed during TUN selection')
-        if old and (old['index'] == new['index']
-                    or (version == 2 and ('group' not in old or old['group'] == new['group']))):
-            raise ValueError('invalid replacement TUN selection')
+            raise ValueError('guard transport or profile changed during TUN selection')
+    if new and old and (old['index'] == new['index']
+                        or (version == 2 and ('group' not in old or old['group'] == new['group']))):
+        raise ValueError('invalid replacement TUN selection')
 
 
 def read_journal():
@@ -218,6 +234,13 @@ def write_journal(active, *, expected, **change):
         if expected is None:
             ROOT.mkdir(mode=0o700, exist_ok=True)
             private_dir(ROOT)
+            # RuntimeDirectory may exist even without nft. Preserve this marker
+            # through disable so uninstall checks for an orphaned table.
+            marker = ROOT / 'nft-used'
+            try:
+                os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            except FileExistsError:
+                private_bytes(marker, 0)
         else:
             require_journal(expected)
         state = dict(version=2, boot=boot(), namespace=namespace(), active=active, **change)
@@ -301,6 +324,10 @@ def check_policy(policy, version, *, pending=False):
     if not isinstance(policy, dict) or not fields <= policy.keys():
         raise ValueError('incomplete guard policy')
     addr = check_endpoint(policy['endpoint'], policy['port'], policy['protocol'], policy['interface'])
+    if version == 2 and 'profile' in policy:
+        if not hex_token(policy['profile'], 64):
+            raise ValueError('invalid managed guard profile')
+        fields.add('profile')
     if version == 2 and addr.version == 6:
         fields.update(('source', 'neighbor'))
         source, neighbor = policy.get('source'), policy.get('neighbor')
@@ -321,7 +348,7 @@ def check_policy(policy, version, *, pending=False):
     if 'group' in tun:
         if version != 2 or type(tun['group']) is not int or not 65536 <= tun['group'] <= 0x7fffffff:
             raise ValueError('invalid guard TUN group')
-    elif version == 2 and (pending or addr.version == 6):
+    elif version == 2 and (pending or addr.version == 6 or 'profile' in policy):
         raise ValueError('legacy TUN cannot be a new selection')
 
 
@@ -547,7 +574,7 @@ def report(policy, journal):
     require_journal(journal)
     return {'state': 'locked', 'interface': policy['interface'], 'endpoint': policy['endpoint'],
             'protocol': policy['protocol'], 'port': policy['port'],
-            'uplinkPresent': available,
+            'uplinkPresent': available, **({'managed': True} if 'profile' in policy else {}),
             'tunPresent': selected, 'legacyTunRule': legacy}
 
 
@@ -668,6 +695,14 @@ def manage_locked(args, lock, held):
     if not verified(objects, active):
         raise RuntimeError('missing or altered table or ownership journal, refusing operation')
     current = active and active['policy']
+    if args.operation == 'bind-managed':
+        if (not current or 'profile' not in current or current['profile'] != args.profile
+                or active['receipt'] != args.receipt):
+            raise RuntimeError('managed guard profile or receipt mismatch')
+    if current and 'profile' in current and args.operation in ('allow-tun', 'set-endpoint'):
+        raise RuntimeError('managed guard requires the approved profile and automatic TUN selection')
+    if args.operation == 'disable' and 'PKEXEC_UID' in os.environ and current and 'profile' not in current:
+        raise RuntimeError('use the administrator CLI for a manual guard')
     if args.operation == 'route-domain':
         if state.get('version') != 2:
             raise RuntimeError('a verified version 2 guard is required')
@@ -685,9 +720,11 @@ def manage_locked(args, lock, held):
         if args.operation != 'plan':
             hold_idle_tun(held)
         target = endpoint(args)
+        if args.operation != 'set-endpoint' and getattr(args, 'profile', None) is not None:
+            target['profile'] = args.profile
         if current and (current['interface'], current['index']) != (target['interface'], target['index']):
             raise RuntimeError('uplink identity changed')
-    elif args.operation == 'allow-tun':
+    elif args.operation in ('allow-tun', 'bind-managed'):
         if not current:
             raise RuntimeError('enable the guard first')
         if state['version'] != 2 or current['tun'] and 'group' not in current['tun']:
@@ -715,6 +752,7 @@ def manage_locked(args, lock, held):
         target = None
     if target:
         target['nonce'] = secrets.token_hex(16)
+        check_policy(target, 2, pending=True)
     commands = transaction(objects, target)
     nft(lock, '-c', '-f', '-', commands=commands)
     if args.operation == 'plan':
@@ -724,7 +762,7 @@ def manage_locked(args, lock, held):
         # A dry run and durable journal write can both be slow. The table
         # handle alone cannot detect an extra chain added in that interval.
         # nft does not lock out another privileged writer after this read.
-        if target and target['tun'] and args.operation == 'allow-tun' and velum_tun() != target['tun']:
+        if target and target['tun'] and velum_tun() != target['tun']:
             raise RuntimeError('TUN changed during preparation')
         if target and args.operation != 'revoke-tun' and not uplink_present(target, dict(socket.if_nameindex())):
             raise RuntimeError('uplink changed during preparation')
@@ -739,24 +777,49 @@ def manage_locked(args, lock, held):
         actual = snapshot(lock)
         if not matches(actual, target):
             raise RuntimeError('kernel result differs from the requested policy')
-        return reconcile(actual, active, target, pending)
+        result = reconcile(actual, active, target, pending)
+        if args.operation == 'bind-managed' and not (result['tunPresent'] and result['uplinkPresent']):
+            raise RuntimeError('managed TUN or uplink disappeared after commit')
+        return result
     except JournalChanged:
         raise
     except Exception as error:
         raise RuntimeError(f'unconfirmed change, run recover: {error}') from error
 
 
-def main():
+def inherited_lock(fd):
+    # ExtraFiles shares the daemon's open file description. Never reopen
+    # the namespace or explicitly unlock it: velumd retains its reference.
+    if not os.path.samestat(os.fstat(fd), os.stat('/proc/self/ns/net')):
+        raise RuntimeError('invalid inherited network namespace')
+    lines = Path(f'/proc/self/fdinfo/{fd}').read_text().splitlines()
+    locks = [line.split() for line in lines if line.startswith('lock:')]
+    if (len(locks) != 1 or len(locks[0]) != 9 or locks[0][2:4] != ['FLOCK', 'ADVISORY']
+            or locks[0][4] not in ('READ', 'WRITE') or locks[0][5] != str(os.getppid())):
+        raise RuntimeError('missing inherited daemon lock')
+    if locks[0][4] == 'READ':
+        # Conversion can drop the shared lock. Re-read all guard state
+        # under LOCK_EX and compare the prior receipt before any change.
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest='operation', required=True)
     for name in ('plan', 'enable', 'set-endpoint', 'allow-tun', 'revoke-tun', 'status', 'recover', 'disable',
-                 'route-domain'):
+                 'route-domain', 'bind-managed'):
         command = sub.add_parser(name, allow_abbrev=False)
         if name in ('plan', 'enable', 'set-endpoint'):
             command.add_argument('--interface', required=True)
             command.add_argument('--endpoint', required=True)
             command.add_argument('--protocol', choices=('tcp', 'udp'), required=True)
             command.add_argument('--port', type=int, required=True)
+        if name in ('enable', 'plan', 'bind-managed'):
+            command.add_argument('--profile', required=name == 'bind-managed', help='SHA-256 of the approved profile')
+        if name == 'bind-managed':
+            command.add_argument('--receipt', required=True)
+        if name == 'disable':
+            command.add_argument('--confirm-unlock', action='store_true')
         if name == 'enable':
             command.add_argument('--confirm-network-lock', action='store_true', required=True,
                                  help='block all other host IP output, including remote administration')
@@ -765,14 +828,37 @@ def main():
             command.add_argument('--confirm-vpn-dns', action='store_true', required=True,
                                  help='send queries for this zone to VPN DNS while the network is locked')
     args = parser.parse_args()
+    for key in ('profile', 'receipt'):
+        value = getattr(args, key, None)
+        if value is not None and not hex_token(value, 64):
+            parser.error(f'invalid {key} digest')
+    if 'PKEXEC_UID' in os.environ:
+        flags = [value for value in sys.argv[2:] if value.startswith('--')]
+        if (Path(__file__) != INSTALLED or sys.argv[0] != str(INSTALLED)
+                or len(set(flags)) != len(flags) or any('=' in flag for flag in flags)
+                or args.operation not in ('status', 'recover', 'disable', 'enable')
+                or (args.operation == 'enable' and not args.profile)
+                or (args.operation == 'disable' and not args.confirm_unlock)):
+            parser.error('expected an explicit installed guard action')
     if args.operation in ('enable', 'set-endpoint', 'route-domain') and any(
             os.environ.get(name) for name in ('SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY')):
         parser.error('network lock requires a local console')
-    preflight()
+    return args
+
+
+def main():
+    args = parse_args()
     os.umask(0o077)
-    with open('/proc/self/ns/net', 'rb', buffering=0) as namespace_fd:
-        fcntl.flock(namespace_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = manage(args, namespace_fd.fileno())
+    if args.operation == 'bind-managed':
+        inherited_lock(3)
+        preflight(binding=True)
+        result = manage(args, 3)
+    else:
+        with open('/proc/self/ns/net', 'rb', buffering=0) as namespace_fd:
+            fcntl.flock(namespace_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Installation and removal serialize on this same lock.
+            preflight(binding=False)
+            result = manage(args, namespace_fd.fileno())
     print(json.dumps(result, sort_keys=True))
 
 

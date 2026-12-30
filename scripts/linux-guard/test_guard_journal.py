@@ -1,6 +1,8 @@
 """Simulate journal races without invoking nft, ip or the privileged CLI."""
 import fcntl
 import hashlib
+import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -149,6 +151,76 @@ class JournalChanges(unittest.TestCase):
         self.assertFalse(self.commits)
         self.assertFalse(self.path.exists())
         self.assertFalse(list(guard.ROOT.glob('.pending-*')))
+
+    def managed(self):
+        self.path.unlink()
+        self.objects = []
+        args = SimpleNamespace(operation='plan', profile='ab' * 32)
+        with patch.object(guard, 'endpoint', side_effect=lambda _: self.state['active']['policy'].copy()):
+            self.assertEqual(guard.manage(args, 0)['state'], 'preview')
+            self.assertFalse(self.path.exists())
+            marker = guard.ROOT / 'nft-used'
+            self.assertFalse(marker.exists())
+            args.operation = 'enable'
+            result = guard.manage(args, 0)
+            self.assertTrue(result['managed'])
+            self.assertNotIn('profile', result)
+            self.assertEqual(marker.read_bytes(), b'')
+        active = guard.read_journal()[0]['active']
+        self.assertEqual(active['policy']['profile'], args.profile)
+        return SimpleNamespace(operation='bind-managed', profile=args.profile, receipt=active['receipt'])
+
+    def test_managed_transaction_binds_only_current_f2_and_preserves_profile_on_revoke(self):
+        args = self.managed()
+        selected = dict(index=7, session='cd' * 16, group=73000)
+        guard.socket.if_nameindex.return_value.append((7, 'velum0'))
+        with patch.object(guard, 'velum_tun', return_value=selected), patch.object(
+                guard, 'ip', return_value=[dict(group=73000)]):
+            self.assertTrue(guard.manage(args, 0)['tunPresent'])
+            with self.assertRaisesRegex(RuntimeError, 'receipt'):
+                guard.manage(args, 0)
+        policy = guard.read_journal()[0]['active']['policy']
+        self.assertEqual(policy['tun'], selected)
+        self.assertEqual(policy['profile'], args.profile)
+        guard.socket.if_nameindex.return_value.pop()
+        self.assertTrue(guard.manage(SimpleNamespace(operation='revoke-tun'), 0)['managed'])
+        self.assertIsNone(guard.read_journal()[0]['active']['policy']['tun'])
+        with patch.dict(os.environ, PKEXEC_UID='1000'):
+            self.assertEqual(guard.manage(SimpleNamespace(operation='disable'), 0), {'state': 'disabled'})
+        self.assertEqual((guard.ROOT / 'nft-used').read_bytes(), b'')
+        self.assertEqual(len(self.commits), 4)
+
+    def test_managed_refuses_changed_f2_before_commit_then_recovers(self):
+        args = self.managed()
+        selected = dict(index=7, session='cd' * 16, group=73000)
+        with patch.object(guard, 'velum_tun', side_effect=[selected, dict(selected, group=74000)]):
+            with self.assertRaisesRegex(RuntimeError, 'TUN changed'):
+                guard.manage(args, 0)
+        self.assertTrue(guard.manage(SimpleNamespace(operation='recover'), 0)['managed'])
+        self.assertEqual(guard.read_journal()[0]['active']['receipt'], args.receipt)
+        self.assertEqual(len(self.commits), 1)
+
+    def test_bind_refuses_unmanaged_mismatched_or_absent_and_manual_changes(self):
+        args = SimpleNamespace(operation='bind-managed', profile='cd' * 32,
+                               receipt=self.state['active']['receipt'])
+        with self.assertRaisesRegex(RuntimeError, 'managed guard'):
+            guard.manage(args, 0)
+        with patch.dict(os.environ, PKEXEC_UID='1000'), self.assertRaisesRegex(RuntimeError, 'manual guard'):
+            guard.manage(SimpleNamespace(operation='disable'), 0)
+        self.assertFalse(self.commits)
+        self.path.unlink()
+        self.objects = []
+        with self.assertRaisesRegex(RuntimeError, 'managed guard'):
+            guard.manage(args, 0)
+        self.path.write_bytes(self.original)
+        args = self.managed()
+        original = self.path.read_bytes()
+        for change in (dict(profile='cd' * 32), dict(receipt='0' * 64),
+                       dict(operation='set-endpoint'), dict(operation='allow-tun')):
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, 'managed guard'):
+                guard.manage(SimpleNamespace(**{**vars(args), **change}), 0)
+        self.assertEqual(len(self.commits), 1)
+        self.assertEqual(self.path.read_bytes(), original)
 
     def test_loss_during_dry_run_preserves_table(self):
         self.check_lost_journal('dry-run')
@@ -334,6 +406,70 @@ class JournalChanges(unittest.TestCase):
         self.assertEqual(guard.manage(SimpleNamespace(operation='disable'), 0), {'state': 'disabled'})
         self.assertEqual(self.commits, [[{'delete': {'table': {'family': 'inet', 'handle': 1}}}]])
         self.assertFalse(self.path.exists())
+
+
+class GuardEntry(unittest.TestCase):
+    def parse(self, *args, script=guard.INSTALLED):
+        with patch.object(guard.sys, 'argv', [str(script), *args]), patch.object(
+                guard, '__file__', str(script)), patch.object(guard.sys, 'stderr', io.StringIO()):
+            return guard.parse_args()
+
+    def test_pkexec_accepts_only_explicit_installed_actions(self):
+        options = ('--interface', 'lab0', '--endpoint', '198.18.0.2', '--port', '443',
+                   '--protocol', 'tcp', '--confirm-network-lock')
+        profile = ('--profile', 'ab' * 32)
+        with patch.dict(os.environ, {'PKEXEC_UID': '1000'}, clear=True):
+            for args in (('status',), ('recover',), ('disable', '--confirm-unlock'),
+                         ('enable', *options, *profile)):
+                self.assertEqual(self.parse(*args).operation, args[0])
+            for args in (('disable',), ('allow-tun',), ('revoke-tun',), ('enable', *options),
+                         ('bind-managed', *profile, '--receipt', 'cd' * 32),
+                         ('enable', *options, *profile, *profile),
+                         ('enable', *options, '--profile', 'A' * 64)):
+                with self.subTest(operation=args[0]), self.assertRaises(SystemExit):
+                    self.parse(*args)
+            with self.assertRaises(SystemExit):
+                self.parse('status', script=Path('/run/velum_guard.py'))
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(self.parse('disable').operation, 'disable')
+            self.assertIsNone(self.parse('enable', *options).profile)
+
+    def test_inherited_lock_requires_matching_inode_and_parent_lease(self):
+        # Exercise the real Linux fdinfo and flock on a disposable file.
+        with tempfile.NamedTemporaryFile() as owner, open(owner.name, 'rb') as other:
+            fd = owner.fileno()
+            with self.assertRaisesRegex(RuntimeError, 'network namespace'):
+                guard.inherited_lock(fd)
+            info = os.fstat(fd)
+            with patch.object(os, 'stat', return_value=info), patch.object(os, 'getppid', return_value=os.getpid()):
+                with self.assertRaisesRegex(RuntimeError, 'daemon lock'):
+                    guard.inherited_lock(fd)
+                fcntl.flock(owner, fcntl.LOCK_SH)
+                fcntl.flock(other, fcntl.LOCK_SH)
+                with self.assertRaises(BlockingIOError):
+                    guard.inherited_lock(fd)
+                fcntl.flock(other, fcntl.LOCK_UN)
+                fcntl.flock(owner, fcntl.LOCK_SH)
+                guard.inherited_lock(fd)
+                with patch.object(fcntl, 'flock') as relock:
+                    guard.inherited_lock(fd)
+                    relock.assert_not_called()
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+    def test_only_internal_binding_accepts_sandbox_and_initial_inodes(self):
+        def stat(path):
+            if path.startswith('/proc/1/'):
+                raise PermissionError()
+            return SimpleNamespace(st_ino=guard.INITIAL_INODES[path.split('/')[-1]])
+
+        with patch.object(os, 'stat', side_effect=stat):
+            guard.check_namespaces(True)
+            with self.assertRaises(RuntimeError):
+                guard.check_namespaces(False)
+        with patch.object(os, 'stat', side_effect=[SimpleNamespace(st_ino=99), PermissionError()]):
+            with self.assertRaises(RuntimeError):
+                guard.check_namespaces(True)
 
 
 if __name__ == '__main__':

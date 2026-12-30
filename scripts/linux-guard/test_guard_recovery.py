@@ -296,6 +296,32 @@ class GuardRecovery(unittest.TestCase):
         state = self.state(self.policy, pending=self.policy)
         self.refuse(encode(state), listing(self.policy, first=20))
 
+    def test_managed_requires_v2_exact_hash_and_grouped_tun(self):
+        for profile in ('', None, 1, 'a' * 63, 'a' * 65, 'A' * 64, 'z' * 64):
+            invalid = dict(self.policy, profile=profile)
+            self.refuse(encode(self.state(invalid)), listing(invalid))
+        managed = dict(self.policy, profile='ab' * 32)
+        self.refuse(encode(self.state(managed, version=1)), listing(managed))
+        legacy = dict(managed, tun=dict(index=7, session='b' * 32))
+        self.refuse(encode(self.state(legacy)), listing(legacy))
+        # The profile is covered by the table marker as well as the journal.
+        self.refuse(encode(self.state(managed)), listing(self.policy))
+
+    def test_managed_recovery_cannot_drop_add_or_replace_pin(self):
+        managed = dict(self.policy, profile='ab' * 32)
+        target = dict(managed, nonce='d' * 32)
+        for previous, pending in ((managed, dict(self.policy, nonce='d' * 32)),
+                                  (self.policy, target), (managed, dict(target, profile='cd' * 32)),
+                                  (managed, dict(target, endpoint='198.18.0.3')),
+                                  (managed, dict(target, port=9090))):
+            self.refuse(encode(self.state(previous, pending=pending)), listing(pending))
+        selected = dict(target, tun=dict(index=7, session='b' * 32, group=76000))
+        self.path.write_bytes(encode(self.state(managed, pending=selected)))
+        guard.snapshot.return_value = listing(selected, first=20)
+        self.assertTrue(self.manage('recover')['managed'])
+        self.assertEqual(guard.read_journal()[0]['active']['policy'], selected)
+        guard.nft.assert_not_called()
+
     def test_pending_tun_cannot_change_endpoint_or_reuse_group(self):
         tun = dict(index=7, session='b' * 32, group=65536)
         active = dict(self.policy, tun=tun)
