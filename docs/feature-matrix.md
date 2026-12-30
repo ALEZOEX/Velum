@@ -65,7 +65,7 @@
 | [Экспорт правил в QR](arena-flutter.md#импорт-qr-из-файла) для Velum, Happ и INCY | ? | T, виджеты | I | N |
 | [VLESS из ограниченного JSON Xray и различение подписей](subscription-import.md) | ? | T | I | T, файл и HTTPS 2 → 188, сохранение списка после HTTP 503 и сокращённого автообновления в AVD |
 | [Просмотр ответа подписки до сохранения](help/subscription-count-ru.md) | ? | T, Flutter | I | T, счётчики SNI, TCP и XHTTP, смена User-Agent с подтверждением и отменой в AVD |
-| [Полный список Xray](help/subscription-count-ru.md), отдельные VLESS и серверы из групп «Авто» | ? | T, [архив Arch и GTK, HTTPS 4 → 187](verification.md#подписки-и-игровые-правила-на-собранных-клиентах) | I | T, HTTPS в AVD, 4 → 187, сохранение SNI, выбора и формата после перезапуска |
+| [Полный список Xray](help/subscription-count-ru.md), отдельные VLESS и серверы из групп «Авто» | ? | T, [пять архивов preview.3, GTK, HTTPS 4 → 187 → 188](verification.md#linux-preview3) | I | T, HTTPS в AVD, 4 → 187, сохранение SNI, выбора и формата после перезапуска |
 | [Сравнение VLESS после повторного запуска и переход из счётчика подписки](help/subscription-count-ru.md) | ? | — | — | I, preview.9 |
 | [Повторная проверка расширенного списка из карточки источника](help/subscription-count-ru.md) | ? | — | — | T, Android 14 x86_64, HTTP 503 → сравнение 4 и 193 серверов, сохранение после подтверждения и повторный запуск |
 | Поиск расширенного ответа при вставке HTTPS-ссылки и ручном обновлении | ? | T, Flutter, 4 → 193 | I | T, HTTPS в AVD, 4 → 193, перестановка, выбор по SNI и перезапуск. Отдельно 4 → 187 после HTTP 503 |
@@ -88,11 +88,11 @@
 | [Отбор по HTTPS и проверка активного прокси](help/subscription-count-ru.md) | ? | — | — | T, Android 14 x86_64, тестовый сертификат, SOCKS5 |
 | Подготовка, выбор и возврат [версии GeoIP и GeoSite](geodata.md) | ? | T, TCP, UDP и HTTP Host в netns | I | I, отдельно проверен код загрузчика Go |
 | Ручной TCP-замер активного удалённого сервера при работающем VPN | ? | — | — | T, подписанный APK в AVD, один прямой замер и HTTP через тот же TUN |
-| [Обновление из приложения](adr/0008-android-updates.md), добровольная автоматическая загрузка APK | ? | N | N | T, загрузка с GitHub на Linux и отдельно установка через Android в AVD |
+| [Обновление из приложения](adr/0008-android-updates.md), добровольная автоматическая загрузка APK | ? | N | N | T, [оба APK preview.11 из GitHub](verification.md#android-preview11), отдельная проверка установки в AVD. Обновление с preview.10 вручную |
 | Настройки подписки, интервал и User-Agent | ? | I | I | T, виджет |
 | Замер TCP при отключённом VPN, сортировка результатов | ? | T, Flutter | I | T, Flutter и два адреса в AVD |
 | Фильтр приложений через VpnService | ? | — | — | T, в AVD проверены трафик второго UID, исключение и возврат в VPN по IPv4 и IPv6 |
-| SNI при VLESS Vision и XHTTP Reality | H,I | T, ClientHello и HTTP | I | T, Vision в конфигурации, XHTTP по [ClientHello и HTTP в AVD](android-xhttp.md) |
+| SNI при VLESS Vision и XHTTP Reality | H,I | T, ClientHello и HTTP | I | T, Vision в конфигурации, XHTTP по [ClientHello и HTTP в AVD](android-xhttp.md), [смена сети и DNS в preview.11](verification.md#android-preview11) |
 | Поиск по SNI, транспорту и порту среди 188 профилей | ? | T, Flutter | I | T, переход из карточки подписки, выбор по SNI и перезапуск AVD |
 | Различение регионов с одинаковыми заголовками по вложенным именам | ? | T, Dart | I | T, Flutter и временное хранилище |
 | Подтверждение сокращения списка после проверки | ? | T, Flutter | I | T, Flutter, включая устаревшие ответы |
