@@ -90,7 +90,7 @@
 | [Отбор по HTTPS и проверка активного прокси](help/subscription-count-ru.md) | ? | — | — | T, Android 14 x86_64, тестовый сертификат, SOCKS5 |
 | Подготовка, выбор и возврат [версии GeoIP и GeoSite](geodata.md) | ? | T, TCP, UDP и HTTP Host в netns | I | I, отдельно проверен код загрузчика Go |
 | Ручной TCP-замер активного удалённого сервера при работающем VPN | ? | — | — | T, подписанный APK в AVD, один прямой замер и HTTP через тот же TUN |
-| [Обновление из приложения](adr/0008-android-updates.md), добровольная автоматическая загрузка APK | ? | N | N | T, [оба APK preview.12 из GitHub](verification.md#android-preview12), отдельная проверка установки в AVD. Обновление с preview.10 вручную |
+| [Обновление из приложения](adr/0008-android-updates.md), добровольная автоматическая загрузка APK | ? | N | N | T, [оба APK beta.1 из GitHub](verification.md#android-beta1), отдельная проверка установки в AVD. Обновление с preview.10 вручную |
 | Настройки подписки, интервал и User-Agent | ? | I | I | T, виджет |
 | Замер TCP при отключённом VPN, сортировка результатов | ? | T, Flutter | I | T, Flutter и два адреса в AVD |
 | Фильтр приложений через VpnService | ? | — | — | T, в AVD проверены трафик второго UID, исключение и возврат в VPN по IPv4 и IPv6 |
@@ -115,9 +115,9 @@
 | Системный выбор файла в правиле процесса | ? | T, проверка ELF | T, имя .exe в тестах | — |
 | Импорт crypt1, TV Relay | ? | N | N | N |
 | [Профили в собранном приложении](verification.md#28-декабря-2026--окно-windows-и-выбор-сервера) | ? | T, Xvfb, импорт и повторный запуск | T, выбор и сохранение через MSAA на Server 2025 | T, выбор на AOSP 34 x86_64 |
-| [Поиск новых Android preview](adr/0008-android-updates.md) | ? | — | — | T, [из preview.11 в preview.12](verification.md#android-preview12), загрузчик на Linux, установка в AOSP 34 x86_64 |
+| [Поиск новых версий Android](adr/0008-android-updates.md) | ? | — | — | T, [из preview.12 в beta.1](verification.md#android-beta1), загрузчик на Linux, установка в AOSP 34 x86_64 |
 | [Обновление через Files и PackageInstaller](verification.md#android-preview9) | ? | — | — | T, [из preview.12 в beta.1](verification.md#android-beta1), AOSP 34 x86_64. Установка на ARM64 не проверена |
-| Установка, запуск, остановка, удаление | ? | T, [systemd, текстовый и графический Polkit](verification.md#linux-preview3) | T, SCM с фикстурой | T, подписанный APK в AVD |
+| Установка, запуск, остановка, удаление | ? | T, [systemd, текстовый и графический Polkit](verification.md#linux-preview5-на-arch-и-debian) | T, [SCM из ZIP на Server 2025 без TUN](verification.md#windows-server-2025-архив-из-65bc714) | T, подписанный APK в AVD |
 | Повторная установка и откат | ? | T | P | — |
 | [Значок приложения](design.md) | — | T, X11, Waybar в Sway, SNI | T, ресурс ICO без проверки оболочки | T, меню, карточка и уведомление на AOSP 34 |
 | Трей, безопасное закрытие | ? | T | I | — |
