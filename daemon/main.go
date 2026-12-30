@@ -1095,7 +1095,7 @@ func (s *service) inspectSession(checkInterface bool) {
 		return
 	}
 	s.state, s.lastError = "error", message
-	s.reconnectAt = time.Now().Add(2 * time.Second)
+	s.scheduleReconnectLocked(2 * time.Second)
 	s.publishStatusLocked()
 }
 
@@ -1133,7 +1133,7 @@ func (s *service) monitor(ctx context.Context) {
 		}
 		var retry *ConnectRequest
 		attempt, epoch := 0, uint64(0)
-		if s.cmd == nil && s.desired != nil && s.desired.Settings.Reconnect && !s.reconnectAt.IsZero() && !time.Now().Before(s.reconnectAt) && s.reconnectAttempts < 5 {
+		if s.cmd == nil && s.desired != nil && s.desired.Settings.Reconnect && !s.reconnectAt.IsZero() && !time.Now().Before(s.reconnectAt) && s.reconnectAttempts < maxReconnectAttempts {
 			request := *s.desired
 			attempt = s.reconnectAttempts + 1
 			if !s.closing && s.controlCancel == nil {

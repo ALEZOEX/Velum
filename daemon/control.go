@@ -367,6 +367,23 @@ func (s *service) writeControlError(w http.ResponseWriter, e error) {
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(body)
 }
+
+const maxReconnectAttempts = 5
+
+// Both a failed start and a crash before the stability window consume the
+// same retry budget. Keep the target available for a manual reconnect.
+func (s *service) scheduleReconnectLocked(delay time.Duration) {
+	s.reconnectAt = time.Time{}
+	if s.desired == nil || !s.desired.Settings.Reconnect {
+		return
+	}
+	if s.reconnectAttempts >= maxReconnectAttempts {
+		s.lastError += "\nАвтоматические попытки подключения закончились. После устранения ошибки подключитесь вручную."
+		return
+	}
+	s.reconnectAt = time.Now().Add(delay)
+}
+
 func (s *service) automaticReconnect(ctx context.Context, epoch uint64, req ConnectRequest, attempt int) {
 	s.mu.Lock()
 	if !s.controlCurrentLocked(epoch) || s.controlCancel != nil || s.reconnectAt.IsZero() {
@@ -395,7 +412,7 @@ func (s *service) automaticReconnect(ctx context.Context, epoch uint64, req Conn
 	if e != nil {
 		s.lastError = e.Error()
 		s.state = "error"
-		s.reconnectAt = time.Now().Add(time.Duration(1<<min(attempt, 5)) * time.Second)
+		s.scheduleReconnectLocked(time.Duration(1<<min(attempt, 5)) * time.Second)
 	}
 	s.publishStatusLocked()
 }
