@@ -13,6 +13,7 @@ import 'mobile_backup.dart';
 import 'mobile_diagnostics.dart';
 import 'mobile_updates.dart';
 import 'route_catalog_page.dart';
+import 'route_preset.dart';
 
 /// The catalog opens directly from Settings and from the Home routes sheet.
 /// Reading the cached inventory here must not trigger a fetch or policy change.
@@ -262,7 +263,21 @@ class _MobileSettingsState extends State<MobileSettings> {
 
     const games = 'игры игровые готовые режимы';
     const geo = 'гео геобазы геофайлы geoip geosite каталог наборы';
-    const presets = '$games $geo';
+    final gameModes = [
+      if (client.catalogAvailable)
+        for (final mode in GeoRoutePreset.values)
+          if (mode != GeoRoutePreset.ru) mode,
+    ];
+    final presets = [
+      games,
+      geo,
+      for (final mode in gameModes) mode.summary,
+    ].join(' ');
+    final gameMatch = query.isEmpty || matches(games)
+        ? null
+        : gameModes
+              .where((mode) => matches('$games ${mode.summary}'))
+              .firstOrNull;
     final protection =
         client.androidVpn &&
         matches(
@@ -342,13 +357,15 @@ class _MobileSettingsState extends State<MobileSettings> {
             if (client.catalogAvailable)
               ('$geo скачать обновить базы', MobileGeoCatalog(client: client)),
           ],
-          footer: query.isNotEmpty && matches(games)
+          footer: query.isNotEmpty && (matches(games) || gameMatch != null)
               ? Padding(
                   padding: const EdgeInsets.all(8),
                   child: Text(
                     [
                       if (source?.approvedRouting != null)
                         'Раскройте «Общий профиль для остальных серверов».',
+                      if (gameMatch != null)
+                        'Правила для доменов: ${gameMatch.summary}',
                       if (locked)
                         '«Готовые режимы» для игр доступны после отключения VPN, когда завершатся текущие операции.'
                       else
