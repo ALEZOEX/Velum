@@ -234,8 +234,15 @@ class AndroidUpdates extends ChangeNotifier {
       if (next == null || (ready && newer == null)) {
         note = 'Подходящих новых APK нет';
       }
-    } catch (_) {
-      if (!_cancelled) _backoff();
+    } catch (e) {
+      if (!_cancelled) {
+        _backoff();
+        if (e is IncompleteAndroidRelease) {
+          error =
+              'В выпуске нет проверенного APK для этого устройства. '
+              'Повторите проверку позже.';
+        }
+      }
       rethrow;
     }
   }

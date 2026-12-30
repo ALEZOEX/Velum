@@ -324,6 +324,57 @@ void main() {
     });
   }
 
+  test(
+    'incomplete preview allows retry without marking today as checked',
+    () async {
+      os.version = '$_next-preview.11';
+      os.preference = UpdateMode.unmetered;
+      os.freeNetwork = true;
+      final catalog = jsonDecode(_catalog(6, 12)) as List;
+      catalog.single['assets'].single['digest'] = null;
+      http.data = jsonEncode(catalog);
+
+      await updates.resume();
+      expect(updates.error, contains('APK'));
+      expect(updates.note, isNull);
+      expect(os.checkedAt, 0);
+      expect(offers, 0);
+      expect(http.downloads, 0);
+      await updates.resume();
+      expect(http.requests, 1);
+
+      // Repairing the release does not require waiting until tomorrow.
+      http.data = _catalog(6, 12);
+      await updates.check();
+      expect(http.requests, 2);
+      expect(updates.error, isNull);
+      expect(updates.release?.version, '$_next-preview.12');
+      expect(os.checkedAt, os.now.millisecondsSinceEpoch);
+    },
+  );
+
+  test(
+    'an incomplete newer release preserves a verified offline APK',
+    () async {
+      await manual();
+      await updates.download();
+      expect(updates.ready, isTrue);
+      final checked = os.checkedAt;
+      os.now = os.now.add(const Duration(days: 1));
+      final entries = jsonDecode(_catalog(7)) as List;
+      entries.single['assets'].single['state'] = 'starter';
+      http.data = jsonEncode(entries);
+      await updates.check();
+      expect(updates.error, contains('APK'));
+      expect(os.checkedAt, checked);
+      expect(updates.ready, isTrue);
+      expect(updates.release?.version, _next);
+      expect(updates.newer, isNull);
+      expect(os.available?.version, _next);
+      expect(http.downloads, 1);
+    },
+  );
+
   test('malformed catalogs do not count as a successful daily check', () async {
     os.preference = UpdateMode.notify;
     http.data = '<invalid catalog>';

@@ -265,6 +265,60 @@ void main() {
     },
   );
 
+  test('strict lookup distinguishes a broken Android split from no update', () {
+    const current = '$next-preview.11';
+    const target = '$next-preview.12';
+    final good = previewRelease(target);
+    final files = good['assets'] as List<Map<String, Object>>;
+    AndroidRelease? lookup(
+      List<Object> entries, {
+      String installed = current,
+    }) => newestAndroidRelease(
+      jsonEncode(entries),
+      installedVersion: installed,
+      abi: arm,
+      strict: true,
+    );
+
+    final incomplete = {
+      ...good,
+      'assets': [files.last],
+    };
+    for (final broken in [
+      [incomplete],
+      [
+        {...good, 'assets': []},
+      ],
+      [good, good],
+      [
+        {
+          ...good,
+          'assets': [files.first, files.first],
+        },
+      ],
+      [
+        release(next)..['assets'] = [asset(next, x64)],
+      ],
+    ]) {
+      expect(() => lookup(broken), throwsA(isA<IncompleteAndroidRelease>()));
+    }
+    final newer = {...previewRelease('$next-preview.13'), 'assets': []};
+    expect(lookup([newer, good])?.version, target);
+    expect(lookup([good, newer])?.version, target);
+    expect(lookup([incomplete, release(next)])?.version, next);
+    expect(lookup([release(next), incomplete])?.version, next);
+    expect(lookup([incomplete], installed: '0.1.0-alpha.5'), isNull);
+    expect(
+      lookup([
+        {...incomplete, 'draft': true},
+      ]),
+      isNull,
+    );
+    expect(lookup([release(next)..['assets'] = []]), isNull);
+    expect(lookup([previewRelease(current)..['assets'] = []]), isNull);
+    expect(choose([incomplete], installed: current), isNull);
+  });
+
   test('invalid input fails closed', () {
     for (final body in ['{', '{}', 'null', '[null, {}, false]']) {
       expect(

@@ -117,6 +117,11 @@ bool isValidAndroidUpdateUrl(Uri url) {
   return _abis.any((abi) => url.toString() == version.download(abi));
 }
 
+/// An eligible Android release exists but no usable split can be verified.
+class IncompleteAndroidRelease implements Exception {
+  const IncompleteAndroidRelease();
+}
+
 /// Stable installations follow stable releases. Alpha and beta installations
 /// also accept later prereleases. Only preview installs follow Android previews.
 AndroidRelease? newestAndroidRelease(
@@ -150,11 +155,12 @@ AndroidRelease? newestAndroidRelease(
     }
   }
   var best = installed;
+  var incomplete = false;
   AndroidRelease? result;
   for (final item in releases) {
     if (item is! Map || item['draft'] != false) continue;
     final tag = item['tag_name'];
-    if (tag is! String || counts[tag] != 1) continue;
+    if (tag is! String) continue;
     final version = _Version.fromTag(tag);
     if (version == null ||
         item['prerelease'] != !version.stable ||
@@ -162,14 +168,32 @@ AndroidRelease? newestAndroidRelease(
       continue;
     }
     if (version.compareTo(best) <= 0) continue;
-    final apk = _apk(item['assets'], version, abi);
+    final assets = item['assets'];
+    final apk = counts[tag] == 1 ? _apk(assets, version, abi) : null;
     if (apk != null) {
       best = version;
       result = apk;
+    } else if (strict &&
+        (version.preview || _includesAndroid(assets, version))) {
+      // A regular desktop release can legitimately ship without any APK.
+      incomplete = true;
     }
   }
+  if (result == null && incomplete) throw const IncompleteAndroidRelease();
   return result;
 }
+
+bool _includesAndroid(Object? assets, _Version version) =>
+    assets is List &&
+    assets.any(
+      (asset) =>
+          asset is Map &&
+          _abis.any(
+            (abi) =>
+                asset['name'] == version.filename(abi) ||
+                asset['browser_download_url'] == version.download(abi),
+          ),
+    );
 
 AndroidRelease? _apk(Object? assets, _Version version, String abi) {
   if (assets is! List) return null;
