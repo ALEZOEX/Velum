@@ -440,7 +440,11 @@ class _HomeState extends State<_Home> {
           onImport: openImport,
           onSelected: () => goTo(0),
         ),
-        3 => MobileSettings(client: client, updates: updates),
+        3 => MobileSettings(
+          client: client,
+          updates: updates,
+          onSubscriptions: () => goTo(2),
+        ),
         _ => _Connection(
           client: client,
           recent: recent,

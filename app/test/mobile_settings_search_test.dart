@@ -1,0 +1,83 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/client.dart';
+import 'package:velum/mobile_settings.dart';
+
+void main() {
+  testWidgets('Settings search keeps Android actions and clears on Back', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final calls = <String>[];
+    final client = VelumClient.android(
+      directory: Directory('unused'),
+      request: (method, body) async {
+        calls.add(method);
+        if (method == 'geodata' && body == null) return {'entries': []};
+        throw StateError('Unexpected $method');
+      },
+    )..state = 'disconnected';
+    addTearDown(client.dispose);
+    var subscriptions = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MobileSettings(
+            client: client,
+            onSubscriptions: () => subscriptions = true,
+          ),
+        ),
+      ),
+    );
+    final field = find.byType(TextField);
+    Future<void> search(String input) async {
+      await tester.enterText(field, input);
+      await tester.pumpAndSettle();
+    }
+
+    await search('  ИГРЫ ');
+    expect(find.textContaining('Готовые режимы'), findsOneWidget);
+    expect(find.text('Приложения VPN'), findsNothing);
+    await search('гео');
+    expect(find.textContaining('Геобазы'), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    final profiles = find.text('Профили маршрутизации');
+    await tester.ensureVisible(profiles);
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    await tester.tap(profiles);
+    await tester.pumpAndSettle();
+    expect(find.text('Готовые режимы'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'гео');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Приложения VPN'), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await search('сеть');
+    expect(find.text('Сервер DNS'), findsOneWidget);
+    expect(find.text('MTU'), findsOneWidget);
+    await search('Kill Switch');
+    expect(find.text('Настройки VPN в Android'), findsOneWidget);
+    expect(find.text('Сервер DNS'), findsNothing);
+    await search('несуществующее');
+    expect(find.textContaining('Ничего не найдено'), findsOneWidget);
+    await tester.tap(find.byTooltip('Очистить поиск'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сеть'), findsOneWidget);
+    await search('подписки');
+    await tester.tap(find.text('Управление подписками'));
+    await tester.pumpAndSettle();
+    expect(subscriptions, isTrue);
+    expect(calls, ['geodata']);
+    expect(tester.takeException(), isNull);
+  });
+}
