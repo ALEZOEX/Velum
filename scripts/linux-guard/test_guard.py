@@ -587,6 +587,61 @@ def check_session_change(api, journal):
     print('PASS kernel group check and reconnect with fresh authorization', flush=True)
 
 
+def check_managed_guard(start_daemon, api, established, baseline):
+    require_lab()
+    require_owner('mnt')
+    network.require_isolation(is_peer=False)
+    foreign = table('foreign_lab')
+    request = {'uri': f'hy2://velum-local-test@{ENDPOINT}:8443?sni=localhost',
+               'settings': {'mode': 'tun', 'interface': 'lab0'}}
+    daemon = start_daemon()
+    try:
+        wait_for(lambda: api('status'), daemon)
+        plan = api('guard/plan', request)
+        profile = plan['profile']
+        assert len(profile) == 64 and bytes.fromhex(profile).hex() == profile
+        assert (plan['endpoint'], plan['protocol'], plan['port'], plan['interface']) == (ENDPOINT, 'udp', 8443, 'lab0')
+        options = ['--interface', 'lab0', *ENABLE[1:], '--profile', profile]
+        assert system_guard('enable', '--confirm-network-lock', *options)['state'] == 'locked'
+        blocked_paths(established)
+        assert api('connect', request)['state'] == 'running'
+        for phase in ('connected', 'reconnected'):
+            assert system_guard('status')['tunPresent']
+            assert network.http_proof(ORIGIN, phase)['peer'] == ORIGIN
+            assert network.http_proof(ORIGIN6, phase)['peer'] == ORIGIN6
+            check_dns()
+            check_forced_uplink()
+            if phase == 'connected':
+                # Same exception in nft, different credentials. A transport
+                # check alone would let this profile replace the live core.
+                other = dict(request, uri=request['uri'].replace('velum-local-test', 'wrong-password'))
+                core = client_core(daemon)
+                policy = table(SYSTEM_TABLE)
+                try:
+                    api('connect', other)
+                except urllib.error.HTTPError as error:
+                    assert error.code == 400 and 'guard' in json.load(error)['error']
+                else:
+                    raise AssertionError('managed guard accepted a different profile')
+                assert client_core(daemon) == core and table(SYSTEM_TABLE) == policy
+                assert api('disconnect', {})['state'] == 'disconnected'
+                wait_for(lambda: network.routing_snapshot() == baseline)
+                blocked_paths(established)
+                assert api('connect', request)['state'] == 'running'
+        daemon.kill()
+        assert daemon.wait(timeout=8) == -9
+        wait_for(lambda: network.routing_snapshot() == baseline)
+        blocked_paths(established)
+        assert not system_guard('status')['tunPresent']
+    finally:
+        network.stop(daemon)
+    assert system_guard('disable') == {'state': 'disabled'}
+    assert table('foreign_lab') == foreign
+    assert network.http_proof(ORIGIN, 'managed-off')['peer'] == '198.18.0.1'
+    assert network.http_proof(ORIGIN6, 'managed-off')['peer'] == 'fd00:18::1'
+    print('PASS managed guard: profile mismatch, TUN HTTP4/6 and DNS, disconnect, reconnect, SIGKILL and disable', flush=True)
+
+
 def check_system_guard(start_daemon, api, established, baseline):
     require_lab()
     require_owner('mnt')
@@ -601,6 +656,7 @@ def check_system_guard(start_daemon, api, established, baseline):
     ctl('status', reject=True)
     SYSTEM_SCRIPT.chmod(0o600)
     assert ctl('status') == {'state': 'disabled'}
+    check_managed_guard(start_daemon, api, established, baseline)
     run('nft', 'add', 'table', 'inet', SYSTEM_TABLE)
     foreign = table(SYSTEM_TABLE)
     for action in (enable, ['disable'], ['recover']):
