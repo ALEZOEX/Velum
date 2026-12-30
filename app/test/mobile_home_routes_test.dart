@@ -88,7 +88,14 @@ void main() {
       await t.pumpAndSettle();
       expect(routes.hitTestable(), findsOneWidget);
       if (approved) {
-        await tap(find.byTooltip('Избранное'));
+        final search = find.byTooltip('Все серверы · 193');
+        expect(t.getSize(search).shortestSide, greaterThanOrEqualTo(48));
+        await tap(search);
+        final navigation = find.byType(NavigationBar);
+        expect(t.widget<NavigationBar>(navigation).selectedIndex, 1);
+        await t.tap(find.byType(NavigationDestination).first);
+        await t.pumpAndSettle();
+        await tap(find.text('Избранное'));
         expect(find.byKey(const ValueKey('favorite-servers')), findsOneWidget);
         await t.binding.handlePopRoute();
         await t.pumpAndSettle();
