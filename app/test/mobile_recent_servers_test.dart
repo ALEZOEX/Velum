@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile.dart';
@@ -50,6 +51,23 @@ class _Client extends VelumClient {
 }
 
 void main() {
+  setUpAll(() async {
+    for (final (family, fonts) in [
+      (
+        'ArenaSans',
+        ['assets/fonts/NotoSans-Regular.ttf', 'assets/fonts/NotoSans-Bold.ttf'],
+      ),
+      ('ArenaMono', ['assets/fonts/NotoSansMono-Regular.ttf']),
+      ('MaterialIcons', ['fonts/MaterialIcons-Regular.otf']),
+    ]) {
+      final loader = FontLoader(family);
+      for (final font in fonts) {
+        loader.addFont(rootBundle.load(font));
+      }
+      await loader.load();
+    }
+  });
+
   late _Client client;
   setUp(() {
     client = _Client();
@@ -165,6 +183,38 @@ void main() {
     await t.pumpAndSettle();
     expect(history, findsNothing);
   }
+
+  testWidgets('Recent servers show previous locations without credentials', (
+    t,
+  ) async {
+    client.profiles.removeRange(3, client.profiles.length);
+    const locations = ['Хельсинки', 'Стокгольм', 'Осло'];
+    for (var i = 0; i < locations.length; i++) {
+      client.profiles[i] = client.profiles[i].copyWith(name: locations[i]);
+    }
+    client.subscriptions[1] = client.subscriptions[1].copyWith(
+      title: 'Балтика',
+    );
+    await mount(t);
+    client.commit(1);
+    client.commit(2);
+    await t.pumpAndSettle();
+    await t.tap(history);
+    await t.pumpAndSettle();
+    for (final name in locations.take(2)) {
+      expect(inside(find.text(name)).hitTestable(), findsOneWidget);
+    }
+    expect(
+      find.textContaining(RegExp('private-|not-a-real-password')),
+      findsNothing,
+    );
+    if (Platform.isLinux) {
+      await expectLater(
+        find.byType(MobileApp),
+        matchesGoldenFile('goldens/mobile-recent-servers.png'),
+      );
+    }
+  });
 
   testWidgets('Switch back across tabs and providers, once, while connected', (
     t,
