@@ -2,6 +2,7 @@
 import fcntl
 import hashlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -157,14 +158,20 @@ class JournalChanges(unittest.TestCase):
         self.objects = []
         args = SimpleNamespace(operation='plan', profile='ab' * 32)
         with patch.object(guard, 'endpoint', side_effect=lambda _: self.state['active']['policy'].copy()):
-            self.assertEqual(guard.manage(args, 0)['state'], 'preview')
+            preview = guard.manage(args, 0)
+            self.assertEqual(preview['state'], 'preview')
+            self.assertNotIn('generation', preview)
+            self.assertNotIn('managed', preview)
             self.assertFalse(self.path.exists())
             marker = guard.ROOT / 'nft-used'
             self.assertFalse(marker.exists())
             args.operation = 'enable'
             result = guard.manage(args, 0)
             self.assertTrue(result['managed'])
-            self.assertNotIn('profile', result)
+            self.assertEqual(result['generation'], json.loads(self.path.read_bytes())['checksum'])
+            self.assertRegex(result['generation'], '^[a-f0-9]{64}$')
+            self.assertEqual(set(result), {'state', 'managed', 'generation', 'endpoint', 'interface',
+                                           'protocol', 'port', 'uplinkPresent', 'tunPresent', 'legacyTunRule'})
             self.assertEqual(marker.read_bytes(), b'')
         active = guard.read_journal()[0]['active']
         self.assertEqual(active['policy']['profile'], args.profile)
@@ -183,12 +190,43 @@ class JournalChanges(unittest.TestCase):
         self.assertEqual(policy['tun'], selected)
         self.assertEqual(policy['profile'], args.profile)
         guard.socket.if_nameindex.return_value.pop()
-        self.assertTrue(guard.manage(SimpleNamespace(operation='revoke-tun'), 0)['managed'])
+        result = guard.manage(SimpleNamespace(operation='revoke-tun'), 0)
+        self.assertTrue(result['managed'])
         self.assertIsNone(guard.read_journal()[0]['active']['policy']['tun'])
+        unlock = SimpleNamespace(operation='disable', confirm_unlock=True, generation=result['generation'])
         with patch.dict(os.environ, PKEXEC_UID='1000'):
-            self.assertEqual(guard.manage(SimpleNamespace(operation='disable'), 0), {'state': 'disabled'})
+            self.assertEqual(guard.manage(unlock, 0), {'state': 'disabled'})
+            with self.assertRaisesRegex(RuntimeError, 'generation changed'):
+                guard.manage(unlock, 0)
         self.assertEqual((guard.ROOT / 'nft-used').read_bytes(), b'')
         self.assertEqual(len(self.commits), 4)
+
+    def test_authorization_cannot_unlock_replaced_guard_even_with_same_pin(self):
+        self.managed()
+        status = SimpleNamespace(operation='status')
+        first = guard.manage(status, 0)
+        unlock = SimpleNamespace(operation='disable', confirm_unlock=True, generation=first['generation'])
+        # An administrator disables and recreates the very same pin before
+        # the polkit prompt completes. Even the profile hash is unchanged.
+        self.assertEqual(guard.manage(SimpleNamespace(operation='disable'), 0), {'state': 'disabled'})
+        args = SimpleNamespace(operation='enable', profile='ab' * 32)
+        with patch.object(guard, 'endpoint', return_value=self.state['active']['policy'].copy()):
+            second = guard.manage(args, 0)
+        self.assertNotEqual(first['generation'], second['generation'])
+        self.assertEqual(dict(first, generation=second['generation']), second)
+        self.assertEqual(guard.manage(status, 0), second)
+        original = self.path.read_bytes()
+        with patch.dict(os.environ, PKEXEC_UID='1000'):
+            for attempt in (unlock, SimpleNamespace(operation='disable', confirm_unlock=True)):
+                with self.assertRaisesRegex(RuntimeError, 'generation changed') as error:
+                    guard.manage(attempt, 0)
+                self.assertNotIn(second['generation'], str(error.exception))
+                self.assertEqual(self.path.read_bytes(), original)
+                self.assertEqual(len(self.commits), 3)
+            unlock.generation = second['generation']
+            self.assertEqual(guard.manage(unlock, 0), {'state': 'disabled'})
+        with self.assertRaisesRegex(RuntimeError, 'generation changed'):
+            guard.manage(unlock, 0)
 
     def test_managed_refuses_changed_f2_before_commit_then_recovers(self):
         args = self.managed()
@@ -419,10 +457,15 @@ class GuardEntry(unittest.TestCase):
                    '--protocol', 'tcp', '--confirm-network-lock')
         profile = ('--profile', 'ab' * 32)
         with patch.dict(os.environ, {'PKEXEC_UID': '1000'}, clear=True):
-            for args in (('status',), ('recover',), ('disable', '--confirm-unlock'),
+            generation = ('--generation', 'cd' * 32)
+            for args in (('status',), ('recover',), ('disable', '--confirm-unlock', *generation),
                          ('enable', *options, *profile)):
                 self.assertEqual(self.parse(*args).operation, args[0])
-            for args in (('disable',), ('allow-tun',), ('revoke-tun',), ('enable', *options),
+            for args in (('disable',), ('disable', '--confirm-unlock'), ('disable', *generation),
+                         ('disable', '--confirm-unlock', '--generation', 'A' * 64),
+                         ('disable', '--confirm-unlock', '--generation', 'a' * 63),
+                         ('disable', '--confirm-unlock', *generation, *generation),
+                         ('allow-tun',), ('revoke-tun',), ('enable', *options),
                          ('bind-managed', *profile, '--receipt', 'cd' * 32),
                          ('enable', *options, *profile, *profile),
                          ('enable', *options, '--profile', 'A' * 64)):

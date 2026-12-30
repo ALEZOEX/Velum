@@ -557,6 +557,12 @@ def verified(objects, active):
     return digest(objects) == active['receipt'] and matches(objects, active['policy'])
 
 
+def generation(journal):
+    # Only use a checked or freshly committed v2 journal. The checksum
+    # covers the complete policy, random nonce, receipt, boot and namespace.
+    return json.loads(journal)['checksum']
+
+
 def report(policy, journal):
     if policy is None:
         require_journal(journal)
@@ -572,10 +578,13 @@ def report(policy, journal):
             raise RuntimeError('TUN identity no longer matches the recorded session, use revoke-tun')
     available = uplink_present(policy, present)
     require_journal(journal)
-    return {'state': 'locked', 'interface': policy['interface'], 'endpoint': policy['endpoint'],
-            'protocol': policy['protocol'], 'port': policy['port'],
-            'uplinkPresent': available, **({'managed': True} if 'profile' in policy else {}),
-            'tunPresent': selected, 'legacyTunRule': legacy}
+    result = {'state': 'locked', 'interface': policy['interface'], 'endpoint': policy['endpoint'],
+              'protocol': policy['protocol'], 'port': policy['port'], 'uplinkPresent': available,
+              'tunPresent': selected, 'legacyTunRule': legacy}
+    # A plan has no journal and cannot authorize a future unlock.
+    if 'profile' in policy and journal is not None:
+        result.update(managed=True, generation=generation(journal))
+    return result
 
 
 def resolved(*args):
@@ -701,8 +710,16 @@ def manage_locked(args, lock, held):
             raise RuntimeError('managed guard profile or receipt mismatch')
     if current and 'profile' in current and args.operation in ('allow-tun', 'set-endpoint'):
         raise RuntimeError('managed guard requires the approved profile and automatic TUN selection')
-    if args.operation == 'disable' and 'PKEXEC_UID' in os.environ and current and 'profile' not in current:
-        raise RuntimeError('use the administrator CLI for a manual guard')
+    if args.operation == 'disable':
+        delegated = 'PKEXEC_UID' in os.environ
+        expected = getattr(args, 'generation', None)
+        if delegated and current and 'profile' not in current:
+            raise RuntimeError('use the administrator CLI for a manual guard')
+        # Authorization may have taken minutes. Compare under the exclusive
+        # namespace lock, even if another user has already removed the guard.
+        if (delegated or expected is not None) and (
+                not current or 'profile' not in current or generation(original) != expected):
+            raise RuntimeError('guard generation changed, refresh status before unlocking')
     if args.operation == 'route-domain':
         if state.get('version') != 2:
             raise RuntimeError('a verified version 2 guard is required')
@@ -820,6 +837,7 @@ def parse_args():
             command.add_argument('--receipt', required=True)
         if name == 'disable':
             command.add_argument('--confirm-unlock', action='store_true')
+            command.add_argument('--generation', help='current managed journal checksum')
         if name == 'enable':
             command.add_argument('--confirm-network-lock', action='store_true', required=True,
                                  help='block all other host IP output, including remote administration')
@@ -828,7 +846,7 @@ def parse_args():
             command.add_argument('--confirm-vpn-dns', action='store_true', required=True,
                                  help='send queries for this zone to VPN DNS while the network is locked')
     args = parser.parse_args()
-    for key in ('profile', 'receipt'):
+    for key in ('profile', 'receipt', 'generation'):
         value = getattr(args, key, None)
         if value is not None and not hex_token(value, 64):
             parser.error(f'invalid {key} digest')
@@ -838,7 +856,7 @@ def parse_args():
                 or len(set(flags)) != len(flags) or any('=' in flag for flag in flags)
                 or args.operation not in ('status', 'recover', 'disable', 'enable')
                 or (args.operation == 'enable' and not args.profile)
-                or (args.operation == 'disable' and not args.confirm_unlock)):
+                or (args.operation == 'disable' and (not args.confirm_unlock or not args.generation))):
             parser.error('expected an explicit installed guard action')
     if args.operation in ('enable', 'set-endpoint', 'route-domain') and any(
             os.environ.get(name) for name in ('SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY')):

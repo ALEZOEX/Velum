@@ -318,7 +318,10 @@ class GuardRecovery(unittest.TestCase):
         selected = dict(target, tun=dict(index=7, session='b' * 32, group=76000))
         self.path.write_bytes(encode(self.state(managed, pending=selected)))
         guard.snapshot.return_value = listing(selected, first=20)
-        self.assertTrue(self.manage('recover')['managed'])
+        result = self.manage('recover')
+        self.assertTrue(result['managed'])
+        self.assertEqual(result['generation'], json.loads(self.path.read_bytes())['checksum'])
+        self.assertEqual(result, self.manage('status'))
         self.assertEqual(guard.read_journal()[0]['active']['policy'], selected)
         guard.nft.assert_not_called()
 
