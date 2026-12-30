@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:velum/arena_connection.dart';
 import 'package:velum/arena_servers.dart';
 import 'package:velum/client.dart';
 import 'package:velum/imports.dart';
@@ -121,6 +122,86 @@ void main() {
     );
   }
 
+  testWidgets('home distinguishes redacted profiles from different sources', (
+    tester,
+  ) async {
+    client.subscriptions.add(
+      const Subscription(id: 's', title: 'Nodes', url: 'https://example.test'),
+    );
+    client.profiles.addAll([
+      const Profile('vless://secretOne@one.test:443', 'secretOne', id: 'a'),
+      const Profile('vless://secretTwo@two.test:443', 'secretTwo', id: 'b'),
+      const Profile(
+        'vless://secretThree@three.test:443',
+        'secretThree',
+        id: 'c',
+        subscriptionId: 's',
+      ),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ArenaConnection(
+            client: client,
+            onImport: () {},
+            onInspect: inspected.add,
+            onSubscriptions: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('№1 VLESS'), findsOneWidget);
+    expect(find.text('№2 VLESS'), findsOneWidget);
+    expect(find.textContaining('secret'), findsNothing);
+    await tester.ensureVisible(find.text('№2 VLESS'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('№2 VLESS'));
+    await tester.pumpAndSettle();
+    expect(client.activations, [1]);
+  });
+
+  testWidgets('190 profiles retain exact source numbers after search and sort', (
+    tester,
+  ) async {
+    client.profiles.addAll([
+      for (var i = 1; i <= 190; i++)
+        Profile(
+          'vless://secret$i@192.0.2.$i:443?security=tls&type=xhttp&sni=front.test&path=/private$i',
+          i == 2 ? 'Unique' : 'North',
+          id: 'id$i',
+          latencyMs: 191 - i,
+        ),
+    ]);
+    await mount(tester);
+    expect(find.text('Unique'), findsOneWidget);
+    expect(find.text('№3 North'), findsOneWidget);
+    await tester.tap(find.byTooltip('Сортировка · Исходный порядок'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('По задержке TCP'));
+    await tester.pumpAndSettle();
+    await search(tester, '№18');
+    expect(find.text('Найдено 1 из 190'), findsOneWidget);
+    expect(find.text('№18 North'), findsOneWidget);
+    await search(tester, 'North №188 XHTTP');
+    expect(find.text('№188 North').hitTestable(), findsOneWidget);
+    expect(find.text('Найдено 1 из 190'), findsOneWidget);
+    for (final secret in ['secret188', '192.0.2.188', '/private188']) {
+      expect(find.textContaining(secret), findsNothing);
+      expect(
+        find.bySemanticsLabel(RegExp(RegExp.escape(secret))),
+        findsNothing,
+      );
+    }
+    await tester.tap(find.byTooltip('Параметры сервера и QR'));
+    expect(inspected, [187]);
+    await search(tester, '№188');
+    await submit(tester);
+    expect(client.activations, [187]);
+    expect(client.selected, 187);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('188 equal names and endpoints stay distinct and build lazily', (
     tester,
   ) async {
@@ -137,14 +218,17 @@ void main() {
     );
     await mount(tester);
     expect(find.text('188'), findsOneWidget);
-    expect(find.text('Same').evaluate().length, inExclusiveRange(0, 188));
+    expect(
+      find.textContaining(' Same').evaluate().length,
+      inExclusiveRange(0, 188),
+    );
     expect(find.textContaining('front187.test'), findsNothing);
 
     await tester.tap(find.text('Nodes'));
     await tester.pumpAndSettle();
-    expect(find.text('Same'), findsNothing);
+    expect(find.text('№188 Same'), findsNothing);
     await search(tester, '  REALITY  Front187.test xHttp  ');
-    expect(find.text('Same'), findsOneWidget);
+    expect(find.text('№188 Same'), findsOneWidget);
     expect(find.textContaining('SNI: front187.test'), findsOneWidget);
     expect(find.text('Найдено 1 из 188'), findsOneWidget);
     await submit(tester);
@@ -155,7 +239,7 @@ void main() {
     await tester.tap(find.byTooltip('Очистить поиск'));
     await tester.pumpAndSettle();
     expect(find.text('188'), findsOneWidget);
-    expect(find.text('Same'), findsNothing);
+    expect(find.text('№188 Same'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
