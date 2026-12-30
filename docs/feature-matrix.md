@@ -38,7 +38,7 @@
 | Подъём после перезагрузки с восстановлением профиля | ? | P | P | T, Always-on в AVD с сохранённой сессией |
 | Android Always-on и Lockdown | ? | — | — | T, API 34, отказ в прямом TCP и UDP, отзыв разрешения |
 | Самостоятельный перезапуск после аварии приложения | ? | — | — | T, на API 34 после SIGKILL и am crash в отдельных прогонах, см. [журнал](verification.md) |
-| Независимый kill switch Velum | ? | T, [GUI, Polkit и nftables](linux-guard.md) с preview.5, до перезагрузки | P, [WFP](windows-guard.md) проверен для одной тестовой программы на Server 2025 | N, системный Lockdown отдельно |
+| Независимый kill switch Velum | ? | T, [GTK, Polkit и nftables](verification.md#linux-preview5-на-arch-и-debian), [до перезагрузки](linux-guard.md) | P, [WFP](windows-guard.md) проверен для одной тестовой программы на Server 2025 | N, системный Lockdown отдельно |
 | [Один домен физической сети через VPN DNS](linux-guard.md#домен-физической-сети-через-vpn) | ? | T, явный выбор с активным фильтром, Debian KVM | — | — |
 | [Блокировка физического DNS у systemd-resolved](linux-systemd-recovery.md#verification-record) | ? | T, с фильтром в Debian VM, TCP и UDP на 53 и 853 | — | — |
 | [Блокировка выхода resolved к DNS отдельной зоны без постоянного фильтра](adr/0012-linux-resolver-filter.md) | ? | T, Debian 13.8, после preview.1. Для частных имён возможен тайм-аут A и AAAA | — | — |
@@ -116,7 +116,7 @@
 | Импорт crypt1, TV Relay | ? | N | N | N |
 | [Профили в собранном приложении](verification.md#28-декабря-2026--окно-windows-и-выбор-сервера) | ? | T, Xvfb, импорт и повторный запуск | T, выбор и сохранение через MSAA на Server 2025 | T, выбор на AOSP 34 x86_64 |
 | [Поиск новых Android preview](adr/0008-android-updates.md) | ? | — | — | T, [из preview.11 в preview.12](verification.md#android-preview12), загрузчик на Linux, установка в AOSP 34 x86_64 |
-| [Обновление через Files и PackageInstaller](verification.md#android-preview9) | ? | — | — | T, отмена и установка на AOSP 34 x86_64, ARM64 не проверен |
+| [Обновление через Files и PackageInstaller](verification.md#android-preview9) | ? | — | — | T, [из preview.12 в beta.1](verification.md#android-beta1), AOSP 34 x86_64. Установка на ARM64 не проверена |
 | Установка, запуск, остановка, удаление | ? | T, [systemd, текстовый и графический Polkit](verification.md#linux-preview3) | T, SCM с фикстурой | T, подписанный APK в AVD |
 | Повторная установка и откат | ? | T | P | — |
 | [Значок приложения](design.md) | — | T, X11, Waybar в Sway, SNI | T, ресурс ICO без проверки оболочки | T, меню, карточка и уведомление на AOSP 34 |
