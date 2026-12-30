@@ -24,7 +24,7 @@ NS_GET_USERNS = 0xb701
 MAX_STATE = 16384
 INSTALLED = Path('/usr/local/lib/velum/velum_guard.py')
 # linux/nsfs.h, enum init_ns_ino
-INITIAL_INODES = {'pid': 0xEFFFFFFC, 'net': 0xEFFFFFF9}
+INITIAL_PID_INO = 0xEFFFFFFC
 
 
 def require_owner(kind):
@@ -65,7 +65,14 @@ def check_namespaces(binding):
         except PermissionError:
             # velumd has no CAP_SYS_PTRACE to inspect PID 1. Its private
             # mount namespace is expected under ProtectSystem=strict.
-            same = binding and current.st_ino == INITIAL_INODES[kind]
+            # Linux 6.12 allocates net namespace inodes dynamically. Compare
+            # the per-net procfs entry instead of assuming a fixed number.
+            # The inherited namespace lock and private boot-scoped journal
+            # independently tie this operation to the approved network.
+            if binding and kind == 'net':
+                same = os.path.samestat(os.stat('/proc/self/net/dev'), os.stat('/proc/1/net/dev'))
+            else:
+                same = binding and kind == 'pid' and current.st_ino == INITIAL_PID_INO
         if not same:
             raise RuntimeError('run from the local system console in the initial namespaces')
 

@@ -500,18 +500,31 @@ class GuardEntry(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
-    def test_only_internal_binding_accepts_sandbox_and_initial_inodes(self):
+    def test_only_binding_can_use_the_per_network_proc_object(self):
+        # Restricted Debian 13 service. The network inode is not the newer
+        # kernel's fixed value and the daemon cannot ptrace PID 1.
         def stat(path):
-            if path.startswith('/proc/1/'):
+            if path.startswith('/proc/1/ns/'):
                 raise PermissionError()
-            return SimpleNamespace(st_ino=guard.INITIAL_INODES[path.split('/')[-1]])
+            return SimpleNamespace(st_dev=1, st_ino=identities[path])
 
+        identities = {'/proc/self/ns/net': 4026531840, '/proc/self/ns/pid': 4026531836,
+                      '/proc/self/net/dev': 100, '/proc/1/net/dev': 100}
         with patch.object(os, 'stat', side_effect=stat):
             guard.check_namespaces(True)
             with self.assertRaises(RuntimeError):
                 guard.check_namespaces(False)
-        with patch.object(os, 'stat', side_effect=[SimpleNamespace(st_ino=99), PermissionError()]):
-            with self.assertRaises(RuntimeError):
+            for path in ('/proc/1/net/dev', '/proc/self/ns/pid'):
+                with patch.dict(identities, {path: 99}), self.assertRaises(RuntimeError):
+                    guard.check_namespaces(True)
+            with patch.dict(identities, {'/proc/self/ns/net': 4026531833, '/proc/1/net/dev': 98}):
+                with self.assertRaises(RuntimeError):
+                    guard.check_namespaces(True)
+
+    def test_binding_fails_if_proc_network_identity_is_hidden(self):
+        with patch.object(os, 'stat', side_effect=[SimpleNamespace(st_ino=4026531840),
+                                                   PermissionError(), PermissionError()]):
+            with self.assertRaises(PermissionError):
                 guard.check_namespaces(True)
 
 
