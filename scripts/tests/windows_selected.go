@@ -22,6 +22,11 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	inbounds := cfg["inbounds"].([]any)
+	tun := inbounds[len(inbounds)-1].(map[string]any)
+	if tun["type"] != "tun" || tun["stack"] != "gvisor" {
+		panic("Windows process routing requires gVisor before lab overrides")
+	}
 	if err := json.NewEncoder(os.Stdout).Encode(cfg["route"].(map[string]any)["rules"]); err != nil {
 		panic(err)
 	}

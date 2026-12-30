@@ -24,7 +24,7 @@ jobs:
     name: Windows Server 2025 / isolated socket owner candidate
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       CGO_ENABLED: '0'
       GOMAXPROCS: '2'
@@ -74,23 +74,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WireGuard Wintun offline tests failed' }
           python -IB scripts/tests/windows_owner_test.py
           if ($LASTEXITCODE -ne 0) { throw 'Owner lab isolation tests failed' }
+          python -IB scripts/tests/windows_process_owner_v2_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Owner candidate build tests failed' }
+          python -IB scripts/tests/windows_owner_package_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Owner candidate ZIP tests failed' }
       - name: Verify the selected-app policy from the daemon profile
         working-directory: daemon
         env:
           GOMAXPROCS: '1'
         run: |
-          go test -mod=readonly ./profile -run '^TestOnlySelectedProcessTUN$'
+          go test -mod=readonly . ./profile -run '^Test(WindowsProcess|WindowsTun|SelectedRequest|ProcessRouteGuard|OnlySelectedProcess)'
           if ($LASTEXITCODE -ne 0) { throw 'Windows process guard tests failed' }
           python -IB ../scripts/tests/windows_selected_test.py
           if ($LASTEXITCODE -ne 0) { throw 'Selected-app policy tests failed' }
       - name: Build the selected core in the disposable VM
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'velum-owner-lab'
-          New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
           if ($env:VELUM_OWNER_RELEASE_CANDIDATE -ceq 'true') {
-            $core = Join-Path $dir 'sing-box.exe'
+            $core = Join-Path $env:GITHUB_WORKSPACE 'bin\sing-box.exe'
             $flags = @('--target', 'windows', '--windows-process-owner-v2', '--output', $core)
           } else {
+            $dir = Join-Path $env:RUNNER_TEMP 'velum-owner-lab'
+            New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
             $core = Join-Path $dir 'sing-box-owner-lab.exe'
             $flags = @('--target', 'windows', '--windows-owner-lab', '--output', $core)
             if ($env:VELUM_OWNER_UDP_REUSE -ceq 'true' -and $env:VELUM_OWNER_LEGACY_CACHE -ceq 'false') {
@@ -101,7 +105,39 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows owner lab build failed' }
           $hash = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant()
           "VELUM_OWNER_SHA256=$hash" >> $env:GITHUB_ENV
+      - uses: ./.github/actions/windows-flutter-tools
+        if: inputs.release_candidate
+      - uses: subosito/flutter-action@v2
+        if: inputs.release_candidate
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: false
+      - name: Test owner negotiation and build the release GUI
+        if: inputs.release_candidate
+        working-directory: app
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter dependencies failed' }
+          flutter test test/windows_tun_owner_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows owner GUI checks failed' }
+          flutter build windows --release
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release GUI build failed' }
+      - name: Build the release daemon and a separate ordinary core for comparison
+        if: inputs.release_candidate
+        run: |
+          go build -C daemon -mod=readonly -trimpath -ldflags "-s -w" -o ../bin/velumd.exe .
+          if ($LASTEXITCODE -ne 0) { throw 'Daemon build failed' }
+          $stock = Join-Path $env:RUNNER_TEMP 'velum-owner-stock\sing-box.exe'
+          python -IB scripts/build-desktop-core.py --target windows --output $stock
+          if ($LASTEXITCODE -ne 0) { throw 'Stock core build failed' }
+          $hash = (Get-FileHash -LiteralPath $stock -Algorithm SHA256).Hash.ToLowerInvariant()
+          "VELUM_STOCK_SHA256=$hash" >> $env:GITHUB_ENV
+      - name: Test the private ZIP, daemon capabilities and both Wintun policies
+        if: inputs.release_candidate
+        run: python -IB scripts/tests/windows_owner_package.py
       - name: Verify dual-stack application routing and WireGuard on Wintun
+        if: ${{ !inputs.release_candidate }}
         run: python -IB scripts/tests/windows_wireguard_tun.py --disposable-ci --windows-owner-lab
       - uses: actions/upload-artifact@v4
         with:
