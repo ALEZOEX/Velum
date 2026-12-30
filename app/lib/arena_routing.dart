@@ -10,6 +10,7 @@ import 'route_dataset.dart';
 import 'route_dialogs.dart';
 import 'route_exchange.dart';
 import 'route_feeds.dart';
+import 'route_lookup.dart';
 import 'route_profiles.dart';
 import 'route_preset.dart';
 import 'route_preset_list.dart';
@@ -1282,6 +1283,7 @@ class _RuleList extends StatefulWidget {
 class _RuleListState extends State<_RuleList> {
   final search = TextEditingController();
   String action = '';
+  bool byAddress = false;
 
   @override
   void didUpdateWidget(_RuleList oldWidget) {
@@ -1291,6 +1293,7 @@ class _RuleListState extends State<_RuleList> {
 
   void reset() {
     search.clear();
+    byAddress = false;
     action = '';
   }
 
@@ -1308,10 +1311,11 @@ class _RuleListState extends State<_RuleList> {
           textInputAction: TextInputAction.search,
           autocorrect: false,
           enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
-            labelText: 'Поиск правил',
-            hintText: 'Значение, тип, №',
+            labelText: byAddress ? 'Домен или IP' : 'Поиск правил',
+            hintText: byAddress ? 'cdn.example.org' : 'Значение, тип, №',
             prefixIcon: search.text.isEmpty ? const Icon(Icons.search) : null,
             suffixIcon: search.text.isEmpty
                 ? null
@@ -1348,20 +1352,33 @@ class _RuleListState extends State<_RuleList> {
     final query = search.text.trim().toLowerCase();
     final filtered = query.isNotEmpty || action.isNotEmpty;
     final actionLabel = action.isEmpty ? '' : ' · ${routeActions[action]}';
+    Set<int>? matches;
+    var invalidAddress = false;
+    if (byAddress && query.isNotEmpty) {
+      try {
+        matches = routeLookup(widget.profiles, search.text);
+      } on FormatException {
+        invalidAddress = true;
+        matches = const {};
+      }
+    }
+
+    bool includes(int i, RouteRule rule) {
+      if (action.isNotEmpty && action != rule['action']) return false;
+      if (matches != null) return matches.contains(i);
+      return query.isEmpty ||
+          query == '№${i + 1}' ||
+          query == rule['action'] ||
+          query == routeActions[rule['action']]!.toLowerCase() ||
+          (!widget.profiles.invalidRows.contains(i) &&
+              (rule['value']!.toLowerCase().contains(query) ||
+                  routeTypes[rule['type']]!.toLowerCase().contains(query)));
+    }
+
     // Keep diagnostics, edits and deletes indexed into the complete profile.
     final visible = [
       for (final (i, rule) in rules.indexed)
-        if ((action.isEmpty || action == rule['action']) &&
-            (query.isEmpty ||
-                query == '№${i + 1}' ||
-                query == rule['action'] ||
-                query == routeActions[rule['action']]!.toLowerCase() ||
-                (!widget.profiles.invalidRows.contains(i) &&
-                    (rule['value']!.toLowerCase().contains(query) ||
-                        routeTypes[rule['type']]!.toLowerCase().contains(
-                          query,
-                        )))))
-          i,
+        if (includes(i, rule)) i,
     ];
     return ListView.builder(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -1374,15 +1391,36 @@ class _RuleListState extends State<_RuleList> {
           spacing: 12,
           children: [
             widget.header,
-            if (rules.length > 1 || filtered) filters(),
-            Text(
-              rules.isEmpty
-                  ? 'Правил пока нет'
-                  : filtered
-                  ? 'Найдено ${visible.length} из ${rules.length}$actionLabel'
-                  : 'Правила · ${rules.length}',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            if (rules.length > 1 || filtered || byAddress) ...[
+              filters(),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilterChip(
+                  label: const Text('По адресу'),
+                  selected: byAddress,
+                  onSelected: (value) => setState(() => byAddress = value),
+                ),
+              ),
+            ],
+            if (byAddress)
+              const Text(
+                'Поиск по доменным правилам или по IP и сетям CIDR. '
+                'Фактический маршрут зависит и от других условий.',
+              ),
+            if (invalidAddress)
+              Text(
+                'Введите один домен или IP без ссылки, порта и маски сети.',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              )
+            else
+              Text(
+                rules.isEmpty
+                    ? 'Правил пока нет'
+                    : filtered
+                    ? 'Найдено ${visible.length} из ${rules.length}$actionLabel'
+                    : 'Правила · ${rules.length}',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
             if (filtered)
               Wrap(
                 crossAxisAlignment: WrapCrossAlignment.center,
