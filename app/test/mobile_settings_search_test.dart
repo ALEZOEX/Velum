@@ -1,11 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velum/client.dart';
 import 'package:velum/mobile_settings.dart';
 import 'package:velum/mobile.dart';
 import 'package:velum/route_catalog_page.dart';
+import 'package:velum/route_preset.dart';
 
 void main() {
   testWidgets('Settings search keeps Android actions and clears on Back', (
@@ -102,6 +104,78 @@ void main() {
     expect(calls, ['geodata']);
     expect(tester.takeException(), isNull);
   });
+
+  for (final active in [false, true]) {
+    testWidgets('Game domains lead to existing profiles (running: $active)', (
+      tester,
+    ) async {
+      const vpn = MethodChannel('app.velum/vpn');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(vpn, (call) async {
+        expect(call.method, 'protection');
+        return {'supported': false};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(vpn, null));
+      final requests = <String>[];
+      final client = VelumClient.android(
+        directory: Directory('unused'),
+        request: (method, body) async {
+          requests.add(method);
+          if (method == 'geodata' && body == null) return {'entries': []};
+          throw StateError('Unexpected $method');
+        },
+      )..state = active ? 'running' : 'disconnected';
+      addTearDown(client.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: MobileSettings(client: client)),
+        ),
+      );
+      for (final service in ['Steam', 'Epic', 'Riot', 'Xbox', 'PLAYSTATION']) {
+        await tester.enterText(find.byType(TextField), service);
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Профили маршрутизации'),
+          findsOneWidget,
+          reason: service,
+        );
+        expect(find.text('Приложения VPN'), findsNothing);
+        final mode = ['Steam', 'Epic'].contains(service)
+            ? GeoRoutePreset.games
+            : GeoRoutePreset.fiveGames;
+        expect(find.textContaining(mode.summary), findsOneWidget);
+        expect(
+          find.textContaining('после отключения VPN'),
+          active ? findsOneWidget : findsNothing,
+        );
+      }
+      expect(requests, isEmpty);
+      if (active) return;
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      for (final label in ['Профили маршрутизации', 'Готовые режимы']) {
+        final target = find.text(label);
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+      final preset = find.text(GeoRoutePreset.fiveGames.title);
+      await tester.scrollUntilVisible(
+        preset,
+        160,
+        scrollable: find
+            .descendant(
+              of: find.byType(BottomSheet),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(preset, findsOneWidget);
+      expect(requests, ['geodata']);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('Searching for subscription removal opens the actual tab', (
     t,
