@@ -13,7 +13,7 @@ import 'import_preview.dart';
 import 'imports.dart' show XrayServerFile, subscriptionSource, unwrapImport;
 import 'mobile_private_screen.dart';
 import 'mobile_qr_import.dart';
-import 'mobile_source_labels.dart';
+import 'subscription_labels.dart';
 import 'mobile_subscription_routing.dart';
 import 'profile_file.dart';
 import 'subscription_agent.dart';
@@ -482,7 +482,7 @@ class _ArenaImportState extends State<ArenaImport> {
                 children: [
                   if (open != null)
                     Text(
-                      mobileSourceLabels(client.subscriptions)[sub.id]!,
+                      subscriptionLabels(client.subscriptions)[sub.id]!,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),

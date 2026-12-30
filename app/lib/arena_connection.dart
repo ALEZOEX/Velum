@@ -18,7 +18,7 @@ import 'rotating_refresh.dart';
 import 'network_mode_control.dart';
 import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
-import 'mobile_source_labels.dart' show mobileSourceLabels;
+import 'subscription_labels.dart' show subscriptionLabels;
 import 'subscription_review_dialog.dart';
 
 enum _ProviderAction { review, link, routing, delete }
@@ -276,6 +276,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
         (p) => p.subscriptionId == null,
       );
       final current = _visibleProvider(hasStandalone);
+      final names = subscriptionLabels(client.subscriptions);
       final numbers = duplicateProfileNumbers(client.profiles);
       final visible = client.profiles
           .where((p) => p.subscriptionId == current?.id)
@@ -334,7 +335,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                         children: [
                           for (final sub in client.subscriptions)
                             _providerPill(
-                              sub.title,
+                              names[sub.id]!,
                               current?.id == sub.id,
                               () => _showProvider(sub.id),
                             ),
@@ -372,7 +373,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                                   const SizedBox(width: 8),
                                   Flexible(
                                     child: Text(
-                                      current?.title ?? 'Мои серверы',
+                                      names[current?.id] ?? 'Мои серверы',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
@@ -1029,7 +1030,7 @@ class _ArenaConnectionState extends State<ArenaConnection> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              mobileSourceLabels(client.subscriptions)[subscription.id] ?? 'Подписка',
+              subscriptionLabels(client.subscriptions)[subscription.id] ?? 'Подписка',
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
             ),
             if (summary.isNotEmpty) ...[

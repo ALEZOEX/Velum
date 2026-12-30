@@ -8,6 +8,7 @@ import 'arena_icons.dart';
 import 'arena_style.dart';
 import 'profile_numbers.dart';
 import 'profile_title.dart';
+import 'subscription_labels.dart';
 import 'rotating_refresh.dart';
 import 'server_transport.dart';
 
@@ -511,10 +512,10 @@ class _ArenaServersState extends State<ArenaServers> {
         });
       }
       final groups = <(String, String, List<(int, Profile)>)>[
-        for (final sub in client.subscriptions)
+        for (final (sub, label) in labeledSubscriptions(client.subscriptions))
           (
             sub.id,
-            sub.title,
+            label,
             list.where((e) => e.$2.subscriptionId == sub.id).toList(),
           ),
         if (client.profiles.any((p) => p.subscriptionId == null))

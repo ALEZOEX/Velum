@@ -99,7 +99,7 @@ class MobileRecentServers {
       child: ListenableBuilder(
         listenable: client,
         builder: (context, _) {
-          final names = mobileSourceLabels(client.subscriptions);
+          final names = subscriptionLabels(client.subscriptions);
           final numbers = duplicateProfileNumbers(client.profiles);
           final choices = previous.toList();
           return ListView(

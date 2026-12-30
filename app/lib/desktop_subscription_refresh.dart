@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import 'client.dart';
+import 'subscription_labels.dart';
 
 /// Only individual, user-initiated refreshes offer a TCP check.
 Future<void> refreshDesktopSubscription(
@@ -181,7 +182,8 @@ class _RefreshDialogState extends State<_RefreshDialog> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            widget.source.title,
+            subscriptionLabels(client.subscriptions)[widget.source.id] ??
+                'Подписка',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),

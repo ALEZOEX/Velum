@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'client.dart';
-import 'mobile_source_labels.dart';
+import 'subscription_labels.dart';
 
 bool canDeleteDesktopSource(VelumClient client, Subscription source) =>
     client.subscriptions.contains(source) &&
@@ -29,7 +29,7 @@ Future<void> deleteDesktopSource(
     return;
   }
   final id = source.id;
-  String? label() => mobileSourceLabels(client.subscriptions)[id];
+  String? label() => subscriptionLabels(client.subscriptions)[id];
   int count() => client.profiles.where((p) => p.subscriptionId == id).length;
   final name = label();
   final size = count();

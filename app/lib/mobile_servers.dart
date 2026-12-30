@@ -759,7 +759,7 @@ class _MobileServersState extends State<MobileServers>
               autoRequest == null &&
               !probes.running &&
               canMeasure(source);
-    final title = mobileSourceTitle(source);
+    final title = safeSubscriptionTitle(source);
     final name = client.subscriptions.length == 1
         ? title
         : '№${client.subscriptions.indexOf(source) + 1} $title';
@@ -1088,7 +1088,7 @@ class _MobileServersState extends State<MobileServers>
     final active = filter != _anyConnection;
     final filtered = needle.isNotEmpty || favorites || source != null || active;
     final numbers = duplicateProfileNumbers(client.profiles);
-    final names = mobileSourceLabels(client.subscriptions);
+    final names = subscriptionLabels(client.subscriptions);
     final counts = _sourceStats(client).counts;
     final profiles = _orderedProfiles(source?.id);
     if (needle.isNotEmpty) {
@@ -1791,7 +1791,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
 
   Future<void> _options(BuildContext context, Subscription sub) async {
     final form = GlobalKey<FormState>();
-    var name = mobileSourceTitle(sub);
+    var name = safeSubscriptionTitle(sub);
     var minutes = '${sub.intervalMinutes}';
     final initialAgent = sensitiveSubscriptionText(sub.userAgent)
         ? ''
@@ -1832,7 +1832,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
               return;
             }
             final interval = int.parse(minutes.trim());
-            if (name.trim() == mobileSourceTitle(sub) &&
+            if (name.trim() == safeSubscriptionTitle(sub) &&
                 interval == sub.intervalMinutes &&
                 agent == initialAgent) {
               Navigator.pop(context);
@@ -1845,7 +1845,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
             try {
               await client.configureSubscription(
                 sub.id,
-                title: name.trim() == mobileSourceTitle(sub)
+                title: name.trim() == safeSubscriptionTitle(sub)
                     ? null
                     : name.trim(),
                 intervalMinutes: interval == sub.intervalMinutes
@@ -1979,7 +1979,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
     );
     if (!context.mounted || !confirmed) return;
     if (!client.subscriptions.contains(sub) ||
-        mobileSourceLabels(client.subscriptions)[sub.id] != label ||
+        subscriptionLabels(client.subscriptions)[sub.id] != label ||
         client.autoConnectRemovalNotice(sub.id) != notice) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -2017,7 +2017,7 @@ class _MobileSubscriptionsState extends State<MobileSubscriptions>
     final colors = Theme.of(context).colorScheme;
     final all = client.subscriptions;
     final query = _search.text.trim().toLowerCase();
-    final names = mobileSourceLabels(all);
+    final names = subscriptionLabels(all);
     final rows = all
         .where(
           (s) => id != null
