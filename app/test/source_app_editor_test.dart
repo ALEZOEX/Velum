@@ -71,15 +71,19 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 final _tile = find.text('Приложения для этой подписки');
 final _save = find.widgetWithText(FilledButton, 'Сохранить');
 
-Future<_Client> _open(WidgetTester tester) async {
+Future<_Client> _open(
+  WidgetTester tester, {
+  Subscription source = _source,
+}) async {
   final client = _Client();
+  client.subscriptions[0] = source;
   addTearDown(client.dispose);
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
         body: DesktopSourceApps(
           client: client,
-          source: _source,
+          source: source,
           chooseFile: ({required bool windows}) async => r'C:\Apps\Client.exe',
         ),
       ),
@@ -90,6 +94,36 @@ Future<_Client> _open(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'a shadowed exception is visible before consent and clears on removal',
+    (tester) async {
+      final client = await _open(
+        tester,
+        source: _source.copyWith(
+          replaceApproval: true,
+          approvedRouting: const RouteProfile('Game', 'rules', [
+            {'type': 'protocol', 'value': 'tcp', 'action': 'proxy'},
+            {'type': 'protocol', 'value': 'udp', 'action': 'block'},
+          ]),
+        ),
+      );
+      await _tap(tester, find.text('Напрямую'));
+      final warning = find.textContaining('Исключение не изменит маршрут');
+      expect(warning, findsNothing);
+      await _tap(tester, find.text('Выбрать файл'));
+      expect(warning, findsOneWidget);
+      final consent = find.byType(Checkbox);
+      expect(
+        tester.getBottomLeft(warning).dy,
+        lessThan(tester.getTopLeft(consent).dy),
+      );
+      expect(tester.widget<FilledButton>(_save).onPressed, isNull);
+      await _tap(tester, find.byTooltip('Убрать из списка'));
+      expect(warning, findsNothing);
+      expect(client.writes, isEmpty);
+    },
+  );
+
   testWidgets('UDP reuse warning is accessible in both local modes', (
     tester,
   ) async {

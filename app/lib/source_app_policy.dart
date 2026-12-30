@@ -76,6 +76,10 @@ RouteRule _processRule(String process, String action) => {
   'action': action,
 };
 
+// Keep the preview and the effective rules on the same side of all blocks.
+int directAppInsertion(List<RouteRule> rules) =>
+    rules.lastIndexWhere((rule) => rule['action'] == 'block') + 1;
+
 RouteProfile effectiveSourceRouting(
   RouteProfile approved,
   SourceAppPolicy apps,
@@ -85,9 +89,7 @@ RouteProfile effectiveSourceRouting(
     case SourceAppMode.provider:
       return approved;
     case SourceAppMode.direct:
-      final insertion =
-          approved.rules.lastIndexWhere((rule) => rule['action'] == 'block') +
-          1;
+      final insertion = directAppInsertion(approved.rules);
       rules.addAll(approved.rules.take(insertion));
       rules.addAll(
         apps.processes.map((process) => _processRule(process, 'direct')),

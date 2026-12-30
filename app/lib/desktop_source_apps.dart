@@ -26,7 +26,12 @@ String sourceTrafficNotice(Subscription source) {
           ? 'По правилам подписки часть трафика может идти напрямую и раскрыть ваш IP.'
           : 'В одобренных правилах подписки нет прямого выхода.',
     SourceAppMode.direct => [
-      '«Напрямую» · выбрано приложений — $count. Их трафик идёт в обход VPN, если раньше не сработало правило подписки.',
+      '«Напрямую» · выбрано приложений — $count.',
+      directAppNotice(
+        source.approvedRouting?.rules ?? const [],
+        apps.processes,
+        compact: true,
+      ),
       if (providerDirect) 'В подписке есть и другие прямые правила.',
       'Прямой выход может раскрыть ваш IP, в том числе через локальный прокси Velum.',
     ].join(' '),
@@ -117,21 +122,37 @@ class DesktopSourceApps extends StatelessWidget {
   }
 }
 
-String directAppNotice(List<RouteRule> rules, List<String> processes) {
-  final last = rules.lastIndexWhere((rule) => rule['action'] == 'block');
-  if (last < 0) {
-    return 'Выбранные приложения будут выходить напрямую. Их правило сработает первым.';
+String directAppNotice(
+  List<RouteRule> rules,
+  List<String> processes, {
+  bool compact = false,
+}) {
+  final insertion = directAppInsertion(rules);
+  if (insertion == 0) {
+    return 'Правило прямого выхода сработает первым, если система определит процесс.';
   }
 
+  // Match exact paths and basenames in one pass. A connection-specific
+  // selector (domain, port, sniffed protocol, etc.) cannot cover an app.
   final selected = processes.toSet();
+  final total = selected.length;
+  final byName = <String, List<String>>{};
+  for (final path in selected) {
+    final name = path.substring(path.lastIndexOf('/') + 1);
+    (byName[name] ??= []).add(path);
+  }
   final overlaps = <String>[];
   final transports = <String>{};
-  for (var i = 0; i <= last && selected.isNotEmpty; i++) {
+  for (var i = 0; i < insertion && selected.isNotEmpty; i++) {
     final rule = rules[i];
     final value = rule['value']!;
     if (rule['type'] == 'process') {
       final before = selected.length;
-      selected.removeWhere((path) => path == value || path.endsWith('/$value'));
+      if (value.startsWith('/')) {
+        selected.remove(value);
+      } else {
+        selected.removeAll(byName.remove(value) ?? const []);
+      }
       if (before == selected.length) {
         continue;
       }
@@ -140,12 +161,29 @@ String directAppNotice(List<RouteRule> rules, List<String> processes) {
         !transports.add(value)) {
       continue;
     }
-    final target = rule['type'] == 'process' ? 'процесс' : value.toUpperCase();
-    overlaps.add('№ ${i + 1} ($target) — ${routeActions[rule['action']]}');
-    if (overlaps.length == 3) break;
+    if (!compact && overlaps.length < 3) {
+      final target = rule['type'] == 'process'
+          ? 'процесс'
+          : value.toUpperCase();
+      overlaps.add('№ ${i + 1} ($target) — ${routeActions[rule['action']]}');
+    }
+    if (transports.length == 2) {
+      selected.clear();
+      break;
+    }
   }
+  final covered = total - selected.length;
   return [
-    'Прямой выход для приложений стоит после последней блокировки (№ ${last + 1}). Маршрут определяет первое совпадение.',
+    if (transports.length == 2)
+      'Исключение не изменит маршрут TCP и UDP. Раньше сработают правила подписки.'
+    else if (covered > 0 && selected.isEmpty)
+      'Исключение не изменит маршрут. Для выбранных приложений раньше сработают правила процессов из подписки.'
+    else if (covered > 0)
+      'Исключение не изменит маршрут для $covered из $total приложений. Раньше сработают правила процессов из подписки.'
+    else if (compact)
+      'Для прямого выхода система должна определить процесс. Более ранние правила подписки имеют приоритет.',
+    if (!compact)
+      'Прямой выход для приложений стоит после последней блокировки (№ $insertion). Маршрут определяет первое совпадение.',
     if (overlaps.isNotEmpty)
       'Сначала проверьте правила ${overlaps.join(', ')}.',
   ].join(' ');
@@ -303,7 +341,7 @@ class _EditorState extends State<_Editor> {
                         ),
                     ],
                   ),
-                  Text(description),
+                  if (mode != SourceAppMode.direct) Text(description),
                   if (client.tunProcessUpdateNotice case final notice?)
                     Text(notice)
                   else if (!client.supportsProcessRouteGuard)
@@ -361,6 +399,8 @@ class _EditorState extends State<_Editor> {
                       icon: const Icon(Icons.add),
                       label: const Text('Выбрать файл'),
                     ),
+                    if (mode == SourceAppMode.direct)
+                      Semantics(liveRegion: true, child: Text(description)),
                     CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       controlAffinity: ListTileControlAffinity.leading,
