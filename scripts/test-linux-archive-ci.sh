@@ -20,9 +20,9 @@ archive=velum-linux-x64.tar.gz
 (cd dist && sha256sum "$archive" | cmp - "$archive.sha256")
 if [[ $mode == desktop-ui ]]; then
     # Each pass owns its descendants, display, config, network and mounts.
-    # Keep the no-TUN passes. Manual selection, Auto and alias refresh each use a tunnel
+    # Only the last four passes open a tunnel
     # to another private netns. No device is opened until isolation is proven.
-    for scenario in local subscription original traffic auto alias; do
+    for scenario in local subscription original jump traffic auto alias renamed; do
         timeout --kill-after=10s 240s unshare --user --map-root-user --mount --net --pid \
             --fork --mount-proc --kill-child=KILL env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOST_NET="$(readlink /proc/self/ns/net)" HOST_MNT="$(readlink /proc/self/ns/mnt)" \
@@ -32,7 +32,7 @@ test "$$" = 1
 test "$HOST_NET" != "$(readlink /proc/self/ns/net)"
 test "$HOST_MNT" != "$(readlink /proc/self/ns/mnt)"
 mount --make-rprivate /
-if test "$2" = traffic || test "$2" = auto || test "$2" = alias; then
+if test "$2" = traffic || test "$2" = auto || test "$2" = alias || test "$2" = renamed; then
     test -c /dev/net/tun
     test "$(ip -o link | wc -l)" = 1
 else
@@ -51,9 +51,11 @@ case "$2" in
     local) set -- ;;
     subscription) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" ;;
     original) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-original-json ;;
+    jump) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-jump ;;
     traffic) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-traffic ;;
     auto) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-traffic --subscription-auto ;;
     alias) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-traffic --subscription-alias-refresh ;;
+    renamed) set -- --subscription-catalog "$PWD/.velum-geo-source/geo" --subscription-traffic --subscription-renamed-refresh ;;
     *) exit 2 ;;
 esac
 exec /usr/bin/python3 -IB scripts/test-linux-desktop-ui.py --bundle /tmp/bundle --diagnostic "$@"
