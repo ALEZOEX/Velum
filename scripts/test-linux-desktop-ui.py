@@ -842,14 +842,46 @@ def subscription(desktop, GLib, binary, diagnostic, catalog, *, traffic=False, o
                 require(lab['idle'](), 'selecting an idle server connected the VPN')
             if alias_refresh:
                 require(matches(config, url, approved=True), 'unexpected state before refresh')
-                previous, = json.loads(config.read_bytes())['subscriptions']
+                baseline = json.loads(config.read_bytes())
+                previous, = baseline['subscriptions']
+                require(type(baseline['selected']) is int and baseline['selected'] == 1,
+                        'expected South002 before port refresh')
+
+                # Only the initial compact response carries usage metadata.
+                # A successful full refresh replaces the entire usage snapshot.
+                matches = partial(matches, inline_metadata=False)
+
+                def refresh_provider(reply, *, closed=None):
+                    # AutomaticProvider expects format=xray for a single pending step.
+                    require(not geo.provider.steps and not geo.provider.unexpected, 'premature refresh')
+                    geo.provider.steps.append(reply)
+                    press('Обновить подписку', timeout=35, closed=closed)
+                    see('Подписка обновлена', timeout=35)
+                    require(not geo.provider.steps and not geo.provider.unexpected, 'wrong refresh request')
+                    refreshed, = json.loads(config.read_bytes())['subscriptions']
+                    require(refreshed['intervalMinutes'] == 720 and refreshed['autoUpdate'] is False,
+                            'subscription update preferences changed during refresh')
+                    require(all(refreshed.get(k) is None for k in ('upload', 'download', 'total', 'expires')),
+                            'stale usage from the initial compact reply')
+
+                rotated, response = fixture['port_response'](links, live_feed[1])
+                closed = None
+                for expected, reply, index in ((rotated, response, 3), (links, live_feed[1], 1)):
+                    refresh_provider(reply, closed=closed)
+                    saved = json.loads(config.read_bytes())
+                    current, = saved['subscriptions']
+                    require(current['id'] == previous['id'] and not current.get('error'),
+                            'subscription replaced or failed during port refresh')
+                    require(type(saved['selected']) is int and saved['selected'] == index,
+                            'lost South002 selection during port refresh')
+                    require(matches(config, url, approved=True, links=expected),
+                            'wrong port, SNI, Auto membership or routing after port refresh')
+                    require(lab['inventory'](True) and lab['idle'](), 'unexpected Geo or VPN state after port refresh')
+                    press('Отмена')
+                    closed = 'Подписка обновлена'
+                print('Verified South002 selection across ports 443, 8443 and 443, rows 2, 4 and 2', flush=True)
                 updated, reply = fixture['alias_response'](links, live_feed[1])
-                # AutomaticProvider expects format=xray for a single pending step.
-                require(not geo.provider.steps and not geo.provider.unexpected, 'premature refresh')
-                geo.provider.steps.append(reply)
-                press('Обновить подписку')
-                see('Подписка обновлена', timeout=35)
-                require(not geo.provider.steps and not geo.provider.unexpected, 'wrong refresh request')
+                refresh_provider(reply, closed=closed)
                 matches = partial(matches, links=updated, alias_refresh=True)
                 selected, count = 2, len(updated)
                 saved = json.loads(config.read_bytes())

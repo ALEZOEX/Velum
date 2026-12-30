@@ -23,6 +23,23 @@ PROBE = Path(lab.UI['PROBE'])
 
 
 class TrafficTest(unittest.TestCase):
+    def test_port_refresh_moves_selection_and_changes_only_its_port_in_both_forms(self):
+        links, (_, full) = lab.live_feed(BASE, PUBLIC, alias_refresh=True)
+        rotated, reply = lab.port_response(links, full)
+        expected = links.copy()
+        expected[1], expected[3] = expected[3], expected[1].replace(':443?', ':8443?')
+        self.assertEqual(rotated, expected)
+        self.assertEqual(urlsplit(rotated[3]).port, 8443)
+        self.assertEqual(dict(parse_qsl(urlsplit(rotated[3]).query))['sni'], 'front2.invalid')
+        auto, *rows = json.loads(reply[1])
+        self.assertEqual(rows[3]['remarks'], 'South002')
+        for outbound in (rows[3]['outbounds'][0], auto['outbounds'][1]):
+            endpoint, = outbound['settings']['vnext']
+            self.assertEqual(endpoint['port'], 8443)
+            endpoint['port'] = 443
+        rows[1], rows[3] = rows[3], rows[1]
+        self.assertEqual([auto, *rows], json.loads(full[1]))
+
     def test_ephemeral_identity_is_consistent_across_compact_json_and_auto(self):
         compact, full = FEED
         self.assertEqual(base64.b64decode(compact[1]).decode().splitlines()[1], LINK)

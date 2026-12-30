@@ -114,6 +114,21 @@ def live_feed(lab, public, *, auto_probe=False, alias_refresh=False):
                    (200, json.dumps([auto, *rows], indent=2, ensure_ascii=False).encode(), None))
 
 
+def port_response(links, full):
+    # Move the chosen row as well, so keeping a stale index cannot pass.
+    auto, *rows = json.loads(full[1])
+    updated = links.copy()
+    for outbound in (rows[1]['outbounds'][0], auto['outbounds'][1]):
+        endpoint, = outbound['settings']['vnext']
+        require(endpoint['port'] == 443, 'unexpected original port')
+        endpoint['port'] = 8443
+    updated[1] = updated[1].replace(':443?', ':8443?')
+    require(updated[1] != links[1], 'unchanged selected link')
+    rows[1], rows[3] = rows[3], rows[1]
+    updated[1], updated[3] = updated[3], updated[1]
+    return updated, (200, json.dumps([auto, *rows], ensure_ascii=False).encode(), None)
+
+
 def alias_response(links, full):
     # Both names now share the explicit spelling. Keep just one Auto member.
     auto, *rows = json.loads(full[1])
