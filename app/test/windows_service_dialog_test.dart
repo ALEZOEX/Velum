@@ -43,6 +43,69 @@ Future<void> _open(WidgetTester tester, _WindowsClient client) async {
 }
 
 void main() {
+  testWidgets(
+    'Reopening the dialog can recheck an installed service without UAC',
+    (tester) async {
+      final status = Completer<Map<String, dynamic>>();
+      var checks = 0;
+      final client = _WindowsClient((path, _) async {
+        expect(path, 'status');
+        if (++checks == 1) throw const FileSystemException('denied');
+        return status.future;
+      });
+      await _open(tester, client);
+      await tester.tap(find.text('Установить службу'));
+      client.installation.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Проверить доступ'), findsOneWidget);
+      expect(find.text('Проверить службу'), findsNothing);
+      await tester.tap(find.text('Закрыть'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Как включить VPN для всей системы'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Проверить службу'));
+      await tester.tap(find.text('Установить службу'));
+      await tester.pump();
+      expect(find.text('Проверяем доступ к службе…'), findsOneWidget);
+      expect(checks, 2);
+      expect(client.launches, 1);
+      status.complete(_ready);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Служба Velum запущена и доступна.'), findsOneWidget);
+      expect(client.launches, 1);
+      expect(client.tunAllowed, isTrue);
+      expect(client.running, isFalse);
+    },
+  );
+
+  testWidgets('A failed check before setup keeps installation available', (
+    tester,
+  ) async {
+    var checks = 0;
+    final client = _WindowsClient((path, _) async {
+      expect(path, 'status');
+      if (++checks == 1) return {..._ready, 'serviceMode': 'console'};
+      return _ready;
+    });
+    await _open(tester, client);
+    await tester.tap(find.text('Проверить службу'));
+    await tester.pumpAndSettle();
+    expect(client.launches, 0);
+    expect(find.textContaining('Установка завершена'), findsNothing);
+    expect(
+      find.textContaining('Не удалось подтвердить доступ'),
+      findsOneWidget,
+    );
+    expect(find.text('Проверить службу'), findsOneWidget);
+    await tester.tap(find.text('Установить службу'));
+    client.installation.complete();
+    await tester.pumpAndSettle();
+    expect(client.launches, 1);
+    expect(checks, 2);
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
   testWidgets('Only one UAC prompt can run and cancellation remains visible', (
     tester,
   ) async {

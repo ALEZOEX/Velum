@@ -399,6 +399,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
   LinuxServiceState? _linuxState;
   LinuxInstallMode? _installMode;
   bool _verifyWindowsOnly = false;
+  bool _checkingExistingWindowsService = false;
   bool _loading = false;
   String? _error;
   String? _copyFeedback;
@@ -487,10 +488,27 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
     }
   }
 
+  Future<void> _checkExistingWindowsService() async {
+    _checkingExistingWindowsService = true;
+    try {
+      await client.verifyWindowsService();
+    } on WindowsServiceUnavailable {
+      // No installer ran. Keep the installation action available.
+      throw const FormatException(
+        'Не удалось подтвердить доступ к службе Velum с поддержкой TUN. '
+        'Проверьте, запущена ли служба и есть ли у вас доступ к ней. '
+        'Если службы ещё нет, нажмите «Установить службу».',
+      );
+    } finally {
+      _checkingExistingWindowsService = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     if (client.usesWindowsService) {
+      const ready = 'Служба Velum запущена и доступна.';
       return PopScope(
         canPop: !_loading,
         child: AlertDialog(
@@ -502,7 +520,7 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
             children: [
               if (_loading)
                 Text(
-                  _verifyWindowsOnly
+                  _verifyWindowsOnly || _checkingExistingWindowsService
                       ? 'Проверяем доступ к службе…'
                       : 'Подтвердите установку в UAC. Ждём запуска службы…',
                 )
@@ -513,8 +531,9 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
                   'Для системного туннеля нужна служба Velum. '
                   'Подтвердите установку в UAC под текущей учётной записью. '
                   'Само приложение работает без прав администратора.\n\n'
-                  'Если служба уже установлена, проверьте, запущена ли она '
-                  'с поддержкой TUN. Перед обновлением удалите старую службу '
+                  'Если служба уже установлена, нажмите «Проверить службу». '
+                  'Для проверки не нужны права администратора. '
+                  'Перед обновлением удалите старую службу '
                   'по инструкции README-WINDOWS.txt.',
                 ),
             ],
@@ -527,12 +546,19 @@ class _ServiceManagementDialogState extends State<_ServiceManagementDialog> {
                         _verifyWindowsOnly
                             ? client.verifyWindowsService
                             : client.installWindowsService,
-                        'Служба Velum запущена и доступна.',
+                        ready,
                       ),
               child: Text(
                 _verifyWindowsOnly ? 'Проверить доступ' : 'Установить службу',
               ),
             ),
+            if (!_verifyWindowsOnly)
+              TextButton(
+                onPressed: _loading
+                    ? null
+                    : () => _runAction(_checkExistingWindowsService, ready),
+                child: const Text('Проверить службу'),
+              ),
             TextButton(
               onPressed: _loading ? null : () => Navigator.pop(context),
               child: const Text('Закрыть'),
