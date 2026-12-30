@@ -1698,6 +1698,13 @@ def active_profile_switches(folder, api, vision, xhttp, baseline, daemon, switch
     return metrics or None
 
 
+def reality_profiles(public, server='198.18.0.2'):
+    base = f'vless://00000000-0000-4000-8000-000000000001@{server}'
+    vision = f'{base}:8444?security=reality&type=tcp&sni=localhost&pbk={public}&sid=abcd&flow=xtls-rprx-vision'
+    xhttp = f'{base}:8445?security=reality&type=xhttp&sni=localhost&pbk={public}&sid=abcd&path=%2Fxhttp-test&mode=auto&fp=chrome'
+    return vision, xhttp
+
+
 def check_reality_sni(folder, api, vision, xhttp, baseline):
     sni_log = folder / 'sni.log'
     origin_log = folder / 'origin.log'
@@ -1821,8 +1828,7 @@ def isolated(switch_cycles=0, geo_dir=None, sni_only=False, soak_cycles=0, game_
                 return payload
             wait_for(lambda: api('status'), daemon)
             assert api('status')['serviceMode'] == 'console'
-            vless = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8444?security=reality&type=tcp&sni=localhost&pbk={public}&sid=abcd&flow=xtls-rprx-vision'
-            xhttp = f'vless://00000000-0000-4000-8000-000000000001@198.18.0.2:8445?security=reality&type=xhttp&sni=localhost&pbk={public}&sid=abcd&path=%2Fxhttp-test&mode=auto&fp=chrome'
+            vless, xhttp = reality_profiles(public)
             if sni_only:
                 return check_reality_sni(folder, api, vless, xhttp + '&host=http-only.invalid', baseline)
             if import_geo_api:

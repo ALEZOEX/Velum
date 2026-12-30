@@ -88,14 +88,28 @@ def blocked_paths(established):
                 expect_drop(lambda target=(addr, port): sock.connect(target))
 
 
-def check_dns():
-    query = b'VG' + struct.pack('!HHHHH', 0x100, 1, 0, 0, 0)
-    query += b'\x05guard\x05velum\x04test\0' + struct.pack('!HH', 1, 1)
+def check_dns(qtype=1):
+    query = secrets.token_bytes(2) + struct.pack('!HHHHH', 0x100, 1, 0, 0, 0)
+    query += b'\x05guard\x05velum\x04test\0' + struct.pack('!HH', qtype, 1)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(5)
         sock.sendto(query, ('192.0.2.53', 53))
         answer = sock.recv(4096)
-    assert answer[:2] == b'VG' and socket.inet_aton(ORIGIN) in answer
+    expected = socket.inet_aton(ORIGIN) if qtype == 1 else socket.inet_pton(socket.AF_INET6, ORIGIN6)
+    assert answer[:2] == query[:2] and expected in answer and answer[3] & 15 == 0
+
+
+def managed_payloads(label):
+    for family, address in [(socket.AF_INET, ORIGIN), (socket.AF_INET6, ORIGIN6)]:
+        assert network.http_proof(address, label)['peer'] == address
+        nonce = b'guard:' + secrets.token_bytes(16)
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(5)
+            sock.connect((address, 8080))
+            sock.send(nonce)
+            assert sock.recv(256) == nonce + address.encode('ascii')
+    check_dns(1)
+    check_dns(28)
 
 
 def check_receipt():
@@ -623,7 +637,32 @@ def installed_guard_root(folder, bindir):
     return root
 
 
-def check_managed_guard(start_daemon, api, established, baseline):
+def check_managed_reality(api, public, baseline, foreign):
+    vision, xhttp = network.reality_profiles(public, 'vpn.invalid')
+    for uri, port, engine in [(vision, 8444, 'sing-box'), (xhttp, 8445, 'sing-box+xray')]:
+        request = {'uri': uri, 'settings': {'mode': 'tun', 'interface': 'lab0'}}
+        plan = api('guard/plan', request)
+        # A SOCKS bridge address, UDP exception or proxy port cannot authorise the transport.
+        assert (plan['endpoint'], plan['protocol'], plan['port'], plan['interface']) == (ENDPOINT, 'tcp', port, 'lab0')
+        system_guard('enable', '--confirm-network-lock', '--interface', 'lab0', '--endpoint', ENDPOINT,
+                     '--protocol', 'tcp', '--port', str(port), '--profile', plan['profile'])
+        assert api('guard/verify') == {'state': 'pinned', 'filter': 'match'}
+        result = api('connect', request)
+        assert result['state'] == 'running' and result['engine'] == engine
+        assert api('guard/verify') == {'state': 'selected', 'filter': 'match'}
+        managed_payloads('managed-' + str(port))
+        check_forced_uplink()
+        assert api('disconnect', {})['state'] == 'disconnected'
+        wait_for(lambda: network.routing_snapshot() == baseline)
+        state = api('guard')
+        assert state['managed'] and state['state'] == 'stale'
+        check_forced_uplink()
+        assert system_guard('disable', '--confirm-unlock', '--generation', state['generation']) == {'state': 'disabled'}
+        assert table('foreign_lab') == foreign
+        print(f'PASS managed Reality {port}: {engine} remote TCP pin, HTTP/UDP v4/v6, A/AAAA, physical lock and unlock', flush=True)
+
+
+def check_managed_guard(start_daemon, api, established, baseline, public):
     require_lab()
     require_owner('mnt')
     network.require_isolation(is_peer=False)
@@ -633,6 +672,7 @@ def check_managed_guard(start_daemon, api, established, baseline):
     daemon = start_daemon(installed=True)
     try:
         wait_for(lambda: api('status'), daemon)
+        check_managed_reality(api, public, baseline, foreign)
         plan = api('guard/plan', {'uri': request['uri'], 'settings': {'mode': 'tun', 'interface': 'lab0'}})
         profile = plan['profile']
         assert len(profile) == 64 and bytes.fromhex(profile).hex() == profile
@@ -680,9 +720,7 @@ def check_managed_guard(start_daemon, api, established, baseline):
             assert previous != generation
             assert api('guard') == {'state': 'selected', 'managed': True, 'generation': generation}
             assert api('guard/verify') == {'state': 'selected', 'filter': 'match'}
-            assert network.http_proof(ORIGIN, phase)['peer'] == ORIGIN
-            assert network.http_proof(ORIGIN6, phase)['peer'] == ORIGIN6
-            check_dns()
+            managed_payloads(phase)
             check_forced_uplink()
             if phase == 'connected':
                 # Same exception in nft, different credentials. A transport
@@ -732,7 +770,7 @@ def check_managed_guard(start_daemon, api, established, baseline):
     print('PASS managed guard: pinned domain, failed bind, profile mismatch, HTTP4/6 and DNS, reconnect, core SIGKILL recovery, daemon SIGKILL and disable', flush=True)
 
 
-def check_system_guard(start_daemon, api, established, baseline):
+def check_system_guard(start_daemon, api, established, baseline, public):
     require_lab()
     require_owner('mnt')
     receipt_file()  # Confirm the fixture's private tmpfs before writing the test copy.
@@ -746,7 +784,7 @@ def check_system_guard(start_daemon, api, established, baseline):
     ctl('status', reject=True)
     SYSTEM_SCRIPT.chmod(0o600)
     assert ctl('status') == {'state': 'disabled'}
-    check_managed_guard(start_daemon, api, established, baseline)
+    check_managed_guard(start_daemon, api, established, baseline, public)
     run('nft', 'add', 'table', 'inet', SYSTEM_TABLE)
     foreign = table(SYSTEM_TABLE)
     for action in (enable, ['disable'], ['recover']):
@@ -955,7 +993,7 @@ def check_system_guard(start_daemon, api, established, baseline):
     print('PASS administrator CLI: TCP exception, UDP denied, atomic endpoint swap and disable', flush=True)
 
 
-def check_guard(folder, bindir):
+def check_guard(folder, bindir, public):
     baseline = network.routing_snapshot()
     assert network.http_proof(ORIGIN, 'before')['peer'] == '198.18.0.1'
     assert network.http_proof(ORIGIN6, 'before')['peer'] == 'fd00:18::1'
@@ -1024,7 +1062,8 @@ def check_guard(folder, bindir):
             prefix = ['chroot', str(installed_guard_root(folder, bindir))] if installed else []
             with (folder / 'daemon.log').open('a') as log:
                 return subprocess.Popen([*prefix, str(bindir / 'velumd'), '--tun', '--interface', 'lab0',
-                                           '--core', str(network.CORE), '--token-file', str(token_file)],
+                                           '--core', str(network.CORE), '--xray', str(network.XRAY),
+                                           '--token-file', str(token_file)],
                                           stdout=log, stderr=log, env=env)
 
         guard('disable', receipt)
@@ -1099,7 +1138,7 @@ def check_guard(folder, bindir):
             revoked.settimeout(.2)
             expect_drop(lambda: revoked.connect((ORIGIN, 8080)))
         guard('disable', resumed)
-        check_system_guard(start_daemon, api, established, baseline)
+        check_system_guard(start_daemon, api, established, baseline, public)
         assert table('foreign_lab') == foreign
         new = guard(*ENABLE)
         guard('disable', selected, reject=True)
@@ -1137,6 +1176,7 @@ def isolated(bindir):
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         keys = run(str(network.CORE), 'generate', 'reality-keypair').splitlines()
         private = next(line.split(':', 1)[1].strip() for line in keys if line.startswith('PrivateKey:'))
+        public = next(line.split(':', 1)[1].strip() for line in keys if line.startswith('PublicKey:'))
         (folder / 'reality-private').write_text(private)
         peer = subprocess.Popen(['unshare', '--net', sys.executable, '-B', str(Path(__file__).resolve()),
                                  '--bin-dir', str(bindir), '--peer', tmp])
@@ -1179,7 +1219,7 @@ def isolated(bindir):
                 alternate = subprocess.Popen(['nsenter', '-t', str(peer.pid), '-n', '--',
                                               str(network.CORE), 'run', '-c', str(config)], stdout=log, stderr=log)
             try:
-                check_guard(folder, bindir)
+                check_guard(folder, bindir, public)
                 assert alternate.poll() is None
             finally:
                 network.stop(alternate)
