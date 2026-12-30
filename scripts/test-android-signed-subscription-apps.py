@@ -140,7 +140,7 @@ def approve(name, *, home_routes=False):
 
 
 def check_summary(mode):
-    row = reveal(APPS)
+    row = reveal(APPS, full_row=True)
     summary = {INHERIT: 'Обход · общий выбор приложений Android',
                DIRECT: 'Напрямую · вне VPN 1', ONLY: 'Выбранные · через VPN 1'}[mode]
     require(summary in SUB['label_lines'](row), 'Unexpected saved subscription mode')
