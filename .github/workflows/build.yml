@@ -302,12 +302,12 @@ jobs:
     name: ZIP runtime / ${{ matrix.case }}
     needs: desktop
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: windows-latest
+    runs-on: ${{ matrix.case == 'scm' && 'windows-2025' || 'windows-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        case: [proxy, wintun, xhttp, wireguard, vision]
+        case: [proxy, wintun, xhttp, wireguard, vision, scm]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -326,11 +326,19 @@ jobs:
           name: desktop-windows
           path: ${{ runner.temp }}/velum-package
       - name: Verify the ZIP and run the guarded Windows fixture
-        if: matrix.case != 'vision'
+        if: matrix.case != 'vision' && matrix.case != 'scm'
         run: python -I scripts/tests/windows_runtime.py --disposable-ci --from-package ${{ matrix.case }}
       - name: Verify the ZIP with a local Vision peer, UDP and DNS
         if: matrix.case == 'vision'
         run: python -IB scripts/tests/windows_vision.py --disposable-ci --from-package
+      - name: Check packaged service isolation and cleanup offline
+        if: matrix.case == 'scm'
+        run: python -IB scripts/tests/windows_service_package_test.py
+      - name: Install, remove and reinstall the real ZIP as a disconnected service
+        if: matrix.case == 'scm'
+        env:
+          VELUM_SCM_VM: disposable-hosted
+        run: python -IB scripts/tests/windows_service_package.py --disposable-ci --from-package
       - uses: actions/upload-artifact@v4
         if: always()
         with:
