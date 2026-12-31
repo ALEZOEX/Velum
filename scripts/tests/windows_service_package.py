@@ -1,5 +1,7 @@
 """Install only the Build job's verified Windows ZIP on an empty hosted VM."""
 import argparse
+from contextlib import ExitStack
+import ctypes
 import hashlib
 import http.client
 import json
@@ -31,6 +33,11 @@ def scm_state():
     # or a 200 on an occupied loopback port cannot identify the installed API.
     return runtime.powershell(r"""
         $service = Get-CimInstance Win32_Service -Filter "Name='Velum'"
+        $owners = @()
+        if ($service.ProcessId -gt 0) {
+            $owners = @(Get-CimInstance Win32_Service -Filter "ProcessId=$($service.ProcessId)" |
+                        ForEach-Object { $_.Name })
+        }
         $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\Velum'
         $event = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\Velum'
         $images = @(Get-CimInstance Win32_Process -Filter "Name='velumd.exe' OR Name='sing-box.exe' OR Name='xray.exe' OR Name='velum.exe'")
@@ -42,6 +49,7 @@ def scm_state():
           running = ($service.State -eq 'Running' -and $service.StartName -eq 'LocalSystem' -and
                      $service.StartMode -eq 'Auto' -and (Get-ItemPropertyValue -LiteralPath $key -Name Type) -eq 16 -and
                      (Get-ItemPropertyValue -LiteralPath $key -Name DelayedAutoStart) -eq 1)
+          owners = $owners
           command = $service.PathName
           process = [int]$service.ProcessId
           images = @($images | ForEach-Object { @{ pid = [int]$_.ProcessId; path = $_.ExecutablePath } })
@@ -81,10 +89,14 @@ def check_host():
 def check_images(directory, hashes):
     inspect(directory, True)
     require({p.name for p in directory.iterdir()} == set(IMAGES), 'Unexpected image directory')
+    identities = []
     for name in IMAGES:
         path = directory / name
-        inspect(path)
-        require(digest(path) == hashes[name], 'Service executable mismatch')
+        info = inspect(path)
+        require(info.st_ino and digest(path) == hashes[name] and os.path.samestat(info, inspect(path)),
+                'Service executable mismatch')
+        identities.append((info.st_dev, info.st_ino))
+    return identities
 
 
 def check_service(root, state):
@@ -93,7 +105,8 @@ def check_service(root, state):
                                       '--token-file', root / 'token', '--xray', xray])
     pid = state['process']
     require(all(state[key] is True for key in ('registered', 'key', 'event', 'running'))
-            and state['command'] == command and type(pid) is int and pid > 0
+            and state['owners'] == ['Velum'] and state['command'] == command
+            and type(pid) is int and 0 < pid <= 0xffffffff
             and state['images'] == [{'pid': pid, 'path': str(daemon)}]
             and state['listeners'] == [f'{runtime.LOOPBACK}|{pid}'],
             'Unexpected service registration, images or listener owner')
@@ -133,7 +146,7 @@ def retained(root, installed):
     return (info.st_dev, info.st_ino, file.st_dev, file.st_ino, file.st_mtime_ns, acl, value[:-1].decode('ascii'))
 
 
-def check_idle(token, state):
+def check_idle(token, state, observer):
     for headers in ({}, {'Authorization': 'Bearer ' + secrets.token_hex(32)}):
         client = http.client.HTTPConnection(runtime.LOOPBACK, runtime.API_PORT, timeout=10)
         try:
@@ -141,12 +154,118 @@ def check_idle(token, state):
             require(client.getresponse().status == 401, 'Missing or wrong token was not rejected')
         finally:
             client.close()
-    require(scm_state() == state, 'Listener owner changed before API authentication')
+    require(scm_state() == state and ctypes.windll.kernel32.WaitForSingleObject(observer, 0) == 258,
+            'Listener owner changed before API authentication')
     status = runtime.api(token, 'status')
     require(status.get('serviceMode') == 'windows-service' and status.get('state') == 'disconnected'
             and status.get('engineState') == 'stopped' and status.get('connectionPending') is False
             and status.get('tunAllowed') is False and status.get('xrayAvailable') is True,
             'Expected the packaged service disconnected with Xray available and TUN disabled')
+
+
+def file_time():
+    # Windows FILETIME ticks since 1601, for comparison with GetProcessTimes.
+    return time.time_ns() // 100 + 116444736000000000
+
+
+def pin_process(processes, root, state, window, *, terminate=False):
+    check_service(root, state)
+    pid = state['process']
+    # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION. PROCESS_TERMINATE
+    # only for the second handle on the original verified process.
+    kernel = ctypes.windll.kernel32
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    process = ctypes.c_void_p(kernel.OpenProcess(0x101000 | int(terminate), False, pid))
+    require(process, 'Cannot open ZIP service process with requested access')
+    processes.callback(kernel.CloseHandle, process)
+    image = ctypes.create_unicode_buffer(32768)
+    size = ctypes.c_uint32(len(image))
+    times = [ctypes.c_uint64() for _ in range(4)]
+    require(kernel.GetProcessId(process) == pid
+            and kernel.QueryFullProcessImageNameW(process, 0, image, ctypes.byref(size))
+            and image.value == str(root / 'bin' / IMAGES[0])
+            and kernel.GetProcessTimes(process, *(ctypes.byref(t) for t in times))
+            and window[0] <= times[0].value <= window[1],
+            'Unexpected process instance or creation time')
+    require(kernel.WaitForSingleObject(process, 0) == 258, 'ZIP service instance no longer running')
+    return process
+
+
+def verify_restart(root, hashes, identities, original, initial, processes, observer, install_window):
+    # No target selection, process enumeration fallback, privilege adjustment,
+    # service control or start command. Only the first fresh ZIP installation.
+    check_service(root, initial)
+    kernel = ctypes.windll.kernel32
+    scm = ctypes.windll.advapi32
+    for func in (kernel.CreateFileW, scm.OpenSCManagerW, scm.OpenServiceW):
+        func.restype = ctypes.c_void_p
+
+    with ExitStack() as stack:
+        def keep(raw, close):
+            require(raw and raw != ctypes.c_void_p(-1).value, 'Cannot pin ZIP service fixture')
+            handle = ctypes.c_void_p(raw)
+            stack.callback(close, handle)
+            return handle
+
+        # SC_MANAGER_CONNECT and SERVICE_QUERY_STATUS. Holding this handle
+        # prevents deletion and re-registration under the same name.
+        manager = keep(scm.OpenSCManagerW(None, None, 1), scm.CloseServiceHandle)
+        service = keep(scm.OpenServiceW(manager, 'Velum', 4), scm.CloseServiceHandle)
+
+        def status():
+            # SERVICE_STATUS_PROCESS consists of nine DWORDs.
+            fields = (ctypes.c_uint32 * 9)()
+            needed = ctypes.c_uint32()
+            require(scm.QueryServiceStatusEx(service, 0, fields, ctypes.sizeof(fields),
+                                             ctypes.byref(needed)) and fields[0] == 16,
+                    'Expected a dedicated service process')
+            return fields[1], fields[7]  # current state, process ID
+
+        # Deny rename/deletion and file writes through both process lifetimes.
+        # OPEN_EXISTING, OPEN_REPARSE_POINT, BACKUP_SEMANTICS for directories.
+        for path in (root, root / 'bin', root / 'token', *(root / 'bin' / name for name in IMAGES)):
+            directory = path in (root, root / 'bin')
+            inspect(path, directory)
+            keep(kernel.CreateFileW(str(path), 0x80000000, 3 if directory else 1, None,
+                                    3, 0x02200000, None), kernel.CloseHandle)
+
+        def verify_fixture(state):
+            require(retained(root, True) == original, 'Service credential changed during check')
+            require(check_images(root / 'bin', hashes) == identities, 'Installed images replaced')
+            require(scm_state() == state, 'Changed ZIP service or listener')
+
+        verify_fixture(initial)
+        pid = initial['process']
+        # Reopen only this PID for termination. Both handles must name a
+        # live process with the same PID at the final SCM ownership check.
+        old = pin_process(stack, root, initial, install_window, terminate=True)
+        require(kernel.GetProcessId(observer) == pid and status() == (4, pid)
+                and kernel.WaitForSingleObject(observer, 0) == 258
+                and kernel.WaitForSingleObject(old, 0) == 258, 'Original service instance changed')
+        start = file_time()
+        require(kernel.TerminateProcess(old, 1) and kernel.WaitForSingleObject(old, 10000) == 0,
+                'Could not confirm unexpected exit of the ZIP service')
+        # The installed first recovery action has a five second delay.
+        deadline = time.monotonic() + 30
+        while True:
+            current, pid = status()
+            if current == 4 and pid != initial['process']:
+                break
+            require(current in (1, 2, 3, 4) and time.monotonic() < deadline,
+                    'SCM did not restart the ZIP service')
+            time.sleep(0.25)
+
+        recovered = scm_state()
+        require(recovered['process'] == pid, 'SCM restarted a different instance')
+        new = pin_process(processes, root, recovered, (start, file_time()))
+        verify_fixture(recovered)
+        require(status() == (4, pid) and kernel.WaitForSingleObject(new, 0) == 258,
+                'Recovered service changed before authentication')
+        check_idle(original[-1], recovered, new)
+        verify_fixture(recovered)
+        require(status() == (4, pid) and kernel.WaitForSingleObject(new, 0) == 258,
+                'Recovered service changed during authentication')
+        return recovered, new
 
 
 def installer(directory, hashes, action):
@@ -169,31 +288,44 @@ def exercise(root, directory, hashes, checks):
                 require(absent(scm_state()) and retained(root, False) == original,
                         'Unexpected service or changed recovery token before reinstall')
             removed = False
+            started = file_time()
             installer(directory, hashes, 'install')
+            install_window = (started, file_time())
             inspect(root, True)
-            check_images(root / 'bin', hashes)
+            identities = check_images(root / 'bin', hashes)
             state = scm_state()
-            check_service(root, state)
-            current = retained(root, True)
-            if original is None:
-                original = current
-            try:
-                require(original == current, 'Service identity or credential changed during reinstall')
-                check_idle(original[-1], state)
-                checks.append(f'{phase}: exact ZIP images, idle API with initial token and two HTTP 401 responses')
-            finally:
-                # Never stop an unknown or replaced service. The real uninstaller
-                # additionally pins the tree and rechecks SCM before deletion.
-                require(scm_state() == state and retained(root, True) == original, 'Service changed during check')
-                check_images(root / 'bin', hashes)
-                installer(directory, hashes, 'uninstall')
-                deadline = time.monotonic() + 30
-                while not absent(scm_state()):
-                    require(time.monotonic() < deadline, 'SCM, event source, process or listener survived removal')
-                    time.sleep(0.5)
-                require(retained(root, False) == original, 'Expected only the original protected token')
-                removed = True
-                checks.append(f'{phase}: verified uninstall with retained token')
+            with ExitStack() as processes:
+                observer = pin_process(processes, root, state, install_window)
+                current = retained(root, True)
+                if original is None:
+                    original = current
+                try:
+                    require(original == current, 'Service identity or credential changed during reinstall')
+                    check_idle(original[-1], state, observer)
+                    checks.append(f'{phase}: exact ZIP images, idle API with initial token and two HTTP 401 responses')
+                    if phase == 'install':
+                        # Any ambiguous recovery leaves the VM intact for disposal.
+                        initial, state = state, None
+                        state, observer = verify_restart(root, hashes, identities, original, initial,
+                                                         processes, observer, install_window)
+                        checks.append('SCM automatically restarted the ZIP service: new process, idle API '
+                                      'with initial token and two HTTP 401 responses')
+                finally:
+                    # Never stop an unknown or replaced service. The real uninstaller
+                    # additionally pins the tree and rechecks SCM before deletion.
+                    if state is not None:
+                        require(scm_state() == state and retained(root, True) == original, 'Service changed during check')
+                        require(check_images(root / 'bin', hashes) == identities, 'Installed images replaced')
+                        require(ctypes.windll.kernel32.WaitForSingleObject(observer, 0) == 258,
+                                'Refusing to uninstall a replaced service process')
+                        installer(directory, hashes, 'uninstall')
+                        deadline = time.monotonic() + 30
+                        while not absent(scm_state()):
+                            require(time.monotonic() < deadline, 'SCM, event source, process or listener survived removal')
+                            time.sleep(0.5)
+                        require(retained(root, False) == original, 'Expected only the original protected token')
+                        removed = True
+                        checks.append(f'{phase}: verified uninstall with retained token')
     finally:
         # Never delete an unconfirmed partial install. The disposable VM is
         # discarded on failure. No recursive cleanup or registry edits.
