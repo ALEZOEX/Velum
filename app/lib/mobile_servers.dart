@@ -180,12 +180,14 @@ class _MobileServersState extends State<MobileServers>
           ?.readState(context, identifier: key);
       if (saved case (
         query: String text,
+        searchOrigin: double offset,
         sort: String order,
         filter: _Connection connectionFilter,
         favorites: bool starred,
         subscriptionId: String? source,
       )) {
         search.text = query = text;
+        searchOrigin = offset;
         sort = order;
         filter = connectionFilter;
         favorites = starred;
@@ -261,6 +263,7 @@ class _MobileServersState extends State<MobileServers>
     if (tabKey case final key?) {
       PageStorage.maybeOf(context)?.writeState(context, (
         query: query,
+        searchOrigin: query.isEmpty ? 0.0 : searchOrigin,
         sort: sort,
         filter: filter,
         favorites: favorites,

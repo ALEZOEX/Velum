@@ -36,15 +36,15 @@ void main() {
       of: find.byType(MobileServers),
       matching: find.byType(CustomScrollView),
     );
-    final scroll = t.widget<CustomScrollView>(list).controller!;
-    scroll.jumpTo(4600);
+    ScrollController scroll() => t.widget<CustomScrollView>(list).controller!;
+    scroll().jumpTo(4600);
     await t.pumpAndSettle();
     final visible = find.byType(ListTile).hitTestable();
     final title = (t.widget<ListTile>(visible.first).title! as Text).data!;
     final field = find.byType(TextField);
     await t.enterText(field, 'node1');
     await t.pumpAndSettle();
-    expect(scroll.offset, 0);
+    expect(scroll().offset, 0);
     await t.enterText(field, 'node187.invalid');
     await t.pumpAndSettle();
     expect(find.text('Север 187'), findsOneWidget);
@@ -52,7 +52,20 @@ void main() {
     expect(t.getSize(clear).shortestSide, greaterThanOrEqualTo(48));
     await t.tap(clear);
     await t.pumpAndSettle();
-    expect(scroll.offset, 4600);
+    expect(scroll().offset, 4600);
+    expect(find.text(title).hitTestable(), findsOneWidget);
+
+    await t.enterText(field, 'node187.invalid');
+    await t.pumpAndSettle();
+    final tabs = find.byType(NavigationDestination);
+    await t.tap(tabs.first);
+    await t.pumpAndSettle();
+    await t.tap(tabs.at(1));
+    await t.pumpAndSettle();
+    expect(find.text('Север 187'), findsOneWidget);
+    await t.tap(clear);
+    await t.pumpAndSettle();
+    expect(scroll().offset, 4600);
     expect(find.text(title).hitTestable(), findsOneWidget);
   });
 }
