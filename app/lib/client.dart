@@ -98,7 +98,12 @@ const unknownGuard = (
   managed: false,
   generation: null,
 );
-typedef GuardResult = ({GuardReading reading, GuardFilter filter, bool confirmed});
+typedef GuardResult = ({
+  GuardReading reading,
+  GuardFilter filter,
+  bool confirmed,
+  GuardAuthorizationFailure? authorization,
+});
 
 enum LinuxServiceState {
   notInstalled,
@@ -4353,6 +4358,7 @@ class VelumClient extends ChangeNotifier {
     if (!valid() || await readGuard() != before || !valid()) throw stale;
     // Serialize the entire authorization prompt with service and tray actions.
     GuardReceipt? receipt;
+    GuardAuthorizationFailure? authorization;
     await _changeLinuxService(() async {
       try {
         receipt = await _linuxServiceController.changeGuard(
@@ -4361,6 +4367,8 @@ class VelumClient extends ChangeNotifier {
           generation: before.generation,
           current: () => valid(dispatch: true),
         );
+      } on GuardAuthorizationFailure catch (failure) {
+        authorization = failure;
       } catch (_) {
         // A failed helper may have committed. Always re-read before retrying.
       }
@@ -4377,7 +4385,17 @@ class VelumClient extends ChangeNotifier {
           GuardAction.recover =>
             after.state == GuardJournal.absent || filter == GuardFilter.match,
         };
-    return (reading: after, filter: filter, confirmed: confirmed);
+    // If the journal advanced during the prompt, the fresh reading takes
+    // precedence over any hint from the old authorization attempt.
+    final stable = session == diagnosticSession &&
+        before == after &&
+        (after.state == GuardJournal.absent || filter == GuardFilter.match);
+    return (
+      reading: after,
+      filter: filter,
+      confirmed: confirmed,
+      authorization: stable ? authorization : null,
+    );
   }
 
   // /verify reports only the journal state. A replacement can have the

@@ -40,8 +40,12 @@ void main() {
   Completer<void>? refresh;
   bool replaceDuringVerify = false;
   bool cleanupFails = false;
+  int? helperExit;
+  bool changedBeforeFailure = false;
 
   setUp(() async {
+    helperExit = null;
+    changedBeforeFailure = false;
     polkit = null;
     refresh = null;
     replaceDuringVerify = false;
@@ -98,6 +102,15 @@ void main() {
           }
           commands.add([exe, ...args]);
           if (polkit != null) await polkit!.future;
+          if (helperExit case final code?) {
+            if (changedBeforeFailure) reading = {...managed};
+            return ProcessResult(
+              1,
+              code,
+              'synthetic-secret',
+              'synthetic-secret',
+            );
+          }
           final enable = args[1] == 'enable';
           reading = enable ? {...managed} : {'state': 'absent'};
           return ProcessResult(
@@ -280,6 +293,75 @@ void main() {
       expect(requests, ['status', 'guard']);
     },
   );
+
+  testWidgets('dismissing Polkit while unlocking keeps the filter visible', (
+    tester,
+  ) async {
+    reading = {...managed};
+    helperExit = 126;
+    await open(tester);
+    await tap(tester, 'Отключить Kill Switch');
+    await tap(tester, 'Разрешить прямой доступ');
+    expect(
+      find.textContaining('Подтверждение в Polkit отменено'),
+      findsOneWidget,
+    );
+    expect(find.text('Отключить Kill Switch'), findsOneWidget);
+    expect(find.text('Kill Switch отключён.'), findsNothing);
+    expect(find.textContaining('synthetic-secret'), findsNothing);
+    expect(requests, contains('guard/verify'));
+    expect(commands, hasLength(1));
+  });
+
+  testWidgets(
+    'missing authorization points to the session agent without retry',
+    (tester) async {
+      helperExit = 127;
+      await open(tester);
+      await tap(tester, 'Включить Kill Switch');
+      await tap(tester, 'Заблокировать сеть');
+      expect(find.textContaining('агент авторизации Polkit'), findsOneWidget);
+      expect(find.text('Включить Kill Switch'), findsOneWidget);
+      expect(find.textContaining('synthetic-secret'), findsNothing);
+      expect(requests.last, 'guard');
+      expect(commands, hasLength(1));
+    },
+  );
+
+  testWidgets('a mismatched filter takes priority over an authorization hint', (
+    tester,
+  ) async {
+    reading = {...managed};
+    filter = 'mismatch';
+    helperExit = 127;
+    await open(tester);
+    await tap(tester, 'Отключить Kill Switch');
+    await tap(tester, 'Разрешить прямой доступ');
+    expect(find.textContaining('Изменение не подтверждено'), findsOneWidget);
+    expect(find.textContaining('агент авторизации Polkit'), findsNothing);
+    expect(find.text('Kill Switch отключён.'), findsNothing);
+    expect(requests, contains('guard/verify'));
+    expect(commands, hasLength(1));
+  });
+
+  testWidgets('a failed helper cannot override a newer verified policy', (
+    tester,
+  ) async {
+    helperExit = 126;
+    changedBeforeFailure = true;
+    await open(tester);
+    await tap(tester, 'Включить Kill Switch');
+    await tap(tester, 'Заблокировать сеть');
+    expect(find.textContaining('Изменение не подтверждено'), findsOneWidget);
+    expect(
+      find.textContaining('Подтверждение в Polkit отменено'),
+      findsNothing,
+    );
+    expect(find.text('Отключить Kill Switch'), findsOneWidget);
+    expect(requests, contains('guard/verify'));
+    expect(find.textContaining('synthetic-secret'), findsNothing);
+    expect(commands, hasLength(1));
+  });
 
   testWidgets('plan, cancel, lock, verify and explicitly unlock', (
     tester,
