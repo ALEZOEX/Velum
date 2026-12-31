@@ -7,10 +7,13 @@ void main() {
       expect(subscriptionIntervalLabel(minutes), '$minutes мин');
       expect(subscriptionIntervalLabel(minutes, compact: true), '$minutes мин');
     }
-    for (final minutes in [...subscriptionIntervalPresets, 10080]) {
-      final hours = minutes ~/ 60;
+    const expected = {60: 1, 120: 2, 360: 6, 720: 12, 1440: 24};
+    expect(subscriptionIntervalPresets, orderedEquals(expected.keys));
+    for (final entry in {...expected, 10080: 168}.entries) {
+      final minutes = entry.key;
+      final hours = entry.value;
       expect(subscriptionIntervalLabel(minutes), '$hours ч');
-      expect(subscriptionIntervalLabel(minutes, compact: true), '${hours}ч');
+      expect(subscriptionIntervalLabel(minutes, compact: true), '$hoursч');
     }
   });
 }
