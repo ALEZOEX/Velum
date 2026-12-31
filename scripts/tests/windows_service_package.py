@@ -1,4 +1,4 @@
-"""Install only the Build job's verified Windows ZIP on an empty hosted VM."""
+"""Upgrade a pinned service to the Build job's verified Windows ZIP on an empty hosted VM."""
 import argparse
 from contextlib import ExitStack
 import ctypes
@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ from windows_runtime import require
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 inspect = runpy.run_path(str(SCRIPTS / 'verify-windows-f12.py'))['inspect']
+PREVIOUS_COMMIT = Path(__file__).with_name('windows-upgrade-baseline.txt').read_text(encoding='ascii').rstrip('\n')
 IMAGES = ('velumd.exe', 'sing-box.exe', 'xray.exe')
 
 
@@ -99,10 +101,10 @@ def check_images(directory, hashes):
     return identities
 
 
-def check_service(root, state):
+def check_service(root, state, interface):
     daemon, core, xray = (root / 'bin' / name for name in IMAGES)
     command = subprocess.list2cmdline([daemon, '--service', 'run', '--core', core,
-                                      '--token-file', root / 'token', '--xray', xray])
+                                      '--token-file', root / 'token', '--xray', xray, '--interface', interface])
     pid = state['process']
     require(all(state[key] is True for key in ('registered', 'key', 'event', 'running'))
             and state['owners'] == ['Velum'] and state['command'] == command
@@ -168,11 +170,11 @@ def file_time():
     return time.time_ns() // 100 + 116444736000000000
 
 
-def pin_process(processes, root, state, window, *, terminate=False):
-    check_service(root, state)
+def pin_process(processes, root, state, window, interface, *, terminate=False):
+    check_service(root, state, interface)
     pid = state['process']
     # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION. PROCESS_TERMINATE
-    # only for the second handle on the original verified process.
+    # only for the second handle on the verified ZIP process.
     kernel = ctypes.windll.kernel32
     kernel.OpenProcess.restype = ctypes.c_void_p
     process = ctypes.c_void_p(kernel.OpenProcess(0x101000 | int(terminate), False, pid))
@@ -191,10 +193,10 @@ def pin_process(processes, root, state, window, *, terminate=False):
     return process
 
 
-def verify_restart(root, hashes, identities, original, initial, processes, observer, install_window):
+def verify_restart(root, hashes, identities, original, initial, processes, observer, install_window, interface):
     # No target selection, process enumeration fallback, privilege adjustment,
-    # service control or start command. Only the first fresh ZIP installation.
-    check_service(root, initial)
+    # service control or start command. Only the first install from the new ZIP.
+    check_service(root, initial, interface)
     kernel = ctypes.windll.kernel32
     scm = ctypes.windll.advapi32
     for func in (kernel.CreateFileW, scm.OpenSCManagerW, scm.OpenServiceW):
@@ -238,7 +240,7 @@ def verify_restart(root, hashes, identities, original, initial, processes, obser
         pid = initial['process']
         # Reopen only this PID for termination. Both handles must name a
         # live process with the same PID at the final SCM ownership check.
-        old = pin_process(stack, root, initial, install_window, terminate=True)
+        old = pin_process(stack, root, initial, install_window, interface, terminate=True)
         require(kernel.GetProcessId(observer) == pid and status() == (4, pid)
                 and kernel.WaitForSingleObject(observer, 0) == 258
                 and kernel.WaitForSingleObject(old, 0) == 258, 'Original service instance changed')
@@ -257,7 +259,7 @@ def verify_restart(root, hashes, identities, original, initial, processes, obser
 
         recovered = scm_state()
         require(recovered['process'] == pid, 'SCM restarted a different instance')
-        new = pin_process(processes, root, recovered, (start, file_time()))
+        new = pin_process(processes, root, recovered, (start, file_time()), interface)
         verify_fixture(recovered)
         require(status() == (4, pid) and kernel.WaitForSingleObject(new, 0) == 258,
                 'Recovered service changed before authentication')
@@ -268,20 +270,49 @@ def verify_restart(root, hashes, identities, original, initial, processes, obser
         return recovered, new
 
 
-def installer(directory, hashes, action):
+def previous_package(temp, directory, hashes):
+    # Only the daemon comes from the pinned checkout. Both installations
+    # use the same verified ZIP engines so the comparison isolates the daemon.
+    source = temp / 'velum-previous.exe'
+    inspect(source)
+    previous = digest(source)
+    require(re.fullmatch('[0-9a-f]{40}', PREVIOUS_COMMIT) and os.getenv('VELUM_PREVIOUS_COMMIT') == PREVIOUS_COMMIT
+            and previous == os.getenv('VELUM_PREVIOUS_SHA256') and previous != hashes[IMAGES[0]],
+            'Expected the distinct pinned previous service')
+    check_images(directory, hashes)
+    package = temp / 'velum-previous'
+    package.mkdir()
+    for name in IMAGES:
+        shutil.copyfile(source if name == IMAGES[0] else directory / name, package / name)
+    expected = hashes | {IMAGES[0]: previous}
+    check_images(package, expected)
+    return package, expected
+
+
+def installer(directory, hashes, action, interface=None, *, expect_refusal=False):
     check_images(directory, hashes)
     # The shipped PowerShell wrapper enables TUN. Use sibling discovery in
     # the packaged daemon instead. Never pass a credential on the command line.
-    subprocess.run([directory / IMAGES[0], '--service', action], cwd=directory,
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   check=True, timeout=60)
+    args = [directory / IMAGES[0], '--service', action]
+    if interface:
+        args.extend(['--interface', interface])
+    result = subprocess.run(args, cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE if expect_refusal else subprocess.DEVNULL,
+                            check=not expect_refusal, timeout=60)
+    if expect_refusal:
+        require(result.returncode == 1 and b'Velum service is already installed; no files were changed' in result.stderr,
+                'Expected explicit in-place installation refusal')
 
 
-def exercise(root, directory, hashes, checks):
+def exercise(root, package, hashes, checks, interface, previous):
     original = None
+    verified_previous = False
     removed = False
     try:
-        for phase in ('install', 'reinstall'):
+        stages = [('install', package, hashes), ('reinstall', package, hashes)]
+        if previous is not None:
+            stages.insert(0, ('previous', *previous))
+        for phase, directory, expected in stages:
             if original is None:
                 require(check_host() == root, 'Changed service data location')
             else:
@@ -289,25 +320,36 @@ def exercise(root, directory, hashes, checks):
                         'Unexpected service or changed recovery token before reinstall')
             removed = False
             started = file_time()
-            installer(directory, hashes, 'install')
+            installer(directory, expected, 'install', interface)
             install_window = (started, file_time())
             inspect(root, True)
-            identities = check_images(root / 'bin', hashes)
+            identities = check_images(root / 'bin', expected)
             state = scm_state()
             with ExitStack() as processes:
-                observer = pin_process(processes, root, state, install_window)
+                observer = pin_process(processes, root, state, install_window, interface)
                 current = retained(root, True)
                 if original is None:
                     original = current
                 try:
                     require(original == current, 'Service identity or credential changed during reinstall')
                     check_idle(original[-1], state, observer)
-                    checks.append(f'{phase}: exact ZIP images, idle API with initial token and two HTTP 401 responses')
+                    if phase == 'previous':
+                        # Omit --interface deliberately. Refusal must leave the running
+                        # instance and its explicit setting intact before removal.
+                        initial, state = state, None
+                        installer(package, hashes, 'install', expect_refusal=True)
+                        require(scm_state() == initial and retained(root, True) == original
+                                and check_images(root / 'bin', expected) == identities,
+                                'In-place attempt changed the previous service')
+                        check_idle(original[-1], initial, observer)
+                        state = initial
+                    else:
+                        checks.append(f'{phase}: exact ZIP images, idle API with initial token and two HTTP 401 responses')
                     if phase == 'install':
                         # Any ambiguous recovery leaves the VM intact for disposal.
                         initial, state = state, None
                         state, observer = verify_restart(root, hashes, identities, original, initial,
-                                                         processes, observer, install_window)
+                                                         processes, observer, install_window, interface)
                         checks.append('SCM automatically restarted the ZIP service: new process, idle API '
                                       'with initial token and two HTTP 401 responses')
                 finally:
@@ -315,17 +357,23 @@ def exercise(root, directory, hashes, checks):
                     # additionally pins the tree and rechecks SCM before deletion.
                     if state is not None:
                         require(scm_state() == state and retained(root, True) == original, 'Service changed during check')
-                        require(check_images(root / 'bin', hashes) == identities, 'Installed images replaced')
+                        require(check_images(root / 'bin', expected) == identities, 'Installed images replaced')
                         require(ctypes.windll.kernel32.WaitForSingleObject(observer, 0) == 258,
                                 'Refusing to uninstall a replaced service process')
-                        installer(directory, hashes, 'uninstall')
+                        installer(directory, expected, 'uninstall')
+                        if phase == 'previous':
+                            require(ctypes.windll.kernel32.WaitForSingleObject(observer, 10000) == 0,
+                                    'Previous service process survived uninstall')
                         deadline = time.monotonic() + 30
                         while not absent(scm_state()):
                             require(time.monotonic() < deadline, 'SCM, event source, process or listener survived removal')
                             time.sleep(0.5)
                         require(retained(root, False) == original, 'Expected only the original protected token')
                         removed = True
-                        checks.append(f'{phase}: verified uninstall with retained token')
+                        if phase == 'previous':
+                            verified_previous = True
+                        else:
+                            checks.append(f'{phase}: verified uninstall with retained token')
     finally:
         # Never delete an unconfirmed partial install. The disposable VM is
         # discarded on failure. No recursive cleanup or registry edits.
@@ -333,6 +381,7 @@ def exercise(root, directory, hashes, checks):
             require(absent(scm_state()) and retained(root, False) == original, 'Refusing fixture cleanup')
             (root / 'token').unlink()
             root.rmdir()
+    return verified_previous
 
 
 def run():
@@ -344,14 +393,25 @@ def run():
         evidence['archive_sha256'] = runtime.stage_packaged_engines(temp, include_xray=True)
         hashes = {name: digest(directory / name) for name in IMAGES}
         evidence['sha256'] = hashes
+        previous = previous_package(temp, directory, hashes)
+        evidence['previous_commit'] = PREVIOUS_COMMIT
+        evidence['previous_daemon_sha256'] = previous[1][IMAGES[0]]
+        interface = runtime.powershell("""
+            [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+                Where-Object { $_.NetworkInterfaceType -eq [Net.NetworkInformation.NetworkInterfaceType]::Loopback } |
+                Select-Object -First 1 -ExpandProperty Name | ConvertTo-Json
+        """)
+        require(isinstance(interface, str) and interface.strip(), 'Missing loopback interface')
         before = runtime.snapshot()
         runtime.check_baseline(before)
         try:
-            exercise(root, directory, hashes, evidence['checks'])
+            require(exercise(root, directory, hashes, evidence['checks'], interface, previous),
+                    'Previous service checks did not complete')
             require(check_host() == root, 'Incomplete service cleanup')
         finally:
             runtime.wait_for_baseline(before)
         evidence['checks'].append('service tree absent, final routes, DNS and test adapter match baseline')
+        evidence['upgrade_verified'] = True
         evidence['passed'] = True
     finally:
         with (temp / 'velum-runtime-scm.json').open('x', encoding='utf-8') as output:

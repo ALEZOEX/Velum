@@ -297,7 +297,7 @@ jobs:
         run: bash scripts/test-linux-archive-ci.sh "${{ matrix.case }}"
 
   # The native Windows build and the cross-build are not byte-identical.
-  # Probe the exact release archive on a new VM per case, without rebuilding.
+  # Probe the exact release archive on a new VM per case. Only the SCM baseline is built here.
   windows-package-runtime:
     name: ZIP runtime / ${{ matrix.case }}
     needs: desktop
@@ -334,7 +334,40 @@ jobs:
       - name: Check packaged service isolation and cleanup offline
         if: matrix.case == 'scm'
         run: python -IB scripts/tests/windows_service_package_test.py
-      - name: Install, remove and reinstall the real ZIP as a disconnected service
+      - name: Read the pinned service revision
+        if: matrix.case == 'scm'
+        id: previous
+        shell: pwsh
+        run: |
+          $revision = (Get-Content -Raw -LiteralPath 'scripts/tests/windows-upgrade-baseline.txt').TrimEnd("`r", "`n")
+          if ($revision -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid previous service revision' }
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+        if: matrix.case == 'scm'
+        with:
+          ref: ${{ steps.previous.outputs.revision }}
+          path: previous-service
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        if: matrix.case == 'scm'
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: previous-service/daemon/go.sum
+      - name: Build only the pinned previous Windows service
+        if: matrix.case == 'scm'
+        working-directory: previous-service/daemon
+        env:
+          CGO_ENABLED: '0'
+        shell: pwsh
+        run: |
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -cne '${{ steps.previous.outputs.revision }}') { throw 'Unexpected previous service revision' }
+          $exe = Join-Path $env:RUNNER_TEMP 'velum-previous.exe'
+          go build -mod=readonly -trimpath -ldflags '-s -w' -o $exe .
+          if ($LASTEXITCODE -ne 0) { throw 'Previous service compilation failed' }
+          "VELUM_PREVIOUS_COMMIT=$revision" >> $env:GITHUB_ENV
+          "VELUM_PREVIOUS_SHA256=$((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_ENV
+      - name: Verify upgrade from the pinned service and reinstall the real ZIP while disconnected
         if: matrix.case == 'scm'
         env:
           VELUM_SCM_VM: disposable-hosted
