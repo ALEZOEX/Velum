@@ -932,7 +932,9 @@ class _ArenaServersState extends State<ArenaServers> {
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
-                  '${sub.intervalMinutes ~/ 60}ч',
+                  sub.autoUpdate
+                      ? subscriptionIntervalLabel(sub.intervalMinutes, compact: true)
+                      : 'Вручную',
                   style: TextStyle(
                     fontSize: 10,
                     color: colors.onSurfaceVariant,

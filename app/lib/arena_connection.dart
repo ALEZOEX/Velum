@@ -18,7 +18,7 @@ import 'rotating_refresh.dart';
 import 'network_mode_control.dart';
 import 'mobile_subscription_link.dart';
 import 'mobile_subscription_routing.dart';
-import 'subscription_labels.dart' show subscriptionLabels;
+import 'subscription_labels.dart';
 import 'subscription_review_dialog.dart';
 
 enum _ProviderAction { review, link, routing, delete }
@@ -422,7 +422,9 @@ class _ArenaConnectionState extends State<ArenaConnection> {
                                 borderRadius: BorderRadius.circular(30),
                               ),
                               child: label(
-                                '${current.intervalMinutes ~/ 60}ч',
+                                current.autoUpdate
+                                    ? subscriptionIntervalLabel(current.intervalMinutes, compact: true)
+                                    : 'Вручную',
                                 size: 11,
                                 color: muted,
                               ),
@@ -1019,6 +1021,14 @@ class _ArenaConnectionState extends State<ArenaConnection> {
   }
 
   Future<void> _providerSettings(Subscription subscription) async {
+    final owner = client;
+    bool editable() =>
+        mounted &&
+        client == owner &&
+        !owner.busy &&
+        !owner.updatingSubscriptions.contains(subscription.id) &&
+        owner.subscriptions.contains(subscription);
+
     final summary = desktopSubscriptionSummary(subscription, client.profiles);
     final action = await showModalBottomSheet<_ProviderAction>(
       context: context,
@@ -1043,32 +1053,49 @@ class _ArenaConnectionState extends State<ArenaConnection> {
               title: const Text('Пинг'),
               trailing: const Text('TCP'),
             ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Интервал обновления'),
-              trailing: DropdownButton<int>(
-                value: subscription.intervalMinutes,
-                items: {subscription.intervalMinutes, 60, 120, 360, 720, 1440}
-                    .toList()
-                    .map(
-                      (value) => DropdownMenuItem(
+            ListenableBuilder(
+              listenable: client,
+              builder: (context, _) {
+                return Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  children: [
+                    Text(
+                      subscription.autoUpdate
+                          ? 'Интервал обновления'
+                          : 'Интервал автообновления (выключено)',
+                    ),
+                    DropdownButton<int>(
+                      value: subscription.intervalMinutes,
+                      items: {
+                        subscription.intervalMinutes,
+                        ...subscriptionIntervalPresets,
+                      }.map((value) => DropdownMenuItem(
                         value: value,
-                        child: Text('${value ~/ 60}ч'),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (value) {
-                  if (value != null) {
-                    Navigator.pop(context);
-                    perform(
-                      () => client.configureSubscription(
-                        subscription.id,
-                        intervalMinutes: value,
-                      ),
-                    );
-                  }
-                },
-              ),
+                        child: Text(subscriptionIntervalLabel(value)),
+                      )).toList(),
+                      onChanged: editable()
+                          ? (value) {
+                              if (value == null ||
+                                  value == subscription.intervalMinutes ||
+                                  !context.mounted ||
+                                  !editable()) {
+                                return;
+                              }
+                              Navigator.pop(context);
+                              perform(
+                                () => client.configureSubscription(
+                                  subscription.id,
+                                  intervalMinutes: value,
+                                ),
+                              );
+                            }
+                          : null,
+                    ),
+                  ],
+                );
+              },
             ),
             if (Uri.tryParse(subscription.url)?.scheme == 'https')
               ListenableBuilder(

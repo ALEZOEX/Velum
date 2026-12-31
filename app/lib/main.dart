@@ -1473,7 +1473,7 @@ class _HomeState extends State<Home> {
             const SizedBox(height: 7),
             Text(
               s.autoUpdate
-                  ? 'Автообновление каждые ${s.intervalMinutes} мин'
+                  ? 'Автообновление каждые ${subscriptionIntervalLabel(s.intervalMinutes)}'
                   : 'Обновление вручную',
               style: TextStyle(
                 fontSize: 12,
@@ -1671,7 +1671,7 @@ class _HomeState extends State<Home> {
         ),
       ),
     );
-    if (result == true && mounted) {
+    if (result == true && mounted && client.subscriptions.contains(s)) {
       final minutes = int.parse(interval.trim());
       await action(
         () => client.configureSubscription(
