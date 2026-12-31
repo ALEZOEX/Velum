@@ -1,11 +1,13 @@
-"""Crash the signed VPN service twice without reopening the app.
+"""Recover a signed VPN after two crashes or one disposable AVD reboot.
 
 Run python3 -uIB scripts/test-android-signed-recovery.py --disposable
 --previous alpha5.apk --apk candidate.apk --preview 8 --policy normal
 in a fresh private English AOSP 34 x86_64 VelumLab as for signed-vpn.
 Keep 19080 free. Use a separate fresh guest for always-on and lockdown.
 Default is am crash. For SIGKILL add --sigkill --ndk "$NDK" with a trusted
-local NDK and a userdebug guest with su and pidfd support. Discard the AVD
+local NDK and a userdebug guest with su and pidfd support. For a separate
+local test of the official build use --reboot-only with always-on or
+lockdown. Never opens or unlocks the UI after the reboot. Discard the AVD
 on any exit. Does not verify continuous leak prevention, low memory eviction,
 or the initiator of an automatic restart.
 """
@@ -411,12 +413,60 @@ def exercise(server, policy, code, interval, *, fixture=None, hosted=False, ackn
         print(f'PASS {policy} {mode} {cycle}{detail} new service PID and VPN, fresh IPv4+IPv6 HTTP', flush=True)
 
 
+def reboot(server, policy, code):
+    """Keep the loopback peer alive, require a new boot and fresh payloads."""
+    def local_guest():
+        PREP['local_avd'](Path(os.environ['TMPDIR']))
+        usb = Path('/dev/bus/usb')
+        require(not usb.exists() or not any(usb.iterdir()), 'Hide USB devices in the lab')
+        identity = guest(policy, code)
+        LAB['emulator']()
+        require(shell('id -u').strip() == b'2000' and shell('am get-current-user').strip() == b'0'
+                and shell('getprop ro.build.version.sdk').strip() == b'34',
+                'Expected Android shell on API 34 with user 0')
+        require(shell(f'pm list packages -U --uid {identity[1]} --user 0').splitlines() ==
+                [f'package:app.velum uid:{identity[1]}'.encode()], 'Expected a private Velum UID')
+        return identity
+
+    pattern = rb'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+    original, uid = local_guest()
+    require(re.fullmatch(pattern, original), 'Missing initial boot ID')
+    pid, _ = traffic(server, uid)
+    require(local_guest() == (original, uid) and owner(uid) == pid, 'Guest changed before reboot')
+    LAB['adb']('reboot')
+
+    def restarted():
+        try:
+            current = shell(BOOT, timeout=5).strip()
+            return (current != original and re.fullmatch(pattern, current)
+                    and shell('getprop sys.boot_completed', timeout=5).strip() == b'1')
+        except (LAB['Failure'], subprocess.TimeoutExpired):
+            return False  # adbd is unavailable during the guest restart.
+
+    LOCK['wait_until'](restarted, 180, 'Missing completed reboot with a distinct ID')
+    current, installed = local_guest()
+    require(current != original and re.fullmatch(pattern, current) and uid == installed,
+            'Unexpected boot or package change')
+    LOCK['wait_restart'](None)
+    LOCK['wait_until'](LOCK['ready_networks'], 60, 'Missing VPN on Wi-Fi with emulated mobile')
+    # PIDs and network IDs may legitimately be reused across two kernel boots.
+    # A new boot ID, stable service ownership and new nonces prove recovery.
+    traffic(server, uid)
+    require(local_guest() == (current, uid), 'Guest changed during reboot probes')
+    print(f'PASS {policy} reboot new boot ID, same UID, fresh IPv4+IPv6 HTTP before GUI', flush=True)
+
+
 def run(args):
     require(args.disposable and 0 <= args.interval <= 300, 'Requires --disposable and interval 0..300')
     require(args.sigkill == bool(args.ndk), 'Supply --sigkill and --ndk together')
     require(not (args.sigkill and args.acknowledge_crash_dialog), 'Close app requires am crash')
     require(not args.probe_reopen or args.acknowledge_crash_dialog, 'Reopen requires Close app mode')
     hosted = getattr(args, 'hosted', False)
+    reboot_only = getattr(args, 'reboot_only', False)
+    require(not reboot_only or (not hosted and args.official and not args.sigkill
+                                and not args.acknowledge_crash_dialog
+                                and args.policy in ('always-on', 'lockdown')),
+            'Reboot requires a local official Always-on or Lockdown test without crash flags')
     require(not hosted or (args.official and args.sigkill), '--hosted requires --official and --sigkill')
     PREP['guard'](disposable_local=not hosted)
     apk, code = SIGNED['candidate'](args)
@@ -429,6 +479,9 @@ def run(args):
         try:
             UPGRADE['install'](apk, code, replace=False)
             configure(args.policy)
+            if reboot_only:
+                print(f'OBSERVED signed versionCode={code} policy={args.policy} reboot', flush=True)
+                return reboot(server, args.policy, code)
             print(f'OBSERVED signed versionCode={code} policy={args.policy} interval={args.interval}s',
                   flush=True)
             exercise(server, args.policy, code, args.interval, fixture=fixture, hosted=hosted,
@@ -449,6 +502,8 @@ def recovery_parser():
                         help='Diagnose manual reconnect after a failed Close app restart, still exiting nonzero')
     parser.add_argument('--ndk', type=Path, help='Trusted local NDK root for --sigkill')
     parser.add_argument('--policy', choices=POLICIES, required=True)
+    parser.add_argument('--reboot-only', action='store_true',
+                        help='Reboot only a private local AVD with an official Always-on or Lockdown APK')
     parser.add_argument('--interval', type=int, default=65, help='Seconds after first recovery (0..300)')
     return parser
 
