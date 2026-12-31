@@ -59,7 +59,7 @@ FD = b'json:"file_descriptor,omitempty"'
 
 class PreviewLinksTest(unittest.TestCase):
     def test_android_quick_start_links_follow_the_published_beta(self):
-        url = 'https://github.com/ALEZOEX/Velum/releases/tag/v0.1.0-beta.1'
+        url = 'https://github.com/ALEZOEX/Velum/releases/tag/v0.1.0-beta.2'
         for path in ('README.md', 'docs/android.md'):
             with self.subTest(path=path):
                 text = (ROOT / path).read_text(encoding='utf-8')
@@ -67,7 +67,7 @@ class PreviewLinksTest(unittest.TestCase):
         for path in ('docs/README.md', 'docs/roadmap.md', 'docs/help/android-field-ru.md'):
             with self.subTest(path=path):
                 text = (ROOT / path).read_text(encoding='utf-8')
-                self.assertIn('android.md#установка-beta1)', text)
+                self.assertIn('android.md#установка-beta2)', text)
 
     def test_linux_quick_start_links_follow_the_published_preview(self):
         script = (ROOT / 'scripts/build-linux-preview.sh').read_text(encoding='utf-8')

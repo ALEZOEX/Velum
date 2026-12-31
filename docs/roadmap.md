@@ -6,7 +6,7 @@
 |---|---|---|
 | M0 · инвентаризация | Ветки, зависимости, границы ответственности и [матрица](feature-matrix.md) | Уточнить неизвестные варианты протоколов по версиям эталонных клиентов |
 | M1 · интеграция | F15 `15a6bd2`, gVisor `8a9bb49` и GUI `5684d6a` объединены поверх F11 | Проверки и распаковка обоих архивов на одной ревизии |
-| M2 · Linux | Linux netns с реальным трафиком, F2, F10 и firewall. Debian KVM с NetworkManager, DHCP, resolved, перезагрузкой, [Kill Switch через Polkit и агент MATE](verification.md#linux-preview5-на-arch-и-debian) | Проверить другие графические агенты, реальный Wi-Fi, сон, сосуществование с другим VPN. Под фильтром нельзя самовольно менять разрешённый интерфейс |
+| M2 · Linux | Linux netns с реальным трафиком, F2, F10 и firewall. Debian KVM с NetworkManager, DHCP, resolved, перезагрузкой, [Kill Switch через Polkit и агент MATE](verification.md#linux-preview6) | Проверить другие графические агенты, реальный Wi-Fi, сон, сосуществование с другим VPN. Под фильтром нельзя самовольно менять разрешённый интерфейс |
 | M3 · Windows | SCM с инертным ядром, F13, Wintun, IPv4/IPv6, UDP и перехват DNS после перезапуска на Windows Server 2025 | Windows 11, UAC своего и другого администратора, обновление службы, сон, смена сети, восстановление BFE и проверка с Epic Games Launcher |
 | M4 · Android | Android 14 x86_64 в эмуляторе, разрешение, IPv4/IPv6, DNS, смена профиля, Wi-Fi/HSPA с XHTTP Reality, DNS A/AAAA через SOCKS5 и XHTTP, Hysteria2 с тестовым CA, Lockdown, reboot, отзыв VPN | ARM64 на телефоне, сеть оператора, SIGKILL с Always-on и без него, динамический DNS на других транспортах и Hysteria2 с публичным сертификатом |
 | M5 · возможности клиентов | [Редактор, профили, правила, GeoIP/GeoSite](routing.md), группы открытых соединений, подписки на маршруты, готовые режимы и ограниченный обмен с Happ и INCY | Проверить лаунчеры, Android и Windows на реальных сетях. Испытать выбор приложений на телефоне. Проверить камеру на телефонах, проверить статистику на длинном интервале и диагностику новых форматов подписки. Проверить [WireGuard](wireguard.md) на Windows и отдельно оценить AmneziaWG. Проверить [Kill Switch Linux](linux-guard.md) с другими агентами Polkit и на реальном Wi-Fi. |
@@ -16,13 +16,13 @@
 
 ## Бета-тестирование Android и Linux
 
-[Android beta.1](android.md#установка-beta1) и [Linux preview.5](linux.md#где-скачать)
-доступны для тестирования. В Android preview.12 откройте «Настройки» →
+[Android beta.2](android.md#установка-beta2) и [Linux preview.6](linux.md#где-скачать)
+доступны для тестирования. В Android beta.1 или preview.12 откройте «Настройки» →
 «Обновление Velum» → «Проверить обновления». С более ранних версий
 установите подписанный APK поверх приложения вручную.
-В Linux preview.5 доступен [Kill Switch](linux-guard.md). Проверены все пять
+В Linux preview.6 доступен [Kill Switch](linux-guard.md). Проверены все пять
 опубликованных архивов и файл `SHA256SUMS`. На Arch и Debian
-[проверили управление защитой](verification.md#linux-preview5-на-arch-и-debian).
+[проверили управление защитой](verification.md#linux-preview6).
 
 В изоляции на опубликованных сборках проверили выбор сервера, передачу
 данных в режимах приложений и сохранение профилей. Для Android дополнительно
