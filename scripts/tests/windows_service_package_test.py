@@ -11,6 +11,7 @@ from unittest.mock import call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import windows_service_package as scm
 
+INTERFACE = 'Loopback Pseudo-Interface 1'
 TOKEN = '9a' * 32
 IDLE = dict(state='disconnected', engineState='stopped', serviceMode='windows-service',
             connectionPending=False, tunAllowed=False, xrayAvailable=True)
@@ -31,7 +32,7 @@ class ServicePackageTest(unittest.TestCase):
         self.running = dict(registered=True, key=True, event=True, running=True, process=1234, owners=['Velum'],
                             command=scm.subprocess.list2cmdline([
                                 self.bin / 'velumd.exe', '--service', 'run', '--core', self.bin / 'sing-box.exe',
-                                '--token-file', self.token, '--xray', self.bin / 'xray.exe']),
+                                '--token-file', self.token, '--xray', self.bin / 'xray.exe', '--interface', INTERFACE]),
                             images=[dict(pid=1234, path=str(self.bin / 'velumd.exe'))], listeners=['127.0.0.1|1234'])
         self.ps = self.enterContext(patch.object(scm.runtime, 'powershell', return_value='acl'))
         self.launch = self.enterContext(patch.object(scm.subprocess, 'run', side_effect=self.install))
@@ -76,7 +77,7 @@ class ServicePackageTest(unittest.TestCase):
 
     def install(self, command, **options):
         self.assertEqual(command[:2], [self.source / 'velumd.exe', '--service'])
-        self.assertEqual(len(command), 3)
+        self.assertEqual(command[3:], ['--interface', INTERFACE] if command[2] == 'install' else [])
         self.assertTrue(options['check'])
         if command[2] == 'install':
             if self.root.exists():
@@ -96,7 +97,7 @@ class ServicePackageTest(unittest.TestCase):
         with patch.object(scm, 'check_host', return_value=self.root), \
                 patch.object(scm, 'scm_state', side_effect=lambda: self.running if self.bin.exists() else EMPTY):
             self.checks = []
-            scm.exercise(self.root, self.source, self.hashes, self.checks)
+            scm.exercise(self.root, self.source, self.hashes, self.checks, INTERFACE, previous=None)
 
     def test_only_hosted_scm_case_reaches_vm_guard(self):
         with patch.object(scm.runtime, 'check_vm', side_effect=RuntimeError('host')) as gate:
@@ -113,7 +114,7 @@ class ServicePackageTest(unittest.TestCase):
     def test_reinstall_reuses_credential_and_removes_only_created_objects(self):
         self.exercise()
         self.assertFalse(self.root.exists())
-        self.assertEqual([c.args[0][-1] for c in self.launch.call_args_list], ['install', 'uninstall'] * 2)
+        self.assertEqual([c.args[0][2] for c in self.launch.call_args_list], ['install', 'uninstall'] * 2)
         self.assertEqual(self.api.call_args_list, [call(TOKEN, 'status')] * 3)
         self.assertEqual(self.client.request.call_count, 6)
         self.kernel.TerminateProcess.assert_called_once()
@@ -136,7 +137,7 @@ class ServicePackageTest(unittest.TestCase):
                        dict(listeners=['0.0.0.0|1234']), dict(listeners=['127.0.0.1|999']),
                        dict(listeners=['127.0.0.1|1234'] * 2)):
             with self.subTest(change=change), self.assertRaises(RuntimeError):
-                scm.check_service(self.root, self.running | change)
+                scm.check_service(self.root, self.running | change, INTERFACE)
         self.running['listeners'] = ['127.0.0.1|999']
         with self.assertRaises(RuntimeError):
             self.exercise()
@@ -350,20 +351,159 @@ class ServicePackageTest(unittest.TestCase):
             self.exercise()
         self.assertEqual(self.launch.call_count, 1)
 
-    def test_failure_report_never_includes_credential_or_acl(self):
-        with patch.dict(os.environ, RUNNER_TEMP=str(self.temp), GITHUB_SHA='revision'), \
-                patch.object(scm, 'check_host', return_value=self.root), \
-                patch.object(scm, 'scm_state', side_effect=lambda: self.running if self.bin.exists() else EMPTY), \
-                patch.object(scm.runtime, 'stage_packaged_engines', return_value='archive') as stage, \
-                patch.object(scm.runtime, 'snapshot'), patch.object(scm.runtime, 'check_baseline'), \
-                patch.object(scm.runtime, 'wait_for_baseline', side_effect=RuntimeError('baseline')), \
-                self.assertRaisesRegex(RuntimeError, 'baseline'):
-            scm.run()
-        stage.assert_called_once_with(self.temp, include_xray=True)
+    def prepare_upgrade(self):
+        old = self.temp / 'velum-previous.exe'
+        old.write_bytes(b'previous-daemon')
+        self.enterContext(patch.dict(os.environ, RUNNER_TEMP=str(self.temp), GITHUB_SHA='revision',
+                                     VELUM_PREVIOUS_COMMIT=scm.PREVIOUS_COMMIT,
+                                     VELUM_PREVIOUS_SHA256=scm.digest(old)))
+        self.enterContext(patch.object(scm, 'check_host', return_value=self.root))
+        self.enterContext(patch.object(scm, 'scm_state', side_effect=lambda: self.running if self.bin.exists() else EMPTY))
+        self.stage = self.enterContext(patch.object(scm.runtime, 'stage_packaged_engines', return_value='archive'))
+        self.enterContext(patch.object(scm.runtime, 'snapshot'))
+        self.enterContext(patch.object(scm.runtime, 'check_baseline'))
+        self.baseline = self.enterContext(patch.object(scm.runtime, 'wait_for_baseline'))
+        self.ps.side_effect = lambda script: INTERFACE if 'GetAllNetworkInterfaces' in script else 'acl'
+        self.kernel.GetProcessTimes.side_effect = self.upgrade_times
+        self.launch.side_effect = self.upgrade_install
+        self.previous = self.temp / 'velum-previous'
+        return old
+
+    def upgrade_times(self, process, created, *unused):
+        created._obj.value = {1111: 105, 1234: 125, 5678: 145, 6789: 165}[process.value & 0xffffffff]
+        return True
+
+    def upgrade_install(self, command, **options):
+        if command[0].parent == self.previous:
+            self.assertEqual(command[:2], [self.previous / 'velumd.exe', '--service'])
+            self.assertTrue(options['check'])
+            if command[2] == 'install':
+                self.assertEqual(command[3:], ['--interface', INTERFACE])
+                self.root.mkdir()
+                self.token.write_bytes(TOKEN.encode() + b'\n')
+                shutil.copytree(self.previous, self.bin)
+                self.running = self.running | dict(process=1111, listeners=['127.0.0.1|1111'],
+                                                   images=[dict(pid=1111, path=str(self.bin / 'velumd.exe'))])
+                return
+            self.assertEqual(command[2:], ['uninstall'])
+            shutil.rmtree(self.bin)
+            return
+        if not options['check']:
+            self.assertEqual(command, [self.source / 'velumd.exe', '--service', 'install'])
+            self.assertTrue(self.bin.exists())
+            return scm.subprocess.CompletedProcess(command, 1, stderr=b'Velum service is already installed; no files were changed')
+        if self.running['process'] == 1111:
+            self.assertEqual(command[2:], ['install', '--interface', INTERFACE])
+            self.running = self.running | dict(process=1234, listeners=['127.0.0.1|1234'],
+                                               images=[dict(pid=1234, path=str(self.bin / 'velumd.exe'))])
+            shutil.copytree(self.source, self.bin)
+            return
+        self.install(command, **options)
+
+    def report(self):
         raw = (self.temp / 'velum-runtime-scm.json').read_text(encoding='utf-8')
         self.assertNotIn(TOKEN, raw)
         self.assertNotIn('acl', raw)
-        report = json.loads(raw)
+        return json.loads(raw)
+
+    def test_upgrade_refuses_in_place_then_uses_previous_uninstaller_and_original_token(self):
+        old = self.prepare_upgrade()
+        scm.run()
+        report = self.report()
+        self.assertIs(report['passed'], True)
+        self.assertIs(report['upgrade_verified'], True)
+        self.assertEqual(report['previous_daemon_sha256'], scm.digest(old))
+        self.assertEqual(report['previous_commit'], scm.PREVIOUS_COMMIT)
+        self.assertEqual(len(report['checks']), 6)
+        self.assertEqual([c.args[0][0].parent for c in self.launch.call_args_list],
+                         [self.previous, self.source, self.previous] + [self.source] * 4)
+        self.assertEqual(self.api.call_args_list, [call(TOKEN, 'status')] * 5)
+        self.assertEqual(self.client.request.call_count, 10)
+        self.assertFalse(self.root.exists())
+
+    def test_upgrade_requires_pinned_distinct_daemon(self):
+        old = self.prepare_upgrade()
+        for revision, expected in [('wrong', scm.digest(old)), (scm.PREVIOUS_COMMIT, 'bad')]:
+            with patch.dict(os.environ, VELUM_PREVIOUS_COMMIT=revision, VELUM_PREVIOUS_SHA256=expected), \
+                    self.assertRaisesRegex(RuntimeError, 'distinct pinned'):
+                scm.previous_package(self.temp, self.source, self.hashes)
+        shutil.copyfile(self.source / 'velumd.exe', old)
+        with patch.dict(os.environ, VELUM_PREVIOUS_SHA256=scm.digest(old)), self.assertRaisesRegex(RuntimeError, 'distinct pinned'):
+            scm.run()
+        self.launch.assert_not_called()
+        self.assertIs(self.report()['passed'], False)
+
+    def test_ambiguous_refusal_never_removes_previous_install(self):
+        self.prepare_upgrade()
+        def unexpected(command, **options):
+            if not options['check']:
+                return scm.subprocess.CompletedProcess(command, 1, stderr=b'unrelated failure')
+            return self.upgrade_install(command, **options)
+        self.launch.side_effect = unexpected
+        with self.assertRaisesRegex(RuntimeError, 'in-place'):
+            scm.run()
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertTrue(self.bin.exists())
+        self.assertIs(self.report()['passed'], False)
+
+    def test_surviving_previous_process_blocks_zip_upgrade(self):
+        self.prepare_upgrade()
+        self.kernel.WaitForSingleObject.side_effect = lambda *args: 258
+        with self.assertRaisesRegex(RuntimeError, 'survived uninstall'):
+            scm.run()
+        self.assertEqual(self.launch.call_count, 3)
+        self.assertTrue(self.token.exists())
+        self.assertIs(self.report()['passed'], False)
+
+    def test_refusal_resetting_interface_blocks_removal(self):
+        self.prepare_upgrade()
+        def reset(command, **options):
+            result = self.upgrade_install(command, **options)
+            if not options['check']:
+                self.running = self.running | dict(command=self.running['command'].split(' --interface')[0])
+            return result
+        self.launch.side_effect = reset
+        with self.assertRaisesRegex(RuntimeError, 'changed the previous service'):
+            scm.run()
+        self.assertEqual(self.launch.call_count, 2)
+        self.api.assert_called_once()
+
+    def test_wrong_daemon_after_upgrade_never_receives_token_or_uninstall(self):
+        self.prepare_upgrade()
+        def stale(command, **options):
+            result = self.upgrade_install(command, **options)
+            if self.running['process'] == 1234:
+                shutil.copyfile(self.previous / 'velumd.exe', self.bin / 'velumd.exe')
+            return result
+        self.launch.side_effect = stale
+        with self.assertRaisesRegex(RuntimeError, 'executable mismatch'):
+            scm.run()
+        self.assertEqual(self.launch.call_count, 4)
+        self.assertEqual(self.api.call_count, 2)
+        self.assertIs(self.report()['passed'], False)
+
+    def test_replaced_token_on_upgrade_blocks_authentication_and_uninstall(self):
+        self.prepare_upgrade()
+        def replace(command, **options):
+            result = self.upgrade_install(command, **options)
+            if self.running['process'] == 1234:
+                self.token.rename(self.temp / 'old-token')
+                self.token.write_bytes(TOKEN.encode() + b'\n')
+            return result
+        self.launch.side_effect = replace
+        with self.assertRaisesRegex(RuntimeError, 'changed during check'):
+            scm.run()
+        self.assertEqual(self.launch.call_count, 4)
+        self.assertEqual(self.api.call_count, 2)
+        self.assertIs(self.report()['passed'], False)
+
+    def test_failure_report_never_includes_credential_or_acl(self):
+        self.prepare_upgrade()
+        self.baseline.side_effect = RuntimeError('baseline')
+        with self.assertRaisesRegex(RuntimeError, 'baseline'):
+            scm.run()
+        self.stage.assert_called_once_with(self.temp, include_xray=True)
+        report = self.report()
         self.assertIs(report['passed'], False)
         self.assertEqual(report['sha256'], self.hashes)
         self.assertEqual(report['archive_sha256'], 'archive')
