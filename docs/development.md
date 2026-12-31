@@ -13,6 +13,30 @@
 каждой части. Регрессии включают два списка подряд, обрыв второй части,
 пустые части и превышение лимита при незавершённом HTTP-ответе.
 
+## Как сверить Android NDK
+
+У сборки два пути к компилятору. Скрипт JNI для `libvelum.so` находит
+его в Android SDK. Хук Flutter для `libcnativeapi.so` [сначала проверяет
+настройку Flutter и переменную окружения](https://github.com/flutter/flutter/blob/3.47.9/packages/flutter_tools/lib/src/android/android_sdk.dart).
+Если установлено несколько NDK, одной команды `sdkmanager --install`
+недостаточно. На Linux x86_64 задайте перед сборкой
+
+```bash
+export NDK_VERSION=28.2.13676358
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+```
+
+Для [собранных APK](releasing.md) после проверки состава и версий
+сверьте идентификатор сборки NDK у обеих библиотек в каждой архитектуре
+
+```bash
+bash scripts/check-android-ndk.sh "$arm64" "$x64"
+```
+
+Скрипт читает секцию `.note.android.ident` из ELF без запуска кода.
+Проверка обнаруживает выбор другого NDK. Для доказательства
+воспроизводимости всей сборки потребуется сравнение байтов APK.
+
 ## Общий интерфейс
 
 - `connect` принимает `uri`, `exclusions` (массив) и `settings`. Валидатор `daemon/profile` разделяют desktop и мобильное ядро. Пароль, URL подписки и полный URI не возвращаются со статусом.
