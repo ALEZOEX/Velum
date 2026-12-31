@@ -255,9 +255,16 @@ class _GuardDialogState extends State<GuardDialog> {
   String _description(GuardReading reading) {
     final state = reading.state;
     if (reading.managed) {
-      return state == GuardJournal.selected
-          ? 'Kill Switch включён по журналу. Туннель выбран.'
-          : 'Kill Switch включён по журналу. Подключите закреплённый профиль TUN. При отключении VPN блокировка сохраняется.';
+      if (state == GuardJournal.selected) {
+        return 'Kill Switch включён по журналу. Туннель выбран.';
+      }
+      final message = state == GuardJournal.stale
+          ? 'Kill Switch включён по журналу. Текущий туннель не подтверждён.'
+          : 'Kill Switch включён по журналу. При отключении VPN блокировка сохраняется.';
+      if (_checking || (_filter != null && _filter != GuardFilter.match)) {
+        return message;
+      }
+      return '$message Подключите закреплённый профиль TUN.';
     }
     final message = switch (state) {
       GuardJournal.absent => 'Для текущей сети в журнале нет записи.',
