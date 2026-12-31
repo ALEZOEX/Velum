@@ -248,6 +248,55 @@ void main() {
     expect(checks, 2);
   });
 
+  testWidgets(
+    'a stale managed tunnel does not suggest reconnecting after a failed check',
+    (tester) async {
+      var filter = 'mismatch';
+      final client = _LinuxClient(
+        (path, _) async => switch (path) {
+          'status' => {
+            'state': 'disconnected',
+            'linuxKillSwitchVersion': 1,
+            'serviceMode': 'systemd',
+          },
+          'guard' => {
+            'state': 'stale',
+            'managed': true,
+            'generation': 'a' * 64,
+          },
+          'guard/verify' => {'state': 'stale', 'filter': filter},
+          _ => throw StateError(path),
+        },
+      );
+      addTearDown(client.dispose);
+      await client.refresh();
+      await tester.pumpWidget(MaterialApp(home: GuardDialog(client: client)));
+      await tester.pumpAndSettle();
+      final verify = find.text('Сверить фильтр');
+      for (final result in ['mismatch', 'unavailable', 'unconfirmed']) {
+        filter = result;
+        await tester.ensureVisible(verify);
+        await tester.pumpAndSettle();
+        await tester.tap(verify);
+        await tester.pumpAndSettle();
+        if (result == 'mismatch') {
+          expect(
+            find.textContaining('Приостановите настройку'),
+            findsOneWidget,
+          );
+        }
+        expect(find.textContaining('Подключите закреплённый'), findsNothing);
+        expect(find.textContaining('туннель не подтверждён'), findsOneWidget);
+      }
+      filter = 'match';
+      await tester.tap(verify);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('совпала с журналом'), findsOneWidget);
+      expect(find.textContaining('туннель не подтверждён'), findsOneWidget);
+      expect(find.textContaining('Подключите закреплённый'), findsOneWidget);
+    },
+  );
+
   for (final state in ['pinned', 'stale']) {
     testWidgets(
       'busy and mismatched $state filters allow a retry without allow-tun',
