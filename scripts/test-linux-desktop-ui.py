@@ -500,7 +500,10 @@ def check_server_jump(app, refresh, config, idle):
 
         def filtered():
             rows = refresh()
+            # "north00" already includes North001, but Submit is ignored
+            # until Flutter advertises exactly one selectable result.
             return (find(rows, title) and find(rows, 'Сбросить фильтры')
+                    and find(rows, 'Enter — выбрать сервер')
                     and not find(rows, 'North099') and not find(rows, 'North101'))
 
         wait(app, 'filtered list for ' + title, filtered)
@@ -536,7 +539,15 @@ def check_server_jump(app, refresh, config, idle):
     print('Ctrl+J cleared search and restored rows 99–101, South100 still selected, VPN off', flush=True)
     # Restore the original selection before the existing restart and traffic checks.
     choose(0, 'North001')
-    desktop_x('key', 'ctrl+j')
+    # Ctrl+J intentionally keeps the filter once its result is selected.
+    # The save can finish before that frame reaches the accessibility tree.
+    def reset_visible_filter():
+        rows = refresh()
+        if find(rows, 'К выбранному серверу (Ctrl+J)', True):
+            return find(rows, 'Сбросить фильтры', True)
+
+    reset, index = wait(app, 'selected North001 in filtered list', reset_visible_filter)
+    require(reset.do_action(index), 'failed to clear search after selecting North001')
     wait(app, 'original list', lambda: find(refresh(), 'South002'))
 
 

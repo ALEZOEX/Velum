@@ -3,7 +3,6 @@ import contextlib
 import importlib.util
 import io
 import json
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -33,21 +32,26 @@ class DesktopUITest(unittest.TestCase):
             return [(1, title, []) for title in titles]
 
         top = rows('North001', 'South002')
-        search = rows('North001', 'Сбросить фильтры') + [
+        ready = 'Enter — выбрать сервер'
+        search = rows('North001', 'Сбросить фильтры', ready) + [
             (1, 'К выбранному серверу (Ctrl+J) — сбросить фильтры', ['tap'])]
         deep = rows('North099', 'South100', 'North101')
+        reset = Mock()
+        visible = rows('North001') + [(1, 'К выбранному серверу (Ctrl+J)', ['tap']),
+                                      (reset, 'Сбросить фильтры', ['tap'])]
 
         def run(result, selected=99, connected=False):
             config.read_bytes.side_effect = [
                 json.dumps(dict(selected=i, profiles=profiles)) for i in [0, 99, 99, selected, 0]]
-            refresh = Mock(side_effect=[top, rows('South100', 'Сбросить фильтры'),
-                                        search, search, result, search, top])
+            refresh = Mock(side_effect=[top, rows('South100', 'Сбросить фильтры', ready),
+                                        search, search, result, search, visible, top])
             idle = Mock(side_effect=[True, True, True, not connected, True])
             with contextlib.redirect_stdout(io.StringIO()):
                 ui.check_server_jump(app, refresh, config, idle)
 
         run(deep)
-        self.assertIn(('key', 'ctrl+j'), [item.args for item in command.call_args_list])
+        self.assertEqual([item.args for item in command.call_args_list].count(('key', 'ctrl+j')), 1)
+        reset.do_action.assert_called_once_with(0)
         with self.assertRaisesRegex(ui.Failure, 'changed selection'):
             run(deep, selected=0)
         with self.assertRaisesRegex(ui.Failure, 'connected VPN'):
@@ -59,6 +63,11 @@ class DesktopUITest(unittest.TestCase):
         with patch.object(ui, 'wait', once):
             with self.assertRaisesRegex(ui.Failure, r'Ctrl\+J'):
                 run(top)
+            # The penultimate frame for "north00" still includes North001.
+            search[2] = (1, 'North003', [])
+            with self.assertRaisesRegex(ui.Failure, 'filtered list for North001'):
+                run(deep)
+            search[2] = (1, ready, [])
             search.pop()
             with self.assertRaisesRegex(ui.Failure, 'no accessible action'):
                 run(deep)
