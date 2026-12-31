@@ -5,6 +5,15 @@ import 'subscription_agent.dart';
 String safeSubscriptionTitle(Subscription sub) =>
     sensitiveSubscriptionText(sub.title) ? 'Подписка' : sub.title;
 
+/// Exact duration for saved subscription intervals, including custom values.
+String subscriptionIntervalLabel(int minutes, {bool compact = false}) {
+  if (minutes % 60 != 0) return '$minutes мин';
+  return '${minutes ~/ 60}${compact ? 'ч' : ' ч'}';
+}
+
+/// Keep custom intervals intact when switching between presets and editing.
+const subscriptionIntervalPresets = [60, 120, 360, 720, 1440];
+
 /// Use the same positions as the Auto rows, even in a filtered list.
 /// Never use the display label or an ordinal as the navigation key.
 Map<String, String> subscriptionLabels(List<Subscription> sources) {
