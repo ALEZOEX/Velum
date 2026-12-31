@@ -115,6 +115,120 @@ class Recovery(unittest.TestCase):
     def exercise(self, fixture=None):
         lab.exercise(self.server, self.kind, 19007, 0, fixture=fixture)
 
+    def boot_scenario(self, *, change=None, boot_after=b'12345678-abcd-abcd-abcd-012345678901'):
+        adb_calls = []
+        self.adb_calls = adb_calls
+
+        def commands(command, *, timeout=None):
+            if command in ('id -u', 'am get-current-user', 'getprop ro.build.version.sdk'):
+                return {'id -u': b'2000', 'am get-current-user': b'0',
+                        'getprop ro.build.version.sdk': b'34'}[command]
+            if command.startswith('pm list packages -U --uid '):
+                return f'package:app.velum uid:{self.uid}'.encode()
+            if command == lab.BOOT and adb_calls:
+                return boot_after
+            return self.shell(command)
+
+        def adb(command):
+            if command == 'devices':
+                return b'List of devices attached\nemulator-5560\tdevice\n'
+            self.assertEqual(command, 'reboot')
+            adb_calls.append(command)
+            if change:
+                change()
+            return b''
+
+        def wait(predicate, seconds, message):
+            lab.require(predicate(), message)
+
+        self.wait_restart = Mock()
+        self.emulator = Mock()
+        self.usb = Mock()
+        self.usb.iterdir.return_value = []
+        self.enterContext(patch.object(lab, 'Path',
+                                      side_effect=lambda path: self.usb if path == '/dev/bus/usb' else Path(path)))
+        self.enterContext(patch.object(lab, 'shell', side_effect=commands))
+        self.enterContext(patch.dict(lab.LAB, adb=adb, emulator=self.emulator))
+        self.enterContext(patch.dict(lab.LOCK, wait_restart=self.wait_restart,
+                                     wait_until=wait, ready_networks=lambda: True))
+
+    def test_signed_reboot_uses_new_boot_and_payloads_without_reopening_gui(self):
+        self.boot_scenario()
+        self.kind = 'always-on'
+        lab.reboot(self.server, self.kind, 19007)
+        self.assertEqual(self.adb_calls, ['reboot'])
+        self.assertGreaterEqual(self.local_avd.call_count, 2)
+        self.assertGreaterEqual(self.emulator.call_count, 2)
+        self.wait_restart.assert_called_once_with(None)
+        self.assertEqual([address for address, _ in self.probes],
+                         [lab.LAB['IPV4'], lab.LAB['IPV6']] * 2)
+        self.assertEqual(len({nonce for _, nonce in self.probes}), 4)
+        self.assertFalse(any(c.startswith(('am ', 'input ')) for c in self.commands))
+        self.assertIn('PASS always-on reboot', self.log.getvalue())
+
+    def test_signed_reboot_refuses_hosted_unsigned_and_crash_modes_before_preflight(self):
+        base = dict(reboot_only=True, official=True, hosted=False, policy='lockdown',
+                    sigkill=False, ndk=None, disposable=True, interval=65,
+                    acknowledge_crash_dialog=False, probe_reopen=False)
+        with patch.dict(lab.PREP, guard=Mock()):
+            for override in (dict(hosted=True), dict(official=False), dict(policy='normal'),
+                             dict(sigkill=True, ndk=Path('ndk')), dict(acknowledge_crash_dialog=True)):
+                with self.subTest(override=override), self.assertRaises(Failure):
+                    lab.run(Namespace(**{**base, **override}))
+            lab.PREP['guard'].assert_not_called()
+
+    def test_signed_reboot_refuses_changed_local_avd_before_reboot(self):
+        self.boot_scenario()
+        self.kind = 'lockdown'
+        self.local_avd.side_effect = [None, Failure('private guest lost')]
+        with self.assertRaises(Failure):
+            lab.reboot(self.server, self.kind, 19007)
+        self.assertEqual(self.adb_calls, [])
+
+    def test_signed_reboot_refuses_visible_usb_and_non_emulators(self):
+        self.boot_scenario()
+        self.kind = 'lockdown'
+        self.usb.iterdir.return_value = ['001']
+        with self.assertRaisesRegex(Failure, 'USB'):
+            lab.reboot(self.server, self.kind, 19007)
+        self.usb.iterdir.return_value = []
+        self.emulator.side_effect = Failure('not a test guest')
+        with self.assertRaisesRegex(Failure, 'test guest'):
+            lab.reboot(self.server, self.kind, 19007)
+        self.assertEqual(self.adb_calls, [])
+
+    def test_signed_reboot_rejects_stale_boot(self):
+        self.boot_scenario(boot_after=BOOT_ID)
+        self.kind = 'lockdown'
+        with self.assertRaises(Failure):
+            lab.reboot(self.server, self.kind, 19007)
+        self.assertEqual(self.adb_calls, ['reboot'])
+        self.wait_restart.assert_not_called()
+        self.assertNotIn('PASS', self.log.getvalue())
+
+    def test_signed_reboot_rejects_replaced_uid_and_missing_lockdown(self):
+        for key, value in (('kind', 'always-on'), ('uid', 10124)):
+            self.uid, self.kind = 10123, 'lockdown'
+            self.boot_scenario(change=lambda: setattr(self, key, value))
+            with self.subTest(key=key), self.assertRaises(Failure):
+                lab.reboot(self.server, self.kind, 19007)
+            self.assertEqual(self.adb_calls, ['reboot'])
+            self.assertNotIn('PASS', self.log.getvalue())
+
+    def test_signed_reboot_cannot_pass_without_post_boot_ipv6(self):
+        self.boot_scenario()
+        self.kind = 'lockdown'
+
+        def probes(address, nonce):
+            if self.adb_calls and address == lab.LAB['IPV6']:
+                raise Failure('IPv6')
+            self.http(address, nonce)
+
+        with patch.dict(lab.LAB, http=probes):
+            with self.assertRaisesRegex(Failure, 'IPv6'):
+                lab.reboot(self.server, self.kind, 19007)
+        self.assertNotIn('PASS', self.log.getvalue())
+
     def test_two_crashes_without_gui_and_fresh_dual_stack_payloads(self):
         for self.kind in lab.POLICIES:
             with self.subTest(self.kind):
